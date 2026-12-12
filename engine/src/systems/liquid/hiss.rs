@@ -7,7 +7,7 @@ use crate::core::content::Content;
 use crate::core::math::Rng;
 use crate::core::render::{CameraRig, GroundHeights, RenderOrigin};
 use crate::core::time::{self, UnixMillis};
-use crate::core::units::Seconds;
+use crate::core::units::{Seconds, Storey};
 use crate::core::vfx::render::SiteExtent;
 use crate::core::vfx::{VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
 use crate::systems::area::rain::{RainField, SHELTER_CELL, SHELTER_SIDE, Shelter};
@@ -59,6 +59,7 @@ fn hiss(world: &mut World, mut rng: Local<Option<Rng>>) {
             heading: None,
             started: now,
             until: Some(until),
+            storey: Storey::GROUND,
         });
     }
 }

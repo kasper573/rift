@@ -2,9 +2,11 @@ use bevy::math::Vec3;
 use engine::core::content::Content;
 use engine::core::ground::{GroundSize, Heightfield};
 use engine::core::math::Pos;
-use engine::core::units::Meters;
+use engine::core::time::{DayClock, TimeCourse};
+use engine::core::units::{HourOfDay, Meters, Storey};
 use engine::systems::area::prop_material::PropMaterialDef;
-use engine::systems::area::{self, Area, AreaDef};
+use engine::systems::area::sky::SkyOver;
+use engine::systems::area::{self, Area, AreaDef, ReachEnd, StoreyPos};
 use engine::systems::build::BuiltModel;
 use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
@@ -309,11 +311,27 @@ fn a_building_that_cannot_be_built_is_refused() {
                 style["windows"]["prop"] = json!(path("prop", "crate"));
             })
         ),
-        ["a window no wall is cut for"]
+        ["an opening no wall is cut for"]
     );
+    for (partition, rule) in [
+        (
+            json!({ "from": [2, 2], "to": [2, 2] }),
+            "a partition of no length",
+        ),
+        (
+            json!({ "from": [14, 2], "to": [20, 2] }),
+            "a partition in no room",
+        ),
+    ] {
+        assert_eq!(
+            rules(changed(&|house| {
+                house["storeys"][0]["partitions"] = json!([partition]);
+            })),
+            [rule]
+        );
+    }
 }
 
-/// The ways the faces of a model's gable walls look, each once, and how high the walls reach.
 /// The ground follows a building. Inside the building's outline it lies level at the building's
 /// ground floor, which stands as high as the ground its files hold lies under the building's
 /// middle. Out from the outline it comes back to the ground as the files hold it over the skirt
@@ -381,6 +399,7 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
     );
 }
 
+/// The ways the faces of a model's plastered walls look, each once, and how high the walls reach.
 fn gable_walls(content: &Content, model: &BuiltModel) -> (Vec<&'static str>, f32) {
     let plaster = content
         .by_path::<PropMaterialDef>(&path("prop_material", "plaster"))
@@ -424,73 +443,135 @@ fn standing(content: &Content) -> &Area {
 
 /// A house is walked into through a door that stands open and through nothing else: its walls
 /// keep a body out as a prop's footprint does, a door that is shut is wall, and so is the wall
-/// between two rooms no door leads through. Whoever asks for a spot past one is refused it,
-/// however they ask.
+/// between two rooms no door leads through. A door that keeps hours is a gap while the sky
+/// holds its condition and wall while it doesn't, to a body and to a line of reach alike, and
+/// whoever set out for it while it stood open stops before it once it has shut. A wall inside
+/// a room is walked round, and stops a line of reach only where it stands to the ceiling and
+/// stops everything. Whoever asks for a spot past a wall is refused it, however they ask.
 #[test]
 fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
-    let door = |passes: &str| json!({ "prop": path("prop", "door"), "side": 2, "along": 6, "passes": passes });
+    let by_day = json!({ "when": { "type": "time_share", "time": "Day" } });
+    let door = |passes: Value| json!({ "prop": path("prop", "door"), "side": 2, "along": 6, "passes": passes });
     let between = |passes: &str| json!({ "prop": path("prop", "door"), "room": 1, "side": 3, "along": 4, "passes": passes });
     let rooms = json!([
         { "outline": [[0, 0], [12, 0], [12, 8], [0, 8]] },
         { "outline": [[12, 0], [24, 0], [24, 8], [12, 8]] },
     ]);
-    let house = |openings: Value| {
+    let house = |openings: Value, partitions: Value| {
         json!([{
             "type": "building",
             "style": path("building_style", "house"),
             "at": { "x": AT.x, "y": AT.y },
-            "storeys": [{ "rooms": rooms, "openings": openings }],
+            "storeys": [{ "rooms": rooms, "openings": openings, "partitions": partitions }],
         }])
     };
+    let across = |wall: &str, to: i32| json!([{ "wall": path("wall", wall), "from": [0, 5], "to": [to, 5] }]);
     let outside: Pos<Meters> = Pos::new(AT.x + 3.0, AT.y + DEEP + 3.0);
     let hall: Pos<Meters> = Pos::new(AT.x + 3.0, AT.y + 2.0);
     let store: Pos<Meters> = Pos::new(AT.x + 9.0, AT.y + 2.0);
-    for (openings, enters, crosses) in [
-        (json!([door("shut")]), false, false),
-        (json!([door("open")]), true, false),
-        (json!([door("open"), between("shut")]), true, false),
-        (json!([door("open"), between("open")]), true, true),
-    ] {
-        let told = openings.to_string();
-        let game = town(house(openings)).edit_settings(|settings| {
-            settings["initial_spawn"]["x"] = json!(outside.x);
-            settings["initial_spawn"]["y"] = json!(outside.y);
-        });
+    let served = |openings: Value, partitions: Value, hour: f32| {
+        let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
+        let game = town(house(openings, partitions))
+            .asset("icons/time.png", testkit::png(1, 1))
+            .edit_settings(|settings| {
+                settings["initial_spawn"]["x"] = json!(outside.x);
+                settings["initial_spawn"]["y"] = json!(outside.y);
+                settings["daylight"] = json!({
+                    "day_length": 1200.0,
+                    "start": NOON,
+                    "times": [time("Day", 6.0), time("Night", 21.0)],
+                });
+            });
         let mut sim = Sim::new(game.load());
         sim.serve("town")
             .accept::<MoveRequest>()
+            .add(area::weather::turn_sky)
             .add(movement::move_request)
             .plan(movement::AdvanceWalks::default());
+        hold(&mut sim, hour);
+        area::weather::turn_sky(&mut sim.world);
         held_ground::hold_whole(&mut sim.world);
         let player = sim.join(1);
+        (sim, player)
+    };
+    let ask = |sim: &mut Sim, seq: u32, to: Pos<Meters>| {
         let conn = sim.conn(1);
-        let mut asked = 0;
-        let mut reaches = |sim: &mut Sim, to: Pos<Meters>| {
-            asked += 1;
-            sim.send(
-                conn,
-                MoveRequest {
-                    pos: to,
-                    seq: MoveSeq(asked),
-                },
-            );
+        sim.send(
+            conn,
+            MoveRequest {
+                pos: to,
+                storey: Storey::GROUND,
+                seq: MoveSeq(seq),
+            },
+        );
+    };
+    let inside = |at: Pos<Meters>, room: Pos<Meters>| {
+        (at.x - room.x).abs() < 3.0 && (at.y - room.y).abs() < 2.0
+    };
+    let open = || json!([door(json!("open"))]);
+    for (openings, partitions, hour, (enters, crosses, seen)) in [
+        (
+            json!([door(json!("shut"))]),
+            json!([]),
+            NOON,
+            (false, false, false),
+        ),
+        (open(), json!([]), NOON, (true, false, true)),
+        (
+            json!([door(json!("open")), between("shut")]),
+            json!([]),
+            NOON,
+            (true, false, true),
+        ),
+        (
+            json!([door(json!("open")), between("open")]),
+            json!([]),
+            NOON,
+            (true, true, true),
+        ),
+        (
+            json!([door(by_day.clone())]),
+            json!([]),
+            NOON,
+            (true, false, true),
+        ),
+        (
+            json!([door(by_day.clone())]),
+            json!([]),
+            MIDNIGHT,
+            (false, false, false),
+        ),
+        (open(), across("plain", 12), NOON, (false, false, false)),
+        (open(), across("plain", 8), NOON, (true, false, false)),
+        (open(), across("counter", 8), NOON, (true, false, true)),
+    ] {
+        let told = format!("{openings} and {partitions} at {hour}");
+        let (mut sim, player) = served(openings, partitions, hour);
+        let end = |at: Pos<Meters>| ReachEnd {
+            at: StoreyPos::ground(at),
+            over: Meters(1.0),
+        };
+        assert_eq!(
+            standing(sim.content()).sees(end(outside), end(hall), SkyOver::of(&sim.world)),
+            seen,
+            "a line of reach from before the door into the hall of a house with {told}"
+        );
+        let reaches = |sim: &mut Sim, seq: u32, to: Pos<Meters>| {
+            ask(sim, seq, to);
             sim.run_until(8.0, |world| position(world, player) == Some(to))
         };
         assert_eq!(
-            reaches(&mut sim, hall),
+            reaches(&mut sim, 1, hall),
             enters,
             "asking for a spot in the hall of a house with {told}"
         );
         assert_eq!(
-            reaches(&mut sim, store),
+            reaches(&mut sim, 2, store),
             crosses,
             "asking for a spot in the room past the hall of a house with {told}"
         );
         let area = standing(sim.content());
         let stands = position(&sim.world, player).expect("the player");
-        let inside = |at: Pos<Meters>, room: Pos<Meters>| {
-            (at.x - room.x).abs() < 3.0 && (at.y - room.y).abs() < 2.0
-        };
         assert!(
             (enters || !inside(stands, hall)) && (crosses || !inside(stands, store)),
             "nobody ends up past a wall no open door leads through: at {stands:?} with {told}"
@@ -500,6 +581,55 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
             "the rooms themselves are stood in"
         );
     }
+
+    let counter = town(house(open(), across("counter", 8))).load();
+    let hall_built = standing(&counter)
+        .built
+        .shapes()
+        .next()
+        .expect("the house's ground storey")
+        .model(&counter);
+    let (ways, top) = gable_walls(&counter, &hall_built);
+    assert!(
+        ["east", "north", "south", "west"]
+            .iter()
+            .all(|way| ways.contains(way))
+            && (top - 1.0).abs() < 0.01,
+        "a wall inside a room stands faced all round, as high as its kind: {ways:?} to {top}"
+    );
+
+    let (mut sim, player) = served(json!([door(by_day)]), json!([]), NOON);
+    ask(&mut sim, 1, hall);
+    sim.tick();
+    assert_ne!(
+        position(&sim.world, player),
+        Some(outside),
+        "the walk sets out while the door stands open"
+    );
+    hold(&mut sim, MIDNIGHT);
+    assert!(
+        !sim.run_until(8.0, |world| position(world, player) == Some(hall)),
+        "a door that shut on the way is walked through by nobody"
+    );
+    let stands = position(&sim.world, player).expect("the player");
+    assert!(
+        !inside(stands, hall) && stands.y > AT.y + DEEP,
+        "the walk ends before the door: at {stands:?}"
+    );
+    hold(&mut sim, NOON);
+    ask(&mut sim, 2, hall);
+    assert!(
+        sim.run_until(8.0, |world| position(world, player) == Some(hall)),
+        "the door is walked through again once the day is back"
+    );
+}
+
+const NOON: f32 = 12.0;
+const MIDNIGHT: f32 = 0.0;
+
+fn hold(sim: &mut Sim, hour: f32) {
+    sim.world
+        .insert_resource(DayClock(Some(TimeCourse::Held(HourOfDay(hour)))));
 }
 
 /// A house of `storeys` storeys, one room across each, a door in the middle of its south wall.
@@ -575,6 +705,17 @@ fn town(scene: Value) -> Game {
         )
         .row(
             "wall",
+            "counter",
+            json!({
+                "name": "Counter",
+                "height": 1.0,
+                "thick": THICK,
+                "look": { "type": "faced", "material": path("prop_material", "plaster"), "tile": 2.0 },
+                "stops": "on_foot",
+            }),
+        )
+        .row(
+            "wall",
             "gable",
             json!({
                 "name": "Gable wall",
@@ -592,6 +733,7 @@ fn town(scene: Value) -> Game {
                 "inner": path("wall", "plain"),
                 "floor": path("floor", "slab"),
                 "roof": path("roof", "gable"),
+                "door": path("prop", "door"),
                 "windows": {
                     "prop": path("prop", "window"),
                     "every": 3.0,
@@ -603,12 +745,12 @@ fn town(scene: Value) -> Game {
         .prop_of(
             "door",
             box_glb(DOOR, "wood", grey),
-            json!({ "footprint": { "type": "none" }, "carves": { "through": "z" } }),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
         )
         .prop_of(
             "window",
             box_glb(WINDOW, "wood", grey),
-            json!({ "footprint": { "type": "none" }, "carves": { "through": "z" } }),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
         )
         .prop("crate", json!({ "type": "none" }))
         .area("town", &Map::open(32, 32), scene)

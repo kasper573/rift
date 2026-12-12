@@ -10,9 +10,9 @@ use crate::core::math::Pos;
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Vocabulary};
 use crate::core::script::{EffectCall, Expr, Fill, OwnerRow, Reach, Scripts};
 use crate::core::text::LineText;
-use crate::core::units::Meters;
+use crate::core::units::{Meters, Storey};
 use crate::systems::aim::{self as effects, Aimed, Reaching};
-use crate::systems::area::Place;
+use crate::systems::area::{Place, StoreyPos};
 use crate::systems::area_instance::AreaInstanceWorld;
 use crate::systems::messages;
 use crate::systems::mount::CrossingRide;
@@ -173,7 +173,7 @@ impl EffectDef for ReturnToSpawn {
                         let words = &messages::of(world.resource::<Content>()).map;
                         return Err(LineText::from(words.no_spawn_point()));
                     };
-                    warp(world, actor, Place { area, at })
+                    warp(world, actor, Place::ground(area, at))
                 },
             )
         }))
@@ -253,11 +253,12 @@ pub fn warp(world: &mut World, actor: Entity, to: Place) -> Result<(), LineText>
     mount::warping(world, actor, to);
     world.entity_mut(actor).insert(SpawnPoint(to.at));
     if here == Some(to.area) {
-        land(world, actor, to.at);
+        land(world, actor, to.stands());
     } else {
         world.entity_mut(actor).insert(Crossing {
             dest_area: to.area,
             dest: to.at,
+            storey: to.storey,
             instance: None,
         });
     }
@@ -277,24 +278,27 @@ pub fn cross(world: &mut World, character: Entity, to: Place, instance: Option<A
         Crossing {
             dest_area: to.area,
             dest: to.at,
+            storey: to.storey,
             instance,
         },
     ));
 }
 
-/// Puts an actor down at `at` in its own area, or beside it when someone else rests there, off
+/// Puts an actor down at `to` in its own area, or beside it when someone else rests there, off
 /// a mount that may not be there. A player's character arrives there as it does in another area:
 /// held until its client has drawn what stands around it. Where the ground there isn't held yet,
-/// the actor stands at `at` meanwhile and is put down once it is, the tick going on.
-pub fn land(world: &mut World, actor: Entity, at: Pos<Meters>) {
+/// the actor stands at `to` meanwhile and is put down once it is, the tick going on.
+pub fn land(world: &mut World, actor: Entity, to: impl Into<StoreyPos>) {
+    let to = to.into();
     player::hold_arrival(world, actor);
     let landing = Landing {
-        at,
+        at: to.pos,
+        storey: to.storey,
         instead: None,
         ride: None,
     };
     if let Some(waiting) = put_down(world, actor, landing) {
-        movement::relocate(world, actor, at);
+        movement::relocate(world, actor, to);
         world.entity_mut(actor).insert(waiting);
     }
 }
@@ -313,8 +317,17 @@ pub fn arrived(world: &mut World, actor: Entity, landing: Landing) {
 #[derive(Component, Clone, Copy, Debug)]
 pub struct Landing {
     pub at: Pos<Meters>,
+    /// The storey `at` is on.
+    pub storey: Storey,
+    /// Where on the ground to land instead, where nobody stands at `at`.
     pub instead: Option<Pos<Meters>>,
     pub ride: Option<CrossingRide>,
+}
+
+impl Landing {
+    fn to(&self) -> StoreyPos {
+        StoreyPos::new(self.at, self.storey)
+    }
 }
 
 /// Puts down every actor waiting to land whose ground is held now.
@@ -345,39 +358,40 @@ fn put_down(world: &mut World, actor: Entity, landing: Landing) -> Option<Landin
     if let Some(instead) = landing.instead {
         let content = world.resource::<Content>().clone();
         let area = super::load(&content, world.resource::<WorldArea>().0);
-        if !area.walk().walkable(landing.at) {
+        if !area.walk_on(landing.storey, false).walkable(landing.at) {
             let instead = Landing {
                 at: instead,
+                storey: Storey::GROUND,
                 instead: None,
                 ..landing
             };
             let waiting = put_down(world, actor, instead);
             if waiting.is_some() {
-                movement::relocate(world, actor, instead.at);
+                movement::relocate(world, actor, instead.to());
             }
             return waiting;
         }
     }
     match landing.ride {
         Some(ride) => {
-            if movement::position(world, actor) != Some(landing.at) {
-                movement::relocate(world, actor, landing.at);
+            if movement::standing(world, actor) != Some(landing.to()) {
+                movement::relocate(world, actor, landing.to());
             }
             mount::arrive(world, actor, ride);
         }
         None => {
-            mount::put_down(world, actor, landing.at);
-            movement::relocate_beside(world, actor, landing.at);
+            mount::put_down(world, actor, landing.to());
+            movement::relocate_beside(world, actor, landing.to());
         }
     }
     None
 }
 
 fn standing(world: &World, actor: Entity) -> Option<Place> {
-    Some(Place {
-        area: world.get::<AreaTag>(actor)?.area,
-        at: movement::position(world, actor)?,
-    })
+    Some(Place::on(
+        world.get::<AreaTag>(actor)?.area,
+        movement::standing(world, actor)?,
+    ))
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {

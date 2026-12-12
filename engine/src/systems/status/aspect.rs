@@ -5,6 +5,8 @@ use crate::systems::item::ITEM_RUNNER;
 use crate::systems::mount::MOUNT_RUNNER;
 use crate::systems::skill::SKILL_RUNNER;
 use crate::systems::status::STATUS_EFFECT_RUNNER;
+use std::sync::Arc;
+
 use bevy_ecs::prelude::*;
 use rayon::prelude::*;
 use schemars::JsonSchema;
@@ -15,22 +17,27 @@ use super::{Ban, StatusEffectId, Statuses, Trait, Traits, traits};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{Content, ImageRef};
 use crate::core::par;
-use crate::core::script::{EventKind, Instances, Owner, OwnerRow, Scripts, Value, ValueType};
+use crate::core::script::{
+    EventKind, Instances, Owner, OwnerRow, Procedure, Scripts, Value, ValueType,
+};
 use crate::core::tick::{Cached, Planner};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::systems::actor::Actor;
 use crate::systems::area::vfx;
+use crate::systems::build::ClimbId;
 use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::equipment::Equipment;
 use crate::systems::item::{Inventory, ItemId, ItemKind};
 use crate::systems::mount::{MountId, RiderAct, Riding};
+use crate::systems::movement;
 use crate::systems::notification;
 use crate::systems::notification::Audience;
 use crate::systems::skill::{self, Learned, Rank, SkillId, SkillKind, SkillSet};
 
 /// Where the aspects of an actor or an object come from: a status it carries, an item it wears or
-/// carries as a resource, a passive skill it knows, a mount it drives. Each is a scripted row,
+/// carries as a resource, a passive skill it knows, a mount it drives, each a scripted row, and
+/// a climb it is going up that is climbed rather than walked, which has no script. Each is
 /// active while that holds.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AspectSource {
@@ -38,12 +45,14 @@ pub enum AspectSource {
     Item(ItemId),
     Skill(SkillId),
     Mount(MountId),
+    Climb(ClimbId),
 }
 
 impl AspectSource {
-    pub fn owner(self) -> Owner {
-        let row = self.row();
-        Owner::Row(row.kind, row.row)
+    /// The row whose scripts run for it: none for a climb, which has none.
+    pub fn owner(self) -> Option<Owner> {
+        let row = self.row()?;
+        Some(Owner::Row(row.kind, row.row))
     }
 
     /// What the aspect is called, and the picture it is known by where it has one.
@@ -62,16 +71,23 @@ impl AspectSource {
                 (&def.name, Some(&def.icon))
             }
             AspectSource::Mount(id) => (&id.get(content).name, None),
+            AspectSource::Climb(id) => (&id.get(content).name, None),
         }
     }
 
-    pub fn row(self) -> OwnerRow {
+    pub fn row(self) -> Option<OwnerRow> {
         match self {
-            AspectSource::Status(id) => OwnerRow::of_row(id),
-            AspectSource::Item(id) => OwnerRow::of_row(id),
-            AspectSource::Skill(id) => OwnerRow::of_row(id),
-            AspectSource::Mount(id) => OwnerRow::of_row(id),
+            AspectSource::Status(id) => Some(OwnerRow::of_row(id)),
+            AspectSource::Item(id) => Some(OwnerRow::of_row(id)),
+            AspectSource::Skill(id) => Some(OwnerRow::of_row(id)),
+            AspectSource::Mount(id) => Some(OwnerRow::of_row(id)),
+            AspectSource::Climb(_) => None,
         }
+    }
+
+    /// What `scripts` holds of the scripts that run for it.
+    fn scripts(self, scripts: &Scripts) -> &[Arc<Procedure>] {
+        self.row().map_or(&[], |row| scripts.of(row))
     }
 }
 
@@ -255,8 +271,11 @@ impl Planner for TickAspects {
         let now = world.resource::<WallClock>().now;
         for (actor, source, seconds) in self.fired.drain(..) {
             advance(world, actor, source, seconds, now);
+            let Some(owner) = source.owner() else {
+                continue;
+            };
             world.resource_mut::<Instances>().raise(
-                source.owner(),
+                owner,
                 EventKind::of::<Interval>(),
                 Some(actor),
                 Vec::new(),
@@ -350,13 +369,37 @@ fn desired(world: &World, actor: Entity) -> Vec<Wanted> {
     if let Some(riding) = world.get::<Riding>(actor) {
         wanted.push(held(AspectSource::Mount(riding.mount)));
     }
+    if let Some(climb) = movement::climbed_by(world, actor) {
+        wanted.push(held(AspectSource::Climb(climb)));
+    }
     wanted.retain(|aspect| {
         matches!(
             aspect.source,
-            AspectSource::Status(_) | AspectSource::Mount(_)
-        ) || !scripts.of(aspect.source.row()).is_empty()
+            AspectSource::Status(_) | AspectSource::Mount(_) | AspectSource::Climb(_)
+        ) || !aspect.source.scripts(scripts).is_empty()
     });
     wanted
+}
+
+/// The climb that is climbed whose aspect is active on `actor`.
+pub fn climbing(world: &World, actor: Entity) -> Option<ClimbId> {
+    let aspects = world.get::<ActiveAspects>(actor)?;
+    aspects.0.iter().find_map(|aspect| match aspect.source {
+        AspectSource::Climb(climb) => Some(climb),
+        _ => None,
+    })
+}
+
+/// What whoever is on a climb that is climbed does nothing of until they step off it: all
+/// but going up or down it.
+fn kept_from_on_a_climb() -> [Ban; 5] {
+    [
+        Ban::Skills(SkillSet::All),
+        Ban::Items,
+        Ban::Gather,
+        Ban::Interact,
+        Ban::PickUp,
+    ]
 }
 
 fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) {
@@ -385,13 +428,20 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
             }
         }
     }
-    world.resource_mut::<Instances>().raise(
-        source.owner(),
-        EventKind::of::<Activated>(),
-        Some(actor),
-        Vec::new(),
-        |_| true,
-    );
+    if let AspectSource::Climb(_) = source {
+        for ban in kept_from_on_a_climb() {
+            traits::hold(world, actor, source, Trait::Ban(ban));
+        }
+    }
+    if let Some(owner) = source.owner() {
+        world.resource_mut::<Instances>().raise(
+            owner,
+            EventKind::of::<Activated>(),
+            Some(actor),
+            Vec::new(),
+            |_| true,
+        );
+    }
 }
 
 /// Makes the status `carried` describes active on `actor` as it was where the actor came from:
@@ -419,7 +469,7 @@ fn hold(
     let now = world.resource::<WallClock>().now;
     let scripts = world.resource::<Scripts>().clone();
     let mut cadences: Vec<Cadence> = Vec::new();
-    for procedure in scripts.of(source.row()) {
+    for procedure in source.scripts(&scripts) {
         for (_, event) in procedure.entry(EventKind::of::<Interval>()) {
             let Some(&Interval { seconds }) = event.downcast_ref::<Interval>() else {
                 continue;
@@ -491,13 +541,15 @@ fn deactivate(world: &mut World, actor: Entity, source: AspectSource) {
             sound(world, actor, heard);
         }
     }
-    world.resource_mut::<Instances>().raise(
-        source.owner(),
-        EventKind::of::<Deactivated>(),
-        Some(actor),
-        Vec::new(),
-        |_| true,
-    );
+    if let Some(owner) = source.owner() {
+        world.resource_mut::<Instances>().raise(
+            owner,
+            EventKind::of::<Deactivated>(),
+            Some(actor),
+            Vec::new(),
+            |_| true,
+        );
+    }
 }
 
 /// Plays a status's `during` sound, to be played again as it ends.
@@ -620,7 +672,7 @@ pub fn raise<E: EventDef>(
     let owners: Vec<Owner> = aspects
         .0
         .iter()
-        .map(|aspect| aspect.source.owner())
+        .filter_map(|aspect| aspect.source.owner())
         .collect();
     let kind = EventKind::of::<E>();
     let mut instances = world.resource_mut::<Instances>();

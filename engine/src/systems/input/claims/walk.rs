@@ -1,9 +1,8 @@
 use bevy::prelude::*;
 
-use crate::core::math::Pos;
 use crate::core::render::world::decal::GroundDecal;
 use crate::core::render::{self, Pointed};
-use crate::core::units::Meters;
+use crate::systems::area::StoreyPos;
 use crate::systems::input::claims::{Claimant, ClickClaim, Cursor};
 use crate::systems::input::map::{self, InputAction};
 use crate::systems::input::marks;
@@ -17,7 +16,7 @@ pub struct WalkClaimant;
 /// by the pointer never reaches its end and waits for the next ask.
 #[derive(Resource, Default)]
 struct WalkState {
-    last: Option<Pos<Meters>>,
+    last: Option<StoreyPos>,
 }
 
 impl Claimant for WalkClaimant {
@@ -27,7 +26,7 @@ impl Claimant for WalkClaimant {
         }
         let me = session::me(world)?;
         let point = movement::pointed_spot(world, me, pointed?)?;
-        walks_at(world, me, point).then_some(ClickClaim::Walk(point))
+        walks_at(world, me, point).then_some(ClickClaim::Walk(point.pos, point.storey))
     }
 
     fn drive(&self, world: &mut World, claim: Option<ClickClaim>, start: bool) {
@@ -35,7 +34,8 @@ impl Claimant for WalkClaimant {
             repeat(world);
             return;
         }
-        if let Some(ClickClaim::Walk(point)) = claim {
+        if let Some(ClickClaim::Walk(point, storey)) = claim {
+            let point = StoreyPos::new(point, storey);
             match movement::request_walk(world, point) {
                 Ok(()) => {
                     marks::walk_to(world, point);
@@ -47,7 +47,7 @@ impl Claimant for WalkClaimant {
     }
 
     fn cursor(&self, world: &mut World, claim: ClickClaim) -> Option<Cursor> {
-        let ClickClaim::Walk(point) = claim else {
+        let ClickClaim::Walk(point, _) = claim else {
             return None;
         };
         let shape = if area::warp_at(world, point).is_some() {
@@ -61,10 +61,10 @@ impl Claimant for WalkClaimant {
     }
 
     fn mark(&self, _world: &mut World, claim: ClickClaim) -> Option<GroundDecal> {
-        let ClickClaim::Walk(point) = claim else {
+        let ClickClaim::Walk(point, storey) = claim else {
             return None;
         };
-        Some(marks::hover_ring(point))
+        Some(marks::hover_ring(StoreyPos::new(point, storey)))
     }
 }
 
@@ -94,10 +94,10 @@ fn repeat(world: &mut World) {
 
 /// Whether the player's character `me` goes to `point` on what it walks, as far as the ground
 /// held round it tells: nowhere on ground still being worked out, which a frame can't wait for.
-fn walks_at(world: &World, me: Entity, point: Pos<Meters>) -> bool {
-    held_ground::held_around_me(world, point) && movement::walks_at(world, me, point)
+fn walks_at(world: &World, me: Entity, point: StoreyPos) -> bool {
+    held_ground::held_around_me(world, point.pos) && movement::walks_at(world, me, point)
 }
 
-fn stamp(world: &mut World, point: Pos<Meters>) {
+fn stamp(world: &mut World, point: StoreyPos) {
     world.get_resource_or_insert_with(WalkState::default).last = Some(point);
 }

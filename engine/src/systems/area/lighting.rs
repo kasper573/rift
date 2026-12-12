@@ -93,6 +93,19 @@ impl Grade {
         warmth: 0.0,
     };
 
+    /// The finish `share` of the way from this one to `other`.
+    pub fn toward(self, other: Grade, share: f32) -> Grade {
+        let mix = |from: f32, to: f32| from + (to - from) * share;
+        Grade {
+            color: self.color.toward(other.color, share),
+            strength: mix(self.strength, other.strength),
+            exposure: Stops(mix(self.exposure.0, other.exposure.0)),
+            saturation: mix(self.saturation, other.saturation),
+            contrast: mix(self.contrast, other.contrast),
+            warmth: mix(self.warmth, other.warmth),
+        }
+    }
+
     /// The finish the camera gives the picture.
     pub fn tone(&self) -> Tone {
         Tone {

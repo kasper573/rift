@@ -49,7 +49,7 @@ use bevy::tasks::futures::check_ready;
 use bevy::transform::TransformSystems;
 
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
-use super::lighting::DomeLook;
+use super::lighting::{DomeLook, Grade};
 use super::prop::PropDef;
 use super::prop_material::PropMaterialId;
 use super::rain::RainField;
@@ -62,8 +62,8 @@ use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
 use crate::core::ground::{Heightfield, LiquidMap, LiquidSurface, PaintMap, TileAt};
 use crate::core::jobs::Handoff;
-use crate::core::math::{Pos, Rect, Rng, Size};
-use crate::core::render::camera::WorldPicture;
+use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
+use crate::core::render::camera::{ShownStoreys, WorldPicture};
 use crate::core::render::origin::{OriginFrame, OriginMoved, RenderOrigin};
 use crate::core::render::present::AreaGrade;
 use crate::core::render::sample::FrameWork;
@@ -73,7 +73,7 @@ use crate::core::render::world::SIGHT_LENGTHS;
 use crate::core::render::world::air::FlatAir;
 use crate::core::render::world::backdrop::{BackdropMaterial, backdrop};
 use crate::core::render::world::clouds::{self, CLOUD_TILE, CloudCover, CloudDrift, CloudSheet};
-use crate::core::render::world::gpu::arena::PropArena;
+use crate::core::render::world::gpu::arena::{Housed, PropArena};
 use crate::core::render::world::gpu::clearing::{self, Clearing};
 use crate::core::render::world::gpu::clipmap::{ClipmapLayout, GroundClipmap, WINDOW_SAMPLES};
 use crate::core::render::world::gpu::draw::{GroundDraw, SheetOver};
@@ -153,6 +153,7 @@ impl Plugin for SceneryPlugin {
         app.add_plugins(ShownWeatherPlugin)
             .init_resource::<TakenDown>()
             .init_resource::<Streams>()
+            .init_resource::<ShownStoreys>()
             .init_resource::<PropKinds>()
             .add_systems(
                 Update,
@@ -169,6 +170,7 @@ impl Plugin for SceneryPlugin {
             )
             .add_systems(Update, report_standing.after(stream))
             .add_systems(Update, props::show_props.run_if(resource_exists::<Content>))
+            .add_systems(Update, props::lift_housed.after(stream))
             .add_systems(
                 PostUpdate,
                 props::clear_in_the_way
@@ -1417,13 +1419,9 @@ fn stream_lights(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
         .collect();
     let mut rng = Rng::fork_of(world);
     for index in near {
-        let entity = spawn_light(
-            world,
-            &streaming.heights,
-            &streaming.area.lights[index],
-            &mut rng,
-            root,
-        );
+        let light = &streaming.area.lights[index];
+        let housed = streaming.area.housing_at(light.at, light.height);
+        let entity = spawn_light(world, &streaming.heights, (light, housed), &mut rng, root);
         streaming.stood.lights.insert(index, entity);
     }
 }
@@ -1457,7 +1455,7 @@ fn stream_acting(world: &mut World, streaming: &mut Streaming, plan: &Plan, root
             &streaming.content,
             (&streaming.heights, &streaming.liquid),
             &streaming.area.snap_surfaces,
-            placed,
+            (placed, streaming.area.housing(placed)),
             root,
         );
         streaming.stood.acting.insert(index, entity);
@@ -1568,8 +1566,13 @@ pub fn light(
     let shone = lights_at(area, weather, daylight, look);
     let landed = shone.map(|lights| lights.landed(&air, ground, &look.sky));
     let elevation = shone.map(|lights| lights.sun.elevation);
+    let (ambient, grade) = world
+        .get_resource::<IndoorLight>()
+        .copied()
+        .unwrap_or_default()
+        .over(&area.lighting);
     let ambient = AmbientLight {
-        color: area.lighting.ambient.color(),
+        color: ambient.color(),
         brightness: look.light.ambient_nits
             * sky::ambient_at(daylight, elevation, clouds, water, look),
         ..default()
@@ -1688,7 +1691,7 @@ pub fn light(
             lay_heavens(world, &scenery, &heavens);
         }
     }
-    let mut tone = area.lighting.grade.tone();
+    let mut tone = grade.tone();
     if let Some(landed) = landed {
         tone.exposure.0 += sky::adaptation(daylight, landed.all(), look).0;
     }
@@ -2150,10 +2153,56 @@ pub fn shown_weather(climate: &Climate, weather: &Weather, flash: f32) -> ShownW
 }
 
 pub fn grade(lighting: &Lighting) -> AreaGrade {
-    let color = lighting.grade.color.color().to_linear();
+    tint(lighting.grade)
+}
+
+/// The tint `grade` lays over a picture.
+pub fn tint(grade: Grade) -> AreaGrade {
+    let color = grade.color.color().to_linear();
     AreaGrade {
         color: Vec3::new(color.red, color.green, color.blue),
-        strength: lighting.grade.strength,
+        strength: grade.strength,
+    }
+}
+
+/// The light inside the building a viewer stands in, as far as their view has taken it on: the
+/// ambient light and the finish of the lighting its style names for its inside, `share` of the
+/// way from the area's own. The sun and the sky stay the area's, which the building's roof and
+/// walls keep out.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct IndoorLight {
+    pub taken: Option<(Rgb, Grade)>,
+    pub share: f32,
+}
+
+impl IndoorLight {
+    /// The view a step nearer the light `inside` a building, or the area's own with none,
+    /// `step` of the way at the most.
+    pub fn nearer(self, inside: Option<&Lighting>, step: f32) -> IndoorLight {
+        match inside {
+            Some(lighting) => IndoorLight {
+                taken: Some((lighting.ambient, lighting.grade)),
+                share: (self.share + step).min(1.0),
+            },
+            None => {
+                let share = (self.share - step).max(0.0);
+                IndoorLight {
+                    taken: self.taken.filter(|_| share > 0.0),
+                    share,
+                }
+            }
+        }
+    }
+
+    /// The ambient light and the finish a view of an area lit by `lighting` is drawn in.
+    pub fn over(&self, lighting: &Lighting) -> (Rgb, Grade) {
+        match self.taken {
+            Some((ambient, grade)) => (
+                lighting.ambient.toward(ambient, self.share),
+                lighting.grade.toward(grade, self.share),
+            ),
+            None => (lighting.ambient, lighting.grade),
+        }
     }
 }
 
@@ -2372,7 +2421,7 @@ fn ground_layers(content: &Content, area: &Area) -> Vec<GroundLayer> {
 fn spawn_light(
     world: &mut World,
     heights: &Heightfield,
-    light: &PointLightDef,
+    (light, housed): (&PointLightDef, Housed),
     rng: &mut Rng,
     root: Entity,
 ) -> Entity {
@@ -2396,18 +2445,27 @@ fn spawn_light(
             .entity_mut(lamp)
             .insert((SkyLit(when.clone()), Opacity(0.0), Visibility::Hidden));
     }
+    if housed != Housed::NOWHERE {
+        world.entity_mut(lamp).insert(housed);
+    }
     lamp
 }
 
 /// A stood light that shines as much as its condition of the sky says.
 #[derive(Component)]
-struct SkyLit(SkyCondition);
+pub(super) struct SkyLit(SkyCondition);
 
-/// Lets every light that follows the sky shine as much as the sky has it now. One with none of
-/// it is not drawn at all.
-fn light_by_sky(now: Res<SkyNow>, mut lights: Query<(&SkyLit, &mut Opacity, &mut Visibility)>) {
-    for (lit, mut opacity, mut visibility) in &mut lights {
-        let share = now.share(Some(&lit.0));
+/// Lets every light that follows the sky shine as much as the sky has it now, and not at all
+/// on a storey lifted off the picture. One that shines none is not drawn at all.
+fn light_by_sky(
+    now: Res<SkyNow>,
+    shown: Res<ShownStoreys>,
+    mut lights: Query<(&SkyLit, Option<&Housed>, &mut Opacity, &mut Visibility)>,
+) {
+    let inside = shown.housed();
+    for (lit, housed, mut opacity, mut visibility) in &mut lights {
+        let lifted = housed.is_some_and(|housed| housed.lifted_from(inside));
+        let share = if lifted { 0.0 } else { now.share(Some(&lit.0)) };
         opacity.set_if_neq(Opacity(share));
         let shown = if share > 0.0 {
             Visibility::Inherited

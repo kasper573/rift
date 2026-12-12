@@ -4,12 +4,12 @@
 
 use bevy::prelude::*;
 
-use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::decal::{DecalLook, GroundDecal};
 use crate::core::time;
 use crate::core::units::{Meters, Seconds};
 use crate::systems::actor::Hitbox;
+use crate::systems::area::StoreyPos;
 use crate::systems::combat::{self, Relation};
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session;
@@ -42,9 +42,10 @@ pub fn plugin(app: &mut App) {
 pub struct HoverMark(pub Option<GroundDecal>);
 
 /// A dashed ring on the ground at `at`, as the pointer hovers over a place.
-pub fn hover_ring(at: Pos<Meters>) -> GroundDecal {
+pub fn hover_ring(at: StoreyPos) -> GroundDecal {
     GroundDecal {
-        at,
+        at: at.pos,
+        storey: at.storey,
         size: HOVER_SIZE,
         yaw: default(),
         look: DecalLook::Ring {
@@ -59,13 +60,14 @@ pub fn hover_ring(at: Pos<Meters>) -> GroundDecal {
 pub fn under(world: &World, actor: Entity, color: Color) -> Option<GroundDecal> {
     let at = world
         .get::<RenderPosition>(actor)
-        .map(|drawn| drawn.0)
-        .or_else(|| world.get::<Position>(actor).map(|position| position.pos))?;
+        .map(RenderPosition::stands)
+        .or_else(|| world.get::<Position>(actor).map(Position::stands))?;
     let radius = world
         .get::<Hitbox>(actor)
         .map_or(Meters(0.35), |hitbox| hitbox.0.radius);
     Some(GroundDecal {
-        at,
+        at: at.pos,
+        storey: at.storey,
         size: Meters(radius.0 * 2.0 + 0.3),
         yaw: default(),
         look: DecalLook::Ring {
@@ -77,7 +79,7 @@ pub fn under(world: &World, actor: Entity, color: Color) -> Option<GroundDecal> 
 }
 
 /// Lays the mark of a walk asked for to `at`, which fades as the walk sets off.
-pub fn walk_to(world: &mut World, at: Pos<Meters>) {
+pub fn walk_to(world: &mut World, at: StoreyPos) {
     let born = time::uptime(world);
     world.spawn((
         WalkMark { born },

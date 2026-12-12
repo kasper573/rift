@@ -149,6 +149,17 @@ impl Rgb {
         bevy::color::Color::srgb_u8(r, g, b)
     }
 
+    /// The colour `share` of the way from this one to `other`, as light blends.
+    pub fn toward(self, other: Rgb, share: f32) -> Rgb {
+        use bevy::color::Mix;
+        Rgb::nearest(
+            self.color()
+                .to_linear()
+                .mix(&other.color().to_linear(), share)
+                .into(),
+        )
+    }
+
     /// The colour nearest `color` that can be written so.
     pub fn nearest(color: bevy::color::Color) -> Rgb {
         let color = color.to_srgba();

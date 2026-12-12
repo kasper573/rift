@@ -13,8 +13,9 @@ use bevy::window::PrimaryWindow;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::arena::Housed;
 use crate::core::render::Look;
-use crate::core::render::camera::{CameraRig, WorldCamera};
+use crate::core::render::camera::{CameraRig, ShownStoreys, WorldCamera};
 use crate::core::units::{Meters, Seconds};
 
 /// The clearing of the frame: none while no camera follows anyone on screen.
@@ -46,13 +47,15 @@ pub struct ClearingLook {
 
 /// What the frame clears, as `camera` sees it: what comes between its eye and the subject, the
 /// subject's middle `target` and how far it reaches up and down from there `span`; for a body
-/// framed whole, `everything` in the way, whether its prop fades or not.
+/// framed whole, `everything` in the way, whether its prop fades or not; and of the building the
+/// subject stands `inside`, all that lies over the storey the subject is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClearingAim {
     pub camera: Entity,
     pub target: Vec3,
     pub span: Vec3,
     pub everything: bool,
+    pub inside: Housed,
     /// How far a fade moves this frame, as a share of the way from whole to cleared.
     pub step: f32,
     /// How far round the subject a surface in the way of it clears.
@@ -66,7 +69,7 @@ pub(crate) fn aim_clearing(
     time: Res<Time>,
     rig: Option<Res<CameraRig>>,
     look: Option<Res<Look>>,
-    framed: Res<FramedWhole>,
+    (framed, shown): (Res<FramedWhole>, Res<ShownStoreys>),
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<Entity, With<WorldCamera>>,
 ) {
@@ -89,6 +92,7 @@ pub(crate) fn aim_clearing(
             target,
             span,
             everything: body.is_some(),
+            inside: shown.housed(),
             step: time.delta_secs() / look.clearing.fades.0.max(f32::EPSILON),
             radius: look.clearing.radius,
         })

@@ -177,6 +177,7 @@ impl Badge {
             AreaModuleKind::Floor => ('F', ink::INK2),
             AreaModuleKind::Wall => ('|', ink::INK2),
             AreaModuleKind::Way => ('=', ink::OCHRE),
+            AreaModuleKind::Climb => ('#', ink::INK2),
         };
         Badge { letter, color }
     }

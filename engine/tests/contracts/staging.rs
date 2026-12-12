@@ -1,7 +1,7 @@
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::time::{DayClock, TimeCourse, WallClock, WeatherClock};
-use engine::core::units::{HourOfDay, MeterPos, Meters};
+use engine::core::units::{HourOfDay, MeterPos, Meters, Storey};
 use engine::systems::area::AreaDef;
 use engine::systems::area::Place;
 use engine::systems::combat::{self, AttackRequest};
@@ -26,7 +26,15 @@ fn a_bench_stages_what_a_test_character_does_through_its_own_requests_or_is_told
     let raider = sim.npc("raider");
 
     let walk_to = SPAWN + engine::core::math::Offset::new(0.0, 3.0);
-    stage(&mut sim.world, conn, Staging::Walk { to: walk_to }).expect("a walk");
+    stage(
+        &mut sim.world,
+        conn,
+        Staging::Walk {
+            to: walk_to,
+            storey: Storey::GROUND,
+        },
+    )
+    .expect("a walk");
     assert!(sim.run_until(10.0, |world| {
         position(world, player).is_some_and(|at| at.distance(walk_to) < Meters(0.1))
     }));
@@ -37,7 +45,7 @@ fn a_bench_stages_what_a_test_character_does_through_its_own_requests_or_is_told
         &mut sim.world,
         conn,
         Staging::Place {
-            place: Place { area, at: away },
+            place: Place::ground(area, away),
         },
     )
     .expect("a place");
@@ -65,7 +73,15 @@ fn a_bench_stages_what_a_test_character_does_through_its_own_requests_or_is_told
 
     let off_the_ground = Pos::new(100.0, 100.0);
     assert!(
-        stage(&mut sim.world, conn, Staging::Walk { to: off_the_ground }).is_err(),
+        stage(
+            &mut sim.world,
+            conn,
+            Staging::Walk {
+                to: off_the_ground,
+                storey: Storey::GROUND
+            }
+        )
+        .is_err(),
         "a bench is told there is no walk off the ground"
     );
     engine::systems::npc::despawn(&mut sim.world, raider);

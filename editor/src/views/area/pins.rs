@@ -113,7 +113,7 @@ pub(crate) struct PickedPlace {
 impl PickedPlace {
     pub fn at(content: &Content, area: AreaId, ground: Pos<Meters>, fine: bool) -> PickedPlace {
         let at = crate::views::snap(ground, fine);
-        let verdict = check_place(content, Place { area, at });
+        let verdict = check_place(content, Place::ground(area, at));
         PickedPlace { at, verdict }
     }
 
@@ -149,7 +149,7 @@ fn commit_pick(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
         at.x, at.y
     ));
     if let Err(error) = edit.update_at(project, &file, &pointer, |place: &mut Option<Place>| {
-        *place = Some(Place { area, at });
+        *place = Some(Place::ground(area, at));
     }) {
         editor.toast(error);
         editor.pick = None;
@@ -272,7 +272,7 @@ pub(crate) fn set_spawn(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
         return;
     };
     let mut settings = (*settings).clone();
-    settings.initial_spawn = Place { area, at };
+    settings.initial_spawn = Place::ground(area, at);
     let mut edit = ContentEdit::new(format!(
         "Set the initial spawn to {area_key} {}, {}",
         at.x, at.y

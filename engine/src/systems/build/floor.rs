@@ -6,11 +6,11 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::laid::{LaidBuilder, LaidLine, LaidOn, LaidWork, SUNK, WallStation, stand_along};
-use super::{FloorDef, FloorId, FloorLook};
+use super::{FloorDef, FloorId, FloorLook, HIGHEST_STOREY};
 use crate::core::content::{Content, RowCheck, serial};
-use crate::core::ground::{Deck, Groundwork, Heightfield, LaysGroundwork, TileKey};
+use crate::core::ground::{Deck, Groundwork, Heightfield, LaysGroundwork, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect};
-use crate::core::units::Meters;
+use crate::core::units::{Meters, Storey};
 use crate::systems::area::sixteenth;
 use crate::systems::area::terrain::{SurfaceId, TerrainId};
 
@@ -29,6 +29,10 @@ pub struct Floor {
     )]
     pub outline: Vec<Pos<Meters>>,
     pub height: Meters,
+    /// The storey it is walked on: the ground's, or one over it, as a balcony, a wall-walk and
+    /// the top of a tower are.
+    #[serde(default, skip_serializing_if = "Storey::is_ground")]
+    pub storey: Storey,
 }
 
 impl Floor {
@@ -40,6 +44,25 @@ impl Floor {
             MAX_FLOOR_CORNERS,
             "corners",
         );
+        cx.range(
+            format!("{pointer}/storey"),
+            self.storey.0,
+            0,
+            HIGHEST_STOREY.0,
+            "storeys over the ground",
+        );
+    }
+
+    /// What is wrong with the floor by the kind it names: the ground laid over the ground.
+    pub fn check_made(&self, content: &Content, pointer: &str, cx: &mut RowCheck) {
+        if !self.storey.is_ground() && self.terrain(content).is_some() {
+            cx.error(
+                format!("{pointer}/floor"),
+                "a floor of ground above the ground",
+                self.floor.path(content),
+                "a floor whose look is a slab",
+            );
+        }
     }
 
     /// The middle of the box round it.
@@ -59,10 +82,28 @@ impl Floor {
     /// is the ground.
     pub fn deck(&self, content: &Content) -> Option<(Deck, SurfaceId)> {
         match self.floor.get(content).look {
-            FloorLook::Slab { surface, .. } => {
+            FloorLook::Slab { surface, .. } if self.storey.is_ground() => {
                 Some((Deck::level(self.outline.clone(), self.height), surface))
             }
-            FloorLook::Ground { .. } => None,
+            _ => None,
+        }
+    }
+
+    /// What a body of its storey stands on inside it and what a step on it sounds like, for a
+    /// slab laid over the ground's storey: open to the sky, with no well in it yet.
+    pub fn upper(&self, content: &Content) -> Option<(UpperFloor, SurfaceId)> {
+        match self.floor.get(content).look {
+            FloorLook::Slab { surface, .. } if !self.storey.is_ground() => Some((
+                UpperFloor {
+                    storey: self.storey,
+                    outline: self.outline.clone(),
+                    height: self.height,
+                    wells: Vec::new(),
+                    under: None,
+                },
+                surface,
+            )),
+            _ => None,
         }
     }
 
@@ -216,13 +257,13 @@ impl LaysGroundwork for Floor {
     fn groundwork(&self, content: &Content, _sculpted: &Heightfield) -> Vec<Groundwork> {
         let def = self.floor.get(content);
         match def.look {
-            FloorLook::Ground { .. } => vec![Groundwork::Level {
+            FloorLook::Ground { .. } if self.storey.is_ground() => vec![Groundwork::Level {
                 outline: self.outline.clone(),
                 height: self.height,
                 skirt: def.skirt,
                 drops: true,
             }],
-            FloorLook::Slab { .. } => Vec::new(),
+            _ => Vec::new(),
         }
     }
 }

@@ -6,11 +6,11 @@ use bevy_time::Time;
 use rayon::prelude::*;
 
 use crate::core::content::Content;
-use crate::core::math::{Offset, Pos};
+use crate::core::math::Offset;
 use crate::core::par;
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::{Meters, Seconds};
-use crate::systems::area::{self, AreaTag};
+use crate::systems::area::{self, AreaTag, StoreyPos};
 use crate::systems::movement::{self, Position};
 use crate::systems::npc::Npc;
 use crate::systems::player::PlayedBy;
@@ -44,11 +44,11 @@ impl Planner for Immerse {
     fn plan(&mut self, world: &World) {
         let content = world.resource::<Content>();
         let passed = Seconds(world.resource::<Time>().delta_secs());
-        let bodies: Vec<(Entity, Pos<Meters>, &area::Area)> = self
+        let bodies: Vec<(Entity, StoreyPos, &area::Area)> = self
             .bodies
             .query(world)
             .iter()
-            .map(|(body, at, tag)| (body, at.pos, area::load(content, tag.area)))
+            .map(|(body, at, tag)| (body, at.stands(), area::load(content, tag.area)))
             .filter(|(_, _, area)| area.liquids_act())
             .collect();
         self.soaked = bodies
@@ -58,7 +58,8 @@ impl Planner for Immerse {
                 if !movement::afoot(world, body) {
                     return None;
                 }
-                let lying = area.immersed(content, at)?;
+                let lying = area.immersed_on(content, at)?;
+                let at = at.pos;
                 let liquid = lying.liquid.get(content);
                 let carries: Vec<(StatusEffectId, Seconds)> = liquid
                     .carries

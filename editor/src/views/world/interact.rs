@@ -342,7 +342,7 @@ fn card_menu(editor: &mut Editor, ui: &mut Ui, map: &OpenWorldMap, hit: &MapGrou
         return;
     };
     let cell = snap(hit.at, false);
-    let place = Place { area: id, at: cell };
+    let place = Place::ground(id, cell);
     if area::load(&map.content, id).walk().walkable(cell) {
         let character = play::current_character(editor).unwrap_or_else(|| "…".to_owned());
         if ui
@@ -577,13 +577,7 @@ fn keys(
             .walk()
             .walkable(snap(hit.at, false))
     {
-        play::start(
-            editor,
-            Some(Place {
-                area: id,
-                at: snap(hit.at, false),
-            }),
-        );
+        play::start(editor, Some(Place::ground(id, snap(hit.at, false))));
     }
     if keys.escape && editor.views.world.drag.take().is_none() {
         editor.views.world.route_from = None;

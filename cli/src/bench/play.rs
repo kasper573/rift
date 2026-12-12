@@ -6,7 +6,7 @@ use bevy_ecs::prelude::*;
 use engine::core::chunk::ChunkIndex;
 use engine::core::content::Content;
 use engine::core::math::{Pos, Size};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::units::{MeterPos, Meters, Storey};
 use engine::systems::area::AreaId;
 use engine::systems::area::Place;
 use engine::systems::dialogue::{Conversation, ConversationRequest};
@@ -230,6 +230,7 @@ fn walk(world: &mut World, conn: Entity, player: Entity, round: usize, size: Siz
         conn,
         MoveRequest {
             pos: to,
+            storey: Storey::GROUND,
             seq: MoveSeq(round as u32),
         },
     );

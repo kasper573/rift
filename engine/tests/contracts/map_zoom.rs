@@ -18,7 +18,7 @@ use engine::core::render::CameraRig;
 use engine::core::render::world::WorldScenePlugin;
 use engine::core::render::world::gpu::impostor::ImpostorStore;
 use engine::core::text::KeyNames;
-use engine::core::units::Meters;
+use engine::core::units::{Meters, Storey};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::core::work::Work;
 use engine::systems::area::scenery::{PropKinds, SceneryPlugin};
@@ -370,7 +370,9 @@ fn map_reads(
     let area = content
         .by_path::<AreaDef>(&path("area", "land"))
         .expect("the land");
-    let me = world.spawn((AreaTag { area }, RenderPosition(at))).id();
+    let me = world
+        .spawn((AreaTag { area }, RenderPosition(at, Storey::GROUND)))
+        .id();
     world.insert_resource(MyCharacter(Some(me)));
     world.insert_resource(CameraRig::new(testkit::look().camera));
     world.insert_resource(KeyNames::default());

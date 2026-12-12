@@ -10,8 +10,7 @@ use engine::core::script::ScriptDef;
 use engine::core::script::node::Node;
 use engine::systems::actor::playing::Animate;
 use engine::systems::actor::skeleton::{GestureName, MAX_JOINTS, MoveName, SkeletonDef};
-use engine::systems::actor::{Action, MaterialDef, ModelDef, ModelPartDef, Motion};
-use engine::systems::mount::{self, MountDef};
+use engine::systems::actor::{self, Action, MaterialDef, ModelDef, ModelPartDef, Motion};
 use strum::VariantArray;
 use ui::egui::Ui;
 use ui::{form, panel, theme, words};
@@ -137,7 +136,7 @@ fn rig(ui: &mut Ui, key: &str, def: &SkeletonDef, rigging: &Rigging, content: Op
             ),
         },
     );
-    let lacking = def.unfinished(&sat_moves(Some(content)));
+    let lacking = def.unfinished(&repeated_moves(Some(content)));
     if !lacking.is_empty() {
         ui.add_space(4.0);
         ui.label(theme::muted("no body can wear it yet: it"));
@@ -235,10 +234,10 @@ fn sets(
             Action::VARIANTS.len()
         ),
     );
-    let sat = sat_moves(content);
+    let repeated = repeated_moves(content);
     let lacking: BTreeSet<String> = def
         .sets()
-        .flat_map(|(_, set)| set.hits(&sat).map(|(_, clip)| clip.clip().clone()))
+        .flat_map(|(_, set)| set.hits(&repeated).map(|(_, clip)| clip.clip().clone()))
         .filter(|clip| !def.cues_of(clip).iter().any(|cue| cue.apex))
         .filter(|clip| rigging.playable(clip).is_some())
         .map(|clip| clip.shown())
@@ -278,11 +277,9 @@ fn sets(
     );
 }
 
-/// The moves the game's mounts are ridden with, which land nowhere and so need no apex.
-fn sat_moves(content: Option<&Content>) -> BTreeSet<MoveName> {
-    content.map_or_else(BTreeSet::new, |content| {
-        mount::sat_moves(content.table::<MountDef>().rows())
-    })
+/// The moves the game has a body make over and over, which land nowhere and so need no apex.
+fn repeated_moves(content: Option<&Content>) -> BTreeSet<MoveName> {
+    content.map_or_else(BTreeSet::new, actor::model::repeated_in)
 }
 
 /// Every move a script asks an animate node to play, with the script's path, as its file reads.

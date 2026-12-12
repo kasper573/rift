@@ -16,6 +16,7 @@ use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::ground::{Deck, Heightfield, LiquidSurface, StoodOn, TileKey};
 use crate::core::math::{Offset, Pos};
+use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::PropPlacement;
 use crate::systems::area::prop_material::PropMaterialId;
@@ -296,6 +297,7 @@ impl LaidBuilder {
             at: self.origin,
             yaw: Degrees(0.0),
             foot: Meters(self.foot),
+            housed: Housed::NOWHERE,
         })
     }
 
@@ -714,7 +716,7 @@ fn post(
 
 /// Steps `width` across from `foot`, `low` high, to `top`, `high` high: so many treads, a
 /// riser before each and one more up to the top, closed down both sides.
-fn flight(
+pub(super) fn flight(
     mesher: &mut Mesher,
     material: PropMaterialId,
     (tile, width): (f32, f32),

@@ -579,10 +579,7 @@ impl AreaInstances {
             (!instance.over && member.place == RosterPlace::Away).then_some((instance, member))
         })?;
         let at = member.stood.unwrap_or(instance.entrance.at);
-        let place = Place {
-            area: instance.area,
-            at,
-        };
+        let place = Place::ground(instance.area, at);
         Some((AreaInstanceWorld::of(instance), place))
     }
 
@@ -1155,7 +1152,7 @@ fn step_in(world: &mut World, character: Entity, to: Place, run: AreaInstanceWor
         world
             .entity_mut(character)
             .insert(player::SpawnPoint(to.at));
-        area::warp::land(world, character, to.at);
+        area::warp::land(world, character, to.stands());
     } else {
         area::warp::cross(world, character, to, Some(run));
     }

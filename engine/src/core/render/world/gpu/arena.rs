@@ -434,10 +434,38 @@ impl<K: Eq + Hash> ModelSlabs<K> {
     }
 }
 
+/// The part of a building something is or stands in: the building by its place among its area's,
+/// and the storey, its roof counting as the storey over its highest. A view from inside a
+/// building lifts off what of that building lies over its viewer.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Housed(u32);
+
+impl Housed {
+    /// What no view lifts off: all that stands under the open sky.
+    pub const NOWHERE: Housed = Housed(0);
+
+    pub fn on(building: u32, storey: u8) -> Housed {
+        Housed((building + 1) << 8 | u32::from(storey))
+    }
+
+    /// The part as the shaders read it: the building's place and one in the upper bits, none
+    /// for no building, and the storey in the lowest eight.
+    pub fn bits(self) -> u32 {
+        self.0
+    }
+
+    /// Whether a view whose viewer stands in the part `inside` lifts it off: a part of the same
+    /// building, over the viewer's storey.
+    pub fn lifted_from(self, inside: Housed) -> bool {
+        inside != Housed::NOWHERE && self.0 >> 8 == inside.0 >> 8 && self.0 & 0xff > inside.0 & 0xff
+    }
+}
+
 /// A prop standing in the world as the arenas hold it: where it stands, east and south of its
 /// chunk's anchor and at its height, its turn about the up axis and its size, the prop it is by
-/// its place among the content's props, a seed of its own, and how far its up axis leans east and
-/// south once turned, as a prop lying along a slope does.
+/// its place among the content's props, a seed of its own, how far its up axis leans east and
+/// south once turned, as a prop lying along a slope does, and the part of a building it is or
+/// stands in.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct InstanceRecord {
     pub position: [f32; 3],
@@ -446,6 +474,7 @@ pub struct InstanceRecord {
     pub prop: u32,
     pub seed: u32,
     pub lean: [f32; 2],
+    pub housed: Housed,
 }
 
 impl InstanceRecord {
@@ -464,6 +493,7 @@ impl InstanceRecord {
             seed: self.seed,
             anchor,
             lean: lean[0] | lean[1] << 16,
+            housed: self.housed.bits(),
         }
     }
 }
@@ -479,6 +509,7 @@ pub struct SlabRecord {
     seed: u32,
     anchor: u32,
     lean: u32,
+    housed: u32,
 }
 
 /// Where one scenery's prop instances lie in its arena's slab, chunk by chunk, each chunk by a key

@@ -5,17 +5,20 @@ use bevy::prelude::*;
 use bevy::shape::{Aabb3d, RayCast3d};
 use bevy::world_serialization::WorldAssetRoot;
 
+use super::SkyLit;
 use crate::core::assets;
 use crate::core::content::gltf::GltfInfo;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, FileHashes, ImageRef};
 use crate::core::ground::{Heightfield, LiquidSurface};
-use crate::core::render::RenderOrigin;
 use crate::core::render::video::{PropDetail, VideoPreferences};
+use crate::core::render::world::gpu::arena::Housed;
 use crate::core::render::world::gpu::clearing::{ClearedAway, Clearing, ClearingAim};
 use crate::core::render::world::material::{
     LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture,
 };
+use crate::core::render::world::opacity::Opacity;
+use crate::core::render::{RenderOrigin, ShownStoreys};
 use crate::core::units::Meters;
 use crate::core::vfx::render::{self as vfx_render, DrawnElsewhere, SiteExtent};
 use crate::core::vfx::standing::StandingVfx;
@@ -111,13 +114,14 @@ pub(super) fn clear_in_the_way(
 
 /// Stands, under `root`, what a placed prop acts through of its own accord: the prop's place
 /// and size and each point of its model its vfx name, where the model has it, for its vfx to
-/// play on, and where it sends ripples over the liquid, the spot they spread from.
+/// play on, and where it sends ripples over the liquid, the spot they spread from. It stands in
+/// the part of a building `housed` tells.
 pub(super) fn stand_acting(
     world: &mut World,
     content: &Content,
     ground: (&Heightfield, &LiquidSurface),
     surfaces: &SnapSurfaces,
-    placed: &PropPlacement,
+    (placed, housed): (&PropPlacement, Housed),
     root: Entity,
 ) -> Entity {
     let def = placed.prop.get(content);
@@ -139,6 +143,7 @@ pub(super) fn stand_acting(
             Visibility::default(),
             extent,
             StandingVfx::default(),
+            housed,
             ChildOf(root),
         ))
         .id();
@@ -291,6 +296,23 @@ pub(super) fn play_by_sky(now: Res<SkyNow>, mut shown: Query<(&SkyEffects, &mut 
         let plays = PropEffect::playing(&effects.0, &now);
         if standing.plays != plays {
             standing.plays = plays;
+        }
+    }
+}
+
+/// Shows nothing of what stands in a building over the storey the viewer inside it is on, as
+/// the picture leaves out the storey it stands on. A light that follows the sky is dimmed by
+/// what lets it shine.
+pub(super) fn lift_housed(
+    shown: Res<ShownStoreys>,
+    housed: Query<(Entity, &Housed, Option<&Opacity>), Without<SkyLit>>,
+    mut commands: Commands,
+) {
+    let inside = shown.housed();
+    for (entity, housed, opacity) in &housed {
+        let wanted = if housed.lifted_from(inside) { 0.0 } else { 1.0 };
+        if opacity.map_or(1.0, |opacity| opacity.0) != wanted {
+            commands.entity(entity).try_insert(Opacity(wanted));
         }
     }
 }

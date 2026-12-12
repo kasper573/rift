@@ -10,7 +10,7 @@ use engine::core::audio::soundscape::SoundscapeShape;
 use engine::core::content::{FolderReader, Nearby};
 use engine::core::math::{Offset, Pos, Rect, Rgb, Size};
 use engine::core::script::ScriptModule;
-use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds};
+use engine::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use engine::systems::actor::Pose;
 use engine::systems::area::blueprint::Placement;
 use engine::systems::area::lighting::PointLightDef;
@@ -21,7 +21,7 @@ use engine::systems::area::{
     AreaModule, AreaModuleKind, FogBank, Resident, SafeZone, SoundChannel, SoundscapeDef,
 };
 use engine::systems::area::{CharacterPlace, Overlook, Place};
-use engine::systems::build::{Building, Floor, Lattice, WallRun};
+use engine::systems::build::{Building, Climb, Floor, Lattice, WallRun};
 use engine::systems::habitat::{Habitat, HabitatShare};
 use engine::systems::liquid::LiquidLaid;
 use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
@@ -305,10 +305,7 @@ pub(super) fn show_add_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, fr
     match action {
         MenuAction::PlayHere => {
             if let Some(area) = frame.area_id() {
-                let place = Place {
-                    area,
-                    at: crate::views::snap(ground, false),
-                };
+                let place = Place::ground(area, crate::views::snap(ground, false));
                 play::start(editor, Some(place));
             }
         }
@@ -465,6 +462,7 @@ pub fn module_template(
         AreaModuleKind::Resident => AreaModule::Resident(Resident {
             npc: reader.id_of(named).ok_or_else(unnamed)?,
             at: at.ok_or_else(placed)?,
+            storey: Storey::GROUND,
             facing: Degrees::default(),
             pose: Pose::Idle,
             shown: None,
@@ -537,6 +535,7 @@ pub fn module_template(
                     Pos::new(rect.min_x(), rect.max_y()),
                 ],
                 height: Meters(0.0),
+                storey: Storey::GROUND,
             })
         }
         AreaModuleKind::Wall => {
@@ -552,6 +551,16 @@ pub fn module_template(
                 way: reader.id_of(named).ok_or_else(unnamed)?,
                 points: vec![rect.origin, Pos::new(rect.max_x(), rect.min_y())],
                 width: None,
+            })
+        }
+        AreaModuleKind::Climb => {
+            let foot = at.ok_or_else(placed)?;
+            AreaModule::Climb(Climb {
+                climb: reader.id_of(named).ok_or_else(unnamed)?,
+                foot,
+                top: foot + Offset::new(0.0, -2.0),
+                from: Storey::GROUND,
+                to: Storey::GROUND,
             })
         }
         AreaModuleKind::Liquid => AreaModule::Liquid(LiquidLaid::Body {

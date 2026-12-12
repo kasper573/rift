@@ -1,6 +1,6 @@
 use bevy_ecs::prelude::*;
 use engine::core::math::Pos;
-use engine::core::units::{MeterPos, Meters};
+use engine::core::units::{MeterPos, Meters, Storey};
 use engine::systems::area::{self, AreaDef, Wild};
 use engine::systems::combat::{self, AttackRequest};
 use engine::systems::held_ground;
@@ -76,6 +76,7 @@ fn a_wild_monster_gives_up_a_player_who_reaches_a_safe_zone_and_a_summoned_one_f
         conn,
         MoveRequest {
             pos: REFUGE,
+            storey: Storey::GROUND,
             seq: MoveSeq(1),
         },
     );

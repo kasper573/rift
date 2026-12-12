@@ -39,6 +39,7 @@ use engine::systems::actor::rigging::BuiltSkeleton;
 use engine::systems::actor::skeleton::Cue;
 use engine::systems::actor::stance::{HandIndex, StanceId};
 use engine::systems::actor::{Action, Pose};
+use engine::systems::area::StoreyPos;
 use engine::systems::area::prop::PropId;
 use engine::systems::area::render::view_reach;
 use engine::systems::area::scenery::ShapedGround;
@@ -718,6 +719,7 @@ fn sound(world: &mut World, area: &Area, cast: &[StandingActor]) {
     for standing in cast {
         let crossed: Vec<&Cue> = standing.crossed.iter().collect();
         let at = standing.place.at;
+        let at = StoreyPos::ground(at);
         let (sounds, _) = render::cue_sounds(&crossed, None, Some(area), at);
         for sound in sounds {
             playback::play(

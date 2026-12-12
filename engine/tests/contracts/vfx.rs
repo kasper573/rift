@@ -5,7 +5,7 @@ use bevy_ecs::prelude::*;
 use engine::core::geometry::{PlacedShape, Shape};
 use engine::core::math::{Offset, Pos, Rgba};
 use engine::core::time::UnixMillis;
-use engine::core::units::{Degrees, Meters, Radians};
+use engine::core::units::{Degrees, Meters, Radians, Storey};
 use engine::core::vfx::sheet::VfxSheet;
 use engine::core::vfx::{
     ColorFill, ParamValue, PathStop, SiteKind, VfxColor, VfxDef, VfxInstance, VfxParams, VfxPart,
@@ -229,6 +229,7 @@ fn an_instance_arrives_as_the_server_sent_it_whatever_its_parameters_and_site() 
         heading: Some(Radians(0.25)),
         started: UnixMillis(1_000),
         until: Some(UnixMillis(2_500)),
+        storey: Storey(1),
     };
     let on_an_area = VfxInstance {
         vfx: sim.id("swoosh"),

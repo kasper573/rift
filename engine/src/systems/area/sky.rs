@@ -197,6 +197,21 @@ impl SkyNow {
     }
 }
 
+/// The sky over a world, as what stands open or shut under a condition of it asks about it.
+#[derive(Clone, Copy)]
+pub struct SkyOver<'a>(&'a World);
+
+impl<'a> SkyOver<'a> {
+    pub fn of(world: &'a World) -> SkyOver<'a> {
+        SkyOver(world)
+    }
+
+    /// Whether the sky holds more than half of `when`.
+    pub fn holds(self, when: &SkyCondition) -> bool {
+        share(self.0, Some(when)) > 0.5
+    }
+}
+
 /// How much of what follows `when` is there in `world` now: as answered for all that follow it
 /// where the world's sky has been, else asked of the world.
 pub fn share(world: &World, when: Option<&SkyCondition>) -> f32 {

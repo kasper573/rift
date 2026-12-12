@@ -27,12 +27,12 @@ use crate::core::math::Pos;
 use crate::core::script::{OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts};
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
-use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::units::{MeterPos, Meters, Seconds, Storey};
 use crate::systems::actor::model::{ActorModel, ModelId};
 use crate::systems::actor::skeleton::{self, Declared, JointName, MoveName, SkeletonDef};
 use crate::systems::actor::{Appearance, Hitbox, playing};
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaId, AreaTag, AreaWalk};
+use crate::systems::area::{self, AreaId, AreaTag, AreaWalk, StoreyPos};
 use crate::systems::history::HistoryTopic;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement;
@@ -45,8 +45,8 @@ use crate::systems::status::aspect;
 messages! {
     /// What the game says of mounts.
     pub struct MountMessages {
-        /// What a player is told calling a mount where the area bars its kind, or arriving on foot
-        /// through a warp into one.
+        /// What a player is told calling a mount where the area, or the building they stand in,
+        /// bars its kind, or arriving on foot in one.
         barred_here,
         /// What a player is told calling a mount that floats at a spot where nothing floats it.
         no_liquid_in_reach,
@@ -313,14 +313,27 @@ pub fn draughts(content: &Content) -> Vec<Meters> {
 
 /// Where a mount that travels as `travels` goes in `area`: none in an area that bars its kind.
 pub fn walk_in(content: &Content, area: AreaId, travels: Travels) -> Option<AreaWalk<'_>> {
+    walk_on(content, area, travels, Storey::GROUND)
+}
+
+/// Where a mount that travels as `travels` goes on `storey` of `area`: one that goes over the
+/// ground over that storey's floors, and one the air or the liquid carries on the ground's
+/// storey alone.
+fn walk_on(
+    content: &Content,
+    area: AreaId,
+    travels: Travels,
+    storey: Storey,
+) -> Option<AreaWalk<'_>> {
     if !welcome_in(content, area, travels) {
         return None;
     }
     let area = area::load(content, area);
     match travels {
-        Travels::Riding => Some(area.walk()),
-        Travels::Flying { .. } => Some(area.walk_for(false, true)),
-        Travels::Floating { draught } => area.afloat(draught),
+        Travels::Riding => Some(area.walk_on(storey, false)),
+        Travels::Flying { .. } if storey.is_ground() => Some(area.walk_for(false, true)),
+        Travels::Floating { draught } if storey.is_ground() => area.afloat(draught),
+        Travels::Flying { .. } | Travels::Floating { .. } => None,
     }
 }
 
@@ -396,7 +409,8 @@ pub fn uncallable(world: &World, caster: Entity, mount: MountId, aim: CastAim) -
 }
 
 /// Why `caster` may call no `mount` where they are, wherever they would call it to, in the
-/// game's words: they already ride, or their area bars mounts of its kind.
+/// game's words: they already ride, or their area or the building they stand in bars mounts of
+/// its kind.
 fn unwelcome(world: &World, caster: Entity, mount: MountId) -> Option<LineText> {
     let content = world.resource::<Content>();
     let words = &messages::of(world.resource::<Content>()).mount;
@@ -404,9 +418,7 @@ fn unwelcome(world: &World, caster: Entity, mount: MountId) -> Option<LineText> 
         return Some(words.step_off_first().into());
     }
     let travels = mount.get(content).travels;
-    let welcome = world
-        .get::<AreaTag>(caster)
-        .is_some_and(|tag| welcome_in(content, tag.area, travels));
+    let welcome = standing(world, caster).is_some_and(|place| welcome_at(content, place, travels));
     (!welcome).then(|| words.barred_here().into())
 }
 
@@ -461,22 +473,28 @@ pub fn landing(
     ) else {
         return Err(refusal());
     };
-    let ground = area::load(content, tag.area).walk();
+    let storey = movement::storey(world, rider);
+    let area = area::load(content, tag.area);
+    let ground = area.walk_on(storey, false);
     let toward = at.unwrap_or(from);
     if at.is_some_and(|at| !ground.walkable(at)) || ground.nearest(toward).is_none() {
         return Err(refusal());
     }
+    let toward = StoreyPos::new(toward, storey);
     let spot = movement::place_beside(world, tag.area, &ground, toward);
-    if from.distance(spot) > riding.mount.get(content).reach {
+    // What flies or floats comes down through no roof and no floor.
+    let covered = lifted(content, world, rider) && area.covered(spot);
+    if covered || from.distance(spot) > riding.mount.get(content).reach {
         return Err(refusal());
     }
     Ok(spot)
 }
 
-/// Whether a rider of a mount that travels as `travels` stays on it arriving at `place`: the area
-/// must allow its kind, and the spot must be one it travels over. Every warp asks this.
+/// Whether a rider of a mount that travels as `travels` stays on it arriving at `place`: the
+/// area and the building the spot lies in must allow its kind, and the spot must be one it
+/// travels over. Every warp asks this.
 pub fn carried_to(content: &Content, place: Place, travels: Travels) -> bool {
-    welcome_in(content, place.area, travels) && rides_at(content, place.area, travels, place.at)
+    welcome_at(content, place, travels) && rides_at(content, place, travels)
 }
 
 /// What a rider takes through a warp into another world, to ride on once they arrive.
@@ -505,7 +523,7 @@ pub fn arrive(world: &mut World, rider: Entity, ride: CrossingRide) {
         seat(world, rider, Riding { mount: ride.mount });
     } else {
         movement::hop_beside(world, rider, place.at);
-        tell_on_foot(world, rider, ride.mount, place.area);
+        tell_on_foot(world, rider, ride.mount, place);
     }
 }
 
@@ -522,24 +540,24 @@ pub fn warping(world: &mut World, actor: Entity, to: Place) {
     let content = world.resource::<Content>().clone();
     if !welcome_in(&content, to.area, riding.mount.get(&content).travels) {
         unseat(world, actor);
-        tell_on_foot(world, actor, riding.mount, to.area);
+        tell_on_foot(world, actor, riding.mount, to);
     }
 }
 
 /// Takes `rider` off their mount as they are put down at `at` within this world, its ground
 /// held, should it not be at that spot, telling them why.
-pub fn put_down(world: &mut World, rider: Entity, at: Pos<Meters>) {
+pub fn put_down(world: &mut World, rider: Entity, at: StoreyPos) {
     let Some(riding) = world.get::<Riding>(rider).copied() else {
         return;
     };
     let Some(tag) = world.get::<AreaTag>(rider) else {
         return;
     };
-    let place = Place { area: tag.area, at };
+    let place = Place::on(tag.area, at);
     let content = world.resource::<Content>().clone();
     if !carried_to(&content, place, riding.mount.get(&content).travels) {
         unseat(world, rider);
-        tell_on_foot(world, rider, riding.mount, place.area);
+        tell_on_foot(world, rider, riding.mount, place);
     }
 }
 
@@ -555,31 +573,51 @@ pub fn over_ground(world: &World, rider: Entity) -> bool {
     }
 }
 
-/// Takes every fallen rider off their mount where they fell: nobody is moved for it.
+/// Takes every rider off their mount who may ride it no longer where they are: one who fell,
+/// where they fell, and one who rode into a building that bars their mount, who goes on from
+/// its door on foot and is told why. Nobody is moved for it.
 #[derive(Default)]
-pub struct UnseatFallen {
+pub struct UnseatRiders {
     riders: Cached<(Entity, &'static Riding), ()>,
     fallen: Vec<Entity>,
+    barred: Vec<(Entity, MountId, Place)>,
 }
 
-impl Planner for UnseatFallen {
+impl Planner for UnseatRiders {
     fn prepare(&mut self, world: &mut World) {
         self.riders.ready(world);
     }
 
     fn plan(&mut self, world: &World) {
-        self.fallen = self
-            .riders
-            .query(world)
-            .iter()
-            .map(|(rider, _)| rider)
-            .filter(|rider| stat::is_dead(world, *rider))
-            .collect();
+        let content = world.resource::<Content>();
+        self.fallen.clear();
+        self.barred.clear();
+        for (rider, riding) in self.riders.query(world).iter() {
+            if stat::is_dead(world, rider) {
+                self.fallen.push(rider);
+                continue;
+            }
+            // Only a mount that goes over the ground comes into a room: one that flies passes
+            // over its roof.
+            let travels = riding.mount.get(content).travels;
+            if !matches!(travels, Travels::Riding) {
+                continue;
+            }
+            if let Some(place) = standing(world, rider)
+                && barred_indoors(content, place, travels)
+            {
+                self.barred.push((rider, riding.mount, place));
+            }
+        }
     }
 
     fn apply(&mut self, world: &mut World) {
         for rider in self.fallen.drain(..) {
             unseat(world, rider);
+        }
+        for (rider, mount, place) in self.barred.drain(..) {
+            unseat(world, rider);
+            tell_on_foot(world, rider, mount, place);
         }
     }
 }
@@ -652,8 +690,8 @@ pub fn check_all(loading: &mut Loading) {
 }
 
 /// Whether a mount that travels as `travels` may be ridden at `at` in `area`.
-fn rides_at(content: &Content, area: AreaId, travels: Travels, at: Pos<Meters>) -> bool {
-    walk_in(content, area, travels).is_some_and(|walk| walk.walkable(at))
+fn rides_at(content: &Content, place: Place, travels: Travels) -> bool {
+    walk_on(content, place.area, travels, place.storey).is_some_and(|walk| walk.walkable(place.at))
 }
 
 /// Whether `area` lets in mounts that travel as `travels`.
@@ -662,6 +700,26 @@ fn welcome_in(content: &Content, area: AreaId, travels: Travels) -> bool {
         .get(content)
         .bars_mounts
         .contains(&MountKind::from(travels))
+}
+
+/// Whether mounts that travel as `travels` are let in at `place`: by its area, and by the
+/// building whose room it lies in.
+fn welcome_at(content: &Content, place: Place, travels: Travels) -> bool {
+    welcome_in(content, place.area, travels) && !barred_indoors(content, place, travels)
+}
+
+/// Whether `place` lies in a room of a building whose style bars mounts that travel as
+/// `travels`.
+fn barred_indoors(content: &Content, place: Place, travels: Travels) -> bool {
+    area::load(content, place.area)
+        .building_at(place.at, place.storey)
+        .is_some_and(|(_, building)| {
+            building
+                .style
+                .get(content)
+                .bars_mounts
+                .contains(&MountKind::from(travels))
+        })
 }
 
 /// Seats `rider` on the mount `riding` names, where they are: what a pointer lands on is the
@@ -693,13 +751,13 @@ pub(crate) fn unseat(world: &mut World, rider: Entity) {
     aspect::resettle(world, rider);
 }
 
-/// Tells `rider` they arrive on foot in `area`, their `mount` left behind: the area bars its kind,
-/// or the spot is none it travels over.
-fn tell_on_foot(world: &mut World, rider: Entity, mount: MountId, area: AreaId) {
+/// Tells `rider` they are on foot at `place`, their `mount` left behind: its area or the
+/// building it lies in bars its kind, or the spot is none it travels over.
+fn tell_on_foot(world: &mut World, rider: Entity, mount: MountId, place: Place) {
     let content = world.resource::<Content>().clone();
     let def = mount.get(&content);
     let words = &messages::of(world.resource::<Content>()).mount;
-    let said = if welcome_in(&content, area, def.travels) {
+    let said = if welcome_at(&content, place, def.travels) {
         words.not_here(&def.name)
     } else {
         words.barred_here().to_owned()
@@ -709,10 +767,10 @@ fn tell_on_foot(world: &mut World, rider: Entity, mount: MountId, area: AreaId) 
 }
 
 fn standing(world: &World, actor: Entity) -> Option<Place> {
-    Some(Place {
-        area: world.get::<AreaTag>(actor)?.area,
-        at: movement::position(world, actor)?,
-    })
+    Some(Place::on(
+        world.get::<AreaTag>(actor)?.area,
+        movement::standing(world, actor)?,
+    ))
 }
 
 pub const MOUNT_RUNNER: RunnerKind = RunnerKind::new("mount");

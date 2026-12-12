@@ -28,7 +28,7 @@ use crate::core::units::{MeterPos, Meters};
 use crate::core::vfx::{VfxPlay, VfxSite};
 use crate::systems::actor::{self, Motion, playing};
 use crate::systems::aim::{self as effects};
-use crate::systems::area::vfx;
+use crate::systems::area::vfx::{self, Delivery};
 use crate::systems::combat::{self, Relation};
 use crate::systems::item::Inventory;
 use crate::systems::mention::Mention;
@@ -37,6 +37,7 @@ use crate::systems::mount;
 use crate::systems::movement::displace::{self, Displaces, Way};
 use crate::systems::movement::{self, Berths};
 use crate::systems::notification::Audience;
+use crate::systems::npc;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, player_requests};
 use crate::systems::reach::{self, Pursuit, PursuitPlan, ReachAct, ReachIntent, ReachTarget};
@@ -226,7 +227,7 @@ pub fn cast(
             if let Some(refusal) = spot_refused(world, caster, skill, spot) {
                 return Err(refusal);
             }
-            ReachTarget::Point(spot)
+            ReachTarget::Spot(spot)
         }
         (Targeting::Spot { .. }, _) => {
             return Err(said(&content, SkillMessages::needs_spot, skill));
@@ -610,8 +611,10 @@ fn apply(world: &mut World, caster: Entity, intent: ReachIntent, step: CastStep)
         CastStep::Forget { refused } => return give_up(world, caster, refused),
         CastStep::Wait => return,
         CastStep::Pursue { pursuit, then } => {
+            let sought = !matches!(pursuit, PursuitPlan::Lost);
             if pursuit.apply(world, caster) == Pursuit::Lost {
-                return reach::forget(world, caster);
+                let beyond = intent.target.actor().filter(|_| sought);
+                return out_of_reach(world, caster, beyond);
             }
             then
         }
@@ -658,6 +661,24 @@ fn give_up(world: &mut World, caster: Entity, refused: Option<LineText>) {
     reach::forget(world, caster);
 }
 
+/// Gives up a cast nothing leads into reach of. When it is `beyond` an actor still there to be
+/// struck, with no spot to strike them from that a way leads to, a player is told where
+/// something built stands in the line between the two, and an npc may give up the fight.
+fn out_of_reach(world: &mut World, caster: Entity, beyond: Option<Entity>) {
+    let shut_off = beyond.is_some_and(|target| !reach::clear(world, caster, target))
+        && world.get::<player::PlayedBy>(caster).is_some();
+    let refused = shut_off.then(|| {
+        messages::of(world.resource::<Content>())
+            .skill
+            .cant_see()
+            .into()
+    });
+    give_up(world, caster, refused);
+    if let Some(target) = beyond {
+        npc::body::unanswered(world, caster, target);
+    }
+}
+
 /// Begins the cast time of a skill: its caster turns to what it aims at and makes the cast's move,
 /// the skill sounds and the cast's vfx shows.
 fn begin(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target: ReachTarget) {
@@ -680,9 +701,13 @@ fn begin(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target: 
         }
         _ => VfxSite::Actor(caster),
     };
+    let dealt = Delivery {
+        on: Some(movement::storey(world, caster)),
+        ..Delivery::default()
+    };
     let shown = cast
         .vfx
-        .and_then(|shown| vfx::show_lasting(world, &VfxPlay::of(shown), site));
+        .and_then(|shown| vfx::spawn_lasting(world, &VfxPlay::of(shown), site, dealt));
     let mut entity = world.entity_mut(caster);
     entity.insert(Casting {
         skill,

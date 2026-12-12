@@ -7,7 +7,7 @@ use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, SAMPLES_PER_M
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::sample::{GpuReport, RenderReport};
 use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, RenderOrigin, Shot};
-use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds};
+use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds, Storey};
 use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::held_ground;
@@ -300,7 +300,7 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     window.set_cursor_position(Some(Vec2::new(before.at.x, before.at.y)));
     assert_eq!(
         claims::claim(&mut sim.world),
-        ClickClaim::Walk(before.lands),
+        ClickClaim::Walk(before.lands, Storey::GROUND),
         "the pointer resting where the probe shows the spot walks the player where it said"
     );
 }

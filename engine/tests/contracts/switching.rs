@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use engine::core::math::Pos;
 use engine::core::render::Look;
 use engine::core::time::UnixMillis;
-use engine::core::units::{Meters, Seconds};
+use engine::core::units::{Meters, Seconds, Storey};
 use engine::core::vfx::{VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
 use engine::systems::identity::{self, ClientIdentityPlugin, Lingering, Names};
 use engine::systems::movement::{Position, RenderPosition};
@@ -25,14 +25,16 @@ fn what_comes_back_under_its_name_while_the_client_switches_worlds_keeps_its_dep
         .spawn((
             me,
             PlayedBy { client: MINE },
-            RenderPosition(Pos::new(1.0, 2.0)),
+            RenderPosition(Pos::new(1.0, 2.0), Storey::GROUND),
         ))
         .id();
     let figure = world.spawn(ChildOf(hero)).id();
     let other = world
-        .spawn((brute, RenderPosition(Pos::new(3.0, 4.0))))
+        .spawn((brute, RenderPosition(Pos::new(3.0, 4.0), Storey::GROUND)))
         .id();
-    let left_behind = world.spawn((gone, RenderPosition(Pos::new(7.0, 8.0)))).id();
+    let left_behind = world
+        .spawn((gone, RenderPosition(Pos::new(7.0, 8.0), Storey::GROUND)))
+        .id();
     vanish(world, other);
     vanish(world, left_behind);
     vanish(world, hero);
@@ -63,7 +65,7 @@ fn what_comes_back_under_its_name_while_the_client_switches_worlds_keeps_its_dep
     assert!(world.get_entity(hero).is_err() && world.get_entity(other).is_err());
 
     let passerby = world
-        .spawn((stray, RenderPosition(Pos::new(5.0, 6.0))))
+        .spawn((stray, RenderPosition(Pos::new(5.0, 6.0), Storey::GROUND)))
         .id();
     vanish(world, passerby);
     app.update();
@@ -113,6 +115,7 @@ fn the_character_a_world_replicates_is_the_clients_own_while_the_one_it_left_fad
                 heading: None,
                 started: UnixMillis(0),
                 until: None,
+                storey: Storey::GROUND,
             },
         ))
         .id();

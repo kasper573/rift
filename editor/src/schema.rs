@@ -762,7 +762,7 @@ impl<'a> Nearby<'a> {
             })?;
         let corner = Pos::new(0.0, 0.0);
         let at = area::load(content, area).walk().nearest(corner)?;
-        let place = Place { area, at };
+        let place = Place::ground(area, at);
         with_content(ContentScope::of(content), || serde_json::to_value(place))
             .0
             .ok()

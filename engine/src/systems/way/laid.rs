@@ -185,7 +185,9 @@ impl Way {
             return decks;
         };
         let climb = steps.get(content);
-        let ClimbLook::Steps { rise, going, .. } = climb.look;
+        let ClimbLook::Steps { rise, going, .. } = climb.look else {
+            return decks;
+        };
         let steepest = f64::from(def.steepest.0).to_radians().tan();
         let rises: Vec<f64> = (0..along.len().saturating_sub(1))
             .map(|at| (ground[at + 1] - ground[at]) / (along[at + 1] - along[at]).max(f64::EPSILON))
@@ -312,7 +314,10 @@ impl Way {
                     tile,
                     going,
                     ..
-                } = steps.get(content).look;
+                } = steps.get(content).look
+                else {
+                    continue;
+                };
                 let run = ramp.foot.distance_to(ramp.top);
                 builder.flight(
                     material,

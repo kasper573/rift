@@ -93,12 +93,12 @@ pub struct PropDef {
     /// it leaves the liquid as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripples: Option<RippleSource>,
-    /// Whether it is set into the walls it stands in, as a mason sets a gate: each wall that
-    /// takes it is cut to its outline round it, seen along the axis one passes through it by, and
-    /// open where its outline is, so it stands in the wall with nothing open round it.
+    /// Whether it is an opening, set into the walls it stands in as a mason sets a gate: each
+    /// wall that takes it is cut to its outline round it, seen along the axis one passes through
+    /// it by, and open where its outline is, so it stands in the wall with nothing open round it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub carves: Option<Carving>,
-    /// Whether a prop that carves may be set into it, as into a wall.
+    pub opening: Option<PropOpening>,
+    /// Whether an opening may be set into it, as into a wall.
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub carvable: bool,
     /// How far its instances vary in colour from one to the next, so no two stand alike.
@@ -128,17 +128,57 @@ impl PropStance {
     }
 }
 
-/// How a prop is set into a wall: the axis of its model one passes along to go through it.
+/// How a prop is set into a wall as a door or a window: the axis of its model one passes along
+/// to go through it, and what passes.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Carving {
+pub struct PropOpening {
     pub through: CarveAxis,
+    /// What passes through it, wherever what sets it in a wall says nothing else.
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub passes: OpeningPasses,
     /// Its model's outline seen along `through`, across and up the model, and how far its model
     /// runs along `through` either way, read from the model as the prop loads.
     #[serde(skip)]
     pub outline: Vec<DVec2>,
     #[serde(skip)]
     pub deep: f64,
+}
+
+/// What passes through an opening set in a wall.
+#[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningPasses {
+    /// Nothing: it looks like a door and is a wall.
+    #[default]
+    Shut,
+    /// Everything: a gap anyone walks through.
+    Open,
+    /// A line of reach and no body: a window.
+    Sight,
+    /// Everything while the sky holds more than half of the condition, and nothing while it
+    /// doesn't: a shop that keeps its hours.
+    When(SkyCondition),
+}
+
+impl OpeningPasses {
+    /// Whether a body goes through it under any sky.
+    pub fn bodies(&self) -> bool {
+        *self == OpeningPasses::Open
+    }
+
+    /// Whether a line of reach goes through it under any sky.
+    pub fn lines(&self) -> bool {
+        matches!(self, OpeningPasses::Open | OpeningPasses::Sight)
+    }
+
+    /// The condition of the sky it stands open under, for one that is shut without it.
+    pub fn when(&self) -> Option<&SkyCondition> {
+        match self {
+            OpeningPasses::When(when) => Some(when),
+            _ => None,
+        }
+    }
 }
 
 /// A vfx a prop plays over and over, under the sky its condition holds in or always: a fire's
@@ -225,7 +265,7 @@ impl Bundle for PropDef {
     fn read_parts(&mut self, parts: &mut Parts) {
         if let Some(glb) = parts.required(PROP_GLB) {
             self.model = ModelRef::new(parts.path(glb));
-            if let Some(carving) = &mut self.carves
+            if let Some(carving) = &mut self.opening
                 && let Some(triangles) = parts
                     .bytes(glb)
                     .and_then(|bytes| gltf::triangles(&bytes).ok())
@@ -277,7 +317,7 @@ impl ContentFile for PropDef {
             materials: BTreeMap::new(),
             effects: Vec::new(),
             ripples: None,
-            carves: None,
+            opening: None,
             carvable: false,
             varies: None,
         })

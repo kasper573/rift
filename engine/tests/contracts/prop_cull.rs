@@ -13,8 +13,8 @@ use engine::core::ground::GroundSize;
 use engine::core::math::{Pos, Rng};
 use engine::core::render::camera::Lens;
 use engine::core::render::world::gpu::arena::{
-    ColorVariety, GpuChunk, InstanceArena, InstanceChange, InstanceRecord, LevelRange, ModelKey,
-    ModelSize, PartMaterial, PartRanges, PlacedModel,
+    ColorVariety, GpuChunk, Housed, InstanceArena, InstanceChange, InstanceRecord, LevelRange,
+    ModelKey, ModelSize, PartMaterial, PartRanges, PlacedModel,
 };
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
@@ -51,10 +51,12 @@ const STEP: f32 = 0.25;
 /// the coarsest level straying by no more than a pixel, listed in that level's command once for
 /// each part, and nothing of a prop whose model isn't on the GPU. An instance of a prop that
 /// fades, whose box the way from the eye to the camera's subject passes through, is drawn a step
-/// cleared; one whose box the eye stands in, which hides the whole picture, isn't drawn at all;
-/// every other one whole. A view framing its subject whole clears everything in the way from its
-/// eye to the subject's foot, middle or top, whether its prop fades or not, but what holds the
-/// eye or the subject. All of it holds the frame after the same view took in the whole field.
+/// cleared; one whose box the eye stands in, which hides the whole picture, isn't drawn at all,
+/// unless it is part of a building, whose walls stand round an eye inside it; every other one
+/// whole. A view framing its subject whole clears everything in the way from its eye to the
+/// subject's foot, middle or top, whether its prop fades or not, but what holds the eye or the
+/// subject. Of the building the subject stands in, what lies over the subject's storey isn't
+/// drawn. All of it holds the frame after the same view took in the whole field.
 #[test]
 fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     let seed = testkit::drawn_seed();
@@ -221,6 +223,7 @@ fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props
             prop: 0,
             seed: shown.seed(),
             lean: [0.0, 0.0],
+            housed: Housed::NOWHERE,
         })
         .collect()
     };
@@ -458,7 +461,9 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         .iter()
         .flatten()
         .filter(|record| {
-            record.prop < MODELLED && fades(record.prop) == matches!(clears, Clears::Fading)
+            record.prop < MODELLED
+                && fades(record.prop) == matches!(clears, Clears::Fading)
+                && !lifted_off(record)
         })
         .map(|record| (record, &models[record.prop as usize]))
         .filter(|&(record, model)| hides_level_across_the_field(record, model))
@@ -533,7 +538,8 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         match clears {
             Clears::Fading => view.clearing(subject, STEP),
             Clears::Everything => view.clearing_everything(subject, clears.span(), STEP),
-        },
+        }
+        .lifting(Housed::on(INSIDE.0, INSIDE.1)),
     );
     let mut encoder = device.create_command_encoder(&default());
     culled.encode(kernel, gpu_table, &mut encoder);
@@ -551,6 +557,7 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
     }
     let mut cleared = 0;
     let mut hidden = 0;
+    let mut lifted = 0;
     let mut expected_drawn = 0;
     let mut judged = 0;
     for (index, record) in records.iter().enumerate() {
@@ -563,11 +570,19 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         let Some(expected) = reference(record, models, table, &frustum) else {
             continue;
         };
-        let (expected, expected_shown) = match faded(record, models, frustum_eye(), subject, clears)
-        {
+        let shown = if lifted_off(record) {
+            Some(Shown::Lifted)
+        } else {
+            faded(record, models, frustum_eye(), subject, clears)
+        };
+        let (expected, expected_shown) = match shown {
             None => continue,
             Some(Shown::Hidden) => {
                 hidden += u32::from(!expected.is_empty());
+                (Vec::new(), 1.0)
+            }
+            Some(Shown::Lifted) => {
+                lifted += u32::from(!expected.is_empty());
                 (Vec::new(), 1.0)
             }
             Some(Shown::At(shown)) => (expected, shown),
@@ -609,6 +624,11 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
     assert!(
         hidden >= 1,
         "the instance the eye stands in is left out of the picture ({clears:?}, test seed {seed})"
+    );
+    assert!(
+        lifted >= 1,
+        "what of the building the subject stands in lies over it is lifted off the picture \
+         ({clears:?}, test seed {seed})"
     );
     assert_eq!(
         read.missing, 0,
@@ -719,6 +739,8 @@ fn fades(prop: u32) -> bool {
 enum Shown {
     /// Left out, for holding the eye.
     Hidden,
+    /// Left out, as what lies over the subject in the building it stands in.
+    Lifted,
     /// Drawn this far, 1 whole.
     At(f32),
 }
@@ -768,13 +790,15 @@ fn faded(
     if !sure(&holds_the_eye) || !sure(&crossed) || (!fading && !sure(&holds_the_subject)) {
         return None;
     }
-    Some(if fading && holds_the_eye(0.0) {
-        Shown::Hidden
-    } else if crossed(0.0) && (fading || !(holds_the_eye(0.0) || holds_the_subject(0.0))) {
-        Shown::At(1.0 - STEP)
-    } else {
-        Shown::At(1.0)
-    })
+    Some(
+        if fading && holds_the_eye(0.0) && record.housed == Housed::NOWHERE {
+            Shown::Hidden
+        } else if crossed(0.0) && (fading || !(holds_the_eye(0.0) || holds_the_subject(0.0))) {
+            Shown::At(1.0 - STEP)
+        } else {
+            Shown::At(1.0)
+        },
+    )
 }
 
 /// Whether the segment from `a` to `b` passes through the box from `low` to `high`.
@@ -857,7 +881,20 @@ fn instance(rng: &mut Rng, chunk: u32) -> InstanceRecord {
         prop: rng.rand_range(0..PROPS),
         seed: rng.rand_range(0..u32::MAX),
         lean: [0.0, 0.0],
+        housed: match rng.rand_range(0..4) {
+            0 => Housed::on(rng.rand_range(0..3), rng.rand_range(0..3) as u8),
+            _ => Housed::NOWHERE,
+        },
     }
+}
+
+/// The part of a building the subject of the view that clears stands in.
+const INSIDE: (u32, u8) = (1, 1);
+
+/// Whether `record` is of the building the view's subject stands in, over the subject's storey:
+/// what the view lifts off.
+fn lifted_off(record: &InstanceRecord) -> bool {
+    (INSIDE.1 + 1..3).any(|storey| record.housed == Housed::on(INSIDE.0, storey))
 }
 
 /// A camera at [`frustum_eye`] looking at `target` over the field, and how the kernel culls
@@ -926,6 +963,7 @@ fn around_the_eye(models: &[PlacedModel]) -> InstanceRecord {
         prop,
         seed: 0,
         lean: [0.0, 0.0],
+        housed: Housed::NOWHERE,
     }
 }
 
@@ -998,6 +1036,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
         prop,
         seed: 0,
         lean: [0.0, 0.0],
+        housed: Housed::NOWHERE,
     };
     let near = [
         standing_at(DRESSED_WITH_IMPOSTOR, across(IMPOSTOR_PIXELS + BAND_PIXELS)),
@@ -1258,6 +1297,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
         prop: DRESSED_WITH_IMPOSTOR,
         seed: 0,
         lean: [0.0, 0.0],
+        housed: Housed::NOWHERE,
     };
     let top = 2.0;
     let reach = top / sine;
@@ -1444,6 +1484,7 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
         prop: 0,
         seed: 0,
         lean: [0.0, 0.0],
+        housed: Housed::NOWHERE,
     };
     let table_of = |records: &[InstanceRecord]| {
         DrawTable::of(records.iter().take(1).map(|record| {

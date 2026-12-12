@@ -26,7 +26,7 @@ use crate::core::audio::playback::{PlaySfx, SfxId, SfxPlace};
 use crate::core::content::Content;
 use crate::core::content::gltf::NodeTree;
 use crate::core::interpolate::{Interpolate, InterpolatePlugin};
-use crate::core::math::{Pos, Rng};
+use crate::core::math::Rng;
 use crate::core::render::sample::FrameWork;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::body::{self, Body, RigReady};
@@ -41,7 +41,8 @@ use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::core::vfx::render::{SiteExtent, VfxHand};
 use crate::core::vfx::standing::StandingVfx;
 use crate::systems::area::scenery::ShowsProp;
-use crate::systems::area::{self, Area, PropId};
+use crate::systems::area::{self, Area, PropId, StoreyPos};
+use crate::systems::build::ClimbGait;
 use crate::systems::equipment::{self, Equipment};
 use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Steady, Wear};
 use crate::systems::mount;
@@ -616,6 +617,24 @@ struct ShownPlaying {
     until: UnixMillis,
 }
 
+/// The move a body going up or down a climb that is climbed makes over and over, as a rider
+/// makes their seat's, and the way it faces there: up along the climb, whichever way it goes.
+fn climbing(
+    world: &World,
+    content: &Content,
+    actor: Entity,
+    at: RenderPosition,
+) -> Option<(MoveName, Radians)> {
+    let climb = area::of_in(content, world, actor)?.climbed_at(at.stands())?;
+    let ClimbGait::Climbed { cue } = &climb.made()?.get(content).gait else {
+        return None;
+    };
+    Some((
+        cue.clone(),
+        Radians::of(climb.line.top.at - climb.line.foot.at),
+    ))
+}
+
 /// The motion an actor is shown playing at the moment the client is showing: the one the server
 /// told of once its start is shown, and until then, or once the server has taken it away, the
 /// one shown before, up to its own end, the start of the next or the moment the server took it
@@ -718,7 +737,18 @@ pub fn pose(world: &mut World) {
         let easing = model.skeleton().def.easing;
         let stance = held::stance_of(world, entity);
         let ground = super::foot_height(world, entity, at.0);
-        let seated = world.get::<Seated>(entity).cloned();
+        let climbing = climbing(world, &content, entity, at);
+        let shown = match &climbing {
+            Some((_, facing)) => RenderActor {
+                facing: *facing,
+                ..shown
+            },
+            None => shown,
+        };
+        let seated = world
+            .get::<Seated>(entity)
+            .cloned()
+            .or_else(|| climbing.map(|(cue, _)| Seated(cue)));
         let playing = shown_playing(world, entity, playing.as_ref());
         let given = playing
             .as_ref()
@@ -878,7 +908,7 @@ pub fn pose(world: &mut World) {
                 .filter(|playing| playing.motion == motion)
                 .and_then(|playing| playing.sound);
             let ground = area::of(world, entity).filter(|_| !visibility::spectral(world, entity));
-            let (sfx, stepped) = cue_sounds(&crossed, landing, ground, at.0);
+            let (sfx, stepped) = cue_sounds(&crossed, landing, ground, at.stands());
             sounds.extend(sfx);
             stepped
         };
@@ -1105,7 +1135,7 @@ pub fn cue_sounds(
     crossed: &[&Cue],
     landing: Option<SfxId>,
     ground: Option<&Area>,
-    at: Pos<Meters>,
+    at: StoreyPos,
 ) -> (Vec<PlaySfx>, bool) {
     let stepped = crossed.iter().any(|cue| cue.step);
     let footstep = ground
@@ -1120,7 +1150,7 @@ pub fn cue_sounds(
         .chain(footstep)
         .map(|id| PlaySfx {
             id: *id,
-            place: SfxPlace::World(at),
+            place: SfxPlace::World(at.pos),
         })
         .collect();
     (sounds, stepped)

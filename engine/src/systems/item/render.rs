@@ -18,7 +18,7 @@ use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::decal::{DecalLook, GroundDecal};
 use crate::core::render::{RenderOrigin, ground_height};
 use crate::core::time;
-use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::units::{MeterPos, Meters, Seconds, Storey};
 use crate::core::vfx::render::SiteExtent;
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::vfx::{VfxInstance, VfxSite};
@@ -352,6 +352,7 @@ fn mark_drops(world: &mut World) {
                 DropDisc(*entity),
                 GroundDecal {
                     at: *at,
+                    storey: Storey::GROUND,
                     size: DISC,
                     yaw: default(),
                     look: DecalLook::Glow { color: Color::NONE },
@@ -459,6 +460,7 @@ fn play_effects(world: &mut World) {
                     heading: None,
                     started: now,
                     until: Some(until),
+                    storey: Storey::GROUND,
                 },
                 LandingBurst(until),
             ));

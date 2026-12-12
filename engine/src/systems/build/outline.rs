@@ -42,6 +42,19 @@ impl Shell {
     }
 }
 
+/// Whether `at` lies inside the outline `corners` go round.
+pub(super) fn holds(corners: &[DVec2], at: DVec2) -> bool {
+    let mut inside = false;
+    for (from, to) in edges(corners) {
+        if (from.y > at.y) != (to.y > at.y)
+            && at.x < from.x + (to.x - from.x) * (at.y - from.y) / (to.y - from.y)
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
 /// The shells `outlines` make where they are joined.
 pub(super) fn joined(outlines: &[Vec<DVec2>]) -> Vec<Shell> {
     let rooms: Vec<Polygon<f64>> = outlines

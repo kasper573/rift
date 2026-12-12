@@ -105,10 +105,7 @@ fn a_command_cools_down_for_its_sender_once_it_runs_and_not_when_it_is_refused()
         1,
         JoinAs {
             snapshot,
-            start: Place {
-                area: camp_area,
-                at: AFIELD,
-            },
+            start: Place::ground(camp_area, AFIELD),
             origin: JoinOrigin::Saved {
                 saved: testkit::saved_as(),
                 at: now,

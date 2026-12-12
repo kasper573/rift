@@ -2,15 +2,18 @@ use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui;
 
-use crate::core::audio::playback::Listener;
+use crate::core::audio::playback::{Hush, HushedRooms, Listener};
+use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::interpolate::{Jumps, RenderValueSystems};
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
-use crate::core::render::{CameraPreferences, CameraRig, CameraRigSystems, GroundHeights};
+use crate::core::render::{
+    CameraPreferences, CameraRig, CameraRigSystems, GroundHeights, ShownStoreys,
+};
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::actor::Aloft;
-use crate::systems::area::{AreaId, AreaTag};
+use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session::MyCharacter;
@@ -30,7 +33,9 @@ pub struct CameraFollowPlugin;
 
 impl Plugin for CameraFollowPlugin {
     fn build(&self, app: &mut App) {
-        app.init_resource::<crate::core::render::RenderOrigin>();
+        app.init_resource::<crate::core::render::RenderOrigin>()
+            .init_resource::<ShownStoreys>()
+            .init_resource::<Hush>();
         app.init_resource::<FollowCenter>()
             .init_resource::<ViewFade>()
             .add_systems(
@@ -46,8 +51,14 @@ impl Plugin for CameraFollowPlugin {
                 clear_view
                     .in_set(Band::World)
                     .run_if(in_state(ClientScreen::Area)),
-            );
+            )
+            .add_systems(OnExit(ClientScreen::Area), show_every_storey);
     }
+}
+
+fn show_every_storey(mut shown: ResMut<ShownStoreys>, mut hush: ResMut<Hush>) {
+    *shown = ShownStoreys::default();
+    *hush = Hush::default();
 }
 
 /// Where the camera looks, eased toward the player each frame: the point on the ground and how
@@ -95,7 +106,8 @@ fn track_player(world: &mut World) {
     ) else {
         return;
     };
-    let (shown, hops) = (render.0, server.hops);
+    let (shown, storey, hops) = (render.0, render.1, server.hops);
+    let inside = area::of(world, seen).and_then(|area| area.seen_inside(render.stands()));
     let followed = Followed {
         entity: seen,
         area: tag.area,
@@ -112,7 +124,7 @@ fn track_player(world: &mut World) {
             let ground = world.get_resource::<GroundHeights>();
             (
                 shown,
-                ground.map_or(Meters(0.0), |ground| ground.height_at(shown)),
+                ground.map_or(Meters(0.0), |ground| ground.height_on(shown, storey)),
             )
         }
     };
@@ -137,6 +149,18 @@ fn track_player(world: &mut World) {
     if cut.is_some_and(|across| across.0 >= FADE_FROM.0) {
         world.resource_mut::<ViewFade>().0 = FADE;
     }
+    world
+        .resource_mut::<ShownStoreys>()
+        .set_if_neq(ShownStoreys { inside });
+    let hush = Hush(inside.and_then(|inside| {
+        let content = world.resource::<Content>();
+        let style = area::of(world, seen)?.building(inside.building)?.style;
+        Some(HushedRooms {
+            rooms: inside.rooms,
+            heard: style.get(content).indoors.heard,
+        })
+    }));
+    world.resource_mut::<Hush>().set_if_neq(hush);
     world.resource_mut::<Listener>().0 = Some(shown);
     world.resource_mut::<FollowCenter>().0 = Some(Follow {
         followed,

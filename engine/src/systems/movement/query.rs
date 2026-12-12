@@ -1,5 +1,6 @@
 //! The points a script works out where to take an actor, and whether one end sees another.
 
+use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -15,7 +16,7 @@ use crate::core::text::LineText;
 use crate::core::units::{Degrees, MeterPos, Meters};
 use crate::systems::actor::{Actor, Hitbox};
 use crate::systems::aim::actor;
-use crate::systems::area;
+use crate::systems::area::{self, ReachEnd, StoreyPos};
 use crate::systems::requirement::Describers;
 
 /// Where an actor stands.
@@ -253,12 +254,17 @@ impl QueryDef for ClearLine {
                 Some((who, placed(world, value)?, over))
             };
             let clear = end(&from).zip(end(&to)).and_then(|(from, to)| {
-                let area = from
-                    .0
-                    .or(to.0)
-                    .and_then(|who| area::of_in(content, world, who))
-                    .or_else(|| cx.subject.and_then(|who| area::of_in(content, world, who)))?;
-                Some(clear_between(content, area, (from.1, from.2), (to.1, to.2)))
+                let among = from.0.or(to.0).or(cx.subject)?;
+                let area = area::of_in(content, world, among)?;
+                // A point is taken on the storey of whoever the line is drawn for.
+                let storey = super::storey(world, among);
+                let end = |(who, at, over): (Option<Entity>, Pos<Meters>, Meters)| ReachEnd {
+                    at: who
+                        .and_then(|who| super::standing(world, who))
+                        .unwrap_or(StoreyPos::new(at, storey)),
+                    over,
+                };
+                Some(clear_between(world, area, end(from), end(to)))
             });
             Value::Bool(clear.unwrap_or(false))
         }))

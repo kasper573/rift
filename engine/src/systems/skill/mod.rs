@@ -48,7 +48,8 @@ use crate::core::time::UnixMillis;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::core::vfx::{SiteKind, VfxId, check_played};
 use crate::systems::actor::skeleton::{Declared, MoveName};
-use crate::systems::area::AreaTag;
+use crate::systems::area::sky::SkyOver;
+use crate::systems::area::{self, AreaTag, ReachEnd, StoreyPos};
 use crate::systems::class::{self, NodeKey, SkillPoints, SkillTree};
 use crate::systems::combat::Regard;
 use crate::systems::crafting::{self, RecipeKey};
@@ -60,7 +61,8 @@ use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement;
 use crate::systems::npc::{Npc, NpcDef};
-use crate::systems::roster::{Among, TickRoster};
+use crate::systems::reach;
+use crate::systems::roster::{Among, Listed, TickRoster};
 use crate::systems::stat::{self, StatKind};
 use crate::systems::status::Attempt;
 use crate::systems::status::aspect::{Activated, Cast, Deactivated, Dealt, Interval, Struck};
@@ -1293,6 +1295,7 @@ pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
             let mut inside: Vec<(Entity, Meters)> = roster
                 .near(Among::Anyone, footprint.at, footprint.reach())
                 .filter(|listed| listed.area == area && footprint.contains(listed.at))
+                .filter(|listed| lands_on(world, caster, &footprint, listed))
                 .filter(|listed| casting::fits(world, caster, listed.entity, target))
                 .map(|listed| (listed.entity, listed.at.distance(anchor)))
                 .collect();
@@ -1304,6 +1307,24 @@ pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
                 .collect()
         }
     }
+}
+
+/// Whether an area `caster` laid as `footprint` lands on `listed`, who stands within its
+/// outline: no farther from where it is laid, on its caster's storey, than it reaches, a
+/// storey's height counted, and along a clear line from its caster.
+fn lands_on(world: &World, caster: Entity, footprint: &PlacedShape, listed: &Listed) -> bool {
+    let (Some(from), Some(area)) = (reach::end(world, caster), area::of(world, caster)) else {
+        return false;
+    };
+    if area.storeys.is_empty() {
+        return true;
+    }
+    let laid = StoreyPos::new(footprint.at, from.at.storey);
+    let there = ReachEnd {
+        at: listed.stands(),
+        over: movement::top_of(world, listed.entity),
+    };
+    area.apart(laid, there.at) <= footprint.reach() && area.sees(from, there, SkyOver::of(world))
 }
 
 /// The ground a cast covers, laid as its targeting lays it toward the aimed point.

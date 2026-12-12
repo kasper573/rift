@@ -1,7 +1,7 @@
 use bevy_ecs::message::Message;
 use bevy_ecs::prelude::*;
 use engine::core::math::{Offset, Pos};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::units::{MeterPos, Meters, Storey};
 use engine::systems::area::Place;
 use engine::systems::area::warp::warp;
 use engine::systems::area::{AreaDef, AreaId};
@@ -96,6 +96,7 @@ fn berths_hold_while_the_target_steps_within_reach() {
         };
         arena.send(MoveRequest {
             pos: step,
+            storey: Storey::GROUND,
             seq: MoveSeq(1),
         });
         arena.watch_until(3.0, |world| position(world, player) == Some(step));
@@ -131,6 +132,7 @@ fn a_fighter_chasing_a_target_walking_away_strikes_it_again_and_again_before_the
         arena.attack(fighter, player);
         arena.send(MoveRequest {
             pos: away,
+            storey: Storey::GROUND,
             seq: MoveSeq(1),
         });
         let mut health = stat::effective(arena.world(), player, StatKind::Health);
@@ -160,6 +162,7 @@ fn a_ground_click_onto_an_occupied_spot_is_honoured() {
 
     arena.send(MoveRequest {
         pos: spot,
+        storey: Storey::GROUND,
         seq: MoveSeq(1),
     });
     arena.run(4.0);
@@ -185,6 +188,7 @@ fn a_pack_from_one_side_or_all_round_fills_distinct_berths_in_reach_however_many
         if walks_away {
             arena.send(MoveRequest {
                 pos: away,
+                storey: Storey::GROUND,
                 seq: MoveSeq(1),
             });
         }
@@ -433,10 +437,7 @@ fn a_warp_onto_an_occupied_spot_lands_on_the_nearest_free_one() {
     let player = arena.player();
     let spot = arena.at(4.0, 0.0);
     arena.victim(spot);
-    let to = Place {
-        area: arena.area,
-        at: spot,
-    };
+    let to = Place::ground(arena.area, spot);
     warp(arena.world(), player, to).expect("warped");
 
     let landed = at(&arena.sim.world, player);
@@ -485,6 +486,7 @@ fn a_fighter_rooted_in_place_strikes_whoever_steps_into_its_reach() {
 
     arena.send(MoveRequest {
         pos: arena.at(3.0, 0.0),
+        storey: Storey::GROUND,
         seq: MoveSeq(1),
     });
 

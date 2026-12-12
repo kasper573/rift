@@ -12,7 +12,7 @@ use crate::core::ground::GROUNDWORK_REACH;
 use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::build::{Alongside, ClimbId, FloorId, FloorLook, check_along};
+use crate::systems::build::{Alongside, ClimbId, ClimbLook, FloorId, FloorLook, check_along};
 
 mod laid;
 
@@ -101,11 +101,23 @@ impl NamedContent for WayDef {
     }
 }
 
-/// Every way kind's deck is a slab: a floor that is the ground lies over no liquid.
+/// Every way kind's deck is a slab, since a floor that is the ground lies over no liquid, and
+/// its steps are steps walked, since a way is walked from end to end.
 fn check_kinds(loading: &mut Loading) {
     let content = loading.content();
     for (id, way) in loading.rows::<WayDef>(&content) {
         let mut check = RowCheck::default();
+        if let Some(steps) = way.steps {
+            let climb = steps.get(&content);
+            if !climb.walked() || !matches!(climb.look, ClimbLook::Steps { .. }) {
+                check.error(
+                    "/steps",
+                    "steps that are not walked",
+                    steps.path(&content),
+                    "a climb that is walked and looks as steps",
+                );
+            }
+        }
         if let Some(deck) = way.deck
             && matches!(deck.get(&content).look, FloorLook::Ground { .. })
         {

@@ -6,10 +6,11 @@ use bevy::math::{DVec2, Vec2, Vec3};
 use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon, unary_union};
 
 use super::building::{BuildingPlan, WallOpening};
-use super::frame;
 use super::mesh::{BuiltModel, Face, Lay, Mesher};
 use super::outline::{self, Shell};
 use super::{FacedWall, FloorLook, WallCap, WallDef};
+use super::{frame, laid};
+use crate::systems::area::prop::OpeningPasses;
 use crate::systems::area::prop_material::PropMaterialId;
 
 /// The `storey`th storey of the building as it is drawn.
@@ -42,7 +43,18 @@ pub(super) fn built(plan: &BuildingPlan, storey: usize) -> BuiltModel {
         }
     }
     inner_walls(&mut mesher, plan, storey, &openings, (low, high));
+    partitions(&mut mesher, plan, storey, (low, high));
     floors(&mut mesher, plan, storey, &shells, low);
+    for flight in plan.flights(storey) {
+        laid::flight(
+            &mut mesher,
+            flight.material,
+            (flight.tile as f32, flight.width as f32),
+            (flight.foot.as_vec2(), low),
+            ((flight.foot + flight.way * flight.run).as_vec2(), high),
+            flight.treads,
+        );
+    }
     super::roof::beside(&mut mesher, plan, storey);
     if storey == 0 {
         footing(&mut mesher, plan, &shells, low);
@@ -492,6 +504,56 @@ fn inner_walls(
     }
 }
 
+/// The walls inside the storey's rooms that part nothing: each a box along its line, faced all
+/// round as its kind looks, as high as its kind and no higher than the storey.
+fn partitions(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, (low, high): (f32, f32)) {
+    for partition in plan.partitions(storey) {
+        let Some(FacedWall { material, tile, .. }) = partition.wall.look.faced() else {
+            continue;
+        };
+        let top = high.min(low + partition.wall.height.0 as f32);
+        let lay = Lay {
+            tile: tile.0 as f32,
+            shift: Vec2::new(0.0, -top),
+            foot: low,
+            span: top - low,
+        };
+        let corners = partition.stands();
+        // Each side is seen from outside, from its far corner back to its near one.
+        for (near, far) in outline::edges(&corners) {
+            let run = (near - far).normalize_or_zero();
+            let face = Face {
+                origin: Vec3::new(far.x as f32, 0.0, far.y as f32),
+                right: Vec3::new(run.x as f32, 0.0, run.y as f32),
+                up: Vec3::Y,
+            };
+            let panel = rect_polygon(
+                DVec2::new(0.0, f64::from(low)),
+                DVec2::new((near - far).length(), f64::from(top)),
+            );
+            let (outer, yards) = corners_of(&panel, |corner| corner);
+            mesher.polygon(*material, &face, &outer, &yards, &lay);
+        }
+        let over = Face {
+            origin: Vec3::new(0.0, top, 0.0),
+            right: Vec3::X,
+            up: -Vec3::Z,
+        };
+        let flat = |at: DVec2| Vec2::new(at.x as f32, -at.y as f32);
+        let mut round = corners;
+        if outline::area(&round) < 0.0 {
+            round.reverse();
+        }
+        mesher.polygon(
+            *material,
+            &over,
+            &round.map(flat),
+            &[],
+            &Lay::tiled(lay.tile),
+        );
+    }
+}
+
 /// A stretch two rooms of a storey share a side over: along the line from `from` running
 /// `way`, from `start` to `end` along it, `across` being the way out of the first of the two.
 struct SharedSide {
@@ -542,13 +604,20 @@ fn shared_sides(plan: &BuildingPlan, storey: usize) -> Vec<SharedSide> {
 
 /// The ground the walls of the storey stand on, each stretch of wall a box going round it,
 /// those round its rooms first and then those between them, each told as outer or not: less
-/// the sides that stand open, and less every opening a body passes through.
-pub(super) fn standing(plan: &BuildingPlan, storey: usize) -> Vec<(bool, [DVec2; 4])> {
+/// the sides that stand open, and less every opening that `passes` tells lets through what is
+/// asked about.
+pub(super) fn standing(
+    plan: &BuildingPlan,
+    storey: usize,
+    passes: impl Fn(&OpeningPasses) -> bool,
+) -> Vec<(bool, [DVec2; 4])> {
     let openings = plan.openings(storey);
     let passed = |from: DVec2, way: DVec2, across: DVec2| -> Vec<(f64, f64)> {
         openings
             .iter()
-            .filter(|opening| opening.passes && (opening.on - from).dot(across).abs() <= ON_LINE)
+            .filter(|opening| {
+                passes(&opening.passes) && (opening.on - from).dot(across).abs() <= ON_LINE
+            })
             .map(|opening| {
                 let (low, high) = opening
                     .outline
@@ -606,6 +675,15 @@ fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[She
         right: Vec3::X,
         up: -Vec3::Z,
     };
+    // The floor stands open over each flight that comes up through it.
+    let wells: Vec<Polygon<f64>> = storey
+        .checked_sub(1)
+        .map(|below| plan.flights(below))
+        .unwrap_or_default()
+        .iter()
+        .map(|flight| ring_polygon(flight.footprint()))
+        .collect();
+    let wells = unary_union(&wells);
     for room in &plan.building.storeys[storey].rooms {
         let FloorLook::Slab {
             material,
@@ -617,22 +695,21 @@ fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[She
             continue;
         };
         let lay = Lay::tiled(tile.0 as f32);
-        let corners = room.corners();
-        let above: Vec<Vec2> = corners
-            .iter()
-            .map(|corner| Vec2::new(corner.x as f32, -corner.y as f32))
-            .collect();
-        mesher.polygon(material, &top, &above, &[], &lay);
-        if storey == 0 {
-            continue;
+        let slab = MultiPolygon::new(vec![ring_polygon(room.corners())]).difference(&wells);
+        for piece in &slab {
+            let (above, yards) = corners_of(piece, |corner| DVec2::new(corner.x, -corner.y));
+            mesher.polygon(material, &top, &above, &yards, &lay);
+            if storey == 0 {
+                continue;
+            }
+            let under = Face {
+                origin: Vec3::new(0.0, level - thick.0 as f32, 0.0),
+                right: Vec3::X,
+                up: Vec3::Z,
+            };
+            let (below, yards) = corners_of(piece, |corner| corner);
+            mesher.polygon(material, &under, &below, &yards, &lay);
         }
-        let under = Face {
-            origin: Vec3::new(0.0, level - thick.0 as f32, 0.0),
-            right: Vec3::X,
-            up: Vec3::Z,
-        };
-        let below: Vec<Vec2> = corners.iter().map(|corner| corner.as_vec2()).collect();
-        mesher.polygon(material, &under, &below, &[], &lay);
     }
     if storey == 0 {
         return;

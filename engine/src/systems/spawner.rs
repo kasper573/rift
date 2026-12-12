@@ -23,7 +23,9 @@ use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::warp::Landing;
-use crate::systems::area::{self, Area, AreaId, AreaModule, AreaWalk, TimeOfDayName, Wild};
+use crate::systems::area::{
+    self, Area, AreaId, AreaModule, AreaWalk, StoreyPos, TimeOfDayName, Wild,
+};
 use crate::systems::movement::{self, Position, Spots};
 use crate::systems::npc::{self, AbsenceSpanAt, Npc, NpcId, Pack, Roams, absence};
 use crate::systems::player::{ArrivalHold, PlayedBy};
@@ -1585,7 +1587,7 @@ pub(super) fn free_point(
     world.resource_scope(|world, mut rng: Mut<Rng>| {
         let spots = world.resource::<Spots>();
         let suits = |at| suits(world, at);
-        let free = |at| suits(at) && spots.crowding(area, at, None) == 0;
+        let free = |at| suits(at) && spots.crowding(area, StoreyPos::ground(at), None) == 0;
         let unseen = |at: Pos<Meters>| watching.iter().all(|from| from.distance(at) > sight);
         let hidden = (!watching.is_empty() && !seen_whole)
             .then(|| draw(world, &mut rng, &|at| free(at) && unseen(at)))

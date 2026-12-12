@@ -647,7 +647,7 @@ fn tick_planners() -> Tick {
     ));
     tick.add((
         liquid::immerse::Immerse::default(),
-        mount::UnseatFallen::default(),
+        mount::UnseatRiders::default(),
         stat::SettleVitals::default(),
         shield::SettleShields::default(),
         actor::SettleActions::default(),

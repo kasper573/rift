@@ -31,7 +31,7 @@ use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
 use crate::core::text::LineText;
 use crate::core::time::{DayClock, DayTold, TimeCourse, UnixMillis, WallClock, WeatherClock};
-use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
+use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey};
 use crate::systems::account::{AccountId, AccountIdentity};
 use crate::systems::actor::preset::ModelPresetDef;
 use crate::systems::actor::{Action, Actor, Appearance, ModelDef, Name, Pose};
@@ -40,7 +40,7 @@ use crate::systems::area::object::Entered;
 use crate::systems::area::transition::{self, Discovered};
 use crate::systems::area::warp::Landing;
 use crate::systems::area::weather::ServerSky;
-use crate::systems::area::{self, AreaId, AreaTag};
+use crate::systems::area::{self, AreaId, AreaTag, StoreyPos};
 use crate::systems::area_instance::AreaInstanceWorld;
 use crate::systems::area_instance::InstanceCooldowns;
 use crate::systems::class::{Class, ClassDef, ClassId};
@@ -636,6 +636,7 @@ pub fn join(world: &mut World) {
                 // signs in where dying would send them, never on whatever ground is nearest.
                 let landing = Landing {
                     at: start.at,
+                    storey: start.storey,
                     instead: Some(state.spawn.0),
                     ride: None,
                 };
@@ -643,10 +644,7 @@ pub fn join(world: &mut World) {
             }
             joining => {
                 let spawn = spawn_position(world, policy, zone, area);
-                let start = Place {
-                    area: zone,
-                    at: spawn,
-                };
+                let start = Place::ground(zone, spawn);
                 let (snapshot, taken, told) = match joining {
                     Some(joining) => {
                         let (taken, told) = joining.origin.taken(clock);
@@ -669,6 +667,7 @@ pub fn join(world: &mut World) {
                 state.kept_aside.told = told;
                 let landing = Landing {
                     at: spawn,
+                    storey: Storey::GROUND,
                     instead: None,
                     ride: None,
                 };
@@ -680,7 +679,8 @@ pub fn join(world: &mut World) {
             account: identity.map(|identity| identity.id),
             saved,
         };
-        let entity = place(world, played, zone, landing.at, state);
+        let at = StoreyPos::new(landing.at, landing.storey);
+        let entity = place(world, played, zone, at, state);
         area::warp::arrived(world, entity, landing);
         spawned(world, entity);
     }
@@ -813,7 +813,7 @@ pub(crate) fn place(
     world: &mut World,
     played: Played,
     zone: AreaId,
-    at: Pos<Meters>,
+    at: StoreyPos,
     state: CharacterState,
 ) -> Entity {
     let client = played.client;
@@ -822,8 +822,12 @@ pub(crate) fn place(
     let entity = world
         .spawn((
             Replicated,
-            Position::at(at),
-            Spot { area: zone, at },
+            Position::on(at),
+            Spot {
+                area: zone,
+                at: at.pos,
+                storey: at.storey,
+            },
             AreaTag { area: zone },
             Actor {
                 facing: Radians::SOUTH,

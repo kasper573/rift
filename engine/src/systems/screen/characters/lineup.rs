@@ -19,7 +19,7 @@ use crate::core::render::camera::{self, CameraFraming};
 use crate::core::render::world::body::Body;
 use crate::core::render::{CameraRig, Look, RenderOrigin, Shot, ground_height, window_size};
 use crate::core::time::{self, UnixMillis};
-use crate::core::units::{Degrees, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
+use crate::core::units::{Degrees, Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey};
 use crate::core::work::WorkUnderWay;
 use crate::systems::GameSettings;
 use crate::systems::actor::held::{Held, stance_of};
@@ -304,7 +304,7 @@ fn cast(world: &mut World, content: &Content, places: &[CharacterPlace], staged:
                             facing,
                             action: Action::Idle,
                         },
-                        RenderPosition(place.at),
+                        RenderPosition(place.at, Storey::GROUND),
                         standing.appearance.clone(),
                         equipment,
                         held,

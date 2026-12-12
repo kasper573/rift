@@ -327,11 +327,5 @@ pub(crate) fn play_here(editor: &mut Editor) {
     let Some(area) = content.by_path::<AreaDef>(&hover.area) else {
         return;
     };
-    play::start(
-        editor,
-        Some(Place {
-            area,
-            at: snap(hover.ground, false),
-        }),
-    );
+    play::start(editor, Some(Place::ground(area, snap(hover.ground, false))));
 }

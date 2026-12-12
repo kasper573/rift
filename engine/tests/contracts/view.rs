@@ -33,7 +33,7 @@ use engine::core::render::{
 use engine::core::text::Typewriter;
 use engine::core::time::UnixMillis;
 use engine::core::units::{
-    Degrees, MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds,
+    Degrees, MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey,
 };
 use engine::systems::actor::held::{HandsAtWork, Held, ToolInHand};
 use engine::systems::actor::render::{self, Puppet, RenderActor};
@@ -172,6 +172,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
     });
     let content = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
+        .hero("field", 2.0, 2.0)
         .load();
     let field = testkit::Declared::declared::<AreaDef>(&content, "field").expect("a field");
     let mut app = App::new();
@@ -187,6 +188,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
             bounds: size.bounds(),
         })
         .insert_resource(CameraRig::new(testkit::look().camera))
+        .insert_resource(content.clone())
         .init_resource::<CameraPreferences>()
         .init_resource::<Listener>();
     let afloat = Pos::new(22.0, 16.0);
@@ -195,7 +197,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
         .world_mut()
         .spawn((
             Position::at(afloat),
-            RenderPosition(afloat),
+            RenderPosition(afloat, Storey::GROUND),
             AreaTag { area: field },
             Aloft(Meters(0.0)),
         ))
@@ -211,7 +213,8 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
     let mut position = put.get_mut::<Position>().expect("a position");
     position.pos = pier;
     position.hops = position.hops.next();
-    put.insert(RenderPosition(pier)).remove::<Aloft>();
+    put.insert(RenderPosition(pier, Storey::GROUND))
+        .remove::<Aloft>();
     let glide: Vec<Vec3> = (0..120)
         .map(|_| {
             app.update();
@@ -248,7 +251,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
     let mut position = put.get_mut::<Position>().expect("a position");
     position.pos = afloat;
     position.hops = position.hops.next();
-    put.insert((RenderPosition(afloat), Aloft(Meters(0.0))));
+    put.insert((RenderPosition(afloat, Storey::GROUND), Aloft(Meters(0.0))));
     app.update();
     assert!(
         (f64::from(looked_at(&app).x) - afloat.x).abs() < 1e-2,
@@ -1384,7 +1387,7 @@ fn spawn_hero(app: &mut App, content: &engine::core::content::Content, action: A
                 facing: Radians(0.0),
                 action,
             },
-            RenderPosition(Pos::new(2.0, 2.0)),
+            RenderPosition(Pos::new(2.0, 2.0), Storey::GROUND),
         ))
         .id()
 }
@@ -1474,7 +1477,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liq
                 facing: Radians(0.0),
                 action,
             },
-            RenderPosition(at),
+            RenderPosition(at, Storey::GROUND),
             AreaTag { area: field },
         ));
         if let Some(stroke) = stroke {
@@ -1656,7 +1659,7 @@ fn a_looping_cells_clips_take_turns_each_for_its_plays_by_way_of_the_transition_
                 facing: Radians(0.0),
                 action: Action::Idle,
             },
-            RenderPosition(Pos::new(2.0, 2.0)),
+            RenderPosition(Pos::new(2.0, 2.0), Storey::GROUND),
             AreaTag { area: field },
         ));
 
@@ -1813,7 +1816,7 @@ fn a_standing_body_flinches_once_at_each_new_blow() {
                     facing: Radians(0.0),
                     action: Action::Idle,
                 },
-                RenderPosition(at),
+                RenderPosition(at, Storey::GROUND),
                 AreaTag { area: field },
                 Hurt(blows),
             ))

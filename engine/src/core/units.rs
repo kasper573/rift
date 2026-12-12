@@ -442,6 +442,38 @@ fn unit_pair(seconds: u32) -> (TimeUnit, TimeUnit) {
     (TIME_UNITS[big], TIME_UNITS[big + 1])
 }
 
+/// Which of an area's walked layers something stands on: the ground and what lies on it, or a
+/// floor laid so many storeys over it.
+#[derive(
+    JsonSchema,
+    Serialize,
+    Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+)]
+#[serde(transparent)]
+pub struct Storey(pub u8);
+
+impl Storey {
+    /// The ground and what lies on it.
+    pub const GROUND: Storey = Storey(0);
+
+    pub fn is_ground(&self) -> bool {
+        self.0 == 0
+    }
+
+    pub fn index(self) -> usize {
+        usize::from(self.0)
+    }
+}
+
 #[derive(
     JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, PartialOrd,
 )]

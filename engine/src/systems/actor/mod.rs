@@ -46,8 +46,10 @@ use strum::{AsRefStr, EnumString, VariantArray};
 use crate::core::content::{Content, ContentRegistry, LoadStep};
 use crate::core::geometry::Capsule;
 use crate::core::math::Pos;
-use crate::core::render::{Pointed, RenderOrigin, capsule_hit, ground_height};
-use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians};
+use crate::core::render::{
+    Pointed, RenderOrigin, capsule_hit, ground_height, shows_on, stood_height,
+};
+use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Storey};
 use crate::systems::area::AreaObject;
 use crate::systems::dialogue;
 use crate::systems::messages::messages;
@@ -202,11 +204,22 @@ pub struct Hitbox(pub Capsule);
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Aloft(pub Meters);
 
-/// How high the feet of `actor`, standing at `at`, are drawn.
+/// How high the feet of `actor`, standing at `at`, are drawn: on what its storey has it stand
+/// on there, unless something carries it over that.
 pub fn foot_height(world: &World, actor: Entity, at: Pos<Meters>) -> Meters {
+    world.get::<Aloft>(actor).map_or_else(
+        || stood_height(world, at, storey_shown(world, actor)),
+        |aloft| aloft.0,
+    )
+}
+
+/// The storey `actor` is drawn on.
+pub fn storey_shown(world: &World, actor: Entity) -> Storey {
     world
-        .get::<Aloft>(actor)
-        .map_or_else(|| ground_height(world, at), |aloft| aloft.0)
+        .get::<RenderPosition>(actor)
+        .map(|drawn| drawn.1)
+        .or_else(|| world.get::<Position>(actor).map(|at| at.storey))
+        .unwrap_or(Storey::GROUND)
 }
 
 /// How far over the ground at `at` the feet of `actor` are drawn.
@@ -223,13 +236,17 @@ pub fn target_at(
     accept: impl Fn(&World, Entity) -> bool,
 ) -> Option<Entity> {
     let origin = *world.resource::<RenderOrigin>();
+    // Nobody on a storey the picture doesn't show is there to point at.
     let bodies: Vec<(Entity, Pos<Meters>, Capsule)> = world
         .query::<(Entity, &Position, Option<&RenderPosition>, &Hitbox)>()
         .iter(world)
         .filter(|(entity, ..)| Some(*entity) != except)
         .map(|(entity, at, drawn, hitbox)| {
-            (entity, drawn.map_or(at.pos, |drawn| drawn.0), hitbox.0)
+            let stands = drawn.map_or(at.stands(), |drawn| drawn.stands());
+            (entity, stands, hitbox.0)
         })
+        .filter(|(_, stands, _)| shows_on(world, stands.pos, stands.storey))
+        .map(|(entity, stands, capsule)| (entity, stands.pos, capsule))
         .collect();
     let mut hits: Vec<(Entity, f32)> = bodies
         .into_iter()

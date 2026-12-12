@@ -3,16 +3,16 @@ use bevy_time::Time;
 
 use crate::core::content::Content;
 use crate::core::interpolate::{Jumps, Predicted};
-use crate::core::math::{Offset, Pos};
+use crate::core::math::Offset;
 use crate::core::text::LineText;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::render::RenderActor;
 use crate::systems::actor::{Action, Actor};
-use crate::systems::area::AreaWalk;
+use crate::systems::area::{Area, Goer, StoreyPos};
 use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{
     HeardMove, MoveRequest, MoveSeq, MoveTarget, Path, Position, RenderPosition, WalkLimits,
-    gait_of, plan_on, speed_of, walk, walk_of,
+    Wayfinder, gait_of, plan_on, speed_of, walk,
 };
 use crate::systems::player::{commands_locked, session};
 use crate::systems::stat;
@@ -24,7 +24,7 @@ use crate::systems::status::{Attempt, traits};
 /// every point of a line as the walk crosses them walks it exactly as asking once for its end does.
 /// Refused, in the game's words, while a ban the character holds stops it moving: nothing is
 /// asked then, and nothing either while a dash or a leap is taking the character.
-pub fn request_walk(world: &mut World, goal: Pos<Meters>) -> Result<(), LineText> {
+pub fn request_walk(world: &mut World, goal: StoreyPos) -> Result<(), LineText> {
     let Some(me) = predicted_character(world) else {
         return Ok(());
     };
@@ -37,20 +37,24 @@ pub fn request_walk(world: &mut World, goal: Pos<Meters>) -> Result<(), LineText
     let free = !stat::is_dead(world, me) && !commands_locked(world, me);
     let content = world.resource::<Content>().clone();
     let limits = WalkLimits::of(&content);
-    let ground = walk_of(&content, world, me);
-    let Some(mut stride) = world.get_mut::<Stride>(me) else {
+    let Some(mut stride) = world.get::<Stride>(me).cloned() else {
         return Ok(());
     };
     let goal = stride.end_through(goal);
-    if !limits.may_head(stride.at, goal) {
+    if !limits.may_head(stride.at.pos, goal.pos) {
         return Ok(());
     }
     stride.sent = MoveSeq(stride.sent.0 + 1);
     let seq = stride.sent;
-    if free && let Some(ground) = ground {
-        stride.head_for(&ground, limits, goal);
+    if free && let Some(finder) = Wayfinder::of(&content, world, me) {
+        stride.head_for(&finder, limits, goal);
     }
-    world.write_message(MoveRequest { pos: goal, seq });
+    world.entity_mut(me).insert(stride);
+    world.write_message(MoveRequest {
+        pos: goal.pos,
+        storey: goal.storey,
+        seq,
+    });
     Ok(())
 }
 
@@ -59,11 +63,11 @@ pub fn request_walk(world: &mut World, goal: Pos<Meters>) -> Result<(), LineText
 /// client asked for looks on screen as it plays out on the server, only sooner. The server stays the
 /// authority: once it has heard every request sent, the stride heads wherever the server's walk
 /// goes, which is where the stride was going anyway unless the server sent the character elsewhere.
-#[derive(Component)]
+#[derive(Component, Clone)]
 pub(super) struct Stride {
-    at: Pos<Meters>,
+    at: StoreyPos,
     path: Path,
-    target: Option<Pos<Meters>>,
+    target: Option<StoreyPos>,
     facing: Radians,
     /// The latest [`MoveRequest`] sent for this character, to compare with its [`HeardMove`].
     sent: MoveSeq,
@@ -80,16 +84,16 @@ pub fn walk_ahead(world: &mut World) {
     };
     let content = world.resource::<Content>().clone();
     let limits = WalkLimits::of(&content);
-    let (Some(server), Some(ground)) = (
+    let (Some(server), Some(finder)) = (
         world.get::<Position>(me).cloned(),
-        walk_of(&content, world, me),
+        Wayfinder::of(&content, world, me),
     ) else {
         return;
     };
     let heard = world
         .get::<HeardMove>(me)
         .map_or(MoveSeq::default(), |heard| heard.0);
-    let server_goal = world.get::<MoveTarget>(me).map(|target| target.pos);
+    let server_goal = world.get::<MoveTarget>(me).map(MoveTarget::to);
     let alive = !stat::is_dead(world, me)
         && world.get::<Displacement>(me).is_none()
         && traits::barring(world, me, Attempt::Move).is_none();
@@ -99,23 +103,24 @@ pub fn walk_ahead(world: &mut World) {
     let shown = world
         .get::<Actor>(me)
         .map(|actor| (actor.facing, actor.action));
-    let Some(mut stride) = world.get_mut::<Stride>(me) else {
+    let Some(mut stride) = world.get::<Stride>(me).cloned() else {
         return;
     };
     stride.track(&server);
     let heading = if alive {
         if heard >= stride.sent {
-            stride.follow(&ground, limits, server_goal, server.pos);
+            stride.follow(&finder, limits, server_goal, server.stands());
         }
-        stride.advance(speed * dt)
+        stride.advance(finder.climbed(), speed * dt)
     } else {
-        stride.snap(server.pos);
+        stride.snap(server.stands());
         None
     };
     let pose = stride.pose(heading, gait, shown);
     let at = stride.at;
+    world.entity_mut(me).insert(stride);
     if let Some(mut render) = world.get_mut::<RenderPosition>(me) {
-        render.0 = at;
+        *render = RenderPosition(at.pos, at.storey);
     }
     if let Some(mut render) = world.get_mut::<RenderActor>(me) {
         *render = pose;
@@ -125,7 +130,7 @@ pub fn walk_ahead(world: &mut World) {
 impl Stride {
     fn new(server: &Position, facing: Radians) -> Stride {
         Stride {
-            at: server.pos,
+            at: server.stands(),
             path: Path::default(),
             target: None,
             facing,
@@ -135,18 +140,18 @@ impl Stride {
     }
 
     /// Where a walk through `goal` ends: at the stride's own end when `goal` lies on the way to it.
-    fn end_through(&self, goal: Pos<Meters>) -> Pos<Meters> {
+    fn end_through(&self, goal: StoreyPos) -> StoreyPos {
         match self.target {
-            Some(end) if self.path.passes(self.at, goal) => end,
+            Some(end) if self.path.passes(self.at.pos, goal) => end,
             _ => goal,
         }
     }
 
     /// Plans the walk to `goal` as the server does, returning whether it found a way there.
-    fn head_for(&mut self, ground: &AreaWalk, limits: WalkLimits, goal: Pos<Meters>) -> bool {
-        match plan_on(ground, limits, self.at, Some(&self.path), goal) {
-            Some(corners) => {
-                self.path = Path { corners };
+    fn head_for(&mut self, finder: &Wayfinder, limits: WalkLimits, goal: StoreyPos) -> bool {
+        match plan_on(finder, limits, self.at, Some(&self.path), goal) {
+            Some(path) => {
+                self.path = path;
                 self.target = Some(goal);
                 true
             }
@@ -165,16 +170,16 @@ impl Stride {
     /// Heads where the server's walk ends, or with none, where the server has the character stand.
     fn follow(
         &mut self,
-        ground: &AreaWalk,
+        finder: &Wayfinder,
         limits: WalkLimits,
-        server_goal: Option<Pos<Meters>>,
-        server: Pos<Meters>,
+        server_goal: Option<StoreyPos>,
+        server: StoreyPos,
     ) {
         let goal = server_goal.unwrap_or(server);
         if self.target.unwrap_or(self.at) == goal {
             return;
         }
-        if !self.head_for(ground, limits, goal) {
+        if !self.head_for(finder, limits, goal) {
             self.snap(server);
         }
     }
@@ -183,23 +188,31 @@ impl Stride {
     /// show a walk that never happened.
     fn track(&mut self, server: &Position) {
         if std::mem::replace(&mut self.put, server.put()) != server.put() {
-            self.snap(server.pos);
+            self.snap(server.stands());
         }
     }
 
-    fn snap(&mut self, to: Pos<Meters>) {
+    fn snap(&mut self, to: StoreyPos) {
         self.at = to;
         self.halt();
     }
 
-    fn advance(&mut self, distance: Meters) -> Option<Offset<Meters>> {
-        let (reached, heading) = walk(&mut self.at, &self.path.corners, distance);
-        let left = self.path.corners.len() - reached;
+    fn advance(
+        &mut self,
+        climbed: Option<(&Area, Goer)>,
+        distance: Meters,
+    ) -> Option<Offset<Meters>> {
+        let climbed = climbed.filter(|_| self.path.climbs);
+        let walked = walk(climbed, &mut self.at, &self.path.corners, distance);
+        let left = self.path.corners.len() - walked.reached;
         self.path.corners.truncate(left);
         if left == 0 {
             self.target = None;
         }
-        heading
+        if walked.shut_out && walked.heading.is_none() {
+            self.halt();
+        }
+        walked.heading
     }
 
     /// The stride's own walking pose, unless the server shows the character doing something walking
@@ -249,7 +262,7 @@ fn predicted_character(world: &mut World) -> Option<Entity> {
         world.entity_mut(me).insert((
             Stride::new(&server, pose.facing),
             Predicted,
-            RenderPosition(server.pos),
+            RenderPosition(server.pos, server.storey),
             pose,
         ));
     }

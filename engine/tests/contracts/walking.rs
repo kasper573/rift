@@ -3,7 +3,7 @@ use bevy_ecs::entity::Entity;
 use engine::core::content::gltf::Triangle;
 use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::{Offset, Pos};
-use engine::core::units::{Degrees, MeterPos, Meters};
+use engine::core::units::{Degrees, MeterPos, Meters, Storey};
 use engine::systems::actor::{Action, Actor};
 use engine::systems::area::prop::{Footprint, ModelHash};
 use engine::systems::held_ground;
@@ -682,6 +682,7 @@ impl Walk {
             self.conn,
             MoveRequest {
                 pos,
+                storey: Storey::GROUND,
                 seq: self.asked,
             },
         );

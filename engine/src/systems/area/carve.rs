@@ -183,7 +183,7 @@ struct Gate {
 
 impl Gate {
     fn of(content: &Content, prop: PropId) -> Option<Gate> {
-        let carving = prop.get(content).carves.as_ref()?;
+        let carving = prop.get(content).opening.as_ref()?;
         (carving.outline.len() >= 3).then(|| Gate {
             outline: carving.outline.clone(),
             through: carving.through.way(),

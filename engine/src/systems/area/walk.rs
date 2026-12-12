@@ -15,9 +15,11 @@ use super::{Area, Obstacle};
 use crate::core::aged::{Aged, AgedHold};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
-use crate::core::ground::{TILE_SIDE, TileKey};
+use crate::core::ground::{TILE_SIDE, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
-use crate::core::units::{Bytes, CellPos, GridSize, GroundCell, MeterPos, MeterSize, Meters};
+use crate::core::units::{
+    Bytes, CellPos, GridSize, GroundCell, MeterPos, MeterSize, Meters, Storey,
+};
 use crate::systems::liquid::Footing;
 use crate::systems::movement::field::{
     BlockedOutline, CELL, WALK_FIELD_AGES, WalkBlocking, WalkChunk, WalkChunkAt, WalkChunkSource,
@@ -45,6 +47,10 @@ pub enum WalkLayer {
     /// The liquid at least as deep as the draught at this place among the area's, whatever lies
     /// under it, less every prop's footprint.
     Liquid { draught: usize },
+    /// The floors of a storey over the ground, less its walls, the wells in its floors, the
+    /// steps that rise from it and the footprint of every prop that stands on it. Nobody walks
+    /// off the edge of a floor, and a safe zone keeps the wild out of it.
+    Upper { storey: Storey, wild: bool },
 }
 
 /// The fields of an area, as far as they were asked about lately.
@@ -268,6 +274,10 @@ impl<'a> AreaWalk<'a> {
         match self.layer {
             WalkLayer::Ground { wild: true } if !zoned() => WalkLayer::Ground { wild: false },
             WalkLayer::Air { wild: true } if !zoned() => WalkLayer::Air { wild: false },
+            WalkLayer::Upper { storey, wild: true } if !zoned() => WalkLayer::Upper {
+                storey,
+                wild: false,
+            },
             layer => layer,
         }
     }
@@ -417,15 +427,21 @@ fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt) -> WalkBlocking {
     };
     let (mut patches, outlines) = match layer {
         WalkLayer::Air { .. } => (Vec::new(), Vec::new()),
-        WalkLayer::Ground { .. } => (unwalked(area, near), taken_within(area, near)),
+        WalkLayer::Ground { .. } => (
+            unwalked(area, near),
+            taken_within(area, near, Storey::GROUND),
+        ),
         WalkLayer::Liquid { draught } => (
             shallow(area, near, area.fields.draughts[draught]),
-            taken_within(area, near),
+            taken_within(area, near, Storey::GROUND),
         ),
+        WalkLayer::Upper { storey, .. } => (Vec::new(), taken_within(area, near, storey)),
     };
     if matches!(
         layer,
-        WalkLayer::Ground { wild: true } | WalkLayer::Air { wild: true }
+        WalkLayer::Ground { wild: true }
+            | WalkLayer::Air { wild: true }
+            | WalkLayer::Upper { wild: true, .. }
     ) {
         patches.extend(zones());
     }
@@ -435,13 +451,35 @@ fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt) -> WalkBlocking {
             .decks_within(near)
             .map(|(index, deck)| WalkDeck::new(deck.outline.clone(), area.rails_of(index).to_vec()))
             .collect(),
-        WalkLayer::Air { .. } | WalkLayer::Liquid { .. } => Vec::new(),
+        WalkLayer::Air { .. } | WalkLayer::Liquid { .. } | WalkLayer::Upper { .. } => Vec::new(),
+    };
+    let (floors, rails) = match layer {
+        WalkLayer::Upper { storey, .. } => {
+            let laid: Vec<(usize, &UpperFloor)> = area
+                .stood_on
+                .floors_among(near)
+                .filter(|(_, floor)| floor.storey == storey)
+                .collect();
+            (
+                Some(
+                    laid.iter()
+                        .map(|(_, floor)| BlockedOutline::new(floor.outline.clone()))
+                        .collect(),
+                ),
+                laid.iter()
+                    .flat_map(|(index, _)| area.storeys.rails_of(*index).iter().copied())
+                    .collect(),
+            )
+        }
+        _ => (None, Vec::new()),
     };
     WalkBlocking {
         bounds: (!bounds.contains_rect(&near)).then_some(bounds),
         patches,
         outlines,
         decks,
+        floors,
+        rails,
     }
 }
 
@@ -510,16 +548,27 @@ pub(super) fn rails(area: &Area, deck: usize) -> Vec<[Pos<Meters>; 2]> {
     rails
 }
 
-/// The outlines of the ground the props standing within `reach` take up, those placed and
-/// scattered and those the terrains' stands grow there, and of the ground the walls of the
-/// area's scene stand on.
-fn taken_within(area: &Area, reach: Rect<Meters>) -> Vec<BlockedOutline> {
+/// The outlines within `reach` no body of `storey` stands within. On the ground's storey: the
+/// ground the props standing there take up, those placed and scattered and those the terrains'
+/// stands grow there, and the ground the walls of the area's scene stand on. On a storey over
+/// it: what the props placed on it take up, its walls, the wells in its floors and the steps
+/// that rise from it.
+fn taken_within(area: &Area, reach: Rect<Meters>, storey: Storey) -> Vec<BlockedOutline> {
+    let placed = area
+        .footprints_within(reach)
+        .into_iter()
+        .filter(|footprint| area.storey_of(&footprint.placed) == storey)
+        .map(|footprint| footprint.outline);
+    if !storey.is_ground() {
+        return placed
+            .chain(area.storeys.blocks_within(storey, reach).cloned())
+            .map(BlockedOutline::new)
+            .collect();
+    }
     let grown = SceneryChunk::within(area.size.bounds(), reach)
         .iter()
         .map(|chunk| area.grown_in(chunk));
-    area.footprints_within(reach)
-        .into_iter()
-        .map(|footprint| footprint.outline)
+    placed
         .chain(area.blocks_within(reach).cloned())
         .chain(grown.flat_map(|grown| {
             let outlines = grown.iter().map(|grown| &grown.placed);

@@ -2,6 +2,7 @@ use bevy_ecs::system::RunSystemOnce;
 use engine::core::chunk::CHUNK_SIDE;
 use engine::core::math::{Offset, Pos};
 use engine::core::script::run::FlowRunner;
+use engine::core::units::Storey;
 use engine::systems::area::AreaDef;
 use engine::systems::movement::{self, MoveTarget, Position, position};
 use engine::systems::npc::{self, NpcDef};
@@ -55,11 +56,13 @@ fn what_no_player_is_near_stands_still_until_one_comes() {
     let crow = npc::spawn(&mut sim.world, kind, far, field, None);
     sim.world.entity_mut(crow).insert(MoveTarget {
         pos: far - Offset::new(30.0, 0.0),
+        storey: Storey::GROUND,
     });
     let past_reach = Pos::new(4.0 + reach.0 + CHUNK_SIDE.0, 6.0);
     let nearer = npc::spawn(&mut sim.world, kind, past_reach, field, None);
     sim.world.entity_mut(nearer).insert(MoveTarget {
         pos: past_reach + Offset::new(30.0, 0.0),
+        storey: Storey::GROUND,
     });
     // The server files what it spawns as the tick that spawned it ends, before anything else
     // has looked at it.

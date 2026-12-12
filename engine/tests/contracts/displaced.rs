@@ -5,7 +5,7 @@ use bevy_ecs::prelude::*;
 use engine::core::geometry::facing_from;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, SAMPLES_PER_METER};
 use engine::core::math::Pos;
-use engine::core::units::{MeterPos, Meters, Seconds};
+use engine::core::units::{MeterPos, Meters, Seconds, Storey};
 use engine::systems::actor::held::Wielded;
 use engine::systems::actor::{self, Actor};
 use engine::systems::area::{self, AreaDef, PropDef};
@@ -624,7 +624,14 @@ fn cast(sim: &mut Sim, skill: &str, aim: CastAim) {
 fn walk(sim: &mut Sim, to: Pos<Meters>) {
     let conn = sim.conn(1);
     let seq = movement::MoveSeq(1);
-    sim.send(conn, movement::MoveRequest { pos: to, seq });
+    sim.send(
+        conn,
+        movement::MoveRequest {
+            pos: to,
+            storey: Storey::GROUND,
+            seq,
+        },
+    );
 }
 
 fn hold(sim: &mut Sim, on: Entity, status: &str, seconds: f32) {

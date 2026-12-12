@@ -109,13 +109,7 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
         shown: None,
         scripts: object.scripts.clone(),
     };
-    redirect_places(
-        &mut door,
-        Place {
-            area: here_in_files,
-            at: back_to,
-        },
-    );
+    redirect_places(&mut door, Place::ground(here_in_files, back_to));
     let door = SceneNode::Module(ModuleNode::new(AreaModule::Object(door)));
     let applied = nodes::change_scene(editor, &target_area, |scene| {
         nodes::SceneTree::new(scene).append("", vec![door]);

@@ -6,15 +6,20 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use std::collections::BTreeSet;
+
 use crate::core::content::{
-    ContentFile, ContentId, ContentRegistry, LoadStep, NamedContent, Nearby, RowCheck, serial,
+    ContentFile, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading, NamedContent,
+    Nearby, RowCheck, serial,
 };
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Degrees, Meters, Storey};
+use crate::systems::actor::skeleton::{Declared, MoveName};
 use crate::systems::area::prop::PropId;
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::terrain::{SurfaceId, TerrainId};
 
 pub mod building;
+mod climb;
 mod floor;
 mod frame;
 pub mod laid;
@@ -26,9 +31,11 @@ mod run;
 mod storey;
 
 pub use building::{
-    Building, BuildingOpening, BuildingRoom, BuildingStorey, BuildingStyleDef, BuildingStyleId,
-    BuiltKey, BuiltPiece, BuiltShape, Lattice, OpeningPasses, SpacedOpenings, StoodBuilding,
+    Building, BuildingFlight, BuildingOpening, BuildingRoom, BuildingStorey, BuildingStyleDef,
+    BuildingStyleId, BuiltKey, BuiltPiece, BuiltShape, FlightHeading, Indoors, Lattice,
+    SpacedOpenings, StoodBuilding, StoreySight, TimedDoor,
 };
+pub use climb::{Climb, LaidClimb};
 pub use floor::Floor;
 pub use laid::{LaidFault, LaidOn, LaidShape, LaidWork};
 pub use mesh::{BuiltModel, BuiltPart};
@@ -52,8 +59,45 @@ pub fn content(registry: &mut ContentRegistry) {
         .named::<ClimbDef>()
         .file::<BuildingStyleDef>()
         .named::<BuildingStyleDef>()
-        .hook(LoadStep::Across, building::check_styles);
+        .hook(LoadStep::Across, building::check_styles)
+        .hook(LoadStep::Across, check_climbs);
 }
+
+/// The moves `climbs` have a body make over and over for as long as it is on one that is
+/// climbed, where any other move is made once and lands.
+pub fn climbed_moves<'a>(climbs: impl IntoIterator<Item = &'a ClimbDef>) -> BTreeSet<MoveName> {
+    climbs
+        .into_iter()
+        .filter_map(|climb| match &climb.gait {
+            ClimbGait::Climbed { cue } => Some(cue.clone()),
+            ClimbGait::Walked => None,
+        })
+        .collect()
+}
+
+/// Every climb that is climbed is gone up with a move some skeleton declares.
+fn check_climbs(loading: &mut Loading) {
+    let content = loading.content();
+    let declared = content.built::<Declared>();
+    for (id, climb) in loading.rows::<ClimbDef>(&content) {
+        if let ClimbGait::Climbed { cue } = &climb.gait
+            && !declared.moves.contains(cue)
+        {
+            loading.row_error(
+                id,
+                "/gait/cue",
+                ContentProblem::new(
+                    "undeclared move",
+                    cue.as_str(),
+                    "a move some skeleton's set declares",
+                ),
+            );
+        }
+    }
+}
+
+/// The highest storey anything is laid on: an area's storeys are counted in a byte.
+pub const HIGHEST_STOREY: Storey = Storey(u8::MAX);
 
 /// The thinnest and the thickest a wall may be.
 pub const THINNEST_WALL: Meters = Meters(0.05);
@@ -462,11 +506,14 @@ pub struct ClimbDef {
 }
 
 /// How a climb is gone up.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClimbGait {
-    /// Walked, as stairs are.
+    /// Walked, as stairs are: whoever is on it does as they would on a floor.
     Walked,
+    /// Climbed, as a ladder, a rope and a vine are: whoever is on it makes its `cue` over and
+    /// over and does nothing else until they step off, and nobody takes it mounted.
+    Climbed { cue: MoveName },
 }
 
 /// What a climb looks like.
@@ -482,6 +529,35 @@ pub enum ClimbLook {
         going: Meters,
         width: Meters,
     },
+    /// A model stood one over the other every `every` it rises, `width` across: the lengths of
+    /// a ladder, a rope, a vine.
+    Pieces {
+        piece: PropId,
+        every: Meters,
+        width: Meters,
+    },
+}
+
+impl ClimbDef {
+    /// Whether it is walked, as a floor is.
+    pub fn walked(&self) -> bool {
+        self.gait == ClimbGait::Walked
+    }
+
+    /// How wide it is.
+    pub fn width(&self) -> Meters {
+        match self.look {
+            ClimbLook::Steps { width, .. } | ClimbLook::Pieces { width, .. } => width,
+        }
+    }
+
+    /// How many treads steps of `rise` and `going` take up a rise of `height`, and how far
+    /// they run to do it: one riser more than treads, none of them higher than `rise`.
+    pub fn flight_of(rise: Meters, going: Meters, height: f64) -> (u32, f64) {
+        let risers = (height / rise.0 - 1e-6).ceil().max(1.0) as u32;
+        let treads = risers.saturating_sub(1).max(1);
+        (treads, f64::from(treads) * going.0)
+    }
 }
 
 impl ContentFile for ClimbDef {
@@ -505,17 +581,17 @@ impl ContentFile for ClimbDef {
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
         cx.above_up_to("/pace", self.pace, 0.0, 1.0, "of one's pace");
-        let ClimbLook::Steps {
-            tile,
-            rise,
-            going,
-            width,
-            ..
-        } = &self.look;
-        check_tile("/look/tile", *tile, cx);
-        cx.range("/look/rise", rise.0, 0.02, 1.0, "m up a step");
-        cx.range("/look/going", going.0, 0.05, 4.0, "m deep a step");
-        cx.range("/look/width", width.0, 0.2, 64.0, "m across");
+        match &self.look {
+            ClimbLook::Steps {
+                tile, rise, going, ..
+            } => {
+                check_tile("/look/tile", *tile, cx);
+                cx.range("/look/rise", rise.0, 0.02, 1.0, "m up a step");
+                cx.range("/look/going", going.0, 0.05, 4.0, "m deep a step");
+            }
+            ClimbLook::Pieces { every, .. } => check_spacing("/look/every", *every, cx),
+        }
+        cx.range("/look/width", self.width().0, 0.2, 64.0, "m across");
     }
 }
 

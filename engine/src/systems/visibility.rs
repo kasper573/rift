@@ -12,9 +12,9 @@ use serde::{Deserialize, Serialize};
 use crate::core::chunk::{CHUNK_SIDE, Chunk, ChunkIndex};
 use crate::core::interpolate::RenderValueSystems;
 use crate::core::math::Pos;
-use crate::core::render::Look;
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::render::world::opacity::Opacity;
+use crate::core::render::{GroundHeights, Look, ShownStoreys};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::tick::Planner;
 use crate::core::units::{MeterPos, Meters, Seconds};
@@ -52,12 +52,13 @@ const FADES_FROM: f64 = 0.8;
 const FADED_BY: f64 = 0.95;
 
 /// Fades what a client's character sees at the edge of its sight, so a thing coming into sight
-/// or leaving it thins in or out, with all it sheds, rather than appearing or vanishing at once.
+/// or leaving it thins in or out, with all it sheds, rather than appearing or vanishing at once,
+/// and shows nothing of what stands on a storey its picture doesn't show.
 pub struct SightEdgePlugin;
 
 impl Plugin for SightEdgePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<ShownStoreys>().add_systems(
             Update,
             (fade_arrivals, fade_at_the_edge)
                 .chain()
@@ -136,19 +137,23 @@ fn fade_arrivals(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fade_at_the_edge(
     viewpoint: Res<MyCharacter>,
     settings: Res<GameSettings>,
     look: Res<Look>,
     time: Res<Time>,
+    ground: Option<Res<GroundHeights>>,
+    storeys: Res<ShownStoreys>,
     placed: Query<Placed>,
     mut commands: Commands,
 ) {
     let Some(mine) = viewpoint.0 else {
         return;
     };
-    let stands =
-        |at: &Position, shown: Option<&RenderPosition>| shown.map_or(at.pos, |shown| shown.0);
+    let stands = |at: &Position, shown: Option<&RenderPosition>| {
+        shown.map_or(at.stands(), |shown| shown.stands())
+    };
     let Ok(eye) = placed.get(mine).map(|(_, at, shown, ..)| stands(at, shown)) else {
         return;
     };
@@ -158,10 +163,16 @@ fn fade_at_the_edge(
         if matches!(fade, Some(PresenceFade::In(_))) && present >= 1.0 {
             commands.entity(entity).try_remove::<PresenceFade>();
         }
+        let stood = stands(at, shown);
+        let in_the_picture = ground
+            .as_ref()
+            .is_none_or(|ground| storeys.shows_on(&ground.stood, stood.pos, stood.storey));
         let wanted = if entity == mine {
             1.0
+        } else if !in_the_picture {
+            0.0
         } else {
-            shown_at(eye.distance(stands(at, shown)), settings.sight)
+            shown_at(eye.pos.distance(stood.pos), settings.sight)
                 * present
                 * faint.map_or(1.0, |faint| faint.0)
         };
@@ -298,7 +309,10 @@ pub fn reveal(world: &mut World, actor: Entity) {
             AspectSource::Status(effect) => {
                 status::remove(world, actor, effect);
             }
-            AspectSource::Item(_) | AspectSource::Skill(_) | AspectSource::Mount(_) => {
+            AspectSource::Item(_)
+            | AspectSource::Skill(_)
+            | AspectSource::Mount(_)
+            | AspectSource::Climb(_) => {
                 traits::release(world, actor, source, &Trait::Concealment);
             }
         }

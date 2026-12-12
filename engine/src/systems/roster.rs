@@ -14,8 +14,9 @@ use crate::core::script::{
 use crate::core::spatial::SpatialIndex;
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
-use crate::core::units::{MeterPos, Meters};
-use crate::systems::area::{self, Area, AreaId, AreaTag};
+use crate::core::units::{MeterPos, Meters, Storey};
+use crate::systems::area::sky::SkyOver;
+use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd, StoreyPos};
 use crate::systems::combat::Attackers;
 use crate::systems::movement::{self, Position};
 use crate::systems::npc::{Npc, NpcId, Pack, Packs};
@@ -58,6 +59,7 @@ const SPOT_CELL: Meters = Meters(16.0);
 pub struct Listed {
     pub entity: Entity,
     pub at: Pos<Meters>,
+    pub storey: Storey,
     pub area: AreaId,
     pub npc: Option<NpcId>,
     pub character: bool,
@@ -65,6 +67,13 @@ pub struct Listed {
     pub held: bool,
     pub presence: bool,
     pub concealed: bool,
+}
+
+impl Listed {
+    /// Where it stands, and on which storey.
+    pub fn stands(&self) -> StoreyPos {
+        StoreyPos::new(self.at, self.storey)
+    }
 }
 
 impl TickRoster {
@@ -146,6 +155,7 @@ impl Planner for ListRoster {
             let entry = Listed {
                 entity,
                 at: at.pos,
+                storey: at.storey,
                 area: tag.area,
                 npc: npc.map(|npc| npc.def),
                 character,
@@ -235,7 +245,10 @@ fn scanned<'w>(
         if !fits {
             return None;
         }
-        let distance = scan.from.distance(listed.at);
+        let distance = match scan.built {
+            Some(area) => area.apart(scan.stands, listed.stands()),
+            None => scan.from.distance(listed.at),
+        };
         if distance > within {
             return None;
         }
@@ -244,6 +257,13 @@ fn scanned<'w>(
                 (!(scan.owner_presence || listed.presence)
                     || visibility::coexist(world, owner, listed.entity))
                     && (!listed.concealed || visibility::sees(world, owner, listed.entity))
+                    && scan.built.is_none_or(|area| {
+                        let there = ReachEnd {
+                            at: listed.stands(),
+                            over: movement::top_of(world, listed.entity),
+                        };
+                        area.sees(scan.looks(), there, SkyOver::of(world))
+                    })
             }
             None => !listed.presence,
         };
@@ -257,7 +277,14 @@ struct Scan<'w> {
     /// Who looks, when someone does rather than a point of the world.
     owner: Option<Entity>,
     from: Pos<Meters>,
+    /// Where the look is from, with its storey: the ground's for a point of the world.
+    stands: StoreyPos,
+    /// How high over what the looker stands on its line of sight begins.
+    eye: Meters,
     area: AreaId,
+    /// The area, where it holds anything over its ground: how far apart two stand counts a
+    /// storey's height there, and a look reaches only along a clear line.
+    built: Option<&'w Area>,
     shelter: Option<&'w Area>,
     attackers: Vec<Entity>,
     owner_presence: bool,
@@ -266,11 +293,12 @@ struct Scan<'w> {
 impl<'w> Scan<'w> {
     fn of(world: &'w World, cx: &FlowCx, among: Among) -> Option<Scan<'w>> {
         let owner = cx.owner?;
-        let from = movement::position(world, owner)?;
+        let stands = movement::standing(world, owner)?;
+        let from = stands.pos;
         let area = world.get::<AreaTag>(owner)?.area;
         let roster = world.get_resource::<TickRoster>()?;
-        let shelter =
-            area::wild(world, owner).then(|| area::load(world.resource::<Content>(), area));
+        let loaded = area::load(world.resource::<Content>(), area);
+        let shelter = area::wild(world, owner).then_some(loaded);
         let attackers: Vec<Entity> = match among {
             Among::Attackers => world
                 .get::<Attackers>(owner)
@@ -301,11 +329,22 @@ impl<'w> Scan<'w> {
             roster,
             owner: Some(owner),
             from,
+            stands,
+            eye: movement::top_of(world, owner),
             area,
+            built: (!loaded.storeys.is_empty()).then_some(loaded),
             shelter,
             attackers,
             owner_presence: world.get::<Presence>(owner).is_some(),
         })
+    }
+
+    /// Where the look's line of sight begins.
+    fn looks(&self) -> ReachEnd {
+        ReachEnd {
+            at: self.stands,
+            over: self.eye,
+        }
     }
 
     /// A look from the point `from` of this world, which nobody attacks and nothing shelters.
@@ -313,11 +352,16 @@ impl<'w> Scan<'w> {
         if matches!(among, Among::Attackers | Among::PackAttackers) {
             return None;
         }
+        let area = world.get_resource::<crate::systems::WorldArea>()?.0;
+        let loaded = area::load(world.resource::<Content>(), area);
         Some(Scan {
             roster: world.get_resource::<TickRoster>()?,
             owner: None,
             from,
-            area: world.get_resource::<crate::systems::WorldArea>()?.0,
+            stands: StoreyPos::ground(from),
+            eye: Meters(0.0),
+            area,
+            built: (!loaded.storeys.is_empty()).then_some(loaded),
             shelter: None,
             attackers: Vec::new(),
             owner_presence: false,

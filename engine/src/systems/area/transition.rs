@@ -11,9 +11,9 @@ use crate::core::content::Content;
 use crate::core::math::Pos;
 use crate::core::script::{EventDef, EventKind, Instances, RunnerKind, Vocabulary};
 use crate::core::text::LineText;
-use crate::core::units::Meters;
-use crate::systems::area::AREA_RUNNER;
+use crate::core::units::{Meters, Storey};
 use crate::systems::area::object::{Entered, Left};
+use crate::systems::area::{AREA_RUNNER, StoreyPos};
 use crate::systems::area_instance::AreaInstanceWorld;
 use crate::systems::history::{self, HistoryEntry, HistoryMark, HistoryTopic};
 use crate::systems::mount::{self, CrossingRide};
@@ -24,6 +24,8 @@ use crate::systems::player::{CharacterState, Played, Players};
 pub struct Crossing {
     pub dest_area: AreaId,
     pub dest: Pos<Meters>,
+    /// The storey of the area they are bound for.
+    pub storey: Storey,
     /// The instance of the area they are bound for, or the world everyone there shares.
     pub instance: Option<AreaInstanceWorld>,
 }
@@ -53,6 +55,7 @@ pub struct Traveler {
     pub played: Played,
     pub dest_area: AreaId,
     pub dest: Pos<Meters>,
+    pub storey: Storey,
     /// The instance of the area they are bound for, or the world everyone there shares.
     pub instance: Option<AreaInstanceWorld>,
     pub state: CharacterState,
@@ -84,11 +87,12 @@ pub fn arrive(world: &mut World, mut traveler: Traveler) -> Entity {
         world,
         traveler.played,
         traveler.dest_area,
-        traveler.dest,
+        StoreyPos::new(traveler.dest, traveler.storey),
         traveler.state,
     );
     let landing = Landing {
         at: traveler.dest,
+        storey: traveler.storey,
         instead: None,
         ride: traveler.ride,
     };
@@ -133,6 +137,7 @@ fn leave(
         played: Played::of(world, entity)?,
         dest_area: crossing.dest_area,
         dest: crossing.dest,
+        storey: crossing.storey,
         instance: crossing.instance,
         state,
         ride,

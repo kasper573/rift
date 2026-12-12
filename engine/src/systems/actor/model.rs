@@ -31,6 +31,7 @@ use crate::core::render::world::body::{Figure, Skin};
 use crate::core::units::{Meters, MetersPerSec, Millis, PlaybackRate, Seconds};
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
 use crate::systems::area::prop::MAX_EFFECTS;
+use crate::systems::build::{self, ClimbDef};
 use crate::systems::mount::{self, MountDef};
 use crate::systems::skill::{self, SkillDef};
 
@@ -89,7 +90,11 @@ impl ContentFile for ModelDef {
     const TABLE: &'static str = "model";
 
     fn fresh(near: &Nearby) -> Result<ModelDef, String> {
-        let repeated = repeated_moves(&near.all::<MountDef>(), &near.all::<SkillDef>());
+        let repeated = repeated_moves(
+            &near.all::<MountDef>(),
+            &near.all::<SkillDef>(),
+            &near.all::<ClimbDef>(),
+        );
         let skeleton: SkeletonId = near
             .file_where("a finished skeleton", |skeleton: &SkeletonDef| {
                 skeleton.unfinished(&repeated).is_empty()
@@ -357,24 +362,33 @@ fn check_meshes(
     }
 }
 
-/// The moves the game has a body make over and over for as long as something lasts: a rider's
-/// seat on a mount, a caster's cast.
-fn repeated_moves<'a>(
+/// The moves the game has a body make over and over for as long as something lasts, which land
+/// nowhere and so need no apex: a rider's seat on a mount, a caster's cast, a climber's way up
+/// a ladder.
+pub fn repeated_moves<'a>(
     mounts: impl IntoIterator<Item = &'a MountDef>,
     skills: impl IntoIterator<Item = &'a SkillDef>,
+    climbs: impl IntoIterator<Item = &'a ClimbDef>,
 ) -> BTreeSet<MoveName> {
     let mut moves = mount::sat_moves(mounts);
     moves.extend(skill::cast_moves(skills));
+    moves.extend(build::climbed_moves(climbs));
     moves
+}
+
+/// The moves `content`'s game has a body make over and over.
+pub fn repeated_in(content: &Content) -> BTreeSet<MoveName> {
+    repeated_moves(
+        content.table::<MountDef>().rows(),
+        content.table::<SkillDef>().rows(),
+        content.table::<ClimbDef>().rows(),
+    )
 }
 
 /// What a body needs of the skeleton it is made on, which may be unfinished while it is made.
 fn check_finished(content: &Content, skeleton: SkeletonId, cx: &mut RowCheck) {
     let skeleton_path = skeleton.path(content);
-    let repeated = repeated_moves(
-        content.table::<MountDef>().rows(),
-        content.table::<SkillDef>().rows(),
-    );
+    let repeated = repeated_in(content);
     for lacking in skeleton.get(content).unfinished(&repeated) {
         cx.error(
             "/skeleton",

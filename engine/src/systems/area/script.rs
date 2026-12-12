@@ -7,6 +7,7 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::StoreyPos;
 use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
@@ -17,7 +18,7 @@ use crate::core::script::{
     Bind, EventDef, EventKind, Instances, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
     RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_label, owner_site,
 };
-use crate::core::units::Meters;
+use crate::core::units::{Meters, Storey};
 use crate::systems::WorldArea;
 use crate::systems::area_instance::EntersInstance;
 use crate::systems::npc::{NPC_RUNNER, Npc};
@@ -56,6 +57,28 @@ impl EventDef for Started {
 pub struct Place {
     pub area: AreaId,
     pub at: Pos<Meters>,
+    /// The storey of the area the point is on: the ground's, or a floor laid over it.
+    pub storey: Storey,
+}
+
+impl Place {
+    /// A point of an area on the ground's own storey.
+    pub fn ground(area: AreaId, at: Pos<Meters>) -> Place {
+        Place::on(area, StoreyPos::ground(at))
+    }
+
+    pub fn on(area: AreaId, at: StoreyPos) -> Place {
+        Place {
+            area,
+            at: at.pos,
+            storey: at.storey,
+        }
+    }
+
+    /// Where in its area the place is, and on which storey.
+    pub fn stands(&self) -> StoreyPos {
+        StoreyPos::new(self.at, self.storey)
+    }
 }
 
 #[derive(JsonSchema, Serialize, Deserialize)]
@@ -65,6 +88,8 @@ struct PlaceRow {
     area: AreaId,
     x: f64,
     y: f64,
+    #[serde(default, skip_serializing_if = "Storey::is_ground")]
+    storey: Storey,
 }
 
 impl From<PlaceRow> for Place {
@@ -72,6 +97,7 @@ impl From<PlaceRow> for Place {
         Place {
             area: row.area,
             at: Pos::new(row.x, row.y),
+            storey: row.storey,
         }
     }
 }
@@ -82,6 +108,7 @@ impl From<Place> for PlaceRow {
             area: place.area,
             x: place.at.x,
             y: place.at.y,
+            storey: place.storey,
         }
     }
 }

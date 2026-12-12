@@ -40,7 +40,7 @@ use crate::core::content::{
 use crate::core::geometry::PlacedShape;
 use crate::core::math::{Pos, Rgba};
 use crate::core::time::UnixMillis;
-use crate::core::units::{Meters, Radians, Seconds};
+use crate::core::units::{Meters, Radians, Seconds, Storey};
 
 pub type VfxId = ContentId<VfxDef>;
 
@@ -172,6 +172,8 @@ pub struct VfxInstance {
     pub started: UnixMillis,
     /// When its last layer ends; none for one that plays over and over until it is removed.
     pub until: Option<UnixMillis>,
+    /// The storey the area it plays on, or the points of the path it plays along, lie on.
+    pub storey: Storey,
 }
 
 /// Where a vfx plays: always one thing, or one place of the world.

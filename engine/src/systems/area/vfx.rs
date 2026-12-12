@@ -6,7 +6,7 @@ use bevy_replication::{AppReplicationExt, Replicated};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AreaObject, AreaTag, PropDef};
+use super::{AreaObject, AreaTag, PropDef, StoreyPos};
 use crate::core::content::{Content, Fixture, Loading, SchemaMark};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{Pos, Rgba};
@@ -15,14 +15,14 @@ use crate::core::script::{
     NEXT, Node, Reach, ReachDef, ScriptDef, ScriptFault, ValueType, Vocabulary,
 };
 use crate::core::time::{UnixMillis, WallClock};
-use crate::core::units::{Meters, Radians, Seconds};
+use crate::core::units::{Meters, Radians, Seconds, Storey};
 use crate::core::vfx::{
     ParamKind, ParamValue, PathStop, SiteKind, VfxDef, VfxId, VfxInstance, VfxParams, VfxPart,
     VfxPlay, VfxSite, check_play, check_played,
 };
 use crate::systems::WorldArea;
 use crate::systems::movement::displace::Displace;
-use crate::systems::movement::{Position, position};
+use crate::systems::movement::{Position, position, storey};
 use crate::systems::roster::{Among, TickRoster};
 use crate::systems::skill::{self, SKILL_RUNNER, SkillDef};
 
@@ -79,6 +79,8 @@ pub struct Delivery {
     pub struck: Option<Vec<Entity>>,
     /// The moment it starts, where that isn't now: the moment of the script that plays it.
     pub started: Option<UnixMillis>,
+    /// The storey an area or a path it plays on lies on, where that isn't its dealer's own.
+    pub on: Option<Storey>,
 }
 
 /// The site a thing is to a vfx played on it: an object of the area as one, anyone else as an
@@ -102,7 +104,17 @@ pub fn show(world: &mut World, play: &VfxPlay, site: VfxSite) -> Option<Entity> 
 
 /// Plays a vfx on a site over and over, until whoever shows it removes it.
 pub fn show_lasting(world: &mut World, play: &VfxPlay, site: VfxSite) -> Option<Entity> {
-    let shown = show(world, play, site)?;
+    spawn_lasting(world, play, site, Delivery::default())
+}
+
+/// As [`show_lasting`], dealt as `delivery` says.
+pub fn spawn_lasting(
+    world: &mut World,
+    play: &VfxPlay,
+    site: VfxSite,
+    delivery: Delivery,
+) -> Option<Entity> {
+    let shown = spawn(world, play, site, delivery)?;
     world.get_mut::<VfxInstance>(shown)?.until = None;
     Some(shown)
 }
@@ -127,6 +139,14 @@ pub fn spawn(
             .filter(|from| *from != at)
             .map(|from| facing_from(from, at)),
     };
+    let on = match &site {
+        VfxSite::Actor(entity) | VfxSite::Object(entity) => storey(world, *entity),
+        VfxSite::Area(_) | VfxSite::Path(_) => delivery.on.unwrap_or_else(|| {
+            delivery
+                .dealer
+                .map_or(Storey::GROUND, |dealer| storey(world, dealer))
+        }),
+    };
     let params = play.params();
     let started = delivery
         .started
@@ -134,10 +154,11 @@ pub fn spawn(
     if let VfxSite::Area(footprint) = &site
         && let Some(inner) = play.vfx.get(world.resource::<Content>()).on_actors_inside
     {
-        for (actor, stood) in reached(world, footprint, delivery.struck.as_deref()) {
+        for (actor, stood) in reached(world, (footprint, on), delivery.struck.as_deref()) {
             let instance = VfxInstance {
                 part: VfxPart::Whole,
                 heading: Some(footprint.facing),
+                storey: on,
                 ..instance(world, inner, VfxSite::Actor(actor), params.clone(), started)
             };
             spawn_at(world, instance, stood);
@@ -147,16 +168,18 @@ pub fn spawn(
         part: play.part.clone(),
         dealer: delivery.dealer,
         heading,
+        storey: on,
         ..instance(world, play.vfx, site, params, started)
     };
     Some(spawn_at(world, instance, at))
 }
 
-/// The living actors of this world's area an area vfx reaches, each where it stands: the `struck`
-/// ones standing inside `footprint`, or everyone standing in it.
+/// The living actors of this world's area an area vfx laid on a storey reaches, each where it
+/// stands: the `struck` ones standing inside `footprint`, or everyone standing in it on that
+/// storey.
 fn reached(
     world: &World,
-    footprint: &PlacedShape,
+    (footprint, on): (&PlacedShape, Storey),
     struck: Option<&[Entity]>,
 ) -> Vec<(Entity, Pos<Meters>)> {
     let area = world.resource::<WorldArea>().0;
@@ -165,7 +188,10 @@ fn reached(
         .into_iter()
         .flat_map(|roster| roster.near(Among::Anyone, footprint.at, footprint.reach()))
         .filter(|listed| listed.area == area && !listed.dead && footprint.contains(listed.at))
-        .filter(|listed| struck.is_none_or(|struck| struck.contains(&listed.entity)))
+        .filter(|listed| match struck {
+            Some(struck) => struck.contains(&listed.entity),
+            None => listed.stands().storey == on,
+        })
         .map(|listed| (listed.entity, listed.at))
         .collect();
     reached.sort_unstable_by_key(|(entity, _)| *entity);
@@ -404,6 +430,7 @@ impl EffectDef for PlayVfx {
                             dealer,
                             struck: None,
                             started,
+                            on: None,
                         };
                         played |= spawn(world, &play, site, dealt).is_some();
                     }
@@ -421,6 +448,7 @@ impl EffectDef for PlayVfx {
                             dealer,
                             struck,
                             started,
+                            on: None,
                         };
                         played |= spawn(world, &play, VfxSite::Area(footprint), dealt).is_some();
                     }
@@ -445,6 +473,7 @@ impl EffectDef for PlayVfx {
                             dealer,
                             struck: None,
                             started,
+                            on: None,
                         };
                         played |= spawn(world, &play, VfxSite::Path(stops), dealt).is_some();
                     }
@@ -550,13 +579,19 @@ fn instance(
         heading: None,
         started,
         until: Some(started.after(vfx.get(world.resource::<Content>()).lasts())),
+        storey: Storey::GROUND,
     }
 }
 
 fn spawn_at(world: &mut World, instance: VfxInstance, at: Pos<Meters>) -> Entity {
     let area = world.resource::<WorldArea>().0;
     world
-        .spawn((Replicated, Position::at(at), AreaTag { area }, instance))
+        .spawn((
+            Replicated,
+            Position::on(StoreyPos::new(at, instance.storey)),
+            AreaTag { area },
+            instance,
+        ))
         .id()
 }
 

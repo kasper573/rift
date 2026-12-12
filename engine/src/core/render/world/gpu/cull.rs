@@ -48,13 +48,14 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shape::HalfSpace;
 
 use super::arena::{
-    self, BOX_INDICES, ColorVariety, ExtractedPropArena, GpuChunk, GpuInstances, InstanceArenas,
-    InstanceRecord, ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
+    self, BOX_INDICES, ColorVariety, ExtractedPropArena, GpuChunk, GpuInstances, Housed,
+    InstanceArenas, InstanceRecord, ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
 };
 use super::clearing::{self, Clearing, FramedWhole};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
 use super::kept::{self, KeptBindGroup};
 use crate::core::math::Pos;
+use crate::core::render::camera::ShownStoreys;
 use crate::core::render::camera::{CameraFocus, FEWEST_PIXELS, NEAR_PLANE};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
@@ -72,6 +73,7 @@ impl Plugin for PropCullPlugin {
             app.add_plugins(OriginPlugin);
         }
         app.init_resource::<Clearing>()
+            .init_resource::<ShownStoreys>()
             .init_resource::<FramedWhole>()
             .add_plugins((
                 ExtractResourcePlugin::<Clearing>::default(),
@@ -167,6 +169,7 @@ pub struct CullView {
     fade_step: f32,
     subject_span: Vec3,
     clears_all: u32,
+    lifted: u32,
     chunks_seen: u32,
 }
 
@@ -212,6 +215,7 @@ impl CullView {
             fade_step: 0.0,
             subject_span: Vec3::ZERO,
             clears_all: 0,
+            lifted: Housed::NOWHERE.bits(),
             chunks_seen: 0,
         }
     }
@@ -280,6 +284,15 @@ impl CullView {
             fade_step: step,
             subject_span: span,
             clears_all: 1,
+            ..self
+        }
+    }
+
+    /// The view lifting off what of the building its subject is `inside` lies over the storey
+    /// the subject is on: its roof, its storeys above and what stands on them.
+    pub fn lifting(self, inside: Housed) -> CullView {
+        CullView {
+            lifted: inside.bits(),
             ..self
         }
     }
@@ -1523,7 +1536,8 @@ pub(super) fn prepare_culls(
                     culled.clearing_everything(clearing.target, clearing.span, clearing.step)
                 } else {
                     culled.clearing(clearing.target, clearing.step)
-                };
+                }
+                .lifting(clearing.inside);
             }
             let view_cull = cull
                 .views

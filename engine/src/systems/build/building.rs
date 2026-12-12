@@ -8,42 +8,52 @@ use bevy::math::{DVec2, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::climb::{self, LaidClimb};
 use super::laid::LaidShape;
 use super::outline::{self, Shell};
 use super::{
-    FloorDef, FloorId, FloorLook, HIGHEST_ROOF, LOWEST_ROOF, RoofDef, RoofId, WallDef, WallId,
-    roof, storey,
+    ClimbDef, ClimbId, ClimbLook, FloorDef, FloorId, FloorLook, HIGHEST_ROOF, LOWEST_ROOF, RoofDef,
+    RoofId, WallDef, WallId, WallStops, roof, storey,
 };
 use crate::core::carve::CarveAxis;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentScope, Loading, NamedContent, Nearby, RowCheck, serial,
     with_content,
 };
-use crate::core::ground::Deck;
+use crate::core::ground::{ClimbEnd, ClimbLine, Deck, UpperFloor};
 use crate::core::ground::{Groundwork, Heightfield, LaysGroundwork};
 use crate::core::math::{Offset, Pos};
-use crate::core::units::{Degrees, Meters};
-use crate::systems::area::prop::{PropId, PropPlacement};
+use crate::core::render::world::gpu::arena::Housed;
+use crate::core::units::{Degrees, Meters, Storey};
+use crate::systems::area::lighting::Lighting;
+use crate::systems::area::prop::{OpeningPasses, PropDef, PropId, PropPlacement};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sixteenth;
+use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::terrain::{SurfaceId, TerrainId};
 use crate::systems::build::mesh::BuiltModel;
+use crate::systems::mount::MountKind;
 
 pub type BuildingStyleId = ContentId<BuildingStyleDef>;
 
 /// How many storeys a building stands at the most.
-pub const MAX_STOREYS: usize = 16;
+pub const MAX_STOREYS: usize = 8;
+/// How many flights lead up from a storey at the most.
+pub const MAX_FLIGHTS: usize = 8;
 /// How many rooms a storey holds at the most.
 pub const MAX_ROOMS: usize = 32;
 /// How many corners a room's outline has at the most.
 pub const MAX_ROOM_CORNERS: usize = 64;
 /// How many openings a storey holds at the most.
 pub const MAX_OPENINGS: usize = 64;
+/// How many partitions a storey holds at the most.
+pub const MAX_PARTITIONS: usize = 64;
 /// How far from where a building stands a corner of it may lie, in steps of its lattice.
 pub const LATTICE_REACH: i32 = 512;
 
 /// What a building is made of: the wall of each storey, the walls between its rooms, its floors
-/// and its roof, and the windows set along its outer walls.
+/// and its roof, its door, the flight between its storeys and the windows set along its outer
+/// walls, and what its inside is.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingStyleDef {
@@ -54,8 +64,44 @@ pub struct BuildingStyleDef {
     pub inner: WallId,
     pub floor: FloorId,
     pub roof: RoofId,
+    /// The door a building of the style is laid with.
+    pub door: PropId,
+    /// The flight that leads from each storey to the one above, where a flight names no climb
+    /// of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flight: Option<ClimbId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<SpacedOpenings>,
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub indoors: Indoors,
+    /// The kinds of mount its rooms let nobody ride in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bars_mounts: Vec<MountKind>,
+}
+
+/// What the inside of a building is to whoever stands in it: the lighting whose ambient light
+/// and finish their view takes on in place of the area's, the sun and the sky staying the
+/// area's, which its roof and walls keep out; and how loud they hear what sounds outside its
+/// rooms, 0 not at all to 1 as under the open sky.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Indoors {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lighting: Option<Box<Lighting>>,
+    #[serde(
+        default = "serial::one_f32",
+        skip_serializing_if = "serial::is_one_f32"
+    )]
+    pub heard: f32,
+}
+
+impl Default for Indoors {
+    fn default() -> Indoors {
+        Indoors {
+            lighting: None,
+            heard: 1.0,
+        }
+    }
 }
 
 /// Openings set along a building's outer walls: one of `prop` in every `every` of a wall, its
@@ -82,13 +128,26 @@ impl ContentFile for BuildingStyleDef {
             inner: wall,
             floor: near.file()?,
             roof: near.file()?,
+            door: near.file_where("a prop that is an opening", |prop: &PropDef| {
+                prop.opening.is_some()
+            })?,
+            flight: None,
             windows: None,
+            indoors: Indoors::default(),
+            bars_mounts: Vec::new(),
         })
     }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
         cx.count("/walls", self.walls.len(), 1, MAX_STOREYS, "walls");
+        cx.range(
+            "/indoors/heard",
+            self.indoors.heard,
+            0.0,
+            1.0,
+            "of the outdoors",
+        );
         if let Some(windows) = &self.windows {
             cx.range("/windows/every", windows.every.0, 0.5, 64.0, "m of wall");
             cx.range("/windows/up", windows.up.0, 0.0, 16.0, "m from the floor");
@@ -102,7 +161,8 @@ impl NamedContent for BuildingStyleDef {
     }
 }
 
-/// Every style sets as its windows a prop a wall can be cut for.
+/// Every style builds its walls of faced walls, sets as its door and its windows props a wall
+/// can be cut for, and leads from storey to storey by steps.
 pub fn check_styles(loading: &mut Loading) {
     let content = loading.content();
     for (id, style) in loading.rows::<BuildingStyleDef>(&content) {
@@ -127,14 +187,27 @@ pub fn check_styles(loading: &mut Loading) {
                 );
             }
         }
-        if let Some(windows) = &style.windows
-            && windows.prop.get(&content).carves.is_none()
+        let openings = [("/door", Some(style.door))]
+            .into_iter()
+            .chain([("/windows/prop", style.windows.map(|windows| windows.prop))]);
+        for (pointer, prop) in openings {
+            if let Some(prop) = prop.filter(|prop| prop.get(&content).opening.is_none()) {
+                check.error(
+                    pointer,
+                    "an opening no wall is cut for",
+                    prop.path(&content),
+                    "a prop that is an opening",
+                );
+            }
+        }
+        if let Some(flight) = style.flight
+            && !matches!(flight.get(&content).look, ClimbLook::Steps { .. })
         {
             check.error(
-                "/windows/prop",
-                "a window no wall is cut for",
-                windows.prop.path(&content),
-                "a prop that carves the walls it stands in",
+                "/flight",
+                "a flight that is not steps",
+                flight.path(&content),
+                "a climb whose look is steps",
             );
         }
         loading.row_errors(id, check);
@@ -167,13 +240,64 @@ pub struct Building {
     pub roof_turns: u8,
 }
 
-/// A storey of a building: its rooms, and the doors and windows set in their walls.
+/// A storey of a building: its rooms, the walls inside them that part nothing, the doors and
+/// windows set in the rooms' walls, and the flights that lead up from it to the storey above.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingStorey {
     pub rooms: Vec<BuildingRoom>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partitions: Vec<BuildingPartition>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub openings: Vec<BuildingOpening>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub flights: Vec<BuildingFlight>,
+}
+
+/// A wall inside a room that parts nothing, a half wall or a counter: from one point of the
+/// building's lattice to another, as high as its kind and no higher than its storey.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildingPartition {
+    /// The wall it is built as, in place of its style's inner wall.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wall: Option<WallId>,
+    pub from: Lattice,
+    pub to: Lattice,
+}
+
+/// A flight of steps up from a storey to the one above: from the middle of its `foot`, rising
+/// the way it `rises` for as far as the storey's height takes steps of its climb. The floor
+/// above stands open over it.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildingFlight {
+    /// The climb it is, in place of its style's flight.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub climb: Option<ClimbId>,
+    pub foot: Lattice,
+    pub rises: FlightHeading,
+}
+
+/// The way a flight rises along its building's lattice, before the building is turned.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FlightHeading {
+    East,
+    South,
+    West,
+    North,
+}
+
+impl FlightHeading {
+    fn way(self) -> DVec2 {
+        match self {
+            FlightHeading::East => DVec2::X,
+            FlightHeading::South => DVec2::Y,
+            FlightHeading::West => -DVec2::X,
+            FlightHeading::North => -DVec2::Y,
+        }
+    }
 }
 
 /// A room: its outline, corner by corner, and what differs from the style.
@@ -221,7 +345,7 @@ impl LatticeSteps {
 /// A door or a window set in a wall of a storey: in the side of `room` that runs from its
 /// `side`th corner, its middle `along` that side from the corner and its foot `up` from the
 /// floor.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingOpening {
     pub prop: PropId,
@@ -231,18 +355,9 @@ pub struct BuildingOpening {
     pub along: LatticeSteps,
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub up: Meters,
-    #[serde(default, skip_serializing_if = "serial::is_default")]
-    pub passes: OpeningPasses,
-}
-
-/// Whether a body passes through an opening: one that is shut looks like a door and is a wall,
-/// and one that stands open is a gap anyone walks through.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OpeningPasses {
-    #[default]
-    Shut,
-    Open,
+    /// What passes through it, in place of what its prop says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passes: Option<OpeningPasses>,
 }
 
 impl Building {
@@ -272,7 +387,9 @@ impl Building {
             storeys: vec![
                 BuildingStorey {
                     rooms: vec![room],
+                    partitions: Vec::new(),
                     openings: Vec::new(),
+                    flights: Vec::new(),
                 };
                 storeys
             ],
@@ -280,6 +397,26 @@ impl Building {
             roof_height: None,
             roof_turns: 0,
         }
+    }
+
+    /// Every condition of the sky a door of it stands open under, with where in the building
+    /// it is written.
+    pub fn whens(&self) -> Vec<(String, &SkyCondition)> {
+        self.storeys
+            .iter()
+            .enumerate()
+            .flat_map(|(storey, held)| {
+                held.openings
+                    .iter()
+                    .enumerate()
+                    .filter_map(move |(index, opening)| {
+                        Some((
+                            format!("/storeys/{storey}/openings/{index}/passes/when"),
+                            opening.passes.as_ref()?.when()?,
+                        ))
+                    })
+            })
+            .collect()
     }
 
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
@@ -322,8 +459,63 @@ impl Building {
                 MAX_OPENINGS,
                 "openings",
             );
+            cx.count(
+                format!("{at}/flights"),
+                storey.flights.len(),
+                0,
+                MAX_FLIGHTS,
+                "flights",
+            );
+            if index + 1 == self.storeys.len() && !storey.flights.is_empty() {
+                cx.error(
+                    format!("{at}/flights"),
+                    "a flight up from the top storey",
+                    storey.flights.len(),
+                    "flights on the storeys that have one above them",
+                );
+            }
+            for (flight, laid) in storey.flights.iter().enumerate() {
+                for (axis, step) in [("0", laid.foot.0), ("1", laid.foot.1)] {
+                    cx.range(
+                        format!("{at}/flights/{flight}/foot/{axis}"),
+                        step,
+                        -LATTICE_REACH,
+                        LATTICE_REACH,
+                        "steps from where the building stands",
+                    );
+                }
+            }
             for (room, held) in storey.rooms.iter().enumerate() {
                 held.check(&format!("{at}/rooms/{room}"), cx);
+            }
+            cx.count(
+                format!("{at}/partitions"),
+                storey.partitions.len(),
+                0,
+                MAX_PARTITIONS,
+                "partitions",
+            );
+            for (index, partition) in storey.partitions.iter().enumerate() {
+                let at = format!("{at}/partitions/{index}");
+                for (end, point) in [("from", partition.from), ("to", partition.to)] {
+                    for (axis, step) in [("0", point.0), ("1", point.1)] {
+                        cx.range(
+                            format!("{at}/{end}/{axis}"),
+                            step,
+                            -LATTICE_REACH,
+                            LATTICE_REACH,
+                            "steps from where the building stands",
+                        );
+                    }
+                }
+                if partition.from == partition.to {
+                    cx.error(
+                        format!("{at}/to"),
+                        "a partition of no length",
+                        format!("{:?}", partition.to),
+                        "a point other than where it starts",
+                    );
+                }
             }
             for (opening, set) in storey.openings.iter().enumerate() {
                 let at = format!("{at}/openings/{opening}");
@@ -385,14 +577,94 @@ impl Building {
             }
         }
         for (storey, held) in self.storeys.iter().enumerate() {
+            for (index, partition) in held.partitions.iter().enumerate() {
+                let at = format!("{pointer}/storeys/{storey}/partitions/{index}");
+                let wall = partition.wall.unwrap_or(plan.style.inner);
+                if wall.get(content).look.faced().is_none() {
+                    cx.error(
+                        format!("{at}/wall"),
+                        "a building's wall made of pieces",
+                        wall.path(content),
+                        "a wall whose look is faced, which the engine builds",
+                    );
+                }
+                let middle = (partition.from.meters() + partition.to.meters()) / 2.0;
+                let rooms = held.rooms.iter().map(BuildingRoom::corners);
+                if !rooms.into_iter().any(|room| outline::holds(&room, middle)) {
+                    cx.error(
+                        at,
+                        "a partition in no room",
+                        format!("{:?} to {:?}", partition.from, partition.to),
+                        "a wall inside a room of its storey",
+                    );
+                }
+            }
+        }
+        let lead = climb::lead(content).0;
+        for (storey, held) in self.storeys.iter().enumerate() {
+            let planned = plan.flights(storey);
+            for (index, flight) in held.flights.iter().enumerate() {
+                let at = format!("{pointer}/storeys/{storey}/flights/{index}");
+                let Some(climb) = flight.climb.or(plan.style.flight) else {
+                    cx.error(
+                        at,
+                        "a flight of no climb",
+                        self.style.path(content),
+                        "a climb for the flight, or a flight for its style",
+                    );
+                    continue;
+                };
+                if !matches!(climb.get(content).look, ClimbLook::Steps { .. }) {
+                    cx.error(
+                        format!("{at}/climb"),
+                        "a flight that is not steps",
+                        climb.path(content),
+                        "a climb whose look is steps",
+                    );
+                    continue;
+                }
+                let Some(laid) = planned.iter().find(|laid| laid.index == index) else {
+                    continue;
+                };
+                let rooms = |storey: usize| -> Vec<Vec<DVec2>> {
+                    self.storeys
+                        .get(storey)
+                        .into_iter()
+                        .flat_map(|storey| &storey.rooms)
+                        .map(BuildingRoom::corners)
+                        .collect()
+                };
+                // A corner of the flight on a wall's line lies in its room all the same.
+                let within = |room: &Vec<DVec2>| {
+                    outline::holds(room, laid.foot - laid.way * lead)
+                        && laid.footprint().iter().all(|corner| {
+                            outline::holds(room, *corner + (laid.middle() - *corner) * PROBE)
+                        })
+                };
+                let (below, above) = (rooms(storey), rooms(storey + 1));
+                let top = laid.foot + laid.way * (laid.run + lead);
+                let fits =
+                    below.iter().any(within) && above.iter().any(|room| outline::holds(room, top));
+                if !fits {
+                    cx.error(
+                        at,
+                        "a flight with no room for it",
+                        format!(
+                            "{:.2} m long and {:.2} m wide, with {lead:.2} m to stand at each end",
+                            laid.run, laid.width
+                        ),
+                        "a flight inside the rooms of its storey that comes up inside a room above",
+                    );
+                }
+            }
             for (index, set) in held.openings.iter().enumerate() {
                 let at = format!("{pointer}/storeys/{storey}/openings/{index}");
-                let Some(carving) = &set.prop.get(content).carves else {
+                let Some(carving) = &set.prop.get(content).opening else {
                     cx.error(
                         format!("{at}/prop"),
                         "an opening no wall is cut for",
                         set.prop.path(content),
-                        "a prop that carves the walls it stands in",
+                        "a prop that is an opening",
                     );
                     continue;
                 };
@@ -490,19 +762,195 @@ impl Building {
             .collect()
     }
 
-    /// The outline of the ground each stretch of the walls of its ground storey stands on that
-    /// stops whoever goes on foot: none where a side stands open or an opening passes.
-    pub fn blocks(&self, content: &Content) -> Vec<Vec<Pos<Meters>>> {
+    /// The outline of what each stretch of the walls of its `storey`th storey stands on that
+    /// stops whoever goes on foot, its partitions among them, none where a side stands open or
+    /// an opening passes a body.
+    pub fn blocks(&self, content: &Content, storey: usize) -> Vec<Vec<Pos<Meters>>> {
         let plan = BuildingPlan::of(content, self);
-        if self.storeys.is_empty() {
+        if storey >= self.storeys.len() {
             return Vec::new();
         }
-        let (outer, inner) = (plan.wall(0).stops, plan.inner().stops);
-        storey::standing(&plan, 0)
+        let (outer, inner) = (plan.wall(storey).stops, plan.inner().stops);
+        let partitions = plan
+            .partitions(storey)
+            .into_iter()
+            .filter(|partition| partition.wall.stops.stops_feet())
+            .map(|partition| partition.stands());
+        storey::standing(&plan, storey, OpeningPasses::bodies)
             .into_iter()
             .filter(|(is_outer, _)| if *is_outer { outer } else { inner }.stops_feet())
-            .map(|(_, corners)| corners.iter().map(|corner| self.place(*corner)).collect())
+            .map(|(_, corners)| corners)
+            .chain(partitions)
+            .map(|corners| self.placed_corners(&corners))
             .collect()
+    }
+
+    /// What a body stands on in each room of its storeys over the ground, the building's
+    /// ground floor lying `foot` high, open over the flights that come up through it, and what
+    /// a step on it sounds like. The building is the `index`th of its area.
+    pub fn upper_floors(
+        &self,
+        content: &Content,
+        foot: Meters,
+        index: u32,
+    ) -> Vec<(UpperFloor, Option<SurfaceId>)> {
+        let plan = BuildingPlan::of(content, self);
+        (1..self.storeys.len())
+            .flat_map(|storey| {
+                let wells: Vec<Vec<Pos<Meters>>> = plan
+                    .flights(storey - 1)
+                    .iter()
+                    .map(|flight| self.placed_corners(&flight.footprint()))
+                    .collect();
+                let height = Meters(foot.0 + plan.level(storey));
+                let plan = &plan;
+                self.storeys[storey].rooms.iter().map(move |room| {
+                    let surface = match plan.floor(room).look {
+                        FloorLook::Slab { surface, .. } => Some(surface),
+                        FloorLook::Ground { .. } => None,
+                    };
+                    (
+                        UpperFloor {
+                            storey: Storey(storey as u8),
+                            outline: self.placed(room),
+                            height,
+                            wells: wells.clone(),
+                            under: Some(index),
+                        },
+                        surface,
+                    )
+                })
+            })
+            .collect()
+    }
+
+    /// The flights of its storeys as bodies go up them, the building's ground floor lying
+    /// `foot` high: each from where one stands at its foot to where one stands at its top.
+    pub fn climbs(&self, content: &Content, foot: Meters) -> Vec<LaidClimb> {
+        let plan = BuildingPlan::of(content, self);
+        let lead = climb::lead(content);
+        (0..self.storeys.len())
+            .flat_map(|storey| {
+                let (low, high) = (plan.level(storey), plan.level(storey + 1));
+                plan.flights(storey)
+                    .into_iter()
+                    .map(move |flight| {
+                        let end = |along: f64, storey: usize, height: f64| ClimbEnd {
+                            at: self.place(flight.foot + flight.way * along),
+                            storey: Storey(storey as u8),
+                            height: Meters(foot.0 + height),
+                        };
+                        LaidClimb {
+                            line: ClimbLine {
+                                foot: end(-lead.0, storey, low),
+                                top: end(flight.run + lead.0, storey + 1, high),
+                                lead,
+                                half_width: Meters(flight.width / 2.0),
+                            },
+                            climb: flight.climb,
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    /// Each of its storeys as a line of reach meets it, the building's ground floor lying
+    /// `foot` high.
+    pub fn sight(&self, content: &Content, foot: Meters) -> Vec<StoreySight> {
+        let plan = BuildingPlan::of(content, self);
+        (0..self.storeys.len())
+            .map(|storey| {
+                let (outer, inner) = (plan.wall(storey).stops, plan.inner().stops);
+                StoreySight {
+                    low: Meters(foot.0 + plan.level(storey)),
+                    high: Meters(foot.0 + plan.level(storey + 1)),
+                    rooms: self.storeys[storey]
+                        .rooms
+                        .iter()
+                        .map(|room| self.placed(room))
+                        .collect(),
+                    walls: storey::standing(&plan, storey, |passes| {
+                        passes.lines() || passes.when().is_some()
+                    })
+                    .into_iter()
+                    .filter(|(is_outer, _)| {
+                        (if *is_outer { outer } else { inner }) == WallStops::Everything
+                    })
+                    .map(|(_, [near, far, far_side, near_side])| {
+                        [(near + near_side) / 2.0, (far + far_side) / 2.0]
+                    })
+                    .chain(
+                        plan.partitions(storey)
+                            .into_iter()
+                            .filter(|partition| {
+                                partition.wall.stops == WallStops::Everything
+                                    && partition.wall.height >= plan.wall(storey).height
+                            })
+                            .map(|partition| [partition.from, partition.to]),
+                    )
+                    .map(|[from, to]| [self.place(from), self.place(to)])
+                    .collect(),
+                    wells: plan
+                        .flights(storey)
+                        .iter()
+                        .map(|flight| self.placed_corners(&flight.footprint()))
+                        .collect(),
+                    doors: plan
+                        .openings(storey)
+                        .iter()
+                        .filter(|opening| opening.stops == WallStops::Everything)
+                        .filter_map(|opening| {
+                            let [from, to] = opening.across();
+                            Some((
+                                [self.place(from), self.place(to)],
+                                opening.passes.when()?.clone(),
+                            ))
+                        })
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+
+    /// Its doors that stand open only under a condition of the sky, the building's ground floor
+    /// lying `foot` high: each as the way a body goes through it, from where one stands clear of
+    /// its wall outside the room it is set in to where one stands clear of it inside.
+    pub fn timed_doors(&self, content: &Content, foot: Meters) -> Vec<TimedDoor> {
+        let plan = BuildingPlan::of(content, self);
+        let lead = climb::lead(content);
+        (0..self.storeys.len())
+            .flat_map(|storey| {
+                let height = Meters(foot.0 + plan.level(storey));
+                plan.openings(storey)
+                    .into_iter()
+                    .filter(|opening| opening.stops.stops_feet())
+                    .filter_map(move |opening| {
+                        let when = opening.passes.when()?.clone();
+                        let clear = opening.thick / 2.0 + lead.0;
+                        let [from, to] = opening.across();
+                        let end = |out: f64| ClimbEnd {
+                            at: self.place(opening.stands + opening.outward * out),
+                            storey: Storey(storey as u8),
+                            height,
+                        };
+                        Some(TimedDoor {
+                            line: ClimbLine {
+                                foot: end(clear),
+                                top: end(-clear),
+                                lead: Meters(clear),
+                                half_width: Meters(from.distance(to) / 2.0),
+                            },
+                            when,
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
+    fn placed_corners(&self, corners: &[DVec2]) -> Vec<Pos<Meters>> {
+        corners.iter().map(|corner| self.place(*corner)).collect()
     }
 
     fn ground_rooms(&self) -> impl Iterator<Item = &BuildingRoom> {
@@ -538,6 +986,12 @@ impl Building {
             .copied()
             .chain([style.inner])
             .chain(
+                self.storeys
+                    .iter()
+                    .flat_map(|storey| &storey.partitions)
+                    .filter_map(|partition| partition.wall),
+            )
+            .chain(
                 floors
                     .iter()
                     .filter_map(|floor| floor.get(content).edge_wall()),
@@ -564,11 +1018,12 @@ impl Building {
 
     /// The building as it stands with its ground floor `foot` high: the pieces the engine builds
     /// of it, a piece for each storey and one for its roof, and the props set in its walls, each
-    /// standing over the ground `ground` tells.
+    /// standing over the ground `ground` tells. The building is the `index`th of its area.
     pub fn stand(
         &self,
         content: &Content,
         foot: Meters,
+        index: u32,
         ground: impl Fn(Pos<Meters>) -> Meters,
     ) -> StoodBuilding {
         let plan = BuildingPlan::of(content, self);
@@ -593,6 +1048,7 @@ impl Building {
                     at: self.at,
                     yaw: self.yaw,
                     foot,
+                    housed: Housed::on(index, piece as u8),
                 })
             })
             .collect();
@@ -601,21 +1057,22 @@ impl Building {
                 let level = plan.level(storey);
                 plan.openings(storey)
                     .into_iter()
-                    .map(move |opening| (level, opening))
+                    .map(move |opening| (storey, level, opening))
             })
-            .map(|(level, opening)| {
+            .map(|(storey, level, opening)| {
                 let at = self.place(opening.stands);
                 let turn = match opening.through {
                     CarveAxis::Z => (-opening.outward.x).atan2(opening.outward.y),
                     CarveAxis::X => opening.outward.y.atan2(opening.outward.x),
                 };
-                PropPlacement {
+                let placed = PropPlacement {
                     prop: opening.prop,
                     at,
                     yaw: Degrees((turn.to_degrees() as f32 + self.yaw.0).rem_euclid(360.0)),
                     scale: 1.0,
                     rise: Meters(foot.0 + level + opening.up - ground(at).0),
-                }
+                };
+                (Housed::on(index, storey as u8), placed)
             })
             .collect();
         StoodBuilding { pieces, openings }
@@ -714,20 +1171,46 @@ fn simple(corners: &[DVec2]) -> bool {
     })
 }
 
-/// A building as it stands: what the engine builds of it, and the props set in its walls.
+/// A storey of a building as a line of reach meets it: between how high its floor and its
+/// ceiling lie, the outline of each of its rooms, which its ceiling closes but for the `wells`
+/// its flights rise through, and the `walls` no line passes, each along its middle.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StoreySight {
+    pub low: Meters,
+    pub high: Meters,
+    pub rooms: Vec<Vec<Pos<Meters>>>,
+    pub walls: Vec<[Pos<Meters>; 2]>,
+    pub wells: Vec<Vec<Pos<Meters>>>,
+    /// The stretches of its walls a door takes up that no line passes but under the door's
+    /// condition of the sky.
+    pub doors: Vec<([Pos<Meters>; 2], SkyCondition)>,
+}
+
+/// A door of a building that stands open only under a condition of the sky, as a body goes
+/// through it: along a line that lies level from one side of its wall to the other, by which
+/// the wall is passed while the condition holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TimedDoor {
+    pub line: ClimbLine,
+    pub when: SkyCondition,
+}
+
+/// A building as it stands: what the engine builds of it, and the props set in its walls, each
+/// with the storey whose wall it is set in.
 pub struct StoodBuilding {
     pub pieces: Vec<BuiltPiece>,
-    pub openings: Vec<PropPlacement>,
+    pub openings: Vec<(Housed, PropPlacement)>,
 }
 
 /// A piece of a building where it stands: the shape built, its corner over `at` at `foot` high,
-/// turned by `yaw`.
+/// turned by `yaw`, and the part of its building it is, none for what is laid by itself.
 #[derive(Clone, Debug)]
 pub struct BuiltPiece {
     pub shape: Arc<BuiltShape>,
     pub at: Pos<Meters>,
     pub yaw: Degrees,
     pub foot: Meters,
+    pub housed: Housed,
 }
 
 /// What tells a built shape from every other: a hash of all it is built from, the same for the
@@ -808,12 +1291,75 @@ pub(super) struct WallOpening {
     pub stands: DVec2,
     /// The way out of the room through it.
     pub outward: DVec2,
+    /// How thick the wall it is set in is, and what that wall stops.
+    pub thick: f64,
+    pub stops: WallStops,
     pub up: f64,
-    /// Whether a body passes through it.
-    pub passes: bool,
+    pub passes: OpeningPasses,
     pub through: CarveAxis,
     /// Its outline as one sees it from outside: to the right of its middle, and up from its foot.
     pub outline: Vec<DVec2>,
+}
+
+impl WallOpening {
+    /// The stretch of its wall it takes up, along the middle of the wall's thickness.
+    pub fn across(&self) -> [DVec2; 2] {
+        let way = DVec2::new(-self.outward.y, self.outward.x);
+        let (low, high) = span(&self.outline);
+        [self.stands + way * low.x, self.stands + way * high.x]
+    }
+}
+
+/// A flight of a storey as it is built: steps of `treads` treads from the middle of its `foot`
+/// along `way` for `run`, `width` across.
+#[derive(Clone, Debug)]
+pub(super) struct PlannedFlight {
+    /// Its place among the flights of its storey.
+    pub index: usize,
+    pub climb: ClimbId,
+    pub material: PropMaterialId,
+    pub tile: f64,
+    pub foot: DVec2,
+    pub way: DVec2,
+    pub run: f64,
+    pub width: f64,
+    pub treads: u32,
+}
+
+impl PlannedFlight {
+    /// The ground its steps stand over, going round it.
+    pub fn footprint(&self) -> [DVec2; 4] {
+        let half = outline::outward(self.way) * (self.width / 2.0);
+        let top = self.foot + self.way * self.run;
+        [self.foot + half, top + half, top - half, self.foot - half]
+    }
+
+    pub fn middle(&self) -> DVec2 {
+        self.foot + self.way * (self.run / 2.0)
+    }
+}
+
+/// A wall inside a room as it is built: along the line from `from` to `to`, in the building's
+/// metres.
+#[derive(Clone, Copy)]
+pub(super) struct PlannedPartition<'a> {
+    pub wall: &'a WallDef,
+    pub from: DVec2,
+    pub to: DVec2,
+}
+
+impl PlannedPartition<'_> {
+    /// The ground it stands on, going round it.
+    pub fn stands(&self) -> [DVec2; 4] {
+        let way = (self.to - self.from).normalize_or_zero();
+        let half = outline::outward(way) * (self.wall.thick.0 / 2.0);
+        [
+            self.from + half,
+            self.to + half,
+            self.to - half,
+            self.from - half,
+        ]
+    }
 }
 
 /// A building with the kinds it is made of at hand.
@@ -876,6 +1422,61 @@ impl<'a> BuildingPlan<'a> {
         (0..storey).map(|under| self.wall(under).height.0).sum()
     }
 
+    /// The walls inside the rooms of a storey that part nothing.
+    pub fn partitions(&self, storey: usize) -> Vec<PlannedPartition<'a>> {
+        self.building
+            .storeys
+            .get(storey)
+            .into_iter()
+            .flat_map(|held| &held.partitions)
+            .map(|partition| PlannedPartition {
+                wall: partition.wall.unwrap_or(self.style.inner).get(self.content),
+                from: partition.from.meters(),
+                to: partition.to.meters(),
+            })
+            .collect()
+    }
+
+    /// The flights that rise from a storey, each of steps, with its place among the storey's.
+    pub fn flights(&self, storey: usize) -> Vec<PlannedFlight> {
+        let Some(held) = self.building.storeys.get(storey) else {
+            return Vec::new();
+        };
+        if storey + 1 >= self.storeys() {
+            return Vec::new();
+        }
+        let height = self.wall(storey).height.0;
+        held.flights
+            .iter()
+            .enumerate()
+            .filter_map(|(index, flight)| {
+                let climb = flight.climb.or(self.style.flight)?;
+                let ClimbLook::Steps {
+                    material,
+                    tile,
+                    rise,
+                    going,
+                    width,
+                } = climb.get(self.content).look
+                else {
+                    return None;
+                };
+                let (treads, run) = ClimbDef::flight_of(rise, going, height);
+                Some(PlannedFlight {
+                    index,
+                    climb,
+                    material,
+                    tile: tile.0,
+                    foot: flight.foot.meters(),
+                    way: flight.rises.way(),
+                    run,
+                    width: width.0,
+                    treads,
+                })
+            })
+            .collect()
+    }
+
     /// The shells the rooms of a storey make, none past the last.
     pub fn shells(&self, storey: usize) -> Vec<Shell> {
         self.building
@@ -911,13 +1512,15 @@ impl<'a> BuildingPlan<'a> {
                 };
                 let outward = outline::outward(way) * turns;
                 let on = from + way * set.along.meters();
-                let sunk = if outside(on + outward * PROBE) {
-                    outer_thick / 2.0
+                let set_in = if outside(on + outward * PROBE) {
+                    (outer_thick / 2.0, self.wall(storey))
                 } else {
-                    0.0
+                    (0.0, self.inner())
                 };
-                let mut opening = self.opening(set.prop, (on, outward), sunk, set.up.0)?;
-                opening.passes = set.passes == OpeningPasses::Open;
+                let mut opening = self.opening(set.prop, (on, outward), set_in, set.up.0)?;
+                if let Some(passes) = &set.passes {
+                    opening.passes = passes.clone();
+                }
                 Some(opening)
             })
             .collect();
@@ -942,7 +1545,7 @@ impl<'a> BuildingPlan<'a> {
                             let Some(window) = self.opening(
                                 windows.prop,
                                 (on, outward),
-                                outer_thick / 2.0,
+                                (outer_thick / 2.0, wall),
                                 windows.up.0,
                             ) else {
                                 continue;
@@ -990,10 +1593,10 @@ impl<'a> BuildingPlan<'a> {
         &self,
         prop: PropId,
         (on, outward): (DVec2, DVec2),
-        sunk: f64,
+        (sunk, wall): (f64, &WallDef),
         up: f64,
     ) -> Option<WallOpening> {
-        let carving = prop.get(self.content).carves.as_ref()?;
+        let carving = prop.get(self.content).opening.as_ref()?;
         // Seen from outside, a prop passed through along its z has its x to the right.
         let mirror = match carving.through {
             CarveAxis::Z => 1.0,
@@ -1004,8 +1607,10 @@ impl<'a> BuildingPlan<'a> {
             on,
             stands: on - outward * sunk,
             outward,
+            thick: wall.thick.0,
+            stops: wall.stops,
             up,
-            passes: false,
+            passes: carving.passes.clone(),
             through: carving.through,
             outline: carving
                 .outline
@@ -1102,6 +1707,9 @@ impl<'a> BuildingPlan<'a> {
                 }
                 for opening in self.openings(storey) {
                     write(Ok(format!("{:?}", opening.outline)));
+                }
+                for flight in self.flights(storey) {
+                    write(serde_json::to_string(flight.climb.get(self.content)));
                 }
             }
             written.join("\n")

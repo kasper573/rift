@@ -254,7 +254,7 @@ pub fn bind(
                     (None, _) => return Err(InputRefusal::Needs("x".to_owned())),
                     (_, None) => return Err(InputRefusal::Needs("y".to_owned())),
                 };
-                VarValue::Place(PlaceValue::new(Place { area, at }))
+                VarValue::Place(PlaceValue::new(Place::ground(area, at)))
             }
         };
         values.insert(input.name.to_owned(), value);

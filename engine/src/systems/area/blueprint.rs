@@ -283,11 +283,9 @@ fn stand_in(variable: &Variable) -> Option<Value> {
         | VariableType::Audio
         | VariableType::LocalPlayer
         | VariableType::GlobalPlayer => Some(Value::String(String::new())),
-        VariableType::Place => serde_json::to_value(Place {
-            area: AreaId::new(0),
-            at: Pos::new(0.0, 0.0),
-        })
-        .ok(),
+        VariableType::Place => {
+            serde_json::to_value(Place::ground(AreaId::new(0), Pos::new(0.0, 0.0))).ok()
+        }
         VariableType::Row => in_scope(|scope| {
             scope
                 .paths_named(variable.table.as_deref()?)
@@ -953,6 +951,10 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
         AreaModule::Building(building) => {
             building.at = point(building.at);
             building.yaw = turned(building.yaw);
+        }
+        AreaModule::Climb(climb) => {
+            climb.foot = point(climb.foot);
+            climb.top = point(climb.top);
         }
         AreaModule::Liquid(laid) => {
             for at in laid.points_mut() {

@@ -150,7 +150,7 @@ fn walled(gate: Option<Pos<Meters>>) -> Game {
                 "wood",
                 grey,
             ),
-            json!({ "footprint": { "type": "none" }, "carves": { "through": "z" } }),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
         )
         .area("yard", &Map::open(16, 16), Value::Array(scene))
         .hero("yard", 2.0, 2.0)

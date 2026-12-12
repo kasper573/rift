@@ -10,8 +10,8 @@ use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
 use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
-    INDEX_BYTES, InstanceArena, InstanceChange, InstanceRecord, ModelKey, ModelSlabs, ModelVertex,
-    NoRoom, PartMaterial, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
+    Housed, INDEX_BYTES, InstanceArena, InstanceChange, InstanceRecord, ModelKey, ModelSlabs,
+    ModelVertex, NoRoom, PartMaterial, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
 };
 use engine::core::render::world::gpu::residency::{Admitted, Residency};
 use engine::core::render::world::gpu::slab::{SlabBlock, SlabSpace};
@@ -162,6 +162,7 @@ fn lot(records: u32) -> Vec<InstanceRecord> {
             prop: 0,
             seed,
             lean: [0.0, 0.0],
+            housed: Housed::NOWHERE,
         })
         .collect()
 }

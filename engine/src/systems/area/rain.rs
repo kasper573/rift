@@ -27,7 +27,7 @@ use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
 use crate::core::content::media::GltfInfos;
 use crate::core::jobs::Handoff;
-use crate::core::math::{Pos, Rect, Rng, Size};
+use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::render::WorldPlace;
 use crate::core::render::world::clouds::{CLOUD_TILE, CloudDrift, CloudReading, CloudSheet};
 use crate::core::render::{CameraRig, Look, RenderOrigin};
@@ -546,8 +546,9 @@ impl RainJob {
     }
 }
 
-/// The props of an area that keep the rain off the ground, placed, scattered and grown by its
-/// terrains' stands, found a chunk of the ground at a time as the rain over it is asked about:
+/// What keeps the rain off the ground of an area: its buildings and the floors laid over its
+/// ground, and its props that shelter, placed, scattered and grown by its terrains' stands,
+/// found a chunk of the ground at a time as the rain over it is asked about:
 /// the chunks asked about least lately are let go of past [`SHELTER_CHUNKS`], so however far the
 /// rain is asked about, the shelters cost what the ground near it holds.
 struct Shelters {
@@ -619,14 +620,31 @@ impl Shelters {
         }
     }
 
-    /// How high the tallest of the props stands over the ground point `ground`; none where none
-    /// stands over it.
+    /// How high the tallest of what shelters stands over the ground point `ground`; none where
+    /// nothing stands over it.
     fn top_over(&self, ground: Pos<Meters>) -> Option<f32> {
         self.reaching(Rect::new(ground, Size::zero()))
             .iter()
             .flat_map(|chunk| chunk.iter())
             .filter_map(|sheltering| sheltering.top_over(ground))
+            .chain(self.area.built_over(ground).map(|top| top.0 as f32))
             .max_by(f32::total_cmp)
+    }
+
+    /// Raises each cell of `tops`, the shelter laid from `corner`, to the top of what is built
+    /// over its middle.
+    fn lay_built(&self, tops: &mut [f32], corner: Pos<Meters>) {
+        if self.area.storeys.is_empty() {
+            return;
+        }
+        for (cell, top) in tops.iter_mut().enumerate() {
+            let (column, row) = (cell % SHELTER_SIDE, cell / SHELTER_SIDE);
+            let middle =
+                corner + Offset::new(column as f64 + 0.5, row as f64 + 0.5) * SHELTER_CELL.0;
+            if let Some(built) = self.area.built_over(middle) {
+                *top = top.max(built.0 as f32);
+            }
+        }
     }
 
     /// The props sheltering any of `window`, a chunk of them at a time.
@@ -827,6 +845,7 @@ impl FallingRain {
                     sheltering.lay(&mut tops, corner);
                 }
             }
+            shelters.lay_built(&mut tops, corner);
             (corner, tops)
         });
         self.sheltering = Some(laying);

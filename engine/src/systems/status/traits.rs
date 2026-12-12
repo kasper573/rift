@@ -375,9 +375,10 @@ fn holds(
         return true;
     };
     let scripts = world.resource::<Scripts>();
-    let stated = scripts
-        .of(source.row())
-        .iter()
+    let stated = source
+        .row()
+        .into_iter()
+        .flat_map(|row| scripts.of(row))
         .flat_map(|procedure| procedure.may_do.reaching::<BlowCondition>())
         .find(|stated| stated.id == when);
     stated.is_some_and(|stated| {

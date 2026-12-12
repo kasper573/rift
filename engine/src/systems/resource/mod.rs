@@ -25,7 +25,7 @@ use crate::core::script::Value;
 use crate::core::script::{EventKind, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow};
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
-use crate::core::units::{MeterPos, Meters, Percent, PlaybackRate, Seconds};
+use crate::core::units::{MeterPos, Meters, Percent, PlaybackRate, Seconds, Storey};
 use crate::systems::actor::playing::{self, Motion};
 use crate::systems::actor::skeleton::Declared;
 use crate::systems::actor::{self, Hitbox, Hurt};
@@ -363,7 +363,11 @@ pub fn spawn(world: &mut World, def: ResourceId, at: Pos<Meters>, area: AreaId) 
             AreaTag { area },
             Resource { def },
             Left(row.quantity),
-            Spot { area, at },
+            Spot {
+                area,
+                at,
+                storey: Storey::GROUND,
+            },
             Hitbox(row.look.get(&content).body(&content)),
             actor::Name {
                 name: row.name.clone(),

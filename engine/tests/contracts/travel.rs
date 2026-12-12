@@ -4,7 +4,7 @@ use bevy_replication::ToClient;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::time::WallClock;
-use engine::core::units::{MeterPos, Meters, Seconds};
+use engine::core::units::{MeterPos, Meters, Seconds, Storey};
 use engine::systems::area::Place;
 use engine::systems::area::transition::Crossing;
 use engine::systems::area::warp::warp;
@@ -42,10 +42,10 @@ fn an_arrival_holds_until_the_client_reports_its_area_drawn_however_long_that_ta
     assert_eq!(sim.errors(1), ["Mind the gap"]);
 
     let start = position(&sim.world, player).expect("placed");
-    let aside = Place {
-        area: sim.id::<AreaDef>("harbour"),
-        at: Pos::new(start.x - 2.0, start.y),
-    };
+    let aside = Place::ground(
+        sim.id::<AreaDef>("harbour"),
+        Pos::new(start.x - 2.0, start.y),
+    );
     warp(&mut sim.world, player, aside).expect("a warp within the area");
     assert!(
         commands_locked(&sim.world, player),
@@ -94,10 +94,7 @@ fn a_warp_leaves_you_standing_where_it_put_you_counted_as_a_jump_where_a_walk_is
             "you never got there"
         );
         assert_eq!(jumps(&sim), before, "the walk counted as a jump");
-        let back = Place {
-            area: sim.id::<AreaDef>("harbour"),
-            at: start,
-        };
+        let back = Place::ground(sim.id::<AreaDef>("harbour"), start);
         warp(&mut sim.world, player, back).expect("a warp within the area");
         assert_ne!(jumps(&sim), before, "the warp went uncounted");
     }
@@ -113,10 +110,7 @@ fn a_warp_leaves_you_standing_where_it_put_you_counted_as_a_jump_where_a_walk_is
             sim.run_until(5.0, |world| { position(world, player) != Some(start) }),
             "you never set off"
         );
-        let to = Place {
-            area: sim.id::<AreaDef>("harbour"),
-            at: there,
-        };
+        let to = Place::ground(sim.id::<AreaDef>("harbour"), there);
         warp(&mut sim.world, player, to).expect("a warp within the area");
         sim.later(2.0);
         assert_eq!(position(&sim.world, player), Some(there));
@@ -419,6 +413,7 @@ fn walk(sim: &mut Sim, to: Pos<Meters>) {
         conn,
         MoveRequest {
             pos: to,
+            storey: Storey::GROUND,
             seq: MoveSeq(1),
         },
     );

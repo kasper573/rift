@@ -17,7 +17,7 @@ use crate::core::render::Pointed;
 use crate::core::text::LineText;
 use crate::core::text::{self, StyledLine, TextLook};
 use crate::core::time::{self};
-use crate::core::units::{MeterPos, Meters, Radians};
+use crate::core::units::{MeterPos, Meters, Radians, Storey};
 use crate::core::vfx::{
     ParamValue, SiteKind, VfxDef, VfxInstance, VfxParam, VfxParams, VfxPart, VfxSite,
     check_fixtures_played,
@@ -352,6 +352,7 @@ fn show(
         heading: None,
         started,
         until: None,
+        storey: session::me(world).map_or(Storey::GROUND, |me| movement::storey(world, me)),
     };
     match shown {
         Some(entity) => {

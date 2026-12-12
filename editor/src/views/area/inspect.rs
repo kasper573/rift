@@ -1159,6 +1159,7 @@ fn module_fields(
         AreaModule::Floor(floor) => forms::of_type(ui, cx, floor, path),
         AreaModule::Wall(run) => forms::of_type(ui, cx, run, path),
         AreaModule::Way(way) => forms::of_type(ui, cx, way, path),
+        AreaModule::Climb(climb) => forms::of_type(ui, cx, climb, path),
     }
     .is_some()
 }

@@ -12,9 +12,10 @@ pub mod world;
 pub use adapter::HardwareAdapterPlugin;
 pub use camera::{
     CameraFocus, CameraFraming, CameraPreferences, CameraRig, CameraRigSystems, GroundHeights,
-    Orbit, PictureGrade, PointerReach, Shot, View, WorldCamera, Zoom, Zooms, cursor_ground,
-    cursor_ray, facing_of, facing_rotation, free_room, ground_height, surface_height, view_of,
-    window_point, window_point_through, window_size,
+    Orbit, PictureGrade, PointerReach, SeenInside, Shot, ShownStoreys, View, WorldCamera, Zoom,
+    Zooms, cursor_ground, cursor_ray, facing_of, facing_rotation, free_room, ground_height,
+    shows_on, stood_height, surface_height, view_of, window_point, window_point_through,
+    window_size,
 };
 pub use origin::{RenderOrigin, WorldPlace, WorldRay};
 pub use pick::{Pointed, capsule_hit, pointed};
@@ -55,6 +56,7 @@ impl Plugin for WorldRenderPlugin {
         ))
         .init_resource::<Animator>()
         .init_resource::<CameraPreferences>()
+        .init_resource::<ShownStoreys>()
         .init_resource::<present::ScreenGrade>()
         .init_resource::<present::AreaGrade>()
         .init_resource::<transition::ActiveTransition>()

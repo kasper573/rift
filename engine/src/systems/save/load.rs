@@ -116,10 +116,9 @@ fn settle_start(
     if character.start != CharacterStart::InitialSpawn(AtInitialSpawn::InitialSpawn) {
         character.start = CharacterStart::At(start);
     }
-    let rises = character.rises_at.map(|spot| Place {
-        area: start.area,
-        at: (spot.x, spot.y).into(),
-    });
+    let rises = character
+        .rises_at
+        .map(|spot| Place::ground(start.area, (spot.x, spot.y).into()));
     character.rises_at = rises
         .filter(|&rises| area::check_place(content, rises).is_ok())
         .map(|rises| SnapshotSpot {

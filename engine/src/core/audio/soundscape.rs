@@ -12,7 +12,7 @@ use crate::core::assets::SOUNDS;
 use crate::core::audio::loader::SoundTrack;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::output::AudioOutput;
-use crate::core::audio::playback::{Listener, PositionalAudio};
+use crate::core::audio::playback::{Hush, Listener, PositionalAudio};
 use crate::core::audio::{Hearing, decibels};
 use crate::core::content::AudioRef;
 use crate::core::content::serial;
@@ -225,7 +225,7 @@ fn restart_clock(
 
 fn mix(
     soundscape: Res<Soundscape>,
-    listener: Res<Listener>,
+    (listener, hush): (Res<Listener>, Res<Hush>),
     hearing: Res<Hearing>,
     time: Res<Time<Real>>,
     (work, assets, tracks): (Res<Work>, Res<AssetServer>, Res<Assets<SoundTrack>>),
@@ -236,9 +236,9 @@ fn mix(
         return;
     };
     let mixer = &mut *mixer;
-    let wanted = listener
-        .0
-        .map_or_else(Vec::new, |at| wanted_layers(&soundscape, at, &hearing));
+    let wanted = listener.0.map_or_else(Vec::new, |at| {
+        wanted_layers(&soundscape, (at, &hush), &hearing)
+    });
     mixer
         .sources
         .retain(|src, _| wanted.iter().any(|layer| layer.src == *src));
@@ -324,10 +324,18 @@ fn mix(
     }
 }
 
-fn wanted_layers(soundscape: &Soundscape, at: Pos<Meters>, hearing: &Hearing) -> Vec<WantedLayer> {
+fn wanted_layers(
+    soundscape: &Soundscape,
+    (at, hush): (Pos<Meters>, &Hush),
+    hearing: &Hearing,
+) -> Vec<WantedLayer> {
     let mut wanted: Vec<WantedLayer> = Vec::new();
     for zone in &soundscape.0 {
-        let Some(heard) = zone.heard_from(at, hearing) else {
+        let Some(heard) = zone
+            .heard_from(at, hearing)
+            .map(|heard| heard.hushed(hush.heard_over(zone.shape.bounds())))
+            .filter(|heard| heard.audible())
+        else {
             continue;
         };
         for layer in &zone.layers {

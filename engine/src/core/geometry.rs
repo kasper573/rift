@@ -9,6 +9,34 @@ use crate::core::units::{Degrees, MeterPos, Meters, Radians};
 
 const OUTLINE_STEPS: usize = 40;
 
+/// A box on the ground turned about where it stands: from `low` to `high` in its own metres
+/// east and south of `at`, turned by `yaw`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TurnedBox {
+    pub at: Pos<Meters>,
+    pub yaw: Radians,
+    pub low: DVec2,
+    pub high: DVec2,
+}
+
+impl TurnedBox {
+    /// Whether `at` lies in the box.
+    pub fn holds(&self, at: Pos<Meters>) -> bool {
+        let (sin, cos) = f64::from(self.yaw.0).sin_cos();
+        let off = at - self.at;
+        let local = DVec2::new(off.x * cos + off.y * sin, off.y * cos - off.x * sin);
+        local.cmpge(self.low).all() && local.cmple(self.high).all()
+    }
+
+    /// Whether all of `rect` lies in the box.
+    pub fn holds_all(&self, rect: Rect<Meters>) -> bool {
+        let (low, high) = (rect.min(), rect.max());
+        [low, Pos::new(high.x, low.y), high, Pos::new(low.x, high.y)]
+            .into_iter()
+            .all(|corner| self.holds(corner))
+    }
+}
+
 /// Whether `point` lies inside the closed `outline`.
 pub fn inside_outline(outline: &[Pos<Meters>], point: Pos<Meters>) -> bool {
     let mut inside = false;

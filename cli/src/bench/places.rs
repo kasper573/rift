@@ -21,10 +21,10 @@ pub fn settled_in_world(me: &mut Playtest) -> Place {
     let seen = me.wait_until("the player in the world", |snapshot| {
         snapshot.sight.me.is_some() && snapshot.transition == ScreenTransitionPhase::Idle
     });
-    Place {
-        area: seen.sight.area.expect("the player is in an area"),
-        at: seen.sight.me.expect("the player").at,
-    }
+    Place::ground(
+        seen.sight.area.expect("the player is in an area"),
+        seen.sight.me.expect("the player").at,
+    )
 }
 
 /// Where the first warp out of `home` into another area leads.
@@ -103,7 +103,7 @@ pub fn beside_warp(content: &Content, area: area::AreaId) -> Option<Place> {
         );
         ground.walkable(beside).then_some(beside)
     })?;
-    Some(Place { area, at })
+    Some(Place::ground(area, at))
 }
 
 /// How far from a warp a walk into it starts.
@@ -152,7 +152,7 @@ pub fn lookout(content: &Content, area: area::AreaId) -> Option<Place> {
         .take(LOOKOUT_TRIES)
         .find_map(|(_, at)| {
             let ground = loaded.walk().nearest(at)?;
-            (ground.distance(at) <= LOOKOUT_REACH).then_some(Place { area, at: ground })
+            (ground.distance(at) <= LOOKOUT_REACH).then_some(Place::ground(area, ground))
         })
 }
 
@@ -183,7 +183,7 @@ pub fn journey(content: &Content, area: area::AreaId) -> Vec<Place> {
         .into_iter()
         .filter_map(|at| {
             let ground = loaded.walk().nearest(at)?;
-            Some(Place { area, at: ground })
+            Some(Place::ground(area, ground))
         })
         .collect()
 }

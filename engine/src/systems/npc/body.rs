@@ -15,15 +15,17 @@ use crate::core::script::{
     EffectCall, EffectLook, Expr, FlowKey, Instances, Reach, ReachDef, RunnerKind, Vocabulary,
 };
 use crate::core::tick::{Cached, Planner};
-use crate::core::units::{MeterPos, Meters};
+use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::actor::{self, Actor};
 use crate::systems::aim;
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaTag, WalkReach, object};
+use crate::systems::area::{self, AreaTag, StoreyPos, WalkReach, object};
+use crate::systems::combat::{self, Attackers};
 use crate::systems::dialogue::ConversationSession;
 use crate::systems::movement::{self, Approach, ApproachPlan, WalkLimits};
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::npc::{Home, Npc, Roams};
+use crate::systems::stat::Vital;
 use crate::systems::{dialogue, reach, skill, stat};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -76,7 +78,7 @@ impl Outcome {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Destination {
-    Place(Pos<Meters>),
+    Place(StoreyPos),
     Object(Entity),
     Actor(Entity),
 }
@@ -299,6 +301,8 @@ struct Roam {
     leashed: Option<(Pos<Meters>, Meters)>,
     from: Pos<Meters>,
     headed: Meters,
+    /// The storey it wanders on: its home's, where it has one.
+    storey: Storey,
     reached: WalkReach,
 }
 
@@ -307,11 +311,8 @@ struct Roam {
 /// own, else the npc's.
 fn wander_ground(world: &World, npc: Entity, leash: Option<Meters>) -> Option<Roam> {
     let content = world.resource::<Content>();
-    let (at, walk, body) = (
-        movement::position(world, npc)?,
-        movement::walk_of(content, world, npc)?,
-        world.get::<Npc>(npc)?,
-    );
+    let (stands, body) = (movement::standing(world, npc)?, world.get::<Npc>(npc)?);
+    let at = stands.pos;
     let leash = leash.unwrap_or(body.def.get(content).leash);
     let home = world.get::<Home>(npc).map(|home| home.0);
     let roams = world.get::<Roams>(npc).map(|roams| roams.0);
@@ -319,7 +320,7 @@ fn wander_ground(world: &World, npc: Entity, leash: Option<Meters>) -> Option<Ro
         Rect::new(center, Size::zero()).inflate(reach.0, reach.0)
     };
     let (bounds, leashed) = match (home, roams) {
-        (Some(home), _) => (around(home, leash), Some((home, leash))),
+        (Some(home), _) => (around(home.pos, leash), Some((home.pos, leash))),
         (None, Some(roams)) => (roams, None),
         (None, None) => (around(at, leash), Some((at, leash))),
     };
@@ -327,29 +328,36 @@ fn wander_ground(world: &World, npc: Entity, leash: Option<Meters>) -> Option<Ro
     let near = bounds
         .intersection(&around(at, headed))
         .unwrap_or(Rect::new(at, Size::zero()));
-    walk.walkable(at).then(|| Roam {
+    // Off the storey it lives on, it wanders back onto it: over the ground a walk leads over
+    // from its home.
+    let from = home
+        .filter(|home| home.storey != stands.storey)
+        .unwrap_or(stands);
+    let walk = movement::walk_on(content, world, npc, from.storey)?;
+    walk.walkable(from.pos).then(|| Roam {
         near,
         leashed,
         from: at,
         headed,
-        reached: walk.reach_around(at, near),
+        storey: from.storey,
+        reached: walk.reach_around(from.pos, near),
     })
 }
 
 /// Sends the npc wandering to a free spot of `roam`.
 fn wander_to(world: &mut World, npc: Entity, roam: Roam) {
     let goal = world.resource_scope(|world, mut rng: Mut<Rng>| {
-        let walk = movement::walk_of(world.resource::<Content>(), world, npc)?;
+        let walk = movement::walk_on(world.resource::<Content>(), world, npc, roam.storey)?;
         walk.random_point_within(&mut rng, roam.near, |spot| {
             roam.leashed
                 .is_none_or(|(center, leash)| center.distance(spot) <= leash)
                 && roam.from.distance(spot) <= roam.headed
                 && roam.reached.holds(&walk, spot)
-                && movement::crowding(world, npc, spot) == 0
+                && movement::crowding(world, npc, StoreyPos::new(spot, roam.storey)) == 0
         })
     });
     if let Some(goal) = goal {
-        movement::goto(world, npc, goal);
+        movement::goto(world, npc, StoreyPos::new(goal, roam.storey));
     }
 }
 
@@ -442,13 +450,12 @@ fn step(world: &mut World, npc: Entity, running: Running) -> Option<Outcome> {
                 return Some(Outcome::Lost);
             }
             let lost = (|| {
-                let at = movement::position(world, npc)?;
                 let there = movement::position(world, target)?;
                 let sheltered = area::wild(world, npc)
                     && area::of(world, npc).is_some_and(|area| area.safe(there));
                 Some(
                     !reach::pursuable(world, npc, target)
-                        || at.distance(there) > within
+                        || reach::apart(world, npc, target)? > within
                         || sheltered,
                 )
             })()
@@ -459,6 +466,69 @@ fn step(world: &mut World, npc: Entity, running: Running) -> Option<Outcome> {
             None
         }
     }
+}
+
+/// A strike of `npc`'s found no spot in reach of `target` that a way leads it to. Where that is
+/// the one it fights, standing on another storey than it or up a climb, it can neither come for
+/// them nor answer along a line: it gives the fight up and recovers, so nobody wears it down
+/// from where it cannot answer. It recovers from nothing while someone it can answer fights it
+/// too. Whoever it cannot reach on the storey it stands on, it deals with as it ever did.
+pub fn unanswered(world: &mut World, npc: Entity, target: Entity) {
+    let Some(current) = world.get::<Body>(npc).and_then(|body| body.current) else {
+        return;
+    };
+    let Act::Attack {
+        target: fought,
+        within,
+    } = current.act
+    else {
+        return;
+    };
+    if fought != target || level_with(world, npc, target) {
+        return;
+    }
+    if !answers_another(world, npc, target, within) {
+        for vital in Vital::BOTH {
+            stat::refill(world, npc, vital);
+        }
+    }
+    done(world, npc, current, Outcome::Lost);
+}
+
+/// Whether two actors stand on one storey, neither up a climb: what reaches from one to the
+/// other does so over a floor.
+fn level_with(world: &World, one: Entity, other: Entity) -> bool {
+    let (Some(at), Some(there), Some(area)) = (
+        movement::standing(world, one),
+        movement::standing(world, other),
+        area::of(world, one),
+    ) else {
+        return true;
+    };
+    at.storey == there.storey && area.rise_under(at).is_none() && area.rise_under(there).is_none()
+}
+
+/// Whether someone other than `target` is fighting `npc` from where it can answer them: one
+/// of those who struck it, still in the fight within `within` of it, whom it stands level with
+/// or has a spot to strike from that a way leads it to.
+fn answers_another(world: &World, npc: Entity, target: Entity, within: Meters) -> bool {
+    let Some(attackers) = world.get::<Attackers>(npc) else {
+        return false;
+    };
+    let range = world
+        .get::<Npc>(npc)
+        .and_then(|body| body.def.get(world.resource::<Content>()).basic_attack)
+        .and_then(|skill| skill::range_of(world, npc, skill, skill::rank_of(world, npc, skill)));
+    attackers.ids.iter().any(|&other| {
+        other != target
+            && combat::in_combat(world, other)
+            && reach::pursuable(world, npc, other)
+            && reach::apart(world, npc, other).is_some_and(|apart| apart <= within)
+            && (level_with(world, npc, other)
+                || range.is_some_and(|range| {
+                    !ApproachPlan::of(world, npc, movement::Aim::Actor(other), range).hopeless()
+                }))
+    })
 }
 
 fn walk_on(
@@ -488,7 +558,10 @@ fn destination(
 ) -> Option<movement::Aim> {
     let spot = match to {
         Destination::Place(at) => at,
-        Destination::Object(object) => object::shape_of(world, object)?.center(),
+        Destination::Object(object) => StoreyPos::new(
+            object::shape_of(world, object)?.center(),
+            movement::storey(world, object),
+        ),
         Destination::Actor(actor) => {
             let there = !stat::is_dead(world, actor) && area::same_area(world, npc, actor);
             return there.then_some(movement::Aim::Actor(actor));
@@ -651,7 +724,7 @@ impl EffectDef for WalkTo {
         let within = cx.expr(&self.within, ValueType::Number)?;
         let to: Aimed<Destination> = match &self.to {
             WalkTarget::Place(place) => {
-                let at = place.at;
+                let at = place.stands();
                 Box::new(move |_, _| Some(Destination::Place(at)))
             }
             WalkTarget::Object(name) => {

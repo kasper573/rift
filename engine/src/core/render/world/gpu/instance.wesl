@@ -21,6 +21,9 @@ struct Instance {
     anchor: u32,
     // How far its up axis leans east and south once turned, as two signed normalized halves.
     lean: u32,
+    // The part of a building it is or stands in: the building's place among its area's and one
+    // in the upper bits, none for no building, and the storey in the lowest eight.
+    housed: u32,
 }
 
 @group(2) @binding(100) var<storage, read> instances: array<Instance>;

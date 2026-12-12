@@ -52,6 +52,7 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         })
         | AreaModule::Wall(WallRun { points, .. })
         | AreaModule::Way(Way { points, .. }) => Some(Rect::from_points(points.iter().copied())),
+        AreaModule::Climb(climb) => Some(Rect::from_points([climb.foot, climb.top])),
         AreaModule::Region(region) => {
             let mut points = region.border.iter().copied();
             let first = points.next()?;

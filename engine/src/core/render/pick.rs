@@ -5,16 +5,19 @@ use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 
 use super::RenderOrigin;
-use super::camera::{self, GroundHeights, PointerReach};
+use super::camera::{self, GroundHeights, PointerReach, ShownStoreys};
 use crate::core::math::Pos;
-use crate::core::units::Meters;
+use crate::core::units::{Meters, Storey};
 
-/// The pointer as it points into the world: its ray and, where that meets the ground within the
-/// world's [`PointerReach`], the point.
+/// The pointer as it points into the world: its ray and, where that meets what is stood on
+/// within the world's [`PointerReach`], the point and the storey it is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pointed {
     pub ray: Ray3d,
     pub ground: Option<Pos<Meters>>,
+    /// The storey `ground` is on: that of the first floor the ray meets in the picture it is
+    /// shown, the ground's where it meets none.
+    pub storey: Storey,
     /// Where the ray meets what lies open to the sky: over liquid its surface, short of the bed
     /// beneath that `ground` is.
     pub surface: Option<Pos<Meters>>,
@@ -28,9 +31,15 @@ impl Pointed {
         let ground = world
             .get_resource::<GroundHeights>()
             .zip(world.get_resource::<PointerReach>());
+        let shown = world
+            .get_resource::<ShownStoreys>()
+            .copied()
+            .unwrap_or_default();
+        let stood = ground.and_then(|(ground, reach)| ground.hit(origin, ray, *reach, &shown));
         Pointed {
             ray,
-            ground: ground.and_then(|(ground, reach)| ground.hit(origin, ray, *reach)),
+            ground: stood.map(|(at, _)| at),
+            storey: stood.map_or(Storey::GROUND, |(_, storey)| storey),
             surface: ground.and_then(|(ground, reach)| ground.surface_hit(origin, ray, *reach)),
         }
     }

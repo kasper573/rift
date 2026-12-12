@@ -3,7 +3,7 @@ use engine::core::content::Content;
 use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::script::Value as Recalled;
-use engine::core::units::{MeterPos, Meters, Seconds};
+use engine::core::units::{MeterPos, Meters, Seconds, Storey};
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
@@ -620,10 +620,7 @@ fn a_character_saved_where_no_walker_stands_signs_in_where_dying_would_send_them
         };
         let join_as = JoinAs {
             snapshot,
-            start: Place {
-                area: village,
-                at: saved,
-            },
+            start: Place::ground(village, saved),
             origin: JoinOrigin::Saved {
                 saved: testkit::saved_as(),
                 at: server.now(),
@@ -1058,7 +1055,7 @@ fn server_of(game: Game) -> Server {
                 engine::core::script::run::FlowRunner::default(),
                 movement::AdvanceWalks::default(),
             ))
-            .plan(mount::UnseatFallen::default())
+            .plan(mount::UnseatRiders::default())
             .plan(stat::SettleVitals::default())
             .add((
                 actor::playing::progress,
@@ -1108,7 +1105,14 @@ fn cast(server: &mut Server, client: u32, skill: &str, aim: CastAim) {
 fn walk(server: &mut Server, client: u32, to: Pos<Meters>) {
     static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let seq = MoveSeq(ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-    server.send(client, MoveRequest { pos: to, seq });
+    server.send(
+        client,
+        MoveRequest {
+            pos: to,
+            storey: Storey::GROUND,
+            seq,
+        },
+    );
     run(server, 6.0);
 }
 
@@ -1119,10 +1123,7 @@ fn stand(server: &mut Server, who: Entity, at: Pos<Meters>) {
 }
 
 fn warp(sim: &mut Sim, who: Entity, area: &str, at: Pos<Meters>) {
-    let to = Place {
-        area: sim.id::<AreaDef>(area),
-        at,
-    };
+    let to = Place::ground(sim.id::<AreaDef>(area), at);
     area::warp::warp(&mut sim.world, who, to).expect("a warp");
 }
 

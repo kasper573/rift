@@ -69,7 +69,8 @@ use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shader::{Shader, ShaderDefVal};
 
 use super::arena::{
-    ExtractedPropArena, GpuInstances, InstanceArenas, InstanceRecord, LevelRange, ModelArena,
+    ExtractedPropArena, GpuInstances, Housed, InstanceArenas, InstanceRecord, LevelRange,
+    ModelArena,
 };
 use super::clearing::{Clearing, ClearingUniform};
 use super::cull::{self, GpuDrawTable, PropCulls, Sighting, ViewCull};
@@ -358,6 +359,7 @@ fn start(
         prop: 0,
         seed: 0,
         lean: [0.0, 0.0],
+        housed: Housed::NOWHERE,
     };
     let whole = [0u32, 1.0f32.to_bits(), 1.0f32.to_bits(), 65535 << 1];
     let bake = BakeBindings {

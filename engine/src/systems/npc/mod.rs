@@ -30,7 +30,7 @@ use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
     Nearby, RowCheck, SchemaMark,
 };
-use crate::core::math::{Pos, Rect};
+use crate::core::math::Rect;
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
     EventKind, Instances, Owner, OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts,
@@ -41,14 +41,16 @@ use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, 
 use crate::systems::actor::held::{self, Held};
 use crate::systems::actor::preset::LookSource;
 use crate::systems::actor::{self, Action, Actor, ActorModel, Appearance, Pose, appearance};
-use crate::systems::area::{Area, AreaId, AreaTag, Resident};
+use crate::systems::area::sky::SkyOver;
+use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd, Resident, StoreyPos};
 use crate::systems::combat::{self, Attitude, Dead, Died};
 use crate::systems::identity::{GlobalId, Names};
 use crate::systems::interact::Interactive;
 use crate::systems::item::{ItemId, Wear};
-use crate::systems::movement::{self, Position, Spot, position};
+use crate::systems::movement::{self, Position, Spot};
+use crate::systems::reach;
 use crate::systems::reward::Reward;
-use crate::systems::roster::{Among, TickRoster};
+use crate::systems::roster::{Among, Listed, TickRoster};
 use crate::systems::skill::{self, Rank, SkillId};
 use crate::systems::stat::Stats;
 use crate::systems::visibility::{self, Presence};
@@ -229,7 +231,7 @@ fn packs<'w>(world: &'w mut DeferredWorld) -> Mut<'w, Packs> {
 }
 
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
-pub struct Home(pub Pos<Meters>);
+pub struct Home(pub StoreyPos);
 
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Roams(pub Rect<Meters>);
@@ -264,6 +266,10 @@ pub struct NpcDef {
     pub modules: Vec<NpcModule>,
     /// How far from home it wanders, when a wander of its script names no leash of its own.
     pub leash: Meters,
+    /// Whether it takes the climbs that are climbed rather than walked: a ladder, a rope, a
+    /// vine. It walks up a flight of steps either way.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub climbs: bool,
     /// How it stands toward the characters as it comes to life, until a script sets it otherwise.
     pub attitude: Attitude,
 }
@@ -290,6 +296,7 @@ impl ContentFile for NpcDef {
             held: Vec::new(),
             modules: Vec::new(),
             leash: Meters(0.0),
+            climbs: false,
             attitude: Attitude::Friendly,
         })
     }
@@ -443,9 +450,12 @@ pub fn settle(
     resident: &Resident,
     pack: Pack,
 ) -> Entity {
-    let at = movement::place_beside(world, area_id, &area.walk(), resident.at);
+    let lives = resident.stands();
+    let field = area.walk_on(lives.storey, false);
+    let at = movement::place_beside(world, area_id, &field, lives);
+    let at = StoreyPos::new(at, lives.storey);
     let entity = spawn(world, resident.npc, at, area_id, Some(pack));
-    world.entity_mut(entity).insert(Home(resident.at));
+    world.entity_mut(entity).insert(Home(lives));
     if let Some(mut actor) = world.get_mut::<Actor>(entity) {
         actor.facing = resident.facing.radians();
         actor.pose = resident.pose;
@@ -459,19 +469,27 @@ pub fn settle(
 
 /// A bare actor of the definition, with none of an NPC's scripts or standing; `spawn` makes a
 /// whole NPC of it.
-pub fn spawn_actor(world: &mut World, def: &NpcDef, at: Pos<Meters>, area: AreaId) -> Entity {
+pub fn spawn_actor(
+    world: &mut World,
+    def: &NpcDef,
+    at: impl Into<StoreyPos>,
+    area: AreaId,
+) -> Entity {
     let content = world.resource::<Content>().clone();
-    world.spawn(actor_bundle(&content, def, at, area)).id()
+    world
+        .spawn(actor_bundle(&content, def, at.into(), area))
+        .id()
 }
 
 /// Spawns an npc of `def` at `at`, in `pack` or one of its own.
 pub fn spawn(
     world: &mut World,
     def: NpcId,
-    at: Pos<Meters>,
+    at: impl Into<StoreyPos>,
     area: AreaId,
     pack: Option<Pack>,
 ) -> Entity {
+    let at = at.into();
     let pack = pack.unwrap_or_else(|| next_pack(world));
     let content = world.resource::<Content>().clone();
     let row = def.get(&content);
@@ -548,7 +566,8 @@ pub fn defeated(world: &mut World, mut deaths: Local<MessageCursor<Died>>) {
 
 struct Watcher {
     npc: Entity,
-    at: Pos<Meters>,
+    /// Where its look begins.
+    looks: ReachEnd,
     area: AreaId,
     reach: Meters,
 }
@@ -580,7 +599,7 @@ impl Planner for ApproachWatchers {
                 if stat::is_dead(world, npc) {
                     return None;
                 }
-                let at = position(world, npc)?;
+                let looks = reach::end(world, npc)?;
                 let area = world.get::<AreaTag>(npc)?.area;
                 let reach = instances
                     .entries(owner, EventKind::of::<CameNear>())
@@ -589,7 +608,7 @@ impl Planner for ApproachWatchers {
                     .unwrap_or(Meters(0.0));
                 Some(Watcher {
                     npc,
-                    at,
+                    looks,
                     area,
                     reach,
                 })
@@ -603,13 +622,27 @@ impl Planner for ApproachWatchers {
                         .get::<Near>(watcher.npc)
                         .is_some_and(|near| near.0.iter().any(|was| was.who == who))
                 };
+                let at = watcher.looks.at.pos;
+                let built =
+                    Some(area::load(content, watcher.area)).filter(|area| !area.storeys.is_empty());
+                // Whoever comes near is noticed along a clear line, a storey's height counted.
+                let near = |listed: &Listed| match built {
+                    Some(area) => {
+                        let there = ReachEnd {
+                            at: listed.stands(),
+                            over: movement::top_of(world, listed.entity),
+                        };
+                        area.reaches(watcher.looks, there, watcher.reach, SkyOver::of(world))
+                    }
+                    None => listed.at.distance(at) <= watcher.reach,
+                };
                 let mut now: Vec<Approached> = roster
-                    .near(Among::Anyone, watcher.at, watcher.reach)
+                    .near(Among::Anyone, at, watcher.reach)
                     .filter(|listed| {
                         listed.entity != watcher.npc
                             && listed.area == watcher.area
                             && !listed.dead
-                            && listed.at.distance(watcher.at) <= watcher.reach
+                            && near(listed)
                             && visibility::coexist(world, watcher.npc, listed.entity)
                             && (!listed.concealed
                                 || visibility::sees(world, watcher.npc, listed.entity))
@@ -628,7 +661,7 @@ impl Planner for ApproachWatchers {
     }
 
     fn apply(&mut self, world: &mut World) {
-        for (Watcher { npc, at, .. }, now) in self.approached.drain(..) {
+        for (Watcher { npc, .. }, now) in self.approached.drain(..) {
             let before: Vec<Approached> = world
                 .get::<Near>(npc)
                 .map(|near| near.0.clone())
@@ -646,7 +679,7 @@ impl Planner for ApproachWatchers {
                 }
                 let is_npc = world.get::<Npc>(other).is_some();
                 let def = world.get::<Npc>(other).map(|npc| npc.def);
-                let distance = position(world, other).map(|there| there.distance(at));
+                let distance = reach::apart(world, npc, other);
                 world.resource_mut::<Instances>().raise(
                     Owner::Entity(NPC_RUNNER, npc),
                     EventKind::of::<CameNear>(),
@@ -669,7 +702,7 @@ impl Planner for ApproachWatchers {
     }
 }
 
-fn actor_bundle(content: &Content, def: &NpcDef, at: Pos<Meters>, area: AreaId) -> impl Bundle {
+fn actor_bundle(content: &Content, def: &NpcDef, at: StoreyPos, area: AreaId) -> impl Bundle {
     let look = def.look(content);
     let model = ActorModel::get(content, look.model);
     let shown = Held {
@@ -677,8 +710,12 @@ fn actor_bundle(content: &Content, def: &NpcDef, at: Pos<Meters>, area: AreaId) 
     };
     (
         Replicated,
-        Position::at(at),
-        Spot { area, at },
+        Position::on(at),
+        Spot {
+            area,
+            at: at.pos,
+            storey: at.storey,
+        },
         AreaTag { area },
         Actor {
             facing: Radians::SOUTH,

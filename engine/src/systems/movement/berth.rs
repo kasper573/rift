@@ -3,15 +3,24 @@ use std::cmp::Ordering;
 use bevy_ecs::prelude::*;
 
 use super::spots::{Bodies, Spots, crowding, spot_of};
-use super::{MoveTarget, goto, hop, moving, position, relocate, speed_of, walk_in};
+use super::{
+    MoveTarget, Wayfinder, goto, hop, moving, position, relocate, speed_of, standing, storey,
+    walk_in,
+};
+use crate::core::content::Content;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{MeterPos, Meters, MetersPerSec};
-use crate::systems::area::{AreaId, AreaTag, AreaWalk};
+use crate::systems::actor::Hitbox;
+use crate::systems::area::sky::SkyOver;
+use crate::systems::area::{self, Area, AreaClimb, AreaId, AreaTag, AreaWalk, ReachEnd, StoreyPos};
 
 /// What an approach ends beside.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Aim {
-    Point(Pos<Meters>),
+    /// A point of a storey, reached along a clear line.
+    Point(StoreyPos),
+    /// A spot of a storey come near, whatever stands between: what is done at it weighs that.
+    Spot(StoreyPos),
     /// An actor or thing where it stands.
     Actor(Entity),
     /// An actor coming for the approacher, met at the spot it took.
@@ -29,57 +38,85 @@ pub enum Approach {
 impl Aim {
     pub fn actor(self) -> Option<Entity> {
         match self {
-            Aim::Point(_) => None,
+            Aim::Point(_) | Aim::Spot(_) => None,
             Aim::Actor(actor) | Aim::Meeting(actor) => Some(actor),
         }
     }
 
     fn mark(self) -> Mark {
         match self {
-            Aim::Point(point) => Mark::Point(point),
+            Aim::Point(point) | Aim::Spot(point) => Mark::Point(point),
             Aim::Actor(actor) | Aim::Meeting(actor) => Mark::Actor(actor),
         }
     }
 
-    fn sight(self, world: &World) -> Option<Sight> {
-        let bodies = *world.resource::<Bodies>();
+    /// What `entity` aims at as it sees it.
+    fn sight(self, world: &World, entity: Entity) -> Option<Sight<'_>> {
+        let sight = Sight {
+            area: area::of(world, entity),
+            sky: SkyOver::of(world),
+            eye: top_of(world, entity),
+            origin: StoreyPos::ground(Pos::origin()),
+            over: Meters(0.0),
+            actor: None,
+            footing: None,
+            avoid: Vec::new(),
+            walking: false,
+            lined: true,
+            bodies: *world.resource::<Bodies>(),
+        };
         Some(match self {
             Aim::Point(point) => Sight {
                 origin: point,
-                actor: None,
-                footing: None,
-                avoid: Vec::new(),
-                walking: false,
-                bodies,
+                ..sight
+            },
+            Aim::Spot(spot) => Sight {
+                origin: spot,
+                lined: false,
+                ..sight
             },
             Aim::Actor(actor) => {
-                let footing = position(world, actor)?;
+                let footing = standing(world, actor)?;
                 Sight {
                     origin: footing,
+                    over: top_of(world, actor),
                     actor: Some(actor),
                     footing: Some(footing),
                     avoid: vec![footing],
                     walking: moving(world, actor),
-                    bodies,
+                    ..sight
                 }
             }
             Aim::Meeting(actor) => {
-                let footing = position(world, actor)?;
-                let origin = spot_of(world, actor).map_or(footing, |spot| spot.at);
+                let footing = standing(world, actor)?;
+                let origin = spot_of(world, actor).map_or(footing, |spot| spot.stands());
                 Sight {
                     origin,
+                    over: top_of(world, actor),
                     actor: Some(actor),
                     footing: Some(footing),
                     avoid: vec![origin, footing],
-                    walking: false,
-                    bodies,
+                    ..sight
                 }
             }
         })
     }
 }
 
+/// How high over what it stands on a line of reach ends at `entity`: the top of its body, or
+/// its feet for what has no body.
+pub fn top_of(world: &World, entity: Entity) -> Meters {
+    world
+        .get::<Hitbox>(entity)
+        .map_or(Meters(0.0), |hitbox| hitbox.0.height)
+}
+
 /// Walks the actor to a berth in `reach` of what it aims at, and tells when it rests there.
+///
+/// A spot is in reach of what is aimed at when it is near enough, a storey's height counted, and
+/// nothing built stands in the line between the two. A berth is sought on the storey the actor
+/// stands on first, and where none is in reach there, on the storey of what it aims at, by the
+/// climbs that lead to it.
 ///
 /// A berth is the spot in reach whose body would overlap the fewest others, the nearest of those,
 /// then the southernmost and westernmost, never one overlapping the actor aimed at while another is
@@ -120,7 +157,7 @@ pub enum ApproachPlan {
 
 impl ApproachPlan {
     pub fn of(world: &World, entity: Entity, aim: Aim, reach: Meters) -> ApproachPlan {
-        let (Some(at), Some(sight)) = (position(world, entity), aim.sight(world)) else {
+        let (Some(at), Some(sight)) = (standing(world, entity), aim.sight(world, entity)) else {
             return ApproachPlan::Unreachable;
         };
         let rooted = speed_of(world, entity) <= MetersPerSec(Meters(0.0));
@@ -133,7 +170,7 @@ impl ApproachPlan {
         if (halt || !moving(world, entity)) && sight.reaches(at, holds) {
             let met = sight
                 .footing
-                .is_none_or(|footing| at.distance(footing) <= holds);
+                .is_none_or(|footing| sight.apart(at, footing) <= holds);
             return ApproachPlan::Resting { halt, met, aim };
         }
         if rooted {
@@ -147,7 +184,7 @@ impl ApproachPlan {
         let kept = !halt
             && world
                 .get::<MoveTarget>(entity)
-                .is_some_and(|goal| sight.berths(goal.pos, reach));
+                .is_some_and(|goal| sight.berths(goal.to(), reach));
         if kept {
             return ApproachPlan::Holding { halt };
         }
@@ -162,13 +199,23 @@ impl ApproachPlan {
         matches!(self, ApproachPlan::Resting { met: true, .. })
     }
 
+    /// Whether the approach leads nowhere: no spot in reach of what it aims at is one a way
+    /// leads to.
+    pub fn hopeless(&self) -> bool {
+        match self {
+            ApproachPlan::Unreachable => true,
+            ApproachPlan::Berthing { berths, .. } => berths.candidates.is_empty(),
+            ApproachPlan::Resting { .. } | ApproachPlan::Holding { .. } => false,
+        }
+    }
+
     pub fn apply(self, world: &mut World, entity: Entity) -> Approach {
         let berthed = match &self {
             ApproachPlan::Resting { met: true, aim, .. } => Some(aim.mark()),
             _ => None,
         };
         let approach = self.go(world, entity);
-        match berthed.zip(position(world, entity)) {
+        match berthed.zip(standing(world, entity)) {
             Some((mark, at)) => {
                 world.entity_mut(entity).insert(Berthed { mark, at });
             }
@@ -216,14 +263,14 @@ impl ApproachPlan {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 struct Berthed {
     mark: Mark,
-    at: Pos<Meters>,
+    at: StoreyPos,
 }
 
 /// What an approach is for, however it is aimed at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Mark {
     Actor(Entity),
-    Point(Pos<Meters>),
+    Point(StoreyPos),
 }
 
 /// Moves a resting actor in reach of what it aims at to a better berth: off the body of the actor it
@@ -250,7 +297,7 @@ impl Berths {
         if moving(world, entity) || aim.actor() == Some(entity) {
             return None;
         }
-        let (Some(at), Some(sight)) = (position(world, entity), aim.sight(world)) else {
+        let (Some(at), Some(sight)) = (standing(world, entity), aim.sight(world, entity)) else {
             return None;
         };
         worth_leaving(world, entity, at, sight.actor, &sight.bodies)
@@ -259,7 +306,7 @@ impl Berths {
 
     /// Moves the actor to the best of these berths when that evens the crowd out, as it stands now.
     pub fn settle(&self, world: &mut World, entity: Entity) {
-        let Some(at) = position(world, entity) else {
+        let Some(at) = standing(world, entity) else {
             return;
         };
         if !worth_leaving(world, entity, at, self.aimed_at, &self.bodies) {
@@ -278,30 +325,31 @@ impl Berths {
     fn within(
         world: &World,
         entity: Entity,
-        at: Pos<Meters>,
+        at: StoreyPos,
         sight: &Sight,
         reach: Meters,
     ) -> Berths {
-        let aimed_at = sight.actor;
-        let Some(walk) = walk_in(world, entity).filter(|walk| walk.walkable(at)) else {
-            return Berths {
-                aimed_at,
-                candidates: Vec::new(),
-                bodies: sight.bodies,
-            };
-        };
-        let reached = walk.reach_around(at, within_reach(sight.origin, reach));
-        let mut candidates: Vec<Candidate> = around(sight.origin, reach, sight.bodies)
-            .filter(|&point| reached.holds(&walk, point))
+        let content = world.resource::<Content>();
+        let mut candidates: Vec<Candidate> = Wayfinder::of(content, world, entity)
+            .map(|finder| {
+                let near = sight.berths_on(&finder.field(at.storey), at, reach);
+                if near.is_empty() {
+                    sight.berths_beyond(&finder, at, reach)
+                } else {
+                    near
+                }
+            })
+            .unwrap_or_default()
+            .into_iter()
             .map(|point| Candidate {
                 at: point,
-                distance: at.distance(point),
+                distance: at.pos.distance(point.pos),
                 avoided: sight.avoided(point),
             })
             .collect();
         candidates.sort_by(Candidate::nearest);
         Berths {
-            aimed_at,
+            aimed_at: sight.actor,
             candidates,
             bodies: sight.bodies,
         }
@@ -310,7 +358,7 @@ impl Berths {
     /// The berth whose body would overlap the fewest others as the crowd stands now, the nearest of
     /// those (the nearest outright, when `nearest_first`), then the southernmost and westernmost; one
     /// to avoid only when no other is in reach.
-    fn pick(&self, world: &World, entity: Entity, nearest_first: bool) -> Option<Pos<Meters>> {
+    fn pick(&self, world: &World, entity: Entity, nearest_first: bool) -> Option<StoreyPos> {
         let crowd = |candidate: &Candidate| crowding(world, entity, candidate.at);
         self.best(|candidate| !candidate.avoided, crowd, nearest_first)
             .or_else(|| self.best(|_| true, crowd, nearest_first))
@@ -321,7 +369,7 @@ impl Berths {
         among: impl Fn(&Candidate) -> bool,
         crowd: impl Fn(&Candidate) -> u16,
         nearest_first: bool,
-    ) -> Option<Pos<Meters>> {
+    ) -> Option<StoreyPos> {
         let mut best: Option<(u16, &Candidate)> = None;
         for candidate in self.candidates.iter().filter(|candidate| among(candidate)) {
             if let Some((best_crowd, best_candidate)) = best
@@ -344,77 +392,78 @@ impl Berths {
 fn worth_leaving(
     world: &World,
     entity: Entity,
-    at: Pos<Meters>,
+    at: StoreyPos,
     aimed_at: Option<Entity>,
     bodies: &Bodies,
 ) -> bool {
     on_target(world, at, aimed_at, bodies) || crowding(world, entity, at) >= 1
 }
 
-fn on_target(world: &World, at: Pos<Meters>, aimed_at: Option<Entity>, bodies: &Bodies) -> bool {
+fn on_target(world: &World, at: StoreyPos, aimed_at: Option<Entity>, bodies: &Bodies) -> bool {
     aimed_at
         .and_then(|actor| spot_of(world, actor))
-        .is_some_and(|spot| bodies.overlap(spot.at, at))
+        .is_some_and(|spot| spot.storey == at.storey && bodies.overlap(spot.at, at.pos))
 }
 
-/// `spot` when a body stands there and none rests on it, else the nearest point a body stands at
-/// where one fits beside those already there.
-pub fn place_beside(
-    world: &World,
-    area: AreaId,
-    walk: &AreaWalk,
-    spot: Pos<Meters>,
-) -> Pos<Meters> {
+/// `spot` when a body stands there and none rests on it, else the nearest point of its storey a
+/// body stands at where one fits beside those already there. `walk` is where bodies go on that
+/// storey.
+pub fn place_beside(world: &World, area: AreaId, walk: &AreaWalk, spot: StoreyPos) -> Pos<Meters> {
     let spots = world.resource::<Spots>();
     let spacing = world.resource::<Bodies>().spacing();
-    walk.nearest_where(spot, spacing, |at| spots.crowding(area, at, None) == 0)
-        .unwrap_or(spot)
+    let free = |at| spots.crowding(area, StoreyPos::new(at, spot.storey), None) == 0;
+    walk.nearest_where(spot.pos, spacing, free)
+        .unwrap_or(spot.pos)
 }
 
 /// Puts the actor down at `spot`, or beside it when someone else rests there.
-pub fn relocate_beside(world: &mut World, entity: Entity, spot: Pos<Meters>) {
+pub fn relocate_beside(world: &mut World, entity: Entity, spot: StoreyPos) {
     let at = free_beside(world, entity, spot);
-    relocate(world, entity, at);
+    relocate(world, entity, StoreyPos::new(at, spot.storey));
 }
 
-/// Puts the actor down at `spot` close by, or beside it when someone else rests there, as
-/// [`hop`] does.
+/// Puts the actor down at `spot` close by on the storey it stands on, or beside it when someone
+/// else rests there, as [`hop`] does.
 pub fn hop_beside(world: &mut World, entity: Entity, spot: Pos<Meters>) {
+    let spot = StoreyPos::new(spot, storey(world, entity));
     let at = free_beside(world, entity, spot);
     hop(world, entity, at);
 }
 
 /// `spot`, or the free ground beside it when someone else rests there, the actor's own spot
 /// given up.
-fn free_beside(world: &mut World, entity: Entity, spot: Pos<Meters>) -> Pos<Meters> {
+fn free_beside(world: &mut World, entity: Entity, spot: StoreyPos) -> Pos<Meters> {
     world.entity_mut(entity).remove::<super::Spot>();
+    let content = world.resource::<Content>();
     match (
         world.get::<AreaTag>(entity).map(|tag| tag.area),
-        walk_in(world, entity),
+        Wayfinder::of(content, world, entity),
     ) {
-        (Some(area), Some(walk)) => place_beside(world, area, &walk, spot),
-        _ => spot,
+        (Some(area), Some(finder)) => place_beside(world, area, &finder.field(spot.storey), spot),
+        _ => spot.pos,
     }
 }
 
 /// `spot` while some point within `reach` of it is free for the actor, else the nearest free point
-/// it can walk to, so an actor sent to a taken spot stops beside it rather than on someone.
-pub fn vacant_near(world: &World, entity: Entity, spot: Pos<Meters>, reach: Meters) -> Pos<Meters> {
-    let (Some(at), Some(walk)) = (position(world, entity), walk_in(world, entity)) else {
+/// it can walk to, so an actor sent to a taken spot stops beside it rather than on someone. A
+/// spot on another storey than the actor stands on is the spot itself.
+pub fn vacant_near(world: &World, entity: Entity, spot: StoreyPos, reach: Meters) -> StoreyPos {
+    let (Some(at), Some(walk)) = (standing(world, entity), walk_in(world, entity)) else {
         return spot;
     };
-    if !walk.walkable(at) {
+    if at.storey != spot.storey || !walk.walkable(at.pos) {
         return spot;
     }
-    let reached = walk.reach_around(at, within_reach(spot, reach));
+    let on = |point: Pos<Meters>| StoreyPos::new(point, spot.storey);
+    let reached = walk.reach_around(at.pos, within_reach(spot.pos, reach));
     let free =
-        |point: Pos<Meters>| reached.holds(&walk, point) && crowding(world, entity, point) == 0;
+        |point: Pos<Meters>| reached.holds(&walk, point) && crowding(world, entity, on(point)) == 0;
     let bodies = *world.resource::<Bodies>();
-    if around(spot, reach, bodies).any(free) {
+    if around(spot.pos, reach, bodies).any(free) {
         return spot;
     }
-    walk.nearest_where(spot, bodies.spacing(), free)
-        .unwrap_or(spot)
+    walk.nearest_where(spot.pos, bodies.spacing(), free)
+        .map_or(spot, on)
 }
 
 /// Whether the actor can walk from where it is to `point`.
@@ -436,17 +485,26 @@ fn halt_if(world: &mut World, entity: Entity, halt: bool) {
     }
 }
 
-struct Sight {
-    origin: Pos<Meters>,
+struct Sight<'a> {
+    /// The area the approach is in, whose storeys and buildings a reach counts.
+    area: Option<&'a Area>,
+    sky: SkyOver<'a>,
+    /// How high over what the approacher stands on its line of reach begins.
+    eye: Meters,
+    origin: StoreyPos,
+    /// How high over what the aim stands on the line of reach ends.
+    over: Meters,
     /// The actor aimed at, where it stands.
     actor: Option<Entity>,
-    footing: Option<Pos<Meters>>,
-    avoid: Vec<Pos<Meters>>,
+    footing: Option<StoreyPos>,
+    avoid: Vec<StoreyPos>,
     walking: bool,
+    /// Whether the reach needs a clear line to what is aimed at.
+    lined: bool,
     bodies: Bodies,
 }
 
-impl Sight {
+impl Sight<'_> {
     /// How near an approacher closes on an actor walking away: a body's width inside its reach,
     /// but never onto the actor's body, so stopping takes the approacher no further than the reach.
     fn closing(&self, reach: Meters) -> Meters {
@@ -460,23 +518,108 @@ impl Sight {
         Meters(reach.0 + self.bodies.radius.0)
     }
 
-    fn reaches(&self, point: Pos<Meters>, reach: Meters) -> bool {
-        point.distance(self.origin) <= reach
+    /// Whether the approacher standing at `point` has what it aims at within `reach`.
+    fn reaches(&self, point: StoreyPos, reach: Meters) -> bool {
+        match self.area.filter(|_| self.lined) {
+            Some(area) => area.reaches(
+                ReachEnd {
+                    at: point,
+                    over: self.eye,
+                },
+                ReachEnd {
+                    at: self.origin,
+                    over: self.over,
+                },
+                reach,
+                self.sky,
+            ),
+            None => self.apart(point, self.origin) <= reach,
+        }
     }
 
-    fn avoided(&self, point: Pos<Meters>) -> bool {
+    /// How far apart two places are, as a reach measures it.
+    fn apart(&self, a: StoreyPos, b: StoreyPos) -> Meters {
+        match self.area {
+            Some(area) => area.apart(a, b),
+            None => a.pos.distance(b.pos),
+        }
+    }
+
+    fn avoided(&self, point: StoreyPos) -> bool {
         self.avoid
             .iter()
-            .any(|&avoid| self.bodies.overlap(avoid, point))
+            .any(|avoid| avoid.storey == point.storey && self.bodies.overlap(avoid.pos, point.pos))
     }
 
-    fn berths(&self, point: Pos<Meters>, reach: Meters) -> bool {
+    fn berths(&self, point: StoreyPos, reach: Meters) -> bool {
         self.reaches(point, reach) && !self.avoided(point)
+    }
+
+    /// The spots of the storey of `from` in reach of what is aimed at that a walk over `field`,
+    /// where bodies go on that storey, leads to from `from`.
+    fn berths_on(&self, field: &AreaWalk, from: StoreyPos, reach: Meters) -> Vec<StoreyPos> {
+        if !field.walkable(from.pos) {
+            return Vec::new();
+        }
+        // A reach across storeys is no longer than one over the ground, so no spot in reach
+        // lies outside the ring.
+        let reached = field.reach_around(from.pos, within_reach(self.origin.pos, reach));
+        around(self.origin.pos, reach, self.bodies)
+            .map(|point| StoreyPos::new(point, from.storey))
+            .filter(|&point| reached.holds(field, point.pos) && self.reaches(point, reach))
+            .collect()
+    }
+
+    /// The spots in reach of what is aimed at that only a way by a climb leads to from `at`: on
+    /// the storey of what is aimed at, over the ground a walk leads over from where that
+    /// stands, or along the climb it stands part way up.
+    fn berths_beyond(&self, finder: &Wayfinder, at: StoreyPos, reach: Meters) -> Vec<StoreyPos> {
+        let Some((area, _)) = finder
+            .climbed()
+            .filter(|(area, _)| !area.storeys.climbs.is_empty())
+        else {
+            return Vec::new();
+        };
+        if finder.way(at, self.origin).is_none() {
+            return Vec::new();
+        }
+        let field = finder.field(self.origin.storey);
+        match area.climb_at(self.origin) {
+            Some((_, climb)) if !field.walkable(self.origin.pos) => {
+                along(climb, self.origin, reach, self.bodies)
+                    .filter(|&point| self.reaches(point, reach))
+                    .collect()
+            }
+            _ => self.berths_on(&field, self.origin, reach),
+        }
     }
 }
 
+/// The spots along `climb` within `reach` of `origin`, which stands part way up it: the origin,
+/// then a body apart each way to the ends of the climb.
+fn along(
+    climb: &AreaClimb,
+    origin: StoreyPos,
+    reach: Meters,
+    bodies: Bodies,
+) -> impl Iterator<Item = StoreyPos> + '_ {
+    let line = climb.line;
+    let (run, spacing) = (line.run().0, bodies.spacing().0);
+    let way = (line.top.at - line.foot.at) / run.max(f64::EPSILON);
+    let from = line.along(origin.pos);
+    let steps = (reach.0 / spacing).floor() as i64;
+    std::iter::once(0)
+        .chain((1..=steps).flat_map(|step| [step, -step]))
+        .map(move |step| from + spacing * step as f64)
+        .filter(move |along| (0.0..=run).contains(along))
+        .map(move |along| {
+            let point = line.foot.at + way * along;
+            StoreyPos::new(point, line.storey_at(point))
+        })
+}
+
 struct Candidate {
-    at: Pos<Meters>,
+    at: StoreyPos,
     distance: Meters,
     avoided: bool,
 }
@@ -486,8 +629,8 @@ impl Candidate {
         self.distance
             .0
             .total_cmp(&other.distance.0)
-            .then(other.at.y.total_cmp(&self.at.y))
-            .then(self.at.x.total_cmp(&other.at.x))
+            .then(other.at.pos.y.total_cmp(&self.at.pos.y))
+            .then(self.at.pos.x.total_cmp(&other.at.pos.x))
     }
 }
 

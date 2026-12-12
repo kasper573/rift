@@ -74,6 +74,9 @@ struct CullView {
     // in the way of it clears, whether it fades or not, as for a subject framed whole.
     subject_span: vec3<f32>,
     clears_all: u32,
+    // The part of a building the subject stands in, as an instance tells its own: what of that
+    // building lies over the subject's storey is lifted off. None for a subject under the sky.
+    lifted: u32,
     // How many of `chunks` the view sees this frame: the buffer keeps the larger size it was
     // written at for a frame that saw more, so its length doesn't tell.
     chunks_seen: u32,
@@ -92,6 +95,9 @@ struct Instance {
     anchor: u32,
     // How far its up axis leans east and south once turned, as two signed normalized halves.
     lean: u32,
+    // The part of a building it is or stands in: the building's place among its area's and one
+    // in the upper bits, none for no building, and the storey in the lowest eight.
+    housed: u32,
 }
 
 // A prop as the view draws it: the middle of its model's box and the radius round it holding the
@@ -454,6 +460,9 @@ fn sight(instance: Instance) -> Sighted {
     if prop.radius <= 0.0 {
         return sighted;
     }
+    if lifted_off(instance) {
+        return sighted;
+    }
     let turn = turn_of(instance);
     if holds_the_eye(instance, prop, turn) {
         return sighted;
@@ -566,10 +575,18 @@ fn within(point: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> bool {
     return all(point >= low) && all(point <= high);
 }
 
+// Whether the instance is of the building the view's subject stands in, over the storey the
+// subject is on: its roof, a storey above or what stands on one, which the view leaves out.
+fn lifted_off(instance: Instance) -> bool {
+    return view.lifted != 0u && instance.housed >> 8u == view.lifted >> 8u
+        && (instance.housed & 0xffu) > (view.lifted & 0xffu);
+}
+
 // Whether the instance is one that clears in a view that clears, and the eye stands inside its
-// box: then it hides the whole picture, not only the subject, and the view leaves it out.
+// box: then it hides the whole picture, not only the subject, and the view leaves it out. Not a
+// part of a building, which an eye inside it is in a room of: its walls still stand round it.
 fn holds_the_eye(instance: Instance, prop: Prop, turn: vec4<f32>) -> bool {
-    if view.fade_step <= 0.0 || prop.fades == 0u {
+    if view.fade_step <= 0.0 || prop.fades == 0u || instance.housed != 0u {
         return false;
     }
     let low = vec3<f32>(prop.x - prop.half_x, prop.y - prop.half_y, prop.z - prop.half_z);

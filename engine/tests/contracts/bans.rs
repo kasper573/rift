@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use bevy_ecs::prelude::*;
 use engine::core::math::Pos;
 use engine::core::time::WallClock;
-use engine::core::units::{Meters, Seconds};
+use engine::core::units::{Meters, Seconds, Storey};
 use engine::systems::actor::skeleton::MoveName;
 use engine::systems::actor::{self, Motion, playing::Playing};
 use engine::systems::area::AreaDef;
@@ -685,7 +685,9 @@ fn yard() -> (Sim, Entity, Entity) {
         .plan(actor::SettleActions::default());
     let (area, def) = (sim.id::<AreaDef>("yard"), sim.id::<NpcDef>("wanderer"));
     let wanderer = npc::spawn(&mut sim.world, def, WANDERS_AT, area, None);
-    sim.world.entity_mut(wanderer).insert(npc::Home(WANDERS_AT));
+    sim.world
+        .entity_mut(wanderer)
+        .insert(npc::Home(WANDERS_AT.into()));
     engine::systems::spawn_scripts(&mut sim.world);
     held_ground::hold_whole(&mut sim.world);
     let player = sim.join(1);
@@ -738,7 +740,14 @@ fn walk(sim: &mut Sim, to: Pos<Meters>) {
     static ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
     let seq = MoveSeq(ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
     let conn = sim.conn(1);
-    sim.send(conn, MoveRequest { pos: to, seq });
+    sim.send(
+        conn,
+        MoveRequest {
+            pos: to,
+            storey: Storey::GROUND,
+            seq,
+        },
+    );
 }
 
 fn cast(sim: &mut Sim, skill: &str) {

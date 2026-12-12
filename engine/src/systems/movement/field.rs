@@ -184,6 +184,11 @@ pub struct WalkBlocking {
     pub outlines: Vec<BlockedOutline>,
     /// Stretches bodies stand on whatever lies under them.
     pub decks: Vec<WalkDeck>,
+    /// The only stretches bodies stand on, for a field laid over floors alone: no body stands
+    /// outside all of them.
+    pub floors: Option<Vec<BlockedOutline>>,
+    /// Stretches no body reaches over, from either side.
+    pub rails: Vec<[Pos<Meters>; 2]>,
 }
 
 /// A stretch bodies stand on whatever lies under it: no patch blocks within its outline, and
@@ -228,6 +233,11 @@ impl BlockedOutline {
         BlockedOutline { points, bounds }
     }
 
+    /// Whether `at` lies inside the outline.
+    fn holds(&self, at: Pos<Meters>) -> bool {
+        self.bounds.contains(at) && crate::core::geometry::inside_outline(&self.points, at)
+    }
+
     /// Whether a body of `radius` centred on `at` reaches into the outline.
     fn keeps_off(&self, at: Pos<Meters>, radius: f64) -> bool {
         if !within_reach(self.bounds, at, radius) {
@@ -260,6 +270,22 @@ impl WalkBlocking {
             && self.patches.is_empty()
             && self.outlines.is_empty()
             && self.decks.is_empty()
+            && self.floors.is_none()
+            && self.rails.is_empty()
+    }
+
+    /// Whether `at` lies on no floor of a field laid over floors alone.
+    fn unfloored(&self, at: Pos<Meters>) -> bool {
+        self.floors
+            .as_ref()
+            .is_some_and(|floors| !floors.iter().any(|floor| floor.holds(at)))
+    }
+
+    /// Whether a body of `radius` centred on `at` reaches over a rail.
+    fn railed(&self, at: Pos<Meters>, radius: f64) -> bool {
+        self.rails
+            .iter()
+            .any(|[from, to]| distance_to_segment(*from, *to, at) < radius)
     }
 
     /// Whether `at` lies on a deck, where no patch blocks.
@@ -282,6 +308,8 @@ impl WalkBlocking {
             .iter()
             .any(|patch| distance_to_rect(*patch, at) < radius);
         (patched && !self.decked(at))
+            || self.unfloored(at)
+            || self.railed(at, radius)
             || self
                 .outlines
                 .iter()
@@ -307,6 +335,15 @@ impl WalkBlocking {
                         + deck.rails.len() * size_of::<[Pos<Meters>; 2]>()
                 })
                 .sum::<usize>()
+            + self
+                .floors
+                .iter()
+                .flatten()
+                .map(|floor| {
+                    size_of::<BlockedOutline>() + floor.points.len() * size_of::<Pos<Meters>>()
+                })
+                .sum::<usize>()
+            + self.rails.len() * size_of::<[Pos<Meters>; 2]>()
     }
 }
 
@@ -408,6 +445,15 @@ impl WalkChunk {
             let reach = deck.outline.bounds.inflate(radius, radius);
             block(reach.min(), reach.max(), &|point| {
                 deck.railed(point, radius)
+            });
+        }
+        if blocking.floors.is_some() {
+            block(whole.min(), whole.max(), &|point| blocking.unfloored(point));
+        }
+        for rail in &blocking.rails {
+            let reach = Rect::from_points(*rail).inflate(radius, radius);
+            block(reach.min(), reach.max(), &|point| {
+                distance_to_segment(rail[0], rail[1], point) < radius
             });
         }
         for outline in &blocking.outlines {

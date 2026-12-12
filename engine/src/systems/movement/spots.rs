@@ -6,11 +6,11 @@ use bevy_platform::collections::HashMap;
 use crate::core::chunk::Chunk;
 use crate::core::content::Content;
 use crate::core::math::Pos;
-use crate::core::units::{MeterPos, Meters};
+use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::GameSettings;
 use crate::systems::actor::ModelDef;
 use crate::systems::actor::preset::ModelPresetDef;
-use crate::systems::area::{AreaId, AreaTag};
+use crate::systems::area::{AreaId, AreaTag, StoreyPos};
 use crate::systems::class::ClassDef;
 use crate::systems::player::CharacterDef;
 use crate::systems::stat;
@@ -56,6 +56,7 @@ impl Bodies {
 pub struct Spot {
     pub area: AreaId,
     pub at: Pos<Meters>,
+    pub storey: Storey,
 }
 
 /// Every actor's [`Spot`] by area and chunk, kept in step with the spots as they come and go.
@@ -65,7 +66,7 @@ pub struct Spots {
     by_area: HashMap<AreaId, ChunkSpots>,
 }
 
-type ChunkSpots = HashMap<Chunk, Vec<(Entity, Pos<Meters>)>>;
+type ChunkSpots = HashMap<Chunk, Vec<(Entity, StoreyPos)>>;
 
 impl Spots {
     pub fn new(bodies: Bodies) -> Spots {
@@ -75,7 +76,7 @@ impl Spots {
         }
     }
 
-    /// Every spot in `area` within `reach` of `at`, with whose it is.
+    /// Every spot in `area` within `reach` of `at` over the ground, with whose it is.
     pub fn near(
         &self,
         area: AreaId,
@@ -86,18 +87,22 @@ impl Spots {
         Chunk::around(at, reach)
             .filter_map(move |chunk| spots?.get(&chunk))
             .flatten()
-            .filter(move |(_, spot)| spot.distance(at) <= reach)
-            .copied()
+            .filter(move |(_, spot)| spot.pos.distance(at) <= reach)
+            .map(|(entity, spot)| (*entity, spot.pos))
     }
 
     /// How many bodies resting on their spots in `area` a body at `at` would overlap, `except` for
-    /// one actor's own.
-    pub fn crowding(&self, area: AreaId, at: Pos<Meters>, except: Option<Entity>) -> u16 {
+    /// one actor's own: those of its storey alone.
+    pub fn crowding(&self, area: AreaId, at: StoreyPos, except: Option<Entity>) -> u16 {
         self.by_area.get(&area).map_or(0, |spots| {
-            Chunk::around(at, self.bodies.spacing())
+            Chunk::around(at.pos, self.bodies.spacing())
                 .filter_map(|chunk| spots.get(&chunk))
                 .flatten()
-                .filter(|(entity, spot)| Some(*entity) != except && self.bodies.overlap(*spot, at))
+                .filter(|(entity, spot)| {
+                    Some(*entity) != except
+                        && spot.storey == at.storey
+                        && self.bodies.overlap(spot.pos, at.pos)
+                })
                 .count() as u16
         })
     }
@@ -106,6 +111,11 @@ impl Spots {
 const TOUCH: f64 = 1e-3;
 
 impl Spot {
+    /// Where the spot is, and on which storey.
+    pub fn stands(&self) -> StoreyPos {
+        StoreyPos::new(self.at, self.storey)
+    }
+
     fn count(mut world: DeferredWorld, context: HookContext) {
         let Some(&spot) = world.get::<Spot>(context.entity) else {
             return;
@@ -117,7 +127,7 @@ impl Spot {
             .or_default()
             .entry(Chunk::at(spot.at))
             .or_default()
-            .push((context.entity, spot.at));
+            .push((context.entity, spot.stands()));
     }
 
     fn uncount(mut world: DeferredWorld, context: HookContext) {
@@ -146,15 +156,15 @@ pub fn spot_of(world: &World, entity: Entity) -> Option<Spot> {
 }
 
 /// How many actors other than `entity` have spots in its area a body at `at` would overlap.
-pub fn crowding(world: &World, entity: Entity, at: Pos<Meters>) -> u16 {
+pub fn crowding(world: &World, entity: Entity, at: StoreyPos) -> u16 {
     let Some(area) = world.get::<AreaTag>(entity).map(|tag| tag.area) else {
         return 0;
     };
     world.resource::<Spots>().crowding(area, at, Some(entity))
 }
 
-/// Takes the spot at `pos` for the actor; a fallen actor takes none.
-pub(super) fn claim(world: &mut World, entity: Entity, pos: Pos<Meters>) {
+/// Takes the spot at `to` for the actor; a fallen actor takes none.
+pub(super) fn claim(world: &mut World, entity: Entity, to: StoreyPos) {
     if stat::is_dead(world, entity) {
         world.entity_mut(entity).remove::<Spot>();
         return;
@@ -162,7 +172,11 @@ pub(super) fn claim(world: &mut World, entity: Entity, pos: Pos<Meters>) {
     let Some(area) = world.get::<AreaTag>(entity).map(|tag| tag.area) else {
         return;
     };
-    let spot = Spot { area, at: pos };
+    let spot = Spot {
+        area,
+        at: to.pos,
+        storey: to.storey,
+    };
     if spot_of(world, entity) != Some(spot) {
         world.entity_mut(entity).insert(spot);
     }

@@ -118,10 +118,7 @@ fn may_do_lists_exactly_what_a_script_reaches_deciding_a_path_and_both_arrows_of
     let pass = id::<ItemDef>("pass");
     let bribed = id::<MemoryDef>("bribed");
     let honesty_box = id::<ShopDef>("box");
-    let place = Place {
-        area: id::<AreaDef>("forest"),
-        at: Pos::new(3.0, 18.0),
-    };
+    let place = Place::ground(id::<AreaDef>("forest"), Pos::new(3.0, 18.0));
 
     let procedures = compile(NPC_RUNNER, &[&module("compile_may_do")]).expect("compiles");
     let may_do = &procedures[0].may_do;

@@ -128,15 +128,7 @@ fn ground_that_comes_to_be_held_comes_to_life_a_little_each_tick_and_an_arrival_
         "nothing stands where nobody is"
     );
 
-    warp(
-        &mut sim.world,
-        hero,
-        Place {
-            area: field_id,
-            at: far,
-        },
-    )
-    .expect("a warp within the area");
+    warp(&mut sim.world, hero, Place::ground(field_id, far)).expect("a warp within the area");
     let conn = sim.conn(1);
     sim.send(conn, AreaDrawn);
     let mut most_in_a_tick = 0;
@@ -208,15 +200,7 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
     let far = Pos::new(540.0, 6.0);
     assert!(!held(&sim.world, far), "the far ground held already");
 
-    warp(
-        &mut sim.world,
-        hero,
-        Place {
-            area: field_id,
-            at: far,
-        },
-    )
-    .expect("a warp within the area");
+    warp(&mut sim.world, hero, Place::ground(field_id, far)).expect("a warp within the area");
     assert!(
         !held(&sim.world, far),
         "the warp held the far ground in the tick it was asked in"

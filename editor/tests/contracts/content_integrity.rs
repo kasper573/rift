@@ -45,6 +45,11 @@ fn camp() -> Game {
             "plank",
             json!({ "type": "box", "width": 1.0, "depth": 1.0 }),
         )
+        .prop_of(
+            "hatch",
+            testkit::glb(&[]),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+        )
         .item("cap", json!({ "kind": { "type": "resource" } }))
         .shader_on("bark", PROP)
         .shader_on("ripple", LIQUID)

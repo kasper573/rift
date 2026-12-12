@@ -7,7 +7,7 @@ use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModuleKind};
-use engine::systems::build::{BuildingStyleDef, FloorDef, WallDef};
+use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, WallDef};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::way::WayDef;
@@ -32,6 +32,7 @@ pub(crate) fn named_table(kind: AreaModuleKind) -> Option<&'static str> {
         AreaModuleKind::Floor => Some(FloorDef::TABLE),
         AreaModuleKind::Wall => Some(WallDef::TABLE),
         AreaModuleKind::Way => Some(WayDef::TABLE),
+        AreaModuleKind::Climb => Some(ClimbDef::TABLE),
         AreaModuleKind::Object
         | AreaModuleKind::SafeZone
         | AreaModuleKind::Fog

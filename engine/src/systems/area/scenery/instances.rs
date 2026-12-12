@@ -39,8 +39,9 @@ use crate::core::render::camera::Lens;
 use crate::core::render::video::{PropDetail, VideoPreferences, ViewDistance};
 use crate::core::render::world::cover::{self, Place};
 use crate::core::render::world::gpu::arena::{
-    ColorVariety, DressedProp, InstanceArena, InstanceChange, InstanceChanges, InstanceRecord,
-    MadeModel, ModelKey, ModelSize, PartMaterial, PreparedModel, PreparedPart, PropModels,
+    ColorVariety, DressedProp, Housed, InstanceArena, InstanceChange, InstanceChanges,
+    InstanceRecord, MadeModel, ModelKey, ModelSize, PartMaterial, PreparedModel, PreparedPart,
+    PropModels,
 };
 use crate::core::render::world::gpu::canopy::{Canopy, CanopySpot, StandLook};
 use crate::core::render::world::gpu::clipmap::GroundClipmap;
@@ -1718,7 +1719,7 @@ fn props_expanded(
                 prop_record(
                     area.snap_surfaces.stand((heights, liquid), &shown.placed),
                     (shown, drawn.id(rows)),
-                    anchor,
+                    (anchor, area.housing_of(shown.source)),
                 )
             })
             .collect(),
@@ -1768,7 +1769,11 @@ fn node_expanded(
             .iter()
             .zip(&drawn)
             .map(|(shown, drawn)| {
-                prop_record(stands(&shown.placed), (shown, drawn.id(rows)), anchor)
+                prop_record(
+                    stands(&shown.placed),
+                    (shown, drawn.id(rows)),
+                    (anchor, area.housing_of(shown.source)),
+                )
             })
             .collect(),
         drawn: drawn.into_iter().collect(),
@@ -1818,6 +1823,7 @@ fn stand_built(
             prop: drawn.id(rows),
             seed: tree::seed_standing_at(piece.at),
             lean: [0.0, 0.0],
+            housed: piece.housed,
         });
         expanded.drawn.insert(drawn);
         expanded.sources.push(Some(source));
@@ -2508,11 +2514,12 @@ fn changed(world: &mut World, root: Entity, changes: impl IntoIterator<Item = In
 }
 
 /// The instance of `shown`, drawn as the arena's prop `prop`, told from `anchor`, standing as
-/// `stands` has it, with a seed drawn from where it stands.
+/// `stands` has it in the part of a building `housed` tells, with a seed drawn from where it
+/// stands.
 fn prop_record(
     stands: WorldPlace,
     (shown, prop): (&ShownProp, u32),
-    anchor: Pos<Meters>,
+    (anchor, housed): (Pos<Meters>, Housed),
 ) -> InstanceRecord {
     let placed = &shown.placed;
     InstanceRecord {
@@ -2526,6 +2533,7 @@ fn prop_record(
         prop,
         seed: shown.seed(),
         lean: (stands.rotation * Vec3::Y).xz().to_array(),
+        housed,
     }
 }
 
@@ -2546,6 +2554,7 @@ fn copy_record(place: &Place, prop: u32, anchor: Pos<Meters>) -> InstanceRecord 
         prop,
         seed: seed << 16 | tint,
         lean: [0.0, 0.0],
+        housed: Housed::NOWHERE,
     }
 }
 

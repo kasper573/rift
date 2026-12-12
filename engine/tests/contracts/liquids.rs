@@ -1,7 +1,7 @@
 use bevy_ecs::entity::Entity;
 use engine::core::ground::{Air, GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
-use engine::core::units::{Celsius, Meters};
+use engine::core::units::{Celsius, Meters, Storey};
 use engine::systems::area::{self, AreaDef, Climate};
 use engine::systems::held_ground;
 use engine::systems::liquid::LiquidDef;
@@ -434,6 +434,7 @@ impl Field {
             self.conn,
             MoveRequest {
                 pos,
+                storey: Storey::GROUND,
                 seq: self.asked,
             },
         );

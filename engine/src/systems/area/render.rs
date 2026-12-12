@@ -8,7 +8,9 @@ use bevy::prelude::*;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
-use super::scenery::{self, Eyes, Scenery, SceneryPlugin, ShowsProp, Sight, SkyEffects};
+use super::scenery::{
+    self, Eyes, IndoorLight, Scenery, SceneryPlugin, ShowsProp, Sight, SkyEffects,
+};
 use super::shown_weather::ShownWeather;
 use super::{AreaId, AreaObject, AreaTag, PropDef, PropId, character_select};
 use crate::core::content::Content;
@@ -20,7 +22,7 @@ use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::clouds::{CloudCover, shadow_span};
 use crate::core::render::world::sky::{Daylight, SkyAir, SkyLights};
 use crate::core::render::{CameraFraming, CameraRig, Look, camera};
-use crate::core::render::{GroundHeights, RenderOrigin, WorldCamera, ground_height};
+use crate::core::render::{GroundHeights, RenderOrigin, ShownStoreys, WorldCamera, ground_height};
 use crate::core::stage::{SkyLampLight, StageSkyLight};
 use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
@@ -271,6 +273,7 @@ fn follow_daylight(world: &mut World) {
         },
     );
     sky::answer(world);
+    come_indoors(world, &area);
     let flash = light_area(world, area_id, &area, (&weather, &cover), prevailing);
     let shown = scenery::shown_weather(&area.climate, &weather, flash);
     match world.get_resource_mut::<ShownWeather>() {
@@ -279,6 +282,28 @@ fn follow_daylight(world: &mut World) {
         }
         None => world.insert_resource(shown),
     }
+}
+
+/// Brings the view a step nearer the light inside the building its viewer stands in, where its
+/// style names one, or back to `area`'s own under the open sky, as fast as what hides the
+/// camera's subject clears away.
+fn come_indoors(world: &mut World, area: &super::Area) {
+    let content = world.resource::<Content>();
+    let inside = world
+        .resource::<ShownStoreys>()
+        .inside
+        .and_then(|inside| area.building(inside.building))
+        .and_then(|building| building.style.get(content).indoors.lighting.as_deref());
+    let fades = world.resource::<Look>().clearing.fades;
+    let step = world.resource::<Time>().delta_secs() / fades.0.max(f32::EPSILON);
+    let light = world
+        .get_resource::<IndoorLight>()
+        .copied()
+        .unwrap_or_default()
+        .nearer(inside, step);
+    let (_, grade) = light.over(&area.lighting);
+    world.insert_resource(light);
+    world.insert_resource(scenery::tint(grade));
 }
 
 /// Lights the shown scenery of `area` under `weather`, its clouds covering the ground as `cover`
@@ -470,6 +495,7 @@ fn leave_area(world: &mut World) {
 }
 
 fn tear_down(world: &mut World) {
+    world.remove_resource::<IndoorLight>();
     if let Some(standing) = world.resource_mut::<ShownArea>().0.take() {
         scenery::despawn(world, standing.scenery);
     }

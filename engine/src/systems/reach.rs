@@ -4,11 +4,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::math::Pos;
 use crate::core::units::{MeterPos, Meters};
-use crate::systems::area;
+use crate::systems::area::sky::SkyOver;
 use crate::systems::area::transition::Crossing;
+use crate::systems::area::{self, ReachEnd, StoreyPos};
 use crate::systems::interact::Interactive;
 use crate::systems::movement::displace::Displacement;
-use crate::systems::movement::{self, Aim, Approach, ApproachPlan, Berths, position};
+use crate::systems::movement::{self, Aim, Approach, ApproachPlan, Berths};
 use crate::systems::skill::SkillId;
 use crate::systems::skill::casting::{self, CastWay};
 use crate::systems::status::{AspectSource, Attempt, traits};
@@ -69,7 +70,10 @@ pub fn mirror_engaged(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ReachTarget {
     Actor(Entity),
+    /// A point of the ground, reached along a clear line.
     Point(Pos<Meters>),
+    /// A spot of the ground come near, whatever stands between: what is done at it weighs that.
+    Spot(Pos<Meters>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,11 +93,11 @@ pub enum Pursuit {
 }
 
 /// What keeps a window open for a player: `to` still standing where they see it, and the player
-/// within `range` of `from`.
+/// within `range` of `from`, a storey's height counted, with a clear line to `to`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Tether {
     pub to: Entity,
-    pub from: Pos<Meters>,
+    pub from: StoreyPos,
     pub range: Meters,
 }
 
@@ -111,7 +115,7 @@ impl Tether {
     pub fn around(world: &World, player: Entity, to: Entity, range: Meters) -> Option<Tether> {
         Some(Tether {
             to,
-            from: position(world, player)?,
+            from: movement::standing(world, player)?,
             range,
         })
     }
@@ -120,9 +124,35 @@ impl Tether {
     pub fn beside(world: &World, to: Entity, range: Meters) -> Option<Tether> {
         Some(Tether {
             to,
-            from: position(world, to)?,
+            from: movement::standing(world, to)?,
             range,
         })
+    }
+}
+
+/// Where the line of reach to or from `actor` ends: where it stands, at the top of its body.
+pub fn end(world: &World, actor: Entity) -> Option<ReachEnd> {
+    Some(ReachEnd {
+        at: movement::standing(world, actor)?,
+        over: movement::top_of(world, actor),
+    })
+}
+
+/// How far apart two actors of one area stand, a storey's height counted.
+pub fn apart(world: &World, one: Entity, other: Entity) -> Option<Meters> {
+    let (from, to) = (
+        movement::standing(world, one)?,
+        movement::standing(world, other)?,
+    );
+    Some(area::of(world, one)?.apart(from, to))
+}
+
+/// Whether the line between two actors of one area is clear of everything built: no wall, no
+/// floor and no roof stands in it.
+pub fn clear(world: &World, one: Entity, other: Entity) -> bool {
+    match (end(world, one), end(world, other), area::of(world, one)) {
+        (Some(from), Some(to), Some(area)) => area.sees(from, to, SkyOver::of(world)),
+        _ => false,
     }
 }
 
@@ -140,21 +170,21 @@ impl ReachTarget {
     pub fn actor(self) -> Option<Entity> {
         match self {
             ReachTarget::Actor(actor) => Some(actor),
-            ReachTarget::Point(_) => None,
+            ReachTarget::Point(_) | ReachTarget::Spot(_) => None,
         }
     }
 
     pub fn point(self) -> Option<Pos<Meters>> {
         match self {
-            ReachTarget::Point(point) => Some(point),
+            ReachTarget::Point(point) | ReachTarget::Spot(point) => Some(point),
             ReachTarget::Actor(_) => None,
         }
     }
 
     pub fn position(self, world: &World) -> Option<Pos<Meters>> {
         match self {
-            ReachTarget::Actor(actor) => position(world, actor),
-            ReachTarget::Point(point) => Some(point),
+            ReachTarget::Actor(actor) => movement::position(world, actor),
+            ReachTarget::Point(point) | ReachTarget::Spot(point) => Some(point),
         }
     }
 }
@@ -182,10 +212,15 @@ pub fn lapse(world: &World, player: Entity, tether: Option<&Tether>) -> Option<L
         return Some(Lapse::Barred(by));
     }
     let tether = tether?;
+    let near = || {
+        let (at, area) = (movement::standing(world, player)?, area::of(world, player)?);
+        Some(area.apart(at, tether.from) <= tether.range)
+    };
     let within = stat::stands(world, tether.to)
         && area::same_area(world, player, tether.to)
         && visibility::coexist(world, player, tether.to)
-        && position(world, player).is_some_and(|at| at.distance(tether.from) <= tether.range);
+        && near().unwrap_or(false)
+        && clear(world, player, tether.to);
     (!within).then_some(Lapse::OutOfReach)
 }
 
@@ -358,7 +393,8 @@ impl PursuitPlan {
             } => {
                 if !movement::moving(world, actor) && (set_out || !movement::moving(world, target))
                 {
-                    movement::goto(world, actor, at);
+                    let on = movement::storey(world, actor);
+                    movement::goto(world, actor, StoreyPos::new(at, on));
                 }
                 Pursuit::Approaching
             }
@@ -419,13 +455,17 @@ fn pursued(world: &World, actor: Entity) -> Option<ReachTarget> {
         ReachTarget::Actor(target) => {
             pursuable(world, actor, target).then_some(ReachTarget::Actor(target))
         }
-        ReachTarget::Point(_) => Some(target),
+        ReachTarget::Point(_) | ReachTarget::Spot(_) => Some(target),
     }
 }
 
 fn aim(world: &World, actor: Entity, target: ReachTarget) -> Aim {
     match target {
-        ReachTarget::Point(point) => Aim::Point(point),
+        // A point reached for lies on the storey the actor stands on.
+        ReachTarget::Point(point) => {
+            Aim::Point(StoreyPos::new(point, movement::storey(world, actor)))
+        }
+        ReachTarget::Spot(spot) => Aim::Spot(StoreyPos::new(spot, movement::storey(world, actor))),
         ReachTarget::Actor(target) if coming_for(world, target, actor) => Aim::Meeting(target),
         ReachTarget::Actor(target) => Aim::Actor(target),
     }
@@ -446,8 +486,16 @@ fn meeting_point(
     if !coming_for(world, target, actor) || movement::moving(world, actor) {
         return None;
     }
-    let at = position(world, actor)?;
-    let there = position(world, target)?;
+    let (at, there) = (
+        movement::standing(world, actor)?,
+        movement::standing(world, target)?,
+    );
+    // Two on different storeys meet where the climbs between them lead, not on the line
+    // between them.
+    if at.storey != there.storey {
+        return None;
+    }
+    let (at, there) = (at.pos, there.pos);
     if at.distance(there) <= reach {
         return None;
     }

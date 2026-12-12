@@ -462,6 +462,7 @@ fn spawn_sturdy(
         held: Vec::new(),
         modules: Vec::new(),
         leash: Meters(0.0),
+        climbs: false,
         attitude: Attitude::Friendly,
     };
     npc::spawn_actor(world, &def, at, area)

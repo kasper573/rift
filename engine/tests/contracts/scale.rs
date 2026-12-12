@@ -350,13 +350,13 @@ fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_cam
             )
         };
         let walk = match walk {
-            ClickClaim::Walk(spot) => Some(from_scene(spot)),
+            ClickClaim::Walk(spot, _) => Some(from_scene(spot)),
             _ => None,
         };
         let found = (near.ground.map(from_scene), walk);
         let past = (
             beyond.ground,
-            matches!(nothing, ClickClaim::Walk(_)),
+            matches!(nothing, ClickClaim::Walk(..)),
             unread,
             field.heights.held().blocks - asked,
         );
