@@ -27,7 +27,7 @@ use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlac
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
 use super::camera::AreaCanvas;
-use super::{AreaFrame, AreaSnapshot, AreaTool, selected_parts, shapes};
+use super::{AreaFrame, AreaSnapshot, selected_parts, shapes};
 use crate::app::Editor;
 use crate::doc::{DocModule, NodeId};
 use crate::forms;
@@ -494,9 +494,10 @@ pub(super) fn overlay_modules(
         }
     }
     let editing = view.in_place.first().cloned();
-    let pointed = match view.tool {
-        AreaTool::Select | AreaTool::Module => frame.hit_pointer(),
-        _ => None,
+    let pointed = if view.draws() {
+        None
+    } else {
+        frame.hit_pointer()
     };
     let held = |pointer: &str| Held {
         selected: !selected.is_empty() && selected.contains(pointer),

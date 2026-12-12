@@ -10,12 +10,11 @@ use crate::widgets::Badge;
 use engine::core::content::{ContentFile, ErrorPlace, table_of};
 use engine::systems::area::blueprint::{BlueprintDef, Placement};
 use engine::systems::area::scene::{MAX_FOLDER_DEPTH, SceneNode, scene_file};
-use engine::systems::area::{AreaModule, AreaModuleKind, Pictured};
+use engine::systems::area::{AreaModule, AreaModuleKind};
 use ui::egui::Ui;
 use ui::glyph::Mark;
 
 use super::flags::Flag;
-use super::modules::ADD_MENU;
 use super::nodes::{self, Landing, NodeFlag, Remap};
 use super::{AreaSnapshot, shapes};
 use crate::app::Editor;
@@ -33,10 +32,6 @@ use engine::core::content::LoadReport;
 /// What the scene graph's menus and keys ask for.
 #[derive(Clone, Debug)]
 pub enum SceneAction {
-    Add {
-        folder: String,
-        kind: AreaModuleKind,
-    },
     NewFolder(String),
     Rename(String),
     ShowOnMap(String),
@@ -96,9 +91,6 @@ pub struct SceneSource<'a> {
     /// What the sky the view is shown under makes of each module that follows it.
     pub by_sky: Arc<super::SkyMarks>,
     pub lit: Option<String>,
-    /// The folder row a module waiting for its spot on the map lands in, and its kind: shown as a
-    /// faded row at the end of the folder.
-    pub placing: Option<(String, AreaModuleKind)>,
     read_only: Option<String>,
     can_paste: bool,
     /// How many modules of each kind folded into one row each folder holds, counted once asked.
@@ -177,7 +169,6 @@ impl<'a> SceneSource<'a> {
             problems,
             by_sky: Arc::default(),
             lit: None,
-            placing: None,
             read_only: project.read_only.clone(),
             can_paste,
             grouped_counts: RefCell::default(),
@@ -272,16 +263,12 @@ impl<'a> SceneSource<'a> {
 
     fn all_children(&self, id: &str) -> Vec<String> {
         let count = rows_in(self.snapshot, id).len();
-        let waiting = self
-            .placing
-            .as_ref()
-            .is_some_and(|(folder, _)| folder == id);
         let prefix = match id {
             "" => String::new(),
             id if self.in_place.iter().any(|place| place == id) => format!("{id}/in"),
             id => format!("{id}/children"),
         };
-        (0..count + usize::from(waiting))
+        (0..count)
             .map(|index| format!("{prefix}/{index}"))
             .collect()
     }
@@ -355,21 +342,6 @@ impl<'a> SceneSource<'a> {
             ui.close();
         }
         picked
-    }
-
-    /// The faded row of a module waiting for its spot, when `id` is it.
-    fn waiting(&self, id: &str) -> Option<TreeRow> {
-        let (folder, kind) = self.placing.as_ref()?;
-        if parent_id(id) != *folder || self.snapshot.scene_node(id).is_some() {
-            return None;
-        }
-        Some(TreeRow {
-            name: format!("new {}", kind.tag().replace('_', " ")),
-            badge: Some(Badge::of_module(*kind)),
-            dim: true,
-            detail: "click the map".to_owned(),
-            ..TreeRow::default()
-        })
     }
 
     fn is_placement(&self, id: &str) -> bool {
@@ -769,7 +741,7 @@ impl<'a> SceneSource<'a> {
     /// The Add menu into `folder`: a new folder, a ground layer, then the map's own groups of
     /// module kinds.
     pub fn add_menu(&self, ui: &mut Ui, folder: &str) -> Option<SceneAction> {
-        add_menu(ui, folder, self.snapshot)
+        add_menu(ui, folder)
     }
 
     /// The scene a row belongs to: the bundle's own at level 0, then the blueprint of each
@@ -790,10 +762,6 @@ impl TreeSource for SceneSource<'_> {
             .map(|narrowed| &narrowed.from)
             .hash(&mut hasher);
         self.in_place.hash(&mut hasher);
-        self.placing
-            .as_ref()
-            .map(|(folder, kind)| (folder, kind.tag()))
-            .hash(&mut hasher);
         hasher.finish()
     }
 
@@ -839,7 +807,7 @@ impl TreeSource for SceneSource<'_> {
             return self.group_row(id, &folder, kind);
         }
         let Some(node) = self.snapshot.scene_node(id) else {
-            return self.waiting(id).unwrap_or_default();
+            return TreeRow::default();
         };
         let flags = self.snapshot.flags.row(id);
         let state = |flag: Flag| match flag {
@@ -1002,9 +970,9 @@ impl TreeSource for SceneSource<'_> {
     }
 }
 
-/// The Add menu into `folder` of a scene: a new folder, then the map's groups of module kinds. In
-/// a blueprint, the area-wide group runs once per placement.
-pub fn add_menu(ui: &mut Ui, folder: &str, snapshot: &AreaSnapshot) -> Option<SceneAction> {
+/// The Add menu into `folder` of a scene: a new folder. Everything else is drawn into the
+/// folder selected, from the catalogue.
+pub fn add_menu(ui: &mut Ui, folder: &str) -> Option<SceneAction> {
     let mut picked = None;
     ui.set_min_width(220.0);
     ui.label(theme::faint("ADD").size(11.0));
@@ -1015,24 +983,9 @@ pub fn add_menu(ui: &mut Ui, folder: &str, snapshot: &AreaSnapshot) -> Option<Sc
         picked = Some(SceneAction::NewFolder(folder.to_owned()));
         ui.close();
     }
-    let blueprint =
-        matches!(snapshot.pictured, Pictured::Blueprint(_)) || !snapshot.in_place.is_empty();
-    for (group, kinds) in ADD_MENU {
-        let group = match *group {
-            "Area-wide" if blueprint => "Per placement",
-            group => group,
-        };
-        ui.label(theme::faint(group.to_uppercase()).size(11.0));
-        for &(kind, description) in *kinds {
-            if super::modules::module_menu_row(ui, kind, description) {
-                picked = Some(SceneAction::Add {
-                    folder: folder.to_owned(),
-                    kind,
-                });
-                ui.close();
-            }
-        }
-    }
+    ui.label(
+        theme::muted("Arm a kind in the catalogue to draw it into the folder selected.").size(12.0),
+    );
     picked
 }
 
@@ -1460,48 +1413,6 @@ pub(crate) fn tree_key(project: &Project, bundle: &str) -> String {
         "{}:{bundle}",
         crate::user::UserFolder::folder_key(&project.root)
     )
-}
-
-/// Adds a node of `kind` at the end of the folder row `folder`. One that needs a spot arms the map
-/// with a ghost; one that doesn't is added at once and selected.
-pub fn add(editor: &mut Editor, snapshot: &AreaSnapshot, folder: &str, kind: AreaModuleKind) {
-    let level = match folder {
-        "" => 0,
-        folder if folder_is_place(snapshot, folder) => SceneSource::level(folder) + 1,
-        folder => SceneSource::level(folder),
-    };
-    let bundle = bundle_at(snapshot, level);
-    let into = if level > 0 && folder_is_place(snapshot, folder) {
-        String::new()
-    } else {
-        local(folder).to_owned()
-    };
-    let parts = match into.as_str() {
-        "" => Vec::new(),
-        into => vec![into.to_owned()],
-    };
-    nodes::select(editor, &bundle, parts);
-    let view_key = super::view_key(&snapshot.bundle);
-    let needs_spot = !matches!(kind, AreaModuleKind::Script) && !(kind == AreaModuleKind::Spawner);
-    if needs_spot {
-        let view = editor.views.area.view_mut(&view_key);
-        view.set_tool(super::AreaTool::Module);
-        view.placing = Some(kind);
-        editor.toast(format!(
-            "Click the map to place the {} into {}; {} cancels",
-            kind.tag().replace('_', " "),
-            match into.as_str() {
-                "" => "the top level".to_owned(),
-                _ => snapshot
-                    .scene_node(folder)
-                    .map(|node| shapes::node_label(node, snapshot.reader.as_ref()))
-                    .unwrap_or_default(),
-            },
-            EditorKey::Cancel.name()
-        ));
-        return;
-    }
-    super::pick::pick_then_add(editor, &bundle, kind, None);
 }
 
 fn folder_is_place(snapshot: &AreaSnapshot, id: &str) -> bool {

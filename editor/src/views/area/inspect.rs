@@ -12,20 +12,18 @@ use ui::sheet;
 use ui::theme;
 
 use crate::widgets::Badge;
-use engine::core::content::{Content, ContentFile, FolderReader, table_of};
+use engine::core::content::{ContentFile, FolderReader, table_of};
 use engine::core::ground::GroundSize;
-use engine::core::math::{Pos, Rng};
+use engine::core::math::Rng;
 use engine::core::script::VariableType;
-use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::units::{MeterSize, Meters};
 use engine::core::work::Work;
 use engine::systems::area::AreaModuleKind;
-use engine::systems::area::TerrainDef;
-use engine::systems::area::prop::PropDef;
 use strum::VariantArray;
 
-use super::brush::{Brush, LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS, SculptMode};
-use super::liquid::LiquidMode;
-use super::tools::{flood_said, refusal_said};
+use super::brush::{Brush, LARGEST_RADIUS, PaintMask, SMALLEST_RADIUS};
+use super::draw::Drawn;
+use super::kinds::{Armed, Kind};
 use engine::core::jobs::Handoff;
 use engine::core::render::world::haze::MAX_HAZE_BOXES;
 use engine::core::script::ScriptModule;
@@ -37,7 +35,6 @@ use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::object::ObjectDef;
 use engine::systems::area::scene::{self, ModuleNode, SceneNode, scene_file};
 use engine::systems::area::{Area, AreaDef, AreaModule, FogBank, LightingDef};
-use engine::systems::liquid::LiquidDef;
 use engine::systems::spawner::Spawner;
 
 use super::clipboard::clipboard_panel;
@@ -45,15 +42,23 @@ use super::nodes::SceneBundle;
 use super::pins::place_pick_panel;
 use super::placement::{self, placement_extras};
 use super::spawner::{from_npc, from_population, populations_card};
-use super::{AreaTool, AreaViewState, nodes, scene_tree, stamp};
+use super::{AreaViewState, nodes, scene_tree};
 use crate::app::Editor;
-use crate::forms::{self, FieldHole, FormAction, FormCx, FormHoles, HoleRequest};
+use crate::forms::{self, FieldHole, FormAction, FormChange, FormCx, FormHoles, HoleRequest};
 use crate::keymap::EditorKey;
 use crate::project::{ContentEdit, IdPaths, RowSelection};
 use crate::row_form;
 use crate::tabs::file_title;
 use crate::widgets;
-use crate::{picker, rows, schema};
+use crate::{rows, schema};
+use engine::systems::area::Resident;
+use engine::systems::area::prop::{PropPlacement, Strewn};
+use engine::systems::build::{Building, Climb, Floor, WallRun};
+use engine::systems::region::RegionDef;
+use engine::systems::way::Way;
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// The view's inspector: a paste or a pick under way, the selected nodes, the blueprint parts
 /// edited in place, or else the card of the tool in hand.
@@ -98,21 +103,97 @@ pub fn sidebar(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     }
 }
 
+/// With nothing selected: the card of the kind armed, else the area's own fields.
 fn tool(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
-    let content = snapshot.content.clone();
-    match editor.views.area.view(view_key).tool {
-        AreaTool::Sculpt => sculpt_card(editor, ui, view_key),
-        AreaTool::Paint => paint_card(editor, ui, view_key, snapshot),
-        AreaTool::Liquid => liquid_card(editor, ui, view_key, snapshot),
-        AreaTool::Place => match editor.views.area.view(view_key).placeable.clone() {
-            Some(super::Placeable::Prop(prop)) => prop_card(editor, ui, view_key, &prop),
-            _ => stamp_card(editor, ui, view_key, &content),
-        },
-        AreaTool::Scatter => scatter_card(editor, ui, view_key),
-        AreaTool::Select | AreaTool::Module | AreaTool::Region => form::nothing_selected(
-            ui,
-            "Select nodes in the scene or on the map, or take a tool with settings, to inspect them here.",
-        ),
+    match editor.views.area.view(view_key).drawing.armed().cloned() {
+        Some(armed) => armed_card(editor, ui, view_key, snapshot, &armed),
+        None => super::area_fields::show(editor, ui, view_key),
+    }
+}
+
+/// The armed kind: the few things to change for the next gesture, what comes with the kind
+/// without asking, and its file a click away.
+fn armed_card(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &super::AreaSnapshot,
+    armed: &Armed,
+) {
+    let kind = Kind::of(armed, &snapshot.reader);
+    let mut open = None;
+    let view = editor.views.area.view_mut(view_key);
+    tool_card(ui, &armed.name(), |ui| {
+        let Some(kind) = kind else {
+            form::hint(ui, "This kind no longer loads; Output says why.");
+            return;
+        };
+        if let Some(amount) = kind.amount() {
+            form::kv(ui, amount.word, |ui| {
+                let mut value = amount.at(view.drawing.notches) as f32;
+                if controls::slider(ui, &mut value, amount.least as f32..=amount.most as f32)
+                    .changed()
+                {
+                    view.drawing.notches =
+                        ((f64::from(value) - amount.from) / amount.step).round() as i32;
+                }
+                ui.label(theme::muted("the wheel").size(12.5));
+            });
+        }
+        if kind.turns() {
+            form::kv(ui, "turned", |ui| {
+                ui.label(face::mono(format!("{}°", view.drawing.turn.0.round())));
+                controls::key_hint_text(ui, &EditorKey::TurnClockwise.cap(), "turns");
+            });
+        }
+        if kind.strokes() {
+            brush_fields(ui, &mut view.brush);
+        }
+        if matches!(kind, Kind::Terrain(_)) {
+            form::kv(ui, "lay it on", |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    for mask in PaintMask::VARIANTS {
+                        if chip::mode(ui, mask.as_ref(), view.paint_mask == *mask).clicked() {
+                            view.paint_mask = *mask;
+                        }
+                    }
+                });
+            });
+        }
+        if matches!(kind, Kind::Terrain(_) | Kind::Liquid(_) | Kind::Brush(_)) {
+            form::kv(ui, "liquid", |ui| {
+                let mut shown = !view.bare_bed;
+                if controls::tick(ui, &mut shown)
+                    .on_hover_text("off, the picture leaves the liquid out and shows the bare bed")
+                    .changed()
+                {
+                    view.bare_bed = !shown;
+                }
+            });
+        }
+        if !kind.strokes() {
+            form::kv(ui, "snap", |ui| {
+                ui.label(theme::muted("half metres").size(12.5));
+                controls::key_hint_text(ui, &EditorKey::Unsnapped.cap(), "off the snap");
+            });
+        }
+        let brings = kind.brings(&snapshot.content, &snapshot.reader);
+        if !brings.is_empty() {
+            ui.add_space(4.0);
+            ui.label(form::section_heading("Comes with it"));
+            for line in brings {
+                form::hint(ui, &line);
+            }
+        }
+        if let Armed::File(path) = armed {
+            ui.add_space(6.0);
+            if controls::button(ui, "Open the kind").clicked() {
+                open = Some(path.clone());
+            }
+        }
+    });
+    if let Some(path) = open {
+        editor.open_path(&path);
     }
 }
 
@@ -130,351 +211,9 @@ fn brush_fields(ui: &mut Ui, brush: &mut Brush) {
         }
         controls::key_hint_text(ui, &EditorKey::BrushLarger.cap(), "grows");
     });
-    form::kv(ui, "strength", |ui| {
-        controls::slider(ui, &mut brush.strength, 0.0..=1.0);
-    });
     form::kv(ui, "falloff", |ui| {
-        controls::slider(ui, &mut brush.falloff, 0.0..=1.0);
-    });
-}
-
-fn sculpt_card(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    let view = editor.views.area.view_mut(view_key);
-    tool_card(ui, "Sculpt", |ui| {
-        form::kv(ui, "mode", |ui| {
-            for mode in SculptMode::VARIANTS {
-                if chip::mode(ui, mode.as_ref(), view.sculpt == *mode).clicked() {
-                    view.sculpt = *mode;
-                }
-            }
-        });
-        form::hint(ui, "Ctrl smooths, Shift inverts while you drag.");
-        brush_fields(ui, &mut view.brush);
-        if view.sculpt == SculptMode::Level {
-            form::kv(ui, "level", |ui| {
-                let mut level = view.level.0 as f32;
-                if controls::slider(ui, &mut level, -8.0..=16.0).changed() {
-                    view.level = Meters(f64::from(level));
-                }
-            });
-        }
-    });
-}
-
-fn paint_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
-    let viewed = snapshot.bundle.clone();
-    let mut picked = editor
-        .views
-        .area
-        .view(view_key)
-        .paint_terrain
-        .clone()
-        .unwrap_or_default();
-    let mut actions = Vec::new();
-    let mut changed = false;
-    tool_card(ui, "Paint", |ui| {
-        {
-            let Editor {
-                project,
-                form,
-                shapes,
-                ..
-            } = editor;
-            let project = project.as_ref().expect("a project");
-            let mut cx = FormCx::schemaless(project, shapes, form, &mut actions)
-                .editing(table_of(&viewed).unwrap_or_default(), Some(&viewed));
-            form::kv(ui, "terrain", |ui| {
-                changed = picker::row(
-                    ui,
-                    &mut cx,
-                    TerrainDef::TABLE,
-                    &mut picked,
-                    "/paint/terrain",
-                );
-            });
-        }
-        match editor.read::<TerrainDef>(&picked).and_then(Result::ok) {
-            Some(terrain) => {
-                let [r, g, b, _] = terrain.color.0.to_be_bytes();
-                let color = ui::egui::Color32::from_rgb(r, g, b);
-                let blocks = terrain.walk == engine::systems::area::Walk::Blocks;
-                form::kv(ui, "", |ui| {
-                    let (rect, _) = ui.allocate_exact_size(
-                        ui::egui::Vec2::new(ui.available_width(), 14.0),
-                        ui::egui::Sense::hover(),
-                    );
-                    ui.painter().rect_filled(rect, 3.0, color);
-                    if blocks {
-                        ui::paint::hatched(
-                            ui.painter(),
-                            rect,
-                            ui::ink::wash(theme::TEXT, 0.4),
-                            8.0,
-                        );
-                    }
-                });
-                if blocks {
-                    form::hint(ui, "Nobody walks where this terrain is painted.");
-                }
-                if terrain.silt > 0.0 {
-                    form::hint(
-                        ui,
-                        &format!(
-                            "Silts {}: it clouds shallow liquid over it in its own colour.",
-                            terrain.silt
-                        ),
-                    );
-                }
-            }
-            None => form::hint(
-                ui,
-                "Pick a terrain file to paint with; any in the game will do.",
-            ),
-        }
-        let view = editor.views.area.view_mut(view_key);
-        form::kv(ui, "radius", |ui| {
-            let mut radius = view.brush.radius.0 as f32;
-            if controls::doubling_slider(
-                ui,
-                &mut radius,
-                SMALLEST_RADIUS.0 as f32..=LARGEST_RADIUS.0 as f32,
-            )
-            .changed()
-            {
-                view.brush.radius = Meters(f64::from(radius));
-            }
-            controls::key_hint_text(ui, &EditorKey::BrushLarger.cap(), "grows");
-        });
-        form::kv(ui, "fray", |ui| {
-            controls::slider(ui, &mut view.brush.falloff, 0.0..=1.0)
-                .on_hover_text("how far in from the rim the edge dithers");
-        });
-        form::kv(ui, "where", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for mask in PaintMask::VARIANTS {
-                    if chip::mode(ui, mask.as_ref(), view.paint_mask == *mask).clicked() {
-                        view.paint_mask = *mask;
-                    }
-                }
-            });
-        });
-        form::kv(ui, "liquid", |ui| {
-            let mut shown = !view.bare_bed;
-            if controls::tick(ui, &mut shown)
-                .on_hover_text("off, the picture leaves the liquid out and shows the bare bed")
-                .changed()
-            {
-                view.bare_bed = !shown;
-            }
-        });
-    });
-    for action in actions {
-        row_form::act(editor, action, AreaDef::TABLE, "");
-    }
-    if changed && !picked.is_empty() {
-        editor.views.area.view_mut(view_key).paint_terrain = Some(picked);
-    }
-}
-/// The Liquid tool's card: the liquid it lays, what it does where it is used, and for a flood the
-/// level it fills to and what it would lay.
-fn liquid_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &super::AreaSnapshot) {
-    let viewed = snapshot.bundle.clone();
-    let mut picked = editor
-        .views
-        .area
-        .view(view_key)
-        .liquid
-        .file
-        .clone()
-        .unwrap_or_default();
-    let mut actions = Vec::new();
-    let mut changed = false;
-    let mut make = false;
-    tool_card(ui, "Liquid", |ui| {
-        {
-            let Editor {
-                project,
-                form,
-                shapes,
-                ..
-            } = editor;
-            let project = project.as_ref().expect("a project");
-            let mut cx = FormCx::schemaless(project, shapes, form, &mut actions)
-                .editing(table_of(&viewed).unwrap_or_default(), Some(&viewed));
-            form::kv(ui, "liquid", |ui| {
-                changed = picker::row(ui, &mut cx, LiquidDef::TABLE, &mut picked, "/liquid/file");
-            });
-        }
-        let view = editor.views.area.view_mut(view_key);
-        let tool = &mut view.liquid;
-        if picked.is_empty() {
-            form::hint(ui, "Liquid lies over the ground you sculpt and paint.");
-            make = controls::marked_primary(ui, Mark::Plus, "New liquid").clicked();
-            return;
-        }
-        form::kv(ui, "", |ui| {
-            make = controls::marked(ui, Mark::Plus, "New").clicked();
-        });
-        form::kv(ui, "mode", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for mode in LiquidMode::VARIANTS {
-                    if chip::mode(ui, mode.as_ref(), tool.mode == *mode)
-                        .on_hover_text(mode.hint())
-                        .clicked()
-                    {
-                        tool.cancel();
-                        tool.mode = *mode;
-                    }
-                }
-            });
-        });
-        form::hint(ui, tool.mode.hint());
-        if tool.mode != LiquidMode::Flood {
-            brush_fields(ui, &mut view.brush);
-            return;
-        }
-        form::kv(ui, "level", |ui| {
-            let shown = tool.level.or(tool.flood.as_ref().map(|flood| flood.level));
-            let mut level = shown.map_or(0.0, |level| level.0);
-            let field = ui::egui::DragValue::new(&mut level)
-                .speed(0.05)
-                .max_decimals(2)
-                .suffix(" m");
-            if ui.add_enabled(!tool.laying, field).changed() {
-                tool.level = Some(Meters(level));
-            }
-            if chip::mode(ui, "pick", tool.picking_level)
-                .on_hover_text("click liquid in the picture to take its level and lay more of it")
-                .clicked()
-            {
-                tool.picking_level = !tool.picking_level;
-            }
-            if tool.level.is_some()
-                && controls::button(ui, "Follow the ground")
-                    .on_hover_text("a metre over whatever lies under the pointer")
-                    .clicked()
-            {
-                tool.level = None;
-            }
-        });
-        form::hint(ui, "The wheel moves the level while a flood shows.");
-        controls::key_hint_text(ui, &EditorKey::Zoom.cap(), "and the wheel zoom");
-        controls::key_hint_sentence(
-            ui,
-            &EditorKey::Unsnapped.cap(),
-            "and a click take the level and the liquid under the pointer",
-        );
-        ui.add_space(4.0);
-        match (&tool.flood, tool.refused) {
-            (Some(flood), _) if tool.laying => {
-                let (done, reached) = flood.tiles();
-                ui.label(theme::muted(format!("Flooding… {done} of {reached} tiles")).size(12.5));
-                ui::paint::progress_line(
-                    ui,
-                    ui::egui::Vec2::new(ui.available_width(), 4.0),
-                    done as f32 / reached.max(1) as f32,
-                    theme::ACCENT,
-                );
-                controls::key_hint_text(ui, &EditorKey::Cancel.cap(), "leaves it dry");
-            }
-            (Some(flood), _) => {
-                ui.label(format!("Would flood {}.", flood_said(flood)));
-                if !flood.is_whole() {
-                    let (done, reached) = flood.tiles();
-                    ui.label(
-                        theme::muted(format!("Spreading… {done} of {reached} tiles")).size(12.5),
-                    );
-                }
-                if let Some((last, rest)) = flood.open.names().split_last() {
-                    let sides = match rest {
-                        [] => (*last).to_owned(),
-                        rest => format!("{} and {last}", rest.join(", ")),
-                    };
-                    controls::notice(ui, "Runs off the area");
-                    form::hint(ui, &format!("The basin has no rim to the {sides}."));
-                }
-                if let Some((last, rest)) = flood.past_reach.names().split_last() {
-                    let sides = match rest {
-                        [] => (*last).to_owned(),
-                        rest => format!("{} and {last}", rest.join(", ")),
-                    };
-                    controls::notice(ui, "Stops at its reach");
-                    form::hint(
-                        ui,
-                        &format!(
-                            "The basin has no rim within {} tiles to the {sides}: the flood stops there.",
-                            super::liquid::FLOOD_REACH_TILES
-                        ),
-                    );
-                }
-                form::hint(ui, "Click the ground to flood it, as one step to undo.");
-            }
-            (None, Some(refused)) => form::hint(ui, &refusal_said(refused, tool.level)),
-            (None, None) => form::hint(ui, "Point at the ground to see what a flood would fill."),
-        }
-    });
-    for action in actions {
-        row_form::act(editor, action, AreaDef::TABLE, "");
-    }
-    if make {
-        let folder = engine::core::content::parent_of(&viewed).to_owned();
-        match rows::new_file(editor, &folder, LiquidDef::TABLE) {
-            Ok(path) => picked = path,
-            Err(error) => editor.toast(format!("No new liquid: {error}")),
-        }
-        changed = !picked.is_empty();
-    }
-    if changed && !picked.is_empty() {
-        let tool = &mut editor.views.area.view_mut(view_key).liquid;
-        tool.cancel();
-        tool.file = Some(picked);
-    }
-}
-
-fn prop_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, prop: &str) {
-    let def = editor.read::<PropDef>(prop).and_then(Result::ok);
-    let view = editor.views.area.view_mut(view_key);
-    tool_card(ui, "Place", |ui| {
-        form::kv_text(ui, "prop", prop);
-        if let Some(def) = def
-            && let Some(bounds) = def.footprint.bounds(Pos::new(0.0, 0.0), Degrees(0.0), 1.0)
-        {
-            form::kv_text(
-                ui,
-                "footprint",
-                format!(
-                    "{} × {} m",
-                    crate::forms::metres(bounds.size.width),
-                    crate::forms::metres(bounds.size.height)
-                ),
-            );
-        }
-        form::kv(ui, "turned", |ui| {
-            ui.label(face::mono(format!("{}°", view.place_yaw.0.round())));
-            controls::key_hint_text(ui, &EditorKey::TurnClockwise.cap(), "turns");
-        });
-        form::kv(ui, "snap", |ui| {
-            ui.label(theme::muted("half metres").size(12.5));
-            controls::key_hint_text(ui, &EditorKey::Unsnapped.cap(), "for 1/16");
-        });
-        form::hint(
-            ui,
-            "Click the ground to place one. Pick another prop in the palette below.",
-        );
-    });
-}
-
-fn scatter_card(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    let view = editor.views.area.view(view_key);
-    tool_card(ui, "Scatter", |ui| {
-        match view.prop() {
-            Some(prop) => form::kv_text(ui, "prop", prop),
-            None => form::hint(ui, "Pick a prop in the palette below."),
-        }
-        form::hint(
-            ui,
-            "Drag a region on the ground to scatter copies of the prop over it. Reseed a scatter from its card to lay them out anew.",
-        );
+        controls::slider(ui, &mut brush.falloff, 0.0..=1.0)
+            .on_hover_text("how far in from the rim the brush fades, or a terrain's edge frays");
     });
 }
 
@@ -573,166 +312,6 @@ fn tool_card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
         ui.add_space(4.0);
         body(ui);
     });
-}
-
-fn stamp_card(editor: &mut Editor, ui: &mut Ui, view_key: &str, content: &Content) {
-    let stamp = editor.views.area.view(view_key).stamp().map(str::to_owned);
-    let viewed = super::viewed_bundle(view_key)
-        .expect("an area or blueprint view")
-        .to_owned();
-    let mut save = false;
-    tool_card(ui, "Stamp", |ui| {
-        let mut picked = stamp.clone().unwrap_or_default();
-        let mut actions = Vec::new();
-        {
-            let Editor {
-                project,
-                form,
-                shapes,
-                ..
-            } = editor;
-            let project = project.as_ref().expect("a project");
-            let mut cx = FormCx::schemaless(project, shapes, form, &mut actions)
-                .editing(table_of(&viewed).unwrap_or_default(), Some(&viewed));
-            form::kv(ui, "blueprint", |ui| {
-                if picker::row(
-                    ui,
-                    &mut cx,
-                    BlueprintDef::TABLE,
-                    &mut picked,
-                    "/stamp/blueprint",
-                ) && !picked.is_empty()
-                {
-                    editor.views.area.view_mut(view_key).placeable =
-                        Some(super::Placeable::Blueprint(picked.clone()));
-                }
-            });
-        }
-        for action in actions {
-            row_form::act(editor, action, AreaDef::TABLE, "");
-        }
-        let Some(stamp) = editor.views.area.view(view_key).stamp().map(str::to_owned) else {
-            form::hint(
-                ui,
-                "Pick a blueprint below, then click to place one or drag a line.",
-            );
-            return;
-        };
-        let Some(reader) = editor.reader() else {
-            return;
-        };
-        let footprint = {
-            let values = stamp::stamp_values(editor, Some(&stamp));
-            let size = stamp::stamp_footprint(editor, content, &reader, &stamp, &values);
-            (
-                size.width.round().max(1.0) as u32,
-                size.height.round().max(1.0) as u32,
-            )
-        };
-        let variables = editor
-            .read::<BlueprintDef>(&stamp)
-            .and_then(Result::ok)
-            .map(|def| def.variables.clone())
-            .unwrap_or_default();
-        let settings = editor.settings.stamps.entry(stamp.clone()).or_default();
-        form::kv(ui, "turned", |ui| {
-            for quarters in 0..4u8 {
-                let on = settings.quarter_turns == quarters;
-                if chip::mode(ui, format!("{}°", u32::from(quarters) * 90), on).clicked() {
-                    settings.quarter_turns = quarters;
-                    save = true;
-                }
-            }
-            controls::key_hint_text(ui, &EditorKey::TurnClockwise.cap(), "turns");
-        });
-        form::kv(ui, "spacing", |ui| {
-            let label = match settings.spacing {
-                None => format!("footprint · {} × {}", footprint.0, footprint.1),
-                Some(n) => format!("{n} m"),
-            };
-            controls::combo((view_key, "spacing"))
-                .selected_text(face::mono(label))
-                .width(ui.available_width())
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(
-                            settings.spacing.is_none(),
-                            face::mono(format!("footprint · {} × {}", footprint.0, footprint.1)),
-                        )
-                        .clicked()
-                    {
-                        settings.spacing = None;
-                        save = true;
-                    }
-                    for n in [1u32, 2, 4, 8, 16, 32] {
-                        if ui
-                            .selectable_label(
-                                settings.spacing == Some(n),
-                                face::mono(format!("{n} m")),
-                            )
-                            .clicked()
-                        {
-                            settings.spacing = Some(n);
-                            save = true;
-                        }
-                    }
-                });
-        });
-        form::kv(ui, "snap", |ui| {
-            ui.label(theme::muted("half metres").size(12.5));
-            controls::key_hint_text(ui, &EditorKey::Unsnapped.cap(), "for 1/16");
-        });
-        if variables.is_empty() {
-            form::kv_text(ui, "values", "none: no variables");
-        } else {
-            let mut values = settings.values.clone();
-            let mut values_changed = false;
-            {
-                let Editor {
-                    project,
-                    form,
-                    shapes,
-                    ..
-                } = editor;
-                let project = project.as_ref().expect("a project");
-                let mut actions = Vec::new();
-                let mut cx = FormCx::schemaless(project, shapes, form, &mut actions)
-                    .editing(table_of(&viewed).unwrap_or_default(), Some(&viewed));
-                for (name, variable) in &variables {
-                    form::kv(ui, name, |ui| {
-                        let mut value = values.get(name).cloned().unwrap_or_else(|| {
-                            placement::variable_default(&reader, variable).unwrap_or_else(|| {
-                                placement::variable_template(variable, cx.nearby())
-                            })
-                        });
-                        if variable.ty == VariableType::Name {
-                            ui.label(theme::muted("named per copy").size(12.5));
-                            return;
-                        }
-                        let edited = placement::variable_field(
-                            ui,
-                            &mut cx,
-                            variable,
-                            &mut value,
-                            &format!("/stamp/{stamp}/{name}"),
-                        );
-                        if edited || (!values.contains_key(name) && variable.default.is_none()) {
-                            values.insert(name.clone(), value);
-                            values_changed = true;
-                        }
-                    });
-                }
-            }
-            if values_changed {
-                let settings = editor.settings.stamps.entry(stamp.clone()).or_default();
-                settings.values = values;
-                save = true;
-            }
-        }
-    });
-    if save {
-        editor.save_settings();
-    }
 }
 
 fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowSelection) {
@@ -1030,6 +609,38 @@ fn module_inspector(
             changed |= object_scripts(ui, cx, object, node);
             object_extras(ui, object, reader.as_ref(), out, node);
         }
+        AreaModule::Building(building) => {
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(theme::muted(format!(
+                    "{} storey{}",
+                    building.storeys.len(),
+                    ui::words::plural(building.storeys.len())
+                )));
+                let storeys = if controls::button(ui, "Add a storey")
+                    .on_hover_text("with the outline of the one below")
+                    .clicked()
+                {
+                    Some(building.add_storey())
+                } else if building.storeys.len() > 1
+                    && controls::button(ui, "Remove the top storey")
+                        .on_hover_text("with all that stands on it")
+                        .clicked()
+                {
+                    Some(building.remove_storey(building.storeys.len() - 1))
+                } else {
+                    None
+                };
+                match storeys {
+                    Some(Ok(())) => changed = true,
+                    Some(Err(why)) => {
+                        cx.state.errors.insert(path.clone(), why);
+                    }
+                    None => {}
+                }
+            });
+            controls::key_hint_text(ui, &EditorKey::Confirm.cap(), "goes inside, to its rooms");
+        }
         AreaModule::Strewn(strewn) => {
             ui.add_space(4.0);
             if controls::button(ui, "Roll again")
@@ -1139,8 +750,29 @@ fn module_fields(
             forms::of_type_without(ui, cx, bank, path, &[field!(FogBank, glow)])
         }
         AreaModule::Fog(bank) => forms::of_type(ui, cx, bank, path),
-        AreaModule::Prop(prop) => forms::of_type(ui, cx, prop, path),
-        AreaModule::Strewn(strewn) => forms::of_type(ui, cx, strewn, path),
+        AreaModule::Prop(prop) => first_fields(
+            ui,
+            cx,
+            prop,
+            path,
+            &[
+                field!(PropPlacement, prop),
+                field!(PropPlacement, yaw),
+                field!(PropPlacement, scale),
+                field!(PropPlacement, rise),
+            ],
+        ),
+        AreaModule::Strewn(strewn) => first_fields(
+            ui,
+            cx,
+            strewn,
+            path,
+            &[
+                field!(Strewn, strew),
+                field!(Strewn, thick),
+                field!(Strewn, seed),
+            ],
+        ),
         AreaModule::Light(light) => forms::of_type(ui, cx, light, path),
         AreaModule::Blueprint(placement) => forms::of_type_without(
             ui,
@@ -1156,19 +788,86 @@ fn module_fields(
             return populations || rest.is_some();
         }
         AreaModule::Population(lives) => forms::of_type(ui, cx, lives, path),
-        AreaModule::Resident(resident) => forms::of_type(ui, cx, resident, path),
+        AreaModule::Resident(resident) => first_fields(
+            ui,
+            cx,
+            resident,
+            path,
+            &[
+                field!(Resident, npc),
+                field!(Resident, facing),
+                field!(Resident, pose),
+                field!(Resident, storey),
+            ],
+        ),
         AreaModule::Script(script) => forms::of_type(ui, cx, script, path),
         AreaModule::CharacterPlace(place) => forms::of_type(ui, cx, place, path),
         AreaModule::Overlook(overlook) => forms::of_type(ui, cx, overlook, path),
-        AreaModule::Region(region) => forms::of_type(ui, cx, region, path),
-        AreaModule::Building(building) => forms::of_type(ui, cx, building, path),
+        AreaModule::Region(region) => first_fields(
+            ui,
+            cx,
+            region,
+            path,
+            &[
+                field!(RegionDef, name),
+                field!(RegionDef, safe),
+                field!(RegionDef, soundscape),
+                field!(RegionDef, reach),
+            ],
+        ),
+        AreaModule::Building(building) => first_fields(
+            ui,
+            cx,
+            building,
+            path,
+            &[
+                field!(Building, style),
+                field!(Building, roof),
+                field!(Building, yaw),
+                field!(Building, base),
+            ],
+        ),
         AreaModule::Liquid(laid) => forms::of_type(ui, cx, laid, path),
-        AreaModule::Floor(floor) => forms::of_type(ui, cx, floor, path),
-        AreaModule::Wall(run) => forms::of_type(ui, cx, run, path),
-        AreaModule::Way(way) => forms::of_type(ui, cx, way, path),
-        AreaModule::Climb(climb) => forms::of_type(ui, cx, climb, path),
+        AreaModule::Floor(floor) => first_fields(
+            ui,
+            cx,
+            floor,
+            path,
+            &[
+                field!(Floor, floor),
+                field!(Floor, height),
+                field!(Floor, storey),
+            ],
+        ),
+        AreaModule::Wall(run) => first_fields(ui, cx, run, path, &[field!(WallRun, wall)]),
+        AreaModule::Way(way) => {
+            first_fields(ui, cx, way, path, &[field!(Way, way), field!(Way, width)])
+        }
+        AreaModule::Climb(climb) => first_fields(
+            ui,
+            cx,
+            climb,
+            path,
+            &[field!(Climb, climb), field!(Climb, from), field!(Climb, to)],
+        ),
     }
     .is_some()
+}
+
+/// The form of a module with the few fields at `first` shown, and everything else it holds
+/// under More.
+fn first_fields<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    path: &str,
+    first: &[&str],
+) -> FormChange {
+    let mut changed = forms::of_type_only(ui, cx, typed, path, first);
+    ui.collapsing("More", |ui| {
+        changed |= forms::of_type_without(ui, cx, typed, path, first);
+    });
+    changed
 }
 
 /// The scripts of the object at the scene node `node`, each as a card.

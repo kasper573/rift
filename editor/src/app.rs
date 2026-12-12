@@ -391,8 +391,7 @@ pub enum BottomTab {
     #[default]
     History,
     Output,
-    Palette,
-    Blueprints,
+    Catalogue,
     #[strum(serialize = "May do")]
     MayDo,
     #[strum(serialize = "Used by")]
@@ -907,6 +906,9 @@ impl Editor {
     /// Puts the tabs asked for since the dock was last drawn in it, in the order they were asked.
     pub fn place_tabs(&mut self) {
         for (tab, opening) in mem::take(&mut self.open_tabs) {
+            if matches!(tab, EditorTab::Area { .. } | EditorTab::Blueprint { .. }) {
+                self.bottom_tab = BottomTab::Catalogue;
+            }
             tabs::place(&mut self.dock, &mut self.preview, tab, opening);
         }
     }

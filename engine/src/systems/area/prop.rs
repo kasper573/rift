@@ -656,6 +656,12 @@ pub struct Strewn {
     )]
     pub outline: Vec<Pos<Meters>>,
     pub seed: u64,
+    /// How thickly it is strewn, as a share of its mix's own thickness.
+    #[serde(
+        default = "serial::one_f32",
+        skip_serializing_if = "serial::is_one_f32"
+    )]
+    pub thick: f32,
     /// The mix it is strewn with, read off the strew it names as its scene is flattened: what
     /// strews it works from this alone, wherever it has no game at hand to look the file up in.
     #[serde(skip)]
@@ -856,6 +862,13 @@ impl Strewn {
 
     /// Holds the patch to strewing no more props than one patch may, by the mix it names.
     pub fn check_count(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.range(
+            format!("{pointer}/thick"),
+            self.thick,
+            0.05,
+            8.0,
+            "of its mix's thickness",
+        );
         let count = self.count();
         if count > MAX_STREWN {
             cx.error(
@@ -880,7 +893,6 @@ impl Strewn {
         Rect::from_points(self.outline.iter().copied())
     }
 
-    /// The patch over the box `region`, strewn with a mix of its own.
     /// Whether the patch strews at `at`.
     pub fn holds(&self, at: Pos<Meters>) -> bool {
         inside_outline(&self.outline, at)
@@ -897,6 +909,7 @@ impl Strewn {
         }
     }
 
+    /// The patch over the box `region`, strewn with a mix of its own.
     pub fn over(region: Rect<Meters>, mix: StrewMix, seed: u64) -> Strewn {
         Strewn {
             strew: StrewOf::Mix(mix.clone()),
@@ -908,14 +921,20 @@ impl Strewn {
                 Pos::new(region.min_x(), region.max_y()),
             ],
             seed,
+            thick: 1.0,
         }
     }
 
     /// How many props the patch strews before any is left out.
     pub fn count(&self) -> u32 {
-        (area_of(&self.outline) * f64::from(self.mix.per_square_meter))
+        (area_of(&self.outline) * self.per_square_meter())
             .ceil()
             .max(0.0) as u32
+    }
+
+    /// How many props it strews a square metre.
+    fn per_square_meter(&self) -> f64 {
+        f64::from(self.mix.per_square_meter * self.thick)
     }
 
     /// The props the patch strews, the same for the same seed on every machine, but for those
@@ -972,9 +991,7 @@ impl Strewn {
         let mix = &self.mix;
         let mut rng = Rng::new(self.seed);
         let bounds = self.bounds();
-        let draws = (bounds.area() * f64::from(mix.per_square_meter))
-            .ceil()
-            .max(0.0) as u32;
+        let draws = (bounds.area() * self.per_square_meter()).ceil().max(0.0) as u32;
         (0..draws).filter_map(move |_| {
             let prop = *rng.choose(&mix.props)?;
             let at = bounds.origin

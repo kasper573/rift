@@ -88,6 +88,19 @@ pub fn pos_from<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Pos<Meters
     Ok(Pos::new(x, y))
 }
 
+pub fn opt_pos<S: Serializer>(pos: &Option<Pos<Meters>>, serializer: S) -> Result<S::Ok, S::Error> {
+    match pos {
+        Some(pos) => self::pos(pos, serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
+pub fn opt_pos_from<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Pos<Meters>>, D::Error> {
+    pos_from(deserializer).map(Some)
+}
+
 pub fn points<S: Serializer>(points: &[Pos<Meters>], serializer: S) -> Result<S::Ok, S::Error> {
     let rows: Vec<PosRow> = points
         .iter()

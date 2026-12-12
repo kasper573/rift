@@ -3,7 +3,7 @@ use engine::core::content::ContentFile;
 use engine::core::math::{Pos, Rng};
 use engine::core::units::Meters;
 use engine::field;
-use engine::systems::area::{self, AreaModuleKind};
+use engine::systems::area::{self};
 use engine::systems::npc::{NpcDef, NpcModule};
 use engine::systems::population::{PopulationDef, PopulationId, SpawnShare, Spawns};
 use engine::systems::spawner::{Spawner, SpawnerWave, Stocked};
@@ -16,8 +16,6 @@ use ui::sheet;
 use ui::theme;
 
 use super::placement::short_value;
-use super::{AreaFrame, pick};
-use crate::app::Editor;
 use crate::forms::{self, FormAction, FormCx};
 use crate::tabs::shown_path;
 
@@ -98,23 +96,6 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
             key: npc.to_owned(),
         });
     }
-}
-
-/// Whether a file of `table` dragged over the map lays something that lives there.
-pub(super) fn lays_table(table: &str) -> bool {
-    table == PopulationDef::TABLE
-}
-
-/// A population file dragged from the content tree and let go of over the map at `ground`: a
-/// lair of it there.
-pub(super) fn drop_file(editor: &mut Editor, frame: &AreaFrame, key: &str, ground: Pos<Meters>) {
-    pick::add_picked(
-        editor,
-        &frame.bundle,
-        AreaModuleKind::Population,
-        Some(crate::views::snap(ground, false)),
-        key,
-    );
 }
 
 /// Every wave of `spawner`, each under its number with the population it keeps and how many, a

@@ -408,6 +408,7 @@ pub fn request(editor: &mut Editor, ui: &Ui, view_key: &str, rect: Rect, shot: S
         cast: cast.into(),
         outlines: Default::default(),
         pointer: None,
+        lifted: None,
     });
 }
 

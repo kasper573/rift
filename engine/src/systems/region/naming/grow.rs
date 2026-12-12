@@ -4,15 +4,15 @@
 use std::cmp::Reverse;
 use std::collections::{BinaryHeap, VecDeque};
 
-use engine::core::ground::{Heightfield, LiquidSurface};
-use engine::core::math::Pos;
-use engine::core::units::Meters;
-use engine::systems::area::AreaDef;
 use geo::{Area as _, BooleanOps, Coord, LineString, MultiPolygon, Polygon};
 use rayon::prelude::*;
 
 use super::Balance;
 use super::trace;
+use crate::core::ground::{Heightfield, LiquidSurface};
+use crate::core::math::Pos;
+use crate::core::units::Meters;
+use crate::systems::area::AreaDef;
 
 /// How many cells a parent is cut into along its longer side.
 const CELLS_ACROSS: f64 = 1000.0;

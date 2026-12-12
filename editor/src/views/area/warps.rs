@@ -1,4 +1,5 @@
-use super::stamp::object_names;
+use std::collections::HashSet;
+
 use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::project::IdPaths;
@@ -125,4 +126,11 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
             beside_arrival.x, beside_arrival.y
         ));
     }
+}
+
+/// The names the objects of `placed` go by.
+pub(crate) fn object_names(placed: &[area::blueprint::Flattened]) -> HashSet<String> {
+    area::objects(placed)
+        .filter_map(|(_, object)| object.name.clone())
+        .collect()
 }

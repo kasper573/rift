@@ -228,7 +228,7 @@ fn insert_if_changed<R: Resource + Clone + PartialEq>(world: &mut World, value: 
 pub(crate) fn bottom_tabs(editor: &Editor) -> Vec<Tab<BottomTab>> {
     let mut tabs: Vec<BottomTab> = match crate::tabs::active_tab(editor) {
         Some(EditorTab::Area { .. }) | Some(EditorTab::Blueprint { .. }) => {
-            let mut tabs = vec![BottomTab::Palette, BottomTab::Blueprints];
+            let mut tabs = vec![BottomTab::Catalogue];
             if editor.views.sound.listening.is_some() {
                 tabs.push(BottomTab::Listen);
             }
@@ -266,7 +266,7 @@ pub(crate) fn bottom_show(editor: &mut Editor, ui: &mut Ui, tab: BottomTab) {
     match (crate::tabs::active_tab(editor), tab) {
         (
             Some(EditorTab::Area { key } | EditorTab::Blueprint { key }),
-            BottomTab::Blueprints | BottomTab::Palette | BottomTab::Listen,
+            BottomTab::Catalogue | BottomTab::Listen,
         ) => area::bottom(editor, ui, &area::view_key(&key), tab),
         (Some(EditorTab::Script(owner)), BottomTab::MayDo | BottomTab::UsedBy | BottomTab::Run) => {
             script::bottom(editor, ui, &owner, tab)

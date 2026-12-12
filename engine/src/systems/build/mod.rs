@@ -27,6 +27,7 @@ pub mod mesh;
 mod outline;
 pub mod pieces;
 mod roof;
+mod rooms;
 mod run;
 mod storey;
 

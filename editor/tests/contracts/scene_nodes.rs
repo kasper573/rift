@@ -1,11 +1,13 @@
 use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::schema::{self, SchemaShapes};
-use editor::views::area::{AreaAction, AreaSnapshot, modules, nodes, placement, run_action};
+use editor::views::area::draw::{self, DrawShape, Gesture};
+use editor::views::area::kinds::{Armed, Kind, PlainKind};
+use editor::views::area::{AreaAction, AreaSnapshot, nodes, placement, run_action, view_key};
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::script::VariableType;
-use engine::core::units::MeterSize;
+use engine::core::units::{MeterSize, Storey};
 use engine::systems::area::blueprint::{self, BlueprintDef, Placement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
@@ -34,25 +36,39 @@ fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
 }
 
 #[test]
-fn a_module_placed_on_the_map_naming_no_file_lands_in_the_area_as_the_game_takes_it() {
+fn a_plain_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(support::game(), &scratch);
-    let unnamed = [
-        AreaModuleKind::Object,
-        AreaModuleKind::Fog,
-        AreaModuleKind::Region,
+    let spot = vec![Pos::new(2.0, 2.0)];
+    let boxed = vec![Pos::new(2.0, 2.0), Pos::new(5.0, 4.0)];
+    let plain = [
+        (PlainKind::Object, DrawShape::Spot, &spot),
+        (PlainKind::Light, DrawShape::Spot, &spot),
+        (PlainKind::Fog, DrawShape::Patch, &boxed),
+        (PlainKind::Region, DrawShape::Patch, &boxed),
     ];
 
-    for kind in unnamed {
-        let reader = editor.reader().expect("a reader");
-        let module = modules::module_template(&reader, kind, Some(Pos::new(2.0, 2.0)), None)
-            .unwrap_or_else(|why| panic!("{}: {why}", kind.tag()));
-
-        let added = nodes::add(
+    for (plain, shape, points) in plain {
+        let armed = Armed::Plain(plain);
+        let before = support::scene(&editor, &area()).len();
+        let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area opens");
+        let kind = Kind::of(&armed, &snapshot.reader).expect("a plain kind is always a kind");
+        let gesture = Gesture {
+            shape,
+            points: points.clone(),
+            storey: Storey::GROUND,
+            whole: false,
+            take_away: false,
+            unsnapped: false,
+            amount: 0,
+        };
+        draw::lay(
             &mut editor,
-            &area(),
-            vec![SceneNode::Module(ModuleNode::new(module))],
-            kind.tag(),
+            &view_key(&area()),
+            &snapshot,
+            &armed,
+            &kind,
+            &gesture,
         );
         support::files(&mut editor);
 
@@ -61,9 +77,9 @@ fn a_module_placed_on_the_map_naming_no_file_lands_in_the_area_as_the_game_takes
             .as_mut()
             .and_then(|project| project.take_refused());
         assert!(
-            added && refused.is_none(),
+            support::scene(&editor, &area()).len() == before + 1 && refused.is_none(),
             "{}: {:?}",
-            kind.tag(),
+            plain.title(),
             refused.map(|taken| taken.refusal.sentence())
         );
     }

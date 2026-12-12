@@ -57,6 +57,8 @@ use super::render_sync::{StagePick, StandingScene};
 use crate::app::Editor;
 use crate::tabs::EditorTab;
 use crate::views::area::camera::LENS;
+use engine::core::render::world::gpu::arena::Housed;
+use engine::core::render::world::gpu::clearing::{Clearing, ClearingAim};
 
 const FIRST_LAYER: usize = 400;
 
@@ -88,6 +90,9 @@ pub struct Request {
     pub outlines: [OutlineSet; 2],
     /// The pixel of the picture the pointer is over, none while it is off it.
     pub pointer: Option<UVec2>,
+    /// The storey of a building the view is inside of: what lies over it is lifted off the
+    /// picture.
+    pub lifted: Option<Housed>,
 }
 
 /// A terrain mid-stroke, numbered so it is laid again only when the stroke moves on.
@@ -311,6 +316,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             viewport.scene.unsee(world);
         }
     }
+    let mut lifting = None;
     for request in requests {
         let viewport = viewports
             .shown
@@ -322,8 +328,23 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 viewports.layers.push(layer);
                 RenderedView::spawn(world, layer, request.size)
             });
+        if let Some(inside) = request.lifted {
+            // Aimed at the eye itself, so that nothing stands in the way of it to clear.
+            lifting = Some(ClearingAim {
+                camera: viewport.camera,
+                target: request.transform.translation,
+                span: Vec3::ZERO,
+                everything: false,
+                inside,
+                step: 1.0,
+                radius: Meters(0.0),
+            });
+        }
         viewport.draw(world, request);
     }
+    world
+        .resource_mut::<Clearing>()
+        .set_if_neq(Clearing(lifting));
     hang_props(world);
     run_layers(world);
 }

@@ -1,7 +1,7 @@
 use engine::core::content::table_of;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::script::Variable;
-use engine::core::units::Meters;
+use engine::core::units::{Meters, Storey};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, sixteenth};
 use std::collections::BTreeMap;
@@ -10,10 +10,11 @@ use ui::egui::{Pos2, Ui};
 use ui::words;
 
 use super::flags::RowFlags;
+use super::kinds::Armed;
 use super::placement::{self, AreaPlacement, PartView};
 use super::{
-    AreaDrag, AreaFrame, AreaSnapshot, AreaTool, AreaViewState, PasteGhost, ResizeCorner,
-    StagePress, blueprint, nodes, pick, pins, scene_tree, shapes,
+    AreaDrag, AreaFrame, AreaSnapshot, AreaViewState, PasteGhost, ResizeCorner, StagePress,
+    blueprint, draw, handles, nodes, pick, pins, scene_tree, shapes,
 };
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
@@ -105,6 +106,23 @@ pub(super) fn select_input(
         {
             pins::open_pin(editor, pin);
             return;
+        }
+        if scope.is_area() {
+            let screen = frame.pointer.unwrap_or_default();
+            if let Some((_, handle)) = handles::at(editor, view_key, frame, screen) {
+                if let handles::Handle::Point(index) = handle {
+                    editor.views.area.view_mut(view_key).picked_point = Some(index);
+                }
+                return;
+            }
+            let fine = EditorKey::Unsnapped.held_among(modifiers);
+            if !EditorKey::ExtendSelection.held_among(modifiers)
+                && !EditorKey::ToggleSelection.held_among(modifiers)
+                && handles::add_point(editor, frame, ground, fine)
+            {
+                return;
+            }
+            editor.views.area.view_mut(view_key).picked_point = None;
         }
         match hit() {
             Some(node) => {
@@ -249,11 +267,12 @@ impl SelectScope<'_> {
     ) -> bool {
         match (self, hit) {
             (SelectScope::Area, Some(node)) => {
-                if frame
-                    .module(&node)
-                    .is_some_and(|module| matches!(module, AreaModule::Blueprint(_)))
-                {
-                    placement::edit_in_place(editor, view_key, frame, &node);
+                match frame.module(&node) {
+                    Some(AreaModule::Blueprint(_)) => {
+                        placement::edit_in_place(editor, view_key, frame, &node);
+                    }
+                    Some(AreaModule::Building(_)) => go_inside(editor, view_key, frame, &node),
+                    _ => {}
                 }
                 true
             }
@@ -275,6 +294,27 @@ impl SelectScope<'_> {
     }
 }
 
+/// Goes inside the building at `node`: the stage works on its rooms, with the inner wall of
+/// its style armed to draw them.
+pub(super) fn go_inside(editor: &mut Editor, view_key: &str, frame: &AreaFrame, node: &str) {
+    let Some(AreaModule::Building(building)) = frame.module(node) else {
+        return;
+    };
+    let inner = draw::loaded(&frame.content, &frame.reader, building.style)
+        .and_then(|style| frame.reader.path_of(style.inner))
+        .map(str::to_owned);
+    let view = editor.views.area.view_mut(view_key);
+    view.inside = Some(node.to_owned());
+    view.storey = Storey(
+        view.storey
+            .0
+            .min(building.storeys.len().saturating_sub(1) as u8),
+    );
+    if let Some(inner) = inner {
+        view.drawing.arm(Armed::File(inner));
+    }
+}
+
 fn start_select_drag(
     editor: &mut Editor,
     view_key: &str,
@@ -284,6 +324,19 @@ fn start_select_drag(
 ) {
     let StagePress { at, ground, hit } = press;
     if scope.is_area() {
+        if let Some((node, handle)) = handles::at(editor, view_key, frame, at) {
+            let view = editor.views.area.view_mut(view_key);
+            view.picked_point = match handle {
+                handles::Handle::Point(index) => Some(index),
+                _ => None,
+            };
+            view.drag = Some(AreaDrag::Handle {
+                node,
+                handle,
+                from: ground,
+            });
+            return;
+        }
         let on_handle = scope
             .selected(editor, frame)
             .into_iter()
@@ -461,7 +514,10 @@ fn finish_select_drag(
             editor.selection = RowSelection::parts(scope.table(frame), scope.key(frame), parts);
             skipped.tell(editor, count);
         }
-        AreaDrag::Scatter { .. } => {}
+        AreaDrag::Handle { node, handle, from } => {
+            let fine = EditorKey::Unsnapped.held_among(modifiers);
+            handles::finish(editor, frame, &node, handle, from, ground, fine);
+        }
         AreaDrag::Move { from, moved } => {
             if !moved {
                 return;
@@ -506,7 +562,6 @@ fn finish_select_drag(
             let at = crate::views::snap(ground, EditorKey::Unsnapped.held_among(modifiers));
             pins::set_spawn(editor, &frame.bundle, at);
         }
-        AreaDrag::Stamp { .. } => {}
     }
 }
 
@@ -566,7 +621,7 @@ pub(crate) fn start_paste(editor: &mut Editor, view_key: &str) {
         return;
     };
     let view = editor.views.area.view_mut(view_key);
-    view.set_tool(AreaTool::Select);
+    view.select_mode();
     view.paste = Some(PasteGhost { clip, nodes });
 }
 

@@ -1,33 +1,36 @@
+pub mod area_fields;
 pub mod blueprint;
 pub mod brush;
 pub mod camera;
+pub mod catalogue;
 pub mod clipboard;
 pub mod contours;
+pub mod draw;
+pub mod enclose;
 pub mod flags;
+pub mod handles;
 pub mod hour;
 pub mod inspect;
+pub mod kinds;
+pub mod land;
+pub mod lay;
 pub mod liquid;
 pub mod modules;
 pub mod nodes;
 pub mod overlays;
-pub mod palette;
 pub mod panel;
 pub mod pick;
 pub mod pins;
-pub mod place;
 pub mod placement;
 pub mod problems;
-mod regions;
 pub mod render_sync;
 pub mod resize;
-pub mod scatter;
 pub mod scene_tree;
 pub mod select;
 pub mod shapes;
+pub mod sky_strip;
 pub mod spawner;
-pub mod stamp;
 pub mod status;
-pub mod terrain;
 pub mod tools;
 pub mod viewport;
 pub mod walkable;
@@ -58,8 +61,9 @@ use engine::core::content::{Content, ContentFile, FolderReader, table_of};
 use engine::core::ground::{GroundHeight, GroundReader};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::render::camera::View;
+use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::{WorldPlace, WorldRay, facing_rotation};
-use engine::core::units::{Degrees, MeterSize, Meters};
+use engine::core::units::{Degrees, MeterSize, Meters, Storey};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::appearance::look;
 use engine::systems::actor::held;
@@ -76,11 +80,10 @@ use engine::systems::npc::{NpcDef, absence};
 use engine::systems::population::{PopulationDef, SpawnShare, Spawns};
 use engine::systems::spawner::Stocked;
 use serde::{Deserialize, Serialize};
-use strum::{AsRefStr, VariantArray};
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
 use ui::glyph::{self, Mark};
 
-use self::brush::{Brush, HeldStroke, PaintMask, SculptMode, Stroke};
+use self::brush::{Brush, HeldStroke, PaintMask, Stroke};
 use self::camera::{AreaCanvas, OrbitCamera, StandingBox};
 use self::flags::{SceneFlags, SceneLevel};
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
@@ -105,11 +108,6 @@ use crate::widgets;
 /// The key of the view of an area or blueprint bundle.
 pub fn view_key(bundle: &str) -> String {
     format!("bundle:{bundle}")
-}
-
-/// The bundle a view key's view shows: an area, or a blueprint.
-pub(crate) fn viewed_bundle(view_key: &str) -> Option<&str> {
-    view_key.strip_prefix("bundle:")
 }
 
 fn camera_key(project: &Project, view_key: &str) -> String {
@@ -149,35 +147,6 @@ pub enum AreaAction {
     ReturnDoor(String),
 }
 
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr, Deserialize, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum AreaTool {
-    #[default]
-    Select,
-    Sculpt,
-    Paint,
-    Liquid,
-    Place,
-    Scatter,
-    Module,
-    Region,
-}
-
-/// The pages of an area's view, one for each part of the area it sets: its scene and the ground
-/// its terrains lie on. A blueprint has only a scene.
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr, Deserialize, Serialize,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum AreaPage {
-    #[default]
-    Scene,
-    Terrain,
-}
-
 /// What the view can draw over its picture.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -186,60 +155,37 @@ pub enum AreaOverlay {
     Contours,
     Footprints,
     Modules,
-}
-
-impl AreaTool {
-    pub fn key(self) -> EditorKey {
-        match self {
-            AreaTool::Select => EditorKey::SelectTool,
-            AreaTool::Sculpt => EditorKey::SculptTool,
-            AreaTool::Paint => EditorKey::PaintTool,
-            AreaTool::Liquid => EditorKey::LiquidTool,
-            AreaTool::Place => EditorKey::PlaceTool,
-            AreaTool::Scatter => EditorKey::ScatterTool,
-            AreaTool::Module => EditorKey::ModuleTool,
-            AreaTool::Region => EditorKey::RegionTool,
-        }
-    }
-
-    /// The bottom tab a tool works from, brought up when the tool is taken.
-    pub(crate) fn bottom_tab(self) -> Option<BottomTab> {
-        match self {
-            AreaTool::Place | AreaTool::Scatter => Some(BottomTab::Palette),
-            _ => None,
-        }
-    }
-}
-
-/// What the Place tool puts down at a click: a prop from the palette, or a blueprint from the
-/// Blueprints tab, whichever was picked last.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Placeable {
-    Prop(String),
-    Blueprint(String),
+    /// What the engine worked out, dotted.
+    Derived,
+    /// Which way liquid runs, and how fast.
+    Flow,
 }
 
 #[derive(Default)]
 pub struct AreaViewState {
     /// The area or blueprint bundle the view edits.
     pub bundle: String,
-    pub page: AreaPage,
     /// The spell of the area's climate the stage is shown under: its first without one.
     pub shown_spell: Option<usize>,
     pub in_place: Vec<String>,
     pub camera: OrbitCamera,
-    pub tool: AreaTool,
+    /// The kind armed and the gesture in hand: Select mode while none is.
+    pub drawing: draw::Drawing,
+    /// The storey worked on.
+    pub storey: Storey,
+    /// The building the stage is inside of, by where it is written in the scene.
+    pub inside: Option<String>,
+    /// The point picked of the line selected alone, which the delete key takes away.
+    pub picked_point: Option<usize>,
+    pub catalogue: catalogue::Catalogue,
+    /// The land of the area being raised beside the work.
+    pub land_work: Option<land::LandWork>,
     pub overlays: HashSet<AreaOverlay>,
     pub drag: Option<AreaDrag>,
     /// What the last press on the stage found under the pointer, for the drag it may start.
     pub(crate) press: Option<StagePress>,
     pub brush: Brush,
-    pub sculpt: SculptMode,
-    /// The height a level stroke pulls the ground toward.
-    pub level: Meters,
-    /// The terrain file the paint brush lays, once one is picked.
-    pub paint_terrain: Option<String>,
-    /// Which ground the paint brush lays it on.
+    /// Which ground a terrain painted is laid on.
     pub paint_mask: PaintMask,
     /// Whether the picture leaves the liquid out, to show the bare bed.
     pub bare_bed: bool,
@@ -249,14 +195,9 @@ pub struct AreaViewState {
     pub held_strokes: VecDeque<HeldStroke>,
     /// A stroke whose files are being written, shown until they are.
     pub committing: Option<Stroke>,
-    pub liquid: liquid::LiquidTool,
-    pub placeable: Option<Placeable>,
-    /// How a prop placed next is turned.
-    pub place_yaw: Degrees,
+    pub liquid: liquid::FloodGhost,
     pub listener: Option<Pos<Meters>>,
     pub paste: Option<PasteGhost>,
-    pub blueprint_search: String,
-    pub palette_search: String,
     pub menu: Option<modules::AreaMenuAnchor>,
     pub spawner_previews: HashMap<String, SpawnerPreview>,
     pub skipped: Option<String>,
@@ -265,9 +206,6 @@ pub struct AreaViewState {
     grounding: Arc<AtomicBool>,
     /// The row shown alone for now, every other row's own flags kept as they are.
     pub show_only: Option<String>,
-    /// The kind of module the Module tool places at the next click, into the insertion folder.
-    pub placing: Option<AreaModuleKind>,
-    pub region: regions::RegionDrawing,
     pub scene: panel::ScenePanel,
     pub contours: contours::ContourCache,
     /// The row of the scene tree the pointer is over.
@@ -288,8 +226,6 @@ pub struct AreaViewState {
     /// What the sky decides of the view's cast, kept for the snapshot and the sky it was found
     /// for.
     cast_by_sky: Option<((u64, Sky), Arc<BySky>)>,
-    /// The palette's props as last listed, for the snapshot and the search they were listed for.
-    palette_listed: Option<palette::PaletteListing>,
     /// The view's sky marks, kept for the scene, the content and the sky they were found under.
     by_sky: Option<((u64, u64, Sky), Arc<SkyMarks>)>,
     fitted: bool,
@@ -319,8 +255,7 @@ impl AreaViewState {
     pub fn laying(&self) -> bool {
         self.stroke.as_ref().is_some_and(Stroke::ended)
             || self.held_strokes.iter().any(HeldStroke::ended)
-            || self.liquid.laying
-            || self.liquid.asked.is_some()
+            || self.land_work.is_some()
     }
 
     fn new(bundle: &str) -> AreaViewState {
@@ -358,9 +293,15 @@ impl AreaViewState {
         area.climate.held(self.shown_spell.unwrap_or(0))
     }
 
-    pub(crate) fn set_tool(&mut self, tool: AreaTool) {
-        self.tool = tool;
+    /// Back to Select: disarms the kind armed and drops the gesture in hand.
+    pub(crate) fn select_mode(&mut self) {
+        self.drawing.disarm();
         self.cancel_gesture();
+    }
+
+    /// Whether a kind is armed, so the stage draws in place of selecting.
+    pub fn draws(&self) -> bool {
+        self.drawing.armed().is_some()
     }
 
     /// Fits the camera anew, looking at the middle as `look` says.
@@ -382,26 +323,10 @@ impl AreaViewState {
 
     pub(crate) fn cancel_gesture(&mut self) -> bool {
         self.drag.take().is_some()
-            | self.placing.take().is_some()
+            | self.drawing.drop_gesture()
             | self.stroke.take().is_some()
             | !std::mem::take(&mut self.held_strokes).is_empty()
             | self.liquid.cancel()
-    }
-
-    /// The blueprint the Place tool stamps, when one is picked.
-    pub fn stamp(&self) -> Option<&str> {
-        match &self.placeable {
-            Some(Placeable::Blueprint(blueprint)) => Some(blueprint),
-            _ => None,
-        }
-    }
-
-    /// The prop the Place and Scatter tools put down, when one is picked.
-    pub fn prop(&self) -> Option<&str> {
-        match &self.placeable {
-            Some(Placeable::Prop(prop)) => Some(prop),
-            _ => None,
-        }
     }
 }
 
@@ -450,18 +375,17 @@ pub enum AreaDrag {
         corner: ResizeCorner,
         start: Rect<Meters>,
     },
+    /// A handle of the module at `node`, taken hold of over `from`.
+    Handle {
+        node: String,
+        handle: handles::Handle,
+        from: Pos<Meters>,
+    },
     Pin {
         file: String,
         pointer: String,
     },
     InitialSpawn,
-    Stamp {
-        placed: Vec<Pos<Meters>>,
-        last: Pos<Meters>,
-    },
-    Scatter {
-        from: Pos<Meters>,
-    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -517,67 +441,22 @@ impl AreaViews {
     /// Points what the views place at where `moved` took it.
     pub fn moved(&mut self, moved: &dyn Fn(&str) -> Option<String>) {
         for view in self.views.values_mut() {
-            view.placeable = match view.placeable.take() {
-                Some(Placeable::Prop(prop)) => Some(Placeable::Prop(moved(&prop).unwrap_or(prop))),
-                Some(Placeable::Blueprint(blueprint)) => {
-                    Some(Placeable::Blueprint(moved(&blueprint).unwrap_or(blueprint)))
-                }
-                None => None,
-            };
+            view.drawing.follow(moved);
         }
     }
 }
 
-/// The tab of an area or a blueprint: a bar of the area's pages over the page shown. The scene
-/// page holds the scene graph on the left, the map with its tools, and the inspector; each other
-/// page its part of the area on the left, and the area seen as that part leaves it.
+/// The tab of an area or a blueprint: the scene graph on the left, the stage with the sky strip
+/// over it, and the inspector.
 pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let view_key = view_key(bundle);
     editor.views.area.ensure_view(bundle);
-    let page = shown_page(editor, &view_key);
-    match page {
-        AreaPage::Scene => {
-            ui::panel::left_framed(ui, "area", |ui| panel::show(editor, ui, &view_key));
-            ui::panel::inspector(ui, editor, "area", |editor, ui| {
-                inspect::sidebar(editor, ui, &view_key)
-            });
-        }
-        AreaPage::Terrain => {
-            ui::panel::left_scrolled(ui, "area terrain", |ui| {
-                terrain::show(editor, ui, &view_key)
-            });
-        }
-    }
-    show_canvas(editor, ui, &view_key, page);
+    ui::panel::left_framed(ui, "area", |ui| panel::show(editor, ui, &view_key));
+    ui::panel::inspector(ui, editor, "area", |editor, ui| {
+        inspect::sidebar(editor, ui, &view_key)
+    });
+    show_canvas(editor, ui, &view_key);
     play::banner(editor, ui);
-}
-
-/// The page the view shows: the one picked, on an area; a blueprint has only its scene.
-fn shown_page(editor: &Editor, view_key: &str) -> AreaPage {
-    let view = editor.views.area.view(view_key);
-    if table_of(&view.bundle) == Some(AreaDef::TABLE) {
-        view.page
-    } else {
-        AreaPage::Scene
-    }
-}
-
-/// The bar of an area's pages, one chip each.
-fn page_bar(editor: &mut Editor, ui: &mut Ui, view_key: &str, page: AreaPage) {
-    let picked = ui
-        .horizontal(|ui| {
-            AreaPage::VARIANTS
-                .iter()
-                .copied()
-                .filter(|other| ui::chip::mode(ui, other.as_ref(), page == *other).clicked())
-                .last()
-        })
-        .inner;
-    if let Some(picked) = picked {
-        let view = editor.views.area.view_mut(view_key);
-        view.cancel_gesture();
-        view.page = picked;
-    }
 }
 
 pub fn bottom(editor: &mut Editor, ui: &mut Ui, view_key: &str, tab: BottomTab) {
@@ -596,19 +475,13 @@ pub fn bottom(editor: &mut Editor, ui: &mut Ui, view_key: &str, tab: BottomTab) 
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
         return;
     };
-    match tab {
-        BottomTab::Blueprints => stamp::stamp_panel(editor, ui, view_key, &snapshot),
-        BottomTab::Palette => palette::show(editor, ui, view_key, &snapshot),
-        _ => {}
+    if tab == BottomTab::Catalogue {
+        catalogue::show(editor, ui, view_key, &snapshot);
     }
 }
 
-fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, page: AreaPage) {
-    if table_of(&editor.views.area.view(view_key).bundle) == Some(AreaDef::TABLE) {
-        egui::Frame::new()
-            .inner_margin(egui::Margin::symmetric(8, 6))
-            .show(ui, |ui| page_bar(editor, ui, view_key, page));
-    }
+fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
+    land::poll(editor, view_key);
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
         let bundle = editor.views.area.view(view_key).bundle.clone();
         let reading = editor
@@ -637,26 +510,22 @@ fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, page: AreaPage)
     };
     fit_once(editor, view_key, &snapshot);
     let full = ui.available_rect_before_wrap();
-    if page != AreaPage::Scene {
-        let mut canvas_ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
-        canvas(editor, &mut canvas_ui, view_key, snapshot, page);
-        hour::bar(editor, ui, full);
-        return;
+    let mut canvas_ui = ui.new_child(egui::UiBuilder::new().max_rect(full));
+    canvas(editor, &mut canvas_ui, view_key, snapshot);
+    let under = sky_strip::show(editor, ui, view_key, full);
+    sky_strip::empty_ground(editor, ui, view_key, full);
+    if ui.rect_contains_pointer(full)
+        && !ui.ctx().text_edit_focused()
+        && !editor.views.area.day.pointed()
+    {
+        sky_strip::key_hints(editor, ui, view_key, full);
     }
-    let rail_width = 44.0;
-    let rail = ERect::from_min_size(full.min, Vec2::new(rail_width, full.height()));
-    let canvas_rect = ERect::from_min_max(Pos2::new(rail.max.x, full.min.y), full.max);
-    let mut canvas_ui = ui.new_child(egui::UiBuilder::new().max_rect(canvas_rect));
-    canvas(editor, &mut canvas_ui, view_key, snapshot, page);
-    banners(editor, ui, view_key, canvas_rect);
-    hour::bar(editor, ui, canvas_rect);
-    let mut rail_ui = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(rail)
-            .layout(egui::Layout::top_down(egui::Align::Center)),
+    banners(
+        editor,
+        ui,
+        view_key,
+        ERect::from_min_max(Pos2::new(full.min.x, under - 4.0), full.max),
     );
-    rail_ui.painter().rect_filled(rail, 0.0, theme::PANEL);
-    tools::rail(editor, &mut rail_ui, view_key);
 }
 
 fn fit_once(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
@@ -782,13 +651,7 @@ fn banners(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas_rect: ERect)
 
 /// The map of the bundle under the view's camera: on the scene page worked on with the view's
 /// tools; on another page only looked around.
-fn canvas(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    view_key: &str,
-    snapshot: AreaSnapshot,
-    page: AreaPage,
-) {
+fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapshot) {
     let (rect, response) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::CANVAS);
@@ -851,15 +714,6 @@ fn canvas(
     }
     let overlays_began = Instant::now();
     overlay_bounds(&painter, &frame);
-    if page != AreaPage::Scene {
-        shown::overlays(ui.ctx(), overlays_began.elapsed());
-        tools::navigate(editor, ui, view_key, &frame);
-        status_bar(editor, &painter, view_key, &frame);
-        request_viewport(editor, ui, view_key, &frame, rect);
-        ground_beside(editor, ui, view_key, &frame);
-        remember_camera(editor, view_key);
-        return;
-    }
     shown::overlays(ui.ctx(), overlays_began.elapsed());
     tools::input(editor, ui, &painter, view_key, &frame);
     locked_tip(editor, view_key, &frame);
@@ -903,7 +757,7 @@ fn canvas(
     tools::overlay(editor, &painter, view_key, &frame);
     frame.labels.draw(&painter);
     shown::overlays(ui.ctx(), overlays_began.elapsed());
-    status_bar(editor, &painter, view_key, &frame);
+    status_bar(editor, view_key, &frame);
     if response.hovered() && !ui.ctx().text_edit_focused() && !editor.views.area.day.pointed() {
         tools::keys(editor, ui, view_key, &frame);
         ui.input(|input| hour::keys(editor, input));
@@ -1018,7 +872,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         (rect.height() * pixels_per_point).round().max(1.0) as u32,
     ];
     let (cast, stood) = cast(editor, view_key, frame);
-    let ghost = place::ghost(editor, view_key, frame);
+    let ghost = tools::ghost(editor, view_key, frame);
     let view = editor.views.area.view(view_key);
     let stroke = view
         .stroke
@@ -1040,6 +894,16 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         .or_else(|| frame.edited_terrain());
     let bare_bed = view.bare_bed;
     let camera = view.camera;
+    let lifted = view.inside.as_deref().and_then(|inside| {
+        let AreaModule::Building(building) = frame.module(inside)? else {
+            return None;
+        };
+        let area = frame.area();
+        let stood = (0u32..)
+            .map_while(|index| area.building(index))
+            .position(|stood| stood.at == building.at && stood.yaw == building.yaw)?;
+        Some(Housed::on(stood as u32, view.storey.0))
+    });
     let weather = view.weather(frame.area());
     let hour = editor.views.area.day.hour();
     let outlines = view.outlines.sets();
@@ -1058,6 +922,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         ghost,
         cast,
         stood,
+        lifted,
         outlines,
         pointer: frame.pointer.and_then(|pointer| frame.pixel(pointer)),
     });
@@ -1140,7 +1005,7 @@ fn hear_again(editor: &mut Editor, frame: &AreaFrame) {
 }
 
 fn ghost_moves(view: &AreaViewState) -> bool {
-    view.tool == AreaTool::Place && view.prop().is_some()
+    view.draws()
 }
 
 /// The rigs standing in the view: each resident at its spot in its pose, and the previewed places
@@ -1638,7 +1503,7 @@ const CAST_PIXELS: f32 = 16.0;
 
 /// Says what locks the module under the pointer, since a click passes through it.
 fn locked_tip(editor: &Editor, view_key: &str, frame: &AreaFrame) {
-    if editor.views.area.view(view_key).tool != AreaTool::Select {
+    if editor.views.area.view(view_key).draws() {
         return;
     }
     let Some(locked) = frame.locked_hit() else {
@@ -1724,8 +1589,6 @@ struct Mapped {
     /// The places among the picture's modules of its residents and objects, which may follow
     /// the sky.
     sky_followers: OnceLock<Vec<usize>>,
-    /// How many times the scene places each prop, by the prop's path.
-    prop_counts: OnceLock<HashMap<String, usize>>,
 }
 
 /// The modules that take room on the map, filed by the room they take, and the heights between
@@ -2001,21 +1864,6 @@ impl AreaSnapshot {
             .and_then(Option::as_ref)
     }
 
-    /// How many times the scene places each prop, by the prop's path.
-    pub(crate) fn prop_counts(&self) -> &HashMap<String, usize> {
-        self.mapped.prop_counts.get_or_init(|| {
-            let mut counts: HashMap<String, usize> = HashMap::new();
-            for module in self.doc.of_kind(AreaModuleKind::Prop) {
-                if let AreaModule::Prop(prop) = module.module()
-                    && let Some(path) = self.reader.path_of(prop.prop)
-                {
-                    *counts.entry(path.to_owned()).or_default() += 1;
-                }
-            }
-            counts
-        })
-    }
-
     /// The places among the picture's modules of its residents and objects.
     fn sky_followers(&self) -> &[usize] {
         self.mapped.sky_followers.get_or_init(|| {
@@ -2218,7 +2066,7 @@ impl AreaSnapshot {
                 AreaModule::Object(object) => object.name.clone(),
                 _ => None,
             });
-        own.chain(stamp::object_names(&self.picture.placed))
+        own.chain(warps::object_names(&self.picture.placed))
             .collect()
     }
 
@@ -2398,7 +2246,6 @@ impl SnapshotParts {
                 placed: OnceLock::new(),
                 placing: AtomicBool::new(false),
                 sky_followers: OnceLock::new(),
-                prop_counts: OnceLock::new(),
             }),
         };
         Some(SnapshotParts {

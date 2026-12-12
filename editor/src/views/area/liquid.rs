@@ -1,8 +1,7 @@
 //! Laying liquid over an area's ground. A flood fills the basin under the pointer up to a level,
 //! stopping at its rim the way poured liquid would, a tile of ground at a time on the view's task
 //! threads so a wide basin floods over the frames it takes without costing them, and no farther
-//! than its reach, so a flood on ground of any size costs at most the ground within it; the other
-//! modes are strokes of the brush over liquid that already lies.
+//! than its reach, so a flood on ground of any size costs at most the ground within it.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
@@ -18,85 +17,31 @@ use engine::core::units::Meters;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::AreaDef;
 use engine::systems::liquid::LiquidId;
-use strum::{AsRefStr, VariantArray};
 
 use super::brush::{GroundReads, Stroke, StrokeKind, liquid_index, next_revision};
-
-/// How far over the ground under the pointer a flood's level stands until one is set.
-pub const OVER_THE_GROUND: Meters = Meters(1.0);
 
 /// How many tiles of ground a flood reaches out from the one it starts on, each way.
 pub const FLOOD_REACH_TILES: u32 = 8;
 /// How many samples a flood comes to between asking whether to go on.
 const SAMPLES_BETWEEN_ASKS: u32 = 4096;
 
-/// What the Liquid tool does where it is used.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
-#[strum(serialize_all = "lowercase")]
-pub enum LiquidMode {
-    /// Fills the basin under the pointer up to the level.
-    #[default]
-    Flood,
-    /// Lifts the level of the liquid under the brush.
-    Raise,
-    /// Sinks it.
-    Lower,
-    /// Leaves the ground under the brush dry.
-    Drain,
-    /// Lays another liquid where liquid lies under the brush, at the level it has.
-    Repaint,
-}
-
-impl LiquidMode {
-    /// What the mode does, for whoever picks it.
-    pub fn hint(self) -> &'static str {
-        match self {
-            LiquidMode::Flood => "Fills the basin under the pointer up to the level.",
-            LiquidMode::Raise => "Lifts the level of the liquid under the brush.",
-            LiquidMode::Lower => "Sinks the level of the liquid under the brush.",
-            LiquidMode::Drain => "Leaves the ground under the brush dry.",
-            LiquidMode::Repaint => {
-                "Lays this liquid where liquid lies under the brush, at its level."
-            }
-        }
-    }
-}
-
-/// What the Liquid tool is set to in a view, and the flood it shows or lays.
+/// The flood an armed liquid shows from under the pointer: the shore a body laid there would
+/// reach, before it is laid.
 #[derive(Default)]
-pub struct LiquidTool {
-    /// The liquid file the tool lays, once one is picked.
-    pub file: Option<String>,
-    pub mode: LiquidMode,
-    /// The level a flood fills to, once one is set: until then a flood stands
-    /// [`OVER_THE_GROUND`] over what lies under the pointer.
-    pub level: Option<Meters>,
-    /// Whether the next click takes the level of the liquid it lands on.
-    pub picking_level: bool,
-    /// The flood shown from under the pointer before it is laid, and spreading once it is.
+pub struct FloodGhost {
     pub flood: Option<Flood>,
     /// The tiles of ground read off the frame for floods to begin on.
     pub reads: GroundReads,
-    /// Why nothing floods where the pointer is.
-    pub refused: Option<FloodRefused>,
-    /// Whether the flood shown is being laid: it lands in the area's files once it stands whole.
-    pub laying: bool,
-    /// Where a click asked for a flood to be laid that isn't shown yet: it is laid once it is.
-    pub asked: Option<Pos<Meters>>,
     /// The revision of the files the flood shown was begun on: one begun on an earlier one is
     /// begun again, on the ground as it stands now.
     pub flood_on: Option<u64>,
 }
 
-impl LiquidTool {
-    /// Lets go of the flood and of a level being picked: whether there was either.
+impl FloodGhost {
+    /// Lets go of the flood: whether there was one.
     pub fn cancel(&mut self) -> bool {
-        self.refused = None;
         self.flood_on = None;
         self.flood.take().is_some()
-            | std::mem::take(&mut self.laying)
-            | self.asked.take().is_some()
-            | std::mem::take(&mut self.picking_level)
     }
 }
 
@@ -166,20 +111,16 @@ pub struct Flood {
 }
 
 impl Flood {
-    /// A flood of `liquid` from the ground of `area` at `at`, up to `level` once one is set and
-    /// until then [`OVER_THE_GROUND`] over what stands there, as its files say: the levels above
-    /// tell the ground only roughly.
+    /// A flood of `liquid` from the ground of `area` at `at`, up to `level`, as its files say:
+    /// the levels above tell the ground only roughly.
     pub fn begin(
         work: &Work,
         area: &AreaDef,
         at: Pos<Meters>,
         liquid: LiquidId,
-        level: Option<Meters>,
+        level: Meters,
     ) -> Result<Flood, FloodRefused> {
-        let what = StrokeKind::Liquid {
-            liquid,
-            mode: LiquidMode::Flood,
-        };
+        let what = StrokeKind::Flood { liquid };
         let mut stroke = Stroke::begin(work, area, what).ok_or(FloodRefused::NoRoomForALiquid)?;
         let index =
             liquid_index(&mut stroke.liquids, liquid).ok_or(FloodRefused::NoRoomForALiquid)?;
@@ -190,7 +131,6 @@ impl Flood {
         load(&stroke.heights, &before, start);
         let ground = stroke.heights.sample(from.0, from.1);
         let surface = before.sample(from.0, from.1);
-        let level = level.unwrap_or(Meters(ground.0.max(surface.0)) + OVER_THE_GROUND);
         let held = GroundHeight::of(before.relief().clamp(level)).meters();
         if ground >= held {
             return Err(FloodRefused::AboveTheLevel { ground });

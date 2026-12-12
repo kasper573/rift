@@ -46,6 +46,7 @@ use engine::systems::player::names::WordListDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::population::PopulationDef;
 use engine::systems::quest::QuestDef;
+use engine::systems::region::naming::LandNamesDef;
 use engine::systems::resource::ResourceDef;
 use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
@@ -180,6 +181,7 @@ impl KindFamily {
             | StrewDef::TABLE
             | PopulationDef::TABLE
             | LandDef::TABLE
+            | LandNamesDef::TABLE
             | BlueprintDef::TABLE
             | PropDef::TABLE
             | PropMaterialDef::TABLE
@@ -262,6 +264,7 @@ pub fn of_table(table: &str) -> KindIcon {
         StrewDef::TABLE => KindIcon::plain(phosphor::GRAINS),
         PopulationDef::TABLE => KindIcon::plain(phosphor::PAW_PRINT),
         LandDef::TABLE => KindIcon::plain(phosphor::MOUNTAINS),
+        LandNamesDef::TABLE => KindIcon::plain(phosphor::SIGNPOST),
         BlueprintDef::TABLE => KindIcon::plain(phosphor::STAMP),
         PropDef::TABLE => KindIcon::plain(phosphor::TREE).unpictured(),
         PropMaterialDef::TABLE => KindIcon::plain(phosphor::PAINT_BRUSH),

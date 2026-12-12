@@ -11,8 +11,8 @@ use std::sync::{Arc, OnceLock};
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::ground::{
-    GroundGrid, GroundHeight, GroundValue, Heightfield, Level, LiquidLevel, LiquidMap,
-    LiquidSurface, PaintMap, TileKey,
+    GroundGrid, GroundHeight, GroundValue, Heightfield, Level, LiquidMap, LiquidSurface, PaintMap,
+    TileKey,
 };
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters};
@@ -23,7 +23,6 @@ use engine::systems::liquid::{LiquidId, MAX_LIQUIDS};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, VariantArray};
 
-use super::liquid::LiquidMode;
 use super::nodes;
 use crate::app::Editor;
 use crate::doc::SceneChanges;
@@ -41,8 +40,6 @@ const SCULPT_RATE: f32 = 6.0;
 const SMOOTH_RATE: f32 = 4.0;
 /// How much of the way toward the anchor a second of full-strength flattening goes.
 const FLATTEN_RATE: f32 = 4.0;
-/// Metres a second a full-strength stroke moves the level of liquid by.
-const LEVEL_RATE: f32 = 2.0;
 
 /// How wide and hard a brush is, and how its strength falls toward its edge: 0 keeps full
 /// strength to the rim, 1 falls off from the centre.
@@ -101,8 +98,6 @@ pub enum SculptMode {
     Lower,
     Smooth,
     /// Toward the height where the stroke began.
-    Flatten,
-    /// Toward a height set on the brush.
     Level,
 }
 
@@ -145,31 +140,30 @@ pub struct Stroke {
     pub(super) work: Work,
 }
 
-/// A stroke of the brush before it is laid on the ground: the way a sculpt stroke shapes it, as
-/// the keys held when it began turned the brush, its dabs, in the order the brush made them, and
-/// whether it has ended.
+/// A stroke of the brush before it is laid on the ground: what it lays, as the kind armed and
+/// the keys held when it began said, its dabs, in the order the brush made them, and whether it
+/// has ended.
 pub struct HeldStroke {
-    pub sculpt: SculptMode,
+    pub what: StrokeKind,
     dabs: VecDeque<Dab>,
     ended: bool,
 }
 
 impl HeldStroke {
-    pub fn new(sculpt: SculptMode) -> HeldStroke {
+    pub fn new(what: StrokeKind) -> HeldStroke {
         HeldStroke {
-            sculpt,
+            what,
             dabs: VecDeque::new(),
             ended: false,
         }
     }
 
     /// Adds the brush at `at` for `seconds` of stroke.
-    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32) {
         self.dabs.push_back(Dab {
             brush: *brush,
             at,
             seconds,
-            level,
         });
     }
 
@@ -183,31 +177,35 @@ impl HeldStroke {
         self.ended
     }
 
-    /// The stroke laying `what` on `area`, its dabs waiting to be laid in order; none when the
-    /// area already names every terrain or liquid it can and `what` lays yet another.
-    pub fn begin(self, work: &Work, area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
-        let mut stroke = Stroke::begin(work, area, what)?;
+    /// The stroke on `area`, its dabs waiting to be laid in order; none when the area already
+    /// names every terrain or liquid it can and the stroke lays yet another.
+    pub fn begin(self, work: &Work, area: &AreaDef) -> Option<Stroke> {
+        let mut stroke = Stroke::begin(work, area, self.what)?;
         stroke.waiting = self.dabs;
         stroke.ended = self.ended;
         Some(stroke)
     }
 }
 
-/// The brush as it stood at a moment of a stroke: where, for how long, and the level a level
-/// stroke pulls toward then.
+/// The brush as it stood at a moment of a stroke: where, and for how long.
 #[derive(Clone, Copy)]
 struct Dab {
     brush: Brush,
     at: Pos<Meters>,
     seconds: f32,
-    level: Meters,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrokeKind {
     Sculpt(SculptMode),
-    Paint { terrain: TerrainId, mask: PaintMask },
-    Liquid { liquid: LiquidId, mode: LiquidMode },
+    Paint {
+        terrain: TerrainId,
+        mask: PaintMask,
+    },
+    /// A liquid flooded up to a level, shown before a body of it is laid.
+    Flood {
+        liquid: LiquidId,
+    },
 }
 
 impl Stroke {
@@ -220,7 +218,7 @@ impl Stroke {
             StrokeKind::Paint { terrain, .. } => {
                 terrain_index(&mut terrains, terrain)?;
             }
-            StrokeKind::Liquid { liquid, .. } => {
+            StrokeKind::Flood { liquid } => {
                 liquid_index(&mut liquids, liquid)?;
             }
             StrokeKind::Sculpt(_) => {}
@@ -245,12 +243,11 @@ impl Stroke {
 
     /// Adds the brush at `at` for `seconds` of stroke, laid once the ground under it is read,
     /// after every dab before it.
-    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32) {
         self.waiting.push_back(Dab {
             brush: *brush,
             at,
             seconds,
-            level,
         });
     }
 
@@ -372,22 +369,13 @@ struct Laid {
 impl Laid {
     /// Applies `dab` of a stroke laying `what`, over ground read already.
     fn apply(&mut self, what: StrokeKind, dab: &Dab) {
-        let Dab {
-            brush,
-            at,
-            seconds,
-            level,
-        } = *dab;
+        let Dab { brush, at, seconds } = *dab;
         let brush = &brush;
         let anchor = *self
             .anchor
             .get_or_insert_with(|| self.heights.height_at(at));
         match what {
             StrokeKind::Sculpt(mode) => {
-                let anchor = match mode {
-                    SculptMode::Level => level,
-                    _ => anchor,
-                };
                 sculpt(
                     Arc::make_mut(&mut self.heights),
                     brush,
@@ -416,23 +404,7 @@ impl Laid {
                     },
                 );
             }
-            StrokeKind::Liquid { liquid, mode } => {
-                let index = liquid_index(&mut self.liquids, liquid).unwrap_or(0);
-                match mode {
-                    LiquidMode::Flood => {}
-                    LiquidMode::Raise | LiquidMode::Lower => {
-                        let rise = match mode {
-                            LiquidMode::Lower => -LEVEL_RATE,
-                            _ => LEVEL_RATE,
-                        };
-                        lift(Arc::make_mut(&mut self.liquid), brush, at, rise * seconds);
-                    }
-                    LiquidMode::Drain => drain(Arc::make_mut(&mut self.liquid), brush, at),
-                    LiquidMode::Repaint => {
-                        name_liquid(Arc::make_mut(&mut self.liquid_map), brush, index, at);
-                    }
-                }
-            }
+            StrokeKind::Flood { .. } => {}
         }
     }
 }
@@ -528,7 +500,7 @@ pub fn sculpt(
                         / 4.0;
                     here + (mean - here) * f64::from((SMOOTH_RATE * weight * seconds).min(1.0))
                 }
-                SculptMode::Flatten | SculptMode::Level => {
+                SculptMode::Level => {
                     here + (anchor.0 - here) * f64::from((FLATTEN_RATE * weight * seconds).min(1.0))
                 }
             };
@@ -562,64 +534,6 @@ pub fn paint(
             (weight > 0.0 && weight >= dither(column, row) && takes(finest.0, finest.1))
                 .then_some(index)
         },
-    );
-}
-
-/// Moves the level of the liquid under the brush at `at` by up to `rise` metres, wherever the
-/// surface holds a level at all: the dry ground round a liquid holds the liquid's level too, so a
-/// rising liquid climbs its shore.
-pub fn lift(liquid: &mut LiquidSurface, brush: &Brush, at: Pos<Meters>, rise: f32) {
-    let level = brush.level();
-    let Some(reach) = Reach::of(level, true, brush, at) else {
-        return;
-    };
-    let pace = f64::from(1u32 << level);
-    let relief = liquid.relief();
-    let before = Around::read(liquid, level, &reach, 0);
-    liquid.put_block(
-        level,
-        reach.first,
-        reach.columns,
-        reach.rows,
-        |column, row| {
-            let weight = brush.weight(reach.distance(column, row)?) * brush.strength;
-            if weight <= 0.0 {
-                return None;
-            }
-            let here = before.at(column, row).height()?;
-            let moved = relief.clamp(Meters(here.0 + f64::from(rise * weight) * pace));
-            Some(LiquidLevel::of(moved))
-        },
-    );
-}
-
-/// Leaves the ground under the brush at `at` dry.
-pub fn drain(liquid: &mut LiquidSurface, brush: &Brush, at: Pos<Meters>) {
-    let level = brush.level();
-    let Some(reach) = Reach::of(level, true, brush, at) else {
-        return;
-    };
-    liquid.put_block(
-        level,
-        reach.first,
-        reach.columns,
-        reach.rows,
-        |column, row| reach.distance(column, row).map(|_| LiquidLevel::DRY),
-    );
-}
-
-/// Names the liquid `index` as the one lying under the brush at `at`, whatever its level.
-pub fn name_liquid(liquids: &mut LiquidMap, brush: &Brush, index: u8, at: Pos<Meters>) {
-    let level = brush.level();
-    let Some(reach) = Reach::of(level, false, brush, at) else {
-        return;
-    };
-    liquids.put_block(
-        level,
-        reach.first,
-        reach.columns,
-        reach.rows,
-        |column, row| reach.distance(column, row).map(|_| index),
     );
 }
 
@@ -790,20 +704,14 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                 .map(crate::tabs::file_title)
                 .unwrap_or("terrain")
         ),
-        StrokeKind::Liquid { liquid, mode } => {
-            let reader = project.reader();
-            let liquid = reader
+        StrokeKind::Flood { liquid } => format!(
+            "Flood {bundle} with {}",
+            project
+                .reader()
                 .path_of(liquid)
                 .map(crate::tabs::file_title)
-                .unwrap_or("liquid");
-            match mode {
-                LiquidMode::Flood => format!("Flood {bundle} with {liquid}"),
-                LiquidMode::Raise => format!("Raise the liquid of {bundle}"),
-                LiquidMode::Lower => format!("Lower the liquid of {bundle}"),
-                LiquidMode::Drain => format!("Drain {bundle}"),
-                LiquidMode::Repaint => format!("Lay {liquid} on the liquid of {bundle}"),
-            }
-        }
+                .unwrap_or("liquid")
+        ),
     };
     area.heights = (*stroke.heights).clone();
     area.paint = (*stroke.paint).clone();

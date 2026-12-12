@@ -331,7 +331,7 @@ fn workspace(editor: &mut Editor, root: &mut egui::Ui) {
     }
     let bottom = egui::Panel::bottom("bottom")
         .resizable(true)
-        .default_size(200.0)
+        .default_size(248.0)
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
             top: 6,

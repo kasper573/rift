@@ -464,7 +464,7 @@ fn start_in_place(editor: &mut Editor, view_key: &str, area_key: &str, node: &st
     };
     let view = editor.views.area.view_mut(view_key);
     view.in_place = vec![node.to_owned()];
-    view.set_tool(super::AreaTool::Select);
+    view.select_mode();
     editor.selection = RowSelection::row(BlueprintDef::TABLE, &blueprint);
 }
 

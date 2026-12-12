@@ -3,6 +3,8 @@
 //! area may say which area (and which part of it) it lies in, so any spot reads as one name with
 //! the trail of names that leads to it.
 
+pub mod naming;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use bevy_ecs::prelude::*;

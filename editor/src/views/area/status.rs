@@ -8,9 +8,6 @@ use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::AreaDef;
 use engine::systems::area::{self, Area, Pictured};
 use engine::systems::region::Whereabouts;
-use ui::egui;
-use ui::egui::{Rect as ERect, Vec2};
-use ui::theme;
 use ui::words;
 
 use super::{AreaFrame, placement};
@@ -19,14 +16,13 @@ use crate::forms;
 use crate::keymap::EditorKey;
 use crate::tabs::file_title;
 
-pub(super) fn status_bar(
-    editor: &mut Editor,
-    painter: &egui::Painter,
-    view_key: &str,
-    frame: &AreaFrame,
-) {
+pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view(view_key);
     let mut left: Vec<String> = Vec::new();
+    if matches!(frame.pictured, Pictured::Area(_)) {
+        let size = frame.size();
+        left.push(format!("{} × {} m", size.width, size.height));
+    }
     if let Some(place) = frame.in_place.last() {
         let parts = part_count(frame, &place.blueprint);
         let picked = placement::selected_in_place(editor, &place.blueprint).len();
@@ -79,13 +75,6 @@ pub(super) fn status_bar(
                 .map(|area| Whereabouts::at(&frame.content, area, ground).shown(&frame.content));
         }
     }
-    let problems = super::problems::in_bundle(editor, &frame.bundle).len();
-    if problems > 0 {
-        left.push(format!(
-            "{problems} problem{} · Output lists them",
-            words::plural(problems)
-        ));
-    }
     if let Some(skipped) = &view.skipped {
         left.push(skipped.clone());
     }
@@ -98,16 +87,6 @@ pub(super) fn status_bar(
     ));
     if !left.is_empty() {
         editor.status.left.append(&mut left);
-    }
-    let quiet = view.in_place.is_empty() && view.show_only.is_none();
-    if quiet && matches!(frame.pictured, Pictured::Area(_)) {
-        let size = frame.size();
-        let text = format!("{} · {} × {} m", frame.bundle, size.width, size.height);
-        let galley = painter.layout_no_wrap(text, egui::FontId::monospace(12.0), theme::TEXT);
-        let at = frame.canvas.screen.min + Vec2::new(16.0, 12.0);
-        let back = ERect::from_min_size(at, galley.size() + Vec2::new(12.0, 6.0));
-        ui::slip::paint(painter, back);
-        painter.galley(at + Vec2::new(6.0, 3.0), galley, theme::TEXT);
     }
 }
 

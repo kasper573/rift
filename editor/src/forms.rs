@@ -303,6 +303,31 @@ pub fn of_type<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
     of_type_without(ui, cx, typed, path, &[])
 }
 
+/// The form of `typed` as `of_type` draws it, with only the fields at `shown` of it, pointers
+/// into the value: the few a view puts first.
+pub(crate) fn of_type_only<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    path: &str,
+    shown: &[&str],
+) -> FormChange {
+    let Some(shape) = schema::at_hand::<T>(&cx.project.work) else {
+        ui.ctx().request_repaint();
+        return FormChange::default();
+    };
+    let hidden: Vec<String> = schema::properties(shape)
+        .into_iter()
+        .map(|(name, _)| format!("/{name}"))
+        .filter(|pointer| !shown.contains(&pointer.as_str()))
+        .collect();
+    let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
+    if hidden.is_empty() {
+        return of_type(ui, cx, typed, path);
+    }
+    of_type_without(ui, cx, typed, path, &hidden)
+}
+
 /// The form of `typed` as `of_type` draws it, without the fields at `hidden`, pointers into the
 /// value that another part of the view edits.
 pub(crate) fn of_type_without<T: JsonSchema + Serialize + DeserializeOwned + 'static>(

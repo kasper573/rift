@@ -72,11 +72,12 @@ enum Command {
         #[arg(required = true)]
         areas: Vec<String>,
     },
-    /// Draws the regions of an area of GAME from its land, as SPEC lays them out, into the area's
-    /// scene, replacing the regions drawn before.
+    /// Names the land of AREA of GAME, by its path in the game folder: draws its regions from
+    /// its land, as the file of land names it names lays them out, into its scene, replacing
+    /// the regions drawn before.
     Regions {
         game: PathBuf,
-        spec: PathBuf,
+        area: String,
         /// Writes pictures of the regions drawn into this folder, to judge them by.
         #[arg(long)]
         stills: Option<PathBuf>,
@@ -244,7 +245,7 @@ fn main() {
         Command::Format { game } => check::format(&game),
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
         Command::Raise { game, areas } => raise::run(&game, &areas),
-        Command::Regions { game, spec, stills } => regions::run(&game, &spec, stills.as_deref()),
+        Command::Regions { game, area, stills } => regions::run(&game, &area, stills.as_deref()),
         Command::Ask { game } => ask::run(&game),
         Command::Render(Render::Area {
             game,

@@ -18,7 +18,7 @@ use engine::systems::npc::{NpcDef, absence};
 use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::requirement as script_condition;
 use strum::VariantArray;
-use ui::egui::{self, Align, Layout, Rect as ERect, Ui, Vec2};
+use ui::egui::{self, Align, Layout, Ui, Vec2};
 use ui::glyph::{self, Mark};
 use ui::input::NumberField;
 use ui::{chip, controls, input, theme};
@@ -69,9 +69,14 @@ impl DayPreview {
         self.hour
     }
 
-    /// Whether the pointer is over the hour's own controls, which then take the keys.
+    /// Whether the pointer is over the sky strip, which then takes the day's keys.
     pub fn pointed(&self) -> bool {
         self.pointed
+    }
+
+    /// Says whether the pointer is over the sky strip.
+    pub(super) fn point(&mut self, pointed: bool) {
+        self.pointed = pointed;
     }
 
     /// The sky an area under `weather` is shown under, answered for a game of `content` read
@@ -289,11 +294,35 @@ impl ShownSky {
     }
 }
 
-/// The hour the areas are shown at, in the bottom corner of an area view's map `canvas`: dragged
-/// or typed, played, and put back to the light the areas are authored in. Its rows stack upward
-/// from the corner, the hour's own controls lowest, so the bar fits a narrow view and nothing a
-/// pointer rests on moves when the row above comes or goes.
-pub(super) fn bar(editor: &mut Editor, ui: &mut Ui, canvas: ERect) {
+/// Plays the day on by the frame's time, when it plays.
+pub(super) fn advance(editor: &mut Editor, ui: &Ui) {
+    let Some(content) = editor
+        .project
+        .as_ref()
+        .and_then(|project| project.content.clone())
+    else {
+        return;
+    };
+    let seconds = ui.input(|input| input.stable_dt).min(0.1);
+    if editor.views.area.day.advance(&content, seconds) {
+        ui.ctx().request_repaint();
+    }
+}
+
+/// The hour the areas are shown at, as the sky strip names it.
+pub(super) fn said(day: &DayPreview) -> String {
+    match day.hour {
+        Some(hour) => {
+            let minutes = (hour.0 * 60.0).round() as u32 % (24 * 60);
+            format!("Hour · {:02}:{:02}", minutes / 60, minutes % 60)
+        }
+        None => "Hour · as authored".to_owned(),
+    }
+}
+
+/// The hour's controls, in the menu the sky strip opens: dragged or typed, played, and put back
+/// to the light the areas are authored in. None in a game whose day has no cycle.
+pub(super) fn menu(editor: &mut Editor, ui: &mut Ui) {
     let Some(content) = editor
         .project
         .as_ref()
@@ -302,35 +331,27 @@ pub(super) fn bar(editor: &mut Editor, ui: &mut Ui, canvas: ERect) {
         return;
     };
     let Some(cycle) = cycle(&content) else {
+        ui.label(theme::muted("This game's day has no cycle to show an hour of.").size(12.5));
         return;
     };
-    let seconds = ui.input(|input| input.stable_dt).min(0.1);
     let day = &mut editor.views.area.day;
-    if day.advance(&content, seconds) {
-        ui.ctx().request_repaint();
+    ui.set_min_width(260.0);
+    let boxed = input::ROW_HEIGHT + input::frame().total_margin().sum().y;
+    let row = Vec2::new(ui.available_width(), boxed);
+    let across = Layout::right_to_left(Align::Center);
+    ui.allocate_ui_with_layout(row, across, |ui| hour_row(ui, day));
+    if let Some(hour) = day.hour {
+        ui.allocate_ui_with_layout(row, across, |ui| pace_row(ui, day, cycle, hour));
     }
-    let corner = ERect::from_min_max(
-        canvas.min + Vec2::new(8.0, 8.0),
-        canvas.max - Vec2::new(8.0, 8.0),
-    );
-    let mut child = ui.new_child(
-        egui::UiBuilder::new()
-            .max_rect(corner)
-            .layout(Layout::bottom_up(Align::Max)),
-    );
-    let shown = ui::slip::show(&mut child, |ui| {
-        let boxed = input::ROW_HEIGHT + input::frame().total_margin().sum().y;
-        let row = Vec2::new(ui.available_width(), boxed);
-        let across = Layout::right_to_left(Align::Center);
-        ui.allocate_ui_with_layout(row, across, |ui| hour_row(ui, day));
-        if let Some(hour) = day.hour {
-            ui.allocate_ui_with_layout(row, across, |ui| pace_row(ui, day, cycle, hour));
-        }
-    });
-    day.pointed = shown.response.contains_pointer();
-    if day.pointed && ui.input_mut(|input| EditorKey::PlayDay.consume(input)) {
-        day.toggle_play();
-    }
+}
+
+/// Whether the game at hand has a day to show an hour of.
+pub(super) fn has_cycle(editor: &Editor) -> bool {
+    editor
+        .project
+        .as_ref()
+        .and_then(|project| project.content.as_ref())
+        .is_some_and(|content| cycle(content).is_some())
 }
 
 /// The keys that move the hour the areas are shown at.

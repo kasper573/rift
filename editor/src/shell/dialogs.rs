@@ -35,7 +35,7 @@ use crate::{content_tree, widgets};
 
 use crate::tabs::shown_path;
 use crate::templates::{self, GameTemplate};
-use crate::views::area::{pick, placement, resize};
+use crate::views::area::{placement, resize};
 use crate::views::script;
 use crate::views::world;
 use ui::input::InputField;
@@ -732,8 +732,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                 PickRowThen::MoveInto { .. } | PickRowThen::MoveNodes { .. } => {
                                     Mark::Folder.into()
                                 }
-                                PickRowThen::AddModule { .. }
-                                | PickRowThen::ReplaceBlueprint { .. } => {
+                                PickRowThen::ReplaceBlueprint { .. } => {
                                     icons::of_table(&dialog.table)
                                 }
                             };
@@ -793,9 +792,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                             if let Err(error) = rows::move_into(editor, &paths, &picked) {
                                 editor.toast(error);
                             }
-                        }
-                        PickRowThen::AddModule { area, kind, at } => {
-                            pick::add_picked(editor, &area, kind, at, &picked)
                         }
                         PickRowThen::ReplaceBlueprint { area, node } => {
                             placement::replace_with(editor, &area, &node, &picked)

@@ -41,6 +41,7 @@ use engine::systems::area::scene::SCENE;
 use engine::systems::area::{AreaDef, ClimateDef};
 use engine::systems::item;
 use engine::systems::liquid::LIQUID;
+use engine::systems::region::naming;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
@@ -1052,6 +1053,32 @@ impl Game {
         game.row("land", name, land).edit("area", name, |area| {
             area["land"] = json!({ "recipe": path("land", name), "seed": seed });
         })
+    }
+
+    /// Declares the land names `name`, of `fields`, and has the area `name` name them.
+    pub fn land_names(self, name: &str, fields: Value) -> Game {
+        self.row("land_names", name, fields)
+            .edit("area", name, |area| {
+                area["names"] = json!(path("land_names", name));
+            })
+    }
+
+    /// Names the land of the area `name` as the file it names lays it out, as `rift regions`
+    /// does.
+    pub fn named(mut self, name: &str) -> Game {
+        let reader = FolderReader::new(self.registry(), Arc::new(self.folder()));
+        let area_path = path("area", name);
+        let mut area: AreaDef = reader
+            .read(&area_path)
+            .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
+        naming::name_named(&reader, &mut area).unwrap_or_else(|why| panic!("{area_path}: {why}"));
+        let written = reader
+            .write(&area_path, &area)
+            .unwrap_or_else(|error| panic!("{area_path} does not write: {error}"));
+        for (file, bytes) in written.files {
+            self.put(&file, bytes);
+        }
+        self
     }
 
     /// Raises over the area `name` the land it names, as `rift raise` does.

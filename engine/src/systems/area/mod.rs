@@ -160,6 +160,7 @@ pub fn content(registry: &mut ContentRegistry) {
         .file::<SoundscapeDef>()
         .file::<StrewDef>()
         .file::<landform::LandDef>()
+        .file::<crate::systems::region::naming::LandNamesDef>()
         .file::<world_map::WorldMapDef>()
         .file::<spawnable::SpawnableDef>()
         .named::<spawnable::SpawnableDef>()
@@ -270,6 +271,9 @@ pub struct AreaDef {
     /// is only what its tiles hold without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub land: Option<landform::AreaLand>,
+    /// The file of names its regions are drawn from its land by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<crate::systems::region::naming::LandNamesId>,
     /// The kinds of mount nobody rides here: one called here is refused, and a rider who warps in
     /// arrives on foot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -329,6 +333,7 @@ impl ContentFile for AreaDef {
             lighting: near.file()?,
             climate: near.file()?,
             land: None,
+            names: None,
             bars_mounts: Vec::new(),
             instance: None,
             map_detail: None,

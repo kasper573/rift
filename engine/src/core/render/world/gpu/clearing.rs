@@ -63,7 +63,8 @@ pub struct ClearingAim {
 }
 
 /// Aims the frame's clearing from the camera's rig, at the body it frames whole where there is
-/// one, while the subject shows on the picture.
+/// one, while the subject shows on the picture. A host that shows the world through no rig aims
+/// the clearing itself.
 pub(crate) fn aim_clearing(
     mut clearing: ResMut<Clearing>,
     time: Res<Time>,
@@ -73,8 +74,10 @@ pub(crate) fn aim_clearing(
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<Entity, With<WorldCamera>>,
 ) {
+    let (Some(rig), Some(look)) = (rig, look) else {
+        return;
+    };
     let aimed = (|| {
-        let (rig, look) = (rig?, look?);
         let window = window.single().ok()?;
         let camera = camera.single().ok()?;
         let body = framed.0;
