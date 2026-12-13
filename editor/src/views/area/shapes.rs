@@ -40,7 +40,7 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         AreaModule::Script(_) => None,
         AreaModule::CharacterPlace(place) => Some(cell_rect(place.at)),
         AreaModule::Overlook(overlook) => Some(cell_rect(overlook.eye)),
-        AreaModule::Building(building) => Some(cell_rect(building.at)),
+        AreaModule::Building(building) => Some(building.bounds()),
         AreaModule::Liquid(LiquidLaid::Body { at, .. }) => Some(cell_rect(*at)),
         AreaModule::Liquid(
             LiquidLaid::Path { points, .. } | LiquidLaid::Dry { outline: points },
@@ -52,11 +52,7 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         | AreaModule::Way(Way { points, .. }) => Some(Rect::from_points(points.iter().copied())),
         AreaModule::Climb(climb) => Some(Rect::from_points([climb.foot, climb.top])),
         AreaModule::Region(region) => {
-            let mut points = region.border.iter().copied();
-            let first = points.next()?;
-            Some(points.fold(Rect::new(first, Size::zero()), |rect, at| {
-                rect.union(&Rect::new(at, Size::zero()))
-            }))
+            (!region.border.is_empty()).then(|| Rect::from_points(region.border.iter().copied()))
         }
     }
 }

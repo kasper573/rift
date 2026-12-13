@@ -989,8 +989,8 @@ impl Game {
     }
 
     /// Declares an area `size` across whose climate's air is `air`, and the land `name` over it, of
-    /// `design`, as [`Self::land`] declares it, and raises the land over the area as `rift raise`
-    /// does.
+    /// `design`, as [`Self::land`] declares it, and generates the land over the area as
+    /// `rift generate` does.
     pub fn landscape(self, name: &str, size: GroundSize, air: Air, design: Value) -> Game {
         let relief = Relief {
             lowest: Meters(LANDSCAPE_LOWEST),
@@ -1015,11 +1015,11 @@ impl Game {
                 row["made_terrains"] = landscape_beds();
             })
             .land(name, design)
-            .raised(name)
+            .generated(name)
     }
 
     /// Declares the land recipe `name`, of `design`, and has the area `name` name it: the fields
-    /// of a land file with the seed the area raises it from, 1 without, and, where the design
+    /// of a land file with the seed the area generates it from, 1 without, and, where the design
     /// gives none, the rules of where each of its grounds lies. Each of the grounds is a terrain of its own under a picture of its own, and the pond
     /// is its every liquid.
     pub fn land(self, name: &str, design: Value) -> Game {
@@ -1081,14 +1081,14 @@ impl Game {
         self
     }
 
-    /// Raises over the area `name` the land it names, as `rift raise` does.
-    pub fn raised(mut self, name: &str) -> Game {
+    /// Generates over the area `name` the land it names, as `rift generate` does.
+    pub fn generated(mut self, name: &str) -> Game {
         let reader = FolderReader::new(self.registry(), Arc::new(self.folder()));
         let area_path = path("area", name);
         let mut area: AreaDef = reader
             .read(&area_path)
             .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
-        landform::raise_named(&reader, &mut area)
+        landform::generate_named(&reader, &mut area)
             .unwrap_or_else(|why| panic!("{area_path}: {why}"));
         let written = reader
             .write(&area_path, &area)

@@ -107,6 +107,8 @@ pub(super) struct Instances {
     dressed_for: Option<PropDetail>,
     standing: HashMap<u64, Standing>,
     stale: HashSet<u64>,
+    /// The lots set working out over ground that has changed since: they stand stale.
+    retouched: HashSet<u64>,
     doors: Doors,
     /// Counts each time the props standing change.
     props_revision: u64,
@@ -198,6 +200,7 @@ impl Instances {
             dressed_for: None,
             standing: HashMap::default(),
             stale: HashSet::default(),
+            retouched: HashSet::default(),
             doors: Doors::of(content, area),
             props_revision: 0,
             wanted: None,
@@ -316,14 +319,27 @@ impl Instances {
     }
 
     /// Works out anew what stands on the stretches of `ground` in `changed`, sculpted or painted
-    /// anew, what stands there standing until what replaces it does.
+    /// anew, what stands there standing until what replaces it does. A lot being worked out there
+    /// stands all the same once it is, and is worked out again: the ground changes while a brush
+    /// is dragged, and what stands on it follows as fast as it can be worked out.
     pub(super) fn ground_changed(&mut self, ground: Rect<Meters>, changed: &[Rect<Meters>]) {
         let touched = |lot: &Lot| {
             let bounds = lot.bounds(ground);
             changed.iter().any(|stretch| stretch.intersects(&bounds))
         };
-        self.expanding.retain(|_, (lot, _)| !touched(lot));
-        self.expanded.retain(|(_, lot, _)| !touched(lot));
+        let retouched: Vec<u64> = self
+            .expanding
+            .iter()
+            .filter(|(_, (lot, _))| touched(lot))
+            .map(|(key, _)| *key)
+            .chain(
+                self.expanded
+                    .iter()
+                    .filter(|(_, lot, _)| touched(lot))
+                    .map(|(key, ..)| *key),
+            )
+            .collect();
+        self.retouched.extend(retouched);
         self.stale.extend(
             self.standing
                 .iter()
@@ -660,6 +676,7 @@ fn refit(world: &mut World, instances: &mut Instances, root: Entity, room: u32) 
     instances.arena = InstanceArena::new(room);
     instances.standing.clear();
     instances.stale.clear();
+    instances.retouched.clear();
     instances.dressing = Dressing::default();
     instances.dressed_for = None;
     instances.props_revision += 1;
@@ -929,6 +946,7 @@ fn stand_lots(
             lot,
             (extents.clone(), budget),
         );
+        streaming.instances.retouched.remove(&key);
         streaming
             .instances
             .expanding
@@ -1670,7 +1688,7 @@ fn expansion(
             },
             Lot::Copies(chunk, detail) => {
                 let ground = Ground {
-                    laid: area.laid_on(&heights, &paint),
+                    laid: area.laid_on(&heights, &paint, &liquid),
                     bounds: ground,
                 };
                 copies_expanded(&ground, &copies, rows, chunk, (lens, detail), anchor)
@@ -1707,7 +1725,7 @@ fn props_expanded(
         .chain(
             area.stands
                 .shared_props_in(
-                    area.laid_on(heights, paint),
+                    area.laid_on(heights, paint, liquid),
                     &area.strew_clearing,
                     ground,
                     chunk,
@@ -1758,7 +1776,7 @@ fn node_expanded(
     let shown = tree::node_props(
         area,
         filed,
-        area.laid_on(heights, paint),
+        area.laid_on(heights, paint, liquid),
         (ground, node),
         extents,
         thinning,
@@ -2004,7 +2022,11 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 (anchor, shown),
             )
             .expect("the arena had room for the lot before anything else changed in it");
-        instances.stale.remove(&key);
+        if instances.retouched.remove(&key) {
+            instances.stale.insert(key);
+        } else {
+            instances.stale.remove(&key);
+        }
         if matches!(lot, Lot::Node(_)) {
             instances.props_revision += 1;
         }
@@ -2315,6 +2337,7 @@ fn retire(world: &mut World, streaming: &mut Streaming, root: Entity) {
 /// Lets go of what stands at `key` in the arena.
 fn take_away(world: &mut World, instances: &mut Instances, root: Entity, key: u64) {
     instances.stale.remove(&key);
+    instances.retouched.remove(&key);
     if let Some(standing) = instances.standing.remove(&key) {
         instances.dressing.leaves(&standing.drawn);
         if matches!(standing.lot, Lot::Node(_)) {

@@ -900,8 +900,9 @@ pub struct ViewCull {
     /// listings draw anything in it.
     props_seen: HashSet<u32>,
     /// The view the chunks seen were worked out through, but for what it changes from frame to
-    /// frame without changing what it sees.
-    seen_through: Option<CullView>,
+    /// frame without changing what it sees, and how many times the arena's chunks had changed
+    /// then: a chunk placed, shown or let go since changes what the view sees too.
+    seen_through: Option<(CullView, u64)>,
     chunks_seen: u32,
     instances_seen: u32,
     sighting: Sighting,
@@ -947,10 +948,11 @@ impl ViewCull {
         self.props_seen.contains(&prop)
     }
 
-    /// Whether the chunks the view sees are still those it sees through `view`: whether they were
-    /// worked out through a view that sees what it sees.
-    pub fn sees_through(&self, view: &CullView) -> bool {
-        self.seen_through == Some(view.sight())
+    /// Whether the chunks the view sees are still those it sees through `view` of an arena whose
+    /// chunks have changed `changes` times: whether they were worked out through a view that sees
+    /// what it sees, of the chunks the arena holds now.
+    pub fn sees_through(&self, view: &CullView, changes: u64) -> bool {
+        self.seen_through == Some((view.sight(), changes))
     }
 
     /// How many chunks the view sees, and how many instances they hold.
@@ -1073,7 +1075,7 @@ impl ViewCull {
 
     /// Culls the chunks `seen` of the instances `records` holds through `view` this frame, `shown`
     /// holding how far each shows and `anchors` where each chunk's anchor lies from the views'
-    /// origin.
+    /// origin: the chunks of an arena whose chunks have changed `changes` times.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -1084,7 +1086,7 @@ impl ViewCull {
         records: &Buffer,
         shown: &Buffer,
         anchors: &Buffer,
-        seen: SeenChunks,
+        (seen, changes): (SeenChunks, u64),
         view: CullView,
     ) {
         if u64::from(seen.listed) * DRAWN_BYTES > self.drawn.size() {
@@ -1096,7 +1098,7 @@ impl ViewCull {
             self.sighting = Sighting::new();
         }
         self.props_seen = seen.props;
-        self.seen_through = Some(view.sight());
+        self.seen_through = Some((view.sight(), changes));
         self.chunks_seen = seen.spans.len() as u32;
         self.instances_seen = seen.instances;
         let chunks = if seen.spans.is_empty() {
@@ -1543,14 +1545,22 @@ pub(super) fn prepare_culls(
                 .views
                 .entry(view.retained_view_entity)
                 .or_insert_with(|| ViewCull::new(&device, table));
-            if view_cull.sees_through(&culled) {
+            if view_cull.sees_through(&culled, arena.changes) {
                 view_cull.refresh(
                     &device, &queue, &kernel, table, records, shares, anchors, culled,
                 );
             } else {
                 let seen = seen_chunks(&arena.chunks, &table.table, frustum, &culled, origin);
                 view_cull.update(
-                    &device, &queue, &kernel, table, records, shares, anchors, seen, culled,
+                    &device,
+                    &queue,
+                    &kernel,
+                    table,
+                    records,
+                    shares,
+                    anchors,
+                    (seen, arena.changes),
+                    culled,
                 );
             }
             if let Some(counts) = &counts {

@@ -73,11 +73,31 @@ impl LaidOn<'_> {
 pub struct LaidWork {
     /// What the engine builds, where it stands.
     pub pieces: Vec<BuiltPiece>,
-    /// The props stood, each cut by an opening where it is cut to fit.
-    pub props: Vec<(PropPlacement, Option<Opening>)>,
+    /// The props stood.
+    pub props: Vec<LaidProp>,
     /// Outlines no body on foot stands within.
     pub blocks: Vec<Vec<Pos<Meters>>>,
     pub faults: Vec<LaidFault>,
+}
+
+/// A prop stood by something laid: cut by an opening where it is cut to fit, and taking up the
+/// ground of its footprint unless it is a piece of a wall, which keeps bodies off as the wall's
+/// kind says.
+pub struct LaidProp {
+    pub placed: PropPlacement,
+    pub cut: Option<Opening>,
+    pub takes_ground: bool,
+}
+
+impl LaidProp {
+    /// `placed`, whole and taking up its ground.
+    pub fn standing(placed: PropPlacement) -> LaidProp {
+        LaidProp {
+            placed,
+            cut: None,
+            takes_ground: true,
+        }
+    }
 }
 
 /// What is wrong with something laid: the field of its module at fault, and what the rule is.
@@ -994,16 +1014,13 @@ pub fn stand_along(
                 let mut along = every.0 / 2.0;
                 while along < measured.length() {
                     let (at, way) = measured.at(along);
-                    work.props.push((
-                        PropPlacement {
-                            prop: *prop,
-                            at,
-                            yaw: yaw_along(way),
-                            scale: 1.0,
-                            rise: foot(at).map_or(Meters(0.0), |foot| on.rise_to(at, foot)),
-                        },
-                        None,
-                    ));
+                    work.props.push(LaidProp::standing(PropPlacement {
+                        prop: *prop,
+                        at,
+                        yaw: yaw_along(way),
+                        scale: 1.0,
+                        rise: foot(at).map_or(Meters(0.0), |foot| on.rise_to(at, foot)),
+                    }));
                     along += every.0;
                 }
             }
@@ -1051,8 +1068,8 @@ pub fn stand_pieces(
                 through: DVec3::Z,
                 deep: CUT_REACH,
             });
-            work.props.push((
-                PropPlacement {
+            work.props.push(LaidProp {
+                placed: PropPlacement {
                     prop: pieces.piece,
                     at,
                     yaw: yaw_along(way),
@@ -1060,7 +1077,8 @@ pub fn stand_pieces(
                     rise: rise(at),
                 },
                 cut,
-            ));
+                takes_ground: false,
+            });
             start += pieces.every.0;
         }
     }
@@ -1072,16 +1090,17 @@ pub fn stand_pieces(
             Some(next) => *next - *at,
             None => *at - line[index.saturating_sub(1)],
         };
-        work.props.push((
-            PropPlacement {
+        work.props.push(LaidProp {
+            placed: PropPlacement {
                 prop: post,
                 at: *at,
                 yaw: yaw_along(way),
                 scale: 1.0,
                 rise: rise(*at),
             },
-            None,
-        ));
+            cut: None,
+            takes_ground: false,
+        });
     }
 }
 

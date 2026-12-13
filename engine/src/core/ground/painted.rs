@@ -77,7 +77,7 @@ pub fn painted_over(paint: &PaintMap, laid: Vec<LaidPaint>) -> PaintMap {
     }
     let tiles: Vec<(TileKey, Option<WorkedFrom>)> = reached
         .into_iter()
-        .map(|(key, hasher)| (key, Some(*hasher.finalize().as_bytes())))
+        .map(|(key, hasher)| (key, Some(WorkedFrom::told(&hasher, true))))
         .collect();
     paint.worked(tiles, worker)
 }

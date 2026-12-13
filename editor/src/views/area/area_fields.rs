@@ -1,5 +1,5 @@
 //! The area's own fields, shown in the inspector while nothing is selected and no kind is
-//! armed: its name, the climate and the lighting it names, the land it is raised from, and
+//! armed: its name, the climate and the lighting it names, the land it is generated from, and
 //! under More the ground it lies on and the terrains its paint lays.
 
 use std::hash::{BuildHasher, RandomState};
@@ -12,7 +12,6 @@ use engine::systems::region::naming::LandNamesDef;
 use ui::egui::{self, Color32, Ui};
 use ui::{controls, form, paint, panel, sheet, theme};
 
-use super::land::LandWorkKind;
 use super::nodes::SceneBundle;
 use crate::app::Editor;
 use crate::forms::{self, FormChange, FormCx};
@@ -21,10 +20,6 @@ use crate::{picker, row_form};
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let view = editor.views.area.view(view_key);
     let bundle = view.bundle.clone();
-    let working = view
-        .land_work
-        .as_ref()
-        .map(|work| (work.kind, work.began.elapsed().as_secs_f32()));
     if engine::core::content::table_of(&bundle) != Some(AreaDef::TABLE) {
         form::nothing_selected(
             ui,
@@ -37,11 +32,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         ui.label(theme::muted("This area doesn't load; Output says why.").size(12.5));
         return;
     };
-    let took = editor.settings.raises_took.get(&bundle).copied();
+    let took = editor.settings.generating_took.get(&bundle).copied();
     let mut edited = (*area).clone();
     let mut actions = Vec::new();
     let mut changed = FormChange::default();
-    let (mut raise, mut name, mut cancel) = (false, false, false);
+    let (mut generate, mut name) = (false, false);
     {
         let Editor {
             project,
@@ -89,35 +84,23 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
                             changed = FormChange::at("/land/seed");
                         }
                     });
-                    match working {
-                        Some((kind, elapsed)) => {
-                            ui.horizontal(|ui| {
-                                ui.label(theme::muted(work_said(kind, elapsed, took)));
-                                cancel = controls::button(ui, "Cancel").clicked();
-                            });
+                    ui.horizontal(|ui| {
+                        generate = controls::button(ui, "Generate land").clicked();
+                        if let Some(took) = took {
+                            ui.label(theme::muted(format!("about {} s", took.ceil())).size(12.5));
                         }
-                        None => {
-                            ui.horizontal(|ui| {
-                                raise = controls::button(ui, "Raise the land").clicked();
-                                if let Some(took) = took {
-                                    ui.label(
-                                        theme::muted(format!("about {} s", took.ceil())).size(12.5),
-                                    );
-                                }
-                            });
-                            form::hint(
-                                ui,
-                                "Raising lays the ground, its liquids and its life anew from the \
-                                 recipe and the seed, as one step to undo.",
-                            );
-                        }
-                    }
+                    });
+                    form::hint(
+                        ui,
+                        "Generating lays the ground, its liquids and its life anew from the recipe \
+                         and the seed, as one step to undo.",
+                    );
                 }
                 None => form::hint(
                     ui,
                     &format!(
                         "No land recipe is named: arm a {} on the Land shelf and click the stage \
-                         to raise the land it makes.",
+                         to generate the land it makes.",
                         LandDef::TABLE
                     ),
                 ),
@@ -129,15 +112,13 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
                             changed = FormChange::at("/names");
                         }
                     });
-                    if working.is_none() {
-                        name = controls::button(ui, "Name the land").clicked();
-                        form::hint(
-                            ui,
-                            "Naming draws the regions the file lays out from the land as it \
-                             lies now, in place of those drawn before, as one step to undo. A \
-                             region moved out of their folder is yours, and is left as it is.",
-                        );
-                    }
+                    name = controls::button(ui, "Name the land").clicked();
+                    form::hint(
+                        ui,
+                        "Naming draws the regions the file lays out from the land as it lies \
+                         now, in place of those drawn before, as one step to undo. A region \
+                         moved out of their folder is yours, and is left as it is.",
+                    );
                 }
                 None => form::hint(
                     ui,
@@ -200,27 +181,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     if let Some(label) = changed.label(&bundle) {
         editor.write_fields(&label, &bundle, SceneBundle::Area(Arc::new(edited)));
     }
-    if cancel && let Some(work) = &editor.views.area.view(view_key).land_work {
-        work.cancel();
-    }
-    if raise {
-        super::land::raise_view(editor, view_key);
+    if generate {
+        super::land::generate_view(editor, view_key);
     }
     if name {
         super::land::name_view(editor, view_key);
-    }
-}
-
-/// How far work on the land has come, a raise against how long the last one of the area took.
-fn work_said(kind: LandWorkKind, elapsed: f32, took: Option<f32>) -> String {
-    match took {
-        Some(took) if kind == LandWorkKind::Raise && took > elapsed => format!(
-            "{} · {} s of about {} s",
-            kind.says(),
-            elapsed.floor(),
-            took.ceil()
-        ),
-        _ => format!("{} · {} s", kind.says(), elapsed.floor()),
     }
 }
 

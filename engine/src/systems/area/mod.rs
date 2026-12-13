@@ -504,6 +504,23 @@ impl AreaDef {
         self.size.meters()
     }
 
+    /// The ground an area built of this one is played on with `modules` laid on it, as its
+    /// scenery stands on it: what the editor shows of a ground it shapes before it is written.
+    pub fn played_ground<'a>(
+        &self,
+        content: &Content,
+        modules: impl IntoIterator<Item = &'a AreaModule>,
+    ) -> PlayedGround {
+        let ground = self.ground(content, modules);
+        PlayedGround {
+            heights: ground.heights,
+            paint: ground.paint,
+            liquid: ground.liquid,
+            liquid_map: ground.liquid_map,
+            liquids: ground.liquids,
+        }
+    }
+
     /// The area's ground as it is played: what its files hold with what its scene's `modules`
     /// lay on it worked in, the ground they shape first and then the liquid they lay.
     fn ground<'a>(
@@ -1334,7 +1351,7 @@ pub struct Area {
 impl Area {
     /// Its paint as it lies on its heights under its air: what reads which terrain lies where.
     pub fn laid(&self) -> LaidGround<'_> {
-        self.laid_on(&self.heights, &self.paint)
+        self.laid_on(&self.heights, &self.paint, &self.liquid)
     }
 
     /// The props the area's stands grow in `chunk`, each with the share its site draws.
@@ -1354,14 +1371,19 @@ impl Area {
         grown
     }
 
-    /// `paint` as it lies on `heights` under the area's air: the area's ground as a stroke being
-    /// laid on it changes it.
-    pub fn laid_on<'a>(&'a self, heights: &'a Heightfield, paint: &'a PaintMap) -> LaidGround<'a> {
+    /// `paint` as it lies on `heights` under `liquid` and the area's air: the area's ground as a
+    /// stroke being laid on it changes it.
+    pub fn laid_on<'a>(
+        &'a self,
+        heights: &'a Heightfield,
+        paint: &'a PaintMap,
+        liquid: &'a LiquidSurface,
+    ) -> LaidGround<'a> {
         LaidGround {
             paint,
             heights,
             warmth: &self.warmth,
-            liquid: &self.liquid,
+            liquid,
             made: &self.made_terrains,
         }
     }
@@ -2509,6 +2531,51 @@ fn check_liquids(
     }
 }
 
+/// An area's ground as it is played: its heights, the terrains painted over it, the surface of
+/// its liquid, and which of `liquids` lies where, with what its scene lays worked in.
+#[derive(Clone)]
+pub struct PlayedGround {
+    pub heights: Heightfield,
+    pub paint: PaintMap,
+    pub liquid: LiquidSurface,
+    pub liquid_map: LiquidMap,
+    pub liquids: Vec<LiquidId>,
+}
+
+impl PlayedGround {
+    /// This ground, each of its grids that says just what `before`'s does being `before`'s,
+    /// with all that one has worked out and read already.
+    pub fn keeping(self, before: &PlayedGround) -> PlayedGround {
+        PlayedGround {
+            heights: kept(self.heights, &before.heights),
+            paint: kept(self.paint, &before.paint),
+            liquid: kept(self.liquid, &before.liquid),
+            liquid_map: kept(self.liquid_map, &before.liquid_map),
+            liquids: self.liquids,
+        }
+    }
+
+    /// The ground `area` is played on.
+    pub fn of(area: &Area) -> PlayedGround {
+        PlayedGround {
+            heights: area.heights.clone(),
+            paint: area.paint.clone(),
+            liquid: area.liquid.clone(),
+            liquid_map: area.liquid_map.clone(),
+            liquids: area.liquids.clone(),
+        }
+    }
+}
+
+/// `now`, or `before` where it says just what `now` does.
+fn kept<T: GroundValue>(now: GroundGrid<T>, before: &GroundGrid<T>) -> GroundGrid<T> {
+    if now.says_as(before) {
+        before.clone()
+    } else {
+        now
+    }
+}
+
 /// The ground an area is built on: what its config and parts say before any module stands on it.
 pub(super) struct Ground {
     size: GroundSize,
@@ -2732,6 +2799,7 @@ fn build_area(
     let mut laid_faults = std::mem::take(&mut decks.faults);
     // The props cut to fit where they are laid, each by its place among the prop sources.
     let mut cut_to_fit: Vec<(u32, PropId, Opening)> = Vec::new();
+    let mut groundless: HashSet<u32> = HashSet::new();
     let mut nth_way = 0;
     let mut over_ground = storey::StoreysLaid {
         footsteps: std::mem::take(&mut decks.floor_steps),
@@ -2758,11 +2826,14 @@ fn build_area(
             prop_origins.push(placed.origin.clone());
             brought_by.push(index as u32);
             built.extend(work.pieces.into_iter().map(|piece| (source, piece)));
-            for (prop, cut) in work.props {
-                if let Some(cut) = cut {
-                    cut_to_fit.push((prop_sources.len() as u32, prop.prop, cut));
+            for laid in work.props {
+                if let Some(cut) = laid.cut {
+                    cut_to_fit.push((prop_sources.len() as u32, laid.placed.prop, cut));
                 }
-                prop_sources.push(AreaModule::Prop(prop));
+                if !laid.takes_ground {
+                    groundless.insert(prop_sources.len() as u32);
+                }
+                prop_sources.push(AreaModule::Prop(laid.placed));
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
             }
@@ -2884,6 +2955,7 @@ fn build_area(
         content,
         sourced_props
             .iter()
+            .filter(|(source, _)| !groundless.contains(source))
             .map(|(source, placed)| (Some(*source), *placed))
             .chain(stood.iter().map(|placed| (None, placed))),
         &carvings,

@@ -68,7 +68,7 @@ fn groundwork_grades_the_ground_along_a_path_and_levels_it_inside_an_outline() {
         "the step is filled under it by as much as it is cut over it: {under} m and {over} m"
     );
 
-    let square = |from: f64, to: f64, height: f64| Groundwork::Level {
+    let level = |from: f64, to: f64, height: f64, drops: bool| Groundwork::Level {
         outline: vec![
             Pos::new(from, 8.0),
             Pos::new(to, 8.0),
@@ -77,8 +77,9 @@ fn groundwork_grades_the_ground_along_a_path_and_levels_it_inside_an_outline() {
         ],
         height: Meters(height),
         skirt: Meters(2.0),
-        drops: false,
+        drops,
     };
+    let square = |from: f64, to: f64, height: f64| level(from, to, height, false);
     let levelled = Groundworks::over(&files, &[square(8.0, 24.0, 1.0), square(16.0, 30.0, 2.0)])
         .expect("groundwork to work in")
         .heights();
@@ -86,5 +87,15 @@ fn groundwork_grades_the_ground_along_a_path_and_levels_it_inside_an_outline() {
         [12.0, 20.0, 28.0].map(|x| levelled.height_at(Pos::new(x, 16.0))),
         [Meters(1.0), Meters(2.0), Meters(2.0)],
         "each level holds its own ground, and the one laid later the ground both reach"
+    );
+    let raised = Groundworks::over(&files, &[level(8.0, 24.0, 2.0, true)])
+        .expect("groundwork to work in")
+        .heights();
+    assert_eq!(
+        [(8.0, 16.0), (24.0, 16.0), (16.0, 8.0), (16.0, 24.0)]
+            .map(|(x, y)| raised.height_at(Pos::new(x, y))),
+        [Meters(2.0); 4],
+        "the ground on the outline of a level over lower ground lies at its height, on every \
+         side alike"
     );
 }

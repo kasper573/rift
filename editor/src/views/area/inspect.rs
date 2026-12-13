@@ -504,6 +504,7 @@ fn module_inspector(
             &path,
         ));
     }
+    let scene = inspected.scene;
     let Some(module) = inspected.module_mut(node) else {
         return false;
     };
@@ -538,6 +539,21 @@ fn module_inspector(
                 .is_some_and(|lighting| lighting.sky.is_air())
         });
         changed |= module_fields(ui, cx, &mut module.module, &path, under_air);
+        if let AreaModule::Region(region) = &mut module.module {
+            // A region has a key exactly when it has a name, and its form asks for the name
+            // alone.
+            region.key = match (&region.name, region.key.take()) {
+                (Some(_), key) => key.or_else(|| super::lay::region_key(&region.border)),
+                (None, _) => None,
+            };
+            if region.key.is_some() && region.within.is_none() {
+                let modules = nodes::modules(scene);
+                region.within = super::lay::region_around(
+                    modules.iter().map(|module| module.module()),
+                    &region.border,
+                );
+            }
+        }
         if let (AreaModule::Fog(bank), Some(area)) = (&module.module, &area) {
             let built = cx.content.as_ref().and_then(|content| {
                 content

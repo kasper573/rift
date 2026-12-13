@@ -16,10 +16,10 @@ use engine::core::ground::{
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::AreaDef;
+use engine::systems::area::{AreaDef, PlayedGround};
 use engine::systems::liquid::LiquidId;
 
-use super::brush::{GroundReads, Stroke, StrokeKind, liquid_index, next_revision};
+use super::brush::{GroundReads, PlayedOn, Stroke, StrokeKind, liquid_index, next_revision};
 
 /// How many tiles of ground a flood reaches out from the one it starts on, each way.
 pub const FLOOD_REACH_TILES: u32 = 8;
@@ -196,7 +196,7 @@ pub struct Flood {
     whole: bool,
     /// Where it goes on spreading from, while no run has it.
     front: Option<Box<Front>>,
-    running: Option<Task<Box<Front>>>,
+    running: Option<Task<(Box<Front>, Option<PlayedGround>)>>,
 }
 
 impl Flood {
@@ -205,12 +205,14 @@ impl Flood {
     pub fn begin(
         work: &Work,
         area: &AreaDef,
+        on: Arc<PlayedOn>,
         at: Pos<Meters>,
         liquid: LiquidId,
         level: Meters,
     ) -> Result<Flood, FloodRefused> {
         let what = StrokeKind::Flood { liquid };
-        let mut stroke = Stroke::begin(work, area, what).ok_or(FloodRefused::NoRoomForALiquid)?;
+        let mut stroke =
+            Stroke::begin(work, area, on, what).ok_or(FloodRefused::NoRoomForALiquid)?;
         let index =
             liquid_index(&mut stroke.liquids, liquid).ok_or(FloodRefused::NoRoomForALiquid)?;
         let from = stroke.heights.sample_near(at);
@@ -295,11 +297,11 @@ impl Flood {
     /// flood stands whole, with nothing left to flood.
     pub fn spread(&mut self) -> bool {
         if let Some(running) = &mut self.running {
-            let Some(front) = check_ready(running) else {
+            let Some((front, shown)) = check_ready(running) else {
                 return false;
             };
             self.running = None;
-            self.take_in(front);
+            self.take_in(front, shown);
         }
         if self.whole {
             return true;
@@ -307,15 +309,22 @@ impl Flood {
         let Some(mut front) = self.front.take() else {
             return false;
         };
+        let mut laid = self.stroke.laid();
         self.running = Some(self.stroke.work.spawn(&FLOODING, async move {
             let until = Instant::now() + A_RUN;
             front.spread(|| Instant::now() < until);
-            front
+            laid.liquid = front.liquid.clone();
+            laid.liquid_map = front.liquid_map.clone();
+            let shown = laid.played();
+            (front, shown)
         }));
         false
     }
 
-    fn take_in(&mut self, front: Box<Front>) {
+    fn take_in(&mut self, front: Box<Front>, shown: Option<PlayedGround>) {
+        if let Some(shown) = shown {
+            self.stroke.shown = Arc::new(shown);
+        }
         self.stroke.liquid = front.liquid.clone();
         self.stroke.liquid_map = front.liquid_map.clone();
         self.stroke.revision = next_revision();

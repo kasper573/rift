@@ -359,8 +359,12 @@ pub struct FloorDef {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FloorLook {
     /// The ground itself, levelled and laid with a terrain: a terrace, a market place, the
-    /// earth floor of a barn.
-    Ground { terrain: TerrainId },
+    /// earth floor of a barn. Without a terrain it keeps what is painted on the ground it
+    /// levels: a terrace whose lanes and worn patches are painted on it.
+    Ground {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        terrain: Option<TerrainId>,
+    },
     /// A slab `thick` deep, drawn in a material above and below, its picture repeating every
     /// `tile`, sounding underfoot as `surface` does. Laid on an area it stands over whatever
     /// lies under it, on its `posts` where it has any: a pier, a deck. On the ground's storey
@@ -438,7 +442,7 @@ impl FloorLook {
     /// The terrain the ground under the floor is laid with on the ground's storey.
     pub fn ground(&self) -> Option<TerrainId> {
         match self {
-            FloorLook::Ground { terrain } => Some(*terrain),
+            FloorLook::Ground { terrain } => *terrain,
             FloorLook::Slab { ground, .. } => *ground,
         }
     }

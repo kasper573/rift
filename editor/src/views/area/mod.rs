@@ -178,8 +178,6 @@ pub struct AreaViewState {
     /// The point picked of the line selected alone, which the delete key takes away.
     pub picked_point: Option<usize>,
     pub catalogue: catalogue::Catalogue,
-    /// The land of the area being raised beside the work.
-    pub land_work: Option<land::LandWork>,
     pub overlays: HashSet<AreaOverlay>,
     pub drag: Option<AreaDrag>,
     /// What the last press on the stage found under the pointer, for the drag it may start.
@@ -195,6 +193,9 @@ pub struct AreaViewState {
     pub held_strokes: VecDeque<HeldStroke>,
     /// A stroke whose files are being written, shown until they are.
     pub committing: Option<Stroke>,
+    /// The ground of the last stroke written, shown until the load that reads it lands, so the
+    /// ground never falls back to what the load before it read.
+    pub written: Option<StrokeTerrain>,
     pub liquid: liquid::FloodGhost,
     pub listener: Option<Pos<Meters>>,
     pub paste: Option<PasteGhost>,
@@ -255,7 +256,6 @@ impl AreaViewState {
     pub fn laying(&self) -> bool {
         self.stroke.as_ref().is_some_and(Stroke::ended)
             || self.held_strokes.iter().any(HeldStroke::ended)
-            || self.land_work.is_some()
     }
 
     fn new(bundle: &str) -> AreaViewState {
@@ -489,7 +489,6 @@ pub fn bottom(editor: &mut Editor, ui: &mut Ui, view_key: &str, tab: BottomTab) 
 }
 
 fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    land::poll(editor, view_key);
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
         let bundle = editor.views.area.view(view_key).bundle.clone();
         let reading = editor
@@ -868,7 +867,7 @@ fn shown_stage(
         pointer: frame.pointer_ground,
         spots: shown::asked_spots(ctx)
             .into_iter()
-            .map(|spot| Some(frame.canvas.to_screen(spot)).filter(|at| rect.contains(*at)))
+            .map(|spot| Some(frame.canvas.to_screen_read(spot)).filter(|at| rect.contains(*at)))
             .collect(),
         drawing: shown_drawing(editor, ctx, view_key, frame),
     }
@@ -930,29 +929,17 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
     ];
     let (cast, stood) = cast(editor, view_key, frame);
     let ghost = tools::ghost(editor, view_key, frame);
+    if !frame.behind && !ground_edited(editor, &frame.bundle) {
+        editor.views.area.view_mut(view_key).written = None;
+    }
     let view = editor.views.area.view(view_key);
     let stroke = view
         .stroke
         .as_ref()
         .or(view.committing.as_ref())
         .or(view.liquid.flood.as_ref().map(|flood| &flood.stroke))
-        .map(|stroke| StrokeTerrain {
-            revision: stroke.revision,
-            heights: stroke.heights.clone(),
-            paint: stroke.paint.clone(),
-            liquid: stroke.liquid.clone(),
-            liquid_map: stroke.liquid_map.clone(),
-            liquids: stroke
-                .liquids
-                .iter()
-                .filter_map(|&liquid| frame.reader.path_of(liquid).map(str::to_owned))
-                .collect(),
-        })
-        .or_else(|| {
-            ground_edited(editor, &frame.bundle)
-                .then(|| frame.edited_terrain())
-                .flatten()
-        });
+        .map(Stroke::terrain)
+        .or_else(|| view.written.clone());
     let bare_bed = view.bare_bed;
     let camera = view.camera;
     let lifted = view.inside.as_deref().and_then(|inside| {
@@ -1812,31 +1799,6 @@ impl AreaSnapshot {
         &self.picture.area
     }
 
-    /// The terrain of the area as the editor holds it, edits not yet loaded among it: what the
-    /// view shows of an area between a stroke and the load that follows it, so the ground never
-    /// falls back to what the last load read. None for a scene that isn't an area, or one whose
-    /// ground is another size than the one loaded.
-    fn edited_terrain(&self) -> Option<StrokeTerrain> {
-        let nodes::SceneBundle::Area(def) = self.doc.bundle() else {
-            return None;
-        };
-        if def.heights.size() != self.picture.area.heights.size() {
-            return None;
-        }
-        Some(StrokeTerrain {
-            revision: self.made,
-            heights: Arc::new(def.heights.clone()),
-            paint: Arc::new(def.paint.clone()),
-            liquid: Arc::new(def.liquid.clone()),
-            liquid_map: Arc::new(def.liquid_map.clone()),
-            liquids: def
-                .liquids
-                .iter()
-                .filter_map(|&liquid| self.reader.path_of(liquid).map(str::to_owned))
-                .collect(),
-        })
-    }
-
     /// The area this is the view of, when it is one.
     pub fn area_id(&self) -> Option<AreaId> {
         match self.pictured {
@@ -2461,6 +2423,15 @@ impl AreaFrame<'_> {
             Some(place) => (place.at, place.yaw),
             None => (Pos::new(0.0, 0.0), Degrees::default()),
         }
+    }
+
+    /// The ground under where the button went down that began the drag starting now: a drag is
+    /// known only once the pointer has moved some way from there, and it begins where it was
+    /// pressed, not where it is known.
+    pub(crate) fn press_ground(&self, ui: &Ui) -> Option<Pos<Meters>> {
+        ui.input(|i| i.pointer.press_origin())
+            .and_then(|at| self.canvas.to_ground(at))
+            .or_else(|| self.drag_ground())
     }
 
     /// The ground under the pointer, or under where a drag began when the pointer has left the

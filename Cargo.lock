@@ -3538,6 +3538,7 @@ dependencies = [
  "clap",
  "dirs",
  "engine",
+ "geo",
  "gltf",
  "image",
  "imbl",
@@ -3799,6 +3800,7 @@ dependencies = [
  "polylabel",
  "postcard",
  "quick_cache",
+ "radix-heap",
  "rayon",
  "renet2",
  "renet2_netcode",
@@ -8189,6 +8191,12 @@ name = "radium"
 version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
+
+[[package]]
+name = "radix-heap"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59ffec9df464013295b499298811e6a3de31bf8128092135826517db12dee601"
 
 [[package]]
 name = "radsort"

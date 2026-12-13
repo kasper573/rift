@@ -5,11 +5,11 @@ mod check;
 mod dialogue;
 mod fit;
 mod folder;
+mod generate;
 mod headless;
 mod loadtest;
 mod play;
 mod profile;
-mod raise;
 mod records;
 mod regions;
 mod render;
@@ -64,10 +64,10 @@ enum Command {
         #[arg(long)]
         tall: Option<f64>,
     },
-    /// Raises over each AREA of GAME, named by its path in the game folder, the land it names:
+    /// Generates over each AREA of GAME, named by its path in the game folder, the land it names:
     /// writes the area's ground where the area says nothing finer, as its land recipe lays it out
     /// from the area's seed.
-    Raise {
+    Generate {
         game: PathBuf,
         #[arg(required = true)]
         areas: Vec<String>,
@@ -244,7 +244,7 @@ fn main() {
         Command::Check { game, timings } => check::run(&game, timings.as_deref()),
         Command::Format { game } => check::format(&game),
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
-        Command::Raise { game, areas } => raise::run(&game, &areas),
+        Command::Generate { game, areas } => generate::run(&game, &areas),
         Command::Regions { game, area, stills } => regions::run(&game, &area, stills.as_deref()),
         Command::Ask { game } => ask::run(&game),
         Command::Render(Render::Area {

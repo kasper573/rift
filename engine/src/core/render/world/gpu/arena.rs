@@ -89,14 +89,18 @@ impl SyncComponent<RenderApp> for PropArena {
 }
 
 impl ExtractComponent<RenderApp> for PropArena {
-    type QueryData = (&'static PropArena, Option<&'static RenderLayers>);
+    type QueryData = (
+        &'static PropArena,
+        Option<&'static RenderLayers>,
+        &'static InheritedVisibility,
+    );
     type QueryFilter = ();
     type Out = ExtractedPropArena;
 
     fn extract_component(
-        (arena, layers): QueryItem<'_, '_, Self::QueryData>,
+        (arena, layers, visible): QueryItem<'_, '_, Self::QueryData>,
     ) -> Option<ExtractedPropArena> {
-        Some(ExtractedPropArena {
+        visible.get().then(|| ExtractedPropArena {
             layers: layers.cloned().unwrap_or_default(),
             floor: arena.floor,
         })

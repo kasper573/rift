@@ -398,7 +398,7 @@ fn culled_of(
             instances_buffer,
             shown.buffer().expect("the shares shown written"),
             &anchors,
-            seen_chunks(&chunks, &table, &everywhere, &view, ORIGIN),
+            (seen_chunks(&chunks, &table, &everywhere, &view, ORIGIN), 0),
             view,
         );
         let mut encoder = device.create_command_encoder(&default());
@@ -518,7 +518,10 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         instances,
         shown.buffer().expect("the shares shown written"),
         &anchors,
-        seen_chunks(chunks, table, &everywhere, &overview, ORIGIN),
+        (
+            seen_chunks(chunks, table, &everywhere, &overview, ORIGIN),
+            0,
+        ),
         overview,
     );
     let mut encoder = device.create_command_encoder(&default());
@@ -532,7 +535,7 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         instances,
         shown.buffer().expect("the shares shown written"),
         &anchors,
-        seen,
+        (seen, 0),
         match clears {
             Clears::Fading => view.clearing(subject, STEP),
             Clears::Everything => view.clearing_everything(subject, clears.span(), STEP),
@@ -1128,7 +1131,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
         slab.buffer().expect("the instances written"),
         shown.buffer().expect("the shares shown written"),
         &anchors,
-        seen,
+        (seen, 0),
         view,
     );
     let mut encoder = device.create_command_encoder(&default());
@@ -1225,7 +1228,7 @@ fn the_gpu_hands_a_prop_from_its_model_to_its_impostor_across_the_band() {
             slab.buffer().expect("the instances written"),
             shown.buffer().expect("the shares shown written"),
             &anchors,
-            seen,
+            (seen, 0),
             view.handing_over_at(2.0 * IMPOSTOR_PIXELS, focus),
         );
         let mut encoder = device.create_command_encoder(&default());
@@ -1369,7 +1372,7 @@ fn a_lights_view_leaves_out_the_casters_whose_shadows_fall_short_of_it() {
             slab.buffer().expect("the instances written"),
             shown.buffer().expect("the shares shown written"),
             &anchors,
-            seen,
+            (seen, 0),
             view,
         );
         let mut encoder = device.create_command_encoder(&default());
@@ -1591,7 +1594,7 @@ fn the_lit_passes_leave_out_what_the_prepass_depth_hides() {
             slab.buffer().expect("the instances written"),
             shown.buffer().expect("the shares shown written"),
             &anchors,
-            seen.clone(),
+            (seen.clone(), 0),
             view,
         );
         culled.occlude_with(

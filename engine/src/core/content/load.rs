@@ -702,6 +702,12 @@ pub trait ContentFolder: Send + Sync {
     /// folder knows it, else its size and the time it last changed. None where there is no such
     /// file.
     fn version(&self, file: &str) -> Option<FileVersion>;
+
+    /// Whether the version of `file` tells it apart only while what the program holds in memory
+    /// stays as it is, so nothing worked out from it is kept for another program to read.
+    fn held_in_memory(&self, _file: &str) -> bool {
+        false
+    }
 }
 
 /// What tells one version of a file from every other, as its folder tells it.

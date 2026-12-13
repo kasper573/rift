@@ -278,7 +278,7 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     };
     let mut laid = None;
     if response.drag_started_by(primary)
-        && let Some(ground) = frame.drag_ground()
+        && let Some(ground) = frame.press_ground(ui)
     {
         drawing.press = Some(at(ground));
         drawing.stroke = vec![at(ground)];

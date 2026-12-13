@@ -18,16 +18,25 @@ const RISES: f64 = 0.1;
 /// that lay lower beside it is left as it lay, the floor's wall built down to it and what its
 /// kind stands along a drop standing there; ground that lay higher comes back over its skirt.
 /// A slab lays the terrain it names for the ground under it, and leaves the ground as it is
-/// where it names none.
+/// where it names none; so does a floor of ground, which still levels it. A deck laid against the floor's edge at its height is walked onto from
+/// it, on whichever side it lies.
 #[test]
 fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_ground_lies_lower() {
     let (west, east, north, south, height) = (16.0, 28.0, 10.0, 22.0, 2.2);
-    let content = yard(json!([{
-        "type": "floor",
-        "floor": path("floor", "terrace"),
-        "outline": outline(west, north, east, south),
-        "height": height,
-    }]))
+    let content = yard(json!([
+        {
+            "type": "floor",
+            "floor": path("floor", "terrace"),
+            "outline": outline(west, north, east, south),
+            "height": height,
+        },
+        {
+            "type": "floor",
+            "floor": path("floor", "pier"),
+            "outline": outline(west - 6.0, north + 1.0, west, north + 4.0),
+            "height": height,
+        },
+    ]))
     .ground("yard", &sloped())
     .load();
     let slabbed = yard(json!([
@@ -41,6 +50,12 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
             "type": "floor",
             "floor": path("floor", "pier"),
             "outline": outline(36.0, 2.0, 40.0, 6.0),
+            "height": 5.0,
+        },
+        {
+            "type": "floor",
+            "floor": path("floor", "bare"),
+            "outline": outline(36.0, 12.0, 40.0, 16.0),
             "height": 5.0,
         },
     ]))
@@ -93,6 +108,10 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
         walk.connects(Pos::new(22.0, 16.0), Pos::new(40.0, 16.0)),
         "the floor is walked onto from where the ground meets it"
     );
+    assert!(
+        walk.connects(Pos::new(22.0, 16.0), Pos::new(west - 5.0, north + 2.5)),
+        "and the pier from the floor, across the edge it meets"
+    );
 
     let slabs = standing(&slabbed);
     assert_eq!(
@@ -102,6 +121,14 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
         ),
         (path("terrain", "setts"), path("terrain", TURF)),
         "a slab lays the terrain it names for the ground under it, and none without"
+    );
+    assert_eq!(
+        (
+            slabs.heights.height_at(Pos::new(38.0, 14.0)).0,
+            terrain_at(&slabbed, slabs, 38.0, 14.0)
+        ),
+        (5.0, path("terrain", TURF)),
+        "a floor of ground naming no terrain levels the ground and keeps what is painted on it"
     );
 }
 
@@ -191,6 +218,7 @@ fn a_wall_stands_along_its_line_and_stops_whom_its_kind_says() {
         run("fence", (6.0, 8.0), (40.0, 8.0)),
         run("kerb", (6.0, 16.0), (40.0, 16.0)),
         run("rail", (10.0, 24.0), (17.0, 24.0)),
+        run("kerb_stones", (20.0, 24.0), (30.0, 24.0)),
     ]))
     .ground("yard", &sloped())
     .load();
@@ -220,8 +248,8 @@ fn a_wall_stands_along_its_line_and_stops_whom_its_kind_says() {
         "a wall that stops nobody is walked over"
     );
     assert!(
-        !walk.walkable(Pos::new(13.0, 24.0)),
-        "a wall of pieces stops as its kind says too"
+        !walk.walkable(Pos::new(13.0, 24.0)) && walk.walkable(Pos::new(25.0, 24.0)),
+        "a wall of pieces stops as its kind says too, whatever ground its pieces take alone"
     );
 
     let piece = path("prop", "rail");
@@ -575,6 +603,11 @@ fn yard(scene: Value) -> Game {
         )
         .row(
             "floor",
+            "bare",
+            json!({ "name": "Bare terrace", "look": { "type": "ground" } }),
+        )
+        .row(
+            "floor",
             "boards",
             json!({
                 "name": "Boards",
@@ -631,6 +664,21 @@ fn yard(scene: Value) -> Game {
             json!({ "footprint": { "type": "none" }, "carvable": true }),
         )
         .prop("post", json!({ "type": "none" }))
+        .prop(
+            "kerb_stone",
+            json!({ "type": "box", "width": 2.0, "depth": 0.4 }),
+        )
+        .row(
+            "wall",
+            "kerb_stones",
+            json!({
+                "name": "Kerb stones",
+                "height": 0.3,
+                "thick": 0.4,
+                "look": { "type": "pieces", "piece": path("prop", "kerb_stone"), "every": 2.0 },
+                "stops": "nobody",
+            }),
+        )
         .prop("gate", json!({ "type": "none" }))
         .prop("crate", json!({ "type": "none" }))
         .area(

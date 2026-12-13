@@ -4,10 +4,10 @@
 //! it: no dry sample beside a liquid lies under its surface, since the levels made finer carry a
 //! surface on to the next dry sample and would stand it there as a wall.
 
-use std::cmp::{Ordering, Reverse};
 use std::collections::{BTreeMap, BinaryHeap};
 
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
+use radix_heap::RadixHeapMap;
 use rayon::prelude::*;
 
 use super::raise::past_share;
@@ -563,15 +563,24 @@ impl Drained {
                 Some((at, stands.max(ground)))
             })
             .collect();
-        let mut open = BinaryHeap::with_capacity(roots.len());
-        for (at, stands) in roots {
+        for &(at, stands) in &roots {
             reached[at] = true;
             level[at] = stands;
-            open.push((Reverse(Queued(stands)), at));
         }
+        // A root with only roots round it reaches nothing and nothing runs to it, so it takes no
+        // turn in the flood: of the sea, that is all but its shore, and the queue holds only the
+        // front the flood spreads from.
+        let (front, enclosed): (Vec<_>, Vec<_>) = roots
+            .into_par_iter()
+            .partition(|&(at, _)| heights.neighbours(at).any(|beside| !reached[beside]));
         let mut downstream_first = Vec::with_capacity(heights.len());
+        downstream_first.extend(enclosed.iter().map(|&(at, _)| at as u32));
+        let mut open = FloodQueue::default();
+        for (at, stands) in front {
+            open.push(stands, at);
+        }
         let mut runs_to = vec![None; heights.len()];
-        while let Some((_, at)) = open.pop() {
+        while let Some(at) = open.pop() {
             downstream_first.push(at as u32);
             for beside in heights.neighbours(at) {
                 if reached[beside] {
@@ -580,7 +589,7 @@ impl Drained {
                 reached[beside] = true;
                 runs_to[beside] = Some(at as u32);
                 level[beside] = level[beside].max(level[at]);
-                open.push((Reverse(Queued(heights.values[beside])), beside));
+                open.push(heights.values[beside], beside);
             }
         }
         Drained {
@@ -622,23 +631,43 @@ impl Drained {
     }
 }
 
-/// A height as a queue orders it: exactly, since a height rounded to be ordered would let a
-/// sample be taken ahead of a lower one.
-#[derive(Clone, Copy, PartialEq)]
-struct Queued(f64);
+/// The samples a flood has reached and has yet to take, lowest first and of two alike the
+/// later in the field, each ordered by its height exactly, since a height rounded to be ordered
+/// would let a sample be taken ahead of a lower one. The flood mostly climbs, taking samples no
+/// lower than the one before, which a radix heap queues cheaply; what it reaches lower than that,
+/// down into a hollow, waits apart and is taken first.
+#[derive(Default)]
+struct FloodQueue {
+    climbing: RadixHeapMap<u128, ()>,
+    descending: BinaryHeap<u128>,
+}
 
-impl Eq for Queued {}
+impl FloodQueue {
+    fn push(&mut self, height: f64, at: usize) {
+        let turn = turn_of(height, at);
+        if self.climbing.top().is_some_and(|taken| turn > taken) {
+            self.descending.push(turn);
+        } else {
+            self.climbing.push(turn, ());
+        }
+    }
 
-impl PartialOrd for Queued {
-    fn partial_cmp(&self, other: &Queued) -> Option<Ordering> {
-        Some(self.cmp(other))
+    fn pop(&mut self) -> Option<usize> {
+        let turn =
+            (self.descending.pop()).or_else(|| self.climbing.pop().map(|(turn, ())| turn))?;
+        Some(turn as u64 as usize)
     }
 }
 
-impl Ord for Queued {
-    fn cmp(&self, other: &Queued) -> Ordering {
-        self.0.total_cmp(&other.0)
-    }
+/// Where a sample `height` high at `at` takes its turn in a [`FloodQueue`], the greatest first.
+fn turn_of(height: f64, at: usize) -> u128 {
+    let bits = height.to_bits();
+    let ascending = if bits >> 63 == 1 {
+        !bits
+    } else {
+        bits | 1 << 63
+    };
+    (u128::from(!ascending) << 64) | at as u128
 }
 
 /// The least liquid a river runs: a river held lower than this over its bed runs dry.

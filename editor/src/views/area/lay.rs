@@ -695,6 +695,47 @@ pub fn script(script: ScriptId, cx: &DrawCx) -> Laid {
     }))])
 }
 
+/// The key a region with `border` is first known by: none for a border of no point.
+pub fn region_key(border: &[Pos<Meters>]) -> Option<RegionKey> {
+    let corner = border.first()?;
+    Some(RegionKey(format!("region-{}-{}", corner.x, corner.y)))
+}
+
+/// The key of the innermost named region among `modules` whose border holds the whole of
+/// `border`, other than one of that very border: the region a named region drawn there lies
+/// within.
+pub fn region_around<'m>(
+    modules: impl IntoIterator<Item = &'m AreaModule>,
+    border: &[Pos<Meters>],
+) -> Option<RegionKey> {
+    let count = border.len().max(1) as f64;
+    let (x, y) = border
+        .iter()
+        .fold((0.0, 0.0), |(x, y), at| (x + at.x, y + at.y));
+    let middle = Pos::new(x / count, y / count);
+    // A border drawn along its parent's own is held by it: each point is looked at a hair inside.
+    let held = |outline: &[Pos<Meters>]| {
+        border.iter().all(|at| {
+            let inward = middle - *at;
+            let nudge = inward * (REGION_EDGE / inward.length().max(REGION_EDGE));
+            engine::core::geometry::inside_outline(outline, *at + nudge)
+        })
+    };
+    modules
+        .into_iter()
+        .filter_map(|module| match module {
+            AreaModule::Region(region) if region.border != border && held(&region.border) => {
+                Some((region.key.clone()?, span(&region.border)))
+            }
+            _ => None,
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1))
+        .map(|(key, _)| key)
+}
+
+/// How far inside its border a region's points are looked at to tell what holds it, in metres.
+const REGION_EDGE: f64 = 0.05;
+
 pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if gesture.take_away {
@@ -726,12 +767,12 @@ pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let module = match plain {
         PlainKind::Region => {
             let border = patch_of(gesture)?;
-            let corner = border[0];
-            AreaModule::Region(RegionDef::named(
-                RegionKey(format!("region-{}-{}", corner.x, corner.y)),
-                "Region".to_owned(),
-                border,
-            ))
+            let key = region_key(&border).ok_or_else(nothing)?;
+            let within = region_around(cx.modules().map(|(_, module)| module), &border);
+            AreaModule::Region(RegionDef {
+                within,
+                ..RegionDef::named(key, "Region".to_owned(), border)
+            })
         }
         PlainKind::Fog => {
             let border = patch_of(gesture)?;

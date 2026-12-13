@@ -7,13 +7,13 @@ use editor::views::area::{AreaAction, AreaSnapshot, nodes, placement, run_action
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::script::VariableType;
-use engine::core::units::{MeterSize, Storey};
+use engine::core::units::{MeterSize, Meters, Storey};
 use engine::systems::area::blueprint::{self, BlueprintDef, Placement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
 use serde_json::json;
 use strum::VariantArray;
-use testkit::{Game, path};
+use testkit::{Game, Map, path};
 
 use crate::support::{self, area, names, object};
 
@@ -35,24 +35,57 @@ fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
     }
 }
 
+/// A kind drawn on the stage lands in the area as the game takes it: a strew along a stroke too,
+/// however a hand wavers along it and however long it runs.
 #[test]
-fn a_plain_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
+fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = support::open(support::game(), &scratch);
+    let game = Game::new()
+        .area(support::AREA, &Map::open(64, 64), json!([]))
+        .hero(support::AREA, 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .prop("tuft", json!({ "type": "none" }))
+        .row(
+            "strew",
+            "tufts",
+            json!({
+                "name": "Tufts",
+                "mix": { "props": [path("prop", "tuft")], "per_square_meter": 0.5 },
+            }),
+        );
+    let mut editor = support::open(game, &scratch);
     let spot = vec![Pos::new(2.0, 2.0)];
     let boxed = vec![Pos::new(2.0, 2.0), Pos::new(5.0, 4.0)];
-    let plain = [
-        (PlainKind::Object, DrawShape::Spot, &spot),
-        (PlainKind::Light, DrawShape::Spot, &spot),
-        (PlainKind::Fog, DrawShape::Patch, &boxed),
-        (PlainKind::Region, DrawShape::Patch, &boxed),
+    let inner = vec![Pos::new(3.0, 2.5), Pos::new(4.0, 3.5)];
+    let wavering = vec![
+        Pos::new(6.5, 8.0),
+        Pos::new(7.7, 9.7),
+        Pos::new(7.8, 6.3),
+        Pos::new(9.0, 9.7),
+        Pos::new(9.5, 8.0),
+    ];
+    let long_wavering: Vec<Pos<Meters>> = (0..56)
+        .map(|step| {
+            let side = if step % 4 < 2 { 3.0 } else { -3.0 };
+            Pos::new(4.0 + f64::from(step), 32.0 + side)
+        })
+        .collect();
+    let tufts = Armed::File(path("strew", "tufts"));
+    let drawn = [
+        (Armed::Plain(PlainKind::Object), DrawShape::Spot, &spot),
+        (Armed::Plain(PlainKind::Light), DrawShape::Spot, &spot),
+        (Armed::Plain(PlainKind::Fog), DrawShape::Patch, &boxed),
+        (Armed::Plain(PlainKind::Region), DrawShape::Patch, &boxed),
+        (Armed::Plain(PlainKind::Region), DrawShape::Patch, &inner),
+        (tufts.clone(), DrawShape::Line, &wavering),
+        (tufts, DrawShape::Line, &long_wavering),
     ];
 
-    for (plain, shape, points) in plain {
-        let armed = Armed::Plain(plain);
+    for (armed, shape, points) in drawn {
         let before = support::scene(&editor, &area()).len();
         let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area opens");
-        let kind = Kind::of(&armed, &snapshot.reader).expect("a plain kind is always a kind");
+        let kind = Kind::of(&armed, &snapshot.reader).expect("a kind the game holds");
         let gesture = Gesture {
             shape,
             points: points.clone(),
@@ -78,8 +111,7 @@ fn a_plain_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
             .and_then(|project| project.take_refused());
         assert!(
             support::scene(&editor, &area()).len() == before + 1 && refused.is_none(),
-            "{}: {:?}",
-            plain.title(),
+            "{armed:?}: {:?}",
             refused.map(|taken| taken.refusal.sentence())
         );
     }

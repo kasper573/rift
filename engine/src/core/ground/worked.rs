@@ -24,8 +24,39 @@ pub trait TileWorker<T: Value>: Send + Sync {
 }
 
 /// What tells what a tile is worked out from apart from anything else it could be worked out
-/// from: the same only while the worker would work out the same values.
-pub type WorkedFrom = [u8; 32];
+/// from: the same only while the worker would work out the same values. What is told from edits
+/// held in memory is told alike only while they are, so only what is told from files alone is
+/// kept for another program to read.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkedFrom {
+    hash: [u8; 32],
+    kept: bool,
+}
+
+impl WorkedFrom {
+    /// What `hasher` was told, of files alone while `kept`.
+    pub(super) fn told(hasher: &blake3::Hasher, kept: bool) -> WorkedFrom {
+        WorkedFrom {
+            hash: *hasher.finalize().as_bytes(),
+            kept,
+        }
+    }
+
+    /// Tells `hasher` what this tells, and answers whether it is of files alone.
+    pub(super) fn tell(&self, hasher: &mut blake3::Hasher) -> bool {
+        hasher.update(&self.hash);
+        self.kept
+    }
+
+    /// What tells it apart in every program: none while edits held in memory are among it.
+    pub(super) fn kept(&self) -> Option<&[u8; 32]> {
+        self.kept.then_some(&self.hash)
+    }
+
+    pub(super) fn hex(&self) -> String {
+        blake3::Hash::from_bytes(self.hash).to_hex().to_string()
+    }
+}
 
 /// The worked tiles of a ground as a folder of files, each worked out when it is read.
 pub(super) struct WorkedTiles<T: Value> {
@@ -51,7 +82,7 @@ impl<T: Value> ContentFolder for WorkedTiles<T> {
             .tiles
             .get(file)
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such worked tile"))?;
-        let kept = from.map(|from| {
+        let kept = from.as_ref().and_then(WorkedFrom::kept).map(|from| {
             DerivedKey::of(
                 "worked ground tile",
                 [std::any::type_name::<T>().as_bytes(), from.as_slice()],
@@ -76,6 +107,12 @@ impl<T: Value> ContentFolder for WorkedTiles<T> {
 
     fn version(&self, file: &str) -> Option<FileVersion> {
         let (_, from) = self.tiles.get(file)?;
-        from.map(|from| FileVersion(blake3::Hash::from_bytes(from).to_hex().to_string()))
+        from.map(|from| FileVersion(from.hex()))
+    }
+
+    fn held_in_memory(&self, file: &str) -> bool {
+        self.tiles
+            .get(file)
+            .is_some_and(|(_, from)| from.is_some_and(|from| from.kept().is_none()))
     }
 }

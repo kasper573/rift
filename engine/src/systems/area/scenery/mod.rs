@@ -57,11 +57,12 @@ use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::storey::StoreyPos;
 use super::terrain::PieceShape;
 use super::{
-    Area, AreaModule, ClimateDef, LaidFog, LightingDef, PointLightDef, Weather, Wind, tile_alike,
+    Area, AreaModule, ClimateDef, LaidFog, LightingDef, PlayedGround, PointLightDef, Weather, Wind,
+    tile_alike,
 };
 use crate::core::chunk::{Chunk, ChunkSpan};
 use crate::core::content::{Content, ContentFile, FileHash, FileHashes, ImageRef};
-use crate::core::ground::{Heightfield, LiquidMap, LiquidSurface, PaintMap, TileAt};
+use crate::core::ground::{Heightfield, LiquidMap, LiquidSurface, PaintMap};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb, Rng, Size};
 use crate::core::render::camera::{ShownStoreys, WorldPicture};
@@ -921,6 +922,17 @@ fn report_standing(world: &mut World) {
     work.report_awaited(&GROWING_CANOPY, shown(short.canopy));
     work.report(&SURROUNDINGS, short.far.ahead + short.canopy.ahead);
     work.report_awaited(&DRAWING_SCENERY, drawing);
+}
+
+/// Whether `scenery` stands all its latest sight's view shows, and the render world has drawn it
+/// since.
+pub fn shows_view(world: &World, scenery: Scenery) -> bool {
+    let drawn = frames_drawn(world);
+    world
+        .resource::<Streams>()
+        .0
+        .get(&scenery.root)
+        .is_some_and(|streaming| streaming.shows(drawn))
 }
 
 /// How many sceneries an eye looks at have yet to stand what their sight takes in.
@@ -2237,6 +2249,16 @@ impl<'a> ShapedGround<'a> {
             liquids: &area.liquids,
         }
     }
+
+    pub fn played(ground: &'a PlayedGround, liquids: &'a [LiquidId]) -> ShapedGround<'a> {
+        ShapedGround {
+            heights: &ground.heights,
+            paint: &ground.paint,
+            liquid: &ground.liquid,
+            liquid_map: &ground.liquid_map,
+            liquids,
+        }
+    }
 }
 
 /// Lays every scenery's liquids anew once the origin has moved, so they lie round it.
@@ -2312,16 +2334,13 @@ fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: Sha
 
 /// The ground where `now` reads otherwise than `was`, as wide as what stands on it reads it.
 fn ground_changed(was: ShapedGround, now: ShapedGround) -> Vec<Rect<Meters>> {
-    let size = was.heights.size();
     now.heights
-        .finest_changed(was.heights)
+        .differing(was.heights)
         .into_iter()
-        .chain(now.paint.finest_changed(was.paint))
-        .chain(now.liquid.finest_changed(was.liquid))
-        .chain(now.liquid_map.finest_changed(was.liquid_map))
-        .collect::<BTreeSet<TileAt>>()
-        .into_iter()
-        .map(|at| at.rect(size).inflate(EDGE_REACH.0, EDGE_REACH.0))
+        .chain(now.paint.differing(was.paint))
+        .chain(now.liquid.differing(was.liquid))
+        .chain(now.liquid_map.differing(was.liquid_map))
+        .map(|rect| rect.inflate(EDGE_REACH.0, EDGE_REACH.0))
         .collect()
 }
 
@@ -2341,7 +2360,9 @@ fn lay_changed_ground(
     }
     if let Some(mut clipmap) = world.get_mut::<GroundClipmap>(streaming.terrain) {
         clipmap.lay(
-            streaming.area.laid_on(ground.heights, ground.paint),
+            streaming
+                .area
+                .laid_on(ground.heights, ground.paint, ground.liquid),
             ground.liquid,
             ground.liquid_map,
             WINDOW_SAMPLES,
@@ -2526,7 +2547,7 @@ fn stretch_of(source: &AreaModule) -> Option<Rect<Meters>> {
     match source {
         AreaModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
         AreaModule::Strewn(strewn) => Some(strewn.bounds()),
-        AreaModule::Building(building) => Some(Rect::new(building.at, Size::new(0.0, 0.0))),
+        AreaModule::Building(building) => Some(building.bounds()),
         AreaModule::Floor(Floor {
             outline: points, ..
         })

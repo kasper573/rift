@@ -681,10 +681,34 @@ fn under_no_deck(
     {
         let cell =
             origin + CellPos::new((index % width) as i32, (index / width) as i32).to_vector();
-        *blocked = area.stood_on.deck_at(cell.bounds().center()).is_none();
+        let middle = cell.bounds().center();
+        *blocked = area.stood_on.deck_at(middle).is_none() && !meets_a_deck(area, middle);
     }
     blocked
 }
+
+/// Whether `at` lies on the edge of a deck where the deck meets the ground, within a step of
+/// it: the ground a body crosses onto the deck by, whatever lies under the deck beside it.
+fn meets_a_deck(area: &Area, at: Pos<Meters>) -> bool {
+    let step = TileKey::spacing(0).0 * f64::from(area.max_slope.0).to_radians().tan();
+    let ground = area.heights.height_at(at).0;
+    area.stood_on
+        .decks_within(Rect::new(at, Size::zero()).inflate(ON_AN_EDGE, ON_AN_EDGE))
+        .any(|(_, deck)| {
+            let count = deck.outline.len();
+            let on_edge = (0..count).any(|side| {
+                let (from, to) = (deck.outline[side], deck.outline[(side + 1) % count]);
+                let run = to - from;
+                let along =
+                    ((at - from).dot(run) / run.square_length().max(f64::EPSILON)).clamp(0.0, 1.0);
+                (from + run * along).distance_to(at) <= ON_AN_EDGE
+            });
+            on_edge && (deck.height_at(at).0 - ground).abs() <= step
+        })
+}
+
+/// How near a deck's outline, in metres, a point lies on its edge.
+const ON_AN_EDGE: f64 = 1e-6;
 
 /// The patches of ground within `rect` whose liquid stands shallower than `draught`, or not at
 /// all, or floats nothing.

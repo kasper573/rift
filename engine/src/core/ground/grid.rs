@@ -48,9 +48,9 @@ pub struct GroundGrid<T: Value> {
     /// The values of each level as they finally read, a block at a time, for those who read the
     /// ground a point at a time.
     blocks: Arc<Blocks<T>>,
-    /// The hash of the versions of the files under each tile over said tiles, none where an edit
-    /// lies under it.
-    versions: Arc<Mutex<HashMap<TileKey, Option<[u8; 32]>>>>,
+    /// The hash of the versions of the files and the values of the edits under each tile over
+    /// said tiles.
+    versions: Arc<Mutex<HashMap<TileKey, Option<WorkedFrom>>>>,
     /// The tiles over said tiles being worked out.
     working: Arc<Turns>,
     /// The tiles being read from their files or made from the level above.
@@ -358,13 +358,13 @@ impl<T: Value> GroundGrid<T> {
             .map(|(key, from)| {
                 let from = said.zip(from).map(|(said, from)| {
                     let mut hasher = blake3::Hasher::new();
-                    hasher.update(&said);
-                    hasher.update(&from);
+                    let kept = said.tell(&mut hasher);
+                    let kept = from.tell(&mut hasher) && kept;
                     hasher.update(key.name().as_bytes());
-                    *hasher.finalize().as_bytes()
+                    WorkedFrom::told(&hasher, kept)
                 });
                 let told = match from {
-                    Some(from) => blake3::Hash::from_bytes(from).to_hex().to_string(),
+                    Some(from) => from.hex(),
                     None => format!("unkept {}", next_revision()),
                 };
                 (key, (format!("worked/{}/{told}", key.name()), from))
@@ -407,15 +407,13 @@ impl<T: Value> GroundGrid<T> {
         worked
     }
 
-    /// What tells what the files of this ground say from anything else they could: none while
-    /// an edit says anything, or a file can't tell its version.
+    /// What tells what the files and edits of this ground say from anything else they could:
+    /// none while a file can't tell its version.
     pub fn said_version(&self) -> Option<WorkedFrom> {
-        if !self.edits.is_empty() {
-            return None;
-        }
         let top = self.top();
         let (across, down) = self.size.tiles_at(top);
         let mut hasher = blake3::Hasher::new();
+        let mut kept = true;
         for row in 0..down {
             for column in 0..across {
                 let key = TileKey {
@@ -425,11 +423,11 @@ impl<T: Value> GroundGrid<T> {
                 };
                 if self.over_said.contains(&key) || self.says(key) {
                     hasher.update(&key.name().into_bytes());
-                    hasher.update(&self.versions_under(key)?);
+                    kept = self.versions_under(key)?.tell(&mut hasher) && kept;
                 }
             }
         }
-        Some(*hasher.finalize().as_bytes())
+        Some(WorkedFrom::told(&hasher, kept))
     }
 
     /// What the files and edits say of the tile at `key`, each value unsaid where they leave it
@@ -606,6 +604,17 @@ impl<T: Value> GroundGrid<T> {
         Arc::ptr_eq(&self.stored, &other.stored) && Arc::ptr_eq(&self.edits, &other.edits)
     }
 
+    /// Whether this ground says just what `other` does, tile for tile, by the same files and edits.
+    pub fn says_as(&self, other: &GroundGrid<T>) -> bool {
+        if Arc::ptr_eq(&self.edits, &other.edits) && Arc::ptr_eq(&self.stored, &other.stored) {
+            return true;
+        }
+        let sources = self.sources();
+        self.size == other.size
+            && sources == other.sources()
+            && sources.into_iter().all(|key| self.same_source(other, key))
+    }
+
     /// Whether the tile at `key` changed from `before`'s: the files of the two differ.
     pub fn changed(&self, before: &GroundGrid<T>, key: TileKey) -> bool {
         match (self.edits.get(&key), before.edits.get(&key)) {
@@ -662,8 +671,10 @@ impl<T: Value> GroundGrid<T> {
         Rect::new(Pos::new(x, y), Size::new(width, height)).intersection(&self.size.bounds())
     }
 
-    /// The finest tiles whose values differ from `before`'s, as their files and edits say.
-    pub fn finest_changed(&self, before: &GroundGrid<T>) -> Vec<TileAt> {
+    /// The ground under what this ground's tiles say otherwise than `before`'s, as their files
+    /// and edits say: within a tile, only under the values that differ, so an edit reaches as far
+    /// as it changed the ground rather than as far as the tiles it lies on do.
+    pub fn differing(&self, before: &GroundGrid<T>) -> Vec<Rect<Meters>> {
         if Arc::ptr_eq(&self.edits, &before.edits) && Arc::ptr_eq(&self.stored, &before.stored) {
             return Vec::new();
         }
@@ -672,15 +683,11 @@ impl<T: Value> GroundGrid<T> {
             .chain(before.edits.keys())
             .chain(self.stored.keys())
             .chain(before.stored.keys())
-            .filter(|key| key.level == 0)
             .copied()
             .collect::<BTreeSet<TileKey>>()
             .into_iter()
             .filter(|&key| self.changed(before, key))
-            .map(|key| TileAt {
-                column: key.column,
-                row: key.row,
-            })
+            .filter_map(|key| self.differs_under(before, key))
             .collect()
     }
 
@@ -1263,36 +1270,39 @@ impl<T: Value> GroundGrid<T> {
     /// What the derived store keeps what the tile at `key` says over said tiles as, while no
     /// edit lies under it.
     fn kept_as(&self, key: TileKey) -> Option<DerivedKey> {
-        let versions = self.versions_under(key)?;
+        let versions = *self.versions_under(key)?.kept()?;
         Some(DerivedKey::of(
             std::any::type_name::<T>(),
             [key.name().as_bytes(), versions.as_slice()],
         ))
     }
 
-    /// The hash of the versions of the files of the tile at `key` and every tile said under it:
-    /// none where an edit says anything there, or a file can't tell its version.
-    fn versions_under(&self, key: TileKey) -> Option<[u8; 32]> {
+    /// The hash of the versions of the files and the values of the edits of the tile at `key`
+    /// and every tile said under it: none where a file can't tell its version.
+    fn versions_under(&self, key: TileKey) -> Option<WorkedFrom> {
         if let Some(known) = self.versions.lock().expect("the versions lock").get(&key) {
             return *known;
         }
         let worked_out = (|| {
-            if self.edits.contains_key(&key) {
-                return None;
-            }
             let mut hasher = blake3::Hasher::new();
-            if let Some(part) = self.stored.get(&key) {
+            let mut kept = true;
+            if let Some(edit) = self.edits.get(&key) {
+                hasher.update(b"edit");
+                hasher.update(&edit.hash());
+                kept = false;
+            } else if let Some(part) = self.stored.get(&key) {
                 hasher.update(part.version()?.0.as_bytes());
+                kept = !part.held_in_memory();
             }
             if key.level > 0 {
                 for child in key.children() {
                     if self.over_said.contains(&child) || self.says(child) {
                         hasher.update(&child.name().into_bytes());
-                        hasher.update(&self.versions_under(child)?);
+                        kept = self.versions_under(child)?.tell(&mut hasher) && kept;
                     }
                 }
             }
-            Some(*hasher.finalize().as_bytes())
+            Some(WorkedFrom::told(&hasher, kept))
         })();
         self.versions
             .lock()
@@ -2091,8 +2101,8 @@ impl<T: Value> GroundGrid<T> {
                 if key.level < top && !self.over_said.contains(&key.parent()) {
                     Arc::make_mut(&mut self.over_said).extend(over([key], top));
                 }
-                self.forget_versions_over(key);
             }
+            self.forget_versions_over(key);
             let read = self.cache.get(key);
             let edits = Arc::make_mut(&mut self.edits);
             let edit = edits.get_mut(&key).expect("the tile begun");
@@ -2441,7 +2451,7 @@ struct WeakGround<T: Value> {
     cache: Weak<Cache<T>>,
     said: Weak<Cache<T>>,
     blocks: Weak<Blocks<T>>,
-    versions: Weak<Mutex<HashMap<TileKey, Option<[u8; 32]>>>>,
+    versions: Weak<Mutex<HashMap<TileKey, Option<WorkedFrom>>>>,
     working: Weak<Turns>,
     reading: Weak<Turns>,
 }

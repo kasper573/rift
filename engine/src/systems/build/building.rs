@@ -22,7 +22,7 @@ use crate::core::content::{
 };
 use crate::core::ground::{ClimbEnd, ClimbLine, Deck, UpperFloor};
 use crate::core::ground::{Groundwork, Heightfield, LaysGroundwork};
-use crate::core::math::{Offset, Pos};
+use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::area::lighting::LightingId;
@@ -731,6 +731,21 @@ impl Building {
     pub fn local(&self, at: Pos<Meters>) -> DVec2 {
         let from = Degrees(-self.yaw.0).rotate(at - self.at);
         DVec2::new(from.x, from.y)
+    }
+
+    /// The box round the rooms of all its storeys, where it stands in its area.
+    pub fn bounds(&self) -> Rect<Meters> {
+        let corners: Vec<Pos<Meters>> = self
+            .storeys
+            .iter()
+            .flat_map(|storey| &storey.rooms)
+            .flat_map(|room| room.corners())
+            .map(|corner| self.place(corner))
+            .collect();
+        if corners.is_empty() {
+            return Rect::new(self.at, Size::zero());
+        }
+        Rect::from_points(corners)
     }
 
     /// The middle of the box round its ground storey.

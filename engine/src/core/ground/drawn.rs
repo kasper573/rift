@@ -243,9 +243,9 @@ impl DrawnLiquids {
             .map(|(key, hasher)| {
                 let from = self.from.map(|ground| {
                     let mut told = blake3::Hasher::new();
-                    told.update(&ground);
+                    let kept = ground.tell(&mut told);
                     told.update(hasher.finalize().as_bytes());
-                    *told.finalize().as_bytes()
+                    WorkedFrom::told(&told, kept)
                 });
                 (key, from)
             })
@@ -511,18 +511,21 @@ impl Stretch {
     }
 }
 
-/// What tells the ground the liquid is drawn over apart from any other: none while the ground
-/// or the liquid's files are being edited.
+/// What tells the ground the liquid is drawn over apart from any other.
 fn ground_version(
     heights: &Heightfield,
     surface: &LiquidSurface,
     map: &GroundGrid<u8>,
 ) -> Option<WorkedFrom> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(&heights.said_version()?);
-    hasher.update(&surface.said_version()?);
-    hasher.update(&map.said_version()?);
-    Some(*hasher.finalize().as_bytes())
+    let told = [
+        heights.said_version()?,
+        surface.said_version()?,
+        map.said_version()?,
+    ]
+    .map(|said| said.tell(&mut hasher));
+    let kept = told.iter().all(|kept| *kept);
+    Some(WorkedFrom::told(&hasher, kept))
 }
 
 /// Tells `hasher` all that `drawn` is worked out from, beside the ground.

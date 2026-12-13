@@ -121,6 +121,12 @@ impl StoredPart {
     pub fn version(&self) -> Option<FileVersion> {
         self.folder.version(&self.path)
     }
+
+    /// Whether its version tells it apart only while what the program holds in memory stays as
+    /// it is.
+    pub fn held_in_memory(&self) -> bool {
+        self.folder.held_in_memory(&self.path)
+    }
 }
 
 impl std::fmt::Debug for StoredPart {

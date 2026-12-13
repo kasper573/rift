@@ -576,7 +576,7 @@ fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
 /// it was, to the pixel, so a range never flickers as the player walks, and so does moving the
 /// origin the views are told from.
 #[test]
-fn raised_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
+fn generated_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
     let gpu = crate::gpu::exclusive();
     let first = DVec3::new(f64::from(LAND_SIDE) / 2.0, 0.0, f64::from(LAND_SIDE) / 2.0);
     let mut staged = stage(
@@ -655,7 +655,7 @@ fn raised_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_
     }
 }
 
-/// How wide the land of [`landscape`] is, the level of its ground it is raised at, and how far off
+/// How wide the land of [`landscape`] is, the level of its ground it is generated at, and how far off
 /// the peaks looked at stand.
 const LAND_SIDE: u32 = 320_000;
 const LAND_LEVEL: u8 = 9;
@@ -678,7 +678,7 @@ const OUTLINE_STEP: f32 = 4.0;
 /// One step of a pixel's colour, as the picture holds it.
 const COLOUR_STEP: f32 = 1.0;
 
-/// A field [`LAND_SIDE`] wide of land raised as weather shapes it: ranges some three kilometres
+/// A field [`LAND_SIDE`] wide of land generated as weather shapes it: ranges some three kilometres
 /// high, the sea round them, rivers and lakes.
 fn landscape() -> Game {
     let pond = path("liquid", testkit::POND);

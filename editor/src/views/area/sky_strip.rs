@@ -178,7 +178,7 @@ pub(super) fn empty_ground(editor: &mut Editor, ui: &mut Ui, view_key: &str, can
             .max_rect(at)
             .layout(Layout::top_down(Align::Min)),
     );
-    let (mut raise, mut resize) = (None, false);
+    let (mut generate, mut resize) = (None, false);
     ui::slip::show(&mut child, |ui| {
         ui.label(theme::strong(format!(
             "This area is empty ground, {} × {} m.",
@@ -189,10 +189,10 @@ pub(super) fn empty_ground(editor: &mut Editor, ui: &mut Ui, view_key: &str, can
         ));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            menu::button(ui, "Raise land from a recipe", |ui| {
+            menu::button(ui, "Generate land from a recipe", |ui| {
                 for (recipe, path) in &recipes {
                     if menu::entry(ui, file_title(path)).clicked() {
-                        raise = Some(*recipe);
+                        generate = Some(*recipe);
                     }
                 }
                 if recipes.is_empty() {
@@ -205,8 +205,8 @@ pub(super) fn empty_ground(editor: &mut Editor, ui: &mut Ui, view_key: &str, can
             resize = controls::button(ui, "Resize…").clicked();
         });
     });
-    if let Some(recipe) = raise {
-        land::act(editor, view_key, LandAction::Raise(recipe));
+    if let Some(recipe) = generate {
+        land::act(editor, view_key, LandAction::Generate(recipe));
     }
     if resize {
         editor

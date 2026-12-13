@@ -3,11 +3,14 @@
 
 use bevy::math::DVec2;
 use engine::core::geometry::inside_outline;
-use engine::core::math::{Offset, Pos};
+use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters, Storey};
 use engine::systems::area::AreaModule;
+use engine::systems::area::prop::MAX_POLYGON_POINTS;
 use engine::systems::build::building::{BuildingPartition, BuildingRoom, LatticeSteps};
 use engine::systems::build::{Building, Lattice, WallId};
+use geo::algorithm::buffer::{BufferStyle, LineCap, LineJoin};
+use geo::{Area, Buffer, Coord, LineString};
 
 use super::draw::{DrawCx, DrawShape, DrawnChange, Gesture, Refused};
 use super::lay::lattice_at;
@@ -359,36 +362,47 @@ pub fn thinned(points: &[Pos<Meters>], step: f64) -> Vec<Pos<Meters>> {
     kept
 }
 
-/// The outline of the ground within `half` of a stroke: along its left going out and its
-/// right coming back.
+/// The outline of the ground within `half` of a stroke, squared off at its ends: one simple
+/// outline however the stroke wavers or crosses itself, any ground it rings round taken in, and
+/// of no more corners than an outline holds, the stroke followed more coarsely where it would
+/// take more.
 pub fn swept(points: &[Pos<Meters>], half: f64) -> Vec<Pos<Meters>> {
-    let points = thinned(points, half);
-    if points.len() < 2 {
-        return Vec::new();
+    let mut step = half;
+    loop {
+        let followed = thinned(points, step);
+        if followed.len() < 2 {
+            return Vec::new();
+        }
+        let outline = banded(&followed, half);
+        if outline.len() <= MAX_POLYGON_POINTS || followed.len() == 2 {
+            return outline;
+        }
+        step *= COARSER;
     }
-    let side = |at: usize| {
-        let (before, after) = (
-            points[at.saturating_sub(1)],
-            points[(at + 1).min(points.len() - 1)],
-        );
-        let way = after - before;
-        let length = way.length().max(f64::EPSILON);
-        Offset::new(-way.y / length, way.x / length) * half
+}
+
+/// How much more coarsely each try at a stroke's outline follows it than the try before.
+const COARSER: f64 = 1.5;
+
+/// The outline within `half` of the line through `points`, the widest of what it rings if it
+/// crosses itself.
+fn banded(points: &[Pos<Meters>], half: f64) -> Vec<Pos<Meters>> {
+    let line = LineString::from_iter(points.iter().map(|at| Coord { x: at.x, y: at.y }));
+    let style = BufferStyle::new(half)
+        .line_cap(LineCap::Square)
+        .line_join(LineJoin::Bevel);
+    let Some(widest) = line
+        .buffer_with_style(style)
+        .into_iter()
+        .max_by(|a, b| a.unsigned_area().total_cmp(&b.unsigned_area()))
+    else {
+        return Vec::new();
     };
-    let cap = |at: usize, back: bool| {
-        let (from, to) = if back {
-            (points[at + 1], points[at])
-        } else {
-            (points[at - 1], points[at])
-        };
-        let way = to - from;
-        way / way.length().max(f64::EPSILON) * half
-    };
-    let last = points.len() - 1;
-    let mut outline = Vec::with_capacity(points.len() * 2 + 2);
-    outline.push(points[0] + cap(0, true));
-    outline.extend((0..=last).map(|at| points[at] + side(at)));
-    outline.push(points[last] + cap(last, false));
-    outline.extend((0..=last).rev().map(|at| points[at] - side(at)));
+    let mut outline: Vec<Pos<Meters>> = widest
+        .exterior()
+        .coords()
+        .map(|coord| Pos::new(coord.x, coord.y))
+        .collect();
+    outline.pop();
     outline
 }

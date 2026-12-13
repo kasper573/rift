@@ -129,9 +129,9 @@ impl Groundworks {
             .map(|(key, hasher)| {
                 let from = self.from.map(|files| {
                     let mut told = blake3::Hasher::new();
-                    told.update(&files);
+                    let kept = files.tell(&mut told);
                     told.update(hasher.finalize().as_bytes());
-                    *told.finalize().as_bytes()
+                    WorkedFrom::told(&told, kept)
                 });
                 (key, from)
             })
@@ -419,11 +419,13 @@ impl Levelled {
             for column in columns.clone() {
                 let point = lattice.at(column, row);
                 let height = &mut heights[lattice.index(column, row)];
-                if inside_outline(&self.outline, Pos::new(point.x, point.y)) {
+                let away = distance_to(&corners, point);
+                // A sample on the outline is the floor's own edge, on every side alike.
+                if away <= ON_THE_EDGE || inside_outline(&self.outline, Pos::new(point.x, point.y))
+                {
                     *height = self.height;
                     continue;
                 }
-                let away = distance_to(&corners, point);
                 if away < self.skirt && !(self.drops && *height < self.height) {
                     *height = eased(self.height, *height, away / self.skirt);
                 }
@@ -431,6 +433,9 @@ impl Levelled {
         }
     }
 }
+
+/// How near its outline, in metres, a sample lies on a levelled floor's edge.
+const ON_THE_EDGE: f64 = 1e-6;
 
 /// How far `point` lies from the outline of `corners`.
 fn distance_to(corners: &[DVec2], point: DVec2) -> f64 {

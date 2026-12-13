@@ -1,6 +1,8 @@
 //! The hand on the stage: how the pointer and the keys drive Select and Draw, the camera, and
 //! what each draws over the picture while it works.
 
+use std::sync::Arc;
+
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
@@ -11,7 +13,7 @@ use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::words;
 
-use super::brush::{HeldStroke, SculptMode, StrokeKind};
+use super::brush::{HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
 use super::draw::{self, Drawn, DrawnChange, Gesture};
 use super::kinds::{Armed, Click, GroundBrush, Kind, Shelf};
@@ -182,7 +184,8 @@ pub(super) fn flood_ghost(
         if !super::liquid::read(&work, &mut ghost.reads, &area.heights, &area.liquid, start) {
             ui.ctx().request_repaint();
         } else {
-            ghost.flood = Flood::begin(&work, &area, at, liquid, level).ok();
+            ghost.flood = PlayedOn::of(frame)
+                .and_then(|on| Flood::begin(&work, &area, Arc::new(on), at, liquid, level).ok());
             ghost.flood_on = revision;
         }
     }
@@ -247,7 +250,7 @@ pub(super) fn brush_input(
         ui.ctx().request_repaint();
     }
     if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
-        && let Some(ground) = frame.drag_ground()
+        && let Some(ground) = frame.press_ground(ui)
     {
         let mut held = HeldStroke::new(what);
         held.dab(&view.brush, ground, seconds.max(1.0 / 60.0));
@@ -274,7 +277,10 @@ pub(super) fn brush_input(
         && !frame.behind
         && let Some(held) = view.held_strokes.pop_front()
     {
-        let Some(stroke) = held.begin(&work, &area) else {
+        let Some(on) = PlayedOn::of(frame) else {
+            return;
+        };
+        let Some(stroke) = held.begin(&work, &area, Arc::new(on)) else {
             view.held_strokes.clear();
             editor.toast(format!(
                 "{} already names every terrain it can; paint with one it has",

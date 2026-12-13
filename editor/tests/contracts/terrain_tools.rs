@@ -1,11 +1,14 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use editor::app::Editor;
-use editor::views::area::brush::{Brush, PaintMask, SculptMode, Stroke, StrokeKind, commit};
+use editor::views::area::brush::{
+    Brush, PaintMask, PlayedOn, SculptMode, Stroke, StrokeKind, commit,
+};
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, GroundBrush, Kind};
 use editor::views::area::liquid::{Flood, FloodRefused, OpenSides};
-use editor::views::area::{AreaSnapshot, catalogue, contours, nodes, view_key};
+use editor::views::area::{AreaSnapshot, catalogue, contours, land, nodes, view_key};
 use engine::core::ground::{GroundSize, LiquidSurface, TileKey};
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters, Storey};
@@ -43,6 +46,7 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     let mut stroke = Stroke::begin(
         &Work::default(),
         &before,
+        played_on(&mut editor),
         StrokeKind::Sculpt(SculptMode::Raise),
     )
     .expect("a sculpt stroke");
@@ -68,6 +72,7 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     let mut lowered = Stroke::begin(
         &Work::default(),
         &raised,
+        played_on(&mut editor),
         StrokeKind::Sculpt(SculptMode::Level),
     )
     .expect("a sculpt stroke");
@@ -83,6 +88,48 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     assert!(
         terrain(&editor).heights.height_at(at) > Meters(0.1),
         "undoing one stroke brings the hill back"
+    );
+}
+
+/// Generating land from the area's recipe lays its ground as one step to undo, the editor
+/// waiting on it and taking no input until it is laid, so nothing is drawn on ground being laid
+/// anew.
+#[test]
+fn generating_land_lays_its_ground_as_one_step_the_editor_waits_on() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game().land(
+        support::AREA,
+        json!({
+            "seed": 3,
+            "level": 2,
+            "relief": { "lowlands": 20.0, "rolling": 0.0, "swells": 220.0, "ranges": 0.0, "apart": 640.0, "peaks": 0.0, "ridges": 200.0, "warp": 0.0 },
+            "wear": { "rain": 0.0, "rest": 38.0 },
+            "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "damp": 20000.0, "shadow": 1500.0, "soaks": 400.0 },
+            "blend": 0.0,
+        }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
+    let at = Pos::new(4.0, 4.0);
+    let before = terrain(&editor).heights.height_at(at);
+
+    land::generate_view(&mut editor, &view_key(&area()));
+    assert!(
+        editor.busy.is_busy(),
+        "the editor waits on the land being generated"
+    );
+    support::settled(&mut editor);
+    let generated = terrain(&editor).heights.height_at(at);
+    assert!(
+        (generated.0 - before.0).abs() > 1.0,
+        "the land's ground is laid: {before:?} became {generated:?}"
+    );
+    editor.undo();
+    assert_eq!(
+        terrain(&editor).heights.height_at(at),
+        before,
+        "one undo takes the whole land back"
     );
 }
 
@@ -165,8 +212,8 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
             terrain: rock,
             mask,
         };
-        let mut stroke =
-            Stroke::begin(&Work::default(), &before, masked).expect("room for a terrain");
+        let mut stroke = Stroke::begin(&Work::default(), &before, played_on(&mut editor), masked)
+            .expect("room for a terrain");
         laid(&mut stroke, &wide, middle, 0.1);
         commit(&mut editor, &area(), stroke);
         support::settled(&mut editor);
@@ -199,6 +246,7 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     let mut dug = Stroke::begin(
         &Work::default(),
         &flat,
+        played_on(&mut editor),
         StrokeKind::Sculpt(SculptMode::Lower),
     )
     .expect("a stroke");
@@ -218,14 +266,29 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         .expect("the pond is a liquid");
     let level = Meters(-0.1);
     assert_eq!(
-        Flood::begin(&Work::default(), &basin, beyond, pond, level).err(),
+        Flood::begin(
+            &Work::default(),
+            &basin,
+            played_on(&mut editor),
+            beyond,
+            pond,
+            level
+        )
+        .err(),
         Some(FloodRefused::AboveTheLevel {
             ground: Meters(0.0)
         }),
         "ground that stands above the level has nothing to flood"
     );
-    let mut flood =
-        Flood::begin(&Work::default(), &basin, middle, pond, level).expect("a basin to flood");
+    let mut flood = Flood::begin(
+        &Work::default(),
+        &basin,
+        played_on(&mut editor),
+        middle,
+        pond,
+        level,
+    )
+    .expect("a basin to flood");
     let began = Instant::now();
     while !flood.spread() {
         assert!(
@@ -301,6 +364,21 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         lying(&mut editor, middle).is_some(),
         "undoing brings the body back as one step"
     );
+    let mut beside = Stroke::begin(
+        &Work::default(),
+        &terrain(&editor),
+        played_on(&mut editor),
+        StrokeKind::Sculpt(SculptMode::Raise),
+    )
+    .expect("a stroke");
+    laid(&mut beside, &small, beyond, 0.1);
+    let shown = &beside.shown;
+    assert!(
+        shown.heights.height_at(beyond) > basin.heights.height_at(beyond)
+            && shown.liquid.depth_at(&shown.heights, middle) > Meters(0.1),
+        "a stroke shows the ground as it is played: raised under the brush, with the body the \
+         scene lays still standing in the basin"
+    );
 
     let scratch = tempfile::tempdir().expect("scratch");
     let wide = GroundSize {
@@ -326,6 +404,7 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         let mut stroke = Stroke::begin(
             &Work::default(),
             &terrain(&editor),
+            played_on(&mut editor),
             StrokeKind::Sculpt(mode),
         )
         .expect("a stroke");
@@ -359,6 +438,107 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         editor.project.as_ref().expect("a project").flaws.len(),
         0,
         "the body laid holds within its reach"
+    );
+}
+
+/// A box drawn on the stage begins on the ground where the button went down, though the drag is
+/// known only once the pointer has gone some way from there.
+#[test]
+fn a_drag_on_the_stage_counts_from_where_the_button_went_down() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = Game::new()
+        .area(support::AREA, &Map::open(512, 512), json!([]))
+        .hero(support::AREA, 1.0, 1.0)
+        .row(
+            "floor",
+            "yard",
+            json!({ "name": "Yard", "look": { "type": "ground" } }),
+        )
+        .engine_rows()
+        .whole();
+    let mut editor = support::open(game, &scratch);
+    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
+    let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
+        support::area_frames(&mut frames, editor, &area(), events);
+    };
+    show(&mut editor, Vec::new());
+    catalogue::arm(
+        &mut editor,
+        &view_key(&area()),
+        Armed::File(path("floor", "yard")),
+    );
+    let pressed = egui::pos2(1000.0, 450.0);
+    show(&mut editor, vec![egui::Event::PointerMoved(pressed)]);
+    let under = editor
+        .views
+        .area
+        .hover
+        .as_ref()
+        .expect("the pointer is over the area")
+        .ground;
+    let mut drag = |editor: &mut Editor,
+                    button: egui::PointerButton,
+                    from: egui::Pos2,
+                    step: egui::Vec2,
+                    steps: usize| {
+        let press = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        show(
+            editor,
+            vec![egui::Event::PointerMoved(from), press(from, true)],
+        );
+        for moved in 1..=steps {
+            show(
+                editor,
+                vec![egui::Event::PointerMoved(from + step * moved as f32)],
+            );
+        }
+        show(editor, vec![press(from + step * steps as f32, false)]);
+    };
+    drag(
+        &mut editor,
+        egui::PointerButton::Primary,
+        pressed,
+        egui::vec2(12.0, 6.0),
+        8,
+    );
+    support::settled(&mut editor);
+    let snapped = Pos::new((under.x * 2.0).round() / 2.0, (under.y * 2.0).round() / 2.0);
+    let outlines: Vec<Vec<Pos<Meters>>> = nodes::modules(&support::scene(&editor, &area()))
+        .iter()
+        .filter_map(|node| match node.module() {
+            AreaModule::Floor(floor) => Some(floor.outline.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        outlines.len() == 1 && outlines[0].contains(&snapped),
+        "the yard has a corner where the button went down, {snapped:?}: {outlines:?}"
+    );
+
+    let target = |editor: &Editor| editor.views.area.view(&view_key(&area())).camera.target;
+    let mut carried = |editor: &mut Editor, drags: usize| {
+        let before = target(editor);
+        // A hand moves the pointer a few pixels a frame, so a drag is known some way into it.
+        for _ in 0..drags {
+            drag(
+                editor,
+                egui::PointerButton::Middle,
+                egui::pos2(800.0, 450.0),
+                egui::vec2(2.0, 0.0),
+                48 / drags,
+            );
+        }
+        target(editor).distance_to(before)
+    };
+    let (once, twice) = (carried(&mut editor, 1), carried(&mut editor, 2));
+    assert!(
+        once > 0.0 && (once - twice).abs() < once * 0.01,
+        "a pan carries the view by the whole drag, in one or in two halves: {once:?}, {twice:?}"
     );
 }
 
@@ -425,7 +605,7 @@ fn an_armed_prop_is_put_and_aimed_by_one_gesture_and_taken_away_with_ctrl() {
 #[test]
 fn contours_follow_the_whole_metres_of_a_hill() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let editor = support::open(
+    let mut editor = support::open(
         Game::new()
             .area(support::AREA, &Map::open(16, 16), json!([]))
             .hero(support::AREA, 1.0, 1.0)
@@ -445,6 +625,7 @@ fn contours_follow_the_whole_metres_of_a_hill() {
     let mut stroke = Stroke::begin(
         &Work::default(),
         &flat,
+        played_on(&mut editor),
         StrokeKind::Sculpt(SculptMode::Raise),
     )
     .expect("a sculpt stroke");
@@ -459,6 +640,12 @@ fn contours_follow_the_whole_metres_of_a_hill() {
         traced.iter().all(|contour| !contour.segments.is_empty()),
         "every contour has a line"
     );
+}
+
+/// What a stroke on the area is played on, as the editor shows the area now.
+fn played_on(editor: &mut Editor) -> Arc<PlayedOn> {
+    let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
+    Arc::new(PlayedOn::of(&snapshot).expect("the area is loaded"))
 }
 
 /// Dabs `stroke` with `brush` at `at` for `seconds`, waiting until the ground under it is read

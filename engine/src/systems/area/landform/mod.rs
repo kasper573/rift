@@ -1,10 +1,10 @@
-//! Land raised over an area where its own ground says nothing finer. A land file says how the
-//! area's seas, ranges, rivers, lakes and climate lie and which terrain lies where, and raising it
-//! writes the area's ground at one level of its pyramid, every level above and below following
+//! Land generated over an area where its own ground says nothing finer. A land file says how the
+//! area's seas, ranges, rivers, lakes and climate lie and which terrain lies where, and generating
+//! it writes the area's ground at one level of its pyramid, every level above and below following
 //! from that one. Noise draws the ranges, rain and frost wear them down, rivers cut down the
 //! valleys they leave and lakes fill the hollows, and every sample's terrain follows from its
 //! height, slope, liquid and climate, as on land shaped by weather. Ground the area holds at finer
-//! levels stands, and the raised land blends into it.
+//! levels stands, and the generated land blends into it.
 
 mod ground;
 mod liquid;
@@ -36,8 +36,8 @@ use crate::systems::population::{Lives, PopulationId};
 pub type LandId = ContentId<LandDef>;
 
 /// A recipe for the land of the areas that name it, each with a seed of its own: how the land
-/// lies where an area's own ground says nothing finer, what raising it writes at `level` of the
-/// area's ground, the same every time for the same recipe and seed.
+/// lies where an area's own ground says nothing finer, what generating it writes at `level` of
+/// the area's ground, the same every time for the same recipe and seed.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LandDef {
@@ -61,16 +61,17 @@ pub struct LandDef {
     /// The wonders past what weather makes that the land holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wonders: Vec<Wonder>,
-    /// How far out from the ground the area holds at finer levels the raised land blends into it.
+    /// How far out from the ground the area holds at finer levels the generated land blends into
+    /// it.
     pub blend: Meters,
-    /// What lives on the land: raising it lays each over the whole area, wherever the ground it
+    /// What lives on the land: generating it lays each over the whole area, wherever the ground it
     /// lives on lies.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub populations: Vec<PopulationId>,
 }
 
-/// The folder of an area's scene that holds what raising its land lays there, replaced by each
-/// raise.
+/// The folder of an area's scene that holds what generating its land lays there, replaced each
+/// time it is generated.
 pub const LAND_FOLDER: &str = "Of the land";
 
 /// How the land rises: its lowlands, and the ranges standing over them.
@@ -474,7 +475,7 @@ impl ContentFile for LandDef {
     }
 }
 
-/// The recipe an area's land is raised from, and the seed that makes this land of it.
+/// The recipe an area's land is generated from, and the seed that makes this land of it.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaLand {
@@ -482,7 +483,7 @@ pub struct AreaLand {
     pub seed: u32,
 }
 
-/// A recipe as raised from one seed.
+/// A recipe as generated from one seed.
 #[derive(Clone, Copy)]
 struct SeededLand<'a> {
     recipe: &'a LandDef,
@@ -497,10 +498,10 @@ impl std::ops::Deref for SeededLand<'_> {
     }
 }
 
-/// Raises over `area` the land it names, as `reader` reads the recipe and the area's climate: none
-/// for an area that names no land.
-pub fn raise_named(reader: &FolderReader, area: &mut AreaDef) -> Result<(), String> {
-    let land = area.land.ok_or("the area names no land to raise")?;
+/// Generates over `area` the land it names, as `reader` reads the recipe and the area's climate:
+/// none for an area that names no land.
+pub fn generate_named(reader: &FolderReader, area: &mut AreaDef) -> Result<(), String> {
+    let land = area.land.ok_or("the area names no land to generate")?;
     let no_file = |what: &str| format!("the area's {what} is no file");
     let recipe_path = reader
         .path_of(land.recipe)
@@ -514,17 +515,17 @@ pub fn raise_named(reader: &FolderReader, area: &mut AreaDef) -> Result<(), Stri
     let climate: ClimateDef = reader
         .read(climate_path)
         .map_err(|errors| format!("{climate_path} does not read as a climate: {errors:?}"))?;
-    raise(&recipe, land.seed, climate.air, area);
+    generate(&recipe, land.seed, climate.air, area);
     Ok(())
 }
 
-/// Raises the land `recipe` makes of `seed` over `area`: writes the land's heights, terrains,
+/// Generates the land `recipe` makes of `seed` over `area`: writes the land's heights, terrains,
 /// liquids and which liquid lies where at the land's level wherever no finer level of the area's
 /// ground says what lies there, blends it into what the finer levels say over the land's `blend`,
 /// and names every terrain and liquid it lays in the area, how much of a downpour falls where and
 /// how warm the air lies there at height zero, colder up high by the lapse of `air`, the area's,
 /// if it tells one. Its heights are held within the area's relief.
-pub fn raise(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDef) {
+pub fn generate(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDef) {
     let land = &SeededLand { recipe, seed };
     let level = land.level.min(area.heights.top());
     let spacing = TileKey::spacing(level).0;
@@ -595,7 +596,7 @@ pub fn raise(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDef) 
     // A sample's liquid lies over the four pixels it is a corner of, so a pixel takes the liquid
     // of its corners: the one standing highest, which runs onto the others. A pixel no liquid
     // lies on names the liquid nearest it: the grid keeps what a pixel said where nothing is
-    // said of it, an earlier raise's liquid too, and a name's edge frays as it is made finer, so
+    // said of it, an earlier generation's liquid too, and a name's edge frays as it is made finer, so
     // it is laid as far from either liquid as it can lie.
     let over_pixels = (0..columns * rows)
         .into_par_iter()
@@ -614,8 +615,8 @@ pub fn raise(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDef) 
         .put_level(level, |x, y| nearest[index(x, y)]);
 }
 
-/// Lays what lives on the land over the whole of `area`, in the folder of its scene a raise
-/// keeps for it, in place of what the raise before laid there.
+/// Lays what lives on the land over the whole of `area`, in the folder of its scene generating
+/// keeps for it, in place of what the generation before laid there.
 fn lay_life(recipe: &LandDef, area: &mut AreaDef) {
     let scene = Arc::make_mut(&mut area.scene);
     scene.retain(|node| !matches!(node, SceneNode::Folder(folder) if folder.label == LAND_FOLDER));

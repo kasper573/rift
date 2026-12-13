@@ -5,8 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::laid::{
-    LaidBuilder, LaidLine, LaidOn, LaidWork, SUNK, WallStation, stand_pieces, strip_outline,
-    yaw_along,
+    LaidBuilder, LaidLine, LaidOn, LaidProp, LaidWork, SUNK, WallStation, stand_pieces,
+    strip_outline, yaw_along,
 };
 use super::{WallCrest, WallId, WallLook};
 use crate::core::content::{RowCheck, serial};
@@ -103,16 +103,13 @@ impl WallRun {
         if let Some(gate) = def.gate {
             for gap in gaps {
                 let (at, way) = line.at((gap.from + gap.to) / 2.0);
-                work.props.push((
-                    PropPlacement {
-                        prop: gate,
-                        at,
-                        yaw: yaw_along(way),
-                        scale: 1.0,
-                        rise: level.map_or(Meters(0.0), |level| on.rise_to(at, level)),
-                    },
-                    None,
-                ));
+                work.props.push(LaidProp::standing(PropPlacement {
+                    prop: gate,
+                    at,
+                    yaw: yaw_along(way),
+                    scale: 1.0,
+                    rise: level.map_or(Meters(0.0), |level| on.rise_to(at, level)),
+                }));
             }
         }
     }

@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::laid::{LaidBuilder, LaidOn, LaidWork, yaw_along};
+use super::laid::{LaidBuilder, LaidOn, LaidProp, LaidWork, yaw_along};
 use super::{ClimbId, ClimbLook, HIGHEST_STOREY};
 use crate::core::content::{Content, RowCheck, serial};
 use crate::core::ground::{ClimbEnd, ClimbLine};
@@ -136,16 +136,13 @@ impl Climb {
                     let at = self
                         .foot
                         .lerp(self.top, (up / rise.max(f64::EPSILON)).min(1.0));
-                    work.props.push((
-                        PropPlacement {
-                            prop: piece,
-                            at,
-                            yaw,
-                            scale: 1.0,
-                            rise: on.rise_to(at, low + up),
-                        },
-                        None,
-                    ));
+                    work.props.push(LaidProp::standing(PropPlacement {
+                        prop: piece,
+                        at,
+                        yaw,
+                        scale: 1.0,
+                        rise: on.rise_to(at, low + up),
+                    }));
                 }
             }
         }

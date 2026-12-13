@@ -254,7 +254,7 @@ impl Shelf {
     pub fn says(self) -> &'static str {
         match self {
             Shelf::Land => {
-                "Brushes that shape the ground, terrains to paint it, and land recipes to raise it from."
+                "Brushes that shape the ground, terrains to paint it, and land recipes to generate it from."
             }
             Shelf::Liquid => "Liquids: a click fills a hollow, a drag draws a path.",
             Shelf::Ways => "Ways: roads, lanes and paths, drawn as lines.",
@@ -658,11 +658,11 @@ impl Kind {
         }
     }
 
-    /// What a gesture of it does that is no change drawn on the stage: raising the land a
+    /// What a gesture of it does that is no change drawn on the stage: generating the land a
     /// recipe makes, naming the land as a file of names lays it out.
     pub fn action(&self, gesture: &Gesture) -> Option<LandAction> {
         match self {
-            Kind::Land(land) if !gesture.take_away => Some(LandAction::Raise(*land)),
+            Kind::Land(land) if !gesture.take_away => Some(LandAction::Generate(*land)),
             Kind::Names(names) if !gesture.take_away => Some(LandAction::Name(*names)),
             _ => None,
         }
@@ -708,7 +708,7 @@ impl Kind {
                 (Click::Lays(_), Kind::Climate(_) | Kind::Lighting(_)) => {
                     Some("click sets it for the area")
                 }
-                (Click::Lays(_), Kind::Land(_)) => Some("click raises the land"),
+                (Click::Lays(_), Kind::Land(_)) => Some("click generates the land"),
                 (Click::Lays(_), Kind::Names(_)) => Some("click draws the regions it names"),
                 (Click::Lays(_), Kind::Script(_)) => Some("click runs it area-wide"),
                 (Click::Lays(_), Kind::Population(_)) => Some("click lays a lair"),

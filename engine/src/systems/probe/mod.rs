@@ -1892,7 +1892,12 @@ pub fn interface_elements(
                 role,
                 accesskit::Role::TextInput | accesskit::Role::MultilineTextInput
             );
-            if text.is_none() && image.is_none() && !editable && slider.is_none() {
+            if text.is_none()
+                && image.is_none()
+                && !editable
+                && slider.is_none()
+                && role != accesskit::Role::CheckBox
+            {
                 return None;
             }
             Some(ProbeUiElement {

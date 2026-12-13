@@ -1,4 +1,4 @@
-use engine::systems::area::stages::COVER;
+use engine::systems::area::stages::{COVER, PROP};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -56,6 +56,70 @@ fn strewn_field(ratio: f32, map: &Map, scene: serde_json::Value) -> Game {
                 }],
             })
         })
+}
+
+/// A field holding `scene`, with a style of houses of stone to lay, their doors boxes.
+fn housed(scene: serde_json::Value) -> Game {
+    let stone = path("prop_material", "stone");
+    strewn_field(0.0016, &Map::open(128, 16), scene)
+        .shader_on("stone", PROP)
+        .row(
+            "prop_material",
+            "stone",
+            json!({ "shader": path("vfx_shader", "stone") }),
+        )
+        .row(
+            "wall",
+            "plain",
+            json!({
+                "name": "Plain wall",
+                "height": 3.0,
+                "thick": 0.2,
+                "look": { "type": "faced", "material": stone, "tile": 2.0 },
+            }),
+        )
+        .row(
+            "floor",
+            "slab",
+            json!({
+                "name": "Slab",
+                "look": {
+                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                    "surface": path("surface", testkit::TURF),
+                },
+            }),
+        )
+        .row(
+            "roof",
+            "flat",
+            json!({
+                "name": "Flat",
+                "shape": { "type": "flat" },
+                "eaves": 0.2,
+                "verge": 0.2,
+                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
+            }),
+        )
+        .row(
+            "building_style",
+            "house",
+            json!({
+                "name": "House",
+                "walls": [path("wall", "plain")],
+                "inner": path("wall", "plain"),
+                "floor": path("floor", "slab"),
+                "roof": path("roof", "flat"),
+                "door": path("prop", "door"),
+            }),
+        )
+        .prop_of(
+            "door",
+            box_glb(Vec3::new(2.0, 2.2, 0.1), "paint", [1.0, 0.0, 0.0, 1.0]),
+            json!({
+                "footprint": { "type": "none" },
+                "opening": { "through": "z", "passes": "open" },
+            }),
+        )
 }
 
 /// What a client's world holds, as the counts of every kind of asset scenery is made of, the
@@ -289,7 +353,8 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
 /// A scenery takes in its area as an edit leaves it in place of standing anew: a prop moved
 /// across the field, taken away, or of a kind the area stood none of stands where it now does or
 /// goes, while every other prop and all that grows on the ground keep standing as they stood; a
-/// scatter under an object put down stands without what the object's ground now clears. What the
+/// scatter under an object put down stands without what the object's ground now clears, and a
+/// house laid stands whole, its door too, however far along its walls it stands. What the
 /// two stand alike is worked out off the frame, what stood standing on until it is. An area that
 /// differs in what only standing anew takes in, lit otherwise, is refused and changes nothing.
 #[test]
@@ -419,6 +484,34 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         "a scenery that goes lets go of all it held, and stands again as it stood"
     );
     clear(&mut app, again, &bare);
+
+    let house = json!([{
+        "type": "building",
+        "style": path("building_style", "house"),
+        "at": { "x": 24.0, "y": 4.0 },
+        "storeys": [{
+            "rooms": [{ "outline": [[0, 0], [32, 0], [32, 12], [0, 12]] }],
+            "openings": [{ "prop": path("prop", "door"), "side": 0, "along": 28 }],
+        }],
+    }]);
+    let unbuilt_folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, unbuilt) = client(housed(json!([])), unbuilt_folder.path());
+    let stood = stand(&mut app, &unbuilt);
+    let built_folder = tempfile::tempdir().expect("a scratch folder");
+    let (content, built) = picture(housed(house.clone()), built_folder.path());
+    assert_eq!(restand(&mut app, stood, &content, &built), Restood::Stood);
+    settle(&mut app, |app| {
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+    });
+    let laid = scenery::instances_of(app.world(), stood, |origin| origin == "/0").len();
+    let whole_folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, whole) = client(housed(house), whole_folder.path());
+    let stood = stand(&mut app, &whole);
+    assert_eq!(
+        laid,
+        scenery::instances_of(app.world(), stood, |origin| origin == "/0").len(),
+        "a house laid stands as whole as one that stood from the start"
+    );
 }
 
 /// Props seen from afar thin out with distance as the view shows them, down to none where one

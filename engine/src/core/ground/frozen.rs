@@ -132,16 +132,15 @@ impl TileWorker<u8> for Frozen {
     }
 }
 
-/// What tells what the map is frozen by from anything else: none while the surface or the
-/// warmth is being edited.
+/// What tells what the map is frozen by from anything else.
 fn worked_from(
     surface: &LiquidSurface,
     warmth: &WarmthMap,
     freezing: &FreezingLiquids,
 ) -> Option<WorkedFrom> {
     let mut hasher = blake3::Hasher::new();
-    hasher.update(&surface.said_version()?);
-    hasher.update(&warmth.said_version()?);
+    let kept = surface.said_version()?.tell(&mut hasher);
+    let kept = warmth.said_version()?.tell(&mut hasher) && kept;
     hasher.update(&freezing.air.warmth.0.to_le_bytes());
     hasher.update(&freezing.air.lapse.0.to_le_bytes());
     for freezes in &freezing.freezes {
@@ -155,5 +154,5 @@ fn worked_from(
             }
         }
     }
-    Some(*hasher.finalize().as_bytes())
+    Some(WorkedFrom::told(&hasher, kept))
 }
