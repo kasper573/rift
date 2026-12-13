@@ -6,6 +6,7 @@
 use std::sync::Arc;
 
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
+use engine::core::ground::Hollow;
 use engine::core::math::{Pos, Rect};
 use engine::core::units::{Degrees, Meters, Storey};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
@@ -130,6 +131,8 @@ pub struct DrawCx<'a> {
     pub scene: &'a [SceneModule],
     pub turn: Degrees,
     pub inside: Option<&'a str>,
+    /// The hollow round where the gesture fills one with liquid, once it is found.
+    pub hollow: Option<&'a Hollow>,
 }
 
 impl<'a> DrawCx<'a> {
@@ -397,14 +400,15 @@ pub fn lay(
         return;
     }
     let scene = nodes::modules(frame.doc.bundle().nodes());
-    let (turn, inside) = editor
-        .views
-        .area
-        .views
-        .get(view_key)
-        .map_or((Degrees::default(), None), |view| {
-            (view.drawing.turn, view.inside.clone())
-        });
+    let mut view = editor.views.area.views.get_mut(view_key);
+    let (turn, inside) = view.as_ref().map_or((Degrees::default(), None), |view| {
+        (view.drawing.turn, view.inside.clone())
+    });
+    let heights = &frame.area().heights;
+    let hollow = fills(kind, gesture).map(|at| match &mut view {
+        Some(view) => view.liquid.hollow_now(frame.made, heights, at),
+        None => Arc::new(Hollow::round(heights, at)),
+    });
     let changes = kind.lay(
         gesture,
         &DrawCx {
@@ -414,6 +418,7 @@ pub fn lay(
             scene: &scene,
             turn,
             inside: inside.as_deref(),
+            hollow: hollow.as_deref(),
         },
     );
     match changes {
@@ -554,6 +559,10 @@ pub fn would_lay(
     }
     let view = editor.views.area.view(view_key);
     let scene = nodes::modules(frame.doc.bundle().nodes());
+    let hollow = fills(&kind, &gesture).and_then(|at| {
+        view.liquid
+            .hollow_found(frame.made, &frame.area().heights, at)
+    });
     Some(kind.lay(
         &gesture,
         &DrawCx {
@@ -563,8 +572,16 @@ pub fn would_lay(
             scene: &scene,
             turn: view.drawing.turn,
             inside: view.inside.as_deref(),
+            hollow: hollow.as_deref(),
         },
     ))
+}
+
+/// Where `gesture` of `kind` fills a hollow with a body of liquid.
+fn fills(kind: &Kind, gesture: &Gesture) -> Option<Pos<Meters>> {
+    (matches!(kind, Kind::Liquid(_)) && gesture.shape == DrawShape::Patch && !gesture.take_away)
+        .then(|| gesture.points.first().copied())
+        .flatten()
 }
 
 /// The ghost of the armed kind: what the gesture in hand, or the next one from under the
@@ -597,6 +614,9 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
         }
     }
     let tip = tip_of(editor, view_key, frame, &kind, whole, take_away);
+    if matches!(kind, Kind::Liquid(_)) && !take_away {
+        rim_mark(editor, painter, view_key, frame, ink);
+    }
     match would_lay(editor, view_key, frame) {
         None => {
             painter.circle_stroke(at, 5.0, EStroke::new(1.5, ink));
@@ -638,13 +658,50 @@ fn tip_of(
     take_away: bool,
 ) -> String {
     let view = editor.views.area.view(view_key);
+    if let Some((_, said)) = super::tools::ring_said(editor, view_key, frame, kind, take_away) {
+        return said;
+    }
     let tip = kind.tip(&frame.reader, &view.drawing, whole, take_away);
     match (kind, &view.liquid.flood) {
         (Kind::Liquid(_), Some(flood)) if !take_away => {
-            format!("{tip} · {}", super::tools::flood_said(flood))
+            let rim = hollow_under(editor, view_key, frame).and_then(|hollow| hollow.rim());
+            format!("{tip} · {}", super::tools::flood_said(flood, rim))
         }
         _ => tip,
     }
+}
+
+/// The hollow round the ground under the pointer, where the armed liquid's ghost has found it.
+fn hollow_under(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Arc<Hollow>> {
+    let (_, _, unsnapped) = frame.response.ctx.input(held);
+    let at = snap(frame.pointer_ground?, unsnapped);
+    let view = editor.views.area.view(view_key);
+    view.liquid
+        .hollow_found(frame.made, &frame.area().heights, at)
+}
+
+/// Marks the lowest point of the rim of the hollow an armed liquid would fill: where it spills
+/// over once its level passes that.
+fn rim_mark(
+    editor: &Editor,
+    painter: &egui::Painter,
+    view_key: &str,
+    frame: &AreaFrame,
+    ink: Color32,
+) {
+    let Some(hollow) = hollow_under(editor, view_key, frame) else {
+        return;
+    };
+    let Some(spill) = hollow.spill.filter(|spill| spill.level > hollow.ground) else {
+        return;
+    };
+    let at = frame.canvas.to_screen(spill.over);
+    painter.circle_stroke(at, 4.0, EStroke::new(1.5, ink));
+    frame.labels.chip(
+        at + Vec2::new(10.0, -8.0),
+        format!("rim · {} m", crate::forms::metres(spill.level.0)),
+        ink,
+    );
 }
 
 /// What the ghost says where the pointer is, and why the gesture is refused there when it

@@ -59,7 +59,17 @@ pub struct ScenePanel {
     typed_at: f64,
 }
 
-/// The view's left panel: where the bundle is, its boxes, then its scene graph.
+/// What the scene graph does while the left panel shows something else: what another part of
+/// the view asked of it.
+pub fn unshown(editor: &mut Editor, view_key: &str) {
+    if let Some(action) = editor.views.area.view_mut(view_key).scene.queued.take()
+        && let Some(snapshot) = AreaSnapshot::for_view(editor, view_key)
+    {
+        act(editor, view_key, &snapshot, action);
+    }
+}
+
+/// The scene of a view, in the left panel: where the bundle is, its boxes, then its scene graph.
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let bundle = editor.views.area.view(view_key).bundle.clone();
     if let Some(folder) = ui::panel::breadcrumb(ui, &bundle, file_title(&bundle)) {

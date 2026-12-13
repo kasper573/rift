@@ -95,7 +95,7 @@ use self::render_sync::StagePick;
 use self::spawner::PreviewPlace;
 use self::status::status_bar;
 use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports};
-use crate::app::{BottomTab, Editor};
+use crate::app::{BottomTab, Editor, LeftTab};
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::keymap::EditorKey;
 use crate::play;
@@ -446,17 +446,25 @@ impl AreaViews {
     }
 }
 
-/// The tab of an area or a blueprint: the scene graph on the left, the stage with the sky strip
-/// over it, and the inspector.
+/// The tab of an area or a blueprint: the stage with the sky strip over it, and the inspector.
+/// Its scene graph is the left panel's.
 pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let view_key = view_key(bundle);
     editor.views.area.ensure_view(bundle);
-    ui::panel::left_framed(ui, "area", |ui| panel::show(editor, ui, &view_key));
+    if editor.left_tab != LeftTab::Scene {
+        panel::unshown(editor, &view_key);
+    }
     ui::panel::inspector(ui, editor, "area", |editor, ui| {
         inspect::sidebar(editor, ui, &view_key)
     });
     show_canvas(editor, ui, &view_key);
     play::banner(editor, ui);
+}
+
+/// The scene graph of the bundle at `bundle`, in the left panel.
+pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    editor.views.area.ensure_view(bundle);
+    panel::show(editor, ui, &view_key(bundle));
 }
 
 pub fn bottom(editor: &mut Editor, ui: &mut Ui, view_key: &str, tab: BottomTab) {
@@ -896,6 +904,22 @@ const STAGE_MARKS: usize = 64;
 /// How far round the ground the camera looks at the stage's marks are first looked for.
 const FIRST_MARKS_LOOK: Meters = Meters(16.0);
 
+/// Whether the tiles of `bundle`'s ground differ from those the game was loaded with: a stroke
+/// laid since, which the area as loaded doesn't show until the load that follows it.
+fn ground_edited(editor: &Editor, bundle: &str) -> bool {
+    let Some(project) = &editor.project else {
+        return false;
+    };
+    project.changed_since_loaded().iter().any(|file| {
+        crate::project::files::bundle_of(file).is_some_and(|(of, part)| {
+            of == bundle
+                && [area::HEIGHT, area::PAINT, area::LIQUID, area::LIQUID_MAP]
+                    .iter()
+                    .any(|ground| ground.matches(part))
+        })
+    })
+}
+
 /// Asks the viewport for the picture of the next frame: the scene as it stands, the terrain as a
 /// stroke shapes it, the ghost under the pointer and the cast standing where they live.
 fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame, rect: ERect) {
@@ -924,7 +948,11 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
                 .filter_map(|&liquid| frame.reader.path_of(liquid).map(str::to_owned))
                 .collect(),
         })
-        .or_else(|| frame.edited_terrain());
+        .or_else(|| {
+            ground_edited(editor, &frame.bundle)
+                .then(|| frame.edited_terrain())
+                .flatten()
+        });
     let bare_bed = view.bare_bed;
     let camera = view.camera;
     let lifted = view.inside.as_deref().and_then(|inside| {

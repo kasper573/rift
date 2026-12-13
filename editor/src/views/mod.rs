@@ -42,7 +42,7 @@ use engine::systems::area::{AreaDef, sixteenth};
 use ui::egui::Ui;
 use ui::sheet::Tab;
 
-use crate::app::{BottomTab, Editor};
+use crate::app::{BottomTab, Editor, LeftTab};
 use crate::play;
 use crate::project::AreaCameraState;
 use crate::row_form::preview::RowPreviewState;
@@ -222,6 +222,30 @@ fn take_settings(editor: &Editor, world: &mut World) {
 fn insert_if_changed<R: Resource + Clone + PartialEq>(world: &mut World, value: &R) {
     if world.get_resource::<R>() != Some(value) {
         world.insert_resource(value.clone());
+    }
+}
+
+/// The tabs of the left panel: the game's content, and the scene of the area or blueprint in
+/// front, which is listed first as what a designer at a stage works in.
+pub(crate) fn left_tabs(editor: &Editor) -> Vec<Tab<LeftTab>> {
+    let scene = matches!(
+        crate::tabs::active_tab(editor),
+        Some(EditorTab::Area { .. } | EditorTab::Blueprint { .. })
+    );
+    scene
+        .then_some(LeftTab::Scene)
+        .into_iter()
+        .chain([LeftTab::Content])
+        .map(|tab| Tab::new(tab, tab.title()))
+        .collect()
+}
+
+/// The scene of the area or blueprint in front, in the left panel.
+pub(crate) fn left_show(editor: &mut Editor, ui: &mut Ui) {
+    if let Some(EditorTab::Area { key } | EditorTab::Blueprint { key }) =
+        crate::tabs::active_tab(editor)
+    {
+        area::left(editor, ui, &key);
     }
 }
 

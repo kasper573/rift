@@ -6,18 +6,19 @@
 //! surface and its map as played are the files' with these worked in, a tile at a time, each
 //! body filled when a tile it may lie on is first read.
 
-use std::collections::BTreeMap;
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap};
 use std::sync::{Arc, OnceLock};
 
 use super::groundwork::{Channel, TilePoints, tiles_in};
 use super::values::Value;
 use super::worked::{TileWorker, WorkedFrom};
 use super::{
-    GroundGrid, Heightfield, Level, LiquidLevel, LiquidMap, LiquidSurface, SAMPLES_PER_METER,
-    TILE_PIXELS, TileKey,
+    GroundGrid, GroundHeight, Heightfield, Level, LiquidLevel, LiquidMap, LiquidSurface,
+    SAMPLES_PER_METER, TILE_PIXELS, TileKey,
 };
 use crate::core::geometry::inside_outline;
-use crate::core::math::{Pos, Rect, Size};
+use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::Meters;
 
 /// The farthest a drawn body spreads from its point.
@@ -55,6 +56,107 @@ pub enum BodyHeld {
     Nothing,
     /// The hollow runs on under its level past its reach, where it ends as a wall of liquid.
     Spills,
+}
+
+/// The hollow of a ground round a point, as a body drawn there fills it: how high it holds
+/// liquid within the farthest a body reaches, and how far the liquid lies at each level under
+/// that.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Hollow {
+    /// The ground at the point.
+    pub ground: Meters,
+    /// The way the ground falls at the point, which liquid laid on it runs: none where it lies
+    /// level.
+    pub falls: Option<Offset<Meters>>,
+    /// Where liquid leaves it: none for a hollow the ground closes at any level.
+    pub spill: Option<HollowSpill>,
+    /// How far from the point liquid over each height lies, by height rising.
+    reaches: Vec<(i32, Meters)>,
+}
+
+/// Where a hollow lets liquid out.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HollowSpill {
+    /// The highest level the hollow holds: the height of its rim's lowest point.
+    pub level: Meters,
+    /// The lowest point of its rim.
+    pub over: Pos<Meters>,
+}
+
+/// How far either side of a point the ground is looked at for the way it falls.
+const FALL_LOOK: Meters = Meters(2.0);
+
+impl Hollow {
+    /// The hollow of `heights` round `at`.
+    pub fn round(heights: &Heightfield, at: Pos<Meters>) -> Hollow {
+        let stretch = Stretch::round(heights, at, BODY_REACH);
+        let ground = |at: u32| stretch.ground[at as usize].millimeters();
+        let middle = stretch.index(stretch.middle.0, stretch.middle.1) as u32;
+        let mut seen = vec![false; stretch.ground.len()];
+        let mut open = BinaryHeap::from([Reverse((ground(middle), middle))]);
+        seen[middle as usize] = true;
+        let mut level = ground(middle);
+        let mut rim = middle;
+        let mut farthest = 0;
+        let mut reaches = Vec::new();
+        let mut spill = None;
+        while let Some(Reverse((height, at))) = open.pop() {
+            let (column, row) = (at % stretch.columns, at / stretch.columns);
+            if height > level {
+                reaches.push((level, stretch.meters(farthest)));
+                level = height;
+                rim = at;
+            }
+            let Some(away) = stretch.reached(column, row) else {
+                spill = Some(HollowSpill {
+                    level: GroundHeight(level).meters(),
+                    over: stretch.pos(rim),
+                });
+                break;
+            };
+            farthest = farthest.max(away);
+            for (next_column, next_row) in stretch.beside(column, row) {
+                let next = stretch.index(next_column, next_row);
+                if !std::mem::replace(&mut seen[next], true) {
+                    open.push(Reverse((ground(next as u32), next as u32)));
+                }
+            }
+        }
+        reaches.push((level, stretch.meters(farthest)));
+        let look = (FALL_LOOK.0 * f64::from(SAMPLES_PER_METER)) as u32;
+        let (column, row) = stretch.middle;
+        let height = |column: u32, row: u32| f64::from(ground(stretch.index(column, row) as u32));
+        let east = height(column.saturating_sub(look), row)
+            - height((column + look).min(stretch.columns - 1), row);
+        let south = height(column, row.saturating_sub(look))
+            - height(column, (row + look).min(stretch.rows - 1));
+        let falls = (east != 0.0 || south != 0.0).then(|| Offset::new(east, south));
+        Hollow {
+            ground: GroundHeight(ground(middle)).meters(),
+            falls,
+            spill,
+            reaches,
+        }
+    }
+
+    /// The highest level the hollow holds: none for one the ground closes at any level.
+    pub fn rim(&self) -> Option<Meters> {
+        self.spill.map(|spill| spill.level)
+    }
+
+    /// How far a body at `level` must reach from the point to lie whole: none where the level
+    /// lies no higher than the ground at the point, or over the hollow's rim.
+    pub fn within(&self, level: Meters) -> Option<Meters> {
+        let level = LiquidLevel::of(level).millimeters();
+        if self
+            .spill
+            .is_some_and(|spill| level > GroundHeight::of(spill.level).0)
+        {
+            return None;
+        }
+        let (_, farthest) = self.reaches.iter().rfind(|(height, _)| *height < level)?;
+        Some(Meters((farthest.0.ceil() + 1.0).min(BODY_REACH.0)))
+    }
 }
 
 /// A ground's liquid as drawn over what its files hold.
@@ -262,53 +364,29 @@ struct Basin {
 
 impl Basin {
     fn of(body: &DrawnBody, heights: &Heightfield) -> Basin {
-        let (columns_in_all, rows_in_all) = heights.samples();
-        let middle = heights.sample_near(body.at);
-        let reach = (body.within.0 * f64::from(SAMPLES_PER_METER)).floor() as u32;
-        // One sample past the reach each way, for the shore and to tell a hollow that runs on.
-        let low = |middle: u32| middle.saturating_sub(reach + 1);
-        let high = |middle: u32, samples: u32| (middle + reach + 1).min(samples - 1);
-        let first = (low(middle.0), low(middle.1));
-        let columns = high(middle.0, columns_in_all) - first.0 + 1;
-        let rows = high(middle.1, rows_in_all) - first.1 + 1;
-        let ground = heights.block((i64::from(first.0), i64::from(first.1)), columns, rows);
+        let stretch = Stretch::round(heights, body.at, body.within);
         let level = LiquidLevel::of(body.level).millimeters();
-        let index = |column: u32, row: u32| (row * columns + column) as usize;
-        let (middle_x, middle_y) = (middle.0 - first.0, middle.1 - first.1);
-        let under = |column: u32, row: u32| ground[index(column, row)].millimeters() < level;
-        let reached = |column: u32, row: u32| {
-            let (dx, dy) = (
-                i64::from(column) - i64::from(middle_x),
-                i64::from(row) - i64::from(middle_y),
-            );
-            dx * dx + dy * dy <= i64::from(reach) * i64::from(reach)
+        let under = |column: u32, row: u32| {
+            stretch.ground[stretch.index(column, row)].millimeters() < level
         };
-        let mut lies = vec![Lies::Not; ground.len()];
+        let (columns, rows) = (stretch.columns, stretch.rows);
+        let mut lies = vec![Lies::Not; stretch.ground.len()];
         let mut wet = 0;
         let mut spills = false;
         let mut open = Vec::new();
-        if under(middle_x, middle_y) {
-            lies[index(middle_x, middle_y)] = Lies::Wet;
-            open.push((middle_x, middle_y));
+        if under(stretch.middle.0, stretch.middle.1) {
+            lies[stretch.index(stretch.middle.0, stretch.middle.1)] = Lies::Wet;
+            open.push(stretch.middle);
         }
         while let Some((column, row)) = open.pop() {
             wet += 1;
-            let beside = [
-                (column.checked_sub(1), Some(row)),
-                (Some(column + 1).filter(|next| *next < columns), Some(row)),
-                (Some(column), row.checked_sub(1)),
-                (Some(column), Some(row + 1).filter(|next| *next < rows)),
-            ];
-            for (next_column, next_row) in beside {
-                let (Some(next_column), Some(next_row)) = (next_column, next_row) else {
-                    continue;
-                };
-                if !under(next_column, next_row) || lies[index(next_column, next_row)] == Lies::Wet
-                {
+            for (next_column, next_row) in stretch.beside(column, row) {
+                let next = stretch.index(next_column, next_row);
+                if !under(next_column, next_row) || lies[next] == Lies::Wet {
                     continue;
                 }
-                if reached(next_column, next_row) {
-                    lies[index(next_column, next_row)] = Lies::Wet;
+                if stretch.reached(next_column, next_row).is_some() {
+                    lies[next] = Lies::Wet;
                     open.push((next_column, next_row));
                 } else {
                     spills = true;
@@ -317,21 +395,22 @@ impl Basin {
         }
         for row in 0..rows {
             for column in 0..columns {
-                if lies[index(column, row)] != Lies::Not {
+                if lies[stretch.index(column, row)] != Lies::Not {
                     continue;
                 }
                 let beside_wet =
                     (row.saturating_sub(1)..=(row + 1).min(rows - 1)).any(|near_row| {
-                        (column.saturating_sub(1)..=(column + 1).min(columns - 1))
-                            .any(|near_column| lies[index(near_column, near_row)] == Lies::Wet)
+                        (column.saturating_sub(1)..=(column + 1).min(columns - 1)).any(
+                            |near_column| lies[stretch.index(near_column, near_row)] == Lies::Wet,
+                        )
                     });
                 if beside_wet {
-                    lies[index(column, row)] = Lies::Shore;
+                    lies[stretch.index(column, row)] = Lies::Shore;
                 }
             }
         }
         Basin {
-            first,
+            first: stretch.first,
             columns,
             rows,
             lies,
@@ -351,6 +430,84 @@ impl Basin {
             return Lies::Not;
         }
         self.lies[(row * self.columns + column) as usize]
+    }
+}
+
+/// The stretch of a ground a body at a point may lie on: the samples no farther than its reach
+/// from the one nearest the point, and one past that each way, for the shore and to tell a
+/// hollow that runs on.
+struct Stretch {
+    first: (u32, u32),
+    columns: u32,
+    rows: u32,
+    /// The sample nearest the point, counted from the first.
+    middle: (u32, u32),
+    /// The reach in samples.
+    reach: u32,
+    ground: Vec<GroundHeight>,
+}
+
+impl Stretch {
+    fn round(heights: &Heightfield, at: Pos<Meters>, within: Meters) -> Stretch {
+        let (columns_in_all, rows_in_all) = heights.samples();
+        let middle = heights.sample_near(at);
+        let reach = (within.0 * f64::from(SAMPLES_PER_METER)).floor() as u32;
+        let low = |middle: u32| middle.saturating_sub(reach + 1);
+        let high = |middle: u32, samples: u32| (middle + reach + 1).min(samples - 1);
+        let first = (low(middle.0), low(middle.1));
+        let columns = high(middle.0, columns_in_all) - first.0 + 1;
+        let rows = high(middle.1, rows_in_all) - first.1 + 1;
+        Stretch {
+            first,
+            columns,
+            rows,
+            middle: (middle.0 - first.0, middle.1 - first.1),
+            reach,
+            ground: heights.block((i64::from(first.0), i64::from(first.1)), columns, rows),
+        }
+    }
+
+    fn index(&self, column: u32, row: u32) -> usize {
+        (row * self.columns + column) as usize
+    }
+
+    /// How far sample `(column, row)` lies from the middle, in samples squared: none past the
+    /// reach.
+    fn reached(&self, column: u32, row: u32) -> Option<i64> {
+        let (dx, dy) = (
+            i64::from(column) - i64::from(self.middle.0),
+            i64::from(row) - i64::from(self.middle.1),
+        );
+        let away = dx * dx + dy * dy;
+        (away <= i64::from(self.reach) * i64::from(self.reach)).then_some(away)
+    }
+
+    /// The samples beside `(column, row)`, across and down.
+    fn beside(&self, column: u32, row: u32) -> impl Iterator<Item = (u32, u32)> {
+        [
+            (column.checked_sub(1), Some(row)),
+            (
+                Some(column + 1).filter(|next| *next < self.columns),
+                Some(row),
+            ),
+            (Some(column), row.checked_sub(1)),
+            (Some(column), Some(row + 1).filter(|next| *next < self.rows)),
+        ]
+        .into_iter()
+        .filter_map(|(column, row)| Some((column?, row?)))
+    }
+
+    /// `away`, samples squared, in metres.
+    fn meters(&self, away: i64) -> Meters {
+        Meters((away as f64).sqrt() / f64::from(SAMPLES_PER_METER))
+    }
+
+    /// Where the sample at `index` lies on the ground.
+    fn pos(&self, index: u32) -> Pos<Meters> {
+        Heightfield::sample_pos(
+            self.first.0 + index % self.columns,
+            self.first.1 + index / self.columns,
+        )
     }
 }
 

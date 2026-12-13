@@ -51,6 +51,22 @@ pub fn thousands(n: usize) -> String {
     out
 }
 
+/// The point of the compass a step `east` and `north` heads nearest to.
+pub fn compass(east: f64, north: f64) -> &'static str {
+    const POINTS: [&str; 8] = [
+        "east",
+        "north-east",
+        "north",
+        "north-west",
+        "west",
+        "south-west",
+        "south",
+        "south-east",
+    ];
+    let eighths = (north.atan2(east) / std::f64::consts::FRAC_PI_4).round() as i32;
+    POINTS[eighths.rem_euclid(8) as usize]
+}
+
 /// `number` with its sign, a plus for a gain and a typographic minus for a loss, to hundredths.
 pub fn signed(number: f64) -> String {
     let magnitude = (number.abs() * 100.0).round() / 100.0;

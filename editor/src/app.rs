@@ -355,6 +355,7 @@ pub struct Editor {
     pub journal: Option<RecoveryJournal>,
     pub dock: DockState<EditorTab>,
     pub bottom_tab: BottomTab,
+    pub left_tab: LeftTab,
     pub content_tree: crate::content_tree::ContentTree,
     pub status: StatusBar,
     pub last_refusal: Option<EditRefusal>,
@@ -409,6 +410,21 @@ impl BottomTab {
     }
 }
 
+/// What the left panel shows: the game's content, or the scene of the area or blueprint in
+/// front.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, IntoStaticStr)]
+pub enum LeftTab {
+    #[default]
+    Content,
+    Scene,
+}
+
+impl LeftTab {
+    pub fn title(self) -> &'static str {
+        self.into()
+    }
+}
+
 #[derive(Default)]
 pub struct StatusBar {
     pub left: Vec<String>,
@@ -449,6 +465,7 @@ impl Editor {
             journal: None,
             dock: DockState::new(Vec::new()),
             bottom_tab: BottomTab::default(),
+            left_tab: LeftTab::default(),
             content_tree: Default::default(),
             status: StatusBar::default(),
             last_refusal: None,
@@ -908,6 +925,7 @@ impl Editor {
         for (tab, opening) in mem::take(&mut self.open_tabs) {
             if matches!(tab, EditorTab::Area { .. } | EditorTab::Blueprint { .. }) {
                 self.bottom_tab = BottomTab::Catalogue;
+                self.left_tab = LeftTab::Scene;
             }
             tabs::place(&mut self.dock, &mut self.preview, tab, opening);
         }

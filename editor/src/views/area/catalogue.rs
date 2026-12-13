@@ -173,7 +173,7 @@ pub fn arm(editor: &mut Editor, view_key: &str, kind: Armed) {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     let armed = editor.views.area.view(view_key).drawing.armed().cloned();
-    let (shelf, needle) = bar(editor, ui, view_key);
+    let (shelf, needle, confirmed) = bar(editor, ui, view_key);
     let cards = listed(editor, view_key, snapshot, shelf, &needle);
     ui.add_space(4.0);
     let mut picked: Option<Armed> = None;
@@ -233,9 +233,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
             ui.label(theme::muted(said).size(12.5));
         }
     });
-    let confirmed = !needle.is_empty()
-        && ui.input(|input| EditorKey::Confirm.pressed(input))
-        && ui.memory(|memory| memory.has_focus(search_id(view_key)));
     if confirmed && let Some(first) = cards.iter().find(|card| card.refused.is_none()) {
         picked = Some(first.armed.clone());
     }
@@ -250,12 +247,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
     }
 }
 
-fn search_id(view_key: &str) -> egui::Id {
-    egui::Id::new((view_key, "catalogue search"))
-}
-
-/// The shelves as chips and the search across them: the shelf picked, and what is searched for.
-fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str) -> (Shelf, String) {
+/// The shelves as chips and the search across them: the shelf picked, what is searched for, and
+/// whether the search was just confirmed.
+fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str) -> (Shelf, String, bool) {
     let armed_shelf = editor
         .views
         .area
@@ -264,6 +258,7 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str) -> (Shelf, String) {
         .armed()
         .and_then(Armed::shelf);
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
+    let mut confirmed = false;
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         for &shelf in Shelf::VARIANTS {
@@ -288,10 +283,13 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str) -> (Shelf, String) {
                 ui.set_width(220.0);
                 let key = EditorKey::SearchCatalogue.cap();
                 let response = ui
-                    .push_id(search_id(view_key), |ui| {
+                    .push_id((view_key, "catalogue search"), |ui| {
                         input::search(ui, &mut catalogue.search, "Search every shelf", Some(&key))
                     })
                     .inner;
+                confirmed = !catalogue.search.is_empty()
+                    && response.lost_focus()
+                    && ui.input(|input| EditorKey::Confirm.pressed(input));
                 shown::catalogue(ui.ctx(), |shown| shown.search = response.rect);
                 if std::mem::take(&mut catalogue.focus_search) {
                     response.request_focus();
@@ -301,7 +299,7 @@ fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str) -> (Shelf, String) {
     });
     let shelf = catalogue.shelf;
     shown::catalogue(ui.ctx(), |shown| shown.shelf = shelf.into());
-    (shelf, catalogue.search.to_lowercase())
+    (shelf, catalogue.search.to_lowercase(), confirmed)
 }
 
 /// The cards of `shelf`, or of every shelf when something is searched for: the brushes and the

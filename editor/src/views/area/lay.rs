@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use bevy::math::DVec2;
 use engine::core::content::ContentFile;
+use engine::core::ground::Hollow;
 use engine::core::math::{Offset, Pos, Rect, Rgb, Size};
 use engine::core::script::{ScriptId, ScriptModule};
 use engine::core::units::{Degrees, Meters, Radians, Seconds, Storey};
@@ -30,6 +31,7 @@ use engine::systems::population::{Lives, PopulationDef, PopulationId};
 use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
 use engine::systems::spawner::{Schedule, Spawner, SpawnerWave};
 use engine::systems::way::{Way, WayId};
+use ui::words;
 
 use super::draw::{DrawCx, DrawShape, Drawn, DrawnChange, Gesture, Refused, box_outline};
 use super::enclose::{self, Enclosure};
@@ -196,10 +198,11 @@ pub fn strew(strew: StrewId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     }))])
 }
 
-/// The level a body laid on ground at `ground` stands at, `over` metres above it: to the
-/// quarter metre.
-pub fn body_level(ground: Meters, over: f64) -> Meters {
-    Meters(((ground.0 + over) * 4.0).round() / 4.0)
+/// The level a body laid in `hollow` stands at, `over` metres above the ground at its point: to
+/// the quarter metre, and no higher than the hollow's rim.
+pub fn body_level(hollow: &Hollow, over: f64) -> Meters {
+    let asked = ((hollow.ground.0 + over) * 4.0).round() / 4.0;
+    Meters(hollow.rim().map_or(asked, |rim| asked.min(rim.0)))
 }
 
 /// How far either side of a stroke a strew lies, in metres.
@@ -258,19 +261,31 @@ pub fn liquid(liquid: LiquidId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         .map_or(1.0, |amount| amount.at(gesture.amount));
     match gesture.shape {
         DrawShape::Patch => {
-            let ground = cx.area.heights.height_at(at);
             if let Some(lying) = cx.area.lying_at(at) {
                 return Err(Refused::because(format!(
                     "Liquid already stands here, {:.2} m deep: Ctrl takes a body away",
                     lying.depth.0
                 )));
             }
+            let Some(hollow) = cx.hollow else {
+                return Ok(Vec::new());
+            };
+            let level = body_level(hollow, over);
+            let Some(within) = hollow.within(level) else {
+                return Err(Refused::because(match hollow.falls {
+                    Some(falls) => format!(
+                        "The ground holds no liquid here: it would run {}",
+                        words::compass(falls.x, -falls.y)
+                    ),
+                    None => "The ground holds no liquid here".to_owned(),
+                }));
+            };
             Ok(vec![DrawnChange::Add(AreaModule::Liquid(
                 LiquidLaid::Body {
                     liquid,
                     at,
-                    level: body_level(ground, over),
-                    within: Meters(BODY_WITHIN),
+                    level,
+                    within,
                 },
             ))])
         }
@@ -292,9 +307,6 @@ pub fn liquid(liquid: LiquidId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         }
     }
 }
-
-/// How far from its point a body drawn first spreads, in metres.
-const BODY_WITHIN: f64 = 128.0;
 
 /// How far apart the points of a drawn path or way are kept, in metres.
 const PATH_STEP: f64 = 4.0;
@@ -373,7 +385,8 @@ pub fn wall(wall: WallId, gesture: &Gesture, cx: &DrawCx) -> Laid {
 }
 
 /// A floor: a click fills what encloses the pointer, a room with this floor or a walled yard
-/// with a floor of its outline, and a drag lays a box. The wheel sets its height.
+/// with a floor of its outline, and a drag lays a box. It lies as high as the ground where the
+/// gesture began, and the wheel sets how far over that.
 pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if gesture.take_away {
@@ -422,7 +435,7 @@ pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let over = Kind::Floor(floor)
         .amount()
         .map_or(0.0, |amount| amount.at(gesture.amount));
-    let ground = cx.area.heights.height_at(outline[0]).0;
+    let ground = cx.area.heights.height_at(at).0;
     Ok(vec![DrawnChange::Add(AreaModule::Floor(Floor {
         floor,
         outline,

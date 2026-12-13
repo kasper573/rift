@@ -209,7 +209,10 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
             .get_resource::<RenderAdapterInfo>()
             .map(|adapter| adapter.name.clone()),
         ui,
-        covered: probe::interface_covers(ctx),
+        covered: probe::interface_covers(ctx)
+            .into_iter()
+            .chain(shown.covers.iter().copied().map(gui::window_rect))
+            .collect(),
         menu_open: ui::egui::Popup::is_any_open(ctx),
         panels: shown
             .panels

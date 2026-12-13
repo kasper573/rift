@@ -112,6 +112,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERe
             }
         });
     });
+    crate::shown::cover(ui.ctx(), shown.response.rect);
     let day = &mut editor.views.area.day;
     day.point(shown.response.contains_pointer());
     if day.pointed() && ui.input_mut(|input| EditorKey::PlayDay.consume(input)) {

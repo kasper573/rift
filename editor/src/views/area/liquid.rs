@@ -10,7 +10,8 @@ use std::time::{Duration, Instant};
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::ground::{
-    GroundHeight, Heightfield, LiquidMap, LiquidSurface, SAMPLES_PER_METER, TILE_PIXELS, TileAt,
+    GroundHeight, Heightfield, Hollow, LiquidMap, LiquidSurface, SAMPLES_PER_METER, TILE_PIXELS,
+    TileAt,
 };
 use engine::core::math::Pos;
 use engine::core::units::Meters;
@@ -35,14 +36,102 @@ pub struct FloodGhost {
     /// The revision of the files the flood shown was begun on: one begun on an earlier one is
     /// begun again, on the ground as it stands now.
     pub flood_on: Option<u64>,
+    /// The hollow round where a body would be laid.
+    hollow: Option<HollowSought>,
+    /// Where the pointer was a frame ago: a hollow is looked for once it rests.
+    rested: Option<HollowOf>,
 }
 
 impl FloodGhost {
+    /// The hollow of `heights` round `at`, looked for off the frame once the pointer has rested
+    /// there a frame, since the ground a body may reach is wide: none until it is found. `made`
+    /// tells the ground apart from any other.
+    pub fn hollow(
+        &mut self,
+        work: &Work,
+        made: u64,
+        heights: &Heightfield,
+        at: Pos<Meters>,
+    ) -> Option<Arc<Hollow>> {
+        let of = HollowOf::at(made, heights, at);
+        if self.hollow.as_ref().is_none_or(|sought| sought.of != of) {
+            let rested = self.rested.replace(of) == Some(of);
+            self.hollow = rested.then(|| {
+                let heights = heights.clone();
+                let finding = async move { Arc::new(Hollow::round(&heights, at)) };
+                HollowSought {
+                    of,
+                    hollow: Sought::Finding(work.spawn(&FINDING_THE_RIM, finding)),
+                }
+            });
+        }
+        let sought = self.hollow.as_mut()?;
+        if let Sought::Finding(finding) = &mut sought.hollow {
+            sought.hollow = Sought::Found(check_ready(finding)?);
+        }
+        self.hollow_found(made, heights, at)
+    }
+
+    /// The hollow of `heights` round `at`, found now where it isn't yet.
+    pub fn hollow_now(&mut self, made: u64, heights: &Heightfield, at: Pos<Meters>) -> Arc<Hollow> {
+        if let Some(found) = self.hollow_found(made, heights, at) {
+            return found;
+        }
+        let hollow = Arc::new(Hollow::round(heights, at));
+        self.hollow = Some(HollowSought {
+            of: HollowOf::at(made, heights, at),
+            hollow: Sought::Found(hollow.clone()),
+        });
+        hollow
+    }
+
+    /// The hollow of `heights` round `at`, where it is found.
+    pub fn hollow_found(
+        &self,
+        made: u64,
+        heights: &Heightfield,
+        at: Pos<Meters>,
+    ) -> Option<Arc<Hollow>> {
+        match self.hollow.as_ref()? {
+            HollowSought {
+                of,
+                hollow: Sought::Found(hollow),
+            } if *of == HollowOf::at(made, heights, at) => Some(hollow.clone()),
+            _ => None,
+        }
+    }
+
     /// Lets go of the flood: whether there was one.
     pub fn cancel(&mut self) -> bool {
         self.flood_on = None;
         self.flood.take().is_some()
     }
+}
+
+/// The ground a hollow is of, and the sample of it the hollow lies round.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct HollowOf {
+    made: u64,
+    sample: (u32, u32),
+}
+
+impl HollowOf {
+    fn at(made: u64, heights: &Heightfield, at: Pos<Meters>) -> HollowOf {
+        HollowOf {
+            made,
+            sample: heights.sample_near(at),
+        }
+    }
+}
+
+struct HollowSought {
+    of: HollowOf,
+    hollow: Sought,
+}
+
+enum Sought {
+    Finding(Task<Arc<Hollow>>),
+    Found(Arc<Hollow>),
 }
 
 /// Why a flood has nothing to fill.
@@ -425,6 +514,7 @@ pub fn read(
 }
 
 static FLOODING: WorkKind = WorkKind::new("Spreading a flood", WorkStep::Preparing);
+static FINDING_THE_RIM: WorkKind = WorkKind::new("Finding a hollow's rim", WorkStep::Preparing);
 
 /// Reads the ground of `tile` and the liquid standing on it from their files, where they haven't
 /// been.

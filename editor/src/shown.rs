@@ -18,6 +18,8 @@ pub struct ShownPass {
     /// The spots of the ground a probe asked the stage to place in the window.
     pub asked_spots: Vec<Pos<Meters>>,
     pub panels: Vec<(&'static str, Rect)>,
+    /// What a view drew over its stage that takes the pointer from it.
+    pub covers: Vec<Rect>,
     pub trees: Vec<ShownTree>,
     pub stage: Option<ShownStage>,
     pub catalogue: Option<ShownCatalogue>,
@@ -132,6 +134,10 @@ pub fn probed(ctx: &Context) -> bool {
 
 pub fn panel(ctx: &Context, name: &'static str, rect: Rect) {
     with_pass(ctx, |pass| pass.panels.push((name, rect)));
+}
+
+pub fn cover(ctx: &Context, rect: Rect) {
+    with_pass(ctx, |pass| pass.covers.push(rect));
 }
 
 pub fn tree(ctx: &Context, tree: ShownTree, took: Duration) {

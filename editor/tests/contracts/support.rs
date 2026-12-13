@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ui::egui;
 
-use editor::app::Editor;
+use editor::app::{Editor, LeftTab};
 use editor::busy::Progress;
 use editor::doc::SceneEdit;
 use editor::modal::{DeleteDialog, ModalDialog};
@@ -125,15 +125,23 @@ pub fn area_frames(
     bundle: &str,
     events: Vec<egui::Event>,
 ) -> Drawn {
-    let mut drawn = frames.run(events, |ui| editor::views::area::show(editor, ui, bundle));
+    editor.left_tab = LeftTab::Scene;
+    let mut drawn = frames.run(events, |ui| scene_and_stage(editor, ui, bundle));
     let key = editor::views::area::view_key(bundle);
     while editor.views.area.view(&key).making_doc() {
         std::thread::yield_now();
-        drawn = frames.run(Vec::new(), |ui| {
-            editor::views::area::show(editor, ui, bundle)
-        });
+        drawn = frames.run(Vec::new(), |ui| scene_and_stage(editor, ui, bundle));
     }
     drawn
+}
+
+/// The view of `bundle` as the editor lays it out: its scene graph in the left panel, and the
+/// stage beside it.
+fn scene_and_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
+    ui::panel::column(ui, "scene", ui::panel::Side::Left, |ui| {
+        editor::views::area::left(editor, ui, bundle);
+    });
+    editor::views::area::show(editor, ui, bundle);
 }
 
 /// The open view of `bundle` as it shows the scene once it has caught up with its files, as the

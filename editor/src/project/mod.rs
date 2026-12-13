@@ -363,6 +363,8 @@ pub struct Project {
     pub moved_outside: Vec<MovedOutside>,
     pub catalogue: NodeCatalogue,
     typed: typed::TypedFiles,
+    /// The files the content was loaded from.
+    loaded_from: Option<ProjectFiles>,
     loading: Option<ChannelInbox<Result<Loaded, LoadReport>>>,
     stale: bool,
     unverified: Option<Unverified>,
@@ -407,6 +409,8 @@ struct Loaded {
     content: Content,
     /// The revision of the files the content was loaded from.
     revision: u64,
+    /// The files the content was loaded from.
+    files: ProjectFiles,
     usages: ContentUsages,
     unused: Arc<UnusedContent>,
     took: Duration,
@@ -451,6 +455,7 @@ impl Project {
         let mut project = Project {
             work,
             root: root.to_path_buf(),
+            loaded_from: None,
             loading: None,
             stale: false,
             files,
@@ -606,6 +611,14 @@ impl Project {
     /// Whether an adopted edit's content is still loading.
     pub fn loading(&self) -> bool {
         self.loading.is_some()
+    }
+
+    /// Every file that differs from what the content was loaded from: what the game as loaded
+    /// doesn't show yet.
+    pub fn changed_since_loaded(&self) -> Vec<String> {
+        self.loaded_from
+            .as_ref()
+            .map_or_else(Vec::new, |loaded| self.files.changed_since(loaded))
     }
 
     /// Takes in a load that finished, saying whether one did. Content that loaded is swapped in;
@@ -1119,6 +1132,7 @@ impl Project {
             std::mem::replace(&mut self.usages, Arc::new(loaded.usages)),
             std::mem::replace(&mut self.unused, loaded.unused),
             self.content.replace(loaded.content),
+            self.loaded_from.replace(loaded.files),
         );
         drop_in_background(replaced);
         self.asset_copies = loaded.asset_copies;
@@ -1398,6 +1412,7 @@ impl Loaded {
             asset_copies,
             content,
             revision: files.revision(),
+            files: files.clone(),
             usages,
             unused,
             took,

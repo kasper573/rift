@@ -240,15 +240,16 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     );
 
     let armed = Armed::File(pond_path);
-    let click = |take_away: bool| Gesture {
+    let click_at = |at: Pos<Meters>, take_away: bool, amount: i32| Gesture {
         shape: DrawShape::Patch,
-        points: vec![middle],
+        points: vec![at],
         storey: Storey::GROUND,
         whole: false,
         take_away,
         unsnapped: false,
-        amount: -3,
+        amount,
     };
+    let click = |take_away: bool| click_at(middle, take_away, -3);
     let lying = |editor: &mut Editor, at: Pos<Meters>| {
         let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
         snapshot.area().lying_at(at).map(|lying| lying.depth)
@@ -299,6 +300,65 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     assert!(
         lying(&mut editor, middle).is_some(),
         "undoing brings the body back as one step"
+    );
+
+    let scratch = tempfile::tempdir().expect("scratch");
+    let wide = GroundSize {
+        width: 2200,
+        height: 2200,
+    };
+    let game = Game::new()
+        .area_of_size(support::AREA, wide, &Map::open(8, 8), json!([]))
+        .hero(support::AREA, 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .pond();
+    let mut editor = support::open(game, &scratch);
+    let (crater, flank, plain) = (
+        Pos::new(1100.0, 1100.0),
+        Pos::new(1105.0, 1100.0),
+        Pos::new(1160.0, 1100.0),
+    );
+    for (mode, radius, seconds) in [
+        (SculptMode::Raise, 12.0, 0.4),
+        (SculptMode::Lower, 3.0, 0.2),
+    ] {
+        let mut stroke = Stroke::begin(
+            &Work::default(),
+            &terrain(&editor),
+            StrokeKind::Sculpt(mode),
+        )
+        .expect("a stroke");
+        let brush = Brush {
+            radius: Meters(radius),
+            ..Brush::default()
+        };
+        laid(&mut stroke, &brush, crater, seconds);
+        commit(&mut editor, &area(), stroke);
+        support::settled(&mut editor);
+    }
+    lay(&mut editor, click_at(flank, false, 0));
+    assert_eq!(
+        (
+            nodes::modules(&support::scene(&editor, &area())).len(),
+            editor.toast.as_ref().map(|(said, _)| said.as_str())
+        ),
+        (
+            0,
+            Some("The ground holds no liquid here: it would run east")
+        ),
+        "a click on a slope is refused, saying which way the liquid would run"
+    );
+    lay(&mut editor, click_at(crater, false, 40));
+    assert!(
+        lying(&mut editor, crater).is_some() && lying(&mut editor, plain).is_none(),
+        "on ground wider than a body reaches, the level stops at the hollow's rim however far \
+         over the ground the wheel asks for"
+    );
+    assert_eq!(
+        editor.project.as_ref().expect("a project").flaws.len(),
+        0,
+        "the body laid holds within its reach"
     );
 }
 

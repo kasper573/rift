@@ -163,7 +163,16 @@ pub(super) fn flood_ghost(
     let Some(at) = frame.pointer_ground else {
         return;
     };
-    let level = lay::body_level(area.heights.height_at(at), over);
+    let at = crate::views::snap(at, ui.input(|i| EditorKey::Unsnapped.held(i)));
+    let Some(hollow) = ghost.hollow(&work, frame.made, &frame.area().heights, at) else {
+        ui.ctx().request_repaint();
+        return;
+    };
+    let level = lay::body_level(&hollow, over);
+    if hollow.within(level).is_none() {
+        ghost.flood = None;
+        return;
+    }
     let shown = ghost
         .flood
         .as_ref()
@@ -184,12 +193,18 @@ pub(super) fn flood_ghost(
     }
 }
 
-/// How much the flood an armed liquid shows would lay and how deep, as far as it has spread.
-pub(super) fn flood_said(flood: &Flood) -> String {
+/// How much the flood an armed liquid shows would lay and how deep, as far as it has spread,
+/// and whether it stands as high as its hollow's `rim` lets it.
+pub(super) fn flood_said(flood: &Flood, rim: Option<Meters>) -> String {
     format!(
-        "{} · deepest {} m{}",
+        "{} · deepest {} m{}{}",
         area_said(flood.flooded()),
         crate::forms::metres(flood.deepest.0),
+        if rim == Some(flood.level) {
+            " · up to its rim"
+        } else {
+            ""
+        },
         if flood.is_whole() {
             ""
         } else {
@@ -226,6 +241,11 @@ pub(super) fn brush_input(
     let Some(what) = stroke_kind(kind, take_away, view.paint_mask) else {
         return;
     };
+    if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
+        // A frame is drawn only when something changes, and a brush held still changes nothing
+        // but the ground under it.
+        ui.ctx().request_repaint();
+    }
     if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
         && let Some(ground) = frame.drag_ground()
     {
@@ -510,36 +530,29 @@ fn area_said(square_metres: f64) -> String {
     }
 }
 
-/// The brush as a ring on the ground under the pointer, a fainter ring where its strength
-/// starts to fall off, and a tip that says what a stroke does.
-pub(super) fn brush_overlay(
+/// What the ring of a kind that works by strokes says a stroke does, with Ctrl held when
+/// `take_away`, and the colour it is drawn in: none for a kind that works otherwise.
+pub(super) fn ring_said(
     editor: &Editor,
-    painter: &egui::Painter,
     view_key: &str,
     frame: &AreaFrame,
     kind: &Kind,
-) {
+    take_away: bool,
+) -> Option<(Color32, String)> {
     let view = editor.views.area.view(view_key);
-    let Some(ground) = frame.pointer_ground else {
-        return;
-    };
-    let canvas = &frame.canvas;
-    let take_away = painter.ctx().input(|i| EditorKey::ToggleSelection.held(i));
-    let (color, what) = match *kind {
-        Kind::Terrain(terrain) => match draw::loaded(&frame.content, &frame.reader, terrain) {
-            Some(def) => {
-                let [r, g, b, _] = <[u8; 4]>::from(def.color);
-                (
-                    Color32::from_rgb(r, g, b),
-                    format!(
-                        "{} · drag paints · {}% fray",
-                        def.name,
-                        (view.brush.falloff * 100.0).round()
-                    ),
-                )
-            }
-            None => return,
-        },
+    let (color, does) = match *kind {
+        Kind::Terrain(terrain) => {
+            let def = draw::loaded(&frame.content, &frame.reader, terrain)?;
+            let [r, g, b, _] = <[u8; 4]>::from(def.color);
+            (
+                Color32::from_rgb(r, g, b),
+                format!(
+                    "{} · drag paints · {}% fray",
+                    def.name,
+                    (view.brush.falloff * 100.0).round()
+                ),
+            )
+        }
         Kind::Brush(brush) => {
             let does = match (brush, take_away) {
                 (GroundBrush::Raise, true) => "drag lowers".to_owned(),
@@ -558,7 +571,36 @@ pub(super) fn brush_overlay(
                 ),
             )
         }
-        _ => return,
+        _ => return None,
+    };
+    Some((
+        color,
+        format!(
+            "{does} · {} m · {} {} sizes",
+            crate::forms::metres(view.brush.radius.0),
+            EditorKey::BrushSmaller.name(),
+            EditorKey::BrushLarger.name()
+        ),
+    ))
+}
+
+/// The brush as a ring on the ground under the pointer, a fainter ring where its strength
+/// starts to fall off, and a tip that says what a stroke does.
+pub(super) fn brush_overlay(
+    editor: &Editor,
+    painter: &egui::Painter,
+    view_key: &str,
+    frame: &AreaFrame,
+    kind: &Kind,
+) {
+    let view = editor.views.area.view(view_key);
+    let Some(ground) = frame.pointer_ground else {
+        return;
+    };
+    let canvas = &frame.canvas;
+    let take_away = painter.ctx().input(|i| EditorKey::ToggleSelection.held(i));
+    let Some((color, what)) = ring_said(editor, view_key, frame, kind, take_away) else {
+        return;
     };
     painter.add(egui::Shape::closed_line(
         canvas.circle(ground, view.brush.radius.0),
@@ -575,12 +617,7 @@ pub(super) fn brush_overlay(
     }
     frame.labels.chip(
         canvas.to_screen(ground) + Vec2::new(12.0, -8.0),
-        format!(
-            "{what} · {} m · {} {} sizes",
-            crate::forms::metres(view.brush.radius.0),
-            EditorKey::BrushSmaller.name(),
-            EditorKey::BrushLarger.name()
-        ),
+        what,
         color,
     );
 }
