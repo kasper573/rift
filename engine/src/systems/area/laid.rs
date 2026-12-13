@@ -156,7 +156,7 @@ impl LaidDecks {
                         .collect()
                 }
                 AreaModule::Building(building) => {
-                    let foot = building.foot(content, sculpted);
+                    let foot = building.foot(sculpted);
                     for (upper, surface) in building.upper_floors(content, foot, buildings) {
                         floors.push(upper);
                         floor_steps.push(surface.map(footstep));
@@ -200,7 +200,7 @@ impl LaidDecks {
             .flat_map(|(index, placed)| {
                 let laid = match &placed.module {
                     AreaModule::Building(building) => {
-                        building.climbs(content, building.foot(content, sculpted))
+                        building.climbs(content, building.foot(sculpted))
                     }
                     AreaModule::Climb(climb) => vec![climb.laid(content, stood_at)],
                     _ => Vec::new(),

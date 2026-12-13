@@ -752,23 +752,10 @@ impl Building {
     }
 
     /// How high its ground floor lies on ground of `sculpted` heights: where it says, or else as
-    /// high over that ground under its middle as the slab it lies on is thick.
-    pub fn foot(&self, content: &Content, sculpted: &Heightfield) -> Meters {
+    /// high as that ground under its middle.
+    pub fn foot(&self, sculpted: &Heightfield) -> Meters {
         self.base
-            .unwrap_or_else(|| sculpted.height_at(self.middle()) + self.bedding(content))
-    }
-
-    /// How far under its ground floor the ground it levels lies: as far as the thickest slab a
-    /// room of its ground storey is floored with is thick, since a slab lies on the ground, and
-    /// not at all where every room's floor is the ground itself.
-    fn bedding(&self, content: &Content) -> Meters {
-        let plan = BuildingPlan::of(content, self);
-        self.ground_rooms()
-            .filter_map(|room| match plan.floor(room).look {
-                FloorLook::Slab { thick, .. } => Some(thick),
-                FloorLook::Ground { .. } => None,
-            })
-            .fold(Meters(0.0), |most, thick| Meters(most.0.max(thick.0)))
+            .unwrap_or_else(|| sculpted.height_at(self.middle()))
     }
 
     /// The terrain each room of its ground storey whose floor is the ground lays inside its
@@ -1883,13 +1870,13 @@ fn span(outline: &[DVec2]) -> (DVec2, DVec2) {
     )
 }
 
-/// The ground under a building lies level under its ground floor, inside the outline of each
+/// The ground under a building lies level at its ground floor, inside the outline of each
 /// shell its ground storey's rooms make, and comes back to the ground as it lay over the skirt
 /// of its style's floor.
 impl LaysGroundwork for Building {
     fn groundwork(&self, content: &Content, sculpted: &Heightfield) -> Vec<Groundwork> {
         let plan = BuildingPlan::of(content, self);
-        let height = self.foot(content, sculpted) - self.bedding(content);
+        let height = self.foot(sculpted);
         let skirt = plan.style.floor.get(content).skirt;
         plan.shells(0)
             .into_iter()

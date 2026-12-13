@@ -2791,8 +2791,7 @@ fn build_area(
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
-                let foot =
-                    building.foot(content, ground.sculpted.as_ref().unwrap_or(&ground.heights));
+                let foot = building.foot(ground.sculpted.as_ref().unwrap_or(&ground.heights));
                 let nth = over_ground.buildings.len() as u32;
                 let stood = building.stand(content, foot, nth, |at| Meters(on.under(at)));
                 laid_blocks.extend(building.blocks(content, 0));

@@ -350,6 +350,10 @@ const ON_LINE: f64 = 1e-3;
 /// the wall it is built into.
 const SEAM: f64 = 0.01;
 
+/// How far over the ground a ground floor's slab is drawn: the ground lies level at the floor's
+/// own height under it, and the two would be drawn through one another.
+const PROUD: f32 = 0.01;
+
 /// The stretches of a side `length` long left standing by the `open` ones, each from so far
 /// along it to so far.
 fn stretches(length: f64, open: &[(f64, f64)]) -> Vec<(f64, f64)> {
@@ -670,8 +674,9 @@ pub(super) fn standing(
 /// The floor of every room of the storey: a slab seen from above, and over a storey below it
 /// from beneath and at its edge too.
 fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[Shell], level: f32) {
+    let proud = if storey == 0 { PROUD } else { 0.0 };
     let top = Face {
-        origin: Vec3::new(0.0, level, 0.0),
+        origin: Vec3::new(0.0, level + proud, 0.0),
         right: Vec3::X,
         up: -Vec3::Z,
     };
