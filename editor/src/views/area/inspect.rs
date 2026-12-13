@@ -53,7 +53,9 @@ use crate::widgets;
 use crate::{rows, schema};
 use engine::systems::area::Resident;
 use engine::systems::area::prop::{PropPlacement, Strewn};
-use engine::systems::build::{Building, Climb, Floor, WallRun};
+use engine::systems::build::{
+    Building, BuildingStyleDef, Climb, Floor, FloorDef, FloorId, WallDef, WallRun,
+};
 use engine::systems::region::RegionDef;
 use engine::systems::way::Way;
 use schemars::JsonSchema;
@@ -505,6 +507,11 @@ fn module_inspector(
         ));
     }
     let scene = inspected.scene;
+    let room = view.as_deref().and_then(|view| {
+        let (storey, room) = view.room?;
+        (view.inside.as_deref() == Some(node) && storey == view.storey)
+            .then_some((storey.index(), room))
+    });
     let Some(module) = inspected.module_mut(node) else {
         return false;
     };
@@ -656,6 +663,9 @@ fn module_inspector(
                 }
             });
             controls::key_hint_text(ui, &EditorKey::Confirm.cap(), "goes inside, to its rooms");
+            if let Some((storey, room)) = room {
+                changed |= room_fields(ui, cx, &reader, building, storey, room);
+            }
         }
         AreaModule::Strewn(strewn) => {
             ui.add_space(4.0);
@@ -681,6 +691,112 @@ fn module_inspector(
         }
     }
     changed
+}
+
+/// The fields of a room of a building: the floor it has in place of its style's, how high its
+/// storey stands, and which of its sides stand open.
+fn room_fields(
+    ui: &mut Ui,
+    cx: &FormCx,
+    reader: &FolderReader,
+    building: &mut Building,
+    storey: usize,
+    room: usize,
+) -> bool {
+    let Some(held) = building
+        .storeys
+        .get(storey)
+        .and_then(|held| held.rooms.get(room))
+    else {
+        return false;
+    };
+    let height = reader
+        .path_of(building.style)
+        .and_then(|style| cx.project.read::<BuildingStyleDef>(style).ok())
+        .and_then(|style| {
+            let walls = &style.walls;
+            let wall = *walls.get(storey.min(walls.len().saturating_sub(1)))?;
+            reader.path_of(wall).map(str::to_owned)
+        })
+        .and_then(|wall| cx.project.read::<WallDef>(&wall).ok())
+        .map(|wall| wall.height);
+    let corners: Vec<_> = held
+        .outline
+        .iter()
+        .map(|corner| building.place(corner.meters()))
+        .collect();
+    let sides = side_names(&corners);
+    let mut floor = held.floor;
+    let mut open = held.open.clone();
+    sheet::section(ui, "Room");
+    form::kv(ui, "Floor", |ui| {
+        let named = |floor: Option<FloorId>| {
+            floor
+                .and_then(|floor| reader.path_of(floor))
+                .map_or("the style's", file_title)
+                .to_owned()
+        };
+        controls::combo(("room-floor", storey, room))
+            .selected_text(named(floor))
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut floor, None, named(None));
+                for path in reader.paths_of::<FloorDef>() {
+                    let id = reader.id_of::<FloorDef>(path);
+                    ui.selectable_value(&mut floor, id, file_title(path));
+                }
+            });
+    });
+    form::kv(ui, "Height", |ui| {
+        ui.label(height.map_or_else(
+            || "unknown".to_owned(),
+            |height| format!("{:.2} m", height.0),
+        ));
+    });
+    form::kv(ui, "Open sides", |ui| {
+        ui.horizontal_wrapped(|ui| {
+            for (side, name) in sides.iter().enumerate() {
+                let side = side as u16;
+                let mut on = open.contains(&side);
+                if controls::check(ui, &mut on, name).changed() {
+                    open.retain(|open| *open != side);
+                    if on {
+                        open.push(side);
+                        open.sort_unstable();
+                    }
+                }
+            }
+        });
+    });
+    let changed = floor != held.floor || open != held.open;
+    if changed {
+        let held = &mut building.storeys[storey].rooms[room];
+        held.floor = floor;
+        held.open = open;
+    }
+    changed
+}
+
+/// Each side of an outline named by the way it faces out, numbered where two face alike.
+fn side_names(outline: &[engine::core::math::Pos<Meters>]) -> Vec<String> {
+    let faces: Vec<&str> = (0..outline.len())
+        .map(|side| {
+            let (_, out) = super::handles::side_of(outline, side);
+            ui::words::compass(out.x, -out.y)
+        })
+        .collect();
+    faces
+        .iter()
+        .enumerate()
+        .map(|(side, face)| {
+            let alike = faces.iter().filter(|other| *other == face).count();
+            if alike == 1 {
+                (*face).to_owned()
+            } else {
+                let nth = faces[..=side].iter().filter(|other| *other == face).count();
+                format!("{face} {nth}")
+            }
+        })
+        .collect()
 }
 
 /// What a fog bank's fields leave unsaid: how high its top stands over the ground it lies on in

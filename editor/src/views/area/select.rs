@@ -123,6 +123,15 @@ pub(super) fn select_input(
                 return;
             }
             editor.views.area.view_mut(view_key).picked_point = None;
+            let room = handles::room_under(editor, view_key, frame, ground);
+            let view = editor.views.area.view_mut(view_key);
+            view.room = None;
+            if let Some((node, _, room, _)) = room {
+                view.room = Some((view.storey, room));
+                editor.selection =
+                    RowSelection::parts(scope.table(frame), scope.key(frame), vec![node]);
+                return;
+            }
         }
         match hit() {
             Some(node) => {
@@ -305,6 +314,7 @@ pub(super) fn go_inside(editor: &mut Editor, view_key: &str, frame: &AreaFrame, 
         .map(str::to_owned);
     let view = editor.views.area.view_mut(view_key);
     view.inside = Some(node.to_owned());
+    view.room = None;
     view.storey = Storey(
         view.storey
             .0

@@ -175,6 +175,8 @@ pub struct AreaViewState {
     pub storey: Storey,
     /// The building the stage is inside of, by where it is written in the scene.
     pub inside: Option<String>,
+    /// The room selected of the building the stage is inside of, with the storey it is on.
+    pub room: Option<(Storey, usize)>,
     /// The point picked of the line selected alone, which the delete key takes away.
     pub picked_point: Option<usize>,
     pub catalogue: catalogue::Catalogue,
@@ -732,6 +734,7 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
         editor.views.area.active = Some(bundle.clone());
     }
     overlay_soundscape_reach(editor, &painter, &frame);
+    show_inside(editor, &painter, view_key, &frame);
     let view = editor.views.area.view(view_key);
     let shows = |overlay| view.overlays.contains(&overlay);
     let (walk, footprints, contours, modules) = (
@@ -777,6 +780,69 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
     ground_beside(editor, ui, view_key, &frame);
     remember_camera(editor, view_key);
 }
+
+/// Dims everything the stage shows outside the building the view is inside of, so its rooms
+/// stand out from the street, and marks on the storey worked on the room selected and the sides
+/// that stand open.
+fn show_inside(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
+    let view = editor.views.area.view(view_key);
+    let Some(inside) = view.inside.as_deref() else {
+        return;
+    };
+    let Some(AreaModule::Building(building)) = frame.module(inside) else {
+        return;
+    };
+    let on_screen = |corner: &engine::systems::build::Lattice| {
+        frame.canvas.to_screen(building.place(corner.meters()))
+    };
+    let footprint: Vec<egui::Pos2> = building
+        .storeys
+        .first()
+        .into_iter()
+        .flat_map(|storey| &storey.rooms)
+        .flat_map(|room| &room.outline)
+        .map(on_screen)
+        .collect();
+    painter.add(ui::paint::wash_outside(
+        painter.clip_rect(),
+        &footprint,
+        OUTSIDE_DIM,
+    ));
+    let rooms = building
+        .storeys
+        .get(view.storey.index())
+        .into_iter()
+        .flat_map(|storey| storey.rooms.iter().enumerate());
+    for (index, room) in rooms {
+        let corners: Vec<egui::Pos2> = room.outline.iter().map(on_screen).collect();
+        for &side in &room.open {
+            let side = usize::from(side);
+            if let (Some(from), Some(to)) = (
+                corners.get(side),
+                corners.get((side + 1) % corners.len().max(1)),
+            ) {
+                ui::paint::dashed_line(
+                    painter,
+                    &[*from, *to],
+                    egui::Stroke::new(3.0, handles::HANDLE_INK),
+                    8.0,
+                    5.0,
+                );
+            }
+        }
+        if view.room == Some((view.storey, index)) {
+            let mut outline = corners;
+            outline.extend(outline.first().copied());
+            painter.add(egui::Shape::line(
+                outline,
+                egui::Stroke::new(2.5, handles::HANDLE_INK),
+            ));
+        }
+    }
+}
+
+/// How dark everything outside the building the view is inside of is drawn.
+const OUTSIDE_DIM: Color32 = Color32::from_rgba_premultiplied(0, 0, 0, 110);
 
 /// Has the ground the frame's canvas found missing worked out beside the frames, one batch at a
 /// time, and the view drawn again once it is at hand.

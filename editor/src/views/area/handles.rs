@@ -81,7 +81,7 @@ fn alone(editor: &Editor, frame: &AreaFrame) -> Option<(String, AreaModule)> {
 
 /// The middle of the side of `outline` from its `side`th corner, and the way out of the
 /// outline across it.
-fn side_of(outline: &[Pos<Meters>], side: usize) -> (Pos<Meters>, Offset<Meters>) {
+pub(super) fn side_of(outline: &[Pos<Meters>], side: usize) -> (Pos<Meters>, Offset<Meters>) {
     let (from, to) = (outline[side], outline[(side + 1) % outline.len()]);
     let middle = from + (to - from) * 0.5;
     let along = to - from;
@@ -97,7 +97,7 @@ fn side_of(outline: &[Pos<Meters>], side: usize) -> (Pos<Meters>, Offset<Meters>
 
 /// The room of the building the stage is inside of that lies under `ground` on the storey
 /// worked on, with its outline where the building stands.
-fn room_under(
+pub(super) fn room_under(
     editor: &Editor,
     view_key: &str,
     frame: &AreaFrame,
@@ -303,7 +303,7 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
 pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view(view_key);
     let canvas = &frame.canvas;
-    let ink = Color32::from_rgb(255, 230, 120);
+    let ink = HANDLE_INK;
     let arrow = |middle: Pos<Meters>, out: Offset<Meters>| {
         let at = canvas.to_screen(middle);
         let tip = canvas.to_screen(middle + out * 0.6);
@@ -400,3 +400,6 @@ pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, 
         }
     }
 }
+
+/// The colour of the handles of what is selected, and of a room selected.
+pub(super) const HANDLE_INK: Color32 = Color32::from_rgb(255, 230, 120);
