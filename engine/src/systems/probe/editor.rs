@@ -82,6 +82,9 @@ pub struct EditorSnapshot {
     /// Whether an edit made on a stage is still on its way into the files: a stroke of the brush
     /// whose ground is still being read, or a flood still spreading.
     pub laying: bool,
+    /// What the editor tells its designer in passing, such as why an edit was refused, while it
+    /// shows it.
+    pub told: Option<String>,
     /// The rows selected, as the scene tree names them.
     pub selected: Vec<String>,
     /// How many edits undo and redo would step through.

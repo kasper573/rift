@@ -411,7 +411,7 @@ fn strokes_at(driver: &mut EditorDriver, middle: Pos<WindowPx>, reach: f32) -> R
             middle + Offset::new(reach, dy),
         )?;
         if !driver.edited_since(before)? {
-            return Err(harness("a stroke left the area as it was"));
+            return Err(refused(driver, "a stroke left the area as it was"));
         }
     }
     Ok(())
@@ -601,7 +601,7 @@ fn drag_built(driver: &mut EditorDriver) -> Result<(), Failure> {
             from + by,
         )?;
         if !driver.edited_since(snapshot.undoable)? {
-            return Err(harness("a drag of the house moved nothing"));
+            return Err(refused(driver, "a drag of the house moved nothing"));
         }
     }
     Ok(())
@@ -615,7 +615,7 @@ fn place_props(driver: &mut EditorDriver) -> Result<(), Failure> {
         hands::move_pointer(driver, spot)?;
         hands::click(driver, Button::Left, 1)?;
         if !driver.edited_since(before)? {
-            return Err(harness("a click of the armed prop placed nothing"));
+            return Err(refused(driver, "a click of the armed prop placed nothing"));
         }
     }
     Ok(())
@@ -634,7 +634,10 @@ fn strew_strokes(driver: &mut EditorDriver) -> Result<(), Failure> {
             from + STREW_STROKE,
         )?;
         if !driver.edited_since(before)? {
-            return Err(harness("a stroke of the armed strew strewed nothing"));
+            return Err(refused(
+                driver,
+                "a stroke of the armed strew strewed nothing",
+            ));
         }
     }
     Ok(())
@@ -732,7 +735,7 @@ fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
             from + MOVE,
         )?;
         if !driver.edited_since(before)? {
-            return Err(harness("a drag of a mark moved nothing"));
+            return Err(refused(driver, "a drag of a mark moved nothing"));
         }
         hands::move_pointer(driver, middle)?;
     }
@@ -772,7 +775,7 @@ fn copy_paste(driver: &mut EditorDriver) -> Result<(), Failure> {
     driver.settled()?;
     hands::click(driver, Button::Left, 1)?;
     if !driver.edited_since(before)? {
-        return Err(harness("pasting placed nothing"));
+        return Err(refused(driver, "pasting placed nothing"));
     }
     let before = driver.snapshot()?.undoable;
     hands::key(driver, "Delete")?;
@@ -1044,6 +1047,15 @@ fn select(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage()?.viewport.center();
     hands::move_pointer(driver, middle)?;
     hands::key(driver, SELECT).map(drop)
+}
+
+/// A harness failure over an input that made no edit, with what the editor told of it.
+fn refused(driver: &mut EditorDriver, why: &str) -> Failure {
+    match driver.snapshot().map(|snapshot| snapshot.told) {
+        Ok(Some(told)) => harness(&format!("{why}; the editor said: {told}")),
+        Ok(None) => harness(why),
+        Err(failure) => failure,
+    }
 }
 
 fn harness(why: &str) -> Failure {

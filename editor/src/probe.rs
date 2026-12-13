@@ -231,6 +231,7 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         busy,
         checking,
         laying: editor.views.area.views.values().any(|view| view.laying()),
+        told: editor.toast.as_ref().map(|(text, _)| text.clone()),
         selected,
         undoable,
         redoable,

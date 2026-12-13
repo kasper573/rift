@@ -16,6 +16,7 @@ use std::cmp::Ordering;
 use std::sync::Arc;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::camera::visibility::RenderLayers;
 use bevy::core_pipeline::core_3d::{AlphaMask3d, CORE_3D_DEPTH_FORMAT};
 use bevy::core_pipeline::prepass::{
     AlphaMask3dPrepass, OpaqueNoLightmap3dBatchSetKey, OpaqueNoLightmap3dBinKey,
@@ -520,7 +521,8 @@ fn draw_bakes(bakes: BakeQueue) {
         prepass_keys,
         light_keys,
         views,
-        culls,
+        lights,
+        sceneries,
         mut orders,
         progress,
     } = bakes;
@@ -540,15 +542,23 @@ fn draw_bakes(bakes: BakeQueue) {
     ) else {
         return;
     };
-    let drawing: HashSet<RetainedViewEntity> = culls
-        .0
-        .values()
-        .flat_map(|cull| cull.views.keys().copied())
-        .collect();
+    // A view draws props by the layers it shares with a scenery, whether or not any prop stands
+    // in it yet: a model is baked for what shows it from afar too, before the first prop stands.
+    let draws_props = |layers: Option<&RenderLayers>| {
+        let layers = layers.cloned().unwrap_or_default();
+        sceneries
+            .iter()
+            .any(|scenery| layers.intersects(&scenery.layers))
+    };
     let cameras: Vec<_> = views
         .iter()
-        .filter(|(view, _)| drawing.contains(&view.retained_view_entity))
-        .filter_map(|(view, group)| Some((view, *keys.get(&view.retained_view_entity)?, group)))
+        .filter(|(.., layers)| draws_props(*layers))
+        .filter_map(|(view, group, _)| Some((view, *keys.get(&view.retained_view_entity)?, group)))
+        .collect();
+    let lit: HashSet<RetainedViewEntity> = lights
+        .iter()
+        .filter(|(_, layers)| draws_props(*layers))
+        .map(|(view, _)| view.retained_view_entity)
         .collect();
     // The bake borrows one camera's view, the same one every frame while the cameras stay, so a
     // material's bake pipeline is made once rather than once for each camera it happened to borrow.
@@ -566,7 +576,7 @@ fn draw_bakes(bakes: BakeQueue) {
             .chain(
                 light_keys
                     .iter()
-                    .filter(|(light, _)| drawing.contains(*light))
+                    .filter(|(light, _)| lit.contains(*light))
                     .map(|(_, key)| key),
             )
             .copied()
@@ -662,9 +672,19 @@ struct BakeQueue<'w, 's> {
     keys: Res<'w, ViewKeyCache>,
     prepass_keys: Res<'w, ViewKeyPrepassCache>,
     light_keys: Res<'w, LightKeyCache>,
-    views:
-        Query<'w, 's, (&'static ExtractedView, &'static MeshViewBindGroup), Without<LightEntity>>,
-    culls: Res<'w, PropCulls>,
+    views: Query<
+        'w,
+        's,
+        (
+            &'static ExtractedView,
+            &'static MeshViewBindGroup,
+            Option<&'static RenderLayers>,
+        ),
+        Without<LightEntity>,
+    >,
+    lights:
+        Query<'w, 's, (&'static ExtractedView, Option<&'static RenderLayers>), With<LightEntity>>,
+    sceneries: Query<'w, 's, &'static ExtractedPropArena>,
     orders: ResMut<'w, ImpostorOrders>,
     progress: Res<'w, RenderProgress>,
 }
