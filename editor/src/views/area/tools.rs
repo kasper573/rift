@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use engine::core::ground::LaysGroundwork;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
@@ -108,6 +109,7 @@ fn drop_file(
                 take_away: false,
                 unsnapped: false,
                 amount: 0,
+                height: None,
             };
             draw::lay(editor, view_key, frame, &armed, &kind, &gesture);
         }
@@ -252,6 +254,10 @@ pub(super) fn brush_input(
     if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
         && let Some(ground) = frame.press_ground(ui)
     {
+        if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(frame, ground)) {
+            editor.toast(held_said(&holder));
+            return;
+        }
         let mut held = HeldStroke::new(what);
         held.dab(&view.brush, ground, seconds.max(1.0 / 60.0));
         view.held_strokes.push_back(held);
@@ -559,6 +565,11 @@ pub(super) fn ring_said(
                 ),
             )
         }
+        Kind::Brush(_)
+            if let Some(holder) = frame.pointer_ground.and_then(|at| ground_held(frame, at)) =>
+        {
+            (Color32::from_rgb(200, 70, 60), held_said(&holder))
+        }
         Kind::Brush(brush) => {
             let does = match (brush, take_away) {
                 (GroundBrush::Raise, true) => "drag lowers".to_owned(),
@@ -824,8 +835,8 @@ pub(super) fn top_storey_of(snapshot: &super::AreaSnapshot) -> Storey {
     Storey(u8::try_from(top).unwrap_or(u8::MAX))
 }
 
-/// Arms the kind of whatever is under the pointer, with its turn and its scale: a module of the
-/// scene, else the liquid that lies there, else the terrain of the ground.
+/// Arms the kind of whatever is under the pointer, with its turn, its scale and a floor's height:
+/// a module of the scene, else the liquid that lies there, else the terrain of the ground.
 fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let Some(ground) = frame.pointer_ground else {
         return;
@@ -849,6 +860,10 @@ fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
         editor.toast("Nothing here has a kind to arm");
         return;
     };
+    let height = match &module {
+        Some(AreaModule::Floor(floor)) => Some(floor.height),
+        _ => None,
+    };
     let (turn, scale) = match &module {
         Some(AreaModule::Prop(placed)) => (Some(placed.yaw), Some(placed.scale)),
         Some(AreaModule::Blueprint(placed)) => (Some(placed.yaw), None),
@@ -861,6 +876,7 @@ fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     if let Some(turn) = turn {
         drawing.turn = turn;
     }
+    drawing.height = height;
     if let (Some(scale), Some(amount)) = (
         scale,
         drawing
@@ -901,4 +917,26 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
         }
         Some(format!("Turn {} modules", turned.len()))
     });
+}
+
+/// What holds the ground at `at` with groundwork of its own, so a brush shapes nothing there:
+/// the floor, way or building, by the path of its node in the scene.
+fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
+    let (content, sculpted) = (&frame.content, &frame.area().heights);
+    frame.picture.placed.iter().find_map(|placed| {
+        let work = match &placed.module {
+            AreaModule::Floor(floor) => floor.groundwork(content, sculpted),
+            AreaModule::Building(building) => building.groundwork(content, sculpted),
+            AreaModule::Way(way) => way.groundwork(content, &way.dry(|_| 0.0)),
+            _ => return None,
+        };
+        work.iter()
+            .any(|work| work.holds(at))
+            .then(|| placed.origin.clone())
+    })
+}
+
+/// What a brush is told over ground `holder` holds.
+fn held_said(holder: &str) -> String {
+    format!("{holder} holds this ground: move or reshape it to change the ground here")
 }

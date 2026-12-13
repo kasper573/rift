@@ -311,6 +311,7 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         take_away,
         unsnapped: false,
         amount,
+        height: None,
     };
     let click = |take_away: bool| click_at(middle, take_away, -3);
     let lying = |editor: &mut Editor, at: Pos<Meters>| {
@@ -556,6 +557,7 @@ fn an_armed_prop_is_put_and_aimed_by_one_gesture_and_taken_away_with_ctrl() {
         take_away,
         unsnapped: false,
         amount: 0,
+        height: None,
     };
     let lay = |editor: &mut Editor, gesture: Gesture| {
         let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");

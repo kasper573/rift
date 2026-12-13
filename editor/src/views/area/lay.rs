@@ -1,20 +1,21 @@
 //! What a gesture of each kind lays: the scene changes it makes as one step, or why it lays
 //! nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use bevy::math::DVec2;
-use engine::core::content::ContentFile;
+use engine::core::content::{Content, ContentFile};
 use engine::core::ground::Hollow;
 use engine::core::math::{Offset, Pos, Rect, Rgb, Size};
 use engine::core::script::{ScriptId, ScriptModule};
 use engine::core::units::{Degrees, Meters, Radians, Seconds, Storey};
 use engine::systems::actor::Pose;
-use engine::systems::area::blueprint::BlueprintId;
 use engine::systems::area::blueprint::Placement;
+use engine::systems::area::blueprint::{BlueprintDef, BlueprintId};
 use engine::systems::area::lighting::PointLightDef;
 use engine::systems::area::object::{ObjectDef, ObjectShape};
 use engine::systems::area::prop::{PropId, PropPlacement, PropStance, StrewId, StrewOf, Strewn};
+use engine::systems::area::scene::{self, ModuleNode, SceneNode};
 use engine::systems::area::{
     AreaModule, CharacterPlace, FogBank, Overlook, Resident, SoundscapeId,
 };
@@ -22,8 +23,8 @@ use engine::systems::build::building::{
     BuildingFlight, BuildingOpening, FlightHeading, LatticeSteps,
 };
 use engine::systems::build::{
-    Building, BuildingStyleId, Climb, ClimbDef, ClimbId, ClimbLook, Floor, FloorId, Lattice,
-    RoofId, WallId, WallRun, climb_lead,
+    Building, BuildingStyleId, Climb, ClimbDef, ClimbGait, ClimbId, ClimbLook, Floor, FloorId,
+    Lattice, RoofId, WallId, WallRun, climb_lead,
 };
 use engine::systems::liquid::{LiquidId, LiquidLaid};
 use engine::systems::npc::NpcId;
@@ -116,6 +117,13 @@ pub fn blueprint(blueprint: BlueprintId, gesture: &Gesture, cx: &DrawCx) -> Laid
         })
         .map(|pointer| vec![DrawnChange::Remove(pointer)])
         .ok_or_else(|| Refused::because("None of these is placed here to take away"));
+    }
+    if let Some(laid) = cx.reader.path_of(blueprint)
+        && places(cx.content, laid, cx.bundle)
+    {
+        return Err(Refused::because(
+            "A blueprint can't hold itself: this one is, or places, the blueprint drawn in",
+        ));
     }
     Ok(vec![DrawnChange::Add(AreaModule::Blueprint(Placement {
         blueprint,
@@ -385,8 +393,8 @@ pub fn wall(wall: WallId, gesture: &Gesture, cx: &DrawCx) -> Laid {
 }
 
 /// A floor: a click fills what encloses the pointer, a room with this floor or a walled yard
-/// with a floor of its outline, and a drag lays a box. It lies as high as the ground where the
-/// gesture began, and the wheel sets how far over that.
+/// with a floor of its outline, and a drag lays a box. It lies as high as the height taken with
+/// its kind, else the ground where the gesture began, and the wheel sets how far over that.
 pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if gesture.take_away {
@@ -435,7 +443,10 @@ pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let over = Kind::Floor(floor)
         .amount()
         .map_or(0.0, |amount| amount.at(gesture.amount));
-    let ground = cx.area.heights.height_at(at).0;
+    let ground = gesture
+        .height
+        .unwrap_or_else(|| cx.area.heights.height_at(at))
+        .0;
     Ok(vec![DrawnChange::Add(AreaModule::Floor(Floor {
         floor,
         outline,
@@ -444,13 +455,17 @@ pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     }))])
 }
 
-/// A roof: the building under the pointer wears it in place of its style's.
+/// A roof: the building under the pointer wears it in place of its style's, its ridge turned a
+/// quarter by each press of the turn key.
 pub fn roof(roof: RoofId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     let (pointer, mut building) = enclose::building_at(cx, at).ok_or_else(|| {
         Refused::because("A roof is worn by a building: click one to have it wear this")
     })?;
     building.roof = (!gesture.take_away).then_some(roof);
+    if !gesture.take_away {
+        building.roof_turns = ((cx.turn.0 / TURN_A_SIDE).round() as i32).rem_euclid(4) as u8;
+    }
     Ok(vec![DrawnChange::Set(
         pointer,
         AreaModule::Building(building),
@@ -467,9 +482,9 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
             .map(|(pointer, _)| vec![DrawnChange::Remove(pointer)])
             .ok_or_else(|| Refused::because("No building of this style stands here"));
     }
-    let bounds = gesture.bounds();
+    let (corner, across, yaw) = house_box(gesture, cx);
     let steps = |meters: f64| (meters / Lattice::STEP.0).round() as i32;
-    let size = Lattice(steps(bounds.size.width), steps(bounds.size.height));
+    let size = Lattice(steps(across.width), steps(across.height));
     let def = cx.def(style).ok_or_else(unloaded)?;
     let storeys = Kind::Style(style)
         .amount()
@@ -484,7 +499,8 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
             f64::from(LEAST_ROOM) * Lattice::STEP.0
         )));
     }
-    let mut house = Building::boxed(style, bounds.origin, size, storeys);
+    let mut house = Building::boxed(style, corner, size, storeys);
+    house.yaw = yaw;
     let sides = [
         (Lattice(size.0 / 2, 0), size.0),
         (Lattice(size.0, size.1 / 2), size.1),
@@ -503,7 +519,7 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
             enclose::nearest_way(cx, house.place(sides[usize::from(*side)].0.meters())).is_some()
         })
         .unwrap_or(2);
-    let turned = (cx.turn.0 / 15.0).round() as i32;
+    let turned = (cx.turn.0 / TURN_A_SIDE).round() as i32;
     let door = (i32::from(facing) + turned).rem_euclid(4) as u16;
     house.storeys[0].openings.push(BuildingOpening {
         prop: def.door,
@@ -537,6 +553,131 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
 /// The fewest steps of the lattice a room is across.
 const LEAST_ROOM: i32 = 4;
 
+/// How far the turn key turns a house's door to the next side, or a roof's ridge a quarter.
+const TURN_A_SIDE: f32 = 15.0;
+
+/// The house a box drag lays: its corner, its size and its turn. On the snap it stands square to
+/// the nearest way, and a side that comes near a neighbouring house's wall standing square to it
+/// lies flush against it; off the snap it stands as dragged.
+fn house_box(gesture: &Gesture, cx: &DrawCx) -> (Pos<Meters>, Size<Meters>, Degrees) {
+    let (from, to) = match gesture.points.as_slice() {
+        [from, .., to] => (*from, *to),
+        _ => {
+            let bounds = gesture.bounds();
+            return (bounds.origin, bounds.size, Degrees(0.0));
+        }
+    };
+    let middle = from + (to - from) * 0.5;
+    let yaw = if gesture.unsnapped {
+        Degrees(0.0)
+    } else {
+        way_square(cx, middle).unwrap_or(Degrees(0.0))
+    };
+    let local = |at: Pos<Meters>| Degrees(-yaw.0).rotate(at - from);
+    let reach = local(to);
+    let mut low = Offset::new(reach.x.min(0.0), reach.y.min(0.0));
+    let size = Size::new(reach.x.abs(), reach.y.abs());
+    if !gesture.unsnapped {
+        let shift = flush_with(cx, from, yaw, low, size);
+        low = Offset::new(low.x + shift.x, low.y + shift.y);
+    }
+    (from + yaw.rotate(low), size, yaw)
+}
+
+/// The turn that stands a box square to the way nearest `at`, within [`SQUARE_REACH`].
+fn way_square(cx: &DrawCx, at: Pos<Meters>) -> Option<Degrees> {
+    cx.modules()
+        .filter_map(|(_, module)| match module {
+            AreaModule::Way(way) => Some(way.points.windows(2)),
+            _ => None,
+        })
+        .flatten()
+        .map(|pair| {
+            (
+                nearest_on(pair[0], pair[1], at).distance_to(at),
+                pair[1] - pair[0],
+            )
+        })
+        .filter(|(far, along)| *far <= SQUARE_REACH.0 && along.length() > 0.0)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, along)| {
+            let turned = along.y.atan2(along.x).to_degrees().rem_euclid(90.0);
+            // A quarter turn stands the box the same, so the snap keeps to whole degrees.
+            Degrees(turned.round() as f32 % 90.0)
+        })
+}
+
+/// How far to move a box from `low`, `size` across in the frame turned `yaw` at `origin`, to lie
+/// flush against the nearest wall of a house standing square to it, on each axis within
+/// [`FLUSH_REACH`].
+fn flush_with(
+    cx: &DrawCx,
+    origin: Pos<Meters>,
+    yaw: Degrees,
+    low: Offset<Meters>,
+    size: Size<Meters>,
+) -> Offset<Meters> {
+    let high: Offset<Meters> = Offset::new(low.x + size.width, low.y + size.height);
+    let mut shift = [None::<f64>, None::<f64>];
+    for (_, module) in cx.modules() {
+        let AreaModule::Building(other) = module else {
+            continue;
+        };
+        if ((other.yaw.0 - yaw.0).rem_euclid(90.0))
+            .min(90.0 - (other.yaw.0 - yaw.0).rem_euclid(90.0))
+            > 0.5
+        {
+            continue;
+        }
+        let bounds = other.bounds();
+        let corners = [
+            bounds.origin,
+            bounds.origin + Offset::new(bounds.size.width, 0.0),
+            bounds.origin + Offset::new(0.0, bounds.size.height),
+            bounds.origin + Offset::new(bounds.size.width, bounds.size.height),
+        ]
+        .map(|at| Degrees(-yaw.0).rotate(at - origin));
+        let (their_low, their_high) = corners.iter().fold(
+            (
+                Offset::<Meters>::new(f64::MAX, f64::MAX),
+                Offset::<Meters>::new(f64::MIN, f64::MIN),
+            ),
+            |(low, high), at| {
+                (
+                    Offset::new(low.x.min(at.x), low.y.min(at.y)),
+                    Offset::new(high.x.max(at.x), high.y.max(at.y)),
+                )
+            },
+        );
+        let overlaps = [
+            low.y < their_high.y && their_low.y < high.y,
+            low.x < their_high.x && their_low.x < high.x,
+        ];
+        let moves = [
+            [their_high.x - low.x, their_low.x - high.x],
+            [their_high.y - low.y, their_low.y - high.y],
+        ];
+        for axis in 0..2 {
+            if !overlaps[axis] {
+                continue;
+            }
+            for by in moves[axis] {
+                if by.abs() <= FLUSH_REACH.0
+                    && shift[axis].is_none_or(|kept: f64| by.abs() < kept.abs())
+                {
+                    shift[axis] = Some(by);
+                }
+            }
+        }
+    }
+    Offset::new(shift[0].unwrap_or(0.0), shift[1].unwrap_or(0.0))
+}
+
+/// How far from a way a house drawn is squared to it.
+const SQUARE_REACH: Meters = Meters(24.0);
+/// How near a neighbouring house's wall a house drawn is set flush against it.
+const FLUSH_REACH: Meters = Meters(1.5);
+
 /// How many steps of the lattice the style's flight runs between two storeys, when a building
 /// of `storeys` storeys has one.
 fn flight_run(cx: &DrawCx, style: BuildingStyleId, storeys: usize) -> Option<i32> {
@@ -564,7 +705,13 @@ pub fn climb(climb: ClimbId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     }
     let top = *gesture.points.last().ok_or_else(nothing)?;
     if foot.distance_to(top) < 0.25 {
-        return Err(Refused::because("Drag from its foot to its top"));
+        let def = cx.def(climb).ok_or_else(unloaded)?;
+        if !matches!(def.gait, ClimbGait::Climbed { .. }) {
+            return Err(Refused::because(
+                "A flight is walked: drag from its foot to its top",
+            ));
+        }
+        return ladder(climb, foot, gesture.storey, cx);
     }
     let above = Storey(gesture.storey.0 + 1);
     let floored = cx.modules().any(|(_, module)| match module {
@@ -581,6 +728,91 @@ pub fn climb(climb: ClimbId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         to: if floored { above } else { gesture.storey },
     }))])
 }
+
+/// A climb climbed, stood by a click on a wall: from the ground on the pointer's side of the wall
+/// nearest it, over the wall, to the highest floor that lies on the far side.
+fn ladder(climb: ClimbId, at: Pos<Meters>, storey: Storey, cx: &DrawCx) -> Laid {
+    let mut walls: Vec<[Pos<Meters>; 2]> = Vec::new();
+    for (_, module) in cx.modules() {
+        match module {
+            AreaModule::Wall(run) => {
+                walls.extend(run.points.windows(2).map(|pair| [pair[0], pair[1]]))
+            }
+            AreaModule::Floor(floor) if floor.storey == storey => {
+                walls.extend(closed_sides(&floor.outline));
+            }
+            AreaModule::Building(building) => {
+                for room in building
+                    .storeys
+                    .first()
+                    .into_iter()
+                    .flat_map(|storey| &storey.rooms)
+                {
+                    let corners: Vec<Pos<Meters>> = room
+                        .outline
+                        .iter()
+                        .map(|corner| building.place(corner.meters()))
+                        .collect();
+                    walls.extend(closed_sides(&corners));
+                }
+            }
+            _ => {}
+        }
+    }
+    let (on, side) = walls
+        .iter()
+        .map(|&[from, to]| (nearest_on(from, to, at), [from, to]))
+        .min_by(|(a, _), (b, _)| a.distance_to(at).total_cmp(&b.distance_to(at)))
+        .filter(|(on, _)| on.distance_to(at) <= LADDER_REACH.0)
+        .ok_or_else(|| Refused::because("Click on a wall to stand a ladder against it"))?;
+    let along = DVec2::new(side[1].x - side[0].x, side[1].y - side[0].y).normalize_or_zero();
+    let mut away = DVec2::new(-along.y, along.x);
+    if away.dot(DVec2::new(on.x - at.x, on.y - at.y)) < 0.0 {
+        away = -away;
+    }
+    let step = |from: Pos<Meters>, by: f64| Pos::new(from.x + away.x * by, from.y + away.y * by);
+    let (foot, top) = (step(on, -LADDER_CLEAR.0), step(on, LADDER_CLEAR.0));
+    let floored = cx
+        .modules()
+        .filter_map(|(_, module)| match module {
+            AreaModule::Floor(floor)
+                if engine::core::geometry::inside_outline(&floor.outline, top) =>
+            {
+                Some(floor.storey)
+            }
+            _ => None,
+        })
+        .max();
+    Ok(vec![DrawnChange::Add(AreaModule::Climb(Climb {
+        climb,
+        foot,
+        top,
+        from: storey,
+        to: floored.unwrap_or(storey).max(storey),
+    }))])
+}
+
+/// The sides of the closed outline through `corners`.
+fn closed_sides(corners: &[Pos<Meters>]) -> impl Iterator<Item = [Pos<Meters>; 2]> + '_ {
+    (0..corners.len()).map(|at| [corners[at], corners[(at + 1) % corners.len()]])
+}
+
+/// The point of the segment from `from` to `to` nearest `at`.
+fn nearest_on(from: Pos<Meters>, to: Pos<Meters>, at: Pos<Meters>) -> Pos<Meters> {
+    let along = DVec2::new(to.x - from.x, to.y - from.y);
+    let share = if along.length_squared() > 0.0 {
+        (DVec2::new(at.x - from.x, at.y - from.y).dot(along) / along.length_squared())
+            .clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    Pos::new(from.x + along.x * share, from.y + along.y * share)
+}
+
+/// How far from a wall a click stands a ladder against it.
+const LADDER_REACH: Meters = Meters(2.0);
+/// How far either side of the wall's line a ladder's foot and top lie.
+const LADDER_CLEAR: Meters = Meters(0.75);
 
 /// A population: a click a lair, a drag a patch, and with Shift a click lays it wherever it
 /// can live in the area.
@@ -963,4 +1195,34 @@ pub(super) fn lattice_at(local: DVec2) -> Lattice {
         (local.x / Lattice::STEP.0).round() as i32,
         (local.y / Lattice::STEP.0).round() as i32,
     )
+}
+
+/// Whether the blueprint at `path` is the one at `inside` or places it, at any depth.
+fn places(content: &Content, path: &str, inside: &str) -> bool {
+    let mut seen = HashSet::new();
+    let mut open = vec![path.to_owned()];
+    while let Some(path) = open.pop() {
+        if path == inside {
+            return true;
+        }
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        let Some(def) = content
+            .by_path::<BlueprintDef>(&path)
+            .and_then(|id| content.table::<BlueprintDef>().get(id))
+        else {
+            continue;
+        };
+        scene::walk(&def.scene, &mut |_, node, _| {
+            if let SceneNode::Module(ModuleNode {
+                module: AreaModule::Blueprint(placed),
+                ..
+            }) = node
+            {
+                open.push(placed.blueprint.path(content).to_owned());
+            }
+        });
+    }
+    false
 }

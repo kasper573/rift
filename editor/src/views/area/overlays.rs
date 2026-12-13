@@ -18,7 +18,7 @@ use bevy::math::DVec3;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, FolderReader};
-use engine::core::math::{Pos, Rect};
+use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{MeterPos, MeterSize, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::blueprint::BlueprintDef;
@@ -68,7 +68,8 @@ pub(super) fn overlay_bounds(painter: &egui::Painter, frame: &AreaFrame) {
 }
 
 /// The line round the ground bodies walk on, wherever the view comes close enough to tell it,
-/// and the safe zones.
+/// ground too steep to climb hatched, with how much too steep under the pointer, and the safe
+/// zones.
 pub(super) fn overlay_walk(
     editor: &mut Editor,
     painter: &egui::Painter,
@@ -84,10 +85,33 @@ pub(super) fn overlay_walk(
         .view_mut(view_key)
         .walk_outlines
         .shown(canvas);
-    for [from, to] in shown.iter().flat_map(|segments| segments.iter()) {
+    for [from, to] in shown.iter().flat_map(|traced| traced.outline.iter()) {
         if canvas.sees(Rect::from_points([*from, *to])) {
             painter.line_segment([canvas.to_screen(*from), canvas.to_screen(*to)], outline);
         }
+    }
+    let hatch = EStroke::new(1.0, ink::wash(theme::BLOCKED, 0.6));
+    let mut under_pointer = None;
+    for (square, steeper) in shown.iter().flat_map(|traced| traced.steep.iter()) {
+        if !canvas.sees(*square) {
+            continue;
+        }
+        let low = square.origin;
+        let high = low + Offset::new(square.size.width, square.size.height);
+        painter.line_segment([canvas.to_screen(low), canvas.to_screen(high)], hatch);
+        if frame.pointer_ground.is_some_and(|at| square.contains(at)) {
+            under_pointer = Some(*steeper);
+        }
+    }
+    if let (Some(steeper), Some(at)) = (under_pointer, frame.pointer_ground) {
+        frame.labels.chip(
+            canvas.to_screen(at) + egui::Vec2::new(12.0, 14.0),
+            format!(
+                "{:.0}° steeper than the {:.0}° a body climbs",
+                steeper.0, area.max_slope.0
+            ),
+            theme::BLOCKED,
+        );
     }
     for ground in &area.safe {
         painter.add(egui::Shape::closed_line(
@@ -95,7 +119,38 @@ pub(super) fn overlay_walk(
             EStroke::new(2.0, Color32::from_rgba_unmultiplied(80, 120, 220, 160)),
         ));
     }
+    let link = EStroke::new(2.0, ink::wash(theme::ACCENT, 0.85));
+    for climb in &area.storeys.climbs {
+        if !canvas.sees(climb.bounds) {
+            continue;
+        }
+        let ends = [climb.line.foot, climb.line.top].map(|end| {
+            canvas.lifted(
+                end.at,
+                Meters(end.height.0 - area.heights.height_at(end.at).0),
+            )
+        });
+        painter.line_segment(ends, link);
+        for (from, to) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+            arrowhead(painter, from, to, link);
+        }
+    }
 }
+
+/// An arrowhead at `to` on the line from `from`.
+fn arrowhead(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: EStroke) {
+    let along = (to - from).normalized();
+    if !along.is_finite() {
+        return;
+    }
+    let across = along.rot90();
+    let back = to - along * ARROW_PIXELS;
+    painter.line_segment([to, back + across * ARROW_PIXELS * 0.5], stroke);
+    painter.line_segment([to, back - across * ARROW_PIXELS * 0.5], stroke);
+}
+
+/// How long an arrowhead's sides are on the screen.
+const ARROW_PIXELS: f32 = 8.0;
 
 /// Lines where the ground crosses each whole metre of height, every fifth one stronger, and where
 /// the bed under liquid drops to each depth traced.

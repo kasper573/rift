@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use engine::core::math::{Offset, Pos, Rect, Size};
-use engine::core::units::Meters;
+use engine::core::units::{Degrees, Meters};
 use engine::systems::area::Area;
 use engine::systems::movement::field::{CELL, WalkChunkAt};
 
@@ -21,8 +21,17 @@ const CHUNK_PIXELS: f32 = 2.0 * WalkChunkAt::POINTS as f32;
 /// rest come in the frames after.
 const TRACED_PER_FRAME: usize = 4;
 
-/// The line segments round the ground bodies walk on within one chunk.
-pub type WalkOutline = Arc<Vec<[Pos<Meters>; 2]>>;
+/// What a chunk shows of where bodies walk: the line segments round the ground they walk on, and
+/// the squares of ground steeper than the area lets them climb, each with how much steeper.
+pub struct WalkTrace {
+    pub outline: Vec<[Pos<Meters>; 2]>,
+    pub steep: Vec<(Rect<Meters>, Degrees)>,
+}
+
+pub type WalkOutline = Arc<WalkTrace>;
+
+/// How wide a square of ground the walk overlay tells the slope of.
+pub const STEEP_SQUARE: Meters = Meters(2.0);
 
 /// The outline of each chunk last traced, with the load of the area it was traced from.
 #[derive(Default)]
@@ -86,11 +95,54 @@ fn shown_chunks(canvas: &AreaCanvas) -> Vec<WalkChunkAt> {
         .collect()
 }
 
-fn trace_chunk(area: &Area, at: WalkChunkAt) -> Vec<[Pos<Meters>; 2]> {
+fn trace_chunk(area: &Area, at: WalkChunkAt) -> WalkTrace {
     let clear = area.walk().clear_points(at);
     let side = WalkChunkAt::POINTS as u32 + 1;
     let first = at.rect().origin;
-    contours::outline(side, &|x, y| clear[(y * side + x) as usize], &|x, y| {
+    let outline = contours::outline(side, &|x, y| clear[(y * side + x) as usize], &|x, y| {
         first + Offset::new(x * CELL.0, y * CELL.0)
-    })
+    });
+    WalkTrace {
+        outline,
+        steep: steep_squares(area, at.rect()),
+    }
+}
+
+/// The squares of `rect` whose ground runs steeper than `area`'s bodies climb, by how much: the
+/// steepest of the square's two diagonals and its sides.
+fn steep_squares(area: &Area, rect: Rect<Meters>) -> Vec<(Rect<Meters>, Degrees)> {
+    let mut ground = area.heights.reader();
+    let square = STEEP_SQUARE.0;
+    let across = (rect.size.width / square).round() as u32;
+    let down = (rect.size.height / square).round() as u32;
+    let mut steep = Vec::new();
+    for row in 0..down {
+        for column in 0..across {
+            let corner =
+                rect.origin + Offset::new(f64::from(column) * square, f64::from(row) * square);
+            let [low_left, low_right, high_left, high_right] = [
+                corner,
+                corner + Offset::new(square, 0.0),
+                corner + Offset::new(0.0, square),
+                corner + Offset::new(square, square),
+            ]
+            .map(|at| ground.height_at(at).0);
+            let rise = [
+                (low_right - low_left).abs() / square,
+                (high_left - low_left).abs() / square,
+                (high_right - low_left).abs() / (square * std::f64::consts::SQRT_2),
+                (low_right - high_left).abs() / (square * std::f64::consts::SQRT_2),
+            ]
+            .into_iter()
+            .fold(0.0, f64::max);
+            let slope = rise.atan().to_degrees() as f32;
+            if slope > area.max_slope.0 {
+                steep.push((
+                    Rect::new(corner, Size::new(square, square)),
+                    Degrees(slope - area.max_slope.0),
+                ));
+            }
+        }
+    }
+    steep
 }

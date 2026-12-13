@@ -611,7 +611,8 @@ impl Kind {
                 Click::Lays(DrawShape::Spot)
             }
             Kind::Strew(_) if whole => Click::Lays(DrawShape::Patch),
-            Kind::Strew(_) | Kind::Brush(_) | Kind::Terrain(_) | Kind::Climb(_) => Click::Nothing,
+            Kind::Strew(_) | Kind::Brush(_) | Kind::Terrain(_) => Click::Nothing,
+            Kind::Climb(_) => Click::Lays(DrawShape::Spot),
             Kind::Liquid(_) | Kind::Floor(_) | Kind::Roof(_) => Click::Lays(DrawShape::Patch),
             Kind::Way(_) | Kind::Wall(_) => Click::Points(DrawShape::Line),
             Kind::Style(_) => Click::Points(DrawShape::Patch),
@@ -712,6 +713,7 @@ impl Kind {
                 (Click::Lays(_), Kind::Names(_)) => Some("click draws the regions it names"),
                 (Click::Lays(_), Kind::Script(_)) => Some("click runs it area-wide"),
                 (Click::Lays(_), Kind::Population(_)) => Some("click lays a lair"),
+                (Click::Lays(_), Kind::Climb(_)) => Some("click on a wall stands a ladder"),
                 (Click::Lays(_), _) => Some("click puts one"),
             };
             let drag = match (self.drag(whole), self) {
@@ -739,7 +741,12 @@ impl Kind {
             } else {
                 format!("{value:.2}")
             };
-            format!(" · {shown} {}", amount.word)
+            match (self, drawing.height) {
+                (Kind::Floor(_), Some(taken)) => {
+                    format!(" · {shown} m over {} m", crate::forms::metres(taken.0))
+                }
+                _ => format!(" · {shown} {}", amount.word),
+            }
         });
         let ends = if drawing.in_hand() && matches!(self.click(whole), Click::Points(_)) {
             format!(" · {} ends it", EditorKey::Confirm.name())

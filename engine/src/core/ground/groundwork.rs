@@ -58,6 +58,38 @@ pub enum Groundwork {
     },
 }
 
+impl Groundwork {
+    /// Whether it sets the ground at `at` itself, whatever the ground lay at: inside a level's
+    /// outline, across a grade's width or a bed's, short of the skirt, shoulder or banks that
+    /// come back to the ground as it lay.
+    pub fn holds(&self, at: Pos<Meters>) -> bool {
+        let at = DVec2::new(at.x, at.y);
+        let within = |from: Pos<Meters>, to: Pos<Meters>, half: f64| {
+            let (from, to) = (DVec2::new(from.x, from.y), DVec2::new(to.x, to.y));
+            let along = to - from;
+            let share = if along.length_squared() > 0.0 {
+                ((at - from).dot(along) / along.length_squared()).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            at.distance(from + along * share) <= half
+        };
+        match self {
+            Groundwork::Level { outline, .. } => inside_outline(outline, Pos::new(at.x, at.y)),
+            Groundwork::Grade { path, width, .. } => path
+                .windows(2)
+                .any(|pair| within(pair[0], pair[1], width.0 / 2.0)),
+            Groundwork::Bed { path, .. } => path.windows(2).any(|pair| {
+                within(
+                    pair[0].at,
+                    pair[1].at,
+                    pair[0].width.0.max(pair[1].width.0) / 2.0,
+                )
+            }),
+        }
+    }
+}
+
 /// A point of a bed's path: how wide the bed is there, and how deep its liquid stands in it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BedPoint {

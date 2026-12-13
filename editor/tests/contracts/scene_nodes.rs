@@ -94,6 +94,7 @@ fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
             take_away: false,
             unsnapped: false,
             amount: 0,
+            height: None,
         };
         draw::lay(
             &mut editor,
@@ -113,6 +114,57 @@ fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
             support::scene(&editor, &area()).len() == before + 1 && refused.is_none(),
             "{armed:?}: {:?}",
             refused.map(|taken| taken.refusal.sentence())
+        );
+    }
+}
+
+#[test]
+fn a_blueprint_is_never_laid_inside_itself() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let pew = path("blueprint", "pew");
+    let pews = json!([
+        { "type": "prop", "prop": path("prop", "plank"), "at": { "x": 0.5, "y": 0.5 } }
+    ]);
+    let game = Game::new()
+        .area(support::AREA, &Map::open(64, 64), json!([]))
+        .hero(support::AREA, 10.0, 10.0)
+        .engine_rows()
+        .whole()
+        .prop(
+            "plank",
+            json!({ "type": "box", "width": 1.0, "depth": 1.0 }),
+        )
+        .blueprint("pew", (1, 1), json!({}), pews);
+    let mut editor = open(game, &scratch);
+    let armed = Armed::File(pew.clone());
+    for (bundle, laid) in [(area(), true), (pew.clone(), false)] {
+        let placed = |editor: &Editor| nodes::modules(&support::scene(editor, &bundle)).len();
+        let before = placed(&editor);
+        let snapshot = AreaSnapshot::for_bundle(&mut editor, &bundle).expect("the scene opens");
+        let kind = Kind::of(&armed, &snapshot.reader).expect("the pew is a kind");
+        let gesture = Gesture {
+            shape: DrawShape::Spot,
+            points: vec![Pos::new(1.0, 1.0)],
+            storey: Storey::GROUND,
+            whole: false,
+            take_away: false,
+            unsnapped: false,
+            amount: 0,
+            height: None,
+        };
+        draw::lay(
+            &mut editor,
+            &view_key(&bundle),
+            &snapshot,
+            &armed,
+            &kind,
+            &gesture,
+        );
+        support::files(&mut editor);
+        assert_eq!(
+            placed(&editor),
+            before + usize::from(laid),
+            "a pew is laid in {bundle} only when it doesn't hold itself there"
         );
     }
 }

@@ -46,6 +46,9 @@ pub struct Gesture {
     pub unsnapped: bool,
     /// Notches of the wheel since the kind was armed: a level, a height, a count of storeys.
     pub amount: i32,
+    /// A height taken off the stage with the kind, which a floor lies over in place of the
+    /// ground's.
+    pub height: Option<Meters>,
 }
 
 impl Gesture {
@@ -126,6 +129,8 @@ pub enum DrawnChange {
 /// is inside of.
 pub struct DrawCx<'a> {
     pub reader: &'a FolderReader,
+    /// The file of the scene being drawn in.
+    pub bundle: &'a str,
     pub content: &'a Content,
     pub area: &'a Area,
     pub scene: &'a [SceneModule],
@@ -183,6 +188,8 @@ pub struct Drawing {
     pub turn: Degrees,
     /// The scale the next thing is laid at, taken with a kind armed off the stage.
     pub scale: Option<f32>,
+    /// The height the next floor lies over, taken with a kind armed off a floor on the stage.
+    pub height: Option<Meters>,
     scrolled: f32,
 }
 
@@ -275,6 +282,7 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
         take_away,
         unsnapped,
         amount: drawing.notches,
+        height: drawing.height,
     };
     let mut laid = None;
     if response.drag_started_by(primary)
@@ -413,6 +421,7 @@ pub fn lay(
         gesture,
         &DrawCx {
             reader: &frame.reader,
+            bundle: &frame.bundle,
             content: &frame.content,
             area: frame.area(),
             scene: &scene,
@@ -524,6 +533,7 @@ fn pending(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<(Kind, 
         take_away,
         unsnapped,
         amount: drawing.notches,
+        height: drawing.height,
     };
     let gesture = match (drawing.press, kind.drag(whole), kind.click(whole)) {
         (Some(from), Drag::Aims, _) => Some(made(DrawShape::Spot, vec![from, pointer])),
@@ -567,6 +577,7 @@ pub fn would_lay(
         &gesture,
         &DrawCx {
             reader: &frame.reader,
+            bundle: &frame.bundle,
             content: &frame.content,
             area: frame.area(),
             scene: &scene,
