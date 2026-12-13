@@ -197,6 +197,7 @@ impl AppMessageExt for App {
         add_server_message::<M>(
             self,
             ServerMessageRule {
+                name: std::any::type_name::<M>(),
                 send: send_server_message::<M>,
                 receive: receive_server_message::<M>,
             },
@@ -210,6 +211,7 @@ impl AppMessageExt for App {
         add_server_message::<M>(
             self,
             ServerMessageRule {
+                name: std::any::type_name::<M>(),
                 send: send_server_message::<M>,
                 receive: receive_mapped_server_message::<M>,
             },
@@ -349,6 +351,7 @@ pub const MAX_COMPONENT_KINDS: usize = Kinds::BITS as usize;
 pub(crate) type Kinds = u128;
 
 pub(crate) struct ComponentRule {
+    pub name: &'static str,
     pub id: ComponentId,
     pub once: bool,
     pub private: bool,
@@ -367,6 +370,7 @@ pub(crate) struct ClientMessageRule {
 }
 
 pub(crate) struct ServerMessageRule {
+    pub name: &'static str,
     pub send: fn(&mut World, &mut Vec<Addressed>),
     pub receive: fn(&mut World, &mut ServerEntities, &[u8]) -> postcard::Result<()>,
 }
@@ -390,6 +394,7 @@ fn add_component<C: Replicable>(app: &mut App, rule: Rule) -> &mut App {
         std::any::type_name::<C>(),
     );
     protocol.components.push(ComponentRule {
+        name: std::any::type_name::<C>(),
         id,
         once: rule.once,
         private: rule.private,

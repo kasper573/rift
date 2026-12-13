@@ -119,6 +119,21 @@ fn a_warp_leaves_you_standing_where_it_put_you_counted_as_a_jump_where_a_walk_is
 }
 
 #[test]
+fn a_place_reaches_a_client_as_the_server_wrote_it_on_the_ground_or_a_storey_over_it() {
+    let sim = harbour();
+    let on_the_ground = Place::ground(sim.id::<AreaDef>("harbour"), Pos::new(3.0, 4.0));
+    let upstairs = Place {
+        storey: Storey(2),
+        ..on_the_ground
+    };
+    for sent in [on_the_ground, upstairs] {
+        let wire = postcard::to_allocvec(&sent).expect("a place serializes");
+        let received: Place = postcard::from_bytes(&wire).expect("it deserializes");
+        assert_eq!(received, sent);
+    }
+}
+
+#[test]
 fn the_road_halts_you_without_a_pass_opens_with_one_and_is_no_business_of_the_wardens_on_the_way_elsewhere()
  {
     {

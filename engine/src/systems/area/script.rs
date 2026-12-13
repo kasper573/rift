@@ -51,9 +51,8 @@ impl EventDef for Started {
 }
 
 /// A place in the game: a point of an area.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-#[serde(from = "PlaceRow", into = "PlaceRow")]
-#[schemars(inline)]
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[schemars(from = "PlaceRow", into = "PlaceRow", inline)]
 pub struct Place {
     pub area: AreaId,
     pub at: Pos<Meters>,
@@ -90,6 +89,34 @@ struct PlaceRow {
     y: f64,
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     storey: Storey,
+}
+
+/// The wire form: every field written, as a binary format reads none it isn't given.
+#[derive(Serialize, Deserialize)]
+struct PlaceWire(AreaId, f64, f64, Storey);
+
+impl Serialize for Place {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            PlaceRow::from(*self).serialize(serializer)
+        } else {
+            PlaceWire(self.area, self.at.x, self.at.y, self.storey).serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Place {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Place, D::Error> {
+        if deserializer.is_human_readable() {
+            return PlaceRow::deserialize(deserializer).map(Place::from);
+        }
+        let PlaceWire(area, x, y, storey) = PlaceWire::deserialize(deserializer)?;
+        Ok(Place {
+            area,
+            at: Pos::new(x, y),
+            storey,
+        })
+    }
 }
 
 impl From<PlaceRow> for Place {

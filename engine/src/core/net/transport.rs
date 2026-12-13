@@ -113,14 +113,15 @@ impl Plugin for ClientTransportPlugin {
 
 fn receive(world: &mut World) {
     let delta = world.resource::<Time<Real>>().delta();
-    let broken = world
+    let unread = world
         .get_resource::<ServerLink>()
-        .is_some_and(ServerLink::broken);
+        .and_then(ServerLink::unread);
     let Some(mut connection) = world.get_resource_mut::<Connection>() else {
         return;
     };
     let Connection { client, transport } = &mut *connection;
-    if broken {
+    if let Some(unread) = unread {
+        warn!("the server sent {unread} this client can't read");
         client.disconnect();
     }
     client.update(delta);
