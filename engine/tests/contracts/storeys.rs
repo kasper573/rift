@@ -74,6 +74,7 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
     let content = sim.content().clone();
     let town = standing_in(&content);
     let ground = town.height_at(LANE, Storey::GROUND).0;
+    let hall = town.height_at(HALL, Storey::GROUND).0 - ground;
     let high = |world: &World| {
         let at = standing(world, player).expect("the player");
         town.height_at(at.pos, at.storey).0 - ground
@@ -93,7 +94,7 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
         standing(&sim.world, player)
     );
     assert!(
-        (high(&sim.world) - STOREY_HIGH).abs() < 1e-6,
+        (high(&sim.world) - hall - STOREY_HIGH).abs() < 1e-6,
         "upstairs lies a storey's height over the ground floor"
     );
     let pace = f64::from(stat::effective(&sim.world, player, StatKind::MovementSpeed));

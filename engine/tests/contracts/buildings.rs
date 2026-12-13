@@ -375,9 +375,9 @@ fn a_building_that_cannot_be_built_is_refused() {
     }
 }
 
-/// The ground follows a building. Inside the building's outline it lies level at the building's
-/// ground floor, which stands as high as the ground its files hold lies under the building's
-/// middle. Out from the outline it comes back to the ground as the files hold it over the skirt
+/// The ground follows a building. Inside the building's outline it lies level, as high as the
+/// ground its files hold lies under the building's middle, and a ground floor that is a slab
+/// lies on it, its top as far over that ground as the slab is thick. Out from the outline it comes back to the ground as the files hold it over the skirt
 /// of the style's floor, and past the skirt it lies as they hold it. What levels the ground is
 /// worked in after what cuts it: a bed cut across the building's plot ends at its skirt.
 #[test]
@@ -411,11 +411,19 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
     ] {
         assert!(
             (lies(x, y) - foot).abs() <= 0.001,
-            "inside the building the ground lies level at its ground floor, over a bed cut \
+            "inside the building the ground lies level under its ground floor, over a bed cut \
              across it too: {} m at {x}, {y} for {foot} m",
             lies(x, y)
         );
     }
+    let floor = area
+        .height_at(Pos::new(AT.x + 0.5, AT.y + 0.5), Storey::GROUND)
+        .0;
+    assert!(
+        (floor - foot - 0.2).abs() <= 0.001,
+        "the slab the building is floored with lies on that ground, its top the slab's \
+         thickness over it: {floor} m over {foot} m"
+    );
     let north = AT.y - skirt - 1.0;
     for x in [
         AT.x - skirt - 1.0,

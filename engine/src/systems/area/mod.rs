@@ -1879,14 +1879,18 @@ impl Area {
 /// How far under a floor the foot of a prop may stand and the prop still stand on the floor.
 const STANDS_WITHIN: f64 = 0.25;
 
-/// The floor over the ground what lies `over` the ground at `at` stands on: the highest lying
-/// there that it lies no lower than, none for what is on the ground's storey.
+/// The floor over the ground what lies `over` what is stood on at `at` on the ground's storey
+/// stands on: the highest lying there that it lies no lower than, none for what is on the
+/// ground's storey.
 fn floor_under<'a>(
     stood: &'a StoodOn,
     heights: &Heightfield,
     (at, over): (Pos<Meters>, Meters),
 ) -> Option<&'a UpperFloor> {
-    let foot = heights.height_at(at).0 + over.0;
+    let under = stood
+        .deck_at(at)
+        .map_or_else(|| heights.height_at(at), |(_, deck)| deck.height_at(at));
+    let foot = under.0 + over.0;
     stood
         .floors_within(Rect::from_points([at]))
         .filter(|floor| {
@@ -2787,7 +2791,8 @@ fn build_area(
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
-                let foot = building.foot(ground.sculpted.as_ref().unwrap_or(&ground.heights));
+                let foot =
+                    building.foot(content, ground.sculpted.as_ref().unwrap_or(&ground.heights));
                 let nth = over_ground.buildings.len() as u32;
                 let stood = building.stand(content, foot, nth, |at| Meters(on.under(at)));
                 laid_blocks.extend(building.blocks(content, 0));
@@ -2838,7 +2843,12 @@ fn build_area(
         if let Some(light) = &kind.light {
             let over = match kind.stands {
                 PropStance::Afloat => ground.liquid.depth_at(&ground.heights, placed.at),
-                PropStance::Ground | PropStance::Snap => Meters(0.0),
+                PropStance::Ground | PropStance::Snap => decks
+                    .stood
+                    .deck_at(placed.at)
+                    .map_or(Meters(0.0), |(_, deck)| {
+                        deck.height_at(placed.at) - ground.heights.height_at(placed.at)
+                    }),
             };
             lights.push(light.carried(placed, Meters(over.0 + placed.rise.0)));
             lit_by.push(brought_by);
