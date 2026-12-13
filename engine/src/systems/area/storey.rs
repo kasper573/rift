@@ -7,7 +7,7 @@ use bevy::math::DVec2;
 
 use super::Area;
 use super::sky::{SkyCondition, SkyOver};
-use crate::core::audio::playback::SfxId;
+use crate::core::audio::playback::{Hush, HushedRooms, SfxId};
 use crate::core::content::Content;
 use crate::core::geometry::{TurnedBox, inside_outline};
 use crate::core::ground::{ClimbLine, StoodOn, UpperFloor};
@@ -475,6 +475,18 @@ impl Area {
             },
             ceiling: building.storeys.get(at.storey.index())?.high,
         })
+    }
+
+    /// What a listener `inside` a building of the area hears hushed: what sounds from outside
+    /// its rooms, as far as its style says. Nothing under the open sky.
+    pub fn hush(&self, content: &Content, inside: Option<SeenInside>) -> Hush {
+        Hush(inside.and_then(|inside| {
+            let style = self.building(inside.building)?.style;
+            Some(HushedRooms {
+                rooms: inside.rooms,
+                heard: style.get(content).indoors.heard,
+            })
+        }))
     }
 
     /// The `index`th of the area's buildings.

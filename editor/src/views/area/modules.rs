@@ -231,8 +231,10 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
             pins::set_spawn(editor, &frame.bundle, crate::views::snap(ground, false))
         }
         MenuAction::Listen => {
-            editor.views.area.view_mut(view_key).listener = Some(ground);
-            pick::listen(editor, frame, ground);
+            let view = editor.views.area.view_mut(view_key);
+            view.listener = Some(ground);
+            let storey = view.storey;
+            pick::listen(editor, frame, ground, storey);
         }
         MenuAction::Paste => start_paste(editor, view_key),
         MenuAction::EditInPlace(node) => placement::edit_in_place(editor, view_key, frame, &node),

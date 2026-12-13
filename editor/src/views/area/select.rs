@@ -51,8 +51,10 @@ pub(super) fn select_input(
     };
     if scope.is_area() {
         if EditorKey::Listen.held_among(modifiers) && response.clicked() {
-            editor.views.area.view_mut(view_key).listener = Some(ground);
-            pick::listen(editor, frame, ground);
+            let view = editor.views.area.view_mut(view_key);
+            view.listener = Some(ground);
+            let storey = view.storey;
+            pick::listen(editor, frame, ground, storey);
             return;
         }
         if let Some(ghost) = editor.views.area.view(view_key).paste.clone() {

@@ -15,7 +15,9 @@ use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 use crate::systems::area::Area;
 use crate::systems::area::ground_sound::{self, GroundHeard};
+use crate::systems::area::prop::PropId;
 use crate::systems::area::sky::SkyCondition;
+use crate::systems::area::terrain::TerrainId;
 use crate::systems::liquid::sound::{self, LiquidHeard};
 
 pub type SoundscapeId = ContentId<SoundscapeDef>;
@@ -178,19 +180,54 @@ impl HeardAround {
 }
 
 /// Every zone `area` sounds in for a listener who hears `around` of its ground and liquids, but
-/// for its rain and snow: the soundscapes its regions carry, the props heard round them, its
-/// liquids from where they lie nearest and the ground round the listener, each sound that
-/// follows the sky as much there as `share` says of its `when`.
+/// for its rain and snow, each sound that follows the sky as much there as `share` says of its
+/// `when`.
 pub fn zones(
     area: &Area,
     content: &Content,
     around: &HeardAround,
     share: impl Fn(Option<&SkyCondition>) -> f32,
 ) -> Vec<SoundscapeZone> {
-    let regions = (area.soundscapes.iter()).map(|soundscape| soundscape.zone(content, &share));
+    sourced_zones(area, content, around, share)
+        .into_iter()
+        .map(|(_, zone)| zone)
+        .collect()
+}
+
+/// What makes a zone of an area sound.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ZoneSource {
+    /// A region that carries a soundscape.
+    Region {
+        soundscape: SoundscapeId,
+        border: Arc<[Pos<Meters>]>,
+    },
+    /// A prop whose kind sounds, where it stands.
+    Prop { prop: PropId, at: Pos<Meters> },
+    /// A liquid, from the spot of it nearest the listener.
+    Liquid(LiquidHeard),
+    /// A terrain, by the share of the ground round the listener it covers.
+    Ground { terrain: TerrainId, share: f32 },
+}
+
+/// [`zones`], each with what makes it sound: the soundscapes its regions carry, the props heard
+/// round them, its liquids from where they lie nearest and the ground round the listener.
+pub fn sourced_zones(
+    area: &Area,
+    content: &Content,
+    around: &HeardAround,
+    share: impl Fn(Option<&SkyCondition>) -> f32,
+) -> Vec<(ZoneSource, SoundscapeZone)> {
+    let regions = (area.soundscapes.iter()).map(|soundscape| {
+        let source = ZoneSource::Region {
+            soundscape: soundscape.soundscape,
+            border: soundscape.border.clone(),
+        };
+        (source, soundscape.zone(content, &share))
+    });
     let props = area.sounding.iter().filter_map(|placed| {
         let sound = placed.prop.get(content).sound.as_ref()?;
-        Some(SoundscapeZone {
+        let zone = SoundscapeZone {
             shape: SoundscapeShape::Rect(Rect::new(placed.at, Size::zero())),
             reach: sound.reach,
             layers: vec![SoundscapeLayer {
@@ -201,11 +238,28 @@ pub fn zones(
                 pan: 0.0,
                 category: AudioCategory::Ambience,
             }],
-        })
+        };
+        let source = ZoneSource::Prop {
+            prop: placed.prop,
+            at: placed.at,
+        };
+        Some((source, zone))
     });
-    regions
-        .chain(props)
-        .chain(sound::liquid_zones(content, &around.liquids))
-        .chain(ground_sound::ground_zones(area, content, &around.ground))
-        .collect()
+    let liquids = around.liquids.iter().filter_map(|heard| {
+        Some((
+            ZoneSource::Liquid(*heard),
+            sound::liquid_zone(content, heard)?,
+        ))
+    });
+    let ground = around.ground.0.iter().filter_map(|&(index, share)| {
+        let source = ZoneSource::Ground {
+            terrain: *area.terrains.get(index)?,
+            share,
+        };
+        Some((
+            source,
+            ground_sound::ground_zone(area, content, index, share)?,
+        ))
+    });
+    regions.chain(props).chain(liquids).chain(ground).collect()
 }

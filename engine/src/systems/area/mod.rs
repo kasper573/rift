@@ -3429,6 +3429,39 @@ enum Counted {
 /// square stands beside a bare field.
 pub const BUDGET_BLOCK: u32 = 8;
 
+/// The lights that stand on a block of an area's ground, against the most the block may hold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockLights {
+    /// The ground the block covers.
+    pub ground: Rect<Meters>,
+    /// Each light on it, by its place among the area's lights.
+    pub lights: Vec<usize>,
+    pub most: usize,
+}
+
+impl BlockLights {
+    pub fn over(&self) -> bool {
+        self.lights.len() > self.most
+    }
+}
+
+impl Area {
+    /// The lights on the block of ground `at` lies on, as the load counts them against its
+    /// budget.
+    pub fn lights_on_block(&self, at: Pos<Meters>) -> BlockLights {
+        let size = self.ground_size();
+        let block = BlockBudget::block_at(size, at);
+        BlockLights {
+            ground: BlockBudget::ground_of(size, block),
+            lights: (self.lights.iter().enumerate())
+                .filter(|(_, light)| BlockBudget::block_at(size, light.at) == block)
+                .map(|(index, _)| index)
+                .collect(),
+            most: BlockBudget::most(MAX_LIGHTS),
+        }
+    }
+}
+
 /// What an area stands, counted by the block of [`BUDGET_BLOCK`] tiles a side it stands on, held
 /// to `per_tile` a tile of each block on average.
 struct BlockBudget {

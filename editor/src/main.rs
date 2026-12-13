@@ -10,6 +10,7 @@ use editor::app::{EditorLaunch, EditorPlugin};
 use editor::scenes::SceneStep;
 use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::playback::SfxPlugin;
+use engine::core::audio::soundscape::SoundscapePlugin;
 use engine::core::babble::BabblePlugin;
 use engine::core::jobs;
 use engine::core::math::Rng;
@@ -99,7 +100,7 @@ fn main() -> AppExit {
             }),
     )
     .add_plugins(engine::core::render::HardwareAdapterPlugin)
-    .add_plugins((SfxPlugin, StyledTextPlugin, BabblePlugin))
+    .add_plugins((SfxPlugin, SoundscapePlugin, StyledTextPlugin, BabblePlugin))
     .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
     .add_plugins((StagePlugin, PortraitPlugin))
     .add_plugins(VideoBudgetPlugin(editor::budget::editor))

@@ -2,7 +2,7 @@ use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
 use ui::egui;
 
-use crate::core::audio::playback::{Hush, HushedRooms, Listener};
+use crate::core::audio::playback::{Hush, Listener};
 use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::interpolate::{Jumps, RenderValueSystems};
@@ -152,14 +152,9 @@ fn track_player(world: &mut World) {
     world
         .resource_mut::<ShownStoreys>()
         .set_if_neq(ShownStoreys { inside });
-    let hush = Hush(inside.and_then(|inside| {
-        let content = world.resource::<Content>();
-        let style = area::of(world, seen)?.building(inside.building)?.style;
-        Some(HushedRooms {
-            rooms: inside.rooms,
-            heard: style.get(content).indoors.heard,
-        })
-    }));
+    let hush = area::of(world, seen).map_or_else(Hush::default, |area| {
+        area.hush(world.resource::<Content>(), inside)
+    });
     world.resource_mut::<Hush>().set_if_neq(hush);
     world.resource_mut::<Listener>().0 = Some(shown);
     world.resource_mut::<FollowCenter>().0 = Some(Follow {

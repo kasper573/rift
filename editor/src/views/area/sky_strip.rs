@@ -45,6 +45,9 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERe
         })
         .unwrap_or_default();
     let problems = problems::in_bundle(editor, &snapshot.bundle).len();
+    let block_lights = (editor.views.area.hover.as_ref())
+        .filter(|hover| hover.area == snapshot.bundle && snapshot.area_id().is_some())
+        .map(|hover| snapshot.area().lights_on_block(hover.ground));
     let shown = ui::slip::show(&mut child, |ui| {
         ui.set_max_width(room.width() - 2.0 * ui::slip::frame().total_margin().sum().x);
         ui.horizontal_wrapped(|ui| {
@@ -98,6 +101,20 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERe
                 }
             }
             ui.separator();
+            if let Some(block) = &block_lights {
+                let ink = if block.over() {
+                    theme::DANGER
+                } else {
+                    theme::MUTED
+                };
+                chip::colored(
+                    ui,
+                    format!("Lights · {} of {}", block.lights.len(), block.most),
+                    theme::RAISED,
+                    ink,
+                )
+                .on_hover_text("The lights on the block of ground under the pointer, against the most it may hold");
+            }
             let said = format!("{problems} problem{}", ui::words::plural(problems));
             let ink = if problems == 0 {
                 theme::MUTED

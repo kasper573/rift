@@ -152,6 +152,61 @@ fn arrowhead(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: EStroke) {
 /// How long an arrowhead's sides are on the screen.
 const ARROW_PIXELS: f32 = 8.0;
 
+/// Draws which way the liquid the view shows runs and how fast: an arrow down its fall at each
+/// point of a grid over the tiles it sees, longer the faster it runs, and under the pointer how
+/// fast it runs there. A liquid lying still has none.
+pub(super) fn overlay_flow(painter: &egui::Painter, frame: &AreaFrame) {
+    let canvas = &frame.canvas;
+    let area = frame.area();
+    let size = area.ground_size();
+    let tiles = canvas.seen_tiles(size, |_, across| across <= FLOW_TILE_PIXELS);
+    let ink = ink::wash(theme::DROP, 0.9);
+    let stroke = EStroke::new(1.5, ink);
+    for key in tiles {
+        let rect = key.rect(size);
+        let step = rect.size.width / f64::from(FLOW_ARROWS);
+        for column in 0..FLOW_ARROWS {
+            for row in 0..FLOW_ARROWS {
+                let at = rect.origin
+                    + Offset::new(
+                        (f64::from(column) + 0.5) * step,
+                        (f64::from(row) + 0.5) * step,
+                    );
+                let Some(flow) = area.flow_at(&frame.content, at) else {
+                    continue;
+                };
+                let speed = flow.length();
+                let reach = step * 0.8 * speed / (speed + 1.0);
+                let tail = at - flow * (reach / (2.0 * speed));
+                let head = at + flow * (reach / (2.0 * speed));
+                let (from, to) = (canvas.to_screen(tail), canvas.to_screen(head));
+                painter.line_segment([from, to], stroke);
+                arrowhead(painter, from, to, stroke);
+            }
+        }
+    }
+    let Some(pointer) = frame.pointer_ground else {
+        return;
+    };
+    if area.lying_at(pointer).is_none() {
+        return;
+    }
+    let said = match area.flow_at(&frame.content, pointer) {
+        Some(flow) => format!("runs {:.1} m a second", flow.length()),
+        None => "lies still".to_owned(),
+    };
+    if let Some(screen) = frame.pointer {
+        frame
+            .labels
+            .chip(screen + Vec2::new(14.0, -10.0), said, ink);
+    }
+}
+
+/// How many pixels across a tile shows at most before its arrows are drawn, and how many arrows
+/// a side of it holds.
+const FLOW_TILE_PIXELS: f32 = 320.0;
+const FLOW_ARROWS: u32 = 8;
+
 /// Lines where the ground crosses each whole metre of height, every fifth one stronger, and where
 /// the bed under liquid drops to each depth traced.
 pub(super) fn overlay_contours(

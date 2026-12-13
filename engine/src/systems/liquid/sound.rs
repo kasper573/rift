@@ -74,32 +74,27 @@ pub fn liquids_heard(area: &Area, content: &Content, at: Pos<Meters>) -> Vec<Liq
     heard
 }
 
-/// The zones the liquids `heard` sound in: each from the spot it is heard from, fading out over
-/// its sounds' reach.
-pub fn liquid_zones(content: &Content, heard: &[LiquidHeard]) -> Vec<SoundscapeZone> {
-    heard
-        .iter()
-        .filter_map(|heard| {
-            let sounds = heard.liquid.get(content).sounds.as_ref()?;
-            let src = if heard.running {
-                sounds.running.as_ref()?
-            } else {
-                sounds.still.as_ref()?
-            };
-            Some(SoundscapeZone {
-                shape: SoundscapeShape::Rect(Rect::new(heard.nearest, Size::zero())),
-                reach: sounds.reach,
-                layers: vec![SoundscapeLayer {
-                    channel: LIQUID_CHANNEL,
-                    share: 1.0,
-                    src: src.clone(),
-                    volume: 1.0,
-                    pan: 0.0,
-                    category: AudioCategory::Ambience,
-                }],
-            })
-        })
-        .collect()
+/// The zone a liquid `heard` sounds in: from the spot it is heard from, fading out over its
+/// sounds' reach. None for a liquid with no sound for how it lies there.
+pub fn liquid_zone(content: &Content, heard: &LiquidHeard) -> Option<SoundscapeZone> {
+    let sounds = heard.liquid.get(content).sounds.as_ref()?;
+    let src = if heard.running {
+        sounds.running.as_ref()?
+    } else {
+        sounds.still.as_ref()?
+    };
+    Some(SoundscapeZone {
+        shape: SoundscapeShape::Rect(Rect::new(heard.nearest, Size::zero())),
+        reach: sounds.reach,
+        layers: vec![SoundscapeLayer {
+            channel: LIQUID_CHANNEL,
+            share: 1.0,
+            src: src.clone(),
+            volume: 1.0,
+            pan: 0.0,
+            category: AudioCategory::Ambience,
+        }],
+    })
 }
 
 /// How many spots out from the listener, each way, the ground is looked at for liquid.

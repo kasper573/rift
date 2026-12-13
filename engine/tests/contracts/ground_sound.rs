@@ -55,11 +55,8 @@ fn a_terrain_is_heard_where_it_lies_as_loud_as_the_ground_near_the_listener_it_c
     let area = area::load(&content, wilds);
     let heard = |x: f64| {
         let at = Pos::new(GROUND_ORIGIN.x + x, GROUND_ORIGIN.y + 32.0);
-        let zones = ground_sound::ground_zones(
-            area,
-            &content,
-            &ground_sound::ground_heard(area, &content, at),
-        );
+        let around = HeardAround::of(area, &content, at);
+        let zones = soundscape::zones(area, &content, &around, |_| 1.0);
         let layers: Vec<_> = zones.iter().flat_map(|zone| &zone.layers).collect();
         assert!(
             layers

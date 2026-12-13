@@ -735,6 +735,7 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
     }
     overlay_soundscape_reach(editor, &painter, &frame);
     show_inside(editor, &painter, view_key, &frame);
+    overlay_lights_over(&painter, &frame);
     let view = editor.views.area.view(view_key);
     let shows = |overlay| view.overlays.contains(&overlay);
     let (walk, footprints, contours, modules) = (
@@ -743,11 +744,15 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
         shows(AreaOverlay::Contours),
         shows(AreaOverlay::Modules),
     );
+    let flow = shows(AreaOverlay::Flow);
     if walk {
         overlay_walk(editor, &painter, view_key, &frame);
     }
     if footprints {
         overlay_footprints(&painter, &frame);
+    }
+    if flow {
+        overlays::overlay_flow(&painter, &frame);
     }
     if contours {
         overlay_contours(editor, &painter, view_key, &frame);
@@ -839,6 +844,40 @@ fn show_inside(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
             ));
         }
     }
+}
+
+/// Marks the block of ground under the pointer when it holds more lights than it may: its
+/// ground, how many it holds, and a ring round each of them.
+fn overlay_lights_over(painter: &egui::Painter, frame: &AreaFrame) {
+    let Some(ground) = frame.pointer_ground.filter(|_| frame.area_id().is_some()) else {
+        return;
+    };
+    let block = frame.area().lights_on_block(ground);
+    if !block.over() {
+        return;
+    }
+    let mut outline = frame.canvas.outline(block.ground);
+    outline.extend(outline.first().copied());
+    let stroke = egui::Stroke::new(2.0, ui::theme::DANGER);
+    ui::paint::dashed_line(painter, &outline, stroke, 8.0, 5.0);
+    for &light in &block.lights {
+        let at = frame.canvas.to_screen(frame.area().lights[light].at);
+        painter.circle_stroke(at, 9.0, stroke);
+    }
+    let top = outline
+        .iter()
+        .copied()
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .unwrap_or_default();
+    frame.labels.chip(
+        top,
+        format!(
+            "{} of {} lights on this block: these make it up",
+            block.lights.len(),
+            block.most
+        ),
+        ui::theme::DANGER,
+    );
 }
 
 /// How dark everything outside the building the view is inside of is drawn.
@@ -1102,9 +1141,6 @@ pub(crate) fn sky_marks(editor: &mut Editor, snapshot: &AreaSnapshot) -> Arc<Sky
 
 /// Hears the listening point of the area again once the sky it was heard under has moved on.
 fn hear_again(editor: &mut Editor, frame: &AreaFrame) {
-    let Some(area) = frame.area_id() else {
-        return;
-    };
     let sky = shown_sky(editor, frame);
     let stale = editor
         .views
@@ -1114,7 +1150,7 @@ fn hear_again(editor: &mut Editor, frame: &AreaFrame) {
         .filter(|listening| listening.area == frame.bundle && listening.sky != sky.sky())
         .map(|listening| listening.at);
     if let Some(at) = stale {
-        crate::views::sound::listen(editor, &frame.content, area, at, &sky);
+        pick::hear(editor, frame, at);
     }
 }
 
