@@ -17,6 +17,8 @@ const RISES: f64 = 0.1;
 /// A floor that is the ground levels it inside its outline and lays its terrain there. Ground
 /// that lay lower beside it is left as it lay, the floor's wall built down to it and what its
 /// kind stands along a drop standing there; ground that lay higher comes back over its skirt.
+/// A slab lays the terrain it names for the ground under it, and leaves the ground as it is
+/// where it names none.
 #[test]
 fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_ground_lies_lower() {
     let (west, east, north, south, height) = (16.0, 28.0, 10.0, 22.0, 2.2);
@@ -26,6 +28,22 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
         "outline": outline(west, north, east, south),
         "height": height,
     }]))
+    .ground("yard", &sloped())
+    .load();
+    let slabbed = yard(json!([
+        {
+            "type": "floor",
+            "floor": path("floor", "boards"),
+            "outline": outline(36.0, 24.0, 40.0, 28.0),
+            "height": 5.0,
+        },
+        {
+            "type": "floor",
+            "floor": path("floor", "pier"),
+            "outline": outline(36.0, 2.0, 40.0, 6.0),
+            "height": 5.0,
+        },
+    ]))
     .ground("yard", &sloped())
     .load();
     let yard = standing(&content);
@@ -74,6 +92,16 @@ fn a_floor_levels_the_ground_lays_its_terrain_and_holds_its_edge_where_the_groun
     assert!(
         walk.connects(Pos::new(22.0, 16.0), Pos::new(40.0, 16.0)),
         "the floor is walked onto from where the ground meets it"
+    );
+
+    let slabs = standing(&slabbed);
+    assert_eq!(
+        (
+            terrain_at(&slabbed, slabs, 38.0, 26.0),
+            terrain_at(&slabbed, slabs, 38.0, 4.0)
+        ),
+        (path("terrain", "setts"), path("terrain", TURF)),
+        "a slab lays the terrain it names for the ground under it, and none without"
     );
 }
 
@@ -543,6 +571,18 @@ fn yard(scene: Value) -> Game {
                     "along": [{ "type": "wall", "wall": path("wall", "parapet") }],
                 },
                 "skirt": 2.0,
+            }),
+        )
+        .row(
+            "floor",
+            "boards",
+            json!({
+                "name": "Boards",
+                "look": {
+                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                    "surface": path("surface", "boards"),
+                    "ground": path("terrain", "setts"),
+                },
             }),
         )
         .row(

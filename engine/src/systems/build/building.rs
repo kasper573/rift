@@ -758,15 +758,11 @@ impl Building {
             .unwrap_or_else(|| sculpted.height_at(self.middle()))
     }
 
-    /// The terrain each room of its ground storey whose floor is the ground lays inside its
-    /// outline.
+    /// The terrain the floor of each room of its ground storey lays inside the room's outline.
     pub fn terrains(&self, content: &Content) -> Vec<(TerrainId, Vec<Pos<Meters>>)> {
         let plan = BuildingPlan::of(content, self);
         self.ground_rooms()
-            .filter_map(|room| match plan.floor(room).look {
-                FloorLook::Ground { terrain } => Some((terrain, self.placed(room))),
-                FloorLook::Slab { .. } => None,
-            })
+            .filter_map(|room| Some((plan.floor(room).look.ground()?, self.placed(room))))
             .collect()
     }
 

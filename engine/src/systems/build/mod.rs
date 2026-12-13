@@ -363,7 +363,9 @@ pub enum FloorLook {
     Ground { terrain: TerrainId },
     /// A slab `thick` deep, drawn in a material above and below, its picture repeating every
     /// `tile`, sounding underfoot as `surface` does. Laid on an area it stands over whatever
-    /// lies under it, the ground left as it is, on its `posts` where it has any: a pier, a deck.
+    /// lies under it, on its `posts` where it has any: a pier, a deck. On the ground's storey
+    /// the ground under it is laid with `ground`, so nothing that terrain doesn't grow comes up
+    /// through it, or left as it is where it names none.
     Slab {
         material: PropMaterialId,
         tile: Meters,
@@ -371,6 +373,8 @@ pub enum FloorLook {
         surface: SurfaceId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         posts: Option<FloorPosts>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ground: Option<TerrainId>,
     },
 }
 
@@ -431,6 +435,14 @@ impl FloorLook {
         }
     }
 
+    /// The terrain the ground under the floor is laid with on the ground's storey.
+    pub fn ground(&self) -> Option<TerrainId> {
+        match self {
+            FloorLook::Ground { terrain } => Some(*terrain),
+            FloorLook::Slab { ground, .. } => *ground,
+        }
+    }
+
     /// How deep the floor is: nothing for the ground itself.
     pub fn thick(&self) -> Meters {
         match self {
@@ -459,6 +471,7 @@ impl ContentFile for FloorDef {
                 thick: Meters(0.2),
                 surface: near.file()?,
                 posts: None,
+                ground: None,
             },
             edge: None,
             skirt: Meters(0.0),

@@ -55,7 +55,9 @@ impl Floor {
 
     /// What is wrong with the floor by the kind it names: the ground laid over the ground.
     pub fn check_made(&self, content: &Content, pointer: &str, cx: &mut RowCheck) {
-        if !self.storey.is_ground() && self.terrain(content).is_some() {
+        if !self.storey.is_ground()
+            && matches!(self.floor.get(content).look, FloorLook::Ground { .. })
+        {
             cx.error(
                 format!("{pointer}/floor"),
                 "a floor of ground above the ground",
@@ -70,12 +72,13 @@ impl Floor {
         Rect::from_points(self.outline.iter().copied()).center()
     }
 
-    /// The terrain it lays inside its outline: none for a slab, which leaves the ground as it is.
+    /// The terrain it lays inside its outline: none for a slab over the ground's storey, or one
+    /// that leaves the ground as it is.
     pub fn terrain(&self, content: &Content) -> Option<TerrainId> {
-        match self.floor.get(content).look {
-            FloorLook::Ground { terrain } => Some(terrain),
-            FloorLook::Slab { .. } => None,
-        }
+        self.storey
+            .is_ground()
+            .then(|| self.floor.get(content).look.ground())
+            .flatten()
     }
 
     /// What a body stands on inside it and what a step on it sounds like: none for a floor that
