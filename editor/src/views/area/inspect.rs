@@ -54,7 +54,7 @@ use crate::{rows, schema};
 use engine::systems::area::Resident;
 use engine::systems::area::prop::{PropPlacement, Strewn};
 use engine::systems::build::{
-    Building, BuildingStyleDef, Climb, Floor, FloorDef, FloorId, WallDef, WallRun,
+    Building, BuildingStyleDef, Climb, Floor, FloorDef, FloorId, Roof, WallDef, WallRun,
 };
 use engine::systems::region::RegionDef;
 use engine::systems::way::Way;
@@ -969,6 +969,17 @@ fn module_fields(
                 field!(Floor, floor),
                 field!(Floor, height),
                 field!(Floor, storey),
+            ],
+        ),
+        AreaModule::Roof(roof) => first_fields(
+            ui,
+            cx,
+            roof,
+            path,
+            &[
+                field!(Roof, roof),
+                field!(Roof, height),
+                field!(Roof, turns),
             ],
         ),
         AreaModule::Wall(run) => first_fields(ui, cx, run, path, &[field!(WallRun, wall)]),

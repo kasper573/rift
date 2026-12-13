@@ -242,6 +242,81 @@ fn a_roof_takes_its_shape_from_its_kind_and_rises_as_high_as_it_is_set_to() {
     );
 }
 
+/// A roof laid by itself over a box rests on the walls that run under its edges, stands on its
+/// kind's posts along the edges no wall runs under, and keeps the weather off the ground under
+/// it. A kind with no posts is refused where no wall holds an edge.
+#[test]
+fn a_roof_laid_by_itself_rests_on_the_walls_under_it_and_on_its_posts_along_the_rest() {
+    let wall = json!({
+        "type": "wall",
+        "wall": path("wall", "plain"),
+        "points": [{ "x": AT.x - 1.0, "y": AT.y }, { "x": AT.x + WIDE + 1.0, "y": AT.y }],
+    });
+    let roof = json!({
+        "type": "roof",
+        "roof": path("roof", "gable"),
+        "at": { "x": AT.x, "y": AT.y },
+        "across": [(WIDE * 2.0) as i32, (DEEP * 2.0) as i32],
+    });
+    let posts = |roof: &mut Value| {
+        roof["posts"] = json!({
+            "material": path("prop_material", "stone"),
+            "tile": 2.0, "thick": 0.2, "every": 2.0, "height": 2.5,
+        });
+    };
+    let content = town(json!([wall, roof]))
+        .edit("roof", "gable", posts)
+        .load();
+    let stood = standing(&content);
+    let middle = Pos::new(AT.x + WIDE / 2.0, AT.y + DEEP / 2.0);
+    let ground = stood.heights.height_at(middle).0;
+    let rests = stood
+        .built_over(middle)
+        .expect("the roof over its middle")
+        .0;
+    assert!(
+        (rests - (ground + STOREY)).abs() < 0.01,
+        "it rests as high as the wall under its edge stands: {rests}"
+    );
+    assert_eq!(
+        stood.built_over(Pos::new(AT.x + WIDE / 2.0, AT.y + DEEP + 2.0)),
+        None,
+        "it keeps the weather off only the ground under it"
+    );
+    let posts: Vec<_> = stood
+        .built
+        .shapes()
+        .filter(|shape| !shape.is_roof())
+        .map(|shape| shape.model(&content))
+        .collect();
+    let along = |south: f32| {
+        posts
+            .iter()
+            .flat_map(|model| &model.parts)
+            .flat_map(|part| &part.vertices)
+            .any(|vertex| (vertex.position[2] - south).abs() < 0.3)
+    };
+    assert!(
+        along(DEEP as f32 / 2.0) && !along(-(DEEP as f32) / 2.0),
+        "posts stand along the edges no wall runs under, and none along the wall"
+    );
+
+    let bare = Game::try_load(town(json!([json!({
+        "type": "roof",
+        "roof": path("roof", "gable"),
+        "at": { "x": AT.x, "y": AT.y },
+        "across": [12, 8],
+    })])))
+    .err()
+    .expect("a roof on nothing is refused");
+    assert!(
+        bare.errors
+            .iter()
+            .any(|error| error.problem.rule == "a roof stands on walls or on posts"),
+        "it says what a roof stands on"
+    );
+}
+
 #[test]
 fn a_building_that_cannot_be_built_is_refused() {
     let rules = |game: Game| -> Vec<&'static str> {

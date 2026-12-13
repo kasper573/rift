@@ -41,6 +41,7 @@ pub fn bounds(module: &AreaModule, placement_bounds: Option<Rect<Meters>>) -> Op
         AreaModule::CharacterPlace(place) => Some(cell_rect(place.at)),
         AreaModule::Overlook(overlook) => Some(cell_rect(overlook.eye)),
         AreaModule::Building(building) => Some(building.bounds()),
+        AreaModule::Roof(roof) => Some(roof.bounds()),
         AreaModule::Liquid(LiquidLaid::Body { at, .. }) => Some(cell_rect(*at)),
         AreaModule::Liquid(
             LiquidLaid::Path { points, .. } | LiquidLaid::Dry { outline: points },

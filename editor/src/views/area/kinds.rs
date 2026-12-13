@@ -95,6 +95,7 @@ impl Armed {
             ) => file(reader, *liquid),
             AreaModule::Liquid(LiquidLaid::Dry { .. }) => None,
             AreaModule::Floor(floor) => file(reader, floor.floor),
+            AreaModule::Roof(roof) => file(reader, roof.roof),
             AreaModule::Wall(run) => file(reader, run.wall),
             AreaModule::Way(way) => file(reader, way.way),
             AreaModule::Climb(climb) => file(reader, climb.climb),
@@ -613,7 +614,8 @@ impl Kind {
             Kind::Strew(_) if whole => Click::Lays(DrawShape::Patch),
             Kind::Strew(_) | Kind::Brush(_) | Kind::Terrain(_) => Click::Nothing,
             Kind::Climb(_) => Click::Lays(DrawShape::Spot),
-            Kind::Liquid(_) | Kind::Floor(_) | Kind::Roof(_) => Click::Lays(DrawShape::Patch),
+            Kind::Liquid(_) | Kind::Floor(_) => Click::Lays(DrawShape::Patch),
+            Kind::Roof(_) => Click::Lays(DrawShape::Spot),
             Kind::Way(_) | Kind::Wall(_) => Click::Points(DrawShape::Line),
             Kind::Style(_) => Click::Points(DrawShape::Patch),
             Kind::Population(_) if whole => Click::Lays(DrawShape::Patch),
@@ -714,6 +716,7 @@ impl Kind {
                 (Click::Lays(_), Kind::Script(_)) => Some("click runs it area-wide"),
                 (Click::Lays(_), Kind::Population(_)) => Some("click lays a lair"),
                 (Click::Lays(_), Kind::Climb(_)) => Some("click on a wall stands a ladder"),
+                (Click::Lays(_), Kind::Roof(_)) => Some("click on a building has it wear this"),
                 (Click::Lays(_), _) => Some("click puts one"),
             };
             let drag = match (self.drag(whole), self) {

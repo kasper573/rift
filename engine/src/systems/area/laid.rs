@@ -14,7 +14,7 @@ use crate::core::ground::{
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{Meters, Storey};
-use crate::systems::build::{LaidClimb, LaidFault, LaidOn, LaidWork, WallGap};
+use crate::systems::build::{LaidClimb, LaidFault, LaidOn, LaidWork, WallGap, WallRun};
 use crate::systems::way::{Way, WayDeck, WaySection};
 
 /// What a step on a deck sounds like, where the deck says, and the share of one's pace kept
@@ -325,11 +325,12 @@ impl<'a> LaidWays<'a> {
 pub(super) fn lay(
     on: &LaidOn,
     (index, module): (usize, &AreaModule),
-    (ways, decks, nth_way): (&LaidWays, &LaidDecks, usize),
+    (ways, decks, nth_way, walls): (&LaidWays, &LaidDecks, usize, &[&WallRun]),
 ) -> Option<LaidWork> {
     let mut work = LaidWork::default();
     match module {
         AreaModule::Floor(floor) => floor.lay(on, &mut work),
+        AreaModule::Roof(roof) => roof.lay(on, walls, &mut work),
         AreaModule::Climb(climb) => {
             let laid = decks.climbs.iter().find(|(module, _)| *module == index);
             climb.lay(on, &laid?.1, &mut work);

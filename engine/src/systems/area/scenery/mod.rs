@@ -2536,6 +2536,7 @@ fn same_source(a: &AreaModule, b: &AreaModule) -> bool {
         (AreaModule::Strewn(a), AreaModule::Strewn(b)) => a == b,
         (AreaModule::Building(a), AreaModule::Building(b)) => a == b,
         (AreaModule::Floor(a), AreaModule::Floor(b)) => a == b,
+        (AreaModule::Roof(a), AreaModule::Roof(b)) => a == b,
         (AreaModule::Wall(a), AreaModule::Wall(b)) => a == b,
         (AreaModule::Way(a), AreaModule::Way(b)) => a == b,
         _ => false,
@@ -2548,6 +2549,7 @@ fn stretch_of(source: &AreaModule) -> Option<Rect<Meters>> {
         AreaModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
         AreaModule::Strewn(strewn) => Some(strewn.bounds()),
         AreaModule::Building(building) => Some(building.bounds()),
+        AreaModule::Roof(roof) => Some(roof.bounds()),
         AreaModule::Floor(Floor {
             outline: points, ..
         })

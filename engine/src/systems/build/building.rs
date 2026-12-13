@@ -8,6 +8,7 @@ use bevy::math::{DVec2, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::canopy::Roof;
 use super::climb::{self, Climb, LaidClimb};
 use super::laid::LaidShape;
 use super::outline::{self, Shell};
@@ -1284,19 +1285,21 @@ impl BuiltKey {
 #[derive(Clone, Debug)]
 pub struct BuiltShape {
     pub key: BuiltKey,
-    of: BuiltOf,
+    pub(super) of: BuiltOf,
     /// The box it fills, east, up and south of where it stands.
     pub low: Vec3,
     pub high: Vec3,
 }
 
 #[derive(Clone, Debug)]
-enum BuiltOf {
+pub(super) enum BuiltOf {
     /// One of a building's storeys, or after them its roof.
     Building {
         building: Arc<Building>,
         piece: usize,
     },
+    /// A roof laid by itself.
+    Roof(Arc<Roof>),
     Laid(LaidShape),
 }
 
@@ -1321,6 +1324,10 @@ impl BuiltShape {
                     roof::built(&plan)
                 }
             }
+            BuiltOf::Roof(laid) => {
+                let def = laid.roof.get(content);
+                roof::alone(&laid.roofing(content, def), laid.size())
+            }
             BuiltOf::Laid(shape) => shape.model(),
         }
     }
@@ -1329,7 +1336,7 @@ impl BuiltShape {
     pub fn is_roof(&self) -> bool {
         match &self.of {
             BuiltOf::Building { building, piece } => *piece == building.storeys.len(),
-            BuiltOf::Laid(_) => false,
+            BuiltOf::Roof(_) | BuiltOf::Laid(_) => false,
         }
     }
 }
@@ -1471,11 +1478,32 @@ impl<'a> BuildingPlan<'a> {
         Some(self.building.roof_height.unwrap_or(height).0)
     }
 
-    /// The wall under the ends of a ridge resting on walls of `under`.
-    pub fn gable(&self, under: &'a WallDef) -> &'a WallDef {
-        self.roof()
-            .gable
-            .map_or(under, |gable| gable.get(self.content))
+    /// How the building's roof is set over what it covers.
+    pub fn roofing(&self) -> roof::Roofing<'a> {
+        roof::Roofing {
+            roof: self.roof(),
+            height: self.roof_height(),
+            turns: self.building.roof_turns,
+            gable: self.roof().gable.map(|gable| gable.get(self.content)),
+            inside: self
+                .inner()
+                .look
+                .faced()
+                .map(|faced| (faced.material, faced.tile.0 as f32)),
+        }
+    }
+
+    /// How steep the building's roofs are: as steep as lifts the roof over the widest part of
+    /// its top storey to its height.
+    pub fn roof_pitch(&self) -> f32 {
+        let widest = self
+            .storeys()
+            .checked_sub(1)
+            .map(|top| self.shells(top))
+            .unwrap_or_default()
+            .into_iter()
+            .max_by(|a, b| outline::area(&a.outer).total_cmp(&outline::area(&b.outer)));
+        roof::pitch(&self.roofing(), widest.as_ref())
     }
 
     /// How high the floor of a storey lies over the ground floor: the top of the last storey
@@ -1798,7 +1826,10 @@ impl<'a> BuildingPlan<'a> {
         };
         if piece >= self.storeys() {
             let (low, high) = around(&self.shells(piece.checked_sub(1)?))?;
-            return Some(filled((low, high), roof::reach(self, high - low)));
+            return Some(filled(
+                (low, high),
+                roof::reach(&self.roofing(), self.roof_pitch(), high - low),
+            ));
         }
         let deepest = |floor: &FloorDef| {
             let footing = floor
@@ -1821,7 +1852,12 @@ impl<'a> BuildingPlan<'a> {
         let beside = piece
             .checked_sub(1)
             .and_then(|below| around(&outline::outside(&self.shells(below), &self.shells(piece))))
-            .map(|(low, high)| filled((low, high), roof::reach(self, high - low)));
+            .map(|(low, high)| {
+                filled(
+                    (low, high),
+                    roof::reach(&self.roofing(), self.roof_pitch(), high - low),
+                )
+            });
         Some(beside.map_or(storey, |(low, high)| {
             (storey.0.min(low), storey.1.max(high))
         }))

@@ -4,7 +4,7 @@ use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use engine::systems::GameSettings;
 use engine::systems::area::soundscape::{self, HeardAround, PROP_CHANNEL};
-use engine::systems::area::{self, AreaDef, ground_sound};
+use engine::systems::area::{self, AreaDef};
 use engine::systems::liquid::sound::LIQUID_CHANNEL;
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, POND, path};

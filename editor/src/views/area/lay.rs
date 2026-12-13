@@ -24,7 +24,7 @@ use engine::systems::build::building::{
 };
 use engine::systems::build::{
     Building, BuildingStyleId, Climb, ClimbDef, ClimbGait, ClimbId, ClimbLook, Floor, FloorId,
-    Lattice, RoofId, WallId, WallRun, climb_lead,
+    Lattice, Roof, RoofId, WallId, WallRun, climb_lead,
 };
 use engine::systems::liquid::{LiquidId, LiquidLaid};
 use engine::systems::npc::NpcId;
@@ -459,18 +459,69 @@ pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
 /// quarter by each press of the turn key.
 pub fn roof(roof: RoofId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
-    let (pointer, mut building) = enclose::building_at(cx, at).ok_or_else(|| {
-        Refused::because("A roof is worn by a building: click one to have it wear this")
-    })?;
-    building.roof = (!gesture.take_away).then_some(roof);
-    if !gesture.take_away {
-        building.roof_turns = ((cx.turn.0 / TURN_A_SIDE).round() as i32).rem_euclid(4) as u8;
+    let turns = ((cx.turn.0 / TURN_A_SIDE).round() as i32).rem_euclid(4) as u8;
+    let lone = || {
+        cx.modules().find_map(|(pointer, module)| match module {
+            AreaModule::Roof(laid)
+                if engine::core::geometry::inside_outline(&laid.corners(), at) =>
+            {
+                Some((pointer.to_owned(), laid.clone()))
+            }
+            _ => None,
+        })
+    };
+    if gesture.points.len() < 2 {
+        if let Some((pointer, mut building)) = enclose::building_at(cx, at) {
+            building.roof = (!gesture.take_away).then_some(roof);
+            if !gesture.take_away {
+                building.roof_turns = turns;
+            }
+            return Ok(vec![DrawnChange::Set(
+                pointer,
+                AreaModule::Building(building),
+            )]);
+        }
+        let (pointer, mut laid) = lone().ok_or_else(|| {
+            Refused::because("Drag a box to lay a roof, or click a building to have it wear this")
+        })?;
+        if gesture.take_away {
+            return Ok(vec![DrawnChange::Remove(pointer)]);
+        }
+        laid.roof = roof;
+        laid.turns = turns;
+        return Ok(vec![DrawnChange::Set(pointer, AreaModule::Roof(laid))]);
     }
-    Ok(vec![DrawnChange::Set(
-        pointer,
-        AreaModule::Building(building),
-    )])
+    if gesture.take_away {
+        return lone()
+            .map(|(pointer, _)| vec![DrawnChange::Remove(pointer)])
+            .ok_or_else(|| Refused::because("No roof laid by itself stands here to take away"));
+    }
+    let (corner, across, yaw) = house_box(gesture, cx);
+    let steps = |meters: f64| (meters / Lattice::STEP.0).round() as i32;
+    let across = Lattice(steps(across.width), steps(across.height));
+    if across.0.min(across.1) < LEAST_ROOF {
+        return Err(Refused::because(format!(
+            "A roof is {:.1} m across at the least",
+            f64::from(LEAST_ROOF) * Lattice::STEP.0
+        )));
+    }
+    let height = Kind::Roof(roof)
+        .amount()
+        .map(|amount| amount.at(gesture.amount))
+        .filter(|_| gesture.amount != 0)
+        .map(Meters);
+    Ok(vec![DrawnChange::Add(AreaModule::Roof(Roof {
+        roof,
+        at: corner,
+        yaw,
+        across,
+        height,
+        turns,
+    }))])
 }
+
+/// The fewest half metres a roof laid by itself reaches each way.
+const LEAST_ROOF: i32 = 2;
 
 /// A house: a box of the style's walls, a floor, a roof, the style's door on the side that
 /// faces the nearest way, turned on by the turn key, and its flight between the storeys.

@@ -288,6 +288,8 @@ pub struct Storeys {
     block_index: Option<SpatialIndex>,
     walls: Vec<SightWall>,
     wall_index: Option<SpatialIndex>,
+    /// The ground roofs laid by themselves cover, each outline with how high its roof rests.
+    covers: Vec<(Vec<Pos<Meters>>, Meters)>,
 }
 
 /// What an area's scene lays over its ground, gathered as the area is built.
@@ -298,6 +300,7 @@ pub(super) struct StoreysLaid {
     pub footsteps: Vec<Option<SfxId>>,
     pub blocks: Vec<(Storey, Vec<Pos<Meters>>)>,
     pub walls: Vec<SightWall>,
+    pub covers: Vec<(Vec<Pos<Meters>>, Meters)>,
 }
 
 impl Storeys {
@@ -343,6 +346,7 @@ impl Storeys {
                     .collect(),
             ),
             walls: laid.walls,
+            covers: laid.covers,
         }
     }
 
@@ -504,8 +508,11 @@ impl Area {
     /// building whose rooms lie there, or the highest floor laid over the ground. None under
     /// the open sky.
     pub fn built_over(&self, at: Pos<Meters>) -> Option<Meters> {
+        let covered = (self.storeys.covers.iter())
+            .filter(|(outline, _)| inside_outline(outline, at))
+            .map(|(_, rests)| *rests);
         if self.storeys.is_empty() {
-            return None;
+            return covered.max_by(|a, b| a.0.total_cmp(&b.0));
         }
         let roofed = self
             .building_at(at, Storey::GROUND)
@@ -518,6 +525,7 @@ impl Area {
         roofed
             .into_iter()
             .chain(floored)
+            .chain(covered)
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }
 

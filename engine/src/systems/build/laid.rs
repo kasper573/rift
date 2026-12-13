@@ -77,6 +77,8 @@ pub struct LaidWork {
     pub props: Vec<LaidProp>,
     /// Outlines no body on foot stands within.
     pub blocks: Vec<Vec<Pos<Meters>>>,
+    /// The ground roofed over, each outline with how high its roof rests.
+    pub covers: Vec<(Vec<Pos<Meters>>, Meters)>,
     pub faults: Vec<LaidFault>,
 }
 

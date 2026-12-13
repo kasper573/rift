@@ -961,6 +961,10 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
             building.at = point(building.at);
             building.yaw = turned(building.yaw);
         }
+        AreaModule::Roof(roof) => {
+            roof.at = point(roof.at);
+            roof.yaw = turned(roof.yaw);
+        }
         AreaModule::Climb(climb) => {
             climb.foot = point(climb.foot);
             climb.top = point(climb.top);

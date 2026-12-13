@@ -740,6 +740,7 @@ fn ghost_of(painter: &egui::Painter, frame: &AreaFrame, module: &AreaModule, ink
     let stroke = EStroke::new(1.5, ink);
     let outline = match module {
         AreaModule::Floor(floor) => Some((canvas.closed(&floor.outline), true)),
+        AreaModule::Roof(roof) => Some((canvas.closed(&roof.corners()), true)),
         AreaModule::Region(region) => Some((canvas.closed(&region.border), true)),
         AreaModule::Strewn(strewn) => Some((canvas.closed(&strewn.outline), true)),
         AreaModule::Wall(run) => Some((canvas.polyline(&run.points), false)),

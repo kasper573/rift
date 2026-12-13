@@ -19,6 +19,7 @@ use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::terrain::{SurfaceId, TerrainId};
 
 pub mod building;
+mod canopy;
 mod climb;
 mod floor;
 mod frame;
@@ -36,6 +37,7 @@ pub use building::{
     BuildingStyleId, BuiltKey, BuiltPiece, BuiltShape, FlightHeading, Indoors, Lattice,
     SpacedOpenings, StoodBuilding, StoreySight, TimedDoor,
 };
+pub use canopy::Roof;
 pub use climb::{Climb, LaidClimb, lead as climb_lead};
 pub use floor::Floor;
 pub use laid::{LaidFault, LaidOn, LaidShape, LaidWork};
@@ -651,6 +653,22 @@ pub struct RoofDef {
     /// the storey under it carries on up without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gable: Option<WallId>,
+    /// What it stands on, laid by itself, where no wall runs under its edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub posts: Option<RoofPosts>,
+}
+
+/// The posts a roof laid by itself stands on wherever no wall runs under its edge, each `thick`
+/// across, one under each corner and along its edges no farther apart than `every`, its eaves
+/// resting `height` over the ground unless the roof says otherwise.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RoofPosts {
+    pub material: PropMaterialId,
+    pub tile: Meters,
+    pub thick: Meters,
+    pub every: Meters,
+    pub height: Meters,
 }
 
 /// The shape of a roof, worked out from the outline it lies over. One that rises does so by
@@ -754,9 +772,13 @@ impl RoofDef {
     /// Every material the roof is drawn in.
     pub fn materials(&self) -> impl Iterator<Item = PropMaterialId> {
         let (RoofCover::Sheet { material, .. } | RoofCover::Rolls { material, .. }) = self.cover;
-        [Some(material), self.trim.map(|trim| trim.material)]
-            .into_iter()
-            .flatten()
+        [
+            Some(material),
+            self.trim.map(|trim| trim.material),
+            self.posts.map(|posts| posts.material),
+        ]
+        .into_iter()
+        .flatten()
     }
 }
 
@@ -780,6 +802,7 @@ impl ContentFile for RoofDef {
             flare: None,
             trim: None,
             gable: None,
+            posts: None,
         })
     }
 
@@ -799,6 +822,18 @@ impl ContentFile for RoofDef {
         } = self.shape
         {
             cx.range("/shape/span", span.0, 2.0, 64.0, "m across under one ridge");
+        }
+        if let Some(posts) = &self.posts {
+            check_tile("/posts/tile", posts.tile, cx);
+            cx.range("/posts/thick", posts.thick.0, 0.02, 4.0, "m across");
+            check_spacing("/posts/every", posts.every, cx);
+            cx.range(
+                "/posts/height",
+                posts.height.0,
+                LOWEST_ROOF.0,
+                HIGHEST_ROOF.0,
+                "m over the ground",
+            );
         }
         cx.range("/eaves", self.eaves.0, 0.0, 4.0, "m over the walls");
         cx.range("/verge", self.verge.0, 0.0, 4.0, "m past the gables");

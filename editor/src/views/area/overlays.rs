@@ -336,6 +336,7 @@ pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
         AreaModuleKind::Building => Color32::from_rgb(220, 170, 120),
         AreaModuleKind::Liquid => Color32::from_rgb(80, 150, 230),
         AreaModuleKind::Floor => Color32::from_rgb(190, 190, 170),
+        AreaModuleKind::Roof => Color32::from_rgb(200, 110, 90),
         AreaModuleKind::Wall => Color32::from_rgb(170, 150, 140),
         AreaModuleKind::Way => Color32::from_rgb(210, 190, 140),
         AreaModuleKind::Climb => Color32::from_rgb(200, 170, 130),
@@ -809,6 +810,7 @@ fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
         | AreaModule::Building(_)
         | AreaModule::Liquid(_)
         | AreaModule::Floor(_)
+        | AreaModule::Roof(_)
         | AreaModule::Wall(_)
         | AreaModule::Way(_)
         | AreaModule::Climb(_) => false,

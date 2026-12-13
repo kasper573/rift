@@ -120,7 +120,7 @@ use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::build::building::DoorLeaf;
 use crate::systems::build::{
-    Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, WallRun,
+    Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, Roof, WallRun,
 };
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
@@ -795,6 +795,7 @@ pub enum AreaModule {
     Building(Building),
     Liquid(LiquidLaid),
     Floor(Floor),
+    Roof(Roof),
     Wall(WallRun),
     Way(Way),
     Climb(Climb),
@@ -820,6 +821,7 @@ pub(crate) enum ModuleFields<'a> {
     Building(&'a Building),
     Liquid(&'a LiquidLaid),
     Floor(&'a Floor),
+    Roof(&'a Roof),
     Wall(&'a WallRun),
     Way(&'a Way),
     Climb(&'a Climb),
@@ -844,6 +846,7 @@ impl AreaModule {
             AreaModule::Building(fields) => ModuleFields::Building(fields),
             AreaModule::Liquid(fields) => ModuleFields::Liquid(fields),
             AreaModule::Floor(fields) => ModuleFields::Floor(fields),
+            AreaModule::Roof(fields) => ModuleFields::Roof(fields),
             AreaModule::Wall(fields) => ModuleFields::Wall(fields),
             AreaModule::Way(fields) => ModuleFields::Way(fields),
             AreaModule::Climb(fields) => ModuleFields::Climb(fields),
@@ -884,6 +887,7 @@ pub enum AreaModuleKind {
     Building,
     Liquid,
     Floor,
+    Roof,
     Wall,
     Way,
     Climb,
@@ -914,6 +918,7 @@ impl AreaModule {
             AreaModule::Building(_) => AreaModuleKind::Building,
             AreaModule::Liquid(_) => AreaModuleKind::Liquid,
             AreaModule::Floor(_) => AreaModuleKind::Floor,
+            AreaModule::Roof(_) => AreaModuleKind::Roof,
             AreaModule::Wall(_) => AreaModuleKind::Wall,
             AreaModule::Way(_) => AreaModuleKind::Way,
             AreaModule::Climb(_) => AreaModuleKind::Climb,
@@ -957,6 +962,7 @@ impl AreaModule {
                 }
             }
             AreaModule::Building(building) => building.at = moved(building.at),
+            AreaModule::Roof(roof) => roof.at = moved(roof.at),
             AreaModule::Liquid(laid) => {
                 for point in laid.points_mut() {
                     *point = moved(*point);
@@ -998,6 +1004,7 @@ impl AreaModule {
             AreaModule::Building(building) => Some(building.at),
             AreaModule::Liquid(laid) => Some(laid.anchor()),
             AreaModule::Floor(floor) => Some(floor.middle()),
+            AreaModule::Roof(roof) => Some(roof.middle()),
             AreaModule::Wall(run) => Some(run.middle()),
             AreaModule::Way(way) => Some(way.middle()),
             AreaModule::Climb(climb) => Some(climb.middle()),
@@ -1034,6 +1041,7 @@ impl AreaModule {
             AreaModule::Building(building) => building.check(pointer, cx),
             AreaModule::Liquid(laid) => laid.check(pointer, cx),
             AreaModule::Floor(floor) => floor.check(pointer, cx),
+            AreaModule::Roof(roof) => roof.check(pointer, cx),
             AreaModule::Wall(run) => run.check(pointer, cx),
             AreaModule::Way(way) => way.check(pointer, cx),
             AreaModule::Climb(climb) => climb.check(pointer, cx),
@@ -2757,6 +2765,13 @@ fn build_area(
         max_slope: ground.max_slope,
     };
     let ways = laid::LaidWays::of(content, modules);
+    let walls: Vec<&WallRun> = modules
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Wall(run) => Some(run),
+            _ => None,
+        })
+        .collect();
     let cleared: Vec<Vec<Pos<Meters>>> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
@@ -2820,7 +2835,11 @@ fn build_area(
             .extend(wells.map(|well| (floor.storey, well)));
     }
     for (index, placed) in modules.iter().enumerate() {
-        if let Some(work) = laid::lay(&on, (index, &placed.module), (&ways, &decks, nth_way)) {
+        if let Some(work) = laid::lay(
+            &on,
+            (index, &placed.module),
+            (&ways, &decks, nth_way, &walls),
+        ) {
             let source = prop_sources.len() as u32;
             prop_sources.push(placed.module.clone());
             prop_origins.push(placed.origin.clone());
@@ -2837,6 +2856,7 @@ fn build_area(
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
             }
+            over_ground.covers.extend(work.covers);
             match &placed.module {
                 AreaModule::Floor(floor) if !floor.storey.is_ground() => over_ground
                     .blocks

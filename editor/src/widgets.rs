@@ -173,6 +173,7 @@ impl Badge {
             AreaModuleKind::Building => ('W', ink::INK2),
             AreaModuleKind::Liquid => ('~', ink::AZURE),
             AreaModuleKind::Floor => ('F', ink::INK2),
+            AreaModuleKind::Roof => ('^', ink::INK2),
             AreaModuleKind::Wall => ('|', ink::INK2),
             AreaModuleKind::Way => ('=', ink::OCHRE),
             AreaModuleKind::Climb => ('#', ink::INK2),
