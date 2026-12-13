@@ -5,6 +5,7 @@
 use std::time::Duration;
 
 use bevy::math::Mat4;
+use engine::core::math::Pos;
 use engine::core::units::Meters;
 use ui::egui::{self, Context, Id, Pos2, Rect};
 
@@ -14,6 +15,8 @@ use crate::views::area::camera::OrbitCamera;
 pub struct ShownPass {
     /// Whether a probe asked for a snapshot of the pass, so it reports what only a probe reads.
     pub probed: bool,
+    /// The spots of the ground a probe asked the stage to place in the window.
+    pub asked_spots: Vec<Pos<Meters>>,
     pub panels: Vec<(&'static str, Rect)>,
     pub trees: Vec<ShownTree>,
     pub stage: Option<ShownStage>,
@@ -48,6 +51,10 @@ pub struct ShownStage {
     pub marks: Vec<(String, Pos2)>,
     /// The scene row a click at the pointer picks.
     pub picked: Option<String>,
+    /// The ground under the pointer.
+    pub pointer: Option<Pos<Meters>>,
+    /// Where each spot a probe asked about shows: none for one out of the stage's rect.
+    pub spots: Vec<Option<Pos2>>,
     pub drawing: ShownDrawing,
 }
 
@@ -90,17 +97,26 @@ pub struct ShownSlot {
     pub rect: Rect,
 }
 
-/// Begins a pass, reporting what only a probe reads when `probed`: when a probe asked for it.
-pub fn begin(ctx: &Context, probed: bool) {
+/// Begins a pass, reporting what only a probe reads when `probed`: when a probe asked for it,
+/// with the spots of the ground it asked the stage to place.
+pub fn begin(ctx: &Context, probed: bool, asked_spots: Vec<Pos<Meters>>) {
     ctx.data_mut(|data| {
         data.insert_temp(
             id(),
             ShownPass {
                 probed,
+                asked_spots,
                 ..ShownPass::default()
             },
         );
     });
+}
+
+/// The spots of the ground a probe asked the stage of the pass to place in the window.
+pub fn asked_spots(ctx: &Context) -> Vec<Pos<Meters>> {
+    ctx.data(|data| data.get_temp::<ShownPass>(id()))
+        .map(|pass| pass.asked_spots)
+        .unwrap_or_default()
 }
 
 /// What the pass begun last drew.

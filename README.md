@@ -236,19 +236,23 @@ would, through the program's own bindings, confirming each input through the pro
 | `editor-brush-wide` | Its terrain sculpted with the brush at its largest, from farther back. |
 | `editor-place` | Props put down with a click each. |
 | `editor-move` | What the stage holds near its middle dragged about. |
-| `editor-scatter` | Scatters laid by dragging regions out. |
+| `editor-strew` | Strokes of its first strew drawn over the ground. |
 | `editor-clipboard` | What the stage holds picked, copied, pasted beside it and deleted. |
 | `editor-undo` | Strokes of the brush undone, then done again. |
 | `editor-scene` | The scene's tree scrolled through, its folders opened and rows in them framed on the stage. |
 | `editor-paint` | Its ground painted with its first terrain. |
-| `editor-liquid` | Liquid laid with its first liquid. |
+| `editor-liquid` | Hollows flooded with its first liquid, and taken back. |
+| `editor-draw` | A floor, a way and a house drawn on dry land, and taken back. |
+| `editor-drag-built` | A house dragged over the ground and back. |
 | `editor-switch` | The game's widest other area opened from the files' filter, and the first area's tab clicked again. |
 | `editor-overview` | The stage of the home area turned and panned, drawn back as far as it goes. |
 
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
 `journey` without walkable ground, `ride` and `fly` without such a mount, `editor-paint` and
-`editor-liquid` without a terrain or a liquid, `editor-switch` without another area.
+`editor-liquid` without a terrain or a liquid, `editor-strew` without a strew, `editor-draw`
+without a floor, a way or a building style, `editor-drag-built` without a building style,
+`editor-switch` without another area.
 
 These flags choose what runs:
 

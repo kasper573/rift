@@ -857,6 +857,11 @@ fn shown_stage(
             .hovered()
             .then(|| frame.hit_pointer())
             .flatten(),
+        pointer: frame.pointer_ground,
+        spots: shown::asked_spots(ctx)
+            .into_iter()
+            .map(|spot| Some(frame.canvas.to_screen(spot)).filter(|at| rect.contains(*at)))
+            .collect(),
         drawing: shown_drawing(editor, ctx, view_key, frame),
     }
 }

@@ -10,6 +10,7 @@ use bevy::window::{CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContext, EguiPostUpdateSet, PrimaryEguiContext};
 use engine::core::gui;
 use engine::core::math::{Pos, Size};
+use engine::core::units::{Meters, WindowPx};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
@@ -23,10 +24,12 @@ use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
 use crate::shown;
 
 /// Marks an editor a probe watches: whether the probe asked this frame for what the stage shows,
-/// which only a probe reads of the interface's pass, so the pass works that out only then.
+/// which only a probe reads of the interface's pass, so the pass works that out only then, and
+/// the spots of the ground it asked the stage to place in the window.
 #[derive(Resource, Default)]
 pub struct Probed {
     pub stage_asked: bool,
+    pub spots: Vec<Pos<Meters>>,
 }
 
 /// Answers the driver at `driver`, a frame after each question.
@@ -66,7 +69,18 @@ fn take_questions(
         .asked
         .iter()
         .any(|question| matches!(question, EditorFrameQuestion::Snapshot));
+    probed.spots = probe
+        .asked
+        .iter()
+        .filter_map(|question| match question {
+            EditorFrameQuestion::Spots { spots } => Some(spots),
+            _ => None,
+        })
+        .flatten()
+        .copied()
+        .collect();
     probed.stage_asked = snapshot_asked
+        || !probed.spots.is_empty()
         || probe
             .asked
             .iter()
@@ -92,6 +106,11 @@ fn answer(world: &mut World) {
     let Some(ctx) = primary_context(world) else {
         return;
     };
+    let mut placed = shown::pass(&ctx)
+        .stage
+        .map(|stage| stage.spots)
+        .unwrap_or_default()
+        .into_iter();
     for question in asked {
         let answer = match question {
             EditorFrameQuestion::Snapshot => to_json(&snapshot(world, &ctx)),
@@ -113,6 +132,13 @@ fn answer(world: &mut World) {
                 to_json(&world.resource::<FrameSamples>().since(since))
             }
             EditorFrameQuestion::TreeRows => to_json(&trees(&ctx)),
+            EditorFrameQuestion::Spots { spots } => {
+                let shown: Vec<Option<Pos<WindowPx>>> = spots
+                    .iter()
+                    .map(|_| placed.next().flatten().map(|at| Pos::new(at.x, at.y)))
+                    .collect();
+                to_json(&shown)
+            }
             EditorFrameQuestion::Measures { systems } => to_json(&probe::measures(world, systems)),
         };
         answers.give(&answer);
@@ -232,6 +258,7 @@ fn editor_stage(stage: shown::ShownStage) -> EditorStage {
             })
             .collect(),
         picked: stage.picked,
+        pointer: stage.pointer,
         drawing: EditorDrawing {
             armed: stage.drawing.armed,
             tip: stage.drawing.tip,

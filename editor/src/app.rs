@@ -1242,10 +1242,11 @@ fn editor_ui(world: &mut World) {
     let Some(ctx) = primary_context(world) else {
         return;
     };
-    let stage_asked = world
+    let (stage_asked, spots) = world
         .get_resource::<crate::probe::Probed>()
-        .is_some_and(|probed| probed.stage_asked);
-    shown::begin(&ctx, stage_asked);
+        .map(|probed| (probed.stage_asked, probed.spots.clone()))
+        .unwrap_or_default();
+    shown::begin(&ctx, stage_asked, spots);
     let (ui_ms, tab, camera) = world.resource_scope(|world, mut editor: Mut<Editor>| {
         let started = Instant::now();
         editor.under_way = world.resource::<WorkUnderWay>().clone();

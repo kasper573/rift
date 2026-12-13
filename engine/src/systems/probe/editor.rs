@@ -27,6 +27,13 @@ pub enum EditorFrameQuestion {
     Frames { since: u32 },
     /// Answered with the [`EditorTrees`] a frame after the question drew.
     TreeRows,
+    /// Where each of `spots`, points on the ground of the area the stage shows, shows in the
+    /// window in a frame after the question: none for one out of the stage's viewport, and
+    /// none at all while no stage shows. Answered with a list as long as `spots`.
+    Spots {
+        #[schemars(with = "Vec<PosSchema>")]
+        spots: Vec<Pos<Meters>>,
+    },
     /// What the editor measured of itself beside its frames, as a client tells it. Answered with
     /// [`super::ProbeMeasures`].
     Measures {
@@ -127,6 +134,9 @@ pub struct EditorStage {
     pub marks: Vec<EditorStageMark>,
     /// The row of the scene tree a click at the pointer picks, when the pointer is over the stage.
     pub picked: Option<String>,
+    /// The ground under the pointer, when the pointer is over the stage.
+    #[schemars(with = "Option<PosSchema>")]
+    pub pointer: Option<Pos<Meters>>,
     pub drawing: EditorDrawing,
 }
 

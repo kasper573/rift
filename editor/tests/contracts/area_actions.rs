@@ -85,7 +85,7 @@ fn duplicating_a_module_places_its_copy_a_metre_on_under_a_fresh_name_in_one_und
 }
 
 #[test]
-fn copied_rows_paste_in_the_order_the_scene_lists_them() {
+fn copied_rows_paste_in_the_order_the_scene_lists_them_each_under_a_label_free_there() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = editor_with_a_door(&scratch);
     let reader = editor.reader().expect("a reader");
@@ -107,6 +107,24 @@ fn copied_rows_paste_in_the_order_the_scene_lists_them() {
 
     let names = support::names(&support::scene(&editor, &area()));
     assert_eq!(names[names.len() - 2..], ["door-2", "door-10"]);
+
+    let SceneNode::Module(mut stable) = named("stable-door") else {
+        unreachable!("a door is a module");
+    };
+    stable.label = Some("Stable".to_owned());
+    assert!(nodes::change_scene(&mut editor, &area(), |scene| {
+        SceneTree::new(scene).append("", vec![SceneNode::Module(stable)]);
+        Some("Add a labelled door".to_owned())
+    }));
+    let last = format!("/{}", support::scene(&editor, &area()).len() - 1);
+    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    scene_tree::copy_rows(&mut editor, &snapshot, &[last]);
+    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    scene_tree::paste_rows(&mut editor, &snapshot, "");
+
+    let scene = support::scene(&editor, &area());
+    let labels: Vec<&str> = scene.iter().filter_map(SceneNode::label).collect();
+    assert_eq!(labels, ["Stable", "Stable (1)"]);
 }
 
 #[test]

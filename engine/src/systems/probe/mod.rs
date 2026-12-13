@@ -174,6 +174,8 @@ pub struct ProbeProtocol {
     pub editor_snapshot: EditorSnapshot,
     pub editor_stage: EditorStageGlance,
     pub editor_trees: EditorTrees,
+    #[schemars(with = "Vec<Option<PosSchema>>")]
+    pub editor_spots: Vec<Option<Pos<WindowPx>>>,
 }
 
 /// Answers the driver at `driver`: the frame after it asks for a snapshot answers it, and every
