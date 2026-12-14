@@ -15,7 +15,7 @@ use bevy::math::DVec2;
 use super::worked::{TileWorker, WorkedFrom};
 use super::{GroundHeight, Heightfield, Level, SAMPLES_PER_METER, TILE_PIXELS, TileKey};
 use crate::core::content::Content;
-use crate::core::geometry::inside_outline;
+use crate::core::geometry::{inside_outline, sides_crossing};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::{Degrees, GROUND_ORIGIN, Meters};
 
@@ -109,7 +109,6 @@ pub struct Groundworks {
     files: Heightfield,
     /// Every piece in the order it is worked in, with its place among those handed in.
     works: Vec<(usize, Work)>,
-    from: Option<WorkedFrom>,
 }
 
 impl Groundworks {
@@ -131,7 +130,6 @@ impl Groundworks {
                 .into_iter()
                 .map(|(index, work)| (index, Work::of(work, heights)))
                 .collect(),
-            from: heights.said_version(),
         }))
     }
 
@@ -148,25 +146,37 @@ impl Groundworks {
         })
     }
 
-    /// Every finest tile some groundwork reaches, with what tells what reaches it apart.
+    /// Every finest tile some groundwork reaches, with what tells what reaches it apart: each
+    /// piece reaching it, with what the files say along a piece that reads them all along
+    /// itself, beside what they say round the tile.
     fn tiles(&self) -> Vec<(TileKey, Option<WorkedFrom>)> {
         let (across, down) = self.files.size().tiles();
-        let mut reached: BTreeMap<TileKey, blake3::Hasher> = BTreeMap::new();
+        let mut reached: BTreeMap<TileKey, Option<(blake3::Hasher, bool)>> = BTreeMap::new();
+        let said = self.files.said_tiles();
         for (_, work) in &self.works {
+            let along = work.reads_along().map(|reach| said.version_within(reach));
             for key in tiles_in(work.reach(), (across, down)) {
-                work.tell(reached.entry(key).or_default());
+                let told = reached
+                    .entry(key)
+                    .or_insert_with(|| Some((blake3::Hasher::new(), true)));
+                let Some((hasher, kept)) = told else {
+                    continue;
+                };
+                work.tell(hasher);
+                match along {
+                    None => {}
+                    Some(Some(files)) => *kept = files.tell(hasher) && *kept,
+                    Some(None) => *told = None,
+                }
             }
         }
         reached
             .into_iter()
-            .map(|(key, hasher)| {
-                let from = self.from.map(|files| {
-                    let mut told = blake3::Hasher::new();
-                    let kept = files.tell(&mut told);
-                    told.update(hasher.finalize().as_bytes());
-                    WorkedFrom::told(&told, kept)
-                });
-                (key, from)
+            .map(|(key, told)| {
+                (
+                    key,
+                    told.map(|(hasher, kept)| WorkedFrom::told(&hasher, kept)),
+                )
             })
             .collect()
     }
@@ -275,9 +285,9 @@ impl TilePoints {
         let (low, high) = bounds(outline.iter().map(|at| DVec2::new(at.x, at.y)));
         let (columns, rows) = self.within(low, high);
         for row in rows {
+            let crossings = Crossings::at(outline, self.at(0, row).y);
             for column in columns.clone() {
-                let point = self.at(column, row);
-                if inside_outline(outline, Pos::new(point.x, point.y)) {
+                if crossings.hold(self.at(column, row).x) {
                     visit(self.index(column, row));
                 }
             }
@@ -350,6 +360,15 @@ impl Work {
             Work::Bed(channel) => return channel.reach(),
         };
         reach_of(low, high, past)
+    }
+
+    /// The stretch of ground whose files the work reads all along itself, wherever it shapes:
+    /// none for one that reads them only where it shapes them.
+    fn reads_along(&self) -> Option<Rect<Meters>> {
+        match self {
+            Work::Level(_) => None,
+            Work::Grade(_) | Work::Bed(_) => Some(self.reach()),
+        }
     }
 
     /// Tells `hasher` all the work is worked out from, beside the ground's files.
@@ -448,14 +467,39 @@ impl Levelled {
             low - DVec2::splat(self.skirt),
             high + DVec2::splat(self.skirt),
         );
+        let near = self.skirt.max(ON_THE_EDGE);
+        let mut by_edge = vec![false; lattice.side as usize];
         for row in rows {
+            let y = lattice.at(0, row).y;
+            let crossings = Crossings::at(&self.outline, y);
+            by_edge.fill(false);
+            for side in 0..corners.len() {
+                let (from, to) = (corners[side], corners[(side + 1) % corners.len()]);
+                let (low, high) = (
+                    from.min(to) - DVec2::splat(near),
+                    from.max(to) + DVec2::splat(near),
+                );
+                if y < low.y || y > high.y {
+                    continue;
+                }
+                let (spanned, _) = lattice.within(DVec2::new(low.x, y), DVec2::new(high.x, y));
+                for column in strip(lattice, from, to, near, row, spanned) {
+                    by_edge[column as usize] = true;
+                }
+            }
             for column in columns.clone() {
                 let point = lattice.at(column, row);
                 let height = &mut heights[lattice.index(column, row)];
+                if crossings.hold(point.x) {
+                    *height = self.height;
+                    continue;
+                }
+                if !by_edge[column as usize] {
+                    continue;
+                }
                 let away = distance_to(&corners, point);
                 // A sample on the outline is the floor's own edge, on every side alike.
-                if away <= ON_THE_EDGE || inside_outline(&self.outline, Pos::new(point.x, point.y))
-                {
+                if away <= ON_THE_EDGE {
                     *height = self.height;
                     continue;
                 }
@@ -464,6 +508,23 @@ impl Levelled {
                 }
             }
         }
+    }
+}
+
+/// Where an outline's sides cross a line across, from west to east.
+struct Crossings(Vec<f64>);
+
+impl Crossings {
+    fn at(outline: &[Pos<Meters>], y: f64) -> Crossings {
+        let mut crossings: Vec<f64> = sides_crossing(outline, y).collect();
+        crossings.sort_by(f64::total_cmp);
+        Crossings(crossings)
+    }
+
+    /// Whether the point of the line at `x` lies inside the outline, as [`inside_outline`]
+    /// tells it.
+    fn hold(&self, x: f64) -> bool {
+        (self.0.len() - self.0.partition_point(|&cross| cross <= x)) % 2 == 1
     }
 }
 
@@ -577,8 +638,9 @@ impl Line {
         if self.points.is_empty() {
             return;
         }
-        let count = (lattice.side * lattice.side) as usize;
-        let mut nearest: Vec<(f64, f64)> = Vec::new();
+        // Each point within reach of a segment, by its place in the lattice: a path reaches few
+        // of a tile's points, so they are gathered rather than kept for every point.
+        let mut reached: Vec<(usize, f64, f64)> = Vec::new();
         let segments = self.points.len().max(2) - 1;
         for segment in 0..segments {
             let from = self.points[segment];
@@ -592,12 +654,9 @@ impl Line {
             if columns.is_empty() || rows.is_empty() {
                 continue;
             }
-            if nearest.is_empty() {
-                nearest = vec![(f64::MAX, 0.0); count];
-            }
             let span = self.along.get(segment + 1).copied().unwrap_or(0.0) - self.along[segment];
             for row in rows {
-                for column in columns.clone() {
+                for column in strip(lattice, from, to, reach, row, columns.clone()) {
                     let point = lattice.at(column, row);
                     let ahead = (point - from).dot(to - from);
                     let outside = (segment == 0 && ahead < 0.0)
@@ -605,23 +664,48 @@ impl Line {
                     if square && outside {
                         continue;
                     }
-                    let (through, _) = along_segment(from, to, point);
-                    let along = (self.along[segment] + through * span).min(ends);
-                    let (on, _) = self.at(along);
-                    let away = on.distance(point);
-                    let kept = &mut nearest[lattice.index(column, row)];
-                    if away <= reach && away < kept.0 {
-                        *kept = (away, along);
+                    let (through, off) = along_segment(from, to, point);
+                    let unended = self.along[segment] + through * span;
+                    let (along, away) = if unended <= ends {
+                        (unended, off)
+                    } else {
+                        (ends, self.at(ends).0.distance(point))
+                    };
+                    if away <= reach {
+                        reached.push((lattice.index(column, row), away, along));
                     }
                 }
             }
         }
-        for (index, (away, along)) in nearest.into_iter().enumerate() {
-            if away < f64::MAX {
-                visit(index, along, away);
-            }
+        // Stable, so of a point's equally near reaches the first segment's is kept.
+        reached.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        reached.dedup_by_key(|(index, _, _)| *index);
+        for (index, away, along) in reached {
+            visit(index, along, away);
         }
     }
+}
+
+/// The columns of `row` in `columns` that lie within `reach` of the line through `from` and `to`:
+/// all the points within reach of the segment lie among them, and on a slanted segment they are
+/// a narrow band of its bounding box.
+fn strip(
+    lattice: &TilePoints,
+    from: DVec2,
+    to: DVec2,
+    reach: f64,
+    row: u32,
+    columns: std::ops::Range<u32>,
+) -> std::ops::Range<u32> {
+    let span = to - from;
+    if span.y.abs() <= f64::EPSILON * span.length() {
+        return columns;
+    }
+    let y = lattice.at(0, row).y;
+    let middle = from.x + (y - from.y) * span.x / span.y;
+    let wide = (reach * span.length() / span.y).abs() + lattice.step;
+    let (band, _) = lattice.within(DVec2::new(middle - wide, y), DVec2::new(middle + wide, y));
+    band.start.max(columns.start)..band.end.min(columns.end)
 }
 
 /// A value kept at every station of a path, read anywhere along it.

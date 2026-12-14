@@ -66,6 +66,7 @@ slotmap.workspace = true
 dyn-clone = "1"
 erased-serde = "0.4"
 unicode-segmentation = "1"
+similar = { version = "3", default-features = false, features = ["std"] }
 decancer = "4"
 unicode-security = "0.1"
 smallvec.workspace = true

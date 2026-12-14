@@ -37,24 +37,26 @@ impl TurnedBox {
     }
 }
 
-/// Whether `point` lies inside the closed `outline`.
+/// Whether `point` lies inside the closed `outline`: whether an odd number of its sides cross
+/// the line across through it east of it.
 pub fn inside_outline(outline: &[Pos<Meters>], point: Pos<Meters>) -> bool {
-    let mut inside = false;
-    let mut previous = match outline.last() {
-        Some(last) => *last,
-        None => return false,
-    };
-    for &current in outline {
-        if (current.y > point.y) != (previous.y > point.y) {
-            let cross = (previous.x - current.x) * (point.y - current.y) / (previous.y - current.y)
-                + current.x;
-            if point.x < cross {
-                inside = !inside;
-            }
-        }
-        previous = current;
-    }
-    inside
+    sides_crossing(outline, point.y)
+        .filter(|&cross| point.x < cross)
+        .count()
+        % 2
+        == 1
+}
+
+/// Where the sides of the closed `outline` cross the line across at `y`.
+pub fn sides_crossing(outline: &[Pos<Meters>], y: f64) -> impl Iterator<Item = f64> + '_ {
+    let last = outline.last().copied();
+    last.into_iter()
+        .chain(outline.iter().copied())
+        .zip(outline.iter().copied())
+        .filter(move |(previous, current)| (current.y > y) != (previous.y > y))
+        .map(move |(previous, current)| {
+            (previous.x - current.x) * (y - current.y) / (previous.y - current.y) + current.x
+        })
 }
 
 /// The corners of a rectangle, going round it.

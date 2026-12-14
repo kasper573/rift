@@ -187,7 +187,7 @@ impl Instances {
             filed: area.sources_by_chunk.clone(),
             sizes: sizes_of(content, &area.prop_kinds),
             looks: HashMap::default(),
-            looks_asked: looks_to_ask(content, &area.prop_kinds),
+            looks_asked: looks_to_ask(content, &area.prop_kinds, |_| true),
             canopy: CanopyLaying::default(),
             rows,
             cut_models: HashMap::default(),
@@ -275,10 +275,10 @@ impl Instances {
         let ground = area.size.bounds();
         self.sizes = sizes_of(content, &area.prop_kinds);
         self.looks.retain(|prop, _| self.sizes.contains_key(prop));
-        self.looks_asked = looks_to_ask(content, &area.prop_kinds)
-            .into_iter()
-            .filter(|(prop, _)| !self.looks.contains_key(prop))
-            .collect();
+        let looked = &self.looks;
+        self.looks_asked = looks_to_ask(content, &area.prop_kinds, |prop| {
+            !looked.contains_key(&prop)
+        });
         self.filed = area.sources_by_chunk.clone();
         self.doors = self.doors.following(content, area, &moved);
         let lots = &self.dressing.lots;
@@ -1592,10 +1592,16 @@ fn sizes_of(content: &Content, props: &[PropId]) -> Extents {
     )
 }
 
-/// Each of `props` of `content` with the key how its kind is seen from above is kept under.
-fn looks_to_ask(content: &Content, props: &[PropId]) -> Vec<(PropId, DerivedKey)> {
+/// Each of `props` of `content` still `unknown`, with the key how its kind is seen from above is
+/// kept under.
+fn looks_to_ask(
+    content: &Content,
+    props: &[PropId],
+    unknown: impl Fn(PropId) -> bool,
+) -> Vec<(PropId, DerivedKey)> {
     props
         .iter()
+        .filter(|&&prop| unknown(prop))
         .map(|&prop| (prop, PropKinds::key(content, prop)))
         .collect()
 }

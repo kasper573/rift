@@ -434,7 +434,7 @@ fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
     let stage = driver.stage_at_rest()?;
     let first = driver.snapshot()?.undoable;
     let mut laid = 0;
-    for site in land.sites(&stage) {
+    for site in land.hollows(&stage) {
         let before = driver.snapshot()?.undoable;
         hands::move_pointer(driver, stage.window_point(site.at, site.ground))?;
         let would = hands::wait_for(
@@ -504,24 +504,68 @@ impl DryLand {
                     stage.target.x + off * turn.cos(),
                     stage.target.y + off * turn.sin(),
                 );
-                let question = ProbeGameQuestion::Liquid {
-                    area: self.area,
-                    at,
-                };
-                let answer = answers.answer(&self.content, &question);
-                let (liquid, _) = with_content(ContentScope::of(&self.content), || {
-                    serde_json::from_str::<ProbeLiquid>(&answer)
-                });
-                let liquid = liquid.ok()?;
-                let site = DrySite {
-                    at,
-                    ground: liquid.ground,
-                };
-                (liquid.liquid.is_none() && well_inside(stage, stage.window_point(at, site.ground)))
-                    .then_some(site)
+                let site = self.dry(&mut answers, at)?;
+                well_inside(stage, stage.window_point(at, site.ground)).then_some(site)
             })
             .take(SITE_TRIES as usize)
             .collect()
+    }
+
+    /// Hollows the stage shows round its middle, where liquid gathers rather than runs off:
+    /// from each spot of dry land [`DryLand::sites`] finds, the ground it comes to rest on going
+    /// downhill, each hollow once, kept where it lies dry and shows well inside the stage.
+    fn hollows(&self, stage: &EditorStage) -> Vec<DrySite> {
+        let mut answers = GameAnswers::default();
+        let mut found: Vec<DrySite> = Vec::new();
+        for site in self.sites(stage) {
+            let Some(hollow) = self.downhill(&mut answers, site) else {
+                continue;
+            };
+            let again = (found.iter()).any(|known| known.at.distance_to(hollow.at) < HOLLOW_STEP);
+            if !again && well_inside(stage, stage.window_point(hollow.at, hollow.ground)) {
+                found.push(hollow);
+            }
+        }
+        found
+    }
+
+    /// Where going ever downhill from `site` over dry land, a step at a time, comes to rest:
+    /// none for a walk that never does.
+    fn downhill(&self, answers: &mut GameAnswers, mut site: DrySite) -> Option<DrySite> {
+        for _ in 0..HOLLOW_STEPS {
+            let lowest = (0..8)
+                .filter_map(|turn| {
+                    let turn = f64::from(turn) * std::f64::consts::FRAC_PI_4;
+                    let at = Pos::new(
+                        site.at.x + HOLLOW_STEP * turn.cos(),
+                        site.at.y + HOLLOW_STEP * turn.sin(),
+                    );
+                    self.dry(answers, at)
+                })
+                .min_by(|a, b| a.ground.0.total_cmp(&b.ground.0));
+            match lowest {
+                Some(lower) if lower.ground.0 < site.ground.0 => site = lower,
+                _ => return Some(site),
+            }
+        }
+        None
+    }
+
+    /// The spot at `at`, where the game says no liquid lies there.
+    fn dry(&self, answers: &mut GameAnswers, at: Pos<Meters>) -> Option<DrySite> {
+        let question = ProbeGameQuestion::Liquid {
+            area: self.area,
+            at,
+        };
+        let answer = answers.answer(&self.content, &question);
+        let (liquid, _) = with_content(ContentScope::of(&self.content), || {
+            serde_json::from_str::<ProbeLiquid>(&answer)
+        });
+        let liquid = liquid.ok()?;
+        liquid.liquid.is_none().then_some(DrySite {
+            at,
+            ground: liquid.ground,
+        })
     }
 }
 
@@ -1102,6 +1146,10 @@ const FLOOD_SPREADING: &str = "spreading";
 /// stage's edge a site must show.
 const SITES_REACH: f64 = 0.6;
 const SITES_LOOKED_AT: u32 = 96;
+/// How far each step of a walk downhill to a hollow goes, in metres, and how many it takes at
+/// the most.
+const HOLLOW_STEP: f64 = 1.0;
+const HOLLOW_STEPS: u32 = 600;
 const SITE_MARGIN: f32 = 48.0;
 /// The turn between points laid on a sunflower's spiral, spreading them evenly over a disc.
 const GOLDEN_TURN: f64 = 2.399_963_229_728_653;

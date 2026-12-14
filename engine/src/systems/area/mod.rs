@@ -703,7 +703,7 @@ impl AreaDef {
                 }),
             })
             .collect();
-        let drawn = DrawnLiquids::over(heights, &self.liquid, &self.liquid_map, drawn);
+        let drawn = DrawnLiquids::over(heights, &self.liquid, drawn);
         let (surface, map) = match &drawn {
             Some(drawn) => (drawn.surface(), drawn.map(&self.liquid_map)),
             None => (self.liquid.clone(), self.liquid_map.clone()),
@@ -1976,15 +1976,17 @@ fn floor_under<'a>(
     heights: &Heightfield,
     (at, over): (Pos<Meters>, Meters),
 ) -> Option<&'a UpperFloor> {
+    let mut round = stood
+        .floors_within(Rect::from_points([at]))
+        .filter(|floor| inside_outline(&floor.outline, at))
+        .peekable();
+    round.peek()?;
     let under = stood
         .deck_at(at)
         .map_or_else(|| heights.height_at(at), |(_, deck)| deck.height_at(at));
     let foot = under.0 + over.0;
-    stood
-        .floors_within(Rect::from_points([at]))
-        .filter(|floor| {
-            floor.height.0 <= foot + STANDS_WITHIN && inside_outline(&floor.outline, at)
-        })
+    round
+        .filter(|floor| floor.height.0 <= foot + STANDS_WITHIN)
         .max_by_key(|floor| floor.storey)
 }
 

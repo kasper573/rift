@@ -739,28 +739,31 @@ pub(super) fn overlay_modules(
             continue;
         }
         if !on_ground {
-            if !held.asked() && !shapes::shows_shape(across) {
+            if shapes::shows_shape(across) {
+                let footprint = match module {
+                    AreaModule::Prop(prop) => *footprints.entry(prop.prop).or_insert_with(|| {
+                        frame
+                            .reader
+                            .path_of(prop.prop)
+                            .and_then(|path| frame.content.by_path::<PropDef>(path))
+                            .map(|id| &id.get(&frame.content).footprint)
+                    }),
+                    _ => None,
+                };
+                draw_shape(
+                    painter,
+                    canvas,
+                    module,
+                    bounds,
+                    footprint,
+                    EStroke::new(width, color),
+                );
+            } else {
                 dots.add(painter, at, color);
-                continue;
+                if !held.asked() {
+                    continue;
+                }
             }
-            let footprint = match module {
-                AreaModule::Prop(prop) => *footprints.entry(prop.prop).or_insert_with(|| {
-                    frame
-                        .reader
-                        .path_of(prop.prop)
-                        .and_then(|path| frame.content.by_path::<PropDef>(path))
-                        .map(|id| &id.get(&frame.content).footprint)
-                }),
-                _ => None,
-            };
-            draw_shape(
-                painter,
-                canvas,
-                module,
-                bounds,
-                footprint,
-                EStroke::new(width, color),
-            );
         }
         if held.hovered {
             let anchor = footing.screen_box(canvas).min + Vec2::new(0.0, -4.0);

@@ -7,8 +7,10 @@ use std::sync::Arc;
 
 use super::laid::Air;
 use super::worked::{TileWorker, WorkedFrom};
-use super::{Heightfield, Level, LiquidMap, LiquidSurface, TILE_PIXELS, TileKey, WarmthMap};
-use crate::core::math::Pos;
+use super::{
+    Heightfield, Level, LiquidMap, LiquidSurface, SaidTiles, TILE_PIXELS, TileKey, WarmthMap,
+};
+use crate::core::math::{Pos, Rect};
 use crate::core::units::{Celsius, GROUND_ORIGIN, Meters};
 
 /// Which of a ground's liquids freeze, by their index in its list: each colder than its first
@@ -72,12 +74,15 @@ pub fn frozen_over(
     if freezing.freezes.iter().all(Option::is_none) {
         return map.clone();
     }
-    let from = worked_from(surface, warmth, &freezing);
+    let said = (surface.said_tiles(), warmth.said_tiles());
     let tiles: Vec<(TileKey, Option<WorkedFrom>)> = map
         .sources()
         .into_iter()
         .chain(surface.sources())
-        .map(|key| (key, from))
+        .map(|key| {
+            let near = key.rect(map.size());
+            (key, worked_from((&said.0, &said.1), near, &freezing))
+        })
         .collect();
     map.worked(
         tiles,
@@ -104,15 +109,14 @@ impl TileWorker<u8> for Frozen {
         };
         let spacing = TileKey::spacing(key.level);
         let (last_column, last_row) = self.surface.last_at(key.level);
+        let (mut surface, mut warmth) = (self.surface.reader(), self.warmth.reader());
         for (index, (said, &named)) in said.iter_mut().zip(named.iter()).enumerate() {
             let Some(&Some((below, into))) = self.freezing.freezes.get(usize::from(named)) else {
                 continue;
             };
             let column = key.column * TILE_PIXELS + index as u32 % TILE_PIXELS;
             let row = key.row * TILE_PIXELS + index as u32 / TILE_PIXELS;
-            let level =
-                self.surface
-                    .value_at(key.level, column.min(last_column), row.min(last_row));
+            let level = surface.value_at(key.level, column.min(last_column), row.min(last_row));
             let Some(level) = level.height() else {
                 continue;
             };
@@ -123,7 +127,7 @@ impl TileWorker<u8> for Frozen {
             let air = self
                 .freezing
                 .air
-                .warmth(self.warmth.warmth_at(at, spacing), level);
+                .warmth(warmth.warmth_at(at, spacing), level);
             if air < below {
                 *said = into;
             }
@@ -132,15 +136,15 @@ impl TileWorker<u8> for Frozen {
     }
 }
 
-/// What tells what the map is frozen by from anything else.
+/// What tells what the map is frozen by `near` a tile from anything else.
 fn worked_from(
-    surface: &LiquidSurface,
-    warmth: &WarmthMap,
+    (surface, warmth): (&SaidTiles, &SaidTiles),
+    near: Rect<Meters>,
     freezing: &FreezingLiquids,
 ) -> Option<WorkedFrom> {
     let mut hasher = blake3::Hasher::new();
-    let kept = surface.said_version()?.tell(&mut hasher);
-    let kept = warmth.said_version()?.tell(&mut hasher) && kept;
+    let kept = surface.version_within(near)?.tell(&mut hasher);
+    let kept = warmth.version_within(near)?.tell(&mut hasher) && kept;
     hasher.update(&freezing.air.warmth.0.to_le_bytes());
     hasher.update(&freezing.air.lapse.0.to_le_bytes());
     for freezes in &freezing.freezes {

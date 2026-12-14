@@ -113,6 +113,74 @@ impl<T: Value> Default for GroundGrid<T> {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub struct TileVersion(u64);
 
+/// What the files and edits of a ground say, tile by tile: by level, what tells what each tile
+/// they say anything of says apart from anything else it could, and whether that holds in every
+/// program; none for a file whose version can't be told.
+pub struct SaidTiles {
+    size: GroundSize,
+    levels: Vec<BTreeMap<(u32, u32), Option<TileTold>>>,
+}
+
+/// What a tile's file or edit says, told apart from anything else it could.
+#[derive(Clone, Copy)]
+struct TileTold {
+    told: [u8; 32],
+    /// Whether what it says is told alike in every program, not only in the one that holds it.
+    everywhere: bool,
+}
+
+impl SaidTiles {
+    /// What they say near `rect`: what tells apart every tile of any level whose values reach
+    /// into `rect`, with what is made from them at the levels below; the same however anything
+    /// said farther off changes. None where a file's version can't be told.
+    pub fn version_within(&self, rect: Rect<Meters>) -> Option<WorkedFrom> {
+        let mut hasher = blake3::Hasher::new();
+        let mut kept = true;
+        for (level, said) in self.levels.iter().enumerate() {
+            if said.is_empty() {
+                continue;
+            }
+            let level = level as u8;
+            let reach = MADE_REACH * TileKey::spacing(level).0;
+            let side = TileKey::side(level).0;
+            let (across, down) = self.size.tiles_at(level);
+            let span = |low: f64, high: f64, origin: f64, count: u32| {
+                let first = ((low - reach - origin) / side).floor().max(0.0) as u32;
+                let last = ((high + reach - origin) / side).floor().max(0.0) as u32;
+                first.min(count)..(last + 1).min(count)
+            };
+            let columns = span(rect.min_x(), rect.max_x(), GROUND_ORIGIN.x, across);
+            let rows = span(rect.min_y(), rect.max_y(), GROUND_ORIGIN.y, down);
+            let mut tell = |(column, row): (u32, u32), said: &Option<TileTold>| {
+                let said = (*said)?;
+                hasher.update(&[level]);
+                hasher.update(&column.to_le_bytes());
+                hasher.update(&row.to_le_bytes());
+                hasher.update(&said.told);
+                kept = kept && said.everywhere;
+                Some(())
+            };
+            let spanned = u64::from(columns.end - columns.start) * u64::from(rows.end - rows.start);
+            if spanned <= said.len() as u64 {
+                for column in columns {
+                    for row in rows.clone() {
+                        if let Some(told) = said.get(&(column, row)) {
+                            tell((column, row), told)?;
+                        }
+                    }
+                }
+            } else {
+                for (&(column, row), told) in said {
+                    if columns.contains(&column) && rows.contains(&row) {
+                        tell((column, row), told)?;
+                    }
+                }
+            }
+        }
+        Some(WorkedFrom::told(&hasher, kept))
+    }
+}
+
 /// Reads a grid's values as [`GroundGrid::index`] does, keeping hold of the block it read last, so
 /// reads that fall near one another look it up once.
 pub struct GroundReader<'a, T: Value> {
@@ -129,6 +197,16 @@ impl<T: Value> GroundReader<'_, T> {
         match self.block(key) {
             Some(block) => block.at(x, y),
             None => self.ground.value_above(0, column, row),
+        }
+    }
+
+    /// The value of `level` at `(column, row)`, as [`GroundGrid::value_at`] reads it.
+    pub fn value_at(&mut self, level: u8, column: u32, row: u32) -> T {
+        let blocks = self.ground.blocks_at(level);
+        let (key, x, y) = BlockKey::holding::<T>(level, (column, row), blocks);
+        match self.block(key) {
+            Some(block) => block.at(x, y),
+            None => self.ground.value_above(level, column, row),
         }
     }
 
@@ -344,18 +422,21 @@ impl<T: Value> GroundGrid<T> {
     /// This ground with each tile of `tiles` worked out by `worker` over what this ground says
     /// of it, when it is first read: what everything that reads the ground as played reads,
     /// where this is the ground as its files have it. Each tile comes with what tells what the
-    /// worker works it out from, beside what this ground says: the same only while it would
-    /// work out the same values, and none where that can't be told, for a tile worked out
-    /// whenever it is read and never kept.
+    /// worker works it out from, beside what this ground says near the tile, so a tile nothing
+    /// it is worked from changed in keeps its version through an edit elsewhere: the same only
+    /// while it would work out the same values, telling whatever it reads of this ground farther
+    /// off too, and none where that can't be told, for a tile worked out whenever it is read
+    /// and never kept.
     pub fn worked(
         &self,
         tiles: impl IntoIterator<Item = (TileKey, Option<WorkedFrom>)>,
         worker: Arc<dyn TileWorker<T>>,
     ) -> GroundGrid<T> {
-        let said = self.said_version();
+        let said = self.said_tiles();
         let tiles: BTreeMap<TileKey, (String, Option<WorkedFrom>)> = tiles
             .into_iter()
             .map(|(key, from)| {
+                let said = said.version_within(key.rect(self.size));
                 let from = said.zip(from).map(|(said, from)| {
                     let mut hasher = blake3::Hasher::new();
                     let kept = said.tell(&mut hasher);
@@ -407,27 +488,35 @@ impl<T: Value> GroundGrid<T> {
         worked
     }
 
-    /// What tells what the files and edits of this ground say from anything else they could:
-    /// none while a file can't tell its version.
-    pub fn said_version(&self) -> Option<WorkedFrom> {
-        let top = self.top();
-        let (across, down) = self.size.tiles_at(top);
-        let mut hasher = blake3::Hasher::new();
-        let mut kept = true;
-        for row in 0..down {
-            for column in 0..across {
-                let key = TileKey {
-                    level: top,
-                    column,
-                    row,
-                };
-                if self.over_said.contains(&key) || self.says(key) {
-                    hasher.update(&key.name().into_bytes());
-                    kept = self.versions_under(key)?.tell(&mut hasher) && kept;
-                }
+    /// What the files and edits say, tile by tile, read once to tell what they say near many
+    /// stretches of the ground.
+    pub fn said_tiles(&self) -> SaidTiles {
+        let mut levels = vec![BTreeMap::new(); usize::from(self.top()) + 1];
+        let mut said = |key: TileKey, told: Option<TileTold>| {
+            if let Some(level) = levels.get_mut(usize::from(key.level)) {
+                level.insert((key.column, key.row), told);
             }
+        };
+        for (key, part) in self.stored.iter() {
+            let told = part.version().map(|version| TileTold {
+                told: *blake3::hash(version.0.as_bytes()).as_bytes(),
+                everywhere: !part.held_in_memory(),
+            });
+            said(*key, told);
         }
-        Some(WorkedFrom::told(&hasher, kept))
+        for (key, edit) in self.edits.iter() {
+            said(
+                *key,
+                Some(TileTold {
+                    told: edit.hash(),
+                    everywhere: false,
+                }),
+            );
+        }
+        SaidTiles {
+            size: self.size,
+            levels,
+        }
     }
 
     /// What the files and edits say of the tile at `key`, each value unsaid where they leave it
@@ -2982,15 +3071,22 @@ impl GroundGrid<super::AirWarmth> {
     /// lie no farther apart than `spacing`, so a reader that needs no finer warmth makes no finer
     /// tile; none where the climate's own warmth holds.
     pub fn warmth_at(&self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
-        if !self.is_said() {
+        self.reader().warmth_at(at, spacing)
+    }
+}
+
+impl GroundReader<'_, super::AirWarmth> {
+    /// How warm the air lies at the sea's level at `at`, as [`GroundGrid::warmth_at`] reads it.
+    pub fn warmth_at(&mut self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
+        if !self.ground.is_said() {
             return None;
         }
-        let level = (0..=self.top())
+        let level = (0..=self.ground.top())
             .rev()
             .find(|&level| TileKey::spacing(level).0 <= spacing.0)
             .unwrap_or(0);
         let step = TileKey::spacing(level).0;
-        let (last_column, last_row) = self.last_at(level);
+        let (last_column, last_row) = self.ground.last_at(level);
         let column = ((at.x - GROUND_ORIGIN.x) / step).floor().max(0.0) as u32;
         let row = ((at.y - GROUND_ORIGIN.y) / step).floor().max(0.0) as u32;
         self.value_at(level, column.min(last_column), row.min(last_row))

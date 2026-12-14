@@ -47,6 +47,8 @@ use bevy::render::storage::ShaderBuffer;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use bevy::transform::TransformSystems;
+use similar::DiffOp;
+use similar::algorithms::{Capture, myers};
 
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
 use super::lighting::{DomeLook, Grade};
@@ -552,8 +554,7 @@ impl Earlier {
 }
 
 /// What a scenery keeps of what it stood to stand another area: the ground as it keeps what it
-/// worked out of what reads the same, where the ground changed, and the run of prop sources that
-/// changed between those both begin and end with.
+/// worked out of what reads the same, where the ground changed, and which prop sources changed.
 struct Restand {
     earlier: Earlier,
     heights: Heightfield,
@@ -561,9 +562,8 @@ struct Restand {
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
     changed: Vec<Rect<Meters>>,
-    first: usize,
-    old_end: usize,
-    new_end: usize,
+    /// Where each of the prop sources stood stands among those to stand, where it stands alike.
+    moved: Vec<Option<u32>>,
     touched: Vec<Rect<Meters>>,
     liquids_changed: bool,
     lit_alike: bool,
@@ -624,23 +624,9 @@ impl Restand {
                 liquids: &area.liquids,
             },
         );
-        let (old, new) = (&before.prop_sources, &area.prop_sources);
-        let first = old
-            .iter()
-            .zip(new.iter())
-            .take_while(|(a, b)| same_source(a, b))
-            .count();
-        let last = old[first..]
-            .iter()
-            .rev()
-            .zip(new[first..].iter().rev())
-            .take_while(|(a, b)| same_source(a, b))
-            .count();
-        let (old_end, new_end) = (old.len() - last, new.len() - last);
-        let touched: Vec<Rect<Meters>> = old[first..old_end]
-            .iter()
-            .chain(&new[first..new_end])
-            .filter_map(stretch_of)
+        let (moved, touched) = sources_moved(&before.prop_sources, &area.prop_sources);
+        let touched: Vec<Rect<Meters>> = touched
+            .into_iter()
             .chain(
                 area.strew_clearing
                     .changes_from(&before.strew_clearing)
@@ -655,9 +641,7 @@ impl Restand {
             liquid,
             liquid_map,
             changed,
-            first,
-            old_end,
-            new_end,
+            moved,
             touched,
             earlier,
         })
@@ -698,19 +682,12 @@ impl Restand {
             },
             &self.changed,
         );
-        let (first, old_end, new_end) = (self.first, self.old_end, self.new_end);
         let stood_content = streaming.content.clone();
+        let moved = &self.moved;
         streaming
             .instances
             .sources_changed(&stood_content, area, &self.touched, |source| {
-                let source = source as usize;
-                if source < first {
-                    Some(source as u32)
-                } else if source >= old_end {
-                    Some((source - old_end + new_end) as u32)
-                } else {
-                    None
-                }
+                moved.get(source as usize).copied().flatten()
             });
         if !self.lit_alike {
             for (_, stood) in streaming
@@ -2529,17 +2506,64 @@ fn same_paths<Row: ContentFile>(a: &Content, b: &Content) -> bool {
         && a.ids::<Row>().all(|id| id.path(a) == id.path(b))
 }
 
-/// Whether two of an area's prop sources stand alike.
-fn same_source(a: &AreaModule, b: &AreaModule) -> bool {
-    match (a, b) {
-        (AreaModule::Prop(a), AreaModule::Prop(b)) => a == b,
-        (AreaModule::Strewn(a), AreaModule::Strewn(b)) => a == b,
-        (AreaModule::Building(a), AreaModule::Building(b)) => a == b,
-        (AreaModule::Floor(a), AreaModule::Floor(b)) => a == b,
-        (AreaModule::Roof(a), AreaModule::Roof(b)) => a == b,
-        (AreaModule::Wall(a), AreaModule::Wall(b)) => a == b,
-        (AreaModule::Way(a), AreaModule::Way(b)) => a == b,
-        _ => false,
+/// Where each of the `old` prop sources stands among the `new` where it stands alike, however
+/// the sources before and after it changed, and the ground under every source of either that the
+/// other doesn't stand alike.
+fn sources_moved(old: &[AreaModule], new: &[AreaModule]) -> (Vec<Option<u32>>, Vec<Rect<Meters>>) {
+    let old_keys: Vec<SourceKey> = old.iter().map(SourceKey).collect();
+    let new_keys: Vec<SourceKey> = new.iter().map(SourceKey).collect();
+    let mut diff = Capture::new();
+    let Ok(()) = myers::diff(&mut diff, &old_keys, 0..old.len(), &new_keys, 0..new.len());
+    let mut moved = vec![None; old.len()];
+    let mut touched = Vec::new();
+    for op in diff.ops() {
+        match *op {
+            DiffOp::Equal {
+                old_index,
+                new_index,
+                len,
+            } => {
+                for at in 0..len {
+                    moved[old_index + at] = Some((new_index + at) as u32);
+                }
+            }
+            _ => touched.extend(
+                old[op.old_range()]
+                    .iter()
+                    .chain(&new[op.new_range()])
+                    .filter_map(stretch_of),
+            ),
+        }
+    }
+    (moved, touched)
+}
+
+/// A prop source as two areas' sources are told apart: equal to another standing alike.
+struct SourceKey<'a>(&'a AreaModule);
+
+impl PartialEq for SourceKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        match (self.0, other.0) {
+            (AreaModule::Prop(a), AreaModule::Prop(b)) => a == b,
+            (AreaModule::Strewn(a), AreaModule::Strewn(b)) => a == b,
+            (AreaModule::Building(a), AreaModule::Building(b)) => a == b,
+            (AreaModule::Floor(a), AreaModule::Floor(b)) => a == b,
+            (AreaModule::Roof(a), AreaModule::Roof(b)) => a == b,
+            (AreaModule::Climb(a), AreaModule::Climb(b)) => a == b,
+            (AreaModule::Wall(a), AreaModule::Wall(b)) => a == b,
+            (AreaModule::Way(a), AreaModule::Way(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+// Every kind of module an area takes props from stands alike as itself.
+impl Eq for SourceKey<'_> {}
+
+// Sources that stand alike are of one kind, which is all the diff hashes them by.
+impl std::hash::Hash for SourceKey<'_> {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        std::mem::discriminant(self.0).hash(state);
     }
 }
 

@@ -352,7 +352,8 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
 
 /// A scenery takes in its area as an edit leaves it in place of standing anew: a prop moved
 /// across the field, taken away, or of a kind the area stood none of stands where it now does or
-/// goes, while every other prop and all that grows on the ground keep standing as they stood; a
+/// goes, while every other prop and all that grows on the ground keep standing as they stood,
+/// however the props before and after them in the scene changed; a
 /// scatter under an object put down stands without what the object's ground now clears, and a
 /// house laid stands whole, its door too, however far along its walls it stands. What the
 /// two stand alike is worked out off the frame, what stood standing on until it is. An area that
@@ -369,17 +370,17 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         strewn_field(0.0016, &Map::open(128, 16), scene).prop("stone", json!({ "type": "none" }))
     };
     let folder = tempfile::tempdir().expect("a scratch folder");
-    let (mut app, area) = client(field(tufts(&[8.0, 9.0, 40.0, 41.0])), folder.path());
+    let (mut app, area) = client(field(tufts(&[41.0, 8.0, 9.0, 40.0])), folder.path());
     let stood = stand(&mut app, &area);
     let standing =
         |app: &App, node: &str| scenery::instances_of(app.world(), stood, |origin| origin == node);
-    let kept = (standing(&app, "/0"), standing(&app, "/1"));
+    let kept = (standing(&app, "/1"), standing(&app, "/2"));
     let copies = scenery::arena_copies(app.world(), stood);
     let blades = scenery::grass_blades(app.world(), stood);
     assert_eq!(scenery::arena_props(app.world(), stood), 4);
 
     let edited_folder = tempfile::tempdir().expect("a scratch folder");
-    let mut edited_scene = tufts(&[8.0, 9.0, 100.0]);
+    let mut edited_scene = tufts(&[100.0, 8.0, 9.0]);
     if let serde_json::Value::Array(nodes) = &mut edited_scene {
         nodes.push(
             json!({ "type": "prop", "prop": path("prop", "stone"), "at": { "x": 60.0, "y": 8.0 } }),
@@ -405,7 +406,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     assert_eq!(
         (
             scenery::arena_props(app.world(), stood),
-            standing(&app, "/2").len(),
+            standing(&app, "/0").len(),
             standing(&app, "/3").len(),
         ),
         (4, 1, 1),
@@ -413,7 +414,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     );
     assert_eq!(
         (
-            (standing(&app, "/0"), standing(&app, "/1")),
+            (standing(&app, "/1"), standing(&app, "/2")),
             scenery::arena_copies(app.world(), stood),
             scenery::grass_blades(app.world(), stood),
         ),

@@ -14,8 +14,8 @@ use super::groundwork::{Channel, TilePoints, tiles_in};
 use super::values::Value;
 use super::worked::{TileWorker, WorkedFrom};
 use super::{
-    GroundGrid, GroundHeight, Heightfield, Level, LiquidLevel, LiquidMap, LiquidSurface,
-    SAMPLES_PER_METER, TILE_PIXELS, TileKey,
+    GroundHeight, Heightfield, Level, LiquidLevel, LiquidMap, LiquidSurface, SAMPLES_PER_METER,
+    TILE_PIXELS, TileKey,
 };
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Offset, Pos, Rect, Size};
@@ -166,29 +166,24 @@ pub struct DrawnLiquids {
     drawn: Vec<DrawnLiquid>,
     /// Each body's basin, by its place among `drawn`, filled when first needed.
     basins: Vec<OnceLock<Basin>>,
-    /// What tells the ground drawn over apart from any other.
-    from: Option<WorkedFrom>,
 }
 
 impl DrawnLiquids {
-    /// `drawn` over the ground of `heights`, whose files lay the liquid `surface` and name it
-    /// as `map` does: none where nothing is drawn.
+    /// `drawn` over the ground of `heights`, whose files lay the liquid `surface`: none where
+    /// nothing is drawn.
     pub fn over(
         heights: &Heightfield,
         surface: &LiquidSurface,
-        map: &LiquidMap,
         drawn: Vec<DrawnLiquid>,
     ) -> Option<Arc<DrawnLiquids>> {
         if drawn.is_empty() {
             return None;
         }
-        let from = ground_version(heights, surface, map);
         Some(Arc::new(DrawnLiquids {
             heights: heights.clone(),
             surface: surface.clone(),
             basins: drawn.iter().map(|_| OnceLock::new()).collect(),
             drawn,
-            from,
         }))
     }
 
@@ -221,33 +216,45 @@ impl DrawnLiquids {
         Some(self.basins[index].get_or_init(|| Basin::of(body, &self.heights)))
     }
 
-    /// Every finest tile something drawn may lie on, with what tells what may lie on it apart.
+    /// Every finest tile something drawn may lie on, with what tells what may lie on it apart:
+    /// what is drawn there, with the ground all over where a body or a path may lie, which
+    /// decides where it lies, beside what the files say round the tile.
     fn tiles(&self) -> Vec<(TileKey, Option<WorkedFrom>)> {
         let tiles = self.heights.size().tiles();
-        let mut reached: BTreeMap<TileKey, blake3::Hasher> = BTreeMap::new();
+        let mut reached: BTreeMap<TileKey, Option<(blake3::Hasher, bool)>> = BTreeMap::new();
+        let said = self.heights.said_tiles();
         for drawn in &self.drawn {
-            let reach = match drawn {
+            let (reach, lies_by_ground) = match drawn {
                 DrawnLiquid::Body(body) => {
                     let reach = body.within.0 + 2.0 / f64::from(SAMPLES_PER_METER);
-                    Rect::new(body.at, Size::zero()).inflate(reach, reach)
+                    (Rect::new(body.at, Size::zero()).inflate(reach, reach), true)
                 }
-                DrawnLiquid::Dry(outline) => Rect::from_points(outline.iter().copied()),
-                DrawnLiquid::Path { channel, .. } => channel.reach(),
+                DrawnLiquid::Dry(outline) => (Rect::from_points(outline.iter().copied()), false),
+                DrawnLiquid::Path { channel, .. } => (channel.reach(), true),
             };
+            let ground = lies_by_ground.then(|| said.version_within(reach));
             for key in tiles_in(reach, tiles) {
-                tell(drawn, reached.entry(key).or_default());
+                let told = reached
+                    .entry(key)
+                    .or_insert_with(|| Some((blake3::Hasher::new(), true)));
+                let Some((hasher, kept)) = told else {
+                    continue;
+                };
+                tell(drawn, hasher);
+                match ground {
+                    None => {}
+                    Some(Some(ground)) => *kept = ground.tell(hasher) && *kept,
+                    Some(None) => *told = None,
+                }
             }
         }
         reached
             .into_iter()
-            .map(|(key, hasher)| {
-                let from = self.from.map(|ground| {
-                    let mut told = blake3::Hasher::new();
-                    let kept = ground.tell(&mut told);
-                    told.update(hasher.finalize().as_bytes());
-                    WorkedFrom::told(&told, kept)
-                });
-                (key, from)
+            .map(|(key, told)| {
+                (
+                    key,
+                    told.map(|(hasher, kept)| WorkedFrom::told(&hasher, kept)),
+                )
             })
             .collect()
     }
@@ -260,23 +267,24 @@ impl DrawnLiquids {
 
 impl TileWorker<LiquidLevel> for DrawnLiquids {
     fn work_out(&self, key: TileKey, mut said: Vec<LiquidLevel>) -> Vec<LiquidLevel> {
-        let side = TILE_PIXELS + 1;
+        let side = (TILE_PIXELS + 1) as usize;
         let (last_column, last_row) = self.surface.last_at(0);
-        let place = |index: usize| {
-            (
-                (key.column * TILE_PIXELS + index as u32 % side).min(last_column),
-                (key.row * TILE_PIXELS + index as u32 / side).min(last_row),
-            )
-        };
+        let columns = finest(key.column, side, last_column);
+        let rows = finest(key.row, side, last_row);
         // What is kept dry first, so a body drawn inside a dry patch lies in it.
         for drawn in &self.drawn {
             let DrawnLiquid::Dry(outline) = drawn else {
                 continue;
             };
-            for (index, said) in said.iter_mut().enumerate() {
-                let (column, row) = place(index);
-                if inside_outline(outline, Heightfield::sample_pos(column, row)) {
-                    *said = LiquidLevel::DRY;
+            let bounds = Rect::from_points(outline.iter().copied());
+            for (down, &row) in rows.iter().enumerate() {
+                if !(bounds.min_y()..=bounds.max_y()).contains(&Heightfield::sample_pos(0, row).y) {
+                    continue;
+                }
+                for (across, &column) in columns.iter().enumerate() {
+                    if inside_outline(outline, Heightfield::sample_pos(column, row)) {
+                        said[down * side + across] = LiquidLevel::DRY;
+                    }
                 }
             }
         }
@@ -285,18 +293,28 @@ impl TileWorker<LiquidLevel> for DrawnLiquids {
                 continue;
             };
             let level = LiquidLevel::of(body.level);
-            for (index, said) in said.iter_mut().enumerate() {
-                let (column, row) = place(index);
-                let lies = match basin.at(column, row) {
-                    Lies::Wet => true,
-                    // The shore holds the level too, so the surface runs level up to where
-                    // the ground rises through it, but takes no other liquid's place.
-                    Lies::Shore if *said == LiquidLevel::UNSAID => self.dry_in_files(column, row),
-                    Lies::Shore => said.is_dry(),
-                    Lies::Not => false,
-                };
-                if lies {
-                    *said = level;
+            let (across, down) = basin.over(&columns, &rows, 0);
+            for (down, &row) in rows.iter().enumerate().take(down.end).skip(down.start) {
+                for (across, &column) in columns
+                    .iter()
+                    .enumerate()
+                    .take(across.end)
+                    .skip(across.start)
+                {
+                    let said = &mut said[down * side + across];
+                    let lies = match basin.at(column, row) {
+                        Lies::Wet => true,
+                        // The shore holds the level too, so the surface runs level up to where
+                        // the ground rises through it, but takes no other liquid's place.
+                        Lies::Shore if *said == LiquidLevel::UNSAID => {
+                            self.dry_in_files(column, row)
+                        }
+                        Lies::Shore => said.is_dry(),
+                        Lies::Not => false,
+                    };
+                    if lies {
+                        *said = level;
+                    }
                 }
             }
         }
@@ -316,18 +334,27 @@ impl TileWorker<LiquidLevel> for DrawnLiquids {
 
 impl TileWorker<u8> for DrawnLiquids {
     fn work_out(&self, key: TileKey, mut said: Vec<u8>) -> Vec<u8> {
+        let side = TILE_PIXELS as usize;
+        let columns = finest(key.column, side, u32::MAX);
+        let rows = finest(key.row, side, u32::MAX);
         for (drawn_index, drawn) in self.drawn.iter().enumerate() {
             let (DrawnLiquid::Body(body), Some(basin)) = (drawn, self.basin(drawn_index)) else {
                 continue;
             };
-            for (index, said) in said.iter_mut().enumerate() {
-                let column = key.column * TILE_PIXELS + index as u32 % TILE_PIXELS;
-                let row = key.row * TILE_PIXELS + index as u32 / TILE_PIXELS;
-                // A pixel is the body's where the body lies on any corner of it.
-                let wet = (0..4)
-                    .any(|corner| basin.at(column + corner % 2, row + corner / 2) == Lies::Wet);
-                if wet {
-                    *said = body.liquid;
+            // A pixel is the body's where the body lies on any corner of it.
+            let (across, down) = basin.over(&columns, &rows, 1);
+            for (down, &row) in rows.iter().enumerate().take(down.end).skip(down.start) {
+                for (across, &column) in columns
+                    .iter()
+                    .enumerate()
+                    .take(across.end)
+                    .skip(across.start)
+                {
+                    let wet = (0..4)
+                        .any(|corner| basin.at(column + corner % 2, row + corner / 2) == Lies::Wet);
+                    if wet {
+                        said[down * side + across] = body.liquid;
+                    }
                 }
             }
         }
@@ -341,6 +368,14 @@ impl TileWorker<u8> for DrawnLiquids {
         }
         said
     }
+}
+
+/// The finest column or row of the ground each of a tile's `side` values along an axis lies
+/// on, from the tile's `place` along it: none past `last`, where the ground ends.
+fn finest(place: u32, side: usize, last: u32) -> Vec<u32> {
+    (0..side as u32)
+        .map(|along| (place * TILE_PIXELS + along).min(last))
+        .collect()
 }
 
 /// How a body lies on a sample of the ground: on it, on its shore, the samples next to those it
@@ -417,6 +452,26 @@ impl Basin {
             wet,
             spills,
         }
+    }
+
+    /// Which of `columns` and `rows`, the finest each value of a tile lies on, the body may lie
+    /// on: those whose sample, or one up to `beyond` samples east or south of it, lies within
+    /// its stretch.
+    fn over(
+        &self,
+        columns: &[u32],
+        rows: &[u32],
+        beyond: u32,
+    ) -> (std::ops::Range<usize>, std::ops::Range<usize>) {
+        let span = |values: &[u32], first: u32, count: u32| {
+            let from = first.saturating_sub(beyond);
+            values.partition_point(|&value| value < from)
+                ..values.partition_point(|&value| value < first + count)
+        };
+        (
+            span(columns, self.first.0, self.columns),
+            span(rows, self.first.1, self.rows),
+        )
     }
 
     fn at(&self, column: u32, row: u32) -> Lies {
@@ -509,23 +564,6 @@ impl Stretch {
             self.first.1 + index / self.columns,
         )
     }
-}
-
-/// What tells the ground the liquid is drawn over apart from any other.
-fn ground_version(
-    heights: &Heightfield,
-    surface: &LiquidSurface,
-    map: &GroundGrid<u8>,
-) -> Option<WorkedFrom> {
-    let mut hasher = blake3::Hasher::new();
-    let told = [
-        heights.said_version()?,
-        surface.said_version()?,
-        map.said_version()?,
-    ]
-    .map(|said| said.tell(&mut hasher));
-    let kept = told.iter().all(|kept| *kept);
-    Some(WorkedFrom::told(&hasher, kept))
 }
 
 /// Tells `hasher` all that `drawn` is worked out from, beside the ground.

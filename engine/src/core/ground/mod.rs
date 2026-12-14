@@ -40,7 +40,9 @@ pub use cache::{DRAWN as GROUND_TILES_DRAWN, SAID as GROUND_TILES};
 pub use drawn::{BODY_REACH, BodyHeld, DrawnBody, DrawnLiquid, DrawnLiquids, Hollow, HollowSpill};
 pub use fall::{LiquidFalls, fall_margin};
 pub use frozen::{FreezingLiquids, WalkedLiquids, frozen_over};
-pub use grid::{GroundGrid, GroundHeld, GroundReader, GroundWindow, KeptGround, TileVersion};
+pub use grid::{
+    GroundGrid, GroundHeld, GroundReader, GroundWindow, KeptGround, SaidTiles, TileVersion,
+};
 pub use groundwork::{
     BedPoint, Channel, GROUNDWORK_REACH, Groundwork, Groundworks, LaysGroundwork,
 };
