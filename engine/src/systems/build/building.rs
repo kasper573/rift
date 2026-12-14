@@ -921,11 +921,11 @@ impl Building {
         self.place((low + high) / 2.0)
     }
 
-    /// How high its ground floor lies on ground of `sculpted` heights: where it says, or else as
+    /// How high its ground floor lies on ground of `floored` heights: where it says, or else as
     /// high as that ground under its middle.
-    pub fn foot(&self, sculpted: &Heightfield) -> Meters {
+    pub fn foot(&self, floored: &Heightfield) -> Meters {
         self.base
-            .unwrap_or_else(|| sculpted.height_at(self.middle()))
+            .unwrap_or_else(|| floored.height_at(self.middle()))
     }
 
     /// The terrain the floor of each room of its ground storey lays inside the room's outline.
@@ -2075,9 +2075,9 @@ fn span(outline: &[DVec2]) -> (DVec2, DVec2) {
 /// shell its ground storey's rooms make, and comes back to the ground as it lay over the skirt
 /// of its style's floor.
 impl LaysGroundwork for Building {
-    fn groundwork(&self, content: &Content, sculpted: &Heightfield) -> Vec<Groundwork> {
+    fn groundwork(&self, content: &Content, floored: &Heightfield) -> Vec<Groundwork> {
         let plan = BuildingPlan::of(content, self);
-        let height = self.foot(sculpted);
+        let height = self.foot(floored);
         let skirt = plan.style.floor.get(content).skirt;
         plan.shells(0)
             .into_iter()

@@ -295,7 +295,7 @@ impl Floor {
 /// A floor that is the ground levels it inside its outline: ground that lay higher beside it
 /// comes back over the floor's skirt, and ground that lay lower is left as it lay.
 impl LaysGroundwork for Floor {
-    fn groundwork(&self, content: &Content, _sculpted: &Heightfield) -> Vec<Groundwork> {
+    fn groundwork(&self, content: &Content, _floored: &Heightfield) -> Vec<Groundwork> {
         let def = self.floor.get(content);
         match def.look {
             FloorLook::Ground { .. } if self.storey.is_ground() => vec![Groundwork::Level {

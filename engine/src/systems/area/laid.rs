@@ -47,13 +47,13 @@ pub(super) struct LaidDecks {
 /// where liquid stands as deep as `depth` tells.
 pub(super) fn groundwork(
     content: &Content,
-    sculpted: &Heightfield,
+    floored: &Heightfield,
     module: &AreaModule,
     depth: &dyn Fn(Pos<Meters>) -> f64,
 ) -> Vec<Groundwork> {
     match module {
-        AreaModule::Building(building) => building.groundwork(content, sculpted),
-        AreaModule::Floor(floor) => floor.groundwork(content, sculpted),
+        AreaModule::Building(building) => building.groundwork(content, floored),
+        AreaModule::Floor(floor) => floor.groundwork(content, floored),
         AreaModule::Way(way) => way.groundwork(content, &way.dry(depth)),
         _ => Vec::new(),
     }
@@ -140,7 +140,7 @@ impl LaidDecks {
         let mut floors: Vec<UpperFloor> = Vec::new();
         let mut floor_steps: Vec<Option<SfxId>> = Vec::new();
         let mut buildings = 0;
-        let sculpted = ground.sculpted.as_ref().unwrap_or(&ground.heights);
+        let built_on = ground.floored.as_ref().unwrap_or(&ground.heights);
         for (index, placed) in modules.iter().enumerate() {
             let laid: Vec<(Deck, DeckUnderfoot)> = match &placed.module {
                 AreaModule::Floor(floor) => {
@@ -156,7 +156,7 @@ impl LaidDecks {
                         .collect()
                 }
                 AreaModule::Building(building) => {
-                    let foot = building.foot(sculpted);
+                    let foot = building.foot(built_on);
                     for (upper, surface) in building.upper_floors(content, foot, buildings) {
                         floors.push(upper);
                         floor_steps.push(surface.map(footstep));
@@ -200,7 +200,7 @@ impl LaidDecks {
             .flat_map(|(index, placed)| {
                 let laid = match &placed.module {
                     AreaModule::Building(building) => {
-                        building.climbs(content, building.foot(sculpted))
+                        building.climbs(content, building.foot(built_on))
                     }
                     AreaModule::Climb(climb) => vec![climb.laid(content, stood_at)],
                     _ => Vec::new(),

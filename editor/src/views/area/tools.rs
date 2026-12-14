@@ -1002,11 +1002,11 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
 /// What holds the ground at `at` with groundwork of its own, so a brush shapes nothing there:
 /// the floor, way or building, by the path of its node in the scene.
 fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
-    let (content, sculpted) = (&frame.content, &frame.area().heights);
+    let (content, ground) = (&frame.content, &frame.area().heights);
     frame.picture.placed.iter().find_map(|placed| {
         let work = match &placed.module {
-            AreaModule::Floor(floor) => floor.groundwork(content, sculpted),
-            AreaModule::Building(building) => building.groundwork(content, sculpted),
+            AreaModule::Floor(floor) => floor.groundwork(content, ground),
+            AreaModule::Building(building) => building.groundwork(content, ground),
             AreaModule::Way(way) => way.groundwork(content, &way.dry(|_| 0.0)),
             _ => return None,
         };

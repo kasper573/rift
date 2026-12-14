@@ -98,9 +98,10 @@ pub struct BedPoint {
     pub depth: Meters,
 }
 
-/// What a module of a scene lays on the ground, given the ground as its files hold it.
+/// What a module of a scene lays on the ground, given the ground it stands on: as the files
+/// hold it, with the floors laid on it worked in.
 pub trait LaysGroundwork {
-    fn groundwork(&self, content: &Content, sculpted: &Heightfield) -> Vec<Groundwork>;
+    fn groundwork(&self, content: &Content, floored: &Heightfield) -> Vec<Groundwork>;
 }
 
 /// A ground's heights with groundwork worked in.

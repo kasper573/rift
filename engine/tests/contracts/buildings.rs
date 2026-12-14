@@ -452,9 +452,10 @@ fn a_building_that_cannot_be_built_is_refused() {
 
 /// The ground follows a building. Inside the building's outline it lies level at the building's
 /// ground floor, which stands as high as the ground its files hold lies under the building's
-/// middle. Out from the outline it comes back to the ground as the files hold it over the skirt
-/// of the style's floor, and past the skirt it lies as they hold it. What levels the ground is
-/// worked in after what cuts it: a bed cut across the building's plot ends at its skirt.
+/// middle, or as a floor laid there levels it. Out from the outline it comes back to the ground
+/// as the files hold it over the skirt of the style's floor, and past the skirt it lies as they
+/// hold it. What levels the ground is worked in after what cuts it: a bed cut across the
+/// building's plot ends at its skirt.
 #[test]
 fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floors_skirt() {
     let size = GroundSize {
@@ -514,6 +515,35 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
                 .lying_at(Pos::new(AT.x + WIDE + skirt + 2.0, 10.0))
                 .is_some(),
         "the brook runs to the building's plot and lies nowhere under the building"
+    );
+
+    let terrace = 2.0;
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let on_a_terrace = town(json!([
+        {
+            "type": "floor", "floor": path("floor", "terrace"), "height": terrace,
+            "outline": [
+                corner(AT.x - 4.0, AT.y - 4.0), corner(AT.x + WIDE + 4.0, AT.y - 4.0),
+                corner(AT.x + WIDE + 4.0, AT.y + DEEP + 4.0), corner(AT.x - 4.0, AT.y + DEEP + 4.0),
+            ],
+        },
+        house(AT, 1),
+    ]))
+    .row(
+        "floor",
+        "terrace",
+        json!({ "name": "Terrace", "look": { "type": "ground" } }),
+    )
+    .ground("town", &heights)
+    .load();
+    let inside = standing(&on_a_terrace)
+        .heights
+        .height_at(Pos::new(AT.x + WIDE / 2.0, AT.y + DEEP / 2.0))
+        .0;
+    assert!(
+        (inside - terrace).abs() <= 0.001,
+        "a building drawn on a floor that is the ground stands on the floor, not on the ground \
+         its files hold under it: {inside} m inside it on a terrace at {terrace} m"
     );
 }
 

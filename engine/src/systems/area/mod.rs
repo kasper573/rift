@@ -586,6 +586,13 @@ impl AreaDef {
             Some((heights, liquid)) => liquid.depth_at(heights, at).0,
             None => 0.0,
         };
+        let floor_levels: Vec<Groundwork> = modules
+            .iter()
+            .filter(|module| matches!(module, AreaModule::Floor(_)))
+            .flat_map(|module| laid::groundwork(content, &self.heights, module, &depth))
+            .collect();
+        let floored = Groundworks::over(&self.heights, &floor_levels)
+            .map_or_else(|| self.heights.clone(), |worked| worked.heights());
         let mut groundwork = Vec::new();
         let mut bed_at = vec![None; laid.len()];
         let mut painted = Vec::new();
@@ -598,7 +605,7 @@ impl AreaDef {
                 }
                 liquid += 1;
             }
-            groundwork.extend(laid::groundwork(content, &self.heights, module, &depth));
+            groundwork.extend(laid::groundwork(content, &floored, module, &depth));
             painted.extend(laid::terrains(content, module, &depth));
         }
         let mut terrains = self.terrains.clone();
@@ -619,7 +626,7 @@ impl AreaDef {
                 &self.terrains,
                 self.climate.get(content).air,
             ),
-            sculpted: worked.is_some().then(|| self.heights.clone()),
+            floored: worked.is_some().then_some(floored),
             heights,
             paint: painted_over(&self.paint, painted),
             liquid: lying.surface,
@@ -2145,7 +2152,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::plain(def.size),
                 liquid: LiquidSurface::dry(def.size, Relief::default()),
                 liquid_map: LiquidMap::plain(def.size),
-                sculpted: None,
+                floored: None,
                 drawn: None,
                 channels: Vec::new(),
                 rain: RainMap::everywhere(def.size),
@@ -2194,7 +2201,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
                 liquid: LiquidSurface::from_fn(size, relief, |_, _| Meters(0.0)),
                 liquid_map: LiquidMap::plain(size),
-                sculpted: None,
+                floored: None,
                 drawn: None,
                 channels: Vec::new(),
                 rain: RainMap::everywhere(size),
@@ -2237,7 +2244,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     None => LiquidSurface::dry(PROP_STAGE, relief),
                 },
                 liquid_map: LiquidMap::plain(PROP_STAGE),
-                sculpted: None,
+                floored: None,
                 drawn: None,
                 channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
@@ -2262,7 +2269,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 paint: PaintMap::plain(PROP_STAGE),
                 liquid: LiquidSurface::dry(PROP_STAGE, Relief::default()),
                 liquid_map: LiquidMap::plain(PROP_STAGE),
-                sculpted: None,
+                floored: None,
                 drawn: None,
                 channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
@@ -2687,9 +2694,10 @@ pub(super) struct Ground {
     terrains: Vec<TerrainId>,
     liquids: Vec<LiquidId>,
     made_terrains: MadeTerrains,
-    /// The heights as the files hold them, where what is laid on the ground shapes it: `heights`
-    /// are those without.
-    sculpted: Option<Heightfield>,
+    /// The heights as the files hold them with the floors laid on the ground worked in, which a
+    /// building stands on, where anything laid on the ground shapes it: `heights` are those
+    /// without.
+    floored: Option<Heightfield>,
     heights: Heightfield,
     paint: PaintMap,
     liquid: LiquidSurface,
@@ -2998,7 +3006,7 @@ fn build_area(
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
-                let foot = building.foot(ground.sculpted.as_ref().unwrap_or(&ground.heights));
+                let foot = building.foot(ground.floored.as_ref().unwrap_or(&ground.heights));
                 let nth = over_ground.buildings.len() as u32;
                 let stood = building.stand(content, foot, nth, |at| Meters(on.under(at)));
                 laid_blocks.extend(building.blocks(content, 0));
