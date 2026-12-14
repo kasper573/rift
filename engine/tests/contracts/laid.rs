@@ -3,6 +3,7 @@ use engine::core::content::Content;
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
+use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::{self, Area, AreaDef, AreaModule};
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, POND, TURF, box_glb, path};
@@ -407,6 +408,108 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
     assert!(
         standing(&forded).immersed(&forded, bridge).is_some(),
         "a way that fords the liquid runs through it"
+    );
+}
+
+/// What a module's kind works out and lays with it (a wall's gates, the wall down a floor's edge
+/// and what stands along it, a way's steps) is left out where a skip of the module says: only
+/// the piece of that sort lying nearest the skip, and all of that piece, so a flight left out is
+/// climbed by nobody.
+#[test]
+fn a_skip_leaves_out_the_piece_its_module_worked_out_nearest_it() {
+    let scene = |terrace: Value, fence: Value, lane: Value| {
+        json!([
+            {
+                "type": "floor",
+                "floor": path("floor", "terrace"),
+                "outline": outline(36.0, 10.0, 46.0, 22.0),
+                "height": 2.0,
+                "skips": terrace,
+            },
+            {
+                "type": "wall",
+                "wall": path("wall", "fence"),
+                "points": [{ "x": 14.0, "y": 3.0 }, { "x": 14.0, "y": 29.0 }],
+                "skips": fence,
+            },
+            {
+                "type": "way",
+                "way": path("way", "lane"),
+                "points": [{ "x": 6.0, "y": 16.0 }, { "x": 45.0, "y": 16.0 }],
+                "skips": lane,
+            },
+            {
+                "type": "way",
+                "way": path("way", "lane"),
+                "points": [{ "x": 8.0, "y": 24.0 }, { "x": 20.0, "y": 24.0 }],
+            },
+        ])
+    };
+    let worked = |content: &Content, module: u32, piece: AutomaticPiece| -> Vec<Pos<Meters>> {
+        (standing(content).automatic.iter())
+            .filter(|(by, laid)| *by == module && laid.piece == piece)
+            .map(|(_, laid)| laid.middle())
+            .collect()
+    };
+    let content = yard(scene(json!([]), json!([]), json!([]))).load();
+    let (edge, gates, steps) = (
+        worked(&content, 0, AutomaticPiece::Wall),
+        worked(&content, 1, AutomaticPiece::Prop),
+        worked(&content, 2, AutomaticPiece::Steps),
+    );
+    assert_eq!(
+        (edge.is_empty(), gates.len(), steps.len()),
+        (false, 2, 1),
+        "what the kinds work out is told apart from what was drawn: the terrace's edge, the \
+         fence's two gates, the lane's steps"
+    );
+    let skips = |piece: &str, at: &[Pos<Meters>]| -> Value {
+        at.iter()
+            .map(|at| json!({ "at": { "x": at.x + 0.5, "y": at.y }, "piece": piece }))
+            .collect()
+    };
+    let gate_left_out = *gates
+        .iter()
+        .find(|gate| gate.y > 20.0)
+        .expect("the gate of the second lane");
+    // With no steps landing on it, the terrace's edge runs on unbroken where they landed.
+    let stepless = |terrace: Value| {
+        yard(scene(
+            terrace,
+            skips("prop", &[gate_left_out]),
+            skips("steps", &steps),
+        ))
+        .load()
+    };
+    let edge = worked(&stepless(json!([])), 0, AutomaticPiece::Wall);
+    let skipped = stepless(skips("wall", &edge));
+    let left = standing(&skipped);
+    let standing_gates: Vec<Pos<Meters>> = left
+        .placed_props()
+        .filter(|placed| placed.prop.path(&skipped) == path("prop", "gate"))
+        .map(|placed| placed.at)
+        .collect();
+    assert_eq!(
+        standing_gates,
+        [Pos::new(14.0, 16.0)],
+        "a skip leaves out only the gate nearest it"
+    );
+    let (_, high) = world_bounds(&skipped, left);
+    assert!(
+        high.y < 2.5,
+        "nothing stands along the terrace's edge where its wall is left out: {high}"
+    );
+    assert!(
+        (left.automatic.iter()).all(|(_, laid)| laid.piece == AutomaticPiece::Prop),
+        "and what is left out is no longer told as worked out"
+    );
+    let foot = Pos::new(34.0, 16.0);
+    assert!(
+        left.stood_at(foot).0 < 0.1
+            && !left
+                .walk()
+                .connects(Pos::new(20.0, 16.0), Pos::new(44.0, 16.0)),
+        "nobody climbs the lane's steps where they are left out"
     );
 }
 

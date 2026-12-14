@@ -11,12 +11,13 @@ use std::sync::{Arc, OnceLock};
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
+use engine::core::geometry::inside_outline;
 use engine::core::ground::{
     GroundGrid, GroundHeight, GroundValue, Heightfield, Level, LiquidMap, LiquidSurface, PaintMap,
     TileKey,
 };
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::units::{GROUND_ORIGIN, MeterPos, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::{AreaDef, Picture, PlayedGround, TerrainId};
 use engine::systems::liquid::{LiquidId, MAX_LIQUIDS};
@@ -171,6 +172,17 @@ impl HeldStroke {
             brush: *brush,
             at,
             seconds,
+            fill: None,
+        });
+    }
+
+    /// Adds the whole of `outline`, laid at once as the brush lays what it covers.
+    pub fn fill(&mut self, brush: &Brush, outline: Vec<Pos<Meters>>) {
+        self.dabs.push_back(Dab {
+            brush: *brush,
+            at: Rect::from_points(outline.iter().copied()).center(),
+            seconds: 0.0,
+            fill: Some(outline.into()),
         });
     }
 
@@ -195,12 +207,14 @@ impl HeldStroke {
     }
 }
 
-/// The brush as it stood at a moment of a stroke: where, and for how long.
-#[derive(Clone, Copy)]
+/// The brush as it stood at a moment of a stroke: where, and for how long; or the outline it
+/// fills whole.
+#[derive(Clone)]
 struct Dab {
     brush: Brush,
     at: Pos<Meters>,
     seconds: f32,
+    fill: Option<Arc<[Pos<Meters>]>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -209,6 +223,12 @@ pub enum StrokeKind {
     Paint {
         terrain: TerrainId,
         mask: PaintMask,
+    },
+    /// The paint laid by hand taken off, on every level finer than `below`, so the ground shows
+    /// what the land and the area's made terrains lay there.
+    Unpaint {
+        mask: PaintMask,
+        below: u8,
     },
     /// A liquid flooded up to a level, shown before a body of it is laid.
     Flood {
@@ -264,7 +284,7 @@ impl Stroke {
             StrokeKind::Flood { liquid } => {
                 liquid_index(&mut liquids, liquid)?;
             }
-            StrokeKind::Sculpt(_) => {}
+            StrokeKind::Sculpt(_) | StrokeKind::Unpaint { .. } => {}
         }
         // The ground the content holds wherever it says what the files' ground does, so the
         // stroke's ground is played on with all the picture's ground has worked out already.
@@ -296,6 +316,7 @@ impl Stroke {
             brush: *brush,
             at,
             seconds,
+            fill: None,
         });
     }
 
@@ -322,8 +343,8 @@ impl Stroke {
             self.revision = next_revision();
         }
         let mut ready = Vec::new();
-        while let Some(&Dab { brush, at, .. }) = self.waiting.front() {
-            if !self.read_under(&brush, at) {
+        while let Some(dab) = self.waiting.front().cloned() {
+            if !self.read_under(&dab) {
                 break;
             }
             ready.extend(self.waiting.pop_front());
@@ -392,13 +413,33 @@ impl Stroke {
     /// Whether the ground under the brush at `at` is read from its files, at the level the brush
     /// works on, each tile not yet read set reading off the frame: until then a tile is known by
     /// the levels above it alone, and a stroke would shape what isn't there.
-    fn read_under(&mut self, brush: &Brush, at: Pos<Meters>) -> bool {
-        let level = brush.level();
-        let reach = brush.radius.0 + TileKey::spacing(level).0;
-        let under = Rect::new(
-            Pos::new(at.x - reach, at.y - reach),
-            Size::new(reach * 2.0, reach * 2.0),
-        );
+    fn read_under(&mut self, dab: &Dab) -> bool {
+        let Dab { brush, at, .. } = *dab;
+        let levels = match (&dab.fill, self.what) {
+            (Some(_), _) => 0..1,
+            (None, StrokeKind::Unpaint { below, .. }) => 0..below.max(1),
+            (None, _) => brush.level()..brush.level() + 1,
+        };
+        let mut read = true;
+        for level in levels {
+            let under = match &dab.fill {
+                Some(outline) => Rect::from_points(outline.iter().copied()),
+                None => {
+                    let reach = brush.radius.0 + TileKey::spacing(level).0;
+                    Rect::new(
+                        Pos::new(at.x - reach, at.y - reach),
+                        Size::new(reach * 2.0, reach * 2.0),
+                    )
+                }
+            };
+            read &= self.read_tiles(level, under);
+        }
+        read
+    }
+
+    /// Whether the ground's tiles of `level` within `under` are read, as [`Stroke::read_under`]
+    /// reads them.
+    fn read_tiles(&mut self, level: u8, under: Rect<Meters>) -> bool {
         let mut read = true;
         for tile in self.heights.size().keys_within(level, under) {
             let loaded = self.heights.is_read(tile)
@@ -471,7 +512,9 @@ impl Laid {
 
     /// Applies `dab` of a stroke laying `what`, over ground read already.
     fn apply(&mut self, what: StrokeKind, dab: &Dab) {
-        let Dab { brush, at, seconds } = *dab;
+        let Dab {
+            brush, at, seconds, ..
+        } = *dab;
         let brush = &brush;
         let anchor = *self
             .anchor
@@ -490,21 +533,21 @@ impl Laid {
             StrokeKind::Paint { terrain, mask } => {
                 let index = terrain_index(&mut self.terrains, terrain).unwrap_or(0);
                 let (heights, liquid) = (&self.heights, &self.liquid);
-                paint(
-                    Arc::make_mut(&mut self.paint),
-                    brush,
-                    index,
-                    at,
-                    |column, row| {
-                        let wet =
-                            liquid.depth_at(heights, PaintMap::pixel_pos(column, row)).0 > 0.0;
-                        match mask {
-                            PaintMask::Anywhere => true,
-                            PaintMask::UnderLiquid => wet,
-                            PaintMask::DryGround => !wet,
-                        }
-                    },
-                );
+                let takes = |column, row| masked(mask, heights, liquid, column, row);
+                let painted = Arc::make_mut(&mut self.paint);
+                match &dab.fill {
+                    Some(outline) => fill(painted, outline, index, takes),
+                    None => paint(painted, brush, Some(index), at, takes),
+                }
+            }
+            StrokeKind::Unpaint { mask, below } => {
+                let (heights, liquid) = (&self.heights, &self.liquid);
+                let painted = Arc::make_mut(&mut self.paint);
+                for level in 0..below.min(painted.top() + 1) {
+                    paint_on(painted, brush, level, None, at, |column, row| {
+                        masked(mask, heights, liquid, column, row)
+                    });
+                }
             }
             StrokeKind::Flood { .. } => {}
         }
@@ -566,6 +609,8 @@ fn stamped(dabs: Vec<Dab>) -> Vec<Dab> {
         match stamps.last_mut() {
             Some(stamp)
                 if stamp.brush == dab.brush
+                    && stamp.fill.is_none()
+                    && dab.fill.is_none()
                     && stamp.at.distance_to(dab.at) < dab.brush.radius.0 * DAB_SPACING =>
             {
                 let seconds = stamp.seconds + dab.seconds;
@@ -657,14 +702,28 @@ pub fn sculpt(
 pub fn paint(
     paint: &mut PaintMap,
     brush: &Brush,
-    index: u8,
+    index: Option<u8>,
     at: Pos<Meters>,
     takes: impl Fn(u32, u32) -> bool + Sync,
 ) {
-    let level = brush.level();
+    paint_on(paint, brush, brush.level(), index, at, takes);
+}
+
+/// Paints the terrain at `index` among the area's under `brush` at `at`, on `level` of the
+/// paint, or takes what was painted there off where `index` is none; only where `takes` lets it
+/// at each finest pixel.
+fn paint_on(
+    paint: &mut PaintMap,
+    brush: &Brush,
+    level: u8,
+    index: Option<u8>,
+    at: Pos<Meters>,
+    takes: impl Fn(u32, u32) -> bool + Sync,
+) {
     let Some(reach) = Reach::of(level, false, brush, at) else {
         return;
     };
+    let laid = index.unwrap_or(<u8 as GroundValue>::UNSAID);
     paint.put_block(
         level,
         reach.first,
@@ -674,9 +733,56 @@ pub fn paint(
             let weight = brush.weight(reach.distance(column, row)?);
             let finest = (column << level, row << level);
             (weight > 0.0 && weight >= dither(column, row) && takes(finest.0, finest.1))
-                .then_some(index)
+                .then_some(laid)
         },
     );
+}
+
+/// Paints the terrain at `index` among the area's over the whole of `outline`, at the finest
+/// level, where `takes` lets it.
+fn fill(
+    paint: &mut PaintMap,
+    outline: &[Pos<Meters>],
+    index: u8,
+    takes: impl Fn(u32, u32) -> bool + Sync,
+) {
+    let bounds = Rect::from_points(outline.iter().copied());
+    let cell = TileKey::spacing(0).0;
+    let to = |at: f64, origin: f64| ((at - origin) / cell).floor().max(0.0) as u32;
+    let first = (
+        to(bounds.min_x(), GROUND_ORIGIN.x),
+        to(bounds.min_y(), GROUND_ORIGIN.y),
+    );
+    let last = (
+        to(bounds.max_x(), GROUND_ORIGIN.x),
+        to(bounds.max_y(), GROUND_ORIGIN.y),
+    );
+    paint.put_block(
+        0,
+        first,
+        last.0 - first.0 + 1,
+        last.1 - first.1 + 1,
+        |column, row| {
+            let at = PaintMap::pixel_pos(column, row);
+            (inside_outline(outline, at) && takes(column, row)).then_some(index)
+        },
+    );
+}
+
+/// Whether a stroke painting where `mask` says takes the finest pixel at `(column, row)`.
+fn masked(
+    mask: PaintMask,
+    heights: &Heightfield,
+    liquid: &LiquidSurface,
+    column: u32,
+    row: u32,
+) -> bool {
+    let wet = liquid.depth_at(heights, PaintMap::pixel_pos(column, row)).0 > 0.0;
+    match mask {
+        PaintMask::Anywhere => true,
+        PaintMask::UnderLiquid => wet,
+        PaintMask::DryGround => !wet,
+    }
 }
 
 /// The index the paint names `terrain` by in `terrains`, listing it when it is new; none when the
@@ -846,6 +952,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                 .map(crate::tabs::file_title)
                 .unwrap_or("terrain")
         ),
+        StrokeKind::Unpaint { .. } => format!("Take hand paint off {bundle}"),
         StrokeKind::Flood { liquid } => format!(
             "Flood {bundle} with {}",
             project

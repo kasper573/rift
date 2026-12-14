@@ -26,8 +26,11 @@ use crate::core::ground::{Groundwork, Heightfield, LaysGroundwork};
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters, Storey};
+use crate::systems::area::automatic::{AutomaticPiece, Skip};
 use crate::systems::area::lighting::LightingId;
-use crate::systems::area::prop::{OpeningPasses, PropDef, PropId, PropPlacement};
+use crate::systems::area::prop::{
+    OpeningPasses, PropDef, PropId, PropPlacement, StrewId, StrewOf, Strewn,
+};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sixteenth;
 use crate::systems::area::sky::SkyCondition;
@@ -51,6 +54,10 @@ pub const MAX_OPENINGS: usize = 64;
 pub const MAX_PARTITIONS: usize = 64;
 /// How far from where a building stands a corner of it may lie, in steps of its lattice.
 pub const LATTICE_REACH: i32 = 512;
+/// How many strews a style dresses a building with at the most.
+pub const MAX_DRESSING: usize = 8;
+/// How far out from a building's walls its dressing strews at the most.
+pub const DRESSING_REACH: Meters = Meters(16.0);
 
 /// What a building is made of: the wall of each storey, the walls between its rooms, its floors
 /// and its roof, its door, the flight between its storeys and the windows set along its outer
@@ -78,6 +85,10 @@ pub struct BuildingStyleDef {
     /// The kinds of mount its rooms let nobody ride in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bars_mounts: Vec<MountKind>,
+    /// What a building of the style is strewn round with: ivy up its shaded walls, a barrel by
+    /// its door.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dressing: Vec<BuildingDressing>,
 }
 
 /// What the inside of a building is to whoever stands in it: the lighting whose ambient light
@@ -118,6 +129,30 @@ pub struct SpacedOpenings {
     pub from: u16,
 }
 
+/// A strew a building of a style is strewn round with: over the ground `by` names, as far out
+/// from its walls as `reach`.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BuildingDressing {
+    pub strew: StrewId,
+    pub by: DressedBy,
+    pub reach: Meters,
+}
+
+/// Which of a building's ground a dressing strews over, all of it before the outer walls of
+/// its ground storey.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DressedBy {
+    /// Along every one of its outer walls.
+    Walls,
+    /// Along its outer walls that face away from where the sun stands at noon, every one under
+    /// a sky with no sun.
+    ShadedWalls,
+    /// A square as wide as the reach before each door in its outer walls.
+    Door,
+}
+
 impl ContentFile for BuildingStyleDef {
     const TABLE: &'static str = "building_style";
 
@@ -136,6 +171,7 @@ impl ContentFile for BuildingStyleDef {
             windows: None,
             indoors: Indoors::default(),
             bars_mounts: Vec::new(),
+            dressing: Vec::new(),
         })
     }
 
@@ -152,6 +188,16 @@ impl ContentFile for BuildingStyleDef {
         if let Some(windows) = &self.windows {
             cx.range("/windows/every", windows.every.0, 0.5, 64.0, "m of wall");
             cx.range("/windows/up", windows.up.0, 0.0, 16.0, "m from the floor");
+        }
+        cx.count("/dressing", self.dressing.len(), 0, MAX_DRESSING, "strews");
+        for (index, dressing) in self.dressing.iter().enumerate() {
+            cx.range(
+                format!("/dressing/{index}/reach"),
+                dressing.reach.0,
+                0.25,
+                DRESSING_REACH.0,
+                "m out from the walls",
+            );
         }
     }
 }
@@ -239,6 +285,9 @@ pub struct Building {
     /// How many quarter turns its roof is turned from running its ridge along its long side.
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub roof_turns: u8,
+    /// The places it leaves out a piece it works out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skips: Vec<Skip>,
 }
 
 /// A storey of a building: its rooms, the walls inside them that part nothing, the doors and
@@ -397,6 +446,7 @@ impl Building {
             roof: None,
             roof_height: None,
             roof_turns: 0,
+            skips: Vec::new(),
         }
     }
 
@@ -721,6 +771,110 @@ impl Building {
                 }
             }
         }
+    }
+
+    /// The patches its style's dressing strews, each with the place of its dressing among the
+    /// style's: over the ground each names, `noon` the way the sun stands at noon under a sky
+    /// that has one. Each is seeded from where the building stands, so it is strewn alike
+    /// wherever it is read, and leaves out a prop where a skip of the building's says, the skip
+    /// going to the patch whose prop it lies nearest.
+    pub fn dressing(&self, content: &Content, noon: Option<Degrees>) -> Vec<(usize, Strewn)> {
+        let plan = BuildingPlan::of(content, self);
+        if plan.style.dressing.is_empty() || self.storeys.is_empty() {
+            return Vec::new();
+        }
+        let shells = plan.shells(0);
+        let face = plan.wall(0).thick.0 / 2.0;
+        let sun = noon.map(|noon| {
+            let (sin, cos) = f64::from(noon.radians().0).sin_cos();
+            Offset::new(sin, -cos)
+        });
+        let walls: Vec<(DVec2, DVec2, DVec2)> = shells
+            .iter()
+            .flat_map(Shell::rings)
+            .flat_map(|ring| outline::edges(ring))
+            .filter_map(|(from, to)| {
+                let way = (to - from).try_normalize()?;
+                Some((from, to, outline::outward(way)))
+            })
+            .collect();
+        let outside = |at: DVec2| !shells.iter().any(|shell| shell.holds(at));
+        let doors: Vec<(DVec2, DVec2)> = plan
+            .openings(0)
+            .into_iter()
+            .filter(|opening| {
+                opening.passes != OpeningPasses::Sight
+                    && outside(opening.on + opening.outward * PROBE)
+            })
+            .map(|opening| (opening.on, opening.outward))
+            .collect();
+        let mut strewn: Vec<(usize, Strewn)> = Vec::new();
+        for (index, dressing) in plan.style.dressing.iter().enumerate() {
+            let reach = dressing.reach.0;
+            let strips: Vec<[DVec2; 4]> = match dressing.by {
+                DressedBy::Walls | DressedBy::ShadedWalls => walls
+                    .iter()
+                    .filter(|(_, _, outward)| {
+                        dressing.by == DressedBy::Walls
+                            || sun.is_none_or(|sun| {
+                                self.yaw.rotate(Offset::new(outward.x, outward.y)).dot(sun) <= 0.0
+                            })
+                    })
+                    .map(|&(from, to, outward)| {
+                        let (near, far) = (outward * face, outward * (face + reach));
+                        [from + near, to + near, to + far, from + far]
+                    })
+                    .collect(),
+                DressedBy::Door => doors
+                    .iter()
+                    .map(|&(on, outward)| {
+                        let half = DVec2::new(-outward.y, outward.x) * (reach / 2.0);
+                        let (near, far) = (on + outward * face, on + outward * (face + reach));
+                        [near - half, near + half, far + half, far - half]
+                    })
+                    .collect(),
+            };
+            for (nth, strip) in strips.iter().enumerate() {
+                let mut patch = Strewn {
+                    strew: StrewOf::File(dressing.strew),
+                    outline: strip.iter().map(|&corner| self.place(corner)).collect(),
+                    seed: self.dressing_seed(index, nth),
+                    thick: 1.0,
+                    mix: Default::default(),
+                    skips: Vec::new(),
+                };
+                patch.resolve(content);
+                strewn.push((index, patch));
+            }
+        }
+        for skip in self
+            .skips
+            .iter()
+            .filter(|skip| skip.piece == AutomaticPiece::Prop)
+        {
+            let nearest = strewn
+                .iter_mut()
+                .filter_map(|(_, patch)| Some((patch.nearest(skip.at)?, patch)))
+                .min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0));
+            if let Some((_, patch)) = nearest {
+                patch.skips.push(*skip);
+            }
+        }
+        strewn
+    }
+
+    /// What the `nth` patch of its `index`th dressing is seeded with: drawn from where the
+    /// building stands, so two buildings of a style are never strewn alike.
+    fn dressing_seed(&self, index: usize, nth: usize) -> u64 {
+        let mut hasher = blake3::Hasher::new();
+        hasher.update(&self.at.x.to_le_bytes());
+        hasher.update(&self.at.y.to_le_bytes());
+        hasher.update(&(index as u64).to_le_bytes());
+        hasher.update(&(nth as u64).to_le_bytes());
+        let bytes: [u8; 8] = hasher.finalize().as_bytes()[..8]
+            .try_into()
+            .expect("eight bytes of a hash");
+        u64::from_le_bytes(bytes)
     }
 
     /// Where a point of the building's own metres lies in its area.

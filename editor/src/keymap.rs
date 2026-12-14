@@ -54,7 +54,7 @@ pub enum EditorKey {
     WalkOverlay,
     ContoursOverlay,
     FootprintsOverlay,
-    DerivedOverlay,
+    AutomaticOverlay,
     FlowOverlay,
     BrushSmaller,
     BrushLarger,
@@ -248,7 +248,7 @@ impl EditorKey {
             | LastLine => KeyScope::Everywhere,
             SelectTool | ArmUnderPointer | SearchCatalogue | TakeBack | StoreyUp | StoreyDown
             | TurnClockwise | TurnCounter | WalkOverlay | ContoursOverlay | FootprintsOverlay
-            | DerivedOverlay | FlowOverlay | BrushSmaller | BrushLarger | FrameSelection
+            | AutomaticOverlay | FlowOverlay | BrushSmaller | BrushLarger | FrameSelection
             | TopDown | SelectAtCursor | PasteInPlace | MakeBlueprint | Listen | HourEarlier
             | HourLater | TurnEarlier | TurnLater | AsAuthored | PlayDay => KeyScope::Area,
             FilterScene | OpenBlueprint | Group | Ungroup | NewFolder | Reorder | Cut | Hide
@@ -311,7 +311,7 @@ impl EditorKey {
             WalkOverlay => "walk overlay",
             ContoursOverlay => "height contours",
             FootprintsOverlay => "footprints overlay",
-            DerivedOverlay => "what the engine worked out, dotted",
+            AutomaticOverlay => "what the engine worked out, dotted",
             FlowOverlay => "which way liquid runs, and how fast",
             BrushSmaller => "a smaller brush",
             BrushLarger => "a larger brush",
@@ -419,7 +419,7 @@ impl EditorKey {
             WalkOverlay => press(plain, Key::N),
             ContoursOverlay => press(plain, Key::H),
             FootprintsOverlay => press(Modifiers::SHIFT, Key::P),
-            DerivedOverlay => press(plain, Key::D),
+            AutomaticOverlay => press(plain, Key::D),
             FlowOverlay => press(plain, Key::L),
             BrushSmaller => press(plain, Key::OpenBracket),
             BrushLarger => press(plain, Key::CloseBracket),

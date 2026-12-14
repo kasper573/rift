@@ -18,6 +18,7 @@ use crate::core::ground::{Deck, Heightfield, LiquidSurface, StoodOn, TileKey};
 use crate::core::math::{Offset, Pos};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters};
+use crate::systems::area::automatic::LaidAutomatic;
 use crate::systems::area::prop::PropPlacement;
 use crate::systems::area::prop_material::PropMaterialId;
 
@@ -79,25 +80,38 @@ pub struct LaidWork {
     pub blocks: Vec<Vec<Pos<Meters>>>,
     /// The ground roofed over, each outline with how high its roof rests.
     pub covers: Vec<(Vec<Pos<Meters>>, Meters)>,
+    /// What it worked out by itself and laid but for its props, which are among `props`.
+    pub automatic: Vec<LaidAutomatic>,
     pub faults: Vec<LaidFault>,
 }
 
 /// A prop stood by something laid: cut by an opening where it is cut to fit, and taking up the
 /// ground of its footprint unless it is a piece of a wall, which keeps bodies off as the wall's
-/// kind says.
+/// kind says. One its module's kind worked out, rather than one of what the module is, can be
+/// left out where a skip of the module says.
 pub struct LaidProp {
     pub placed: PropPlacement,
     pub cut: Option<Opening>,
     pub takes_ground: bool,
+    pub worked_out: bool,
 }
 
 impl LaidProp {
-    /// `placed`, whole and taking up its ground.
+    /// `placed`, whole and taking up its ground, as one of what its module is.
     pub fn standing(placed: PropPlacement) -> LaidProp {
         LaidProp {
             placed,
             cut: None,
             takes_ground: true,
+            worked_out: false,
+        }
+    }
+
+    /// `placed`, whole and taking up its ground, as its module's kind worked it out.
+    pub fn worked_out(placed: PropPlacement) -> LaidProp {
+        LaidProp {
+            worked_out: true,
+            ..LaidProp::standing(placed)
         }
     }
 }
@@ -1016,7 +1030,7 @@ pub fn stand_along(
                 let mut along = every.0 / 2.0;
                 while along < measured.length() {
                     let (at, way) = measured.at(along);
-                    work.props.push(LaidProp::standing(PropPlacement {
+                    work.props.push(LaidProp::worked_out(PropPlacement {
                         prop: *prop,
                         at,
                         yaw: yaw_along(way),
@@ -1080,6 +1094,7 @@ pub fn stand_pieces(
                 },
                 cut,
                 takes_ground: false,
+                worked_out: false,
             });
             start += pieces.every.0;
         }
@@ -1102,6 +1117,7 @@ pub fn stand_pieces(
             },
             cut: None,
             takes_ground: false,
+            worked_out: false,
         });
     }
 }

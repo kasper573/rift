@@ -68,8 +68,8 @@ pub(super) fn overlay_bounds(painter: &egui::Painter, frame: &AreaFrame) {
 }
 
 /// The line round the ground bodies walk on, wherever the view comes close enough to tell it,
-/// ground too steep to climb hatched, with how much too steep under the pointer, and the safe
-/// zones.
+/// the stretches of it a climb joins tinted as one, ground too steep to climb hatched, with how
+/// much too steep under the pointer, the safe zones, and each climb as a link between its ends.
 pub(super) fn overlay_walk(
     editor: &mut Editor,
     painter: &egui::Painter,
@@ -85,14 +85,25 @@ pub(super) fn overlay_walk(
         .view_mut(view_key)
         .walk_outlines
         .shown(canvas);
-    for [from, to] in shown.iter().flat_map(|traced| traced.outline.iter()) {
+    let mut joined = egui::Mesh::default();
+    let tint = ink::wash(theme::ACCENT, 0.22);
+    for square in shown.joined.iter().filter(|square| canvas.sees(**square)) {
+        let first = joined.vertices.len() as u32;
+        for corner in engine::core::geometry::corners(*square) {
+            joined.colored_vertex(canvas.to_screen(corner), tint);
+        }
+        joined.add_triangle(first, first + 1, first + 2);
+        joined.add_triangle(first, first + 2, first + 3);
+    }
+    painter.add(joined);
+    for [from, to] in shown.traces.iter().flat_map(|traced| traced.outline.iter()) {
         if canvas.sees(Rect::from_points([*from, *to])) {
             painter.line_segment([canvas.to_screen(*from), canvas.to_screen(*to)], outline);
         }
     }
     let hatch = EStroke::new(1.0, ink::wash(theme::BLOCKED, 0.6));
     let mut under_pointer = None;
-    for (square, steeper) in shown.iter().flat_map(|traced| traced.steep.iter()) {
+    for (square, steeper) in shown.traces.iter().flat_map(|traced| traced.steep.iter()) {
         if !canvas.sees(*square) {
             continue;
         }

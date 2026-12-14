@@ -301,6 +301,12 @@ impl WalkReach {
     pub fn touches(&self, walk: &AreaWalk, bounds: Rect<Meters>) -> bool {
         self.0.touches(&walk.field(), bounds)
     }
+
+    /// Which lattice points of the chunk at `at` the walk was found to lead to, as
+    /// [`AreaWalk::clear_points`] lays them out.
+    pub fn points(&self, walk: &AreaWalk, at: WalkChunkAt) -> Vec<bool> {
+        self.0.points(&walk.field(), at)
+    }
 }
 
 /// What a check asks of an area's ground.

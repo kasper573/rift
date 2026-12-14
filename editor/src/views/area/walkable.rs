@@ -1,14 +1,15 @@
 //! Where bodies walk in an area, as its overlay draws it: the line between the ground a body
 //! stands on and the ground it doesn't, traced a chunk of the walk field at a time over the
 //! chunks the view shows closely enough to tell the field's points apart, so the overlay costs
-//! what the view shows however wide the area.
+//! what the view shows however wide the area; and the stretches of that ground a climb joins,
+//! which the overlay tints as one.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
-use engine::systems::area::Area;
+use engine::systems::area::{Area, WalkReach};
 use engine::systems::movement::field::{CELL, WalkChunkAt};
 
 use super::camera::AreaCanvas;
@@ -33,20 +34,37 @@ pub type WalkOutline = Arc<WalkTrace>;
 /// How wide a square of ground the walk overlay tells the slope of.
 pub const STEEP_SQUARE: Meters = Meters(2.0);
 
-/// The outline of each chunk last traced, with the load of the area it was traced from.
+/// What the walk overlay draws of the ground the view shows closely: each chunk's trace, and
+/// the squares of ground a climb joins.
+pub struct ShownWalk {
+    pub traces: Vec<WalkOutline>,
+    pub joined: Arc<[Rect<Meters>]>,
+}
+
+/// The outline of each chunk last traced, with the load of the area it was traced from, and the
+/// ground climbs join over the chunks last shown.
 #[derive(Default)]
 pub struct WalkOutlines {
     /// The area the latest outlines were traced from, as it was loaded then.
     of: Weak<Area>,
     load: u64,
     traced: HashMap<WalkChunkAt, (u64, WalkOutline)>,
+    joined: Option<Joined>,
+}
+
+/// The ground climbs join over the chunks shown, as found from a load of the area.
+struct Joined {
+    load: u64,
+    chunks: Vec<WalkChunkAt>,
+    squares: Arc<[Rect<Meters>]>,
 }
 
 impl WalkOutlines {
     /// The outlines over the ground `canvas` shows closely: each chunk's traced anew where the
     /// area was loaded again since, as many as a frame allows, and those it no longer shows let
-    /// go.
-    pub fn shown(&mut self, canvas: &AreaCanvas) -> Vec<WalkOutline> {
+    /// go; and the ground climbs join over them, found anew whenever the chunks shown or the
+    /// area change.
+    pub fn shown(&mut self, canvas: &AreaCanvas) -> ShownWalk {
         let area = canvas.area();
         if !std::ptr::eq(self.of.as_ptr(), Arc::as_ptr(area)) {
             self.of = Arc::downgrade(area);
@@ -54,6 +72,20 @@ impl WalkOutlines {
         }
         let shown = shown_chunks(canvas);
         self.traced.retain(|at, _| shown.contains(at));
+        let joined = match &self.joined {
+            Some(joined) if joined.load == self.load && joined.chunks == shown => {
+                joined.squares.clone()
+            }
+            _ => {
+                let squares: Arc<[Rect<Meters>]> = climbs_join(area, &shown).into();
+                self.joined = Some(Joined {
+                    load: self.load,
+                    chunks: shown.clone(),
+                    squares: squares.clone(),
+                });
+                squares
+            }
+        };
         let mut budget = TRACED_PER_FRAME;
         let mut outlines = Vec::with_capacity(shown.len());
         for at in shown {
@@ -72,7 +104,10 @@ impl WalkOutlines {
             self.traced.insert(at, (self.load, outline.clone()));
             outlines.push(outline);
         }
-        outlines
+        ShownWalk {
+            traces: outlines,
+            joined,
+        }
     }
 }
 
@@ -107,6 +142,107 @@ fn trace_chunk(area: &Area, at: WalkChunkAt) -> WalkTrace {
         steep: steep_squares(area, at.rect()),
     }
 }
+
+/// The squares of ground within `chunks` that a climb makes one: the stretches round both its
+/// ends where it joins two of the ground no walk leads between, as rectangles of whole lattice
+/// squares no wider nor taller than [`TINT_BLOCK`] of them.
+fn climbs_join(area: &Area, chunks: &[WalkChunkAt]) -> Vec<Rect<Meters>> {
+    let Some(window) = chunks
+        .iter()
+        .map(|at| at.rect())
+        .reduce(|joined, rect| joined.union(&rect))
+    else {
+        return Vec::new();
+    };
+    let walk = area.walk();
+    let reaches: Vec<WalkReach> = area
+        .storeys
+        .climbs
+        .iter()
+        .map(|climb| [climb.line.foot, climb.line.top])
+        .filter(|[foot, top]| {
+            foot.storey.is_ground()
+                && top.storey.is_ground()
+                && (window.contains(foot.at) || window.contains(top.at))
+                && !walk.connects(foot.at, top.at)
+        })
+        .flatten()
+        .map(|end| walk.reach_around(end.at, window))
+        .collect();
+    if reaches.is_empty() {
+        return Vec::new();
+    }
+    let side = WalkChunkAt::POINTS + 1;
+    let mut squares = Vec::new();
+    for &at in chunks {
+        let mut reached = vec![false; side * side];
+        for reach in &reaches {
+            for (point, led) in reached.iter_mut().zip(reach.points(&walk, at)) {
+                *point |= led;
+            }
+        }
+        let whole = |x: usize, y: usize| {
+            reached[y * side + x]
+                && reached[y * side + x + 1]
+                && reached[(y + 1) * side + x]
+                && reached[(y + 1) * side + x + 1]
+        };
+        let first = at.rect().origin;
+        let square = |from: usize, to: usize, top: usize, bottom: usize| {
+            Rect::new(
+                first + Offset::new(from as f64 * CELL.0, top as f64 * CELL.0),
+                Size::new((to - from) as f64 * CELL.0, (bottom - top) as f64 * CELL.0),
+            )
+        };
+        for block_y in (0..WalkChunkAt::POINTS).step_by(TINT_BLOCK) {
+            for block_x in (0..WalkChunkAt::POINTS).step_by(TINT_BLOCK) {
+                let columns = block_x..block_x + TINT_BLOCK;
+                let mut open: Vec<(usize, usize, usize)> = Vec::new();
+                for y in block_y..block_y + TINT_BLOCK {
+                    let runs = runs(columns.clone(), |x| whole(x, y));
+                    let mut going = Vec::with_capacity(runs.len());
+                    for (from, to, top) in open {
+                        if runs.contains(&(from, to)) {
+                            going.push((from, to, top));
+                        } else {
+                            squares.push(square(from, to, top, y));
+                        }
+                    }
+                    for (from, to) in runs {
+                        if !going.iter().any(|&(f, t, _)| (f, t) == (from, to)) {
+                            going.push((from, to, y));
+                        }
+                    }
+                    open = going;
+                }
+                for (from, to, top) in open {
+                    squares.push(square(from, to, top, block_y + TINT_BLOCK));
+                }
+            }
+        }
+    }
+    squares
+}
+
+/// The stretches of `columns` where `whole` holds, each as its first column and the one past
+/// its last.
+fn runs(columns: std::ops::Range<usize>, whole: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+    let mut runs: Vec<(usize, usize)> = Vec::new();
+    for x in columns {
+        if !whole(x) {
+            continue;
+        }
+        match runs.last_mut() {
+            Some((_, to)) if *to == x => *to = x + 1,
+            _ => runs.push((x, x + 1)),
+        }
+    }
+    runs
+}
+
+/// How many lattice squares a side of a tinted square spans at most: small enough that it lies
+/// close over the terrain where it is drawn, large enough that open ground takes few of them.
+const TINT_BLOCK: usize = 8;
 
 /// The squares of `rect` whose ground runs steeper than `area`'s bodies climb, by how much: the
 /// steepest of the square's two diagonals and its sides.

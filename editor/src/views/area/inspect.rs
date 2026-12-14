@@ -197,6 +197,21 @@ fn armed_card(
     if let Some(path) = open {
         editor.open_path(&path);
     }
+    if let Some(Kind::Land(_)) = kind {
+        land_status(editor, ui, &snapshot.bundle);
+    }
+}
+
+/// The card telling of the land being generated over `bundle`, or of the last time it was, where
+/// there is anything to tell.
+pub(super) fn land_status(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    let generating = (editor.views.area.generating.as_ref())
+        .is_some_and(|generating| generating.from.bundle == bundle);
+    let news = (editor.views.area.land_news.as_ref()).is_some_and(|news| news.bundle() == bundle);
+    if generating || news {
+        ui.add_space(6.0);
+        tool_card(ui, "The land", |ui| super::land::status(ui, editor, bundle));
+    }
 }
 
 fn brush_fields(ui: &mut Ui, brush: &mut Brush) {

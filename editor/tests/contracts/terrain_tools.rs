@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use editor::app::Editor;
 use editor::views::area::brush::{
-    Brush, PaintMask, PlayedOn, SculptMode, Stroke, StrokeKind, commit,
+    Brush, HeldStroke, PaintMask, PlayedOn, SculptMode, Stroke, StrokeKind, commit,
 };
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, GroundBrush, Kind};
@@ -95,7 +95,7 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
 /// waiting on it and taking no input until it is laid, so nothing is drawn on ground being laid
 /// anew.
 #[test]
-fn generating_land_lays_its_ground_as_one_step_the_editor_waits_on() {
+fn generating_land_lays_its_ground_beside_the_stage_as_one_step() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game().land(
         support::AREA,
@@ -116,10 +116,26 @@ fn generating_land_lays_its_ground_as_one_step_the_editor_waits_on() {
 
     land::generate_view(&mut editor, &view_key(&area()));
     assert!(
-        editor.busy.is_busy(),
-        "the editor waits on the land being generated"
+        !editor.busy.is_busy() && editor.views.area.generating.is_some(),
+        "the land is generated beside the stage, which stays the designer's"
     );
+    while editor.views.area.generating.is_some() {
+        std::thread::yield_now();
+        land::poll(&mut editor);
+    }
     support::settled(&mut editor);
+    land::poll(&mut editor);
+    assert!(
+        matches!(
+            editor.views.area.land_news,
+            Some(land::LandNews::Laid {
+                made_wrong: Some(0),
+                ..
+            })
+        ),
+        "once the game reads it, the new ground is told to make nothing wrong: {:?}",
+        editor.views.area.land_news
+    );
     let generated = terrain(&editor).heights.height_at(at);
     assert!(
         (generated.0 - before.0).abs() > 1.0,
@@ -235,6 +251,59 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         editor.undo();
         support::settled(&mut editor);
     }
+
+    let painted = |editor: &mut Editor, what: StrokeKind, dab: &dyn Fn(&mut HeldStroke)| {
+        let mut held = HeldStroke::new(what);
+        dab(&mut held);
+        held.end();
+        let mut stroke = held
+            .begin(&Work::default(), &terrain(editor), played_on(editor))
+            .expect("room for a terrain");
+        while !stroke.is_whole() {
+            stroke.lay();
+            std::thread::yield_now();
+        }
+        commit(editor, &area(), stroke);
+        support::settled(editor);
+        terrain(editor)
+    };
+    let rock_at =
+        |area: &AreaDef, at: Pos<Meters>| area.terrains[usize::from(area.paint.at(at))] == rock;
+    let anywhere = StrokeKind::Paint {
+        terrain: rock,
+        mask: PaintMask::Anywhere,
+    };
+    let filled = painted(&mut editor, anywhere, &|held| {
+        held.fill(
+            &wide,
+            vec![
+                Pos::new(1.0, 1.0),
+                Pos::new(3.0, 1.0),
+                Pos::new(3.0, 3.0),
+                Pos::new(1.0, 3.0),
+            ],
+        );
+    });
+    assert!(
+        rock_at(&filled, Pos::new(1.25, 1.25))
+            && rock_at(&filled, Pos::new(2.75, 2.75))
+            && !rock_at(&filled, Pos::new(3.5, 2.0))
+            && !rock_at(&filled, Pos::new(2.0, 0.5)),
+        "a fill paints all of its outline and nothing past it"
+    );
+    let taken_off = painted(
+        &mut editor,
+        StrokeKind::Unpaint {
+            mask: PaintMask::Anywhere,
+            below: 1,
+        },
+        &|held| held.dab(&wide, Pos::new(2.0, 2.0), 0.1),
+    );
+    assert_eq!(
+        taken_off.paint.at(Pos::new(2.0, 2.0)),
+        before.paint.at(Pos::new(2.0, 2.0)),
+        "Ctrl takes the hand paint off, and the ground shows what lay there before it"
+    );
 }
 
 #[test]

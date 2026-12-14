@@ -91,7 +91,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERe
             for (overlay, name, key) in [
                 (AreaOverlay::Walk, "Walk", EditorKey::WalkOverlay),
                 (AreaOverlay::Flow, "Flow", EditorKey::FlowOverlay),
-                (AreaOverlay::Derived, "Derived", EditorKey::DerivedOverlay),
+                (AreaOverlay::Automatic, "Automatic", EditorKey::AutomaticOverlay),
             ] {
                 if chip::toggle(ui, name, view.overlays.contains(&overlay))
                     .on_hover_text(format!("{name} overlay ({})", key.name()))

@@ -1,7 +1,7 @@
 use bevy::math::Vec3;
 use engine::core::content::Content;
 use engine::core::ground::{GroundSize, Heightfield};
-use engine::core::math::Pos;
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::time::{DayClock, TimeCourse};
 use engine::core::units::{HourOfDay, Meters, Storey};
 use engine::systems::area::prop_material::PropMaterialDef;
@@ -518,6 +518,91 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
 }
 
 /// The ways the faces of a model's plastered walls look, each once, and how high the walls reach.
+/// A style dresses each building of it as it says: what it strews along its shaded walls lies
+/// only before the walls that face away from where the sun stands at noon, within its reach of
+/// them, and what it strews by the door lies before the door. The same house is dressed alike
+/// on every reading, and a skip of the building's leaves out the one prop nearest it.
+#[test]
+fn a_building_is_dressed_by_its_style_along_its_shaded_walls_and_by_its_door() {
+    let dressed = |skips: Value| {
+        let mut house = house(AT, 1);
+        house["skips"] = skips;
+        town(json!([house]))
+            .prop("ivy", json!({ "type": "none" }))
+            .prop("barrel", json!({ "type": "none" }))
+            .row(
+                "strew",
+                "ivy",
+                json!({ "name": "Ivy", "mix": { "props": [path("prop", "ivy")], "per_square_meter": 2.0 } }),
+            )
+            .row(
+                "strew",
+                "barrels",
+                json!({ "name": "Barrels", "mix": { "props": [path("prop", "barrel")], "per_square_meter": 1.0 } }),
+            )
+            .edit("building_style", "house", |style| {
+                style["dressing"] = json!([
+                    { "strew": path("strew", "ivy"), "by": "shaded_walls", "reach": 1.0 },
+                    { "strew": path("strew", "barrels"), "by": "door", "reach": 2.0 },
+                ]);
+            })
+    };
+    let strewn = |content: &Content, prop: &str| -> Vec<Pos<Meters>> {
+        let town = standing(content);
+        town.strewn_within(Rect::new(Pos::new(0.0, 0.0), Size::new(32.0, 32.0)))
+            .into_iter()
+            .filter(|placed| placed.prop.path(content) == path("prop", prop))
+            .map(|placed| placed.at)
+            .collect()
+    };
+    let content = dressed(json!([])).load();
+    let (ivy, barrels) = (strewn(&content, "ivy"), strewn(&content, "barrel"));
+    // The house stands from AT, WIDE east and DEEP south, under a sun standing south-west at noon.
+    let (west, north, east, south) = (AT.x, AT.y, AT.x + WIDE, AT.y + DEEP);
+    let face = THICK / 2.0;
+    let before_north = |at: &Pos<Meters>| {
+        (west..=east).contains(&at.x) && (north - face - 1.0..=north - face).contains(&at.y)
+    };
+    let before_east = |at: &Pos<Meters>| {
+        (north..=south).contains(&at.y) && (east + face..=east + face + 1.0).contains(&at.x)
+    };
+    assert!(
+        ivy.iter().any(before_north) && ivy.iter().any(before_east),
+        "what it strews along its shaded walls lies before each wall turned from the sun"
+    );
+    assert!(
+        ivy.iter().all(|at| before_north(at) || before_east(at)),
+        "and nowhere else: {ivy:?}"
+    );
+    let door = AT.x + WIDE / 2.0;
+    assert!(
+        !barrels.is_empty()
+            && barrels.iter().all(|at| {
+                (door - 1.0..=door + 1.0).contains(&at.x)
+                    && (south + face..=south + face + 2.0).contains(&at.y)
+            }),
+        "what it strews by the door lies before the door: {barrels:?}"
+    );
+    assert_eq!(
+        strewn(&dressed(json!([])).load(), "ivy"),
+        ivy,
+        "the same house is dressed alike on every reading"
+    );
+
+    let left_out = ivy[0];
+    let skipped = dressed(json!([{
+        "at": { "x": left_out.x + 0.05, "y": left_out.y },
+        "piece": "prop",
+    }]))
+    .load();
+    let thinned = strewn(&skipped, "ivy");
+    assert!(
+        !thinned.contains(&left_out) && thinned.len() == ivy.len() - 1,
+        "a skip of the building's leaves out the one prop of its dressing nearest it"
+    );
+    assert_eq!(strewn(&skipped, "barrel"), barrels, "and no other");
+}
+
 fn gable_walls(content: &Content, model: &BuiltModel) -> (Vec<&'static str>, f32) {
     let plaster = content
         .by_path::<PropMaterialDef>(&path("prop_material", "plaster"))

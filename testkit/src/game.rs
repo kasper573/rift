@@ -1089,7 +1089,7 @@ impl Game {
             .read(&area_path)
             .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
         landform::generate_named(&reader, &mut area)
-            .unwrap_or_else(|why| panic!("{area_path}: {why}"));
+            .unwrap_or_else(|refused| panic!("{area_path}: {}", refused.why));
         let written = reader
             .write(&area_path, &area)
             .unwrap_or_else(|error| panic!("{area_path} does not write: {error}"));

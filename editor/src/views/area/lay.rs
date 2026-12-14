@@ -15,7 +15,7 @@ use engine::systems::area::blueprint::{BlueprintDef, BlueprintId};
 use engine::systems::area::lighting::PointLightDef;
 use engine::systems::area::object::{ObjectDef, ObjectShape};
 use engine::systems::area::prop::{PropId, PropPlacement, PropStance, StrewId, StrewOf, Strewn};
-use engine::systems::area::scene::{self, ModuleNode, SceneNode};
+use engine::systems::area::scene;
 use engine::systems::area::{
     AreaModule, CharacterPlace, FogBank, Overlook, Resident, SoundscapeId,
 };
@@ -203,6 +203,7 @@ pub fn strew(strew: StrewId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         seed,
         thick,
         mix: Default::default(),
+        skips: Vec::new(),
     }))])
 }
 
@@ -348,6 +349,7 @@ pub fn way(way: WayId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         way,
         points,
         width: (wider != 0.0).then(|| Meters((def.width.0 + wider).max(0.5))),
+        skips: Vec::new(),
     }))])
 }
 
@@ -389,6 +391,7 @@ pub fn wall(wall: WallId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     Ok(vec![DrawnChange::Add(AreaModule::Wall(WallRun {
         wall,
         points,
+        skips: Vec::new(),
     }))])
 }
 
@@ -452,6 +455,7 @@ pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         outline,
         height: Meters(((ground + over) * 4.0).round() / 4.0),
         storey: gesture.storey,
+        skips: Vec::new(),
     }))])
 }
 
@@ -1266,11 +1270,7 @@ fn places(content: &Content, path: &str, inside: &str) -> bool {
             continue;
         };
         scene::walk(&def.scene, &mut |_, node, _| {
-            if let SceneNode::Module(ModuleNode {
-                module: AreaModule::Blueprint(placed),
-                ..
-            }) = node
-            {
+            if let Some(AreaModule::Blueprint(placed)) = node.as_module() {
                 open.push(placed.blueprint.path(content).to_owned());
             }
         });

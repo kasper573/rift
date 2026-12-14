@@ -42,6 +42,32 @@ pub fn dashed_line(painter: &Painter, points: &[Pos2], stroke: Stroke, dash: f32
     lay(&mut run);
 }
 
+/// A ring `radius` round `center` in dots: how a view marks what was worked out for it rather
+/// than drawn.
+pub fn dotted_ring(painter: &Painter, center: Pos2, radius: f32, stroke: Stroke) {
+    let steps = ((radius * std::f32::consts::TAU / DOT_STEP).ceil() as usize).max(8);
+    let ring: Vec<Pos2> = (0..=steps)
+        .map(|step| {
+            let turn = step as f32 / steps as f32 * std::f32::consts::TAU;
+            center + Vec2::angled(turn) * radius
+        })
+        .collect();
+    painter.add(Shape::dashed_line(
+        &ring,
+        stroke,
+        DOT_STEP / 2.0,
+        DOT_STEP / 2.0,
+    ));
+}
+
+/// A line through `points` in dots, as [`dotted_ring`] draws a ring.
+pub fn dotted_line(painter: &Painter, points: &[Pos2], stroke: Stroke) {
+    dashed_line(painter, points, stroke, DOT_STEP / 2.0, DOT_STEP / 2.0);
+}
+
+/// How far apart the dots of a dotted line lie.
+const DOT_STEP: f32 = 5.0;
+
 /// The edge of `rect` in dashes of `dash` with `gap` between, laid inside it on whole pixels.
 pub fn dashed_rect(painter: &Painter, rect: Rect, stroke: Stroke, dash: f32, gap: f32) {
     let rect = rect.round_to_pixels(painter.pixels_per_point());

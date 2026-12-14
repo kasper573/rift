@@ -204,7 +204,7 @@ fn new_nodes_land_in_the_selected_folder_or_beside_the_selected_node() {
     assert_eq!(editor.selection.parts, ["/0/children/2"]);
 
     let reader = editor.reader().expect("a reader");
-    let pew = SceneNode::Module(ModuleNode::new(AreaModule::Blueprint(Placement {
+    let pew = SceneNode::module(ModuleNode::new(AreaModule::Blueprint(Placement {
         blueprint: reader
             .id_of(&path("blueprint", "pew"))
             .expect("the pew blueprint"),
@@ -312,18 +312,13 @@ fn unpacking_a_placement_leaves_a_folder_of_what_it_placed_and_the_area_as_it_wa
     let unpacked = nodes::node(&scene, "/0/children/1").expect("the folder");
     assert!(nodes::is_folder(unpacked));
     assert_eq!(unpacked.label(), Some("pew (1)"));
+    let unpacked: Vec<Option<&AreaModule>> = nodes::children_of(unpacked)
+        .iter()
+        .map(SceneNode::as_module)
+        .collect();
     assert!(matches!(
-        nodes::children_of(unpacked),
-        [
-            SceneNode::Module(ModuleNode {
-                module: AreaModule::Prop(_),
-                ..
-            }),
-            SceneNode::Module(ModuleNode {
-                module: AreaModule::Prop(_),
-                ..
-            })
-        ]
+        unpacked[..],
+        [Some(AreaModule::Prop(_)), Some(AreaModule::Prop(_))]
     ));
     assert_eq!(shown(support::content(&mut editor)), before);
 }

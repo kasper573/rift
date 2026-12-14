@@ -1017,6 +1017,24 @@ impl WalkFieldReach {
             })
         })
     }
+
+    /// Which lattice points of the chunk at `at` the walk was found to lead to, laid out as
+    /// [`WalkField::clear_points`] lays them.
+    pub fn points<S: WalkChunkSource>(&self, field: &WalkField<S>, at: WalkChunkAt) -> Vec<bool> {
+        let mut chunks = Chunks::of(field.source);
+        let first = at.first();
+        (0..=SIDE)
+            .flat_map(|y| (0..=SIDE).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                chunks
+                    .piece(Node {
+                        x: first.x + x,
+                        y: first.y + y,
+                    })
+                    .is_some_and(|piece| self.pieces.contains(&piece))
+            })
+            .collect()
+    }
 }
 
 /// Lattice points along a chunk's side.

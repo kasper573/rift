@@ -169,7 +169,8 @@ pub fn name_named(reader: &FolderReader, area: &mut AreaDef) -> Result<NamedRegi
 
 /// Draws the regions `names` lays out from the land of `area` into its scene, in a locked
 /// folder of their own that replaces the one drawn before. A region whose key a region outside
-/// that folder has is left as it is drawn there: a designer took it over.
+/// that folder has is left as it is drawn there: a designer took it over. One whose key the
+/// area leaves unnamed is left out.
 pub fn name(names: &LandNamesDef, area: &mut AreaDef) -> NamedRegions {
     let kept: Vec<SceneNode> = area
         .scene
@@ -177,8 +178,8 @@ pub fn name(names: &LandNamesDef, area: &mut AreaDef) -> NamedRegions {
         .filter(|node| !matches!(node, SceneNode::Folder(folder) if folder.label == NAMED_FOLDER))
         .cloned()
         .collect();
-    let mut taken_over = Vec::new();
-    keys_of(&kept, &mut taken_over);
+    let mut not_drawn = area.unnamed.clone();
+    keys_of(&kept, &mut not_drawn);
     let mut named = NamedRegions {
         drawn: Vec::new(),
         left_out: Vec::new(),
@@ -200,7 +201,7 @@ pub fn name(names: &LandNamesDef, area: &mut AreaDef) -> NamedRegions {
             region
                 .key
                 .as_ref()
-                .is_none_or(|key| !taken_over.contains(key))
+                .is_none_or(|key| !not_drawn.contains(key))
         })
         .cloned()
         .collect();
@@ -219,12 +220,12 @@ pub fn name(names: &LandNamesDef, area: &mut AreaDef) -> NamedRegions {
 fn keys_of(nodes: &[SceneNode], keys: &mut Vec<RegionKey>) {
     for node in nodes {
         match node {
-            SceneNode::Module(ModuleNode {
-                module: AreaModule::Region(region),
-                ..
-            }) => keys.extend(region.key.clone()),
             SceneNode::Folder(folder) => keys_of(&folder.children, keys),
-            SceneNode::Module(_) => {}
+            node => {
+                if let Some(AreaModule::Region(region)) = node.as_module() {
+                    keys.extend(region.key.clone());
+                }
+            }
         }
     }
 }
@@ -286,7 +287,7 @@ fn nest(drawn: &[(usize, RegionDef)], parent: Option<&RegionKey>) -> Vec<SceneNo
         .iter()
         .filter(|(_, region)| region.within.as_ref() == parent)
     {
-        nodes.push(SceneNode::Module(ModuleNode {
+        nodes.push(SceneNode::module(ModuleNode {
             label: region.name.clone(),
             hidden: false,
             locked: false,

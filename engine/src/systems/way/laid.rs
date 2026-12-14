@@ -8,6 +8,7 @@ use crate::core::geometry::inside_outline;
 use crate::core::ground::{Deck, DeckRamp, Groundwork, TileKey};
 use crate::core::math::{Offset, Pos};
 use crate::core::units::Meters;
+use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, hidden};
 use crate::systems::area::terrain::SurfaceId;
 use crate::systems::build::laid::{
     LaidBuilder, LaidLine, LaidOn, SUNK, offset_line, stand_along, strip_outline,
@@ -29,6 +30,18 @@ pub struct WayDeck {
     pub pace: f32,
     section: WaySection,
     built: WayBuilt,
+}
+
+impl WayDeck {
+    /// The flight of steps it is, as its way's kind worked it out: none for a deck or a landing.
+    pub fn steps(&self) -> Option<LaidAutomatic> {
+        let ramp = self.deck.ramp.filter(|_| self.built == WayBuilt::Flight)?;
+        Some(LaidAutomatic {
+            piece: AutomaticPiece::Steps,
+            line: vec![ramp.foot, ramp.top],
+            prop: None,
+        })
+    }
 }
 
 /// What is built where a way lays a deck.
@@ -209,6 +222,7 @@ impl Way {
                 rise.abs() > steepest * STEEPER + 0.002 / STATION && !wet(at) && !wet(at + 1)
             })
             .collect();
+        let mut flights: Vec<(WayDeck, WayDeck)> = Vec::new();
         for (first, last) in runs(&steep, |steep| *steep) {
             let (low, high) = if ground[last + 1] >= ground[first] {
                 (first, last + 1)
@@ -257,29 +271,41 @@ impl Way {
                 from: along[foot].min(along[high]),
                 to: along[foot].max(along[high]),
             };
-            decks.push(WayDeck {
-                deck: ramp(
-                    strip_outline(&[foot_at, top_at], (-half, half)),
-                    (foot_at, ground[foot]),
-                    (top_at, ground[high]),
-                ),
-                surface: None,
-                pace: climb.pace,
-                section,
-                built: WayBuilt::Flight,
-            });
             let onward = (top_at - foot_at).normalize() * LANDING;
-            decks.push(WayDeck {
-                deck: Deck::level(
-                    strip_outline(&[top_at, top_at + onward], (-half, half)),
-                    Meters(ground[high]),
-                ),
-                surface: None,
-                pace: 1.0,
-                section,
-                built: WayBuilt::Landing,
-            });
+            flights.push((
+                WayDeck {
+                    deck: ramp(
+                        strip_outline(&[foot_at, top_at], (-half, half)),
+                        (foot_at, ground[foot]),
+                        (top_at, ground[high]),
+                    ),
+                    surface: None,
+                    pace: climb.pace,
+                    section,
+                    built: WayBuilt::Flight,
+                },
+                WayDeck {
+                    deck: Deck::level(
+                        strip_outline(&[top_at, top_at + onward], (-half, half)),
+                        Meters(ground[high]),
+                    ),
+                    surface: None,
+                    pace: 1.0,
+                    section,
+                    built: WayBuilt::Landing,
+                },
+            ));
         }
+        let left_out = hidden(
+            &self.skips,
+            AutomaticPiece::Steps,
+            (flights.iter()).filter_map(|(flight, _)| flight.steps().map(|steps| steps.middle())),
+        );
+        decks.extend(
+            (flights.into_iter().enumerate())
+                .filter(|(index, _)| !left_out.contains(index))
+                .flat_map(|(_, (flight, landing))| [flight, landing]),
+        );
         decks
     }
 
@@ -318,6 +344,7 @@ impl Way {
                 else {
                     continue;
                 };
+                work.automatic.extend(laid.steps());
                 let run = ramp.foot.distance_to(ramp.top);
                 builder.flight(
                     material,

@@ -26,6 +26,7 @@ use engine::systems::build::BuildingStyleDef;
 use engine::systems::combat::{self, AttackRequest, Attitude};
 use engine::systems::mount::seat::MountRequest;
 use engine::systems::mount::{self, MountDef};
+use engine::systems::movement::field::{CELL, WalkChunkAt};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, standing};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player;
@@ -119,6 +120,36 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
     assert!(
         walks(&mut sim, player, StoreyPos::ground(ACROSS)),
         "a ladder over what parts the ground joins the ground on either side"
+    );
+    let ground_walk = town.walk();
+    let ladder_foot = town
+        .storeys
+        .climbs
+        .iter()
+        .map(|climb| climb.line.foot)
+        .find(|foot| (30.0..40.0).contains(&foot.at.x))
+        .expect("the ladder over the rock")
+        .at;
+    assert!(
+        !ground_walk.connects(ladder_foot, ACROSS),
+        "without the ladder no walk leads over the rock"
+    );
+    let reached = ground_walk.reach_around(
+        ladder_foot,
+        Rect::from_points([Pos::new(0.0, 0.0), Pos::new(48.0, 32.0)]),
+    );
+    let led = |at: Pos<Meters>| {
+        let chunk = WalkChunkAt::holding(at);
+        let first = chunk.rect().origin;
+        let [x, y] = [at.x - first.x, at.y - first.y].map(|off| (off / CELL.0).round() as usize);
+        reached.points(&ground_walk, chunk)[y * (WalkChunkAt::POINTS + 1) + x]
+    };
+    let told = [LANE, Pos::new(36.0, 10.0), ACROSS, PEN].map(led);
+    assert_eq!(
+        told,
+        [true, true, false, false],
+        "the ground a walk from the ladder's foot leads over is told point by point: the town \
+         this side of the rock, neither the ground past it nor the pen"
     );
 
     let before = standing(&sim.world, player);

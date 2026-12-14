@@ -108,7 +108,7 @@ pub(crate) fn make_blueprint_from_selection(editor: &mut Editor, frame: &AreaSna
         editor.toast("The new blueprint doesn't read where it was made");
         return;
     };
-    let placement = SceneNode::Module(ModuleNode {
+    let placement = SceneNode::module(ModuleNode {
         label: Some(label.clone()),
         holes: Holes(
             named

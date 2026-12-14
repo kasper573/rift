@@ -1,4 +1,5 @@
 pub mod area_fields;
+pub mod automatic;
 pub mod blueprint;
 pub mod brush;
 pub mod camera;
@@ -122,6 +123,10 @@ pub struct AreaViews {
     pub active: Option<String>,
     /// The hour every area view is shown at.
     pub day: DayPreview,
+    /// The land of an area being generated beside the stage.
+    pub generating: Option<land::Generating>,
+    /// What the designer is told of the last time a land was generated.
+    pub land_news: Option<land::LandNews>,
 }
 
 /// What the sky a view is shown under makes of each module of its scene that follows the sky,
@@ -156,7 +161,7 @@ pub enum AreaOverlay {
     Footprints,
     Modules,
     /// What the engine worked out, dotted.
-    Derived,
+    Automatic,
     /// Which way liquid runs, and how fast.
     Flow,
 }
@@ -202,6 +207,8 @@ pub struct AreaViewState {
     pub listener: Option<Pos<Meters>>,
     pub paste: Option<PasteGhost>,
     pub menu: Option<modules::AreaMenuAnchor>,
+    /// What worked out a click on the stage opened the menu of.
+    pub worked_menu: Option<automatic::WorkedMenu>,
     pub spawner_previews: HashMap<String, SpawnerPreview>,
     pub skipped: Option<String>,
     pub(crate) ground_told: status::GroundTold,
@@ -745,6 +752,7 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
         shows(AreaOverlay::Modules),
     );
     let flow = shows(AreaOverlay::Flow);
+    let (worked, selecting) = (shows(AreaOverlay::Automatic), !view.draws());
     if walk {
         overlay_walk(editor, &painter, view_key, &frame);
     }
@@ -753,6 +761,9 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
     }
     if flow {
         overlays::overlay_flow(&painter, &frame);
+    }
+    if worked {
+        automatic::overlay(&painter, &frame, selecting);
     }
     if contours {
         overlay_contours(editor, &painter, view_key, &frame);

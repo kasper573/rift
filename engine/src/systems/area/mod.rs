@@ -1,3 +1,4 @@
+pub mod automatic;
 pub mod blueprint;
 pub mod carve;
 pub mod character_select;
@@ -120,7 +121,7 @@ use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::build::building::DoorLeaf;
 use crate::systems::build::{
-    Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, Roof, WallRun,
+    Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, LaidProp, Roof, WallRun,
 };
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
@@ -128,9 +129,10 @@ use crate::systems::movement::field::CELL;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
 use crate::systems::population::{Lives, PopulationDef, ThickPopulation};
-use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
+use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, RegionKey, Regions};
 use crate::systems::spawner::{Spawner, Stocked};
 use crate::systems::way::Way;
+use automatic::{AutomaticPiece, LaidAutomatic, Skip};
 use blueprint::{FlattenAt, FlattenError};
 use lighting::MAX_LIGHTS;
 use prop::MAX_PROPS;
@@ -275,6 +277,12 @@ pub struct AreaDef {
     /// The file of names its regions are drawn from its land by.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub names: Option<crate::systems::region::naming::LandNamesId>,
+    /// The regions named from its land that are left out here, by their keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unnamed: Vec<RegionKey>,
+    /// The places its ground leaves out a prop it grows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skips: Vec<Skip>,
     /// The kinds of mount nobody rides here: one called here is refused, and a rider who warps in
     /// arrives on foot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -335,11 +343,13 @@ impl ContentFile for AreaDef {
             climate: near.file()?,
             land: None,
             names: None,
+            unnamed: Vec::new(),
+            skips: Vec::new(),
             bars_mounts: Vec::new(),
             instance: None,
             map_detail: None,
             parent: None,
-            scene: Arc::new(vec![SceneNode::Module(scene::ModuleNode::new(
+            scene: Arc::new(vec![SceneNode::module(scene::ModuleNode::new(
                 AreaModule::Fog(FogBank::light_over(size.bounds())),
             ))]),
             heights: Heightfield::flat(size, relief),
@@ -620,6 +630,7 @@ impl AreaDef {
             warmth: self.warmth.clone(),
             lighting: self.lighting.get(content).clone(),
             climate: self.climate.get(content).clone(),
+            skips: self.skips.clone(),
         }
     }
 
@@ -1011,6 +1022,31 @@ impl AreaModule {
         }
     }
 
+    /// The places the module leaves out a piece it works out.
+    pub fn skips(&self) -> &[Skip] {
+        match self {
+            AreaModule::Floor(floor) => &floor.skips,
+            AreaModule::Way(way) => &way.skips,
+            AreaModule::Wall(run) => &run.skips,
+            AreaModule::Building(building) => &building.skips,
+            AreaModule::Strewn(strewn) => &strewn.skips,
+            _ => &[],
+        }
+    }
+
+    /// The places the module leaves out a piece it works out, to change: none for one that
+    /// works out nothing.
+    pub fn skips_mut(&mut self) -> Option<&mut Vec<Skip>> {
+        match self {
+            AreaModule::Floor(floor) => Some(&mut floor.skips),
+            AreaModule::Way(way) => Some(&mut way.skips),
+            AreaModule::Wall(run) => Some(&mut run.skips),
+            AreaModule::Building(building) => Some(&mut building.skips),
+            AreaModule::Strewn(strewn) => Some(&mut strewn.skips),
+            _ => None,
+        }
+    }
+
     /// Every condition of the sky the module follows, with where in the module it is written.
     pub fn whens(&self) -> Vec<(String, &SkyCondition)> {
         match self {
@@ -1284,6 +1320,8 @@ pub struct Area {
     /// The modules that stand the area's props, placed and scattered, in the order of the scene:
     /// what any chunk's props are worked out from alone.
     pub prop_sources: Arc<[AreaModule]>,
+    /// The module that brings each of `prop_sources`, by its place among the placed modules.
+    pub prop_brought_by: Vec<u32>,
     /// The part of a building each of `prop_sources` stands in or is set in the wall of.
     pub prop_housing: Arc<[Housed]>,
     /// Which of `prop_sources` reach each chunk of the area's ground.
@@ -1301,6 +1339,9 @@ pub struct Area {
     pub lights: Vec<PointLightDef>,
     /// The module that brings each of `lights`, by its place among the placed modules.
     pub lit_by: Vec<u32>,
+    /// Each piece the area's modules worked out by themselves and laid, with the module that
+    /// laid it, by its place among the placed modules.
+    pub automatic: Vec<(u32, LaidAutomatic)>,
     /// The props standing in it whose kinds are heard round them.
     pub sounding: Vec<PropPlacement>,
     /// The doors bodies go through, by their place among the prop sources.
@@ -1643,6 +1684,17 @@ impl Area {
     pub fn props_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
         self.sourced_within(rect)
             .map(|(_, placed)| placed)
+            .collect()
+    }
+
+    /// The props the area's strewn patches strew within `rect`, each with the module that strews
+    /// it by its place among the placed modules, in the order of the patches.
+    pub fn strewn_by_module_within(&self, rect: Rect<Meters>) -> Vec<(u32, PropPlacement)> {
+        self.sourced_within(rect)
+            .filter(|(source, _)| {
+                matches!(self.prop_sources[*source as usize], AreaModule::Strewn(_))
+            })
+            .map(|(source, placed)| (self.prop_brought_by[source as usize], placed))
             .collect()
     }
 
@@ -2071,7 +2123,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
     };
-    let (ground, flattening) = match pictured {
+    let (ground, mut flattening) = match pictured {
         Pictured::Area(id) => {
             let def = content.table::<AreaDef>().get(id)?;
             let flattening = blueprint::flatten_kept(content, &def.scene, keep, &mut errors);
@@ -2100,6 +2152,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 warmth: WarmthMap::climates(def.size),
                 lighting: LightingDef::day(),
                 climate: ClimateDef::always(Weather::breezy()),
+                skips: Vec::new(),
             };
             (
                 ground,
@@ -2152,6 +2205,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     || ClimateDef::always(Weather::breezy()),
                     |area| area.climate.get(content).clone(),
                 ),
+                skips: Vec::new(),
             };
             (
                 ground,
@@ -2190,6 +2244,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: LightingDef::day(),
                 climate: ClimateDef::always(Weather::breezy()),
+                skips: Vec::new(),
             };
             (
                 ground,
@@ -2214,9 +2269,10 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 warmth: WarmthMap::climates(PROP_STAGE),
                 lighting: LightingDef::day(),
                 climate: ClimateDef::always(Weather::breezy()),
+                skips: Vec::new(),
             };
             let standing: Vec<scene::SceneNode> = match pictured {
-                Pictured::Prop(id) => vec![scene::SceneNode::Module(scene::ModuleNode::new(
+                Pictured::Prop(id) => vec![scene::SceneNode::module(scene::ModuleNode::new(
                     AreaModule::Prop(prop::PropPlacement {
                         prop: id,
                         at: PROP_STAGE.bounds().center(),
@@ -2233,6 +2289,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             )
         }
     };
+    flattening.dress(content, ground.lighting.sun.map(|sun| sun.azimuth));
     let (regions, _) = Regions::of(&region_defs(&flattening.modules));
     let area = build_area(
         content,
@@ -2282,7 +2339,9 @@ fn flatten_all(loading: &mut Loading) {
         .collect();
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let mut errors = Vec::new();
-        let flattening = blueprint::flatten(&content, &def.scene, &mut errors);
+        let mut flattening = blueprint::flatten(&content, &def.scene, &mut errors);
+        let noon = def.lighting.get(&content).sun.map(|sun| sun.azimuth);
+        flattening.dress(&content, noon);
         let mut parts: HashMap<Option<TileAt>, usize> = HashMap::new();
         for placed in &flattening.modules {
             let tile = placed.module.anchor().map(|at| def.size.tile_at(at));
@@ -2584,6 +2643,43 @@ fn kept<T: GroundValue>(now: GroundGrid<T>, before: &GroundGrid<T>) -> GroundGri
     }
 }
 
+/// Where each prop `stands` grow on `ground` stands that a skip of the ground's leaves out: the
+/// one nearest it, among those `clearing` lets grow.
+fn grown_left_out(ground: &Ground, stands: &Stands, clearing: &StrewClearing) -> Vec<Pos<Meters>> {
+    let skips: Vec<Skip> = (ground.skips.iter())
+        .filter(|skip| skip.piece == AutomaticPiece::Stand)
+        .copied()
+        .collect();
+    if skips.is_empty() || stands.is_empty() {
+        return Vec::new();
+    }
+    let laid = LaidGround {
+        paint: &ground.paint,
+        heights: &ground.heights,
+        warmth: &ground.warmth,
+        liquid: &ground.liquid,
+        made: &ground.made_terrains,
+    };
+    let bounds = ground.size.meters().bounds();
+    let reach = automatic::SKIP_REACH.0;
+    let chunks: HashSet<scenery::expand::SceneryChunk> = skips
+        .iter()
+        .flat_map(|skip| {
+            let around = Rect::new(skip.at, Size::zero()).inflate(reach, reach);
+            scenery::expand::SceneryChunk::within(bounds, around).iter()
+        })
+        .collect();
+    let grown: Vec<Pos<Meters>> = chunks
+        .into_iter()
+        .flat_map(|chunk| stands.props_in(laid, clearing, bounds, chunk))
+        .map(|placed| placed.at)
+        .collect();
+    automatic::hidden(&skips, AutomaticPiece::Stand, grown.iter().copied())
+        .into_iter()
+        .map(|index| grown[index])
+        .collect()
+}
+
 /// The ground an area is built on: what its config and parts say before any module stands on it.
 pub(super) struct Ground {
     size: GroundSize,
@@ -2607,6 +2703,8 @@ pub(super) struct Ground {
     warmth: WarmthMap,
     lighting: LightingDef,
     climate: ClimateDef,
+    /// The places it leaves out a prop it grows.
+    skips: Vec<Skip>,
 }
 
 /// The regions of the area at `id` as the earlier thorough load that passed worked them out, where
@@ -2780,7 +2878,7 @@ fn build_area(
         })
         .chain(ways.cleared(&on, &decks))
         .collect();
-    let strew_clearing = StrewClearing::of(
+    let mut strew_clearing = StrewClearing::of(
         content,
         modules
             .iter()
@@ -2800,6 +2898,7 @@ fn build_area(
         (&ground.heights, &ground.liquid),
         cleared,
     );
+    strew_clearing.leave_out(grown_left_out(ground, &stands, &strew_clearing));
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
     // The module that brings each prop source, by its place among the placed modules.
@@ -2812,6 +2911,7 @@ fn build_area(
     let mut door_leaves: HashMap<u32, DoorLeaf> = HashMap::default();
     let mut laid_blocks: Vec<Vec<Pos<Meters>>> = Vec::new();
     let mut laid_faults = std::mem::take(&mut decks.faults);
+    let mut laid_automatic: Vec<(u32, LaidAutomatic)> = Vec::new();
     // The props cut to fit where they are laid, each by its place among the prop sources.
     let mut cut_to_fit: Vec<(u32, PropId, Opening)> = Vec::new();
     let mut groundless: HashSet<u32> = HashSet::new();
@@ -2835,11 +2935,27 @@ fn build_area(
             .extend(wells.map(|well| (floor.storey, well)));
     }
     for (index, placed) in modules.iter().enumerate() {
-        if let Some(work) = laid::lay(
+        if let Some(mut work) = laid::lay(
             &on,
             (index, &placed.module),
             (&ways, &decks, nth_way, &walls),
         ) {
+            let (worked_out, mut props): (Vec<LaidProp>, Vec<LaidProp>) =
+                work.props.into_iter().partition(|laid| laid.worked_out);
+            let worked_out = automatic::left_out(
+                placed.module.skips(),
+                AutomaticPiece::Prop,
+                worked_out,
+                |laid| laid.placed.at,
+            );
+            let laid_by = index as u32;
+            laid_automatic.extend(
+                (worked_out.iter())
+                    .map(|laid| (laid_by, LaidAutomatic::prop(laid.placed.clone())))
+                    .chain(work.automatic.drain(..).map(|laid| (laid_by, laid))),
+            );
+            props.extend(worked_out);
+            work.props = props;
             let source = prop_sources.len() as u32;
             prop_sources.push(placed.module.clone());
             prop_origins.push(placed.origin.clone());
@@ -3126,8 +3242,10 @@ fn build_area(
         built: Arc::new(BuiltPieces::of(ground.size.meters().bounds(), built)),
         counted: None,
         prop_origins,
+        prop_brought_by: brought_by,
         lights,
         lit_by,
+        automatic: laid_automatic,
         sounding,
         door_leaves: Arc::new(door_leaves),
         acting,

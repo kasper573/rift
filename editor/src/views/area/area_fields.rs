@@ -33,6 +33,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         return;
     };
     let took = editor.settings.generating_took.get(&bundle).copied();
+    let generating = editor.views.area.generating.is_some();
+    super::inspect::land_status(editor, ui, &bundle);
     let mut edited = (*area).clone();
     let mut actions = Vec::new();
     let mut changed = FormChange::default();
@@ -85,7 +87,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
                         }
                     });
                     ui.horizontal(|ui| {
-                        generate = controls::button(ui, "Generate land").clicked();
+                        generate = ui
+                            .add_enabled(!generating, egui::Button::new("Generate land"))
+                            .clicked();
                         if let Some(took) = took {
                             ui.label(theme::muted(format!("about {} s", took.ceil())).size(12.5));
                         }

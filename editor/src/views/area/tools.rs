@@ -7,6 +7,7 @@ use engine::core::ground::LaysGroundwork;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
+use engine::systems::area::landform::LandDef;
 use engine::systems::area::scene::ModuleNode;
 use engine::systems::area::{AreaModule, AreaModuleKind};
 use engine::systems::liquid::LiquidId;
@@ -80,6 +81,7 @@ pub fn input(
         select_input(editor, ui, view_key, frame, modifiers);
     }
     show_menu(ui, editor, view_key, frame);
+    super::automatic::show_menu(ui, editor, view_key, frame);
 }
 
 /// A file of a kind dragged from the content tree and let go of over the stage: what a click of
@@ -238,20 +240,45 @@ pub(super) fn brush_input(
         return;
     };
     let take_away = ui.input(|i| EditorKey::ToggleSelection.held(i));
+    let whole = ui.input(|i| EditorKey::ExtendSelection.held(i));
     let seconds = ui.input(|i| i.stable_dt).min(0.1);
+    let filled = match (kind, whole && !take_away && response.clicked()) {
+        (Kind::Terrain(_), true) => {
+            match frame
+                .press_ground(ui)
+                .map(|at| enclosed(editor, view_key, frame, at))
+            {
+                Some(Some(outline)) => Some(outline),
+                Some(None) => {
+                    editor.toast("Nothing encloses the pointer here: a floor, a room or a walled yard is filled");
+                    return;
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let below = hand_paint_below(frame, &area);
     let view = editor.views.area.view_mut(view_key);
     if let (Kind::Brush(_), Some(amount)) = (kind, kind.amount()) {
         view.brush.strength = amount.at(view.drawing.notches) as f32;
     }
-    let Some(what) = stroke_kind(kind, take_away, view.paint_mask) else {
+    let Some(what) = stroke_kind(kind, take_away, view.paint_mask, below) else {
         return;
     };
+    if let Some(outline) = filled {
+        let mut held = HeldStroke::new(what);
+        held.fill(&view.brush, outline);
+        held.end();
+        view.held_strokes.push_back(held);
+    }
     if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
         // A frame is drawn only when something changes, and a brush held still changes nothing
         // but the ground under it.
         ui.ctx().request_repaint();
     }
     if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
+        && filled_none(whole, kind)
         && let Some(ground) = frame.press_ground(ui)
     {
         if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(frame, ground)) {
@@ -315,9 +342,55 @@ pub(super) fn brush_input(
     }
 }
 
-/// What a stroke of `kind` lays: Ctrl turns raising to lowering.
-fn stroke_kind(kind: &Kind, take_away: bool, mask: super::brush::PaintMask) -> Option<StrokeKind> {
+/// Whether a press with `kind` armed begins a stroke of the brush: all but a Shift click with a
+/// terrain armed, which fills.
+fn filled_none(whole: bool, kind: &Kind) -> bool {
+    !(whole && matches!(kind, Kind::Terrain(_)))
+}
+
+/// The outline of what encloses `at` on the frame's stage: a floor, a room or a walled yard.
+fn enclosed(
+    editor: &Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+    at: Pos<Meters>,
+) -> Option<Vec<Pos<Meters>>> {
+    let view = editor.views.area.view(view_key);
+    let scene = nodes::modules(frame.doc.bundle().nodes());
+    let cx = super::draw::DrawCx {
+        reader: &frame.reader,
+        bundle: &frame.bundle,
+        content: &frame.content,
+        area: frame.area(),
+        scene: &scene,
+        turn: view.drawing.turn,
+        inside: view.inside.as_deref(),
+        hollow: None,
+    };
+    Some(super::enclose::around(&cx, at, view.storey)?.outline())
+}
+
+/// The coarsest level of `area`'s paint a designer paints by hand on, and one past it: every
+/// level finer than the one its land recipe lays, or every level where it names none.
+fn hand_paint_below(frame: &AreaFrame, area: &engine::systems::area::AreaDef) -> u8 {
+    let laid = area
+        .land
+        .and_then(|land| frame.reader.path_of(land.recipe))
+        .and_then(|path| frame.content.by_path::<LandDef>(path))
+        .map(|recipe| recipe.get(&frame.content).level);
+    laid.unwrap_or(area.paint.top() + 1)
+}
+
+/// What a stroke of `kind` lays: Ctrl turns raising to lowering, and painting to taking hand
+/// paint off every level finer than `below`.
+fn stroke_kind(
+    kind: &Kind,
+    take_away: bool,
+    mask: super::brush::PaintMask,
+    below: u8,
+) -> Option<StrokeKind> {
     Some(match *kind {
+        Kind::Terrain(_) if take_away => StrokeKind::Unpaint { mask, below },
         Kind::Brush(GroundBrush::Raise) if take_away => StrokeKind::Sculpt(SculptMode::Lower),
         Kind::Brush(GroundBrush::Raise) => StrokeKind::Sculpt(SculptMode::Raise),
         Kind::Brush(GroundBrush::Level) => StrokeKind::Sculpt(SculptMode::Level),
@@ -558,11 +631,18 @@ pub(super) fn ring_said(
             let [r, g, b, _] = <[u8; 4]>::from(def.color);
             (
                 Color32::from_rgb(r, g, b),
-                format!(
-                    "{} · drag paints · {}% fray",
-                    def.name,
-                    (view.brush.falloff * 100.0).round()
-                ),
+                if take_away {
+                    format!("{} · drag takes hand paint off", def.name)
+                } else {
+                    format!(
+                        "{} · drag paints · {} click fills what encloses the pointer · {} takes \
+                         hand paint off · {}% fray",
+                        def.name,
+                        EditorKey::ExtendSelection.name(),
+                        EditorKey::ToggleSelection.name(),
+                        (view.brush.falloff * 100.0).round()
+                    )
+                },
             )
         }
         Kind::Brush(_)
@@ -676,7 +756,7 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
             (EditorKey::WalkOverlay, AreaOverlay::Walk),
             (EditorKey::ContoursOverlay, AreaOverlay::Contours),
             (EditorKey::FootprintsOverlay, AreaOverlay::Footprints),
-            (EditorKey::DerivedOverlay, AreaOverlay::Derived),
+            (EditorKey::AutomaticOverlay, AreaOverlay::Automatic),
             (EditorKey::FlowOverlay, AreaOverlay::Flow),
         ] {
             if pressed(key) {

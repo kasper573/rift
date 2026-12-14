@@ -11,6 +11,7 @@ use crate::core::content::{
 use crate::core::ground::GROUNDWORK_REACH;
 use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters};
+use crate::systems::area::automatic::Skip;
 use crate::systems::area::terrain::TerrainId;
 use crate::systems::build::{Alongside, ClimbId, ClimbLook, FloorId, FloorLook, check_along};
 
@@ -146,6 +147,9 @@ pub struct Way {
     /// How wide it is, in place of its kind's width.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<Meters>,
+    /// The places it leaves out a piece it works out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skips: Vec<Skip>,
 }
 
 impl Way {

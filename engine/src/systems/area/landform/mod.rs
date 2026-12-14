@@ -14,6 +14,7 @@ mod wonder;
 
 pub use wonder::{Aura, Sizes, Wonder, WonderShape};
 
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
 use rayon::prelude::*;
@@ -498,24 +499,111 @@ impl std::ops::Deref for SeededLand<'_> {
     }
 }
 
+/// The land an area names, read and ready to generate: its recipe, the seed that makes this land
+/// of it, and the air of the area's climate.
+pub struct NamedLand {
+    pub recipe: LandDef,
+    pub seed: u32,
+    pub air: Option<Air>,
+}
+
+/// Why the land an area names can't be generated, and the file to open to mend it, where one is
+/// at fault.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandRefused {
+    pub why: String,
+    pub file: Option<String>,
+}
+
+/// The stages generating a land goes through, in order: one may stop it before the next begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LandStage {
+    /// Raising the ground's shape from the recipe's noise.
+    Ground,
+    /// Raising its wonders: its peaks, its cliffs, its oddities.
+    Wonders,
+    /// Wearing it by rain and frost.
+    Wear,
+    /// Blending it into the ground the area keeps.
+    Blend,
+    /// Laying its liquids: its seas, lakes and rivers, and their shoals.
+    Liquids,
+    /// Laying its terrains, its rain and its warmth.
+    Grounds,
+    /// Writing all of it into the area, with what lives on it.
+    Lay,
+}
+
+impl LandStage {
+    pub const ALL: [LandStage; 7] = [
+        LandStage::Ground,
+        LandStage::Wonders,
+        LandStage::Wear,
+        LandStage::Blend,
+        LandStage::Liquids,
+        LandStage::Grounds,
+        LandStage::Lay,
+    ];
+}
+
+impl NamedLand {
+    /// The land `area` names, as `reader` reads its recipe and its climate: refused, with the file
+    /// at fault, for an area that names none or a recipe or climate that doesn't read.
+    pub fn of(reader: &FolderReader, area: &AreaDef) -> Result<NamedLand, LandRefused> {
+        let land = area.land.ok_or_else(|| LandRefused {
+            why: "the area names no land to generate".to_owned(),
+            file: None,
+        })?;
+        let read = |id_path: Option<&str>, what: &str| {
+            id_path.map(str::to_owned).ok_or_else(|| LandRefused {
+                why: format!("the area's {what} is no file"),
+                file: None,
+            })
+        };
+        let recipe_path = read(reader.path_of(land.recipe), "land recipe")?;
+        let recipe: LandDef = reader.read(&recipe_path).map_err(|errors| LandRefused {
+            why: format!("{recipe_path} does not read as a land: {errors:?}"),
+            file: Some(recipe_path.clone()),
+        })?;
+        let climate_path = read(reader.path_of(area.climate), "climate")?;
+        let climate: ClimateDef = reader.read(&climate_path).map_err(|errors| LandRefused {
+            why: format!("{climate_path} does not read as a climate: {errors:?}"),
+            file: Some(climate_path.clone()),
+        })?;
+        Ok(NamedLand {
+            recipe,
+            seed: land.seed,
+            air: climate.air,
+        })
+    }
+
+    /// Generates the land over `area`, telling `stage` each stage as it begins: one it breaks at
+    /// stops the land there, `area` as it was.
+    pub fn generate(
+        &self,
+        area: &mut AreaDef,
+        stage: &mut dyn FnMut(LandStage) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        generate(&self.recipe, self.seed, self.air, area, stage)
+    }
+}
+
+/// The tiles of `area`'s heights that generating `recipe` over it keeps as they are: those finer
+/// than the level the recipe raises at.
+pub fn kept_tiles(area: &AreaDef, recipe: &LandDef) -> Vec<TileKey> {
+    let level = recipe.level.min(area.heights.top());
+    area.heights
+        .sources()
+        .into_iter()
+        .filter(|key| key.level < level)
+        .collect()
+}
+
 /// Generates over `area` the land it names, as `reader` reads the recipe and the area's climate:
 /// none for an area that names no land.
-pub fn generate_named(reader: &FolderReader, area: &mut AreaDef) -> Result<(), String> {
-    let land = area.land.ok_or("the area names no land to generate")?;
-    let no_file = |what: &str| format!("the area's {what} is no file");
-    let recipe_path = reader
-        .path_of(land.recipe)
-        .ok_or_else(|| no_file("land recipe"))?;
-    let recipe: LandDef = reader
-        .read(recipe_path)
-        .map_err(|errors| format!("{recipe_path} does not read as a land: {errors:?}"))?;
-    let climate_path = reader
-        .path_of(area.climate)
-        .ok_or_else(|| no_file("climate"))?;
-    let climate: ClimateDef = reader
-        .read(climate_path)
-        .map_err(|errors| format!("{climate_path} does not read as a climate: {errors:?}"))?;
-    generate(&recipe, land.seed, climate.air, area);
+pub fn generate_named(reader: &FolderReader, area: &mut AreaDef) -> Result<(), LandRefused> {
+    let named = NamedLand::of(reader, area)?;
+    let _ = named.generate(area, &mut |_| ControlFlow::Continue(()));
     Ok(())
 }
 
@@ -525,7 +613,13 @@ pub fn generate_named(reader: &FolderReader, area: &mut AreaDef) -> Result<(), S
 /// and names every terrain and liquid it lays in the area, how much of a downpour falls where and
 /// how warm the air lies there at height zero, colder up high by the lapse of `air`, the area's,
 /// if it tells one. Its heights are held within the area's relief.
-pub fn generate(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDef) {
+pub fn generate(
+    recipe: &LandDef,
+    seed: u32,
+    air: Option<Air>,
+    area: &mut AreaDef,
+    stage: &mut dyn FnMut(LandStage) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     let land = &SeededLand { recipe, seed };
     let level = land.level.min(area.heights.top());
     let spacing = TileKey::spacing(level).0;
@@ -533,21 +627,28 @@ pub fn generate(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDe
     let at_level = |samples: u32| ((samples - 1 + (1 << level) - 1) >> level) as usize + 1;
     let (columns, rows) = (at_level(samples_x), at_level(samples_y));
 
+    stage(LandStage::Ground)?;
     let kept = Kept::of(area, level, columns, rows, land.blend.0);
     let mut heights = raise::raised(land, columns, rows, spacing);
+    stage(LandStage::Wonders)?;
     let wonders = wonder::raise(&mut heights, land, land.sea.map_or(0.0, |sea| sea.level.0));
+    stage(LandStage::Wear)?;
     wear::by_rain(&mut heights, land);
     wear::by_frost(&mut heights, land.wear.rest, &wonders.held);
+    stage(LandStage::Blend)?;
     kept.blend(&mut heights, land.blend.0);
     let relief = area.relief;
     for height in &mut heights.values {
         *height = relief.clamp(Meters(*height)).0;
     }
+    stage(LandStage::Liquids)?;
     let roughened = f64::from(relief.detail) / 1000.0;
     let liquids = liquid::lay(&mut heights, land, &kept, roughened);
     let lapse = air.map_or(0.0, |air| f64::from(air.lapse.0));
     liquid::shoal(&mut heights, &liquids, land, &kept);
+    stage(LandStage::Grounds)?;
     let grounds = ground::lay(&heights, &liquids, land, &wonders, lapse, &kept);
+    stage(LandStage::Lay)?;
 
     let terrains: Vec<u8> = land
         .grounds
@@ -586,7 +687,7 @@ pub fn generate(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDe
     });
     lay_life(recipe, area);
     if !wets {
-        return;
+        return ControlFlow::Continue(());
     }
     area.liquid
         .put_level(level, |x, y| match laid[index(x, y)].liquid {
@@ -613,6 +714,7 @@ pub fn generate(recipe: &LandDef, seed: u32, air: Option<Air>, area: &mut AreaDe
     let nearest = nearest(columns, rows, over_pixels);
     area.liquid_map
         .put_level(level, |x, y| nearest[index(x, y)]);
+    ControlFlow::Continue(())
 }
 
 /// Lays what lives on the land over the whole of `area`, in the folder of its scene generating
@@ -631,7 +733,7 @@ fn lay_life(recipe: &LandDef, area: &mut AreaDef) {
             .populations
             .iter()
             .map(|&population| {
-                SceneNode::Module(ModuleNode::new(AreaModule::Population(Lives::Everywhere {
+                SceneNode::module(ModuleNode::new(AreaModule::Population(Lives::Everywhere {
                     population,
                 })))
             })

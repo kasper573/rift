@@ -18,7 +18,7 @@ const TRACK: (Pos<Meters>, Pos<Meters>) = (Pos::new(300.0, 200.0), Pos::new(480.
 const TRACK_WIDTH: f64 = 4.0;
 
 #[test]
-fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_it_says_alike_every_time_clear_of_placed_props_and_ways_and_the_walk_goes_round_them()
+fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_it_says_alike_every_time_clear_of_placed_props_ways_and_skips_and_the_walk_goes_round_them()
  {
     let content = woodland().load_to_play();
     let id = content
@@ -75,6 +75,28 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
     assert!(
         !wood.walk().walkable(tree.at),
         "nobody walks through a tree it grows"
+    );
+
+    let skipped = woodland()
+        .edit("area", "wood", |wood| {
+            wood["skips"] = json!([{
+                "at": { "x": tree.at.x + 0.5, "y": tree.at.y },
+                "piece": "stand",
+            }]);
+        })
+        .load_to_play();
+    let id_skipped = skipped
+        .by_path::<AreaDef>(&path("area", "wood"))
+        .expect("the wood");
+    let thinned = area::load(&skipped, id_skipped);
+    let left = grown(thinned);
+    assert!(
+        !left.contains(tree) && left.len() == trees.len() - 1,
+        "a skip of the area's leaves out the one tree nearest it, and no other"
+    );
+    assert!(
+        thinned.walk().walkable(tree.at),
+        "and nobody bumps into the tree left out"
     );
 }
 

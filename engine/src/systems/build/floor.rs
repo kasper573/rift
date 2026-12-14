@@ -6,11 +6,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::laid::{LaidBuilder, LaidLine, LaidOn, LaidWork, SUNK, WallStation, stand_along};
-use super::{FloorDef, FloorId, FloorLook, HIGHEST_STOREY};
+use super::{Alongside, FloorDef, FloorId, FloorLook, HIGHEST_STOREY};
 use crate::core::content::{Content, RowCheck, serial};
 use crate::core::ground::{Deck, Groundwork, Heightfield, LaysGroundwork, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::{Meters, Storey};
+use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, Skip, hidden};
 use crate::systems::area::sixteenth;
 use crate::systems::area::terrain::{SurfaceId, TerrainId};
 
@@ -33,6 +34,9 @@ pub struct Floor {
     /// the top of a tower are.
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     pub storey: Storey,
+    /// The places it leaves out a piece it works out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skips: Vec<Skip>,
 }
 
 impl Floor {
@@ -208,8 +212,42 @@ impl Floor {
             stretches.retain(|stretch| stretch.len() > 1);
             stretches
         };
+        let held = dropped(LEAST_DROP);
+        let walled = wall.is_some()
+            || (edge.along.iter()).any(|along| matches!(along, Alongside::Wall { .. }));
+        let pieces: Vec<LaidAutomatic> = held
+            .iter()
+            .map(|stretch| LaidAutomatic {
+                piece: AutomaticPiece::Wall,
+                line: stretch.iter().map(|(_, at, _)| *at).collect(),
+                prop: None,
+            })
+            .collect();
+        let left_out = if walled {
+            hidden(
+                &self.skips,
+                AutomaticPiece::Wall,
+                pieces.iter().map(LaidAutomatic::middle),
+            )
+        } else {
+            Vec::new()
+        };
+        let open: Vec<(f64, f64)> = left_out
+            .iter()
+            .map(|&index| (held[index][0].0, held[index].last().expect("a stretch").0))
+            .collect();
+        let kept = |stretch: &[(f64, Pos<Meters>, f64)]| {
+            !(open.iter()).any(|(from, to)| (*from..=*to).contains(&stretch[0].0))
+        };
+        if walled {
+            work.automatic.extend(
+                (pieces.into_iter().enumerate())
+                    .filter(|(index, _)| !left_out.contains(index))
+                    .map(|(_, piece)| piece),
+            );
+        }
         if let Some(faced) = wall.and_then(|wall| wall.look.faced()) {
-            for stretch in dropped(LEAST_DROP) {
+            for stretch in held.iter().filter(|stretch| kept(stretch)) {
                 let stations: Vec<WallStation> = stretch
                     .iter()
                     .map(|(_, at, beside)| WallStation {
@@ -222,7 +260,7 @@ impl Floor {
             }
         }
         let toward = if slab.is_some() { 1.0 } else { -1.0 };
-        for stretch in dropped(on.step()) {
+        for stretch in dropped(on.step()).iter().filter(|stretch| kept(stretch)) {
             let points: Vec<Pos<Meters>> = stretch.iter().map(|(_, at, _)| *at).collect();
             stand_along(
                 on,

@@ -15,7 +15,8 @@ pub fn run(game: &Path, areas: &[String]) {
         let mut area: AreaDef = reader
             .read(path)
             .unwrap_or_else(|errors| panic!("{path} does not read as an area: {errors:?}"));
-        landform::generate_named(&reader, &mut area).unwrap_or_else(|why| panic!("{path}: {why}"));
+        landform::generate_named(&reader, &mut area)
+            .unwrap_or_else(|refused| panic!("{path}: {}", refused.why));
         let written = reader
             .write(path, &area)
             .unwrap_or_else(|error| panic!("{path} does not write: {error}"));

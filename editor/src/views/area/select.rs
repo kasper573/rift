@@ -14,7 +14,7 @@ use super::kinds::Armed;
 use super::placement::{self, AreaPlacement, PartView};
 use super::{
     AreaDrag, AreaFrame, AreaSnapshot, AreaViewState, PasteGhost, ResizeCorner, StagePress,
-    blueprint, draw, handles, nodes, pick, pins, scene_tree, shapes,
+    automatic, blueprint, draw, handles, nodes, pick, pins, scene_tree, shapes,
 };
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
@@ -107,6 +107,9 @@ pub(super) fn select_input(
             && let Some(pin) = pins::pin_at(editor, frame, frame.pointer.unwrap_or_default())
         {
             pins::open_pin(editor, pin);
+            return;
+        }
+        if scope.is_area() && automatic::click(editor, view_key, frame) {
             return;
         }
         if scope.is_area() {

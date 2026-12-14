@@ -157,7 +157,7 @@ pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
 
 /// An object named `name` at a point of the map.
 pub fn object(name: &str) -> SceneNode {
-    SceneNode::Module(ModuleNode::new(AreaModule::Object(ObjectDef {
+    SceneNode::module(ModuleNode::new(AreaModule::Object(ObjectDef {
         name: Some(name.to_owned()),
         title: None,
         nameplate: false,
@@ -218,12 +218,9 @@ pub fn restructured<R>(scene: &mut Vec<SceneNode>, change: impl FnOnce(&mut Scen
 pub fn names(nodes: &[SceneNode]) -> Vec<String> {
     let mut found = Vec::new();
     editor::views::area::nodes::walk(nodes, &mut |_, node| {
-        let name = match node {
-            SceneNode::Module(ModuleNode {
-                module: AreaModule::Object(object),
-                ..
-            }) => object.name.clone(),
-            node => node.label().map(str::to_owned),
+        let name = match node.as_module() {
+            Some(AreaModule::Object(object)) => object.name.clone(),
+            _ => node.label().map(str::to_owned),
         };
         found.push(name.unwrap_or_default());
     });

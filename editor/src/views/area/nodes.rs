@@ -235,11 +235,8 @@ pub(crate) fn kind_tag(node: &SceneNode) -> &'static str {
 
 /// The placement a node is, when it is one.
 pub fn placement_of(node: &SceneNode) -> Option<&Placement> {
-    match node {
-        SceneNode::Module(ModuleNode {
-            module: AreaModule::Blueprint(placement),
-            ..
-        }) => Some(placement),
+    match node.as_module() {
+        Some(AreaModule::Blueprint(placement)) => Some(placement),
         _ => None,
     }
 }
@@ -287,7 +284,7 @@ pub fn modules(nodes: &[SceneNode]) -> Vec<SceneModule> {
         if let SceneNode::Module(node) = node {
             found.push(SceneModule {
                 pointer: pointer.to_owned(),
-                node: node.clone(),
+                node: (**node).clone(),
             });
         }
     });

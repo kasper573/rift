@@ -1,11 +1,13 @@
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use engine::core::content::Content;
+use engine::core::content::{Content, FolderReader};
 use engine::core::ground::Air;
 use engine::core::ground::{
     GroundSize, Heightfield, Level, LiquidLevel, LiquidSurface, PaintMap, TILE_PIXELS, TileKey,
 };
 use engine::core::units::{Celsius, Meters};
+use engine::systems::area::landform::{AreaLand, LandStage, NamedLand};
 use engine::systems::area::{self, Area, AreaDef, AreaModule};
 use engine::systems::population::Lives;
 use serde_json::{Value, json};
@@ -477,6 +479,66 @@ const SUNK_SEA_EDGES: f64 = 150.0;
 const SUNK_SEA_SHARE: f64 = 0.15;
 const SUNK_HEIGHT: f64 = SEA_LEVEL - 5.0;
 const FLOODED_OVER: f64 = 3.0;
+
+/// Generating a land tells each of its stages as it begins and can be stopped at any of them:
+/// stopped, it leaves the area just as it was, and let run, it lays the land. A recipe that can't
+/// be generated is refused before any of it begins, with the file to mend.
+#[test]
+fn generating_a_land_stopped_at_any_stage_leaves_the_area_as_it_was() {
+    let reader_of = |game: &Game| FolderReader::new(game.registry(), Arc::new(game.folder()));
+    let game = isle();
+    let reader = reader_of(&game);
+    let area_path = path("area", "isle");
+    let area: AreaDef = reader.read(&area_path).expect("the isle reads");
+    let named = NamedLand::of(&reader, &area).expect("the isle names a land");
+    let files = |area: &AreaDef| {
+        reader
+            .write(&area_path, area)
+            .expect("the isle writes")
+            .files
+    };
+    let before = files(&area);
+    let last = LandStage::ALL.len() - 1;
+    for stop in [0, last / 2, last] {
+        let mut stopped = area.clone();
+        let mut told = Vec::new();
+        let flow = named.generate(&mut stopped, &mut |stage| {
+            told.push(stage);
+            if stage == LandStage::ALL[stop] {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert!(flow.is_break() && told == LandStage::ALL[..=stop]);
+        assert!(
+            files(&stopped) == before,
+            "stopped as {:?} begins, the area is as it was",
+            LandStage::ALL[stop]
+        );
+    }
+    let mut again = area.clone();
+    again.land = again.land.map(|land| AreaLand {
+        seed: land.seed + 1,
+        ..land
+    });
+    let reseeded = NamedLand::of(&reader, &again).expect("the isle names a land");
+    assert!(
+        reseeded
+            .generate(&mut again, &mut |_| ControlFlow::Continue(()))
+            .is_continue()
+            && files(&again) != before,
+        "let run, it lays the land"
+    );
+
+    let unmade = isle().edit("land", "isle", |land| {
+        land["grounds"][0]["terrain"] = json!(path("terrain", "heath"));
+    });
+    let refused = NamedLand::of(&reader_of(&unmade), &area)
+        .err()
+        .expect("a recipe naming a terrain the game lacks is refused");
+    assert_eq!(refused.file, Some(path("land", "isle")), "{}", refused.why);
+}
 
 /// The level of its ground the isle is generated at.
 const LEVEL: u8 = 7;

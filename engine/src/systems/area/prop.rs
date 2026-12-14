@@ -16,11 +16,12 @@ use crate::core::content::{
 };
 use crate::core::geometry::{Capsule, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
-use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, smoothstep};
+use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, Size, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters};
 use crate::core::vfx::VfxPlay;
+use crate::systems::area::automatic::{AutomaticPiece, SKIP_REACH, Skip, hidden};
 use crate::systems::area::lighting::{self, PointLightDef};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sky::{SkyCondition, SkyNow};
@@ -666,6 +667,9 @@ pub struct Strewn {
     /// strews it works from this alone, wherever it has no game at hand to look the file up in.
     #[serde(skip)]
     pub mix: StrewMix,
+    /// The places it leaves out a piece it works out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skips: Vec<Skip>,
 }
 
 impl ContentFile for StrewDef {
@@ -888,6 +892,16 @@ impl Strewn {
         };
     }
 
+    /// How far from `at` the nearest prop it draws stands, its skips leaving none out: none
+    /// past the reach of a skip.
+    pub fn nearest(&self, at: Pos<Meters>) -> Option<Meters> {
+        self.drawn_whole()
+            .map(|placed| (placed.at - at).length())
+            .filter(|off| *off <= SKIP_REACH.0)
+            .min_by(f64::total_cmp)
+            .map(Meters)
+    }
+
     /// The box round the patch.
     pub fn bounds(&self) -> Rect<Meters> {
         Rect::from_points(self.outline.iter().copied())
@@ -922,6 +936,7 @@ impl Strewn {
             ],
             seed,
             thick: 1.0,
+            skips: Vec::new(),
         }
     }
 
@@ -988,6 +1003,19 @@ impl Strewn {
     /// over the box round its outline as thickly as its mix says, and kept where they fall
     /// inside the outline, so every stretch of it is strewn alike.
     fn drawn(&self) -> impl Iterator<Item = PropPlacement> + '_ {
+        let hidden = hidden(
+            &self.skips,
+            AutomaticPiece::Prop,
+            self.drawn_whole().map(|placed| placed.at),
+        );
+        self.drawn_whole()
+            .enumerate()
+            .filter(move |(index, _)| !hidden.contains(index))
+            .map(|(_, placed)| placed)
+    }
+
+    /// Every prop the patch draws, none of its skips leaving any out.
+    fn drawn_whole(&self) -> impl Iterator<Item = PropPlacement> + '_ {
         let mix = &self.mix;
         let mut rng = Rng::new(self.seed);
         let bounds = self.bounds();
@@ -1021,6 +1049,8 @@ pub struct StrewClearing {
     index: SpatialIndex,
     strewn: HashMap<PropId, Footprint>,
     ground: Option<(Heightfield, LiquidSurface)>,
+    /// Where a prop the ground grows is left out, each just where it would stand.
+    left_out: Vec<Pos<Meters>>,
 }
 
 impl Default for StrewClearing {
@@ -1030,6 +1060,7 @@ impl Default for StrewClearing {
             index: SpatialIndex::new(FOOTPRINT_CELL),
             strewn: HashMap::new(),
             ground: None,
+            left_out: Vec::new(),
         }
     }
 }
@@ -1068,7 +1099,13 @@ impl StrewClearing {
             index,
             strewn,
             ground: (!liquid.is_dry()).then(|| (heights.clone(), liquid.clone())),
+            left_out: Vec::new(),
         }
+    }
+
+    /// Leaves out the prop the ground grows standing just at each of `left_out`.
+    pub fn leave_out(&mut self, left_out: Vec<Pos<Meters>>) {
+        self.left_out = left_out;
     }
 
     /// Whether a prop strewn at `placed` grows there: clear of the ground taken, and where liquid
@@ -1106,6 +1143,9 @@ impl StrewClearing {
     /// Whether a prop strewn at `placed` keeps clear of the ground taken: neither where
     /// it stands nor any of its own footprint lies within it.
     pub fn keeps_clear(&self, placed: &PropPlacement) -> bool {
+        if self.left_out.contains(&placed.at) {
+            return false;
+        }
         let own = self
             .strewn
             .get(&placed.prop)
@@ -1133,8 +1173,13 @@ impl StrewClearing {
             .taken
             .iter()
             .filter(|outline| !before.taken.contains(outline));
+        let left_out = (self.left_out.iter())
+            .filter(|at| !before.left_out.contains(at))
+            .chain((before.left_out.iter()).filter(|at| !self.left_out.contains(at)))
+            .map(|at| Rect::new(*at, Size::zero()));
         gone.chain(come)
             .map(|outline| Rect::from_points(outline.iter().copied()))
+            .chain(left_out)
     }
 }
 

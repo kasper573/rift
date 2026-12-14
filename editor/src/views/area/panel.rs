@@ -12,7 +12,6 @@ use engine::core::content::{ContentFile, name_of};
 use engine::core::script::Variable;
 use engine::field;
 use engine::systems::area::blueprint::{BlueprintDef, Placement};
-use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{AreaModule, AreaModuleKind, Pictured};
 use strum::VariantArray;
 use ui::controls;
@@ -272,10 +271,7 @@ fn set_by(editor: &Editor, bundle: &str) -> HashMap<String, (usize, usize)> {
             continue;
         };
         nodes::walk(scene.nodes(), &mut |_, node| {
-            if let SceneNode::Module(ModuleNode {
-                module: AreaModule::Blueprint(placement),
-                ..
-            }) = node
+            if let Some(AreaModule::Blueprint(placement)) = node.as_module()
                 && reader.path_of(placement.blueprint) == Some(bundle)
             {
                 placed.push(placement.clone());

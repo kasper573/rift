@@ -12,6 +12,7 @@ use super::{WallCrest, WallId, WallLook};
 use crate::core::content::{RowCheck, serial};
 use crate::core::math::Pos;
 use crate::core::units::Meters;
+use crate::systems::area::automatic::Skip;
 use crate::systems::area::prop::PropPlacement;
 
 /// How many points a wall's line has at the most.
@@ -28,6 +29,9 @@ pub struct WallRun {
         deserialize_with = "serial::points_from"
     )]
     pub points: Vec<Pos<Meters>>,
+    /// The places it leaves out a piece it works out.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skips: Vec<Skip>,
 }
 
 /// A stretch of a wall's line left open, from so far along it to so far.
@@ -103,7 +107,7 @@ impl WallRun {
         if let Some(gate) = def.gate {
             for gap in gaps {
                 let (at, way) = line.at((gap.from + gap.to) / 2.0);
-                work.props.push(LaidProp::standing(PropPlacement {
+                work.props.push(LaidProp::worked_out(PropPlacement {
                     prop: gate,
                     at,
                     yaw: yaw_along(way),

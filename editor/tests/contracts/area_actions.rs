@@ -3,12 +3,14 @@ use ui::egui;
 
 use editor::app::Editor;
 use editor::project::RowSelection;
+use editor::views::area::automatic::{self, TakeOver, Worked};
 use editor::views::area::nodes::SceneTree;
 use editor::views::area::scene_tree;
 use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action};
 use engine::core::content::ContentFile;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters};
+use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::object::ObjectShape;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{AreaDef, AreaModule};
@@ -31,7 +33,7 @@ fn editor_with_a_door(scratch: &tempfile::TempDir) -> Editor {
     let reader = editor.reader().expect("a reader");
     let door: AreaModule = reader.from_json(&barn_door()).expect("a door");
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-        SceneTree::new(scene).append("", vec![SceneNode::Module(ModuleNode::new(door))]);
+        SceneTree::new(scene).append("", vec![SceneNode::module(ModuleNode::new(door))]);
         Some("Add a door".to_owned())
     }));
     editor
@@ -92,7 +94,7 @@ fn copied_rows_paste_in_the_order_the_scene_lists_them_each_under_a_label_free_t
     let named = |name: &str| {
         let mut door = barn_door();
         door["name"] = json!(name);
-        SceneNode::Module(ModuleNode::new(reader.from_json(&door).expect("a door")))
+        SceneNode::module(ModuleNode::new(reader.from_json(&door).expect("a door")))
     };
     let more: Vec<SceneNode> = (2..=10).map(|n| named(&format!("door-{n}"))).collect();
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
@@ -214,7 +216,7 @@ fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() 
         let reader = editor.reader().expect("a reader");
         let door: AreaModule = reader.from_json(&barn_door()).expect("a door");
         assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-            SceneTree::new(scene).append("", vec![SceneNode::Module(ModuleNode::new(door))]);
+            SceneTree::new(scene).append("", vec![SceneNode::module(ModuleNode::new(door))]);
             Some("Add a door".to_owned())
         }));
         editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![DOOR.to_owned()]);
@@ -403,4 +405,94 @@ fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
         at.x < 3.0,
         "the hermit stands where the hero can walk: {at:?}"
     );
+}
+
+/// What the engine works out (here the lamps a lane's kind stands along it) is taken over one
+/// piece at a time: detached, it becomes an ordinary node where it stood and the lane stops
+/// standing it there; removed here, it is gone and nothing takes its place; each one step to
+/// undo, and every other lamp left standing.
+#[test]
+fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let lane = json!({
+        "type": "way",
+        "way": path("way", "lane"),
+        "points": [{ "x": 2.0, "y": 4.0 }, { "x": 14.0, "y": 4.0 }],
+    });
+    let game = Game::new()
+        .area(support::AREA, &Map::open(16, 8), json!([lane]))
+        .hero(support::AREA, 1.0, 1.0)
+        .prop("lamp", json!({ "type": "none" }))
+        .row(
+            "way",
+            "lane",
+            json!({
+                "name": "Lane",
+                "width": 2.0,
+                "terrain": path("terrain", testkit::TURF),
+                "steepest": 8.0,
+                "shoulder": 1.0,
+                "edges": [{ "type": "props", "prop": path("prop", "lamp"), "every": 4.0 }],
+            }),
+        )
+        .engine_rows()
+        .whole();
+    let mut editor = support::open(game, &scratch);
+    let whole = Rect::new(Pos::new(0.0, 0.0), Size::new(16.0, 8.0));
+    let lamps = |editor: &mut Editor| -> Vec<(Pos<Meters>, Worked)> {
+        support::settled(editor);
+        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area is open");
+        automatic::worked_within(&snapshot, whole)
+            .into_iter()
+            .filter_map(|worked| match &worked {
+                Worked::Piece { laid, .. } if laid.piece == AutomaticPiece::Prop => {
+                    Some((laid.middle(), worked.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let take = |editor: &mut Editor, worked: &Worked, how: TakeOver| {
+        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area is open");
+        assert!(automatic::take_over(editor, &snapshot, worked, how));
+    };
+    let placed = |editor: &Editor| -> Vec<Pos<Meters>> {
+        nodes::modules(&support::scene(editor, &area()))
+            .iter()
+            .filter_map(|module| match module.module() {
+                AreaModule::Prop(placed) => Some(placed.at),
+                _ => None,
+            })
+            .collect()
+    };
+    let standing = lamps(&mut editor);
+    assert_eq!(
+        standing.len(),
+        6,
+        "a lamp every 4 m along both sides of the lane"
+    );
+
+    let (detached, worked) = standing[0].clone();
+    take(&mut editor, &worked, TakeOver::Detach);
+    assert_eq!(
+        placed(&editor),
+        [detached],
+        "detached, the lamp is a node where it stood"
+    );
+    let left: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
+    assert!(
+        !left.contains(&detached) && left.len() == 5,
+        "and the lane no longer stands it there, nor anything more"
+    );
+
+    let (removed, worked) = lamps(&mut editor)[0].clone();
+    take(&mut editor, &worked, TakeOver::RemoveHere);
+    let left: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
+    assert!(
+        !left.contains(&removed) && left.len() == 4 && placed(&editor) == [detached],
+        "removed here, the lamp is gone and nothing takes its place"
+    );
+
+    editor.undo();
+    assert_eq!(lamps(&mut editor).len(), 5, "each is one step to undo");
 }

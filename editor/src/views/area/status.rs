@@ -15,6 +15,7 @@ use crate::app::Editor;
 use crate::forms;
 use crate::keymap::EditorKey;
 use crate::tabs::file_title;
+use engine::systems::area::landform::LandStage;
 
 pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let view = editor.views.area.view(view_key);
@@ -77,6 +78,16 @@ pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame)
     }
     if let Some(skipped) = &view.skipped {
         left.push(skipped.clone());
+    }
+    if let Some(generating) = &editor.views.area.generating {
+        let (stage, at) = generating.stage();
+        left.push(format!(
+            "Generating the land of {} · {} · step {} of {}",
+            file_title(&generating.from.bundle),
+            super::land::stage_said(stage),
+            at + 1,
+            LandStage::ALL.len()
+        ));
     }
     let camera = view.camera;
     editor.status.right.push(format!(

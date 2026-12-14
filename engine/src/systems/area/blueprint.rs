@@ -353,6 +353,9 @@ pub struct Flattened {
     /// The placed blueprints it came through, each with the path of the node in that blueprint's
     /// scene that is the module or places the next one.
     pub chain: Vec<(BlueprintId, String)>,
+    /// For a strew a building is dressed with, the place of its dressing among its style's: the
+    /// building is the module before it brought by the same node.
+    pub dressing: Option<usize>,
     written: OnceLock<String>,
 }
 
@@ -370,6 +373,7 @@ impl Flattened {
             module,
             origin,
             chain,
+            dressing: None,
             written: OnceLock::new(),
         }
     }
@@ -429,6 +433,31 @@ pub struct PlacedBlueprint {
 pub struct Flattening {
     pub modules: Vec<Flattened>,
     pub placements: Vec<PlacedBlueprint>,
+}
+
+impl Flattening {
+    /// Strews each building round with its style's dressing, `noon` the way the sun stands at
+    /// noon over the area under a sky that has one: each patch right after its building, brought
+    /// by the same node.
+    pub fn dress(&mut self, content: &Content, noon: Option<Degrees>) {
+        let modules = std::mem::take(&mut self.modules);
+        for placed in modules {
+            let dressing = match &placed.module {
+                AreaModule::Building(building) => building.dressing(content, noon),
+                _ => Vec::new(),
+            };
+            let (origin, chain) = (placed.origin.clone(), placed.chain.clone());
+            self.modules.push(placed);
+            self.modules
+                .extend(dressing.into_iter().map(|(index, strewn)| Flattened {
+                    module: AreaModule::Strewn(strewn),
+                    origin: origin.clone(),
+                    chain: chain.clone(),
+                    dressing: Some(index),
+                    written: OnceLock::new(),
+                }));
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
