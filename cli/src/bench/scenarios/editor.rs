@@ -761,7 +761,8 @@ fn movable(stage: &EditorStage) -> Vec<Pos<WindowPx>> {
 }
 
 /// What the stage holds nearest its middle dragged a little way, one after another, each drag
-/// an edit.
+/// an edit the editor makes and checks, kept or refused as the area's rules say: a drag that
+/// changes nothing and draws no word from the editor is a drag that never landed.
 fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
     let stage = driver.stage_at_rest()?;
     let middle = stage.viewport.center();
@@ -770,7 +771,7 @@ fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
         return Err(harness("the stage shows nothing to move near its middle"));
     }
     for from in marks {
-        let before = driver.snapshot()?.undoable;
+        let before = driver.snapshot()?;
         hands::drag(
             driver,
             Button::Left,
@@ -778,7 +779,9 @@ fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
             from,
             from + MOVE,
         )?;
-        if !driver.edited_since(before)? {
+        let edited = driver.edited_since(before.undoable)?;
+        let told = driver.snapshot()?.told;
+        if !edited && (told.is_none() || told == before.told) {
             return Err(refused(driver, "a drag of a mark moved nothing"));
         }
         hands::move_pointer(driver, middle)?;

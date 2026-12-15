@@ -36,7 +36,7 @@ use engine::core::units::StoreyPos;
 use engine::core::units::{Celsius, Degrees, Meters, Storey};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
-use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, ShowsProp, Sight};
+use engine::systems::area::scenery::{self, Eyes, Restood, SceneryPlugin, ShowsProp, Sight};
 use engine::systems::area::{self, Area, AreaDef, PropDef};
 use serde_json::json;
 use tempfile::TempDir;
@@ -472,6 +472,49 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
             }
         }
     }
+}
+
+/// A scenery takes in an edit of its area while what it drew stands, drawing on what stood until
+/// what replaces it stands: a wall whose gate the edit takes away stands shut, and a wall the
+/// edit leaves gated stands on, cut as it was, though the area counts its cut walls anew.
+#[test]
+fn a_scenery_takes_in_an_edit_drawing_each_wall_cut_as_it_was_until_it_stands_anew() {
+    let gpu = crate::gpu::exclusive();
+    let middle = ORIGIN.world_point(Pos::new(16.0, GATED_ROW), Meters(0.0));
+    let eye = middle + Vec3::new(0.0, 24.0, 12.0);
+    let mut staged = stage(&gpu, gated(&[0, 1]), eye, middle, plain_video());
+    let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b;
+    let beside_the_gate =
+        ORIGIN.world_point(Pos::new(f64::from(WALLS[1]) - 2.0, GATED_ROW), Meters(2.0));
+    let shown = staged.shoot().around(beside_the_gate, 1);
+    assert!(red(shown), "the gated wall stands: {shown:?}");
+
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let edited = gated(&[1]);
+    edited.write_to(folder.path());
+    let content = edited.load();
+    let id = content
+        .by_path::<AreaDef>(&path("area", "field"))
+        .expect("the field loads");
+    let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
+        .expect("the field is pictured")
+        .area;
+    let stood = staged.stood;
+    let mut restood = Restood::Standing;
+    assert!(
+        settle(&mut staged.app, Duration::from_secs(120), |app| {
+            restood = scenery::restand(app.world_mut(), stood, &content, &area);
+            restood != Restood::Standing
+        }),
+        "the edit is taken in"
+    );
+    assert_eq!(restood, Restood::Stood);
+    stand_whole(&mut staged.app);
+    let shown = staged.shoot().around(beside_the_gate, 1);
+    assert!(
+        red(shown),
+        "the wall the edit left gated stands on: {shown:?}"
+    );
 }
 
 /// How a scene of [`walls`] shows round the one the camera follows: a prop before them cleared
@@ -1422,6 +1465,35 @@ fn walls() -> Game {
             ]),
         )
         .hero("field", 2.0, 2.0)
+}
+
+/// How far along the field each wall of [`gated`] stands, how far along it its gate stands
+/// when it has one, each wall's off its middle another way, so each is cut a way of its own, and
+/// how far into the field the row of them.
+const WALLS: [f32; 2] = [8.0, 24.0];
+const GATES: [f32; 2] = [6.0, 26.0];
+const GATED_ROW: f64 = 16.0;
+
+/// A field with a red wall that gates cut standing across it at each of [`WALLS`], and a gate
+/// standing in each wall of `gated`, by its place among them, at its place among [`GATES`].
+fn gated(gated: &[usize]) -> Game {
+    let at = |prop: &str, x: f32| json!({ "type": "prop", "prop": path("prop", prop), "at": { "x": x, "y": GATED_ROW } });
+    let scene: Vec<serde_json::Value> = WALLS
+        .iter()
+        .map(|&x| at("wall", x))
+        .chain(gated.iter().map(|&wall| at("gate", GATES[wall])))
+        .collect();
+    open(json!(scene))
+        .prop_of(
+            "wall",
+            box_glb(Vec3::new(8.0, 3.0, 0.4), "paint", [1.0, 0.0, 0.0, 1.0]),
+            json!({ "footprint": { "type": "box", "width": 8.0, "depth": 0.4 }, "carvable": true }),
+        )
+        .prop_of(
+            "gate",
+            box_glb(Vec3::new(1.5, 2.2, 0.2), "paint", [0.0, 0.0, 1.0, 1.0]),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+        )
 }
 
 /// Where the door of the house of [`doored`] stands: in the middle of its south wall.

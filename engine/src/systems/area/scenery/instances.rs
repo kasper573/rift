@@ -59,6 +59,7 @@ use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters, Storey};
 use crate::core::vfx::shader::CompiledVfxShaders;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::core::work::{Work, WorkKind, WorkStep};
+use crate::systems::area::carve::CutModel;
 use crate::systems::area::prop::{PropDef, PropId, StrewMix};
 use crate::systems::area::prop_material::{PropMaterialDef, PropMaterialId};
 use crate::systems::area::sky::{SkyCondition, SkyOver};
@@ -92,8 +93,10 @@ pub(super) struct Instances {
     canopy: CanopyLaying,
     /// Where the copies of a cover's pieces and the area's cut walls are drawn among the props.
     rows: Rows,
-    /// The models of the area's cut walls wanted, by their cut among the area's.
-    cut_models: HashMap<usize, ModelKey>,
+    /// The rows the area's cut walls are drawn at, for the lots worked out off the frame.
+    cuts: Arc<CutRows>,
+    /// The models of the cut walls wanted, by their rows.
+    cut_models: HashMap<u32, ModelKey>,
     /// The rows the shapes the area's buildings build are drawn at, for the lots worked out off
     /// the frame.
     built: Arc<BuiltRows>,
@@ -190,6 +193,7 @@ impl Instances {
             looks_asked: looks_to_ask(content, &area.prop_kinds, |_| true),
             canopy: CanopyLaying::default(),
             rows,
+            cuts: Arc::new(CutRows::following(&CutRows::default(), area, |_| false)),
             cut_models: HashMap::default(),
             built: Arc::new(BuiltRows::following(&BuiltRows::default(), area, |_| false)),
             built_models: HashMap::default(),
@@ -285,6 +289,14 @@ impl Instances {
         self.built = Arc::new(BuiltRows::following(&self.built, area, |row| {
             lots.contains_key(&Drawn::Built(row))
         }));
+        self.cuts = Arc::new(CutRows::following(&self.cuts, area, |row| {
+            lots.contains_key(&Drawn::Cut(row))
+        }));
+        let (built, cuts) = (&self.built, &self.cuts);
+        self.built_models
+            .retain(|row, _| built.shapes.contains_key(row));
+        self.cut_models
+            .retain(|row, _| cuts.models.contains_key(row));
         let props = |lot: &Lot| matches!(lot, Lot::Node(_));
         self.expanding.retain(|_, (lot, _)| !props(lot));
         self.expanded.retain(|(_, lot, _)| !props(lot));
@@ -509,8 +521,8 @@ impl Dressing {
 enum Drawn {
     Prop(PropId),
     Copy(usize),
-    /// A wall the gates standing in it cut, by its cut among the area's.
-    Cut(usize),
+    /// A wall the gates standing in it cut, by its row among the cut ([`CutRows`]).
+    Cut(u32),
     /// A shape a building builds, by its row among the built ([`BuiltRows`]).
     Built(u32),
 }
@@ -523,15 +535,17 @@ impl Drawn {
         match self {
             Drawn::Prop(prop) => prop.index() as u32,
             Drawn::Copy(piece) => rows.props + piece as u32,
-            Drawn::Cut(cut) => rows.cuts + 2 * cut as u32,
+            Drawn::Cut(row) => rows.cuts + 2 * row,
             Drawn::Built(row) => rows.cuts + 2 * row + 1,
         }
     }
 
-    /// How `shown` is drawn in `area`: as the cut of it the gates standing in it make, if any do.
-    fn of(area: &Area, shown: &ShownProp) -> Drawn {
-        match shown.source.and_then(|source| area.carvings.cut_of(source)) {
-            Some(cut) => Drawn::Cut(cut),
+    /// How `shown` is drawn in `area`, whose cut walls stand at `cuts`: as the cut of it the
+    /// gates standing in it make, if any do.
+    fn of(area: &Area, cuts: &CutRows, shown: &ShownProp) -> Drawn {
+        let cut = shown.source.and_then(|source| area.carvings.cut_of(source));
+        match cut.and_then(|cut| cuts.of_area.get(cut)) {
+            Some(&row) => Drawn::Cut(row),
             None => Drawn::Prop(shown.placed.prop),
         }
     }
@@ -556,7 +570,9 @@ struct BuiltRows {
 
 impl BuiltRows {
     /// The rows of `area`'s shapes, each where `before` had it, and of the shapes `before` had
-    /// that `drawn` tells are drawn still; a shape new to the area takes the first row free.
+    /// that `drawn` tells are drawn still; a shape new to the area takes the first row free,
+    /// never one `before` held, so no row stands for another shape than it did while a model
+    /// made for it may linger.
     fn following(before: &BuiltRows, area: &Area, drawn: impl Fn(u32) -> bool) -> BuiltRows {
         let wanted: HashSet<BuiltKey> = area.built.shapes().map(|shape| shape.key).collect();
         let mut rows = HashMap::default();
@@ -574,7 +590,7 @@ impl BuiltRows {
             if rows.contains_key(&shape.key) {
                 continue;
             }
-            while shapes.contains_key(&free) {
+            while shapes.contains_key(&free) || before.shapes.contains_key(&free) {
                 free += 1;
             }
             rows.insert(shape.key, free);
@@ -589,6 +605,50 @@ impl BuiltRows {
             .values()
             .map(|shape| extent_of(shape))
             .max_by(|a, b| a.0.total_cmp(&b.0))
+    }
+}
+
+/// The row each of the area's cut walls is drawn at, kept for as long as the cut is among the
+/// area's or a lot standing draws it: a lot that stands on through a change of the area draws
+/// what it drew.
+#[derive(Default)]
+struct CutRows {
+    models: HashMap<u32, CutModel>,
+    /// The row of each of the area's cuts, by its place among them.
+    of_area: Vec<u32>,
+}
+
+impl CutRows {
+    /// The rows of `area`'s cuts, each where `before` had it, and of the cuts `before` had that
+    /// `drawn` tells are drawn still; a cut new to the area takes the first row free, never one
+    /// `before` held, so no row stands for another cut than it did while a model made for it
+    /// may linger.
+    fn following(before: &CutRows, area: &Area, drawn: impl Fn(u32) -> bool) -> CutRows {
+        let wanted = &area.carvings.cuts;
+        let mut models: HashMap<u32, CutModel> = before
+            .models
+            .iter()
+            .filter(|(row, model)| wanted.contains(model) || drawn(**row))
+            .map(|(row, model)| (*row, model.clone()))
+            .collect();
+        let mut free = 0;
+        let of_area = wanted
+            .iter()
+            .map(|cut| {
+                let kept = models
+                    .iter()
+                    .find(|(_, model)| *model == cut)
+                    .map(|(row, _)| *row);
+                kept.unwrap_or_else(|| {
+                    while models.contains_key(&free) || before.models.contains_key(&free) {
+                        free += 1;
+                    }
+                    models.insert(free, cut.clone());
+                    free
+                })
+            })
+            .collect();
+        CutRows { models, of_area }
     }
 }
 
@@ -1147,7 +1207,7 @@ pub(super) fn clear(world: &mut World, streaming: &mut Streaming, plan: &Plan, r
         .lots
         .keys()
         .chain(&coming)
-        .filter_map(|drawn| prop_of(&streaming.area, &instances.copies, *drawn))
+        .filter_map(|drawn| prop_of(&instances.cuts, &instances.copies, *drawn))
         .collect();
     instances.models.retain(|prop, _| props.contains(prop));
     let models = &instances.models;
@@ -1670,6 +1730,7 @@ fn expansion(
     let copies = streaming.instances.copies.clone();
     let rows = streaming.instances.rows;
     let built = streaming.instances.built.clone();
+    let cuts = streaming.instances.cuts.clone();
     let lens = seen.lens();
     async move {
         match lot {
@@ -1680,7 +1741,7 @@ fn expansion(
                     (&heights, &paint, &liquid),
                     (ground, chunk),
                     &extents,
-                    (rows, &built),
+                    (rows, &built, &cuts),
                 ),
                 None => node_expanded(
                     &area,
@@ -1689,7 +1750,7 @@ fn expansion(
                     (ground, node),
                     &extents,
                     Thinning::of(node.level, lens, budget.props),
-                    (rows, &built),
+                    (rows, &built, &cuts),
                 ),
             },
             Lot::Copies(chunk, detail) => {
@@ -1720,7 +1781,7 @@ fn props_expanded(
     (heights, paint, liquid): (&Heightfield, &PaintMap, &LiquidSurface),
     (ground, chunk): (Rect<Meters>, SceneryChunk),
     extents: &HashMap<PropId, ModelSize>,
-    (rows, built): (Rows, &BuiltRows),
+    (rows, built, cuts): (Rows, &BuiltRows, &CutRows),
 ) -> Expanded {
     let anchor = chunk.bounds(ground).origin;
     let crowds = Crowds::new(area, filed, extents);
@@ -1740,7 +1801,10 @@ fn props_expanded(
                 .map(|grown| crowds.grown(grown)),
         )
         .collect();
-    let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
+    let drawn: Vec<Drawn> = shown
+        .iter()
+        .map(|shown| Drawn::of(area, cuts, shown))
+        .collect();
     let mut expanded = Expanded {
         records: shown
             .iter()
@@ -1776,7 +1840,7 @@ fn node_expanded(
     (ground, node): (Rect<Meters>, SceneryNode),
     extents: &HashMap<PropId, ModelSize>,
     thinning: Thinning,
-    (rows, built): (Rows, &BuiltRows),
+    (rows, built, cuts): (Rows, &BuiltRows, &CutRows),
 ) -> Expanded {
     let anchor = node.bounds(ground).origin;
     let shown = tree::node_props(
@@ -1793,7 +1857,10 @@ fn node_expanded(
             .stand_from_afar((heights, liquid), placed, spacing),
         None => area.snap_surfaces.stand((heights, liquid), placed),
     };
-    let drawn: Vec<Drawn> = shown.iter().map(|shown| Drawn::of(area, shown)).collect();
+    let drawn: Vec<Drawn> = shown
+        .iter()
+        .map(|shown| Drawn::of(area, cuts, shown))
+        .collect();
     let mut expanded = Expanded {
         records: shown
             .iter()
@@ -1966,7 +2033,11 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
         let mut models_of = HashMap::new();
         for &drawn in &expanded.drawn {
             let row = drawn.id(streaming.instances.rows);
-            let Some(prop) = prop_of(&streaming.area, &streaming.instances.copies, drawn) else {
+            let Some(prop) = prop_of(
+                &streaming.instances.cuts,
+                &streaming.instances.copies,
+                drawn,
+            ) else {
                 if let Drawn::Built(built) = drawn {
                     models_of.insert(row, built_model(world, streaming, built));
                 }
@@ -1990,13 +2061,13 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 })
                 .clone();
             let key = match drawn {
-                Drawn::Cut(cut) => {
+                Drawn::Cut(row) => {
+                    let openings = streaming.instances.cuts.models[&row].openings.clone();
                     *streaming
                         .instances
                         .cut_models
-                        .entry(cut)
+                        .entry(row)
                         .or_insert_with(|| {
-                            let openings = streaming.area.carvings.cuts[cut].openings.clone();
                             world
                                 .get_resource_mut::<PropModels>()
                                 .map_or(ModelKey::Whole(model.id()), |mut models| {
@@ -2392,7 +2463,7 @@ fn dress_of(world: &mut World, streaming: &Streaming, drawn: Drawn) -> Option<Dr
     if let Drawn::Built(row) = drawn {
         return built_dress(world, streaming, row);
     }
-    let prop = prop_of(&streaming.area, &instances.copies, drawn)?;
+    let prop = prop_of(&instances.cuts, &instances.copies, drawn)?;
     let model = instances.models.get(&prop)?.clone();
     let key = match drawn {
         Drawn::Cut(cut) => *instances.cut_models.get(&cut)?,
@@ -2787,11 +2858,11 @@ fn copy_dress(
 }
 
 /// The prop `drawn` is a model of, none for what a building builds.
-fn prop_of(area: &Area, copies: &[CopyPiece], drawn: Drawn) -> Option<PropId> {
+fn prop_of(cuts: &CutRows, copies: &[CopyPiece], drawn: Drawn) -> Option<PropId> {
     match drawn {
         Drawn::Prop(prop) => Some(prop),
         Drawn::Copy(piece) => Some(copies[piece].prop),
-        Drawn::Cut(cut) => Some(area.carvings.cuts[cut].prop),
+        Drawn::Cut(row) => cuts.models.get(&row).map(|cut| cut.prop),
         Drawn::Built(_) => None,
     }
 }
