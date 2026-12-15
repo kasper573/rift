@@ -335,6 +335,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 camera: viewport.camera,
                 target: request.transform.translation,
                 span: Vec3::ZERO,
+                girth: 0.0,
                 everything: false,
                 inside,
                 step: 1.0,

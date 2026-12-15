@@ -42,7 +42,7 @@ const GRAIN_PIXELS: f32 = 2.0;
 const FEWEST_PIXELS: f32 = 1.0;
 const STRAY_PIXELS: f32 = 1.0;
 const NEAR: f32 = 0.5;
-/// How far a fade moves in the frame culled.
+/// How far a lift moves in the frame culled.
 const STEP: f32 = 0.25;
 
 /// The GPU draws a scenery's props as a reference culler on the CPU would: every instance whose
@@ -50,13 +50,13 @@ const STEP: f32 = 0.25;
 /// seeds and grown to make up for the rest, down to none of those under a pixel, each part at
 /// the coarsest level straying by no more than a pixel, listed in that level's command once for
 /// each part, and nothing of a prop whose model isn't on the GPU. An instance of a prop that
-/// fades, whose box the way from the eye to the camera's subject passes through, is drawn a step
-/// cleared; one whose box the eye stands in, which hides the whole picture, isn't drawn at all,
-/// unless it is part of a building, whose walls stand round an eye inside it; every other one
-/// whole. A view framing its subject whole clears everything in the way from its eye to the
-/// subject's foot, middle or top, whether its prop fades or not, but what holds the eye or the
-/// subject. Of the building the subject stands in, what lies over the subject's storey isn't
-/// drawn. All of it holds the frame after the same view took in the whole field.
+/// fades is drawn clearing where it hides the camera's subject; one whose box the eye stands in,
+/// which hides the whole picture, isn't drawn at all, unless it is part of a building, whose
+/// walls stand round an eye inside it; every other one is drawn whole, clearing nothing. A view
+/// framing its subject whole clears everything, whether its prop fades or not, but what holds the
+/// eye or the subject. Of the building the subject stands in, what lies over the subject's storey
+/// is drawn a step faded off. All of it holds the frame after the same view took in the whole
+/// field.
 #[test]
 fn the_gpu_draws_each_prop_the_view_sees_at_the_level_its_size_asks_for() {
     let seed = testkit::drawn_seed();
@@ -421,20 +421,16 @@ struct Field<'a> {
     slab: &'a Slab,
 }
 
-/// What a view that clears clears: the props that fade where the way from its eye to the
-/// camera's subject passes through their boxes; or everything in the way from its eye to the
-/// subject's foot, middle or top, but what holds the eye or the subject, for a subject framed
-/// whole.
+/// What a view that clears clears where it hides the camera's subject: the props that fade; or
+/// everything but what holds the eye or the subject, for a subject framed whole.
 #[derive(Clone, Copy, Debug)]
 enum Clears {
     Fading,
     Everything,
 }
 
-/// How far the subject reaches up and down from its middle, and how far round it what is in its
-/// way clears.
+/// How far the subject reaches up and down from its middle.
 const SUBJECT_SPAN: Vec3 = Vec3::Y;
-const CLEARING_REACH: f32 = 2.2;
 
 /// The kernel's frame in a view that `clears`, after a frame over the whole field, against the
 /// reference's.
@@ -474,14 +470,14 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
             let drawn = reference(record, models, table, &frustum)
                 .is_some_and(|commands| !commands.is_empty());
             let cleared = matches!(
-                faded(record, models, frustum_eye(), subject, clears),
-                Some(Shown::At(shown)) if shown < 1.0
+                shown_as(record, models, frustum_eye(), subject, clears),
+                Some(Shown::Drawn { clears: true, .. })
             );
             (drawn && cleared).then_some(subject)
         })
         .unwrap_or_else(|| {
             panic!(
-                "an instance the reference draws and clears, to hide the camera's subject \
+                "an instance the reference draws clearing, to hide the camera's subject \
                  ({clears:?}, test seed {seed})"
             )
         });
@@ -532,13 +528,13 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         &anchors,
         (seen, 0),
         {
-            let cleared = view.clearing(subject, SUBJECT_SPAN, CLEARING_REACH, STEP);
+            let cleared = view.clearing(subject, SUBJECT_SPAN);
             match clears {
                 Clears::Fading => cleared,
                 Clears::Everything => cleared.clearing_everything(),
             }
         }
-        .lifting(Housed::on(INSIDE.0, INSIDE.1)),
+        .lifting(Housed::on(INSIDE.0, INSIDE.1), STEP),
     );
     let mut encoder = device.create_command_encoder(&default());
     culled.encode(kernel, gpu_table, &mut encoder);
@@ -569,23 +565,25 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         let Some(expected) = reference(record, models, table, &frustum) else {
             continue;
         };
-        let shown = if lifted_off(record) {
-            Some(Shown::Lifted)
-        } else {
-            faded(record, models, frustum_eye(), subject, clears)
-        };
-        let (expected, expected_shown) = match shown {
-            None => continue,
-            Some(Shown::Hidden) => {
-                hidden += u32::from(!expected.is_empty());
-                (Vec::new(), 1.0)
-            }
-            Some(Shown::Lifted) => {
-                lifted += u32::from(!expected.is_empty());
-                (Vec::new(), 1.0)
-            }
-            Some(Shown::At(shown)) => (expected, shown),
-        };
+        let (expected, expected_clears, faded_in) =
+            match shown_as(record, models, frustum_eye(), subject, clears) {
+                None => continue,
+                Some(Shown::Hidden) => {
+                    hidden += u32::from(!expected.is_empty());
+                    (Vec::new(), false, 1.0)
+                }
+                Some(Shown::Drawn {
+                    clears,
+                    lifted: true,
+                }) => {
+                    lifted += u32::from(!expected.is_empty());
+                    (expected, clears, 1.0 - STEP)
+                }
+                Some(Shown::Drawn {
+                    clears,
+                    lifted: false,
+                }) => (expected, clears, 1.0),
+            };
         judged += 1;
         expected_drawn += u32::from(!expected.is_empty());
         let commands = |listed: &[(u32, ListedInstance)]| -> Vec<u32> {
@@ -606,14 +604,16 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
                 "instance {index} is drawn at scale {expected}, not {} ({clears:?}, test seed {seed})",
                 got.scale
             );
-            assert_eq!(
-                (got.shown, got.faded_in),
-                (expected_shown, 1.0),
-                "instance {index} ({record:?}) shows as far as the reference says, by its model \
-                 whole without an impostor ({clears:?}, test seed {seed})"
+            assert!(
+                got.clears == expected_clears && (got.faded_in - faded_in).abs() < 1e-3,
+                "instance {index} ({record:?}) clears and shows as the reference says, \
+                 {expected_clears} and {faded_in} by its model without an impostor, not {} and \
+                 {} ({clears:?}, test seed {seed})",
+                got.clears,
+                got.faded_in
             );
         }
-        cleared += u32::from(!expected.is_empty() && expected_shown < 1.0);
+        cleared += u32::from(!expected.is_empty() && expected_clears);
     }
     assert!(
         drawn.is_empty(),
@@ -626,7 +626,7 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
     );
     assert!(
         lifted >= 1,
-        "what of the building the subject stands in lies over it is lifted off the picture \
+        "what of the building the subject stands in lies over it fades off the picture \
          ({clears:?}, test seed {seed})"
     );
     assert_eq!(
@@ -734,20 +734,19 @@ fn fades(prop: u32) -> bool {
     prop.is_multiple_of(2)
 }
 
-/// How the reference shows an instance of a prop that fades, in a view that clears.
+/// How the reference shows an instance in a view that clears.
 enum Shown {
     /// Left out, for holding the eye.
     Hidden,
-    /// Left out, as what lies over the subject in the building it stands in.
-    Lifted,
-    /// Drawn this far, 1 whole.
-    At(f32),
+    /// Drawn, clearing where it hides the camera's subject or not, and lifted off a step as what
+    /// lies over the subject in the building it stands in or not.
+    Drawn { clears: bool, lifted: bool },
 }
 
 /// How the reference shows `record` after one frame of a view that `clears` from all of it shown:
-/// none where the eye, the subject or the way from one to the other lies too near the edge of its
-/// box for the GPU's rounding to be sure to judge it alike.
-fn faded(
+/// none where the eye or the subject lies too near the edge of its box for the GPU's rounding to
+/// be sure to judge it alike.
+fn shown_as(
     record: &InstanceRecord,
     models: &[PlacedModel],
     eye: Vec3,
@@ -755,11 +754,15 @@ fn faded(
     clears: Clears,
 ) -> Option<Shown> {
     let fading = fades(record.prop);
+    let lifted = lifted_off(record);
     let Some(model) = models
         .get(record.prop as usize)
         .filter(|_| fading || matches!(clears, Clears::Everything))
     else {
-        return Some(Shown::At(1.0));
+        return Some(Shown::Drawn {
+            clears: false,
+            lifted,
+        });
     };
     let local_from_world = Transform::from_translation(Vec3::from_array(record.position))
         .with_rotation(Quat::from_rotation_y(record.yaw))
@@ -769,59 +772,28 @@ fn faded(
     let from = local_from_world.transform_point3(eye);
     let to = [subject - SUBJECT_SPAN, subject, subject + SUBJECT_SPAN]
         .map(|point| local_from_world.transform_point3(point));
-    let reach = CLEARING_REACH / record.scale;
     let middle = Vec3::from(model.bounds.center);
     let half = Vec3::from(model.bounds.half_extents);
-    let boxed = |grown: f32| (middle - half - grown, middle + half + grown);
     let inside = |point: Vec3, grown: f32| {
-        let (low, high) = boxed(grown);
-        point.cmpge(low).all() && point.cmple(high).all()
+        point.cmpge(middle - half - grown).all() && point.cmple(middle + half + grown).all()
     };
     let holds_the_eye = |grown: f32| inside(from, grown);
     let holds_the_subject = |grown: f32| to.iter().any(|&point| inside(point, grown));
-    let crossed = |grown: f32| {
-        let (low, high) = boxed(reach + grown);
-        to.iter()
-            .any(|&point| segment_crosses(from, point, low, high))
-    };
     let margin = 1e-3 * (1.0 + half.max_element());
     let sure = |judged: &dyn Fn(f32) -> bool| judged(margin) == judged(-margin);
-    if !sure(&holds_the_eye) || !sure(&crossed) || (!fading && !sure(&holds_the_subject)) {
+    if !sure(&holds_the_eye) || (!fading && !sure(&holds_the_subject)) {
         return None;
     }
     Some(
         if fading && holds_the_eye(0.0) && record.housed == Housed::NOWHERE {
             Shown::Hidden
-        } else if crossed(0.0) && (fading || !(holds_the_eye(0.0) || holds_the_subject(0.0))) {
-            Shown::At(1.0 - STEP)
         } else {
-            Shown::At(1.0)
+            Shown::Drawn {
+                clears: fading || !(holds_the_eye(0.0) || holds_the_subject(0.0)),
+                lifted,
+            }
         },
     )
-}
-
-/// Whether the segment from `a` to `b` passes through the box from `low` to `high`.
-fn segment_crosses(a: Vec3, b: Vec3, low: Vec3, high: Vec3) -> bool {
-    let way = b - a;
-    let (mut enter, mut exit) = (0.0f32, 1.0f32);
-    for axis in 0..3 {
-        if way[axis].abs() < 1e-6 {
-            if a[axis] < low[axis] || a[axis] > high[axis] {
-                return false;
-            }
-            continue;
-        }
-        let (t1, t2) = (
-            (low[axis] - a[axis]) / way[axis],
-            (high[axis] - a[axis]) / way[axis],
-        );
-        enter = enter.max(t1.min(t2));
-        exit = exit.min(t1.max(t2));
-        if enter > exit {
-            return false;
-        }
-    }
-    true
 }
 
 /// A model of one to three parts, each of one to four levels straying more and more.

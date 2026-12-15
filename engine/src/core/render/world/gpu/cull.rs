@@ -134,10 +134,11 @@ pub const PROP_OCCLUDE: &str = "prop_occlude";
 /// How a view culls: its frustum's half-spaces (left, right, bottom, top, near and far), where
 /// sizes on screen are measured from and how many pixels a metre spans a metre off it, whether a
 /// metre spans as many however far it lies, whether what lies behind the near half-space is left
-/// out, the sizes on screen the kernel judges by and how far off the eye its focus lies, how far off the eye props still stand (none
-/// for as far as they go), for the view that clears what hides the camera's subject, whom it
-/// follows, how far it reaches up, down and round, how far a fade moves this frame and whether
-/// everything in its way clears, and how many chunks it sees this frame.
+/// out, the sizes on screen the kernel judges by and how far off the eye its focus lies, how far
+/// off the eye props still stand (none for as far as they go), for the view that clears what
+/// hides the camera's subject, whom it follows and how far it reaches up and down, whether
+/// everything clears where it hides them, what of the building they stand in it lifts off and
+/// how far a lift moves this frame, and how many chunks it sees this frame.
 #[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
 pub struct CullView {
     planes: [Vec4; 6],
@@ -167,12 +168,12 @@ pub struct CullView {
     crowd_least: f32,
     crowd_steps: f32,
     subject: Vec3,
-    fade_step: f32,
+    lift_step: f32,
     subject_span: Vec3,
     clears_all: u32,
     lifted: u32,
     chunks_seen: u32,
-    clearing_reach: f32,
+    clears: u32,
 }
 
 impl CullView {
@@ -214,20 +215,20 @@ impl CullView {
             crowd_least: CROWD_LEAST,
             crowd_steps: CROWD_STEPS,
             subject: Vec3::ZERO,
-            fade_step: 0.0,
+            lift_step: 0.0,
             subject_span: Vec3::ZERO,
             clears_all: 0,
             lifted: Housed::NOWHERE.bits(),
             chunks_seen: 0,
-            clearing_reach: 0.0,
+            clears: 0,
         }
     }
 
     /// The view but for what changes from frame to frame without changing what it sees: how far
-    /// its fades move, and how many chunks it sees.
+    /// its lifts move, and how many chunks it sees.
     fn sight(self) -> CullView {
         CullView {
-            fade_step: 0.0,
+            lift_step: 0.0,
             chunks_seen: 0,
             ..self
         }
@@ -267,22 +268,19 @@ impl CullView {
         }
     }
 
-    /// The view clearing what comes between its eye and its subject: `subject` its middle, `span`
-    /// how far it reaches up and down from there, and `reach` how far round it what is in its way
-    /// clears, each fade moving `step` of the way this frame. Every other view draws its props
-    /// whole.
-    pub fn clearing(self, subject: Vec3, span: Vec3, reach: f32, step: f32) -> CullView {
+    /// The view clearing what fades where it hides its subject: `subject` its middle, `span` how
+    /// far it reaches up and down from there. Every other view draws its props whole.
+    pub fn clearing(self, subject: Vec3, span: Vec3) -> CullView {
         CullView {
             subject,
-            fade_step: step,
             subject_span: span,
-            clearing_reach: reach,
+            clears: 1,
             ..self
         }
     }
 
-    /// The view clearing as it does everything in the way of a subject framed whole, whether
-    /// its prop fades or not, but what holds the eye or the subject.
+    /// The view clearing as it does everything that hides a subject framed whole, whether its
+    /// prop fades or not, but what holds the eye or the subject.
     pub fn clearing_everything(self) -> CullView {
         CullView {
             clears_all: 1,
@@ -291,10 +289,12 @@ impl CullView {
     }
 
     /// The view lifting off what of the building its subject is `inside` lies over the storey
-    /// the subject is on: its roof, its storeys above and what stands on them.
-    pub fn lifting(self, inside: Housed) -> CullView {
+    /// the subject is on: its roof, its storeys above and what stands on them, each lift moving
+    /// `step` of the way between whole and gone this frame.
+    pub fn lifting(self, inside: Housed, step: f32) -> CullView {
         CullView {
             lifted: inside.bits(),
+            lift_step: step,
             ..self
         }
     }
@@ -1076,8 +1076,9 @@ impl ViewCull {
     }
 
     /// Culls the chunks `seen` of the instances `records` holds through `view` this frame, `shown`
-    /// holding how far each shows and `anchors` where each chunk's anchor lies from the views'
-    /// origin: the chunks of an arena whose chunks have changed `changes` times.
+    /// holding how far each shows for being lifted off and `anchors` where each chunk's anchor
+    /// lies from the views' origin: the chunks of an arena whose chunks have changed `changes`
+    /// times.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -1192,7 +1193,7 @@ impl ViewCull {
     }
 
     /// The instances the commands draw, each by its place among the arena's, the scale it is drawn
-    /// at, how far it shows, and how far it fades in.
+    /// at, whether it clears where it hides the camera's subject, and how far it fades in.
     pub fn drawn(&self) -> &Buffer {
         &self.drawn
     }
@@ -1226,10 +1227,10 @@ impl ViewCull {
                 .as_chunks::<4>()
                 .0
                 .iter()
-                .map(|&[record, scale, shown, packed]| ListedInstance {
+                .map(|&[record, scale, clears, packed]| ListedInstance {
                     record,
                     scale: f32::from_bits(scale),
-                    shown: f32::from_bits(shown),
+                    clears: f32::from_bits(clears) > 0.0,
                     faded_in: packed as f32 / 65535.0,
                 })
                 .collect()
@@ -1269,13 +1270,14 @@ pub struct CullReadback {
     pub kept: Vec<ListedInstance>,
 }
 
-/// An instance a view draws: its place among the arena's, the scale it is drawn at, how far it
-/// shows, and how far it has faded into the representation the listing draws it as.
+/// An instance a view draws: its place among the arena's, the scale it is drawn at, whether it
+/// clears where it hides the camera's subject, and how far it has faded into the representation
+/// the listing draws it as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ListedInstance {
     pub record: u32,
     pub scale: f32,
-    pub shown: f32,
+    pub clears: bool,
     pub faded_in: f32,
 }
 
@@ -1392,7 +1394,7 @@ pub struct SceneryCull {
     pub views: HashMap<RetainedViewEntity, ViewCull>,
 }
 
-/// The bytes a drawn instance takes: its place among the arena's, its scale, how far it shows,
+/// The bytes a drawn instance takes: its place among the arena's, its scale, whether it clears,
 /// and how far it fades in.
 const DRAWN_BYTES: u64 = 16;
 
@@ -1536,18 +1538,13 @@ pub(super) fn prepare_culls(
                 && !light
                 && view.retained_view_entity.main_entity.id() == clearing.camera
             {
-                let cleared = culled.clearing(
-                    clearing.target,
-                    clearing.span,
-                    clearing.radius.0 as f32,
-                    clearing.step,
-                );
+                let cleared = culled.clearing(clearing.target, clearing.span);
                 culled = if clearing.everything {
                     cleared.clearing_everything()
                 } else {
                     cleared
                 }
-                .lifting(clearing.inside);
+                .lifting(clearing.inside, clearing.step);
             }
             let view_cull = cull
                 .views

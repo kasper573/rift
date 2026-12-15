@@ -245,7 +245,7 @@ pub fn target_at(
             let stands = drawn.map_or(at.stands(), |drawn| drawn.stands());
             (entity, stands, hitbox.0)
         })
-        .filter(|(_, stands, _)| shows_on(world, stands.pos, stands.storey))
+        .filter(|(_, stands, capsule)| shows_on(world, stands.pos, stands.storey, capsule.radius))
         .map(|(entity, stands, capsule)| (entity, stands.pos, capsule))
         .collect();
     let mut hits: Vec<(Entity, f32)> = bodies

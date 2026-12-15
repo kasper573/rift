@@ -20,6 +20,7 @@ use crate::core::tick::Planner;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::core::vfx::{VfxInstance, VfxSite};
 use crate::systems::GameSettings;
+use crate::systems::actor::Hitbox;
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::identity::{self, Unnamed};
 use crate::systems::movement::{Position, RenderPosition, position};
@@ -53,7 +54,7 @@ const FADED_BY: f64 = 0.95;
 
 /// Fades what a client's character sees at the edge of its sight, so a thing coming into sight
 /// or leaving it thins in or out, with all it sheds, rather than appearing or vanishing at once,
-/// and shows nothing of what stands on a storey its picture doesn't show.
+/// and fades out what stands on a storey its picture doesn't show.
 pub struct SightEdgePlugin;
 
 impl Plugin for SightEdgePlugin {
@@ -100,6 +101,13 @@ impl PresenceFade {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Faint(pub f32);
 
+/// How much of a thing shows by the storey it stands on, from 1 whole to 0 nothing: stepping
+/// toward whole while the picture shows it there and toward nothing while it doesn't, as fast as
+/// the picture lifts the top off a building, so whoever steps over the edge of a storey the
+/// picture doesn't show fades rather than pops in or out.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+struct StoreyShown(f32);
+
 /// What the server has just begun to show a client.
 type Arrived = (Added<Position>, With<Remote>, Without<PresenceFade>);
 
@@ -111,6 +119,8 @@ type Placed = (
     Option<&'static Opacity>,
     Option<&'static PresenceFade>,
     Option<&'static Faint>,
+    Option<&'static Hitbox>,
+    Option<&'static StoreyShown>,
 );
 
 /// Starts fading in whatever the server begins to show a client whose character already stands
@@ -158,23 +168,30 @@ fn fade_at_the_edge(
         return;
     };
     let now = Seconds(time.elapsed_secs());
-    for (entity, at, shown, opacity, fade, faint) in &placed {
+    let step = time.delta_secs() / look.clearing.fades.0.max(f32::EPSILON);
+    for (entity, at, shown, opacity, fade, faint, hitbox, storey_shown) in &placed {
         let present = fade.map_or(1.0, |fade| fade.shown(now, look.presence_fades));
         if matches!(fade, Some(PresenceFade::In(_))) && present >= 1.0 {
             commands.entity(entity).try_remove::<PresenceFade>();
         }
         let stood = stands(at, shown);
+        let girth = hitbox.map_or(Meters(0.0), |hitbox| hitbox.0.radius);
         let in_the_picture = ground
             .as_ref()
-            .is_none_or(|ground| storeys.shows_on(&ground.stood, stood.pos, stood.storey));
+            .is_none_or(|ground| storeys.shows_on(&ground.stood, stood.pos, stood.storey, girth));
+        let whole = if in_the_picture { 1.0 } else { 0.0 };
+        let by_storey =
+            storey_shown.map_or(whole, |was| was.0 + (whole - was.0).clamp(-step, step));
+        if storey_shown.map(|was| was.0) != Some(by_storey) {
+            commands.entity(entity).try_insert(StoreyShown(by_storey));
+        }
         let wanted = if entity == mine {
             1.0
-        } else if !in_the_picture {
-            0.0
         } else {
             shown_at(eye.pos.distance(stood.pos), settings.sight)
                 * present
                 * faint.map_or(1.0, |faint| faint.0)
+                * by_storey
         };
         if opacity.map_or(1.0, |opacity| opacity.0) != wanted {
             commands.entity(entity).try_insert(Opacity(wanted));

@@ -301,8 +301,8 @@ fn follow_daylight(world: &mut World) {
 }
 
 /// Brings the view a step nearer the light inside the building its viewer stands in, where its
-/// style names one, or back to `area`'s own under the open sky, as fast as what hides the
-/// camera's subject clears away.
+/// style names one, or back to `area`'s own under the open sky, as fast as the building's top
+/// lifts off.
 fn come_indoors(world: &mut World, area: &super::Area) {
     let content = world.resource::<Content>();
     let inside = world

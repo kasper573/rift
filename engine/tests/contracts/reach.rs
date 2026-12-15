@@ -71,7 +71,7 @@ fn an_order_walks_into_reach_and_acts_unless_a_new_order_replaces_it() {
 fn a_dropped_item_tells_when_it_will_be_gone_and_is_gone_then() {
     let mut sim = yard();
     let player = sim.join(1);
-    let at = position(&sim.world, player).expect("position");
+    let at = movement::standing(&sim.world, player).expect("position");
     let area = sim.id::<AreaDef>("yard");
     let bone = sim.id::<ItemDef>("bone");
     let now = sim.world.resource::<WallClock>().now;

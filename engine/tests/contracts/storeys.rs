@@ -27,9 +27,10 @@ use engine::systems::area::stages::RAIN;
 use engine::systems::area::vfx::Delivery;
 use engine::systems::area::{self, Area, AreaDef, AreaModule, Place, ReachEnd};
 use engine::systems::build::BuildingStyleDef;
-use engine::systems::combat::{self, AttackRequest, Attitude};
+use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::interface::InterfaceSound;
+use engine::systems::item::DroppedItem;
 use engine::systems::mount::seat::MountRequest;
 use engine::systems::mount::{self, MountDef};
 use engine::systems::movement::field::{CELL, WalkChunkAt};
@@ -43,7 +44,7 @@ use engine::systems::skill::{self, CastAim, Rank, SkillDef, UseSkillRequest};
 use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
-use engine::systems::{actor, held_ground};
+use engine::systems::{actor, held_ground, reward};
 use serde_json::{Value, json};
 use testkit::{BODY, Game, Map, Sim, box_glb, hunting, path, rig_clips};
 
@@ -258,11 +259,72 @@ fn a_balcony_is_walked_onto_through_a_door_upstairs_and_railed_where_it_drops() 
         walks(&mut sim, player, StoreyPos::new(UPSTAIRS, UP)),
         "and back in"
     );
+
+    let content = sim.content().clone();
+    let town = standing_in(&content);
+    let from_the_lane = ShownStoreys {
+        inside: town.seen_inside(StoreyPos::ground(LANE)),
+    };
+    let in_the_door = Pos::new(12.75, 12.8);
+    assert!(
+        town.stood_on
+            .floor_round(in_the_door, UP)
+            .is_some_and(|floor| floor.under.is_some()),
+        "the doorway's feet stand on the floor inside the house"
+    );
+    let girth = Meters(0.35);
+    assert_eq!(
+        [on_the_balcony.pos, in_the_door, UPSTAIRS].map(|at| from_the_lane.shows_on(
+            &town.stood_on,
+            at,
+            UP,
+            girth
+        )),
+        [true, true, false],
+        "from the lane whoever stands on the balcony is seen, and so is whoever stands in the \
+         door upstairs reaching out over it, but nobody further in"
+    );
     let (mut sim, player) = play(laid(false));
     movement::relocate(&mut sim.world, player, StoreyPos::new(UPSTAIRS, UP));
     assert!(
         !walks(&mut sim, player, on_the_balcony),
         "with no door upstairs the house's wall keeps it from the balcony"
+    );
+}
+
+/// What a creature drops lies on the floor it fell on: one struck down on the tower's top
+/// scatters its loot over the top, never onto the ground under it.
+#[test]
+fn what_a_creature_drops_lies_on_the_floor_it_fell_on() {
+    let game =
+        town(house(true, "open", false))
+            .resource("bone", 10)
+            .edit("npc", "dummy", |dummy| {
+                dummy["modules"] = json!([{
+                    "type": "loot", "xp": 0, "items": [{ "item": path("item", "bone") }],
+                }]);
+            });
+    let (mut sim, player) = play(game);
+    sim.add(reward::kills);
+    let on_top = StoreyPos::new(TOWER_TOP, UP);
+    let dummy = dummy(&mut sim, on_top);
+    combat::strike(
+        &mut sim.world,
+        Blow::plain(dummy, Some(player), 1_000_000.0),
+    );
+    sim.tick();
+    sim.tick();
+    let top = Rect::new(TOWER, Size::new(4.0, 4.0));
+    let lying: Vec<(StoreyPos, bool)> = sim
+        .world
+        .query_filtered::<&Position, With<DroppedItem>>()
+        .iter(&sim.world)
+        .map(|at| (at.stands(), top.contains(at.pos)))
+        .collect();
+    assert!(!lying.is_empty(), "the dummy drops its bone");
+    assert!(
+        lying.iter().all(|(at, on)| at.storey == UP && *on),
+        "and it lies on the tower's top: {lying:?}"
     );
 }
 
@@ -748,9 +810,9 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
     );
     assert_eq!(
         (
-            lane.shows_on(&ground.stood, HALL, Storey::GROUND),
-            lane.shows_on(&ground.stood, UPSTAIRS, UP),
-            lane.shows_on(&ground.stood, TOWER_TOP, UP),
+            lane.shows_on(&ground.stood, HALL, Storey::GROUND, Meters(0.0)),
+            lane.shows_on(&ground.stood, UPSTAIRS, UP, Meters(0.0)),
+            lane.shows_on(&ground.stood, TOWER_TOP, UP, Meters(0.0)),
         ),
         (true, false, true),
         "and of those in it only who stands on its ground floor, as on a top under the sky"
@@ -768,7 +830,8 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
         "past the door the roof and the storey above are lifted off, with what stands there"
     );
     assert!(
-        !hall.shows_on(&ground.stood, UPSTAIRS, UP) && hall.shows_on(&ground.stood, TOWER_TOP, UP),
+        !hall.shows_on(&ground.stood, UPSTAIRS, UP, Meters(0.0))
+            && hall.shows_on(&ground.stood, TOWER_TOP, UP, Meters(0.0)),
         "nobody upstairs is shown to whoever stands downstairs"
     );
     assert_eq!(
@@ -784,8 +847,8 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
         "upstairs only the roof stays off"
     );
     assert!(
-        above.shows_on(&ground.stood, UPSTAIRS, UP)
-            && above.shows_on(&ground.stood, HALL, Storey::GROUND),
+        above.shows_on(&ground.stood, UPSTAIRS, UP, Meters(0.0))
+            && above.shows_on(&ground.stood, HALL, Storey::GROUND, Meters(0.0)),
         "and whoever is on their storey or under it is shown"
     );
     assert_eq!(

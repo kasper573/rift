@@ -353,9 +353,9 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
 
 /// What stands between the camera and the one it follows clears away round them, whether the
 /// player keeps the camera or it is staged on a shot that frames them off its middle, such as one
-/// that shows them beside someone they talk to. The body followed is cleared of what fades in the
-/// way of any of it, foot to top and as far round as it reaches; a body the camera frames whole,
-/// as while its look is chosen, of everything in its way.
+/// that shows them beside someone they talk to. The body followed is cleared of what fades before
+/// any of it, foot to top, past as far as it reaches out; a body the camera frames whole, as
+/// while its look is chosen, of everything before it.
 #[test]
 fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
     let at = Pos::new(20.0, 30.0);
@@ -392,23 +392,28 @@ fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
         target: followed,
     });
     let in_play = aimed(&mut app);
-    let body = BodySpan { foot, top };
+    let body = BodySpan {
+        foot,
+        top,
+        girth: 0.35,
+    };
     app.world_mut().insert_resource(FollowedBody(Some(body)));
     let body_followed = aimed(&mut app);
     assert_eq!(
         (
             body_followed.target - body_followed.span,
             body_followed.target + body_followed.span,
+            body_followed.girth,
             body_followed.everything,
         ),
-        (foot, top, false),
-        "the body followed is cleared of what fades in the way of any of it, foot to top"
+        (foot, top, 0.35, false),
+        "the body followed is cleared of what fades before any of it, foot to top, past its girth"
     );
     app.world_mut().insert_resource(FramedWhole(Some(body)));
     let framed = aimed(&mut app);
     assert!(
         framed.everything && !in_play.everything,
-        "everything in the way clears only while a body is framed whole"
+        "everything before the subject clears only while a body is framed whole"
     );
     assert_eq!(
         (framed.target - framed.span, framed.target + framed.span),

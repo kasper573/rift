@@ -1042,13 +1042,23 @@ impl ShownStoreys {
         }
     }
 
-    /// Whether the picture shows what stands on `storey` at `at`: all that stands on the
-    /// ground's storey, and on a storey over it what the floor it stands on is shown with.
-    pub fn shows_on(&self, stood: &StoodOn, at: Pos<Meters>, storey: Storey) -> bool {
+    /// Whether the picture shows what stands on `storey` at `at`, reaching `girth` round: all
+    /// that stands on the ground's storey, and on a storey over it what the floor it stands on
+    /// is shown with, or what reaches out over a floor that is, as a body in a doorway does over
+    /// the floor outside it.
+    pub fn shows_on(
+        &self,
+        stood: &StoodOn,
+        at: Pos<Meters>,
+        storey: Storey,
+        girth: Meters,
+    ) -> bool {
+        let shown = |at: Pos<Meters>| stood.floor_round(at, storey).map(|floor| self.shows(floor));
+        let reaching = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+            .map(|(east, south)| Pos::new(at.x + east * girth.0, at.y + south * girth.0));
         storey.is_ground()
-            || stood
-                .floor_round(at, storey)
-                .is_none_or(|floor| self.shows(floor))
+            || shown(at) != Some(false)
+            || reaching.into_iter().any(|at| shown(at) == Some(true))
     }
 
     /// The part of a building the viewer stands in, none for one under the open sky.
@@ -1272,15 +1282,15 @@ pub fn ground_height(world: &World, at: Pos<Meters>) -> Meters {
         .map_or(Meters(0.0), |ground| ground.height_at(at))
 }
 
-/// Whether the picture shows what stands on `storey` at `at`.
-pub fn shows_on(world: &World, at: Pos<Meters>, storey: Storey) -> bool {
+/// Whether the picture shows what stands on `storey` at `at`, reaching `girth` round.
+pub fn shows_on(world: &World, at: Pos<Meters>, storey: Storey, girth: Meters) -> bool {
     let (Some(ground), Some(shown)) = (
         world.get_resource::<GroundHeights>(),
         world.get_resource::<ShownStoreys>(),
     ) else {
         return true;
     };
-    shown.shows_on(&ground.stood, at, storey)
+    shown.shows_on(&ground.stood, at, storey, girth)
 }
 
 /// How high what a body on `storey` stands on at `at` lies.

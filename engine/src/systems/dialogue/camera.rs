@@ -257,6 +257,7 @@ fn trying_on(world: &World) -> Option<BodySpan> {
     Some(BodySpan {
         foot: body.foot,
         top: body.foot + Vec3::Y * capsule.height.0 as f32,
+        girth: capsule.radius.0 as f32,
     })
 }
 

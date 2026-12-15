@@ -13,7 +13,6 @@ use super::deliver::{self, DeliveryReason};
 use super::{DroppedItem, Inventory, ItemId, ItemShown, ItemStack};
 use crate::core::content::Content;
 use crate::core::content::{SchemaMark, serial};
-use crate::core::math::Pos;
 use crate::core::script::compile::Bound;
 use crate::core::script::{
     Arrow, Compiler, DONE, EffectDef, EffectStep, Eval, Fill, FlowCx, NEXT, REFUSED, ScriptFault,
@@ -21,14 +20,14 @@ use crate::core::script::{
 };
 use crate::core::script::{EffectCall, Expr};
 use crate::core::text::LineText;
-use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::area::Place;
 use crate::systems::area::{AreaId, AreaTag};
 use crate::systems::command;
 use crate::systems::equipment;
 use crate::systems::messages;
-use crate::systems::movement::{Position, position};
+use crate::systems::movement::{self, Position};
 use crate::systems::player::PlayedBy;
 use crate::systems::visibility::Presence;
 
@@ -522,7 +521,10 @@ impl EffectDef for ClearGroundItems {
                 .filter(|entity| {
                     entity
                         .get::<Position>()
-                        .is_some_and(|at| at.pos.distance(center) <= within)
+                        .map(Position::stands)
+                        .is_some_and(|at| {
+                            at.storey == center.storey && at.pos.distance(center.pos) <= within
+                        })
                 })
                 .map(|entity| entity.id())
                 .collect();
@@ -624,13 +626,13 @@ fn bag_of(world: &World, owner: Entity, content: &Content) -> Result<Inventory, 
         .ok_or_else(|| LineText::from(messages::of(content).item.no_bag()))
 }
 
-type SpotEval = Box<dyn Fn(&World, &FlowCx) -> Option<(AreaId, Pos<Meters>)> + Send + Sync>;
+type SpotEval = Box<dyn Fn(&World, &FlowCx) -> Option<(AreaId, StoreyPos)> + Send + Sync>;
 
 fn spot<'c>(cx: &mut Compiler<'c>, at: Option<&'c Spot>) -> Result<SpotEval, ScriptFault> {
     Ok(match at {
         Some(Spot::Place(place)) => {
             let place = *place;
-            Box::new(move |_, _| Some((place.area, place.at)))
+            Box::new(move |_, _| Some((place.area, StoreyPos::new(place.at, place.storey))))
         }
         Some(Spot::Actor(actor)) => {
             let actor: Eval = cx.expr(actor, ValueType::Actor)?;
@@ -643,8 +645,11 @@ fn spot<'c>(cx: &mut Compiler<'c>, at: Option<&'c Spot>) -> Result<SpotEval, Scr
     })
 }
 
-fn standing(world: &World, who: Entity) -> Option<(AreaId, Pos<Meters>)> {
-    Some((world.get::<AreaTag>(who)?.area, position(world, who)?))
+fn standing(world: &World, who: Entity) -> Option<(AreaId, StoreyPos)> {
+    Some((
+        world.get::<AreaTag>(who)?.area,
+        movement::standing(world, who)?,
+    ))
 }
 
 fn drop_held(world: &mut World, actor: Entity, stack: ItemStack) -> Result<(), LineText> {

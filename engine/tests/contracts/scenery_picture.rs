@@ -79,10 +79,12 @@ const WALL: Pos<Meters> = Pos::new(10.0, 20.0);
 const SHOWN_WALL: Pos<Meters> = Pos::new(24.0, 20.0);
 const WALL_HALF: f64 = 5.0;
 const BEHIND: f64 = 4.0;
-/// How tall the one the camera follows stands, and how far past a wall's end they stand, clear
-/// of every line from the eye to them but within the clearing's reach.
+/// How tall the one the camera follows stands, how far they reach out from their middle line, and
+/// how far past a wall's end they stand, clear of every line from the eye to them but within the
+/// clearing's circle.
 const TALL: f32 = 1.8;
-const PAST_THE_END: f32 = 0.8;
+const GIRTH: f32 = 0.35;
+const PAST_THE_END: f32 = 0.3;
 /// Where a ledge that fades stands, the area's and one shown alone, with the one the camera
 /// follows on its middle: a wall `LEDGE_BACK` metres behind them, away from the eye, and a sill on
 /// the ground `LEDGE_SILL` metres before them, `LEDGE_WIDE` across. Its box holds the one followed,
@@ -96,6 +98,16 @@ const LEDGE_WIDE: f32 = 2.0;
 /// its middle, on a part of the field nothing else of the scene's way to the eye crosses.
 const DECK: Pos<Meters> = Pos::new(3.0, 27.0);
 const DECK_HIGH: f32 = 0.2;
+/// Where a deck that fades lies `LOFT_HIGH` over the field, as a balcony over a street, with the
+/// one the camera follows standing under its middle.
+const LOFT: Pos<Meters> = Pos::new(3.0, 10.0);
+const LOFT_HIGH: f32 = 3.0;
+/// Where a step that fades lies before the one the camera follows, toward the eye, `STEP_AHEAD`
+/// metres off their middle line and `STEP_HIGH` over the field, as the next step of a flight they
+/// climb.
+const STEP: Pos<Meters> = Pos::new(17.0, 27.0);
+const STEP_AHEAD: f32 = 1.0;
+const STEP_HIGH: f32 = 0.6;
 /// How tall the props stand: enough to span more than the impostor band on the picture, so each
 /// is drawn by its model in its material rather than by its impostor.
 const PROP_TALL: f32 = 12.0;
@@ -257,15 +269,16 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     );
 }
 
-/// A prop that fades clears out of the camera's way round the one it follows, as a tree the
-/// player walks behind does, alike whether the area stands it or it is shown alone, as a resource
-/// is: it drops its pixels where it stands between the eye and them, and everywhere else it shows
-/// whole. It clears as far round their body as the clearing reaches, whichever thing stands
-/// there: the end of a wall beside the way to whoever stands past it clears with the rest, as the
-/// rail of a balcony with its floor over whoever stands under it. What stands behind the one
-/// followed never clears, however near them it shows on the picture, as the trunk of a tree the
-/// player stands before under its crown, and neither does what lies under their feet, as the
-/// floor they stand on, before them as much as under them.
+/// A prop that fades clears out of the camera's way round the one it follows, as a wall the
+/// player walks behind does, alike whether the area stands it or it is shown alone: within a
+/// circle on the picture round the middle of their body, as wide as the clearing's radius where
+/// they stand, it drops its pixels wherever it stands before them, the same way off the middle
+/// whichever way the picture is read, and outside the circle it shows whole. It clears whatever
+/// stands there: the end of a wall beside the way to them clears with the rest, as a deck over
+/// whoever stands under it. What stands behind the one followed never clears, however near them
+/// it shows on the picture, as the wall of a room behind the player, and neither does what lies
+/// under their feet, as the floor they stand on, before them as much as under them, nor what lies
+/// level under their head, as the next step of a flight they climb.
 #[test]
 fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_elsewhere() {
     let gpu = crate::gpu::exclusive();
@@ -305,6 +318,7 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
     world.entity_mut(staged.camera).insert(WorldCamera);
 
     let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b && r > 60.0;
+    let radius = testkit::look().clearing.radius.0 as f32;
     // Past a wall's end, east or west, the wall standing beside the way to the one followed.
     let past_the_end = |wall: Pos<Meters>, side: f64| {
         Pos::new(
@@ -312,45 +326,63 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
             wall.y - BEHIND,
         )
     };
-    let reach = testkit::look().clearing.radius.0 as f32;
-    for (what, followed, in_the_way, hidden_side) in [
+    // A camera low over the field, which sees past the one followed to what stands behind them,
+    // and one as steep as a game's, which sees down past a deck to whoever stands under it.
+    let low = Vec3::new(0.0, 6.0, 20.0);
+    let steep = Vec3::new(0.0, 14.0, 10.0);
+    for (what, followed, floor, eye, seen) in [
         (
             "the area's wall",
             Pos::new(WALL.x, WALL.y - BEHIND),
-            Some(WALL),
-            None,
+            0.0,
+            low,
+            Seen::Round,
         ),
         (
             "the wall shown alone",
             Pos::new(SHOWN_WALL.x, SHOWN_WALL.y - BEHIND),
-            Some(SHOWN_WALL),
-            None,
+            0.0,
+            low,
+            Seen::Round,
         ),
         (
             "the area's wall, past its end",
             past_the_end(WALL, 1.0),
-            Some(WALL),
-            Some(-1.0),
+            0.0,
+            low,
+            Seen::PastTheEnd(-1.0),
         ),
         (
             "the wall shown alone, past its end",
             past_the_end(SHOWN_WALL, -1.0),
-            Some(SHOWN_WALL),
-            Some(1.0),
+            0.0,
+            low,
+            Seen::PastTheEnd(1.0),
         ),
-        ("the area's ledge", LEDGE, None, None),
-        ("the ledge shown alone", SHOWN_LEDGE, None, None),
+        (
+            "the deck over the one under it",
+            LOFT,
+            0.0,
+            steep,
+            Seen::Round,
+        ),
+        ("the area's ledge", LEDGE, 0.0, low, Seen::Behind),
+        ("the ledge shown alone", SHOWN_LEDGE, 0.0, low, Seen::Behind),
+        ("the deck stood on", DECK, DECK_HIGH, low, Seen::Underfoot),
+        ("the step climbed to", STEP, 0.0, steep, Seen::Climbed),
     ] {
-        let mut rig = CameraRig::new(testkit::look().camera);
-        rig.look_at(&ORIGIN, followed, Meters(1.0));
-        let target = rig.followed();
-        let foot = ORIGIN.world_point(followed, Meters(0.0));
-        let body = hidden_side.map(|_| BodySpan {
+        let foot = ORIGIN.world_point(followed, Meters(f64::from(floor)));
+        let body = BodySpan {
             foot,
             top: foot + Vec3::Y * TALL,
-        });
+            girth: GIRTH,
+        };
+        let middle = (body.foot + body.top) / 2.0;
+        let mut rig = CameraRig::new(testkit::look().camera);
+        rig.look_at(&ORIGIN, followed, Meters(f64::from(floor + TALL / 2.0)));
+        let target = rig.followed();
         rig.cut_to(Shot {
-            eye: target + Vec3::new(0.0, 6.0, 20.0),
+            eye: target + eye,
             target,
         });
         let world = staged.app.world_mut();
@@ -358,7 +390,7 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
             .entity_mut(staged.camera)
             .insert((rig.transform(), camera::lens(rig.framing().fov, SIDE, SIDE)));
         world.insert_resource(rig);
-        world.insert_resource(FollowedBody(body));
+        world.insert_resource(FollowedBody(Some(body)));
         let begun = Instant::now();
         assert!(
             settle(&mut staged.app, Duration::from_secs(120), |app| {
@@ -372,86 +404,87 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
             .resource::<Clearing>()
             .0
             .expect("a clearing round the one the camera follows");
-        let middle = body.map_or(target, |body| (body.foot + body.top) / 2.0);
         assert_eq!(aim.target, middle, "the clearing is round the one followed");
         let picture = staged.shoot();
-        let shown = |at: Vec2| {
-            let (x, y) = (at.x as u32, at.y as u32);
-            picture.at(x, y)
+        let center = picture.pixel(middle);
+        let across = picture.pixel(middle + Vec3::X * radius).distance(center);
+        let shown = |share: f32, way: Vec2| {
+            let at = center + way.normalize() * across * share;
+            picture.at(at.x as u32, at.y as u32)
         };
-        if let Some(side) = hidden_side {
-            let near = picture.pixel(target + Vec3::X * side * (PAST_THE_END + 0.3));
-            assert!(
-                !red(shown(near)),
-                "{what} drops its pixels as near the one followed as anything in their way: {:?}",
-                shown(near)
-            );
-            assert!(
-                red(shown(
-                    picture.pixel(target + Vec3::X * side * (reach + 1.0))
-                )),
-                "off the way to the one followed, {what} shows whole"
-            );
-            continue;
-        }
-        let focus = picture.pixel(target);
-        let Some(wall) = in_the_way else {
-            assert!(
-                red(shown(focus)),
+        match seen {
+            Seen::Round => {
+                for way in [
+                    Vec2::X,
+                    Vec2::NEG_X,
+                    Vec2::NEG_Y,
+                    Vec2::new(1.0, -1.0),
+                    Vec2::new(-1.0, -1.0),
+                ] {
+                    assert!(
+                        !red(shown(0.4, way)),
+                        "before the one followed, {what} drops its pixels {way} of them, as far \
+                         off them every way: {:?}",
+                        shown(0.4, way)
+                    );
+                    assert!(
+                        red(shown(1.3, way)),
+                        "out of the circle round the one followed, {what} shows whole {way} of \
+                         them: {:?}",
+                        shown(1.3, way)
+                    );
+                }
+            }
+            Seen::PastTheEnd(side) => {
+                let way = Vec2::X * side;
+                assert!(
+                    !red(shown(0.5, way)),
+                    "{what} drops its pixels as near the one followed as anything before them: \
+                     {:?}",
+                    shown(0.5, way)
+                );
+                assert!(
+                    red(shown(1.4, way)),
+                    "out of the circle round the one followed, {what} shows whole: {:?}",
+                    shown(1.4, way)
+                );
+            }
+            Seen::Behind => assert!(
+                red(picture.around(middle, 1)),
                 "{what}, behind the one followed, shows whole round them: {:?}",
-                shown(focus)
-            );
-            continue;
-        };
-        assert!(
-            !red(shown(focus)),
-            "before the one followed, {what} drops its pixels: {:?}",
-            shown(focus)
-        );
-        let aside = ORIGIN.world_point(Pos::new(wall.x - WALL_HALF + 1.0, wall.y), Meters(4.0));
-        assert!(
-            (aside - target).x.abs() > testkit::look().clearing.radius.0 as f32,
-            "the wall's far end stands off the way to the one followed"
-        );
-        assert!(
-            red(picture.around(aside, 1)),
-            "off the way to the one followed, {what} shows whole: {:?}",
-            picture.around(aside, 1)
-        );
+                picture.around(middle, 1)
+            ),
+            Seen::Underfoot => {
+                for before in [0.5, 1.5] {
+                    let deck = picture.around(foot + Vec3::Z * before, 1);
+                    assert!(
+                        red(deck),
+                        "{what} shows whole {before} m before the feet of the one on it: {deck:?}"
+                    );
+                }
+            }
+            Seen::Climbed => {
+                let tread = picture.around(foot + Vec3::new(0.0, STEP_HIGH, STEP_AHEAD), 1);
+                assert!(
+                    red(tread),
+                    "{what}, level before the one followed, shows whole: {tread:?}"
+                );
+            }
+        }
     }
+}
 
-    let foot = ORIGIN.world_point(DECK, Meters(f64::from(DECK_HIGH)));
-    let mut rig = CameraRig::new(testkit::look().camera);
-    rig.look_at(&ORIGIN, DECK, Meters(f64::from(DECK_HIGH) + 1.0));
-    let target = rig.followed();
-    rig.cut_to(Shot {
-        eye: target + Vec3::new(0.0, 6.0, 20.0),
-        target,
-    });
-    let world = staged.app.world_mut();
-    world
-        .entity_mut(staged.camera)
-        .insert((rig.transform(), camera::lens(rig.framing().fov, SIDE, SIDE)));
-    world.insert_resource(rig);
-    world.insert_resource(FollowedBody(Some(BodySpan {
-        foot,
-        top: foot + Vec3::Y * TALL,
-    })));
-    let begun = Instant::now();
-    assert!(
-        settle(&mut staged.app, Duration::from_secs(120), |app| {
-            !world::readying(app.world_mut()) && begun.elapsed() > Duration::from_secs(1)
-        }),
-        "the deck has had time to clear"
-    );
-    let picture = staged.shoot();
-    for before in [0.5, 1.5] {
-        let deck = picture.around(foot + Vec3::Z * before, 1);
-        assert!(
-            red(deck),
-            "the deck shows whole {before} m before the feet of the one standing on it: {deck:?}"
-        );
-    }
+/// How a scene of [`walls`] shows round the one the camera follows: a prop before them cleared
+/// in a circle round them; the end of a wall beside the way to them cleared on the side, east or
+/// west, the wall reaches out toward them on the picture; a prop behind them, whole; a floor
+/// they stand on, whole before their feet; and a step before them, whole.
+#[derive(Clone, Copy)]
+enum Seen {
+    Round,
+    PastTheEnd(f32),
+    Behind,
+    Underfoot,
+    Climbed,
 }
 
 /// The field standing whole before a camera whose picture is read back: the app, kept so what
@@ -1359,6 +1392,24 @@ fn walls() -> Game {
             box_glb(Vec3::new(8.0, DECK_HIGH, 8.0), "paint", [1.0, 0.0, 0.0, 1.0]),
             json!({ "footprint": { "type": "none" }, "fade": true }),
         )
+        .prop_of(
+            "step",
+            boxes_glb(
+                &[(Vec3::Z * STEP_AHEAD, Vec3::new(4.0, STEP_HIGH, 1.0))],
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
+        .prop_of(
+            "loft",
+            boxes_glb(
+                &[(Vec3::Y * LOFT_HIGH, Vec3::new(8.0, DECK_HIGH, 8.0))],
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
         .area(
             "field",
             &Map::of(&rows),
@@ -1366,6 +1417,8 @@ fn walls() -> Game {
                 { "type": "prop", "prop": path("prop", "wall"), "at": { "x": WALL.x, "y": WALL.y } },
                 { "type": "prop", "prop": path("prop", "ledge"), "at": { "x": LEDGE.x, "y": LEDGE.y } },
                 { "type": "prop", "prop": path("prop", "deck"), "at": { "x": DECK.x, "y": DECK.y } },
+                { "type": "prop", "prop": path("prop", "loft"), "at": { "x": LOFT.x, "y": LOFT.y } },
+                { "type": "prop", "prop": path("prop", "step"), "at": { "x": STEP.x, "y": STEP.y } },
             ]),
         )
         .hero("field", 2.0, 2.0)

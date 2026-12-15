@@ -177,6 +177,7 @@ fn track_player(world: &mut World) {
     let body = capsule.map(|capsule| BodySpan {
         foot: drawn,
         top: drawn + Vec3::Y * capsule.height.0 as f32,
+        girth: capsule.radius.0 as f32,
     });
     world
         .resource_mut::<FollowedBody>()

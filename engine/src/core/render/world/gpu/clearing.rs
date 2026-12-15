@@ -1,7 +1,7 @@
 //! Where this frame's props clear away for hiding the camera's subject, as the culling kernel and
-//! the props' pixels read it: whom the camera follows, how far a fade moves this frame, and how far
-//! round the subject a prop's surface in the way of it clears. A model shown alone clears by the
-//! same rule, as far as its [`ClearedAway`] says.
+//! the props' pixels read it: whom the camera follows, how far round them on the picture what
+//! stands before them clears, and how far the top of the building they stand in lifts off this
+//! frame. A model shown alone clears by the same rule, as its [`ClearedAway`] says.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::prelude::*;
@@ -34,38 +34,42 @@ pub struct FramedWhole(pub Option<BodySpan>);
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct FollowedBody(pub Option<BodySpan>);
 
-/// A body upright from its `foot` to its `top`.
+/// A body upright from its `foot` to its `top`, reaching `girth` out from the line between.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodySpan {
     pub foot: Vec3,
     pub top: Vec3,
+    pub girth: f32,
 }
 
 /// How what hides the camera's subject clears away.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ClearingLook {
-    /// How long a fade takes, out or back.
+    /// How long what the picture takes away of a building takes to fade out, or back in: its
+    /// top as the subject goes in, and whoever steps where the picture doesn't show.
     pub fades: Seconds,
-    /// How far round the subject a fading thing in the way of it is cleared: wherever the eye's
-    /// sight past it comes this near the subject.
+    /// How far round the subject a fading thing standing before them clears: a circle on the
+    /// picture as wide as this where the subject stands.
     pub radius: Meters,
 }
 
-/// What the frame clears, as `camera` sees it: what comes between its eye and the subject, the
-/// subject's middle `target` and how far it reaches up and down from there `span`; for a body
-/// framed whole, `everything` in the way, whether its prop fades or not; and
-/// of the building the subject stands `inside`, all that lies over the storey the subject is on.
+/// What the frame clears, as `camera` sees it: what stands before the subject, the subject's
+/// middle `target`, how far it reaches up and down from there `span` and out from its middle
+/// line `girth`; for a body framed whole, `everything` before it, whether its prop fades or not;
+/// and of the building the subject stands `inside`, all that lies over the storey the subject is
+/// on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClearingAim {
     pub camera: Entity,
     pub target: Vec3,
     pub span: Vec3,
+    pub girth: f32,
     pub everything: bool,
     pub inside: Housed,
-    /// How far a fade moves this frame, as a share of the way from whole to cleared.
+    /// How far a lift moves this frame, as a share of the way from whole to gone.
     pub step: f32,
-    /// How far round the subject a surface in the way of it clears.
+    /// How far round the subject what stands before it clears.
     pub radius: Meters,
 }
 
@@ -88,9 +92,13 @@ pub(crate) fn aim_clearing(
         let window = window.single().ok()?;
         let camera = camera.single().ok()?;
         let body = framed.0.or(followed.0);
-        let (target, span) = match body {
-            Some(body) => ((body.foot + body.top) / 2.0, (body.top - body.foot) / 2.0),
-            None => (rig.followed(), Vec3::ZERO),
+        let (target, span, girth) = match body {
+            Some(body) => (
+                (body.foot + body.top) / 2.0,
+                (body.top - body.foot) / 2.0,
+                body.girth,
+            ),
+            None => (rig.followed(), Vec3::ZERO, 0.0),
         };
         let view = rig.view(Vec2::new(
             window.resolution.width(),
@@ -101,6 +109,7 @@ pub(crate) fn aim_clearing(
             camera,
             target,
             span,
+            girth,
             everything: framed.0.is_some(),
             inside: shown.housed(),
             step: time.delta_secs() / look.clearing.fades.0.max(f32::EPSILON),
@@ -110,26 +119,18 @@ pub(crate) fn aim_clearing(
     clearing.set_if_neq(Clearing(aimed));
 }
 
-/// How far a model shown alone in the camera's way has cleared, as the kernel clears the props an
-/// area stands: how much shows of what of it is in the subject's way, from 1 whole to 0 cleared,
-/// and whether its box holds the eye, which leaves it out of the picture whole.
-#[derive(Component, Clone, Copy, Debug, PartialEq)]
+/// How a model shown alone clears out of the camera's way, as the kernel clears the props an
+/// area stands: whether what of it stands before the subject clears, and whether its box holds
+/// the eye, which leaves it out of the picture whole.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClearedAway {
-    pub shown: f32,
+    pub clears: bool,
     pub holds_the_eye: bool,
 }
 
-impl Default for ClearedAway {
-    fn default() -> Self {
-        ClearedAway {
-            shown: 1.0,
-            holds_the_eye: false,
-        }
-    }
-}
-
 /// The frame's clearing as the world's materials read it: the camera's subject from its foot to its
-/// top, and how far round it a thing in the way of it clears, no way at all without a clearing.
+/// top, how far round it what stands before it clears and how far it reaches out, no way at all
+/// without a clearing.
 pub const CLEARING_BUFFER: Handle<ShaderBuffer> = Handle::Uuid(
     bevy::asset::uuid::Uuid::from_u128(0x5e1f_ace0_0000_4000_8000_0000_0000_010a),
     std::marker::PhantomData,
@@ -153,12 +154,13 @@ pub(crate) fn lay_clearing(clearing: Res<Clearing>, mut buffers: ResMut<Assets<S
 }
 
 /// The clearing as the shaders read it, a `Clearing` of `clearing.wesl`: the subject's foot and
-/// how far round it clears, then its top.
+/// how far round it clears, then its top and how far it reaches out.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 pub(crate) struct ClearingUniform {
     foot: Vec3,
     radius: f32,
     top: Vec3,
+    girth: f32,
 }
 
 impl ClearingUniform {
@@ -169,6 +171,7 @@ impl ClearingUniform {
                 foot: aim.target - aim.span,
                 radius: aim.radius.0 as f32,
                 top: aim.target + aim.span,
+                girth: aim.girth,
             })
     }
 }

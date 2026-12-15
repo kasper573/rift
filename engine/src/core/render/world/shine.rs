@@ -103,12 +103,12 @@ pub const SHINE_BUFFER: Handle<ShaderBuffer> = Handle::Uuid(
     std::marker::PhantomData,
 );
 
-/// How a mesh's tag is laid out: its low bits how many of 255 pixels it drops for fading, the bits
-/// over them how many it drops round the camera's subject for clearing out of its way, a bit
-/// for being left out of the camera's picture whole, and the bits over all those its look's slot.
-const CLEARED_SHIFT: u32 = 8;
-const LEFT_OUT: u32 = 1 << 16;
-const LOOK_SHIFT: u32 = 17;
+/// How a mesh's tag is laid out: its low bits how many of 255 pixels it drops for fading, a bit for
+/// clearing where it hides the camera's subject, a bit for being left out of the camera's picture
+/// whole, and the bits over all those its look's slot.
+const CLEARS: u32 = 1 << 8;
+const LEFT_OUT: u32 = 1 << 9;
+const LOOK_SHIFT: u32 = 10;
 
 pub(super) fn install(app: &mut App) {
     let mut buffers = app.world_mut().resource_mut::<Assets<ShaderBuffer>>();
@@ -118,9 +118,9 @@ pub(super) fn install(app: &mut App) {
         .expect("a uuid asset id never goes stale");
 }
 
-/// Tags every mesh under a fading, clearing or shining thing with how much of it to drop, how
-/// much to drop round the camera's subject, whether it is left out of the camera's picture and the
-/// slot of the look it wears, those its scene spawns among them meanwhile, and lays the looks in
+/// Tags every mesh under a fading, clearing or shining thing with how much of it to drop, whether
+/// it clears where it hides the camera's subject, whether it is left out of the camera's picture
+/// and the slot of the look it wears, those its scene spawns among them meanwhile, and lays the looks in
 /// the buffer. A mesh takes each from the nearest thing it is drawn with that says it: its own
 /// tree's, or for a piece another thing holds, its holder's. A mesh under a thing that stopped
 /// shining loses its look. A lid over the liquid keeps its tag for the liquid's level.
@@ -206,7 +206,7 @@ pub(super) fn tag(
                 .find_map(|(at, held)| slots.get(&at).map(|&slot| slot + u32::from(held)))
                 .unwrap_or(0);
             let wanted = dropped(shown)
-                | dropped(cleared.shown) << CLEARED_SHIFT
+                | if cleared.clears { CLEARS } else { 0 }
                 | if cleared.holds_the_eye { LEFT_OUT } else { 0 }
                 | slot << LOOK_SHIFT;
             if tagged.map_or(0, |tag| tag.value) != wanted {

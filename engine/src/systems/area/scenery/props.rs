@@ -2,7 +2,7 @@
 //! prop's model the game's shaders draw.
 
 use bevy::prelude::*;
-use bevy::shape::{Aabb3d, RayCast3d};
+use bevy::shape::Aabb3d;
 use bevy::world_serialization::WorldAssetRoot;
 
 use super::SkyLit;
@@ -18,7 +18,7 @@ use crate::core::render::world::material::{
     LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture,
 };
 use crate::core::render::world::opacity::Opacity;
-use crate::core::render::{RenderOrigin, ShownStoreys};
+use crate::core::render::{Look, RenderOrigin, ShownStoreys};
 use crate::core::units::Meters;
 use crate::core::vfx::render::{self as vfx_render, DrawnElsewhere, SiteExtent};
 use crate::core::vfx::standing::StandingVfx;
@@ -83,11 +83,11 @@ pub(super) fn show_props(world: &mut World) {
     }
 }
 
-/// Moves every model shown alone whose prop fades a step toward cleared while it stands in the way
-/// of the clearing camera's view of its subject, and back toward whole once it doesn't, by the
-/// rule the culling kernel clears the props an area stands by: round the subject, or left out
-/// whole while its box holds the eye. While the camera frames a body whole, every model in the way
-/// of any of it clears, unless its box holds the eye or the body. What nothing clears shows whole.
+/// Tells every model shown alone whether it clears where it hides the clearing camera's subject,
+/// by the rule the culling kernel clears the props an area stands by: one whose prop fades clears
+/// round the subject, or is left out whole while its box holds the eye. While the camera frames a
+/// body whole, every model clears, unless its box holds the eye or the body. What nothing clears
+/// shows whole.
 pub(super) fn clear_in_the_way(
     clearing: Res<Clearing>,
     content: Option<Res<Content>>,
@@ -104,7 +104,7 @@ pub(super) fn clear_in_the_way(
         let now = aimed
             .as_ref()
             .map_or_else(ClearedAway::default, |(aim, eye, content)| {
-                cleared(aim, *eye, content, prop.0, at, was)
+                cleared(aim, *eye, content, prop.0, at)
             });
         if now != was {
             commands.entity(entity).try_insert(now);
@@ -300,33 +300,39 @@ pub(super) fn play_by_sky(now: Res<SkyNow>, mut shown: Query<(&SkyEffects, &mut 
     }
 }
 
-/// Shows nothing of what stands in a building over the storey the viewer inside it is on, as
-/// the picture leaves out the storey it stands on. A light that follows the sky is dimmed by
-/// what lets it shine.
+/// Fades out what stands in a building over the storey the viewer inside it is on, as the
+/// picture lifts off the storeys over it, and back in once the viewer is no longer under it, as
+/// fast as the clearing's look says. A light that follows the sky is dimmed by what lets it shine.
 pub(super) fn lift_housed(
     shown: Res<ShownStoreys>,
+    time: Res<Time>,
+    look: Option<Res<Look>>,
     housed: Query<(Entity, &Housed, Option<&Opacity>), Without<SkyLit>>,
     mut commands: Commands,
 ) {
     let inside = shown.housed();
+    let step = look.map_or(1.0, |look| {
+        time.delta_secs() / look.clearing.fades.0.max(f32::EPSILON)
+    });
     for (entity, housed, opacity) in &housed {
         let wanted = if housed.lifted_from(inside) { 0.0 } else { 1.0 };
-        if opacity.map_or(1.0, |opacity| opacity.0) != wanted {
-            commands.entity(entity).try_insert(Opacity(wanted));
+        let was = opacity.map_or(1.0, |opacity| opacity.0);
+        if was != wanted {
+            let now = was + (wanted - was).clamp(-step, step);
+            commands.entity(entity).try_insert(Opacity(now));
         }
     }
 }
 
-/// How far a model of `prop` standing `at` has cleared this frame, having cleared `was` far: a
-/// step toward cleared while the way from the eye to the subject's foot, middle or top passes
-/// through its box or as near it as the subject reaches round.
+/// How a model of `prop` standing `at` clears: where its prop fades, round the subject, or left
+/// out whole while its box holds the eye; while the camera frames a body whole, round the subject
+/// whether its prop fades or not, unless its box holds the eye or the body.
 fn cleared(
     aim: &ClearingAim,
     eye: Vec3,
     content: &Content,
     prop: PropId,
     at: &GlobalTransform,
-    was: ClearedAway,
 ) -> ClearedAway {
     let def = prop.get(content);
     let info = content.built::<GltfInfos>().0.get(def.model.as_str());
@@ -339,39 +345,17 @@ fn cleared(
     };
     let local = at.affine().inverse();
     let eye = local.transform_point3(eye);
-    let subject = [aim.target - aim.span, aim.target, aim.target + aim.span]
-        .map(|point| local.transform_point3(point));
     let within = |point: Vec3| Vec3::from(bounds.closest_point(point)) == point;
-    if def.fade && within(eye) {
+    if def.fade {
         return ClearedAway {
-            holds_the_eye: true,
-            ..was
+            clears: true,
+            holds_the_eye: within(eye),
         };
     }
-    let reach = Vec3A::splat(aim.radius.0 as f32 / at.scale().max_element());
-    let near = Aabb3d {
-        min: bounds.min - reach,
-        max: bounds.max + reach,
-    };
-    let in_the_way = subject.iter().any(|&to| crosses(eye, to, near));
-    let holds = within(eye) || subject.iter().any(|&point| within(point));
-    let wanted = if in_the_way && (def.fade || !holds) {
-        0.0
-    } else {
-        1.0
-    };
+    let subject = [aim.target - aim.span, aim.target, aim.target + aim.span]
+        .map(|point| local.transform_point3(point));
     ClearedAway {
-        shown: was.shown + (wanted - was.shown).clamp(-aim.step, aim.step),
+        clears: !(within(eye) || subject.iter().any(|&point| within(point))),
         holds_the_eye: false,
     }
-}
-
-/// Whether the way from `from` to `to` passes through `bounds`.
-fn crosses(from: Vec3, to: Vec3, bounds: Aabb3d) -> bool {
-    let way = to - from;
-    Dir3::new(way).is_ok_and(|toward| {
-        RayCast3d::new(from, toward, way.length())
-            .aabb_intersection_at(&bounds)
-            .is_some()
-    })
 }

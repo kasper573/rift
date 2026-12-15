@@ -4,12 +4,11 @@ use bevy_ecs::message::{Message, MessageCursor, Messages};
 use bevy_ecs::prelude::*;
 
 use super::Died;
-use crate::core::math::Pos;
 use crate::core::time;
-use crate::core::units::Meters;
+use crate::core::units::StoreyPos;
 use crate::systems::GameSettings;
 use crate::systems::item::Reservation;
-use crate::systems::movement::position;
+use crate::systems::movement::{position, standing};
 use crate::systems::npc::{Npc, NpcId};
 use crate::systems::party;
 use crate::systems::player::{ClientId, Players};
@@ -18,7 +17,7 @@ use crate::systems::player::{ClientId, Players};
 pub struct KillCredited {
     pub npc: NpcId,
     /// Where the npc fell.
-    pub at: Pos<Meters>,
+    pub at: StoreyPos,
     /// Who the kill counts for: whoever made it, and each member of their party who shares in
     /// it, in a message of their own.
     pub credited: Entity,
@@ -56,7 +55,7 @@ pub fn credit(world: &mut World, mut deaths: Local<MessageCursor<Died>>) {
         let Some(npc) = world.get::<Npc>(died.entity).map(|npc| npc.def) else {
             continue;
         };
-        let Some(at) = position(world, died.entity) else {
+        let Some(at) = standing(world, died.entity) else {
             continue;
         };
         for credited in sharers(world, died.entity) {
