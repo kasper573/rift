@@ -38,7 +38,7 @@ pub use building::{
     SpacedOpenings, StoodBuilding, StoreySight, TimedDoor,
 };
 pub use canopy::Roof;
-pub use climb::{Climb, LaidClimb, lead as climb_lead};
+pub use climb::{Climb, LaidClimb, clear_of_wall, lead as climb_lead};
 pub use floor::Floor;
 pub use laid::{LaidFault, LaidOn, LaidProp, LaidShape, LaidWork};
 pub use mesh::{BuiltModel, BuiltPart};
@@ -72,7 +72,7 @@ pub fn climbed_moves<'a>(climbs: impl IntoIterator<Item = &'a ClimbDef>) -> BTre
     climbs
         .into_iter()
         .filter_map(|climb| match &climb.gait {
-            ClimbGait::Climbed { cue } => Some(cue.clone()),
+            ClimbGait::Climbed { cue, .. } => Some(cue.clone()),
             ClimbGait::Walked => None,
         })
         .collect()
@@ -83,7 +83,7 @@ fn check_climbs(loading: &mut Loading) {
     let content = loading.content();
     let declared = content.built::<Declared>();
     for (id, climb) in loading.rows::<ClimbDef>(&content) {
-        if let ClimbGait::Climbed { cue } = &climb.gait
+        if let ClimbGait::Climbed { cue, .. } = &climb.gait
             && !declared.moves.contains(cue)
         {
             loading.row_error(
@@ -525,25 +525,26 @@ impl NamedContent for FloorDef {
     }
 }
 
-/// A way up: what it is to go up it, the share of one's pace kept on it, and what it looks like.
+/// A way up: what it is to go up it and what it looks like.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClimbDef {
     pub name: String,
     pub gait: ClimbGait,
-    pub pace: f32,
     pub look: ClimbLook,
 }
 
 /// How a climb is gone up.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClimbGait {
-    /// Walked, as stairs are: whoever is on it does as they would on a floor.
+    /// Walked, as stairs are: whoever is on it does as they would on a floor, at their pace
+    /// over the ground.
     Walked,
     /// Climbed, as a ladder, a rope and a vine are: whoever is on it makes its `cue` over and
-    /// over and does nothing else until they step off, and nobody takes it mounted.
-    Climbed { cue: MoveName },
+    /// over and does nothing else until they step off, keeping `pace`, a share of their pace,
+    /// along its rise, and nobody takes it mounted.
+    Climbed { cue: MoveName, pace: f32 },
 }
 
 /// What a climb looks like.
@@ -574,6 +575,14 @@ impl ClimbDef {
         self.gait == ClimbGait::Walked
     }
 
+    /// The share of one's pace kept along its rise where it is climbed, none where it is walked.
+    pub fn climbed_pace(&self) -> Option<f32> {
+        match self.gait {
+            ClimbGait::Walked => None,
+            ClimbGait::Climbed { pace, .. } => Some(pace),
+        }
+    }
+
     /// How wide it is.
     pub fn width(&self) -> Meters {
         match self.look {
@@ -597,7 +606,6 @@ impl ContentFile for ClimbDef {
         Ok(ClimbDef {
             name: near.name(),
             gait: ClimbGait::Walked,
-            pace: 0.8,
             look: ClimbLook::Steps {
                 material: near.file()?,
                 tile: Meters(2.0),
@@ -610,7 +618,9 @@ impl ContentFile for ClimbDef {
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
-        cx.above_up_to("/pace", self.pace, 0.0, 1.0, "of one's pace");
+        if let ClimbGait::Climbed { pace, .. } = self.gait {
+            cx.above_up_to("/gait/pace", pace, 0.0, 1.0, "of one's pace");
+        }
         match &self.look {
             ClimbLook::Steps {
                 tile, rise, going, ..

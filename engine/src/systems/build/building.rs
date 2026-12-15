@@ -693,25 +693,28 @@ impl Building {
                 let Some(laid) = planned.iter().find(|laid| laid.index == index) else {
                     continue;
                 };
-                let rooms = |storey: usize| -> Vec<Vec<DVec2>> {
+                let rooms = |storey: usize| -> &[BuildingRoom] {
                     self.storeys
                         .get(storey)
-                        .into_iter()
-                        .flat_map(|storey| &storey.rooms)
-                        .map(BuildingRoom::corners)
-                        .collect()
+                        .map_or(&[], |storey| storey.rooms.as_slice())
                 };
+                let stands = |storey: usize, room: &BuildingRoom, at: DVec2| {
+                    room.stood_clear(at, climb::clear_of_wall(content, plan.wall(storey).thick).0)
+                };
+                let foot = laid.foot - laid.way * lead;
                 // A corner of the flight on a wall's line lies in its room all the same.
-                let within = |room: &Vec<DVec2>| {
-                    outline::holds(room, laid.foot - laid.way * lead)
+                let within = |room: &BuildingRoom| {
+                    stands(storey, room, foot)
                         && laid.footprint().iter().all(|corner| {
-                            outline::holds(room, *corner + (laid.middle() - *corner) * PROBE)
+                            let corner = *corner + (laid.middle() - *corner) * PROBE;
+                            outline::holds(&room.corners(), corner)
                         })
                 };
-                let (below, above) = (rooms(storey), rooms(storey + 1));
                 let top = laid.foot + laid.way * (laid.run + lead);
-                let fits =
-                    below.iter().any(within) && above.iter().any(|room| outline::holds(room, top));
+                let fits = rooms(storey).iter().any(within)
+                    && rooms(storey + 1)
+                        .iter()
+                        .any(|room| stands(storey + 1, room, top));
                 if !fits {
                     cx.error(
                         at,
@@ -720,7 +723,8 @@ impl Building {
                             "{:.2} m long and {:.2} m wide, with {lead:.2} m to stand at each end",
                             laid.run, laid.width
                         ),
-                        "a flight inside the rooms of its storey that comes up inside a room above",
+                        "a flight inside the rooms of its storey that comes up inside a room \
+                         above, with room at its foot and its top to stand clear of the walls",
                     );
                 }
             }
@@ -1328,6 +1332,17 @@ impl BuildingRoom {
     /// The room's corners in the building's own metres.
     pub(super) fn corners(&self) -> Vec<DVec2> {
         self.outline.iter().map(|corner| corner.meters()).collect()
+    }
+
+    /// Whether a body stands at `at` inside the room, its middle at least `clear` from the
+    /// line of every wall round it: its sides that stand open have none.
+    pub(super) fn stood_clear(&self, at: DVec2, clear: f64) -> bool {
+        let corners = self.corners();
+        outline::holds(&corners, at)
+            && outline::edges(&corners)
+                .enumerate()
+                .filter(|(side, _)| !self.open.contains(&(*side as u16)))
+                .all(|(_, (from, to))| outline::distance_to_edge(at, from, to) >= clear)
     }
 
     /// The ends of the side that runs from the `side`th corner.

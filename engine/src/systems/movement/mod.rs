@@ -30,10 +30,11 @@ use crate::core::math::{Offset, Pos};
 use crate::core::par;
 use crate::core::render::Pointed;
 use crate::core::tick::{Cached, Planner};
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, MetersPerSec, Millimeters, Radians, Seconds, Storey};
 use crate::systems::actor::{Action, Actor, ActorModel, appearance, held, set_facing};
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{Area, AreaWalk, FoundWay, Goer, StoreyPos};
+use crate::systems::area::{Area, AreaWalk, FoundWay, Goer};
 use crate::systems::build::ClimbId;
 use crate::systems::mount::{self, Travels};
 use crate::systems::npc::Npc;
@@ -412,12 +413,13 @@ fn settle_climb(world: &mut World, entity: Entity) {
     }
 }
 
-/// Puts the actor on a spot close by on the storey it stands on, as onto a mount or off it: it
-/// is there at once, and its player's view stays on the surroundings it stood in.
-pub fn hop(world: &mut World, entity: Entity, pos: Pos<Meters>) {
+/// Puts the actor on a spot close by, as onto a mount or off it, or off a balcony: it is there
+/// at once, and its player's view stays on the surroundings it stood in.
+pub fn hop(world: &mut World, entity: Entity, to: StoreyPos) {
     world.entity_mut(entity).remove::<(MoveTarget, Path)>();
     if let Some(mut position) = world.get_mut::<Position>(entity) {
-        position.pos = pos;
+        position.pos = to.pos;
+        position.storey = to.storey;
         position.hops = position.hops.next();
         let to = position.stands();
         spots::claim(world, entity, to);

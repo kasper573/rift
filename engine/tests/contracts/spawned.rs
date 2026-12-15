@@ -137,7 +137,7 @@ fn pitched(sim: &mut Sim, player: Entity, pitch: skill::SkillId, at: Pos<Meters>
         conn,
         UseSkillRequest {
             skill: pitch,
-            aim: CastAim::Point(at),
+            aim: CastAim::Point(at.into()),
         },
     );
     assert!(

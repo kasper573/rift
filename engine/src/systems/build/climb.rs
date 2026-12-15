@@ -53,6 +53,13 @@ pub fn lead(content: &Content) -> Meters {
     Meters(radius + 2.0 * CELL.0)
 }
 
+/// How far inside a room's line a body keeps its middle from a building's wall `thick` thick,
+/// which stands within that line: clear of the wall's inner face by its radius.
+pub fn clear_of_wall(content: &Content, thick: Meters) -> Meters {
+    let radius = Bodies::of(content).map_or(0.0, |bodies| bodies.radius.0);
+    Meters(thick.0 + radius)
+}
+
 impl Climb {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         cx.range(

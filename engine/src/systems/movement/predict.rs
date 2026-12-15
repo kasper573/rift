@@ -5,10 +5,11 @@ use crate::core::content::Content;
 use crate::core::interpolate::{Jumps, Predicted};
 use crate::core::math::Offset;
 use crate::core::text::LineText;
+use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::render::RenderActor;
 use crate::systems::actor::{Action, Actor};
-use crate::systems::area::{Area, Goer, StoreyPos};
+use crate::systems::area::{Area, Goer};
 use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{
     HeardMove, MoveRequest, MoveSeq, MoveTarget, Path, Position, RenderPosition, WalkLimits,

@@ -119,7 +119,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
         (Pos::new(8.0, 6.0), "No water deep enough within reach"),
         (FAR_OUT, "That spot is too far away"),
     ] {
-        cast(&mut server, 1, "call_boat", CastAim::Point(spot));
+        cast(&mut server, 1, "call_boat", CastAim::Point(spot.into()));
         assert_eq!(
             (
                 seat(&server, wren),
@@ -134,7 +134,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
         placed.expect("placed").jumps
     };
     let ashore_jumps = jumps(&server);
-    cast(&mut server, 1, "call_boat", CastAim::Point(OFFSHORE));
+    cast(&mut server, 1, "call_boat", CastAim::Point(OFFSHORE.into()));
     assert_eq!(
         (seat(&server, wren), at(&server, wren), jumps(&server)),
         (Some("boat"), OFFSHORE, ashore_jumps),
@@ -161,7 +161,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
         &mut server,
         1,
         "call_boat",
-        CastAim::Point(Pos::new(3.0, 8.0)),
+        CastAim::Point(Pos::new(3.0, 8.0).into()),
     );
     assert_eq!(
         (
@@ -176,7 +176,7 @@ fn a_mount_goes_where_its_kind_travels_and_is_left_through_what_called_it() {
     );
     let ashore = Pos::new(12.5, 6.0);
     let afloat_jumps = jumps(&server);
-    cast(&mut server, 1, "call_boat", CastAim::Point(ashore));
+    cast(&mut server, 1, "call_boat", CastAim::Point(ashore.into()));
     assert_eq!(
         (seat(&server, wren), at(&server, wren), jumps(&server)),
         (None, ashore, afloat_jumps),
@@ -260,14 +260,14 @@ fn a_mount_is_refused_before_anything_is_spent() {
         &mut server,
         1,
         "call_raft",
-        CastAim::Point(Pos::new(8.0, 6.0)),
+        CastAim::Point(Pos::new(8.0, 6.0).into()),
     );
     assert_eq!(
         (seat(&server, wren), server.village.count(wren, "raft")),
         (None, 1),
         "a single-use mount refused is not used up"
     );
-    cast(&mut server, 1, "call_raft", CastAim::Point(OFFSHORE));
+    cast(&mut server, 1, "call_raft", CastAim::Point(OFFSHORE.into()));
     assert_eq!(
         (seat(&server, wren), server.village.count(wren, "raft")),
         (Some("boat"), 0),
@@ -280,7 +280,7 @@ fn a_mount_is_refused_before_anything_is_spent() {
     let wren = server.sign_in(1, "Wren", "village");
     stand(&mut server, wren, BEACH);
     server.village.give(wren, "raft", 1);
-    cast(&mut server, 1, "call_raft", CastAim::Point(OFFSHORE));
+    cast(&mut server, 1, "call_raft", CastAim::Point(OFFSHORE.into()));
     assert_eq!(
         (seat(&server, wren), server.village.count(wren, "raft")),
         (None, 1),
@@ -999,7 +999,7 @@ fn game() -> Game {
             "haul": {
                 "type": "displace",
                 "who": { "type": "skill_targets" },
-                "by": { "type": "dash", "speed": 20.0 },
+                "by": { "travel": { "type": "ground", "speed": 20.0 } },
                 "to": { "type": "position" },
             },
         }),
@@ -1084,7 +1084,7 @@ impl Server {
 fn launch(server: &mut Server, client: u32, who: Entity) {
     stand(server, who, BEACH);
     server.village.give(who, "oar", 1);
-    cast(server, client, "call_boat", CastAim::Point(OFFSHORE));
+    cast(server, client, "call_boat", CastAim::Point(OFFSHORE.into()));
     assert_eq!(seat(server, who), Some("boat"), "a boat launched");
 }
 

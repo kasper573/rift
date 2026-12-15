@@ -4,15 +4,15 @@ use bevy_ecs::prelude::*;
 
 use super::spots::{Bodies, Spots, crowding, spot_of};
 use super::{
-    MoveTarget, Wayfinder, goto, hop, moving, position, relocate, speed_of, standing, storey,
-    walk_in,
+    MoveTarget, Wayfinder, goto, hop, moving, position, relocate, speed_of, standing, walk_in,
 };
 use crate::core::content::Content;
 use crate::core::math::{Offset, Pos, Rect, Size};
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, MetersPerSec};
 use crate::systems::actor::Hitbox;
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{self, Area, AreaClimb, AreaId, AreaTag, AreaWalk, ReachEnd, StoreyPos};
+use crate::systems::area::{self, Area, AreaClimb, AreaId, AreaTag, AreaWalk, ReachEnd};
 
 /// What an approach ends beside.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -422,12 +422,11 @@ pub fn relocate_beside(world: &mut World, entity: Entity, spot: StoreyPos) {
     relocate(world, entity, StoreyPos::new(at, spot.storey));
 }
 
-/// Puts the actor down at `spot` close by on the storey it stands on, or beside it when someone
+/// Puts the actor down at `spot` close by, on the storey it names, or beside it when someone
 /// else rests there, as [`hop`] does.
-pub fn hop_beside(world: &mut World, entity: Entity, spot: Pos<Meters>) {
-    let spot = StoreyPos::new(spot, storey(world, entity));
+pub fn hop_beside(world: &mut World, entity: Entity, spot: StoreyPos) {
     let at = free_beside(world, entity, spot);
-    hop(world, entity, at);
+    hop(world, entity, StoreyPos::new(at, spot.storey));
 }
 
 /// `spot`, or the free ground beside it when someone else rests there, the actor's own spot

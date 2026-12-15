@@ -191,7 +191,7 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
             "skill",
             json!({
                 "used": { "type": "on", "event": "used", "next": "go" },
-                "go": { "type": "displace", "to": { "type": "aimed_point" }, "by": { "type": "dash", "speed": 12.0 } },
+                "go": { "type": "displace", "to": { "type": "aimed_point" }, "by": { "travel": { "type": "ground", "speed": 12.0 } } },
             }),
         )
         .item(

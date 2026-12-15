@@ -14,9 +14,10 @@ use crate::core::script::{
 use crate::core::spatial::SpatialIndex;
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd, StoreyPos};
+use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd};
 use crate::systems::combat::Attackers;
 use crate::systems::movement::{self, Position};
 use crate::systems::npc::{Npc, NpcId, Pack, Packs};
@@ -277,7 +278,7 @@ struct Scan<'w> {
     /// Who looks, when someone does rather than a point of the world.
     owner: Option<Entity>,
     from: Pos<Meters>,
-    /// Where the look is from, with its storey: the ground's for a point of the world.
+    /// Where the look is from, with its storey.
     stands: StoreyPos,
     /// How high over what the looker stands on its line of sight begins.
     eye: Meters,
@@ -347,8 +348,9 @@ impl<'w> Scan<'w> {
         }
     }
 
-    /// A look from the point `from` of this world, which nobody attacks and nothing shelters.
-    fn at(world: &'w World, from: Pos<Meters>, among: Among) -> Option<Scan<'w>> {
+    /// A look from the point `from` of this world, on its storey, which nobody attacks and
+    /// nothing shelters.
+    fn at(world: &'w World, from: StoreyPos, among: Among) -> Option<Scan<'w>> {
         if matches!(among, Among::Attackers | Among::PackAttackers) {
             return None;
         }
@@ -357,8 +359,8 @@ impl<'w> Scan<'w> {
         Some(Scan {
             roster: world.get_resource::<TickRoster>()?,
             owner: None,
-            from,
-            stands: StoreyPos::ground(from),
+            from: from.pos,
+            stands: from,
             eye: Meters(0.0),
             area,
             built: (!loaded.storeys.is_empty()).then_some(loaded),

@@ -751,7 +751,7 @@ fn post(
 }
 
 /// Steps `width` across from `foot`, `low` high, to `top`, `high` high: so many treads, a
-/// riser before each and one more up to the top, closed down both sides.
+/// riser before each and one more up to the top, closed down both sides and under the top.
 pub(super) fn flight(
     mesher: &mut Mesher,
     material: PropMaterialId,
@@ -783,6 +783,18 @@ pub(super) fn flight(
         };
         mesher.rect(material, &riser, Vec2::ZERO, Vec2::new(width, rise), &lay);
         if step == treads {
+            let end = Face {
+                origin: at(run, half, base),
+                right: level(-across, 0.0),
+                up: Vec3::Y,
+            };
+            mesher.rect(
+                material,
+                &end,
+                Vec2::ZERO,
+                Vec2::new(width, high - base),
+                &lay,
+            );
             break;
         }
         let tread = Face {

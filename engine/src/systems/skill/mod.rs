@@ -45,11 +45,12 @@ use crate::core::script::{
 };
 use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::core::vfx::{SiteKind, VfxId, check_played};
 use crate::systems::actor::skeleton::{Declared, MoveName};
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{self, AreaTag, ReachEnd, StoreyPos};
+use crate::systems::area::{self, AreaTag, ReachEnd};
 use crate::systems::class::{self, NodeKey, SkillPoints, SkillTree};
 use crate::systems::combat::Regard;
 use crate::systems::crafting::{self, RecipeKey};
@@ -1332,13 +1333,13 @@ pub fn footprint(world: &World, cx: &FlowCx, skill: SkillId) -> Option<PlacedSha
     laid(world, cx, skill).map(|(footprint, _)| footprint)
 }
 
-pub fn aimed_point(world: &World, cx: &FlowCx, skill: SkillId) -> Option<Pos<Meters>> {
+pub fn aimed_point(world: &World, cx: &FlowCx, skill: SkillId) -> Option<StoreyPos> {
     let caster = cx.subject?;
     match skill.get(world.resource::<Content>()).target {
-        Targeting::Caster => movement::position(world, caster),
-        Targeting::Single { .. } => movement::position(world, used_target(world, cx)?),
+        Targeting::Caster => movement::standing(world, caster),
+        Targeting::Single { .. } => movement::standing(world, used_target(world, cx)?),
         Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot { .. } => {
-            cx.event.get(USED_POINT)?.as_point()
+            cx.event.get(USED_POINT)?.as_place()
         }
     }
 }
@@ -1349,7 +1350,7 @@ fn laid(world: &World, cx: &FlowCx, skill: SkillId) -> Option<(PlacedShape, Pos<
     let def = skill.get(world.resource::<Content>());
     let shape = def.shape_at(used_rank(cx))?;
     let from = movement::position(world, caster)?;
-    let point = aimed_point(world, cx, skill).unwrap_or(from);
+    let point = aimed_point(world, cx, skill).map_or(from, |point| point.pos);
     Some((
         def.target.place(shape, from, point),
         def.target.anchor(from, point),

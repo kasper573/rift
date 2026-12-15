@@ -7,7 +7,6 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::StoreyPos;
 use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
@@ -18,6 +17,7 @@ use crate::core::script::{
     Bind, EventDef, EventKind, Instances, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
     RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_label, owner_site,
 };
+use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Storey};
 use crate::systems::WorldArea;
 use crate::systems::area_instance::EntersInstance;
@@ -141,8 +141,9 @@ impl From<Place> for PlaceRow {
 }
 
 impl PlaceDef for Place {
-    fn point_in(&self, world: &World) -> Option<Pos<Meters>> {
-        (world.resource::<WorldArea>().0 == self.area).then_some(self.at)
+    fn point_in(&self, world: &World) -> Option<StoreyPos> {
+        (world.resource::<WorldArea>().0 == self.area)
+            .then_some(StoreyPos::new(self.at, self.storey))
     }
 }
 

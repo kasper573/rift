@@ -6,10 +6,11 @@ use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 
 use super::sky::SkyOver;
-use super::storey::{AreaClimb, AreaClimbKind, StoreyPos};
+use super::storey::{AreaClimb, AreaClimbKind};
 use super::walk::WalkLayer;
 use super::{Area, AreaWalk};
 use crate::core::math::{Offset, Pos, Rect};
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Storey};
 
 /// Who goes a way on foot, as far as the way cares: whether the safe zones keep it out, whether
@@ -26,7 +27,7 @@ impl Goer<'_> {
     /// Whether the goer sets out along `climb`.
     pub fn takes(self, climb: &AreaClimb) -> bool {
         match climb.kind {
-            AreaClimbKind::Made(_) => climb.walked || self.climbs,
+            AreaClimbKind::Made(_) => climb.walked() || self.climbs,
             AreaClimbKind::Door(_) => !climb.shut(self.sky),
         }
     }
@@ -60,7 +61,7 @@ impl ClimbStep<'_> {
     /// climb that is walked, and up one that is climbed, whichever way it goes.
     pub fn heading(&self, at: Pos<Meters>, to: Pos<Meters>) -> Offset<Meters> {
         let line = &self.climb.line;
-        if self.climb.walked || !line.rising_at(at) {
+        if self.climb.walked() || !line.rising_at(at) {
             to - at
         } else {
             line.top.at - line.foot.at
@@ -97,7 +98,7 @@ impl Area {
     pub fn climbed_at(&self, at: StoreyPos) -> Option<&AreaClimb> {
         self.climb_at(at)
             .map(|(_, climb)| climb)
-            .filter(|climb| !climb.walked && climb.line.rising_at(at.pos))
+            .filter(|climb| !climb.walked() && climb.line.rising_at(at.pos))
     }
 
     /// The climb whose rise a body standing at `at` is on, between the floors it leads from

@@ -3,10 +3,11 @@ use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::core::math::Pos;
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters};
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::transition::Crossing;
-use crate::systems::area::{self, ReachEnd, StoreyPos};
+use crate::systems::area::{self, ReachEnd};
 use crate::systems::interact::Interactive;
 use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{self, Aim, Approach, ApproachPlan, Berths};
@@ -70,10 +71,11 @@ pub fn mirror_engaged(
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ReachTarget {
     Actor(Entity),
-    /// A point of the ground, reached along a clear line.
-    Point(Pos<Meters>),
-    /// A spot of the ground come near, whatever stands between: what is done at it weighs that.
-    Spot(Pos<Meters>),
+    /// A point of the ground or a floor, reached along a clear line.
+    Point(StoreyPos),
+    /// A spot of the ground or a floor come near, whatever stands between: what is done at it
+    /// weighs that.
+    Spot(StoreyPos),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -174,7 +176,7 @@ impl ReachTarget {
         }
     }
 
-    pub fn point(self) -> Option<Pos<Meters>> {
+    pub fn point(self) -> Option<StoreyPos> {
         match self {
             ReachTarget::Point(point) | ReachTarget::Spot(point) => Some(point),
             ReachTarget::Actor(_) => None,
@@ -184,7 +186,7 @@ impl ReachTarget {
     pub fn position(self, world: &World) -> Option<Pos<Meters>> {
         match self {
             ReachTarget::Actor(actor) => movement::position(world, actor),
-            ReachTarget::Point(point) | ReachTarget::Spot(point) => Some(point),
+            ReachTarget::Point(point) | ReachTarget::Spot(point) => Some(point.pos),
         }
     }
 }
@@ -461,11 +463,8 @@ fn pursued(world: &World, actor: Entity) -> Option<ReachTarget> {
 
 fn aim(world: &World, actor: Entity, target: ReachTarget) -> Aim {
     match target {
-        // A point reached for lies on the storey the actor stands on.
-        ReachTarget::Point(point) => {
-            Aim::Point(StoreyPos::new(point, movement::storey(world, actor)))
-        }
-        ReachTarget::Spot(spot) => Aim::Spot(StoreyPos::new(spot, movement::storey(world, actor))),
+        ReachTarget::Point(point) => Aim::Point(point),
+        ReachTarget::Spot(spot) => Aim::Spot(spot),
         ReachTarget::Actor(target) if coming_for(world, target, actor) => Aim::Meeting(target),
         ReachTarget::Actor(target) => Aim::Actor(target),
     }

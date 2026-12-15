@@ -87,16 +87,9 @@ pub fn ground_paint(
     finish: &SurfaceFinish,
     board: Handle<Image>,
     origin: &RenderOrigin,
-    (work, assets): (&Work, &AssetServer),
+    loading: (&Work, &AssetServer),
     images: &mut Assets<Image>,
 ) -> (GroundPaint, GroundPictures) {
-    let loading = layers
-        .iter()
-        .filter_map(|layer| {
-            let picture = layer.picture.as_ref()?.0.clone();
-            Some(work.load(assets, &crate::core::assets::TEXTURES, picture))
-        })
-        .collect();
     let paint = GroundPaint {
         pictures: images.add(stack(1, &[])),
         layers: images.add(phased(layers_image(layers, &vec![0; layers.len()]), origin)),
@@ -105,12 +98,27 @@ pub fn ground_paint(
         roughness: finish.roughness,
         reflectance: finish.reflectance,
     };
-    let waiting = GroundPictures {
+    (paint, ground_pictures(layers, loading))
+}
+
+/// What waits for the pictures of `layers` to load, to paint the ground with them once they are
+/// stacked.
+pub fn ground_pictures(
+    layers: &[GroundLayer],
+    (work, assets): (&Work, &AssetServer),
+) -> GroundPictures {
+    let loading = layers
+        .iter()
+        .filter_map(|layer| {
+            let picture = layer.picture.as_ref()?.0.clone();
+            Some(work.load(assets, &crate::core::assets::TEXTURES, picture))
+        })
+        .collect();
+    GroundPictures {
         layers: layers.to_vec(),
         loading,
         stacking: None,
-    };
-    (paint, waiting)
+    }
 }
 
 /// Stacks every waiting ground's pictures once they have all loaded, or failed, which leaves

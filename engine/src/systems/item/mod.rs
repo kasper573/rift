@@ -50,7 +50,7 @@ use crate::core::script::{
 };
 use crate::core::text::LineText;
 use crate::core::time::{self, UnixMillis, WallClock};
-use crate::core::units::{Hertz, MeterPos, Meters, Percent, Seconds};
+use crate::core::units::{Hertz, MeterPos, Meters, Percent, Seconds, StoreyPos};
 use crate::systems::GameSettings;
 use crate::systems::actor::part::ModelPartId;
 use crate::systems::actor::skeleton::{
@@ -1906,7 +1906,7 @@ const USED_FIELDS: &[(&str, ValueType)] = &[
 /// concealed, in the order the event hands them to its script.
 pub fn used_payload(
     target: Option<Entity>,
-    point: Option<Pos<Meters>>,
+    point: Option<StoreyPos>,
     rank: i64,
     concealed: bool,
 ) -> Vec<Value> {

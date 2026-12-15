@@ -350,9 +350,8 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
     let steps = Pos::new(34.0, 16.0);
     assert!(
         (yard_laid.stood_at(steps).0 - 1.0).abs() < 0.01
-            && yard_laid.pace_at(&content, steps) == 0.5
-            && yard_laid.pace_at(&content, start) == 1.0,
-        "its steps rise to the terrace as steeply as their kind says, walked at their pace"
+            && yard_laid.pace_at(&content, steps) == 1.0,
+        "its steps rise to the terrace as steeply as their kind says, walked at one's pace"
     );
     assert!(
         !walk.walkable(Pos::new(34.0, 12.0)) || yard_laid.stood_at(Pos::new(34.0, 12.0)).0 < 0.1,
@@ -739,7 +738,6 @@ fn yard(scene: Value) -> Game {
             json!({
                 "name": "Stairs",
                 "gait": { "type": "walked" },
-                "pace": 0.5,
                 "look": {
                     "type": "steps", "material": stone, "tile": 2.0,
                     "rise": 0.2, "going": 0.4, "width": 1.5,

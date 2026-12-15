@@ -14,22 +14,14 @@ use crate::core::ground::{
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{Meters, Storey};
-use crate::systems::build::{LaidClimb, LaidFault, LaidOn, LaidWork, WallGap, WallRun};
+use crate::systems::build::{ClimbLook, LaidClimb, LaidFault, LaidOn, LaidWork, WallGap, WallRun};
 use crate::systems::way::{Way, WayDeck, WaySection};
-
-/// What a step on a deck sounds like, where the deck says, and the share of one's pace kept
-/// on it.
-#[derive(Clone, Debug)]
-pub struct DeckUnderfoot {
-    pub footstep: Option<SfxId>,
-    pub pace: f32,
-}
 
 /// What the scene lays for bodies to stand on over the ground.
 pub(super) struct LaidDecks {
     pub stood: StoodOn,
-    /// What each deck is underfoot, by its place among the decks.
-    pub underfoot: Vec<DeckUnderfoot>,
+    /// What a step on each deck sounds like, where the deck says, by its place among them.
+    pub deck_steps: Vec<Option<SfxId>>,
     /// The decks each way lays, by the way's place among the scene's ways.
     of_ways: Vec<Vec<WayDeck>>,
     /// What could not be laid, each with the place among the modules of what lays it.
@@ -134,7 +126,7 @@ impl LaidDecks {
         };
         let footstep = |surface: super::terrain::SurfaceId| surface.get(content).footstep;
         let mut decks: Vec<Deck> = Vec::new();
-        let mut underfoot = Vec::new();
+        let mut deck_steps = Vec::new();
         let mut of_ways = Vec::new();
         let mut faults = Vec::new();
         let mut floors: Vec<UpperFloor> = Vec::new();
@@ -142,7 +134,7 @@ impl LaidDecks {
         let mut buildings = 0;
         let built_on = ground.floored.as_ref().unwrap_or(&ground.heights);
         for (index, placed) in modules.iter().enumerate() {
-            let laid: Vec<(Deck, DeckUnderfoot)> = match &placed.module {
+            let laid: Vec<(Deck, Option<SfxId>)> = match &placed.module {
                 AreaModule::Floor(floor) => {
                     if let Some((upper, surface)) = floor.upper(content) {
                         floors.push(upper);
@@ -151,8 +143,7 @@ impl LaidDecks {
                     floor
                         .deck(content)
                         .into_iter()
-                        .map(|(deck, surface)| (deck, (Some(footstep(surface)), 1.0)))
-                        .map(under)
+                        .map(|(deck, surface)| (deck, Some(footstep(surface))))
                         .collect()
                 }
                 AreaModule::Building(building) => {
@@ -165,8 +156,7 @@ impl LaidDecks {
                     building
                         .decks(content, foot)
                         .into_iter()
-                        .map(|(deck, surface)| (deck, (Some(footstep(surface)), 1.0)))
-                        .map(under)
+                        .map(|(deck, surface)| (deck, Some(footstep(surface))))
                         .collect()
                 }
                 AreaModule::Way(way) => {
@@ -175,8 +165,7 @@ impl LaidDecks {
                     faults.extend(refused.into_iter().map(|fault| (index, fault)));
                     let stood = laid
                         .iter()
-                        .map(|laid| (laid.deck.clone(), (laid.surface.map(footstep), laid.pace)))
-                        .map(under)
+                        .map(|laid| (laid.deck.clone(), laid.surface.map(footstep)))
                         .collect();
                     of_ways.push(laid);
                     stood
@@ -185,7 +174,7 @@ impl LaidDecks {
             };
             for (deck, stepped) in laid {
                 decks.push(deck);
-                underfoot.push(stepped);
+                deck_steps.push(stepped);
             }
         }
         let grounded = StoodOn::of(decks, walked);
@@ -216,6 +205,26 @@ impl LaidDecks {
             let Some((_, laid)) = laid else {
                 continue;
             };
+            let def = laid.climb.get(content);
+            let climbed = laid.line.top.height.0 - laid.line.foot.height.0;
+            if let ClimbLook::Steps { rise, .. } = def.look
+                && def.walked()
+                && climbed < rise.0
+            {
+                faults.push((
+                    index,
+                    LaidFault {
+                        field: "/top",
+                        rule: "a flight that leads up to nothing",
+                        found: format!("{climbed:.2} m climbed"),
+                        expected: format!(
+                            "a top on a floor of the storey above, or on ground at least a \
+                             step of {:.2} m higher than its foot",
+                            rise.0
+                        ),
+                    },
+                ));
+            }
             for (field, end) in [("/from", laid.line.foot), ("/to", laid.line.top)] {
                 if !end.storey.is_ground() && floored.floor_at(end.at, end.storey).is_none() {
                     faults.push((
@@ -248,17 +257,13 @@ impl LaidDecks {
         LaidDecks {
             stood: grounded
                 .with_storeys(floors, climbs.iter().map(|(_, climb)| climb.line).collect()),
-            underfoot,
+            deck_steps,
             of_ways,
             faults,
             floor_steps,
             climbs,
         }
     }
-}
-
-fn under((deck, (footstep, pace)): (Deck, (Option<SfxId>, f32))) -> (Deck, DeckUnderfoot) {
-    (deck, DeckUnderfoot { footstep, pace })
 }
 
 /// What the scene's ways are to one another and to its walls.

@@ -36,6 +36,7 @@ pub(super) fn built(plan: &BuildingPlan, storey: usize) -> BuiltModel {
                 low,
                 high,
                 openings: &openings,
+                floored: false,
             };
             run.build(&mut mesher, ring, |from, to| {
                 open_spans(plan, storey, from, to)
@@ -91,6 +92,9 @@ struct RingWall<'a> {
     low: f32,
     high: f32,
     openings: &'a [WallOpening],
+    /// Whether a floor covers it within its ring, as a ground floor covers its footing: its
+    /// coping then reaches in only as far as the ring.
+    floored: bool,
 }
 
 impl RingWall<'_> {
@@ -221,27 +225,29 @@ impl RingWall<'_> {
                         mesher.polygon(inside, &back, &outer, &yards, &lay);
                     }
                 }
-                // Its top, between the two faces.
-                let top = Face {
-                    origin: Vec3::new(0.0, self.high, 0.0),
-                    right: Vec3::X,
-                    up: -Vec3::Z,
-                };
-                let outer_at = |on: f64| to - way * on;
-                let inner_at = |on: f64| near + way * behind(on);
-                let flat = |at: DVec2| Vec2::new(at.x as f32, -at.y as f32);
-                mesher.polygon(
-                    *material,
-                    &top,
-                    &[
-                        flat(outer_at(left)),
-                        flat(outer_at(right)),
-                        flat(inner_at(right)),
-                        flat(inner_at(left)),
-                    ],
-                    &[],
-                    &Lay::tiled(lay.tile),
-                );
+                // Its top, between the two faces, where neither a coping nor a floor covers it.
+                if cap.is_none() && !self.floored {
+                    let top = Face {
+                        origin: Vec3::new(0.0, self.high, 0.0),
+                        right: Vec3::X,
+                        up: -Vec3::Z,
+                    };
+                    let outer_at = |on: f64| to - way * on;
+                    let inner_at = |on: f64| near + way * behind(on);
+                    let flat = |at: DVec2| Vec2::new(at.x as f32, -at.y as f32);
+                    mesher.polygon(
+                        *material,
+                        &top,
+                        &[
+                            flat(outer_at(left)),
+                            flat(outer_at(right)),
+                            flat(inner_at(right)),
+                            flat(inner_at(left)),
+                        ],
+                        &[],
+                        &Lay::tiled(lay.tile),
+                    );
+                }
                 // An end that stands free of the next edge is closed across the wall's thickness.
                 let across = Vec3::new(outward.x as f32, 0.0, outward.y as f32);
                 let (low, high) = (Vec2::new(0.0, self.low), Vec2::new(thick as f32, self.high));
@@ -321,7 +327,13 @@ impl RingWall<'_> {
             };
             mesher.polygon(cap.material, face, &flat(wide), &[flat(narrow)], &lay);
         };
-        band(mesher, &top, -1.0, &proud, inner);
+        band(
+            mesher,
+            &top,
+            -1.0,
+            &proud,
+            if self.floored { ring } else { inner },
+        );
         band(mesher, &under, 1.0, &proud, ring);
         for (from, to) in outline::edges(&proud) {
             let Some(way) = (to - from).try_normalize() else {
@@ -350,8 +362,9 @@ const ON_LINE: f64 = 1e-3;
 /// the wall it is built into.
 const SEAM: f64 = 0.01;
 
-/// How far over the ground a ground floor's slab is drawn: the ground lies level at the floor's
-/// own height under it, and the two would be drawn through one another.
+/// How far over the ground a ground floor's slab and the top of the footing round it are drawn:
+/// the ground lies level at the floor's own height under and round it, and the two would be
+/// drawn through one another.
 const PROUD: f32 = 0.01;
 
 /// The stretches of a side `length` long left standing by the `open` ones, each from so far
@@ -762,8 +775,9 @@ fn footing(mesher: &mut Mesher, plan: &BuildingPlan, shells: &[Shell], level: f3
         wall,
         inside: None,
         low: level - wall.height.0 as f32,
-        high: level,
+        high: level + PROUD,
         openings: &[],
+        floored: true,
     };
     for shell in shells {
         for ring in shell.rings() {

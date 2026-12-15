@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::math::{Offset, Pos, Rect, Rng, Size};
+use crate::core::math::{Offset, Pos, PosSchema, Rect, Rng, Size};
 
 #[derive(
     JsonSchema,
@@ -471,6 +471,85 @@ impl Storey {
 
     pub fn index(self) -> usize {
         usize::from(self.0)
+    }
+}
+
+/// A place a body stands at: a point over an area's ground and the storey it is on there.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[schemars(from = "StoreyPosRow", into = "StoreyPosRow")]
+pub struct StoreyPos {
+    pub pos: Pos<Meters>,
+    pub storey: Storey,
+}
+
+/// The form a person reads and writes: the ground's storey goes unsaid.
+#[derive(JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(rename = "StoreyPos")]
+struct StoreyPosRow {
+    #[schemars(with = "PosSchema")]
+    pos: Pos<Meters>,
+    #[serde(default, skip_serializing_if = "Storey::is_ground")]
+    storey: Storey,
+}
+
+/// The wire form: every field written, as a binary format reads none it isn't given.
+#[derive(Serialize, Deserialize)]
+struct StoreyPosWire(f64, f64, Storey);
+
+impl Serialize for StoreyPos {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            StoreyPosRow::from(*self).serialize(serializer)
+        } else {
+            StoreyPosWire(self.pos.x, self.pos.y, self.storey).serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StoreyPos {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<StoreyPos, D::Error> {
+        if deserializer.is_human_readable() {
+            return StoreyPosRow::deserialize(deserializer).map(StoreyPos::from);
+        }
+        let StoreyPosWire(x, y, storey) = StoreyPosWire::deserialize(deserializer)?;
+        Ok(StoreyPos::new(Pos::new(x, y), storey))
+    }
+}
+
+impl From<StoreyPosRow> for StoreyPos {
+    fn from(row: StoreyPosRow) -> StoreyPos {
+        StoreyPos::new(row.pos, row.storey)
+    }
+}
+
+impl From<StoreyPos> for StoreyPosRow {
+    fn from(at: StoreyPos) -> StoreyPosRow {
+        StoreyPosRow {
+            pos: at.pos,
+            storey: at.storey,
+        }
+    }
+}
+
+/// A point named with no storey lies on the ground's own.
+impl From<Pos<Meters>> for StoreyPos {
+    fn from(pos: Pos<Meters>) -> StoreyPos {
+        StoreyPos::ground(pos)
+    }
+}
+
+impl StoreyPos {
+    pub fn new(pos: Pos<Meters>, storey: Storey) -> StoreyPos {
+        StoreyPos { pos, storey }
+    }
+
+    /// The point on the ground's own storey.
+    pub fn ground(pos: Pos<Meters>) -> StoreyPos {
+        StoreyPos {
+            pos,
+            storey: Storey::GROUND,
+        }
     }
 }
 

@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use engine::core::content::{Content, ContentId};
 use engine::core::math::{Offset, Pos, Size};
 use engine::core::render::transition::ScreenTransitionPhase;
-use engine::core::units::{Bytes, Degrees, MeterPos, Meters, Radians, Seconds, Storey, WindowPx};
+use engine::core::units::{
+    Bytes, Degrees, MeterPos, Meters, Radians, Seconds, Storey, StoreyPos, WindowPx,
+};
 use engine::systems::area::{self, Place};
 use engine::systems::input::camera::DRAG_TURN;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
@@ -970,11 +972,10 @@ impl Driver {
             .sight
             .me
             .as_ref()
-            .ok_or_else(|| Failure::Harness("the player is not in the world".to_owned()))?
-            .at;
+            .ok_or_else(|| Failure::Harness("the player is not in the world".to_owned()))?;
         let spots = OPEN_GROUND_OFFSETS
             .iter()
-            .map(|&(dx, dy)| Pos::new(me.x + dx, me.y + dy))
+            .map(|&(dx, dy)| StoreyPos::new(Pos::new(me.at.x + dx, me.at.y + dy), me.storey))
             .collect();
         let shown: Vec<Option<ProbeShown>> =
             match self.play.ask(&ProbeFrameQuestion::Show { spots }) {

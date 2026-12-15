@@ -18,13 +18,14 @@ use crate::core::script::{
 };
 use crate::core::script::{RunnerKind, owner_site};
 use crate::core::time;
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::warp::Landing;
 use crate::systems::area::{
-    self, Area, AreaId, AreaModule, AreaWalk, Resident, StoreyPos, TimeOfDayName, Wild,
+    self, Area, AreaId, AreaModule, AreaWalk, Resident, TimeOfDayName, Wild,
 };
 use crate::systems::movement::{self, Position, Spots};
 use crate::systems::npc::{self, AbsenceSpanAt, Npc, NpcId, Pack, Roams, absence};
@@ -1018,7 +1019,11 @@ fn tell<E: SpawnerEvent>(world: &mut World, spawner: &Spawner, population: usize
     };
     let payload = vec![
         Value::Int(population as i64 + 1),
-        Value::Point(spawner.within.map(|bounds| bounds.center())),
+        Value::Point(
+            spawner
+                .within
+                .map(|bounds| StoreyPos::ground(bounds.center())),
+        ),
     ];
     let mut instances = world.resource_mut::<Instances>();
     let kind = EventKind::of::<E>();

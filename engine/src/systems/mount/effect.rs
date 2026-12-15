@@ -43,7 +43,7 @@ impl EffectDef for Mount {
         Ok(Box::new(move |world, flow, cx| {
             let aimed =
                 effects::aimed_character(world, cx, &who).map_or(Aimed::Nobody, Aimed::Here);
-            let aim = match cx.event.get(USED_POINT).and_then(|point| point.as_point()) {
+            let aim = match cx.event.get(USED_POINT).and_then(|point| point.as_place()) {
                 Some(spot) => CastAim::Point(spot),
                 None => CastAim::None,
             };

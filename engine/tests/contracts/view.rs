@@ -14,6 +14,7 @@ use bevy::window::PrimaryWindow;
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::PLACEHOLDER_LIFT;
+use engine::core::geometry::Capsule;
 use engine::core::ground::{
     GroundHeight, GroundSize, Heightfield, LiquidSurface, Relief, SAMPLES_PER_METER,
 };
@@ -21,7 +22,7 @@ use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{WorldCamera, ground_hit};
 use engine::core::render::transition::WorldViewSystems;
 use engine::core::render::world::body::{Body, BodyPlugin};
-use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FramedWhole};
+use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FollowedBody, FramedWhole};
 use engine::core::render::world::gpu::cull::PropCullPlugin;
 use engine::core::render::world::layers::JointLayersPlugin;
 use engine::core::render::world::material::WorldMaterial;
@@ -35,6 +36,7 @@ use engine::core::time::UnixMillis;
 use engine::core::units::{
     Degrees, MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey,
 };
+use engine::systems::actor::Hitbox;
 use engine::systems::actor::held::{HandsAtWork, Held, ToolInHand};
 use engine::systems::actor::render::{self, Puppet, RenderActor};
 use engine::systems::actor::skeleton::GestureName;
@@ -158,7 +160,8 @@ fn the_camera_eases_toward_a_turn_and_comes_to_rest_on_it_at_any_frame_rate() {
 
 /// A player put close by, as off a boat onto a pier, shows there at once, and the camera glides
 /// after them from the first frame: on its way it looks no lower than where they floated and no
-/// higher than where they stand, whatever ground lies under the liquid between.
+/// higher than where they stand, whatever ground lies under the liquid between. What clears out
+/// of the camera's way clears round the player where they stand, not where the camera looks yet.
 #[test]
 fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liquid() {
     let size = GroundSize {
@@ -200,6 +203,10 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
             RenderPosition(afloat, Storey::GROUND),
             AreaTag { area: field },
             Aloft(Meters(0.0)),
+            Hitbox(Capsule {
+                radius: Meters(0.35),
+                height: Meters(1.8),
+            }),
         ))
         .id();
     app.insert_resource(MyCharacter(Some(player)));
@@ -215,6 +222,19 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
     position.hops = position.hops.next();
     put.insert(RenderPosition(pier, Storey::GROUND))
         .remove::<Aloft>();
+    app.update();
+    let first = app
+        .world()
+        .resource::<FollowedBody>()
+        .0
+        .expect("the body the camera follows");
+    assert!(
+        (f64::from(first.foot.x) - pier.x).abs() < 1e-2
+            && (f64::from(looked_at(&app).x) - pier.x).abs() > 1.0,
+        "while the camera glides after them, what clears is round the player where they stand \
+         already, not where the camera looks: {first:?}, looking at {}",
+        looked_at(&app)
+    );
     let glide: Vec<Vec3> = (0..120)
         .map(|_| {
             app.update();
@@ -222,6 +242,16 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liq
         })
         .collect();
     let stands = *glide.last().expect("frames");
+    let followed = app
+        .world()
+        .resource::<FollowedBody>()
+        .0
+        .expect("the body the camera follows");
+    assert!(
+        (f64::from(followed.foot.x) - pier.x).abs() < 1e-2
+            && (followed.top - followed.foot).y > 1.7,
+        "what clears is round the player where they stand on the pier: {followed:?}"
+    );
 
     assert!(
         glide[0].x < floated.x && glide[0].x > stands.x,
@@ -323,8 +353,9 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
 
 /// What stands between the camera and the one it follows clears away round them, whether the
 /// player keeps the camera or it is staged on a shot that frames them off its middle, such as one
-/// that shows them beside someone they talk to. A body the camera frames whole, as while its look
-/// is chosen, is cleared all of it, foot to top, of everything in its way.
+/// that shows them beside someone they talk to. The body followed is cleared of what fades in the
+/// way of any of it, foot to top and as far round as it reaches; a body the camera frames whole,
+/// as while its look is chosen, of everything in its way.
 #[test]
 fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
     let at = Pos::new(20.0, 30.0);
@@ -361,8 +392,19 @@ fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
         target: followed,
     });
     let in_play = aimed(&mut app);
-    app.world_mut()
-        .insert_resource(FramedWhole(Some(BodySpan { foot, top })));
+    let body = BodySpan { foot, top };
+    app.world_mut().insert_resource(FollowedBody(Some(body)));
+    let body_followed = aimed(&mut app);
+    assert_eq!(
+        (
+            body_followed.target - body_followed.span,
+            body_followed.target + body_followed.span,
+            body_followed.everything,
+        ),
+        (foot, top, false),
+        "the body followed is cleared of what fades in the way of any of it, foot to top"
+    );
+    app.world_mut().insert_resource(FramedWhole(Some(body)));
     let framed = aimed(&mut app);
     assert!(
         framed.everything && !in_play.everything,

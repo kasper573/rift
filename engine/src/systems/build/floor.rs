@@ -182,12 +182,20 @@ impl Floor {
             .into_iter()
             .map(|along| {
                 let (at, way) = line.at(along);
-                // Where a deck meets the edge within a step of it, the edge stands open to it.
-                let met = on
-                    .stood
-                    .deck_at(at - inward(way) * MEETS_WITHIN)
-                    .map(|(_, deck)| deck.height_at(at).0)
-                    .filter(|deck| (deck - height).abs() <= on.step());
+                // Where what is stood on of its storey meets the edge within a step of it, the
+                // edge stands open to it: a deck by the ground's, another floor (a building's
+                // room a balcony is laid against) by one over it.
+                let outside = at - inward(way) * MEETS_WITHIN;
+                let met = if self.storey.is_ground() {
+                    on.stood
+                        .deck_at(outside)
+                        .map(|(_, deck)| deck.height_at(at).0)
+                } else {
+                    on.stood
+                        .floor_at(outside, self.storey)
+                        .map(|(_, floor)| floor.height.0)
+                }
+                .filter(|met| (met - height).abs() <= on.step());
                 let lies = met.map_or_else(|| on.stood(at - inward(way) * beside), |_| height);
                 (along, at, lies)
             })

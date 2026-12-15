@@ -304,6 +304,73 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         before.paint.at(Pos::new(2.0, 2.0)),
         "Ctrl takes the hand paint off, and the ground shows what lay there before it"
     );
+
+    // The scene lays two terrains of its own, setts and then sand, and a stroke paints sand.
+    let scratch = tempfile::tempdir().expect("scratch");
+    let yard = |name: &str, x: f64| {
+        json!({
+            "type": "floor", "floor": path("floor", name), "height": 0.0,
+            "outline": [[x, 6.0], [x + 1.0, 6.0], [x + 1.0, 7.0], [x, 7.0]],
+        })
+    };
+    let yards = ["setts", "sand"]
+        .into_iter()
+        .fold(support::game(), |game, name| {
+            game.row(
+            "terrain",
+            name,
+            json!({
+                "name": name,
+                "color": [120, 120, 120, 255],
+                "surface": path("surface", testkit::TURF),
+                "walk": "walkable",
+            }),
+        )
+        .row(
+            "floor",
+            name,
+            json!({ "name": name, "look": { "type": "ground", "terrain": path("terrain", name) } }),
+        )
+        });
+    let yards = yards.edit_scene("area", support::AREA, |scene| {
+        *scene = json!([yard("setts", 1.0), yard("sand", 4.0)]);
+    });
+    let mut editor = support::open(yards, &scratch);
+    let sand = editor
+        .reader()
+        .expect("a reader")
+        .id_of::<TerrainDef>(&path("terrain", "sand"))
+        .expect("sand is a terrain");
+    let on = played_on(&mut editor);
+    let mut stroke = Stroke::begin(
+        &Work::default(),
+        &terrain(&editor),
+        on.clone(),
+        StrokeKind::Paint {
+            terrain: sand,
+            mask: PaintMask::Anywhere,
+        },
+    )
+    .expect("room for a terrain");
+    laid(&mut stroke, &wide, middle, 0.1);
+    while !stroke.lay() {
+        std::thread::yield_now();
+    }
+    let shown = stroke.terrain();
+    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area opens");
+    let stood: Vec<&str> = (snapshot.picture.area.terrains.iter())
+        .map(|terrain| terrain.path(&snapshot.content))
+        .collect();
+    assert_eq!(
+        shown.terrains[usize::from(shown.ground.paint.at(middle))],
+        path("terrain", "sand"),
+        "a stroke shows the terrain it paints where it paints it"
+    );
+    assert_eq!(
+        shown.terrains, stood,
+        "and numbers every terrain the scene lays as the ground the view stands does, so each \
+         shows as itself while the stroke goes on"
+    );
 }
 
 #[test]

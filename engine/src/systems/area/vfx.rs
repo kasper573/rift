@@ -6,7 +6,7 @@ use bevy_replication::{AppReplicationExt, Replicated};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AreaObject, AreaTag, PropDef, StoreyPos};
+use super::{AreaObject, AreaTag, PropDef};
 use crate::core::content::{Content, Fixture, Loading, SchemaMark};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{Pos, Rgba};
@@ -15,6 +15,7 @@ use crate::core::script::{
     NEXT, Node, Reach, ReachDef, ScriptDef, ScriptFault, ValueType, Vocabulary,
 };
 use crate::core::time::{UnixMillis, WallClock};
+use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Radians, Seconds, Storey};
 use crate::core::vfx::{
     ParamKind, ParamValue, PathStop, SiteKind, VfxDef, VfxId, VfxInstance, VfxParams, VfxPart,

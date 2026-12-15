@@ -208,6 +208,15 @@ impl ClimbLine {
         vec![from + across, to + across, to - across, from - across]
     }
 
+    /// The ground it takes as it is walked: from where one stands at its foot to where one
+    /// stands at its top, as wide as it is.
+    pub fn taken(&self) -> Vec<Pos<Meters>> {
+        let way = (self.top.at - self.foot.at) / self.run().0.max(f64::EPSILON);
+        let across = Offset::new(-way.y, way.x) * self.half_width.0;
+        let (from, to) = (self.foot.at, self.top.at);
+        vec![from + across, to + across, to - across, from - across]
+    }
+
     /// Whether the climb rises at the point of it nearest `at`, rather than lying level.
     pub fn rising_at(&self, at: Pos<Meters>) -> bool {
         self.rises_at(self.along(at))

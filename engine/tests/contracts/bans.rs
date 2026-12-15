@@ -357,7 +357,7 @@ fn no_one_else_singles_out_an_actor_exempt_from_targeting() {
     );
 
     let (burst, around) = (sim.id::<SkillDef>("burst"), position(&sim.world, player));
-    let aim = CastAim::Point(around.expect("position"));
+    let aim = CastAim::Point(around.expect("position").into());
     sim.send(conn, UseSkillRequest { skill: burst, aim });
     sim.run(0.5);
     assert!(

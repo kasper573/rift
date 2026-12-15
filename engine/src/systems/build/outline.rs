@@ -149,6 +149,13 @@ pub(super) fn outward(way: DVec2) -> DVec2 {
     DVec2::new(way.y, -way.x)
 }
 
+/// How far `at` lies from the nearest point of the edge from `from` to `to`.
+pub(super) fn distance_to_edge(at: DVec2, from: DVec2, to: DVec2) -> f64 {
+    let along = to - from;
+    let share = ((at - from).dot(along) / along.length_squared().max(f64::EPSILON)).clamp(0.0, 1.0);
+    at.distance(from + along * share)
+}
+
 /// `corners` moved `by` into what is built, each edge straight in and the corners where the
 /// moved edges meet.
 pub(super) fn moved_in(corners: &[DVec2], by: f64) -> Vec<DVec2> {

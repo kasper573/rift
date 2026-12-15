@@ -15,11 +15,12 @@ use crate::core::script::{
     EffectCall, EffectLook, Expr, FlowKey, Instances, Reach, ReachDef, RunnerKind, Vocabulary,
 };
 use crate::core::tick::{Cached, Planner};
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::actor::{self, Actor};
 use crate::systems::aim;
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaTag, StoreyPos, WalkReach, object};
+use crate::systems::area::{self, AreaTag, WalkReach, object};
 use crate::systems::combat::{self, Attackers};
 use crate::systems::dialogue::ConversationSession;
 use crate::systems::movement::{self, Approach, ApproachPlan, WalkLimits};
@@ -841,7 +842,7 @@ impl EffectDef for FaceToward {
                 }
                 Box::new(move |world, cx| match target(world, cx) {
                     Value::Actor(Some(who)) => movement::position(world, who),
-                    Value::Point(point) => point,
+                    Value::Point(point) => point.map(|point| point.pos),
                     _ => None,
                 })
             }

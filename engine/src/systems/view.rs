@@ -8,11 +8,12 @@ use crate::core::gui::{self, Band};
 use crate::core::interpolate::{Jumps, RenderValueSystems};
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
+use crate::core::render::world::gpu::clearing::{BodySpan, FollowedBody};
 use crate::core::render::{
     CameraPreferences, CameraRig, CameraRigSystems, GroundHeights, ShownStoreys,
 };
 use crate::core::units::{MeterPos, Meters, Seconds};
-use crate::systems::actor::Aloft;
+use crate::systems::actor::{self, Aloft, Hitbox};
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::movement::displace::Displacement;
 use crate::systems::movement::{Position, RenderPosition};
@@ -35,7 +36,8 @@ impl Plugin for CameraFollowPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<crate::core::render::RenderOrigin>()
             .init_resource::<ShownStoreys>()
-            .init_resource::<Hush>();
+            .init_resource::<Hush>()
+            .init_resource::<FollowedBody>();
         app.init_resource::<FollowCenter>()
             .init_resource::<ViewFade>()
             .add_systems(
@@ -56,9 +58,14 @@ impl Plugin for CameraFollowPlugin {
     }
 }
 
-fn show_every_storey(mut shown: ResMut<ShownStoreys>, mut hush: ResMut<Hush>) {
+fn show_every_storey(
+    mut shown: ResMut<ShownStoreys>,
+    mut hush: ResMut<Hush>,
+    mut followed: ResMut<FollowedBody>,
+) {
     *shown = ShownStoreys::default();
     *hush = Hush::default();
+    *followed = FollowedBody::default();
 }
 
 /// Where the camera looks, eased toward the player each frame: the point on the ground and how
@@ -107,6 +114,7 @@ fn track_player(world: &mut World) {
         return;
     };
     let (shown, storey, hops) = (render.0, render.1, server.hops);
+    let capsule = character.get::<Hitbox>().map(|hitbox| hitbox.0);
     let inside = area::of(world, seen).and_then(|area| area.seen_inside(render.stands()));
     let followed = Followed {
         entity: seen,
@@ -118,7 +126,7 @@ fn track_player(world: &mut World) {
         .get::<Displacement>()
         .filter(|taken| still && taken.height.0 > 0.0);
     let (at, feet) = match (leap, character.get::<Aloft>()) {
-        (Some(leap), _) => (leap.landing(), Meters(leap.to.y)),
+        (Some(leap), _) => (leap.landing().pos, Meters(leap.to.y)),
         (None, Some(aloft)) => (shown, aloft.0),
         (None, None) => {
             let ground = world.get_resource::<GroundHeights>();
@@ -165,6 +173,14 @@ fn track_player(world: &mut World) {
         leaping,
     });
     let origin = *world.resource::<RenderOrigin>();
+    let drawn = origin.world_point(shown, actor::foot_height(world, seen, shown));
+    let body = capsule.map(|capsule| BodySpan {
+        foot: drawn,
+        top: drawn + Vec3::Y * capsule.height.0 as f32,
+    });
+    world
+        .resource_mut::<FollowedBody>()
+        .set_if_neq(FollowedBody(body));
     world
         .resource_mut::<CameraRig>()
         .look_at(&origin, at, feet + FOCUS_HEIGHT);

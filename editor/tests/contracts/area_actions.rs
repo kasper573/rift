@@ -1,19 +1,27 @@
 use engine::systems::area::OBJECT_RUNNER;
 use ui::egui;
 
+use bevy::ecs::world::World;
+use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::views::area::automatic::{self, TakeOver, Worked};
+use editor::views::area::draw::{self, DrawShape, Gesture};
+use editor::views::area::kinds::{Armed, Kind};
 use editor::views::area::nodes::SceneTree;
 use editor::views::area::scene_tree;
+use editor::views::area::view_key;
 use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action};
 use engine::core::content::ContentFile;
-use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::math::{Offset, Pos, Rect, Size};
+use engine::core::units::{MeterPos, Meters, Storey, StoreyPos};
 use engine::systems::area::automatic::AutomaticPiece;
+use engine::systems::area::climbs::Goer;
 use engine::systems::area::object::ObjectShape;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::sky::SkyOver;
 use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::build::Lattice;
 use serde_json::{Value, json};
 
 use crate::support::{self, Frames, area, key};
@@ -495,4 +503,153 @@ fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands()
 
     editor.undo();
     assert_eq!(lamps(&mut editor).len(), 5, "each is one step to undo");
+}
+
+/// The smallest house of three storeys the editor lays comes with flights a player walks up,
+/// from its ground storey up both flights to its top storey.
+#[test]
+fn the_smallest_house_the_editor_lays_is_walked_up_to_its_top_storey() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(housing(), &scratch);
+    let armed = Armed::File(path("building_style", "house"));
+    let corner = Pos::new(4.0, 4.0);
+    let lay = |editor: &mut Editor, long: f64| {
+        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
+        let kind = Kind::of(&armed, &snapshot.reader).expect("the style is a kind");
+        let gesture = Gesture {
+            shape: DrawShape::Patch,
+            points: vec![corner, corner + Offset::new(long, HOUSE_DEEP)],
+            storey: Storey::GROUND,
+            whole: false,
+            take_away: false,
+            unsnapped: true,
+            amount: 1,
+            height: None,
+        };
+        draw::lay(
+            editor,
+            &view_key(&area()),
+            &snapshot,
+            &armed,
+            &kind,
+            &gesture,
+        );
+        support::settled(editor);
+        !nodes::modules(&support::scene(editor, &area())).is_empty()
+    };
+    let long = (4..64)
+        .map(|steps| f64::from(steps) * Lattice::STEP.0)
+        .find(|long| lay(&mut editor, *long))
+        .expect("a house laid at some length");
+    let content = support::content(&mut editor).clone();
+    let snapshot = support::shown(&mut editor, &area());
+    let area = snapshot.area();
+    let mut world = World::new();
+    world.insert_resource(content);
+    let goer = Goer {
+        wild: false,
+        climbs: true,
+        sky: SkyOver::of(&world),
+    };
+    let middle = corner + Offset::new(long / 2.0, HOUSE_DEEP / 2.0);
+    let stood = |storey: u8| {
+        let at = area.walk_on(Storey(storey), false).nearest(middle);
+        StoreyPos::new(
+            at.expect("somewhere to stand on every storey"),
+            Storey(storey),
+        )
+    };
+    assert!(
+        area.way(goer, stood(0), stood(2)).is_some(),
+        "a walk from the ground storey of a house {long} m long leads up to its top storey"
+    );
+}
+
+/// How far a house the test lays reaches south.
+const HOUSE_DEEP: f64 = 4.0;
+
+/// A game whose field is wide enough for a house, and a style of plain walls with a flight of
+/// stairs to lay houses of.
+fn housing() -> Game {
+    let grey = [0.5, 0.5, 0.5, 1.0];
+    let stone = path("prop_material", "stone");
+    Game::new()
+        .area(support::AREA, &Map::open(32, 32), json!([]))
+        .hero(support::AREA, 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .row(
+            "prop_material",
+            "stone",
+            json!({ "shader": path("vfx_shader", "stone") }),
+        )
+        .row(
+            "wall",
+            "plain",
+            json!({
+                "name": "Plain wall",
+                "height": 3.0,
+                "thick": 0.3,
+                "look": { "type": "faced", "material": stone, "tile": 2.0 },
+            }),
+        )
+        .row(
+            "floor",
+            "slab",
+            json!({
+                "name": "Slab",
+                "look": {
+                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                    "surface": path("surface", "boards"),
+                },
+            }),
+        )
+        .sfx("creak")
+        .row(
+            "surface",
+            "boards",
+            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
+        )
+        .row(
+            "roof",
+            "flat",
+            json!({
+                "name": "Flat",
+                "shape": { "type": "flat" },
+                "eaves": 0.2,
+                "verge": 0.2,
+                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
+            }),
+        )
+        .row(
+            "climb",
+            "stairs",
+            json!({
+                "name": "Stairs",
+                "gait": { "type": "walked" },
+                "look": {
+                    "type": "steps", "material": stone, "tile": 2.0,
+                    "rise": 0.2, "going": 0.25, "width": 1.0,
+                },
+            }),
+        )
+        .row(
+            "building_style",
+            "house",
+            json!({
+                "name": "House",
+                "walls": [path("wall", "plain")],
+                "inner": path("wall", "plain"),
+                "floor": path("floor", "slab"),
+                "roof": path("roof", "flat"),
+                "door": path("prop", "door"),
+                "flight": path("climb", "stairs"),
+            }),
+        )
+        .prop_of(
+            "door",
+            testkit::box_glb(Vec3::new(1.0, 2.0, 0.4), "wood", grey),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+        )
 }

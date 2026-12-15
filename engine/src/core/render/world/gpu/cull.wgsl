@@ -80,6 +80,8 @@ struct CullView {
     // How many of `chunks` the view sees this frame: the buffer keeps the larger size it was
     // written at for a frame that saw more, so its length doesn't tell.
     chunks_seen: u32,
+    // How far round the subject what is in its way clears.
+    clearing_reach: f32,
 }
 
 
@@ -542,10 +544,10 @@ fn handing_over_at(off: f32) -> f32 {
 const EASED_PAST: f32 = 2.0;
 
 // How far the instance at `index` shows this frame, moved a step toward cleared while the way
-// from the eye to the subject passes through its box, and toward whole once it doesn't: whole for
-// a view that clears nothing. A view that clears everything tests the way to the subject's foot,
-// middle and top, and clears a prop that doesn't fade too, unless its box holds the eye or the
-// subject, as a room's or the floor's does.
+// from the eye to the subject's foot, middle or top passes through its box or as near it as the
+// clearing reaches round the subject, and toward whole once none does: whole for a view that clears nothing. A
+// view that clears everything clears a prop that doesn't fade too, unless its box holds the eye
+// or the subject, as a room's or the floor's does.
 fn faded(index: u32, instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
     let everything = view.clears_all != 0u;
     if view.fade_step <= 0.0 || (prop.fades == 0u && !everything) {
@@ -558,8 +560,11 @@ fn faded(index: u32, instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
     let foot = local_of(view.subject - view.subject_span, at, turn, instance.scale);
     let middle = local_of(view.subject, at, turn, instance.scale);
     let top = local_of(view.subject + view.subject_span, at, turn, instance.scale);
-    let in_the_way = crosses(eye, foot, low, high) || crosses(eye, middle, low, high)
-        || crosses(eye, top, low, high);
+    let reach = vec3<f32>(view.clearing_reach / instance.scale);
+    let near_low = low - reach;
+    let near_high = high + reach;
+    let in_the_way = crosses(eye, foot, near_low, near_high)
+        || crosses(eye, middle, near_low, near_high) || crosses(eye, top, near_low, near_high);
     let holds = within(eye, low, high) || within(foot, low, high) || within(middle, low, high)
         || within(top, low, high);
     let clears = in_the_way && (prop.fades != 0u || !holds);

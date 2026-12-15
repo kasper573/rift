@@ -279,6 +279,7 @@ impl Stroke {
         let mut liquids = area.liquids.clone();
         match what {
             StrokeKind::Paint { terrain, .. } => {
+                listed_as_shown(&on, &mut terrains, terrain);
                 terrain_index(&mut terrains, terrain)?;
             }
             StrokeKind::Flood { liquid } => {
@@ -381,6 +382,12 @@ impl Stroke {
         StrokeTerrain {
             revision: self.revision,
             ground: self.shown.clone(),
+            terrains: self
+                .shown
+                .terrains
+                .iter()
+                .map(|terrain| terrain.path(content).to_owned())
+                .collect(),
             liquids: self
                 .shown
                 .liquids
@@ -782,6 +789,26 @@ fn masked(
         PaintMask::Anywhere => true,
         PaintMask::UnderLiquid => wet,
         PaintMask::DryGround => !wet,
+    }
+}
+
+/// Lists `terrain` among an area's `terrains` where the ground `on` shows already plays it, among
+/// the terrains its scene lays after the area's own, with those before it: so the stroke's ground
+/// numbers every terrain as the view stands it, and what grows on each grows on it alike.
+fn listed_as_shown(on: &PlayedOn, terrains: &mut Vec<TerrainId>, terrain: TerrainId) {
+    if terrains.contains(&terrain) {
+        return;
+    }
+    let shown: Option<Vec<TerrainId>> = (on.picture.area.terrains.iter())
+        .map(|shown| on.reader.id_of(shown.path(&on.content)))
+        .collect();
+    let Some(shown) = shown.filter(|shown| shown.starts_with(terrains)) else {
+        return;
+    };
+    if let Some(at) = shown.iter().position(|&played| played == terrain)
+        && at < engine::core::ground::MAX_TERRAINS
+    {
+        *terrains = shown[..=at].to_vec();
     }
 }
 

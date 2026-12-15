@@ -12,7 +12,7 @@ use crate::core::content::ContentId;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, Fixture, with_content};
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
-use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm};
+use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm, StoreyPos};
 use crate::systems::GameSettings;
 use crate::systems::actor::ActorModel;
 use crate::systems::actor::skeleton::BuildName;
@@ -58,15 +58,12 @@ pub enum ProbeFrameQuestion {
         of: Entity,
     },
     /// Where each of `spots` shows in the window, in a frame after the question, to be clicked as
-    /// the game reads a click there now: on the ground, or on what lies open to the sky (over
-    /// liquid its surface) while a spot is aimed or a mount carries the player over it, whatever
-    /// the interface draws over it. Answered with a list in the same order, each a
-    /// [`super::ProbeShown`], or null where the spot lies out of the window or hidden from the
-    /// eye.
-    Show {
-        #[schemars(with = "Vec<PosSchema>")]
-        spots: Vec<Pos<Meters>>,
-    },
+    /// the game reads a click there now: on the floor of its storey, or on the ground's storey
+    /// on the ground or on what lies open to the sky (over liquid its surface) while a spot is
+    /// aimed or a mount carries the player over it, whatever the interface draws over it.
+    /// Answered with a list in the same order, each a [`super::ProbeShown`], or null where the
+    /// spot lies out of the window or hidden from the eye.
+    Show { spots: Vec<StoreyPos> },
     /// What the client measured of itself beside its frames. With `systems`, every run of every
     /// system is timed from this question until the next, which costs the frames between them:
     /// for telling where their time goes, never for holding them to a frame rate. Answered with

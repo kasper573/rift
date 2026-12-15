@@ -14,11 +14,12 @@ use crate::core::script::{EffectCall, EffectLook, Expr, Reach, ReachDef, RunnerK
 use crate::core::script::{Fill, VariableType};
 use crate::core::text::LineText;
 use crate::core::units::Meters;
+use crate::core::units::StoreyPos;
 use crate::systems::WorldArea;
 use crate::systems::aim as effects;
 use crate::systems::area::spawnable::SpawnedObject;
 use crate::systems::area::{self, AreaTag, object};
-use crate::systems::area::{AreaId, Place, StoreyPos};
+use crate::systems::area::{AreaId, Place};
 use crate::systems::combat::Attitude;
 use crate::systems::messages;
 use crate::systems::movement::{self, standing};

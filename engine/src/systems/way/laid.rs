@@ -26,8 +26,6 @@ pub struct WaySection {
 pub struct WayDeck {
     pub deck: Deck,
     pub surface: Option<SurfaceId>,
-    /// The share of one's pace kept on it.
-    pub pace: f32,
     section: WaySection,
     built: WayBuilt,
 }
@@ -189,7 +187,6 @@ impl Way {
                     (line.at(section.to).0, ground[to] + thick),
                 ),
                 surface: Some(surface),
-                pace: 1.0,
                 section,
                 built: WayBuilt::Slab,
             });
@@ -280,7 +277,6 @@ impl Way {
                         (top_at, ground[high]),
                     ),
                     surface: None,
-                    pace: climb.pace,
                     section,
                     built: WayBuilt::Flight,
                 },
@@ -290,7 +286,6 @@ impl Way {
                         Meters(ground[high]),
                     ),
                     surface: None,
-                    pace: 1.0,
                     section,
                     built: WayBuilt::Landing,
                 },

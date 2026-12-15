@@ -10,44 +10,17 @@ use super::sky::{SkyCondition, SkyOver};
 use crate::core::audio::playback::{Hush, HushedRooms, SfxId};
 use crate::core::content::Content;
 use crate::core::geometry::{TurnedBox, inside_outline};
-use crate::core::ground::{ClimbLine, StoodOn, UpperFloor};
+use crate::core::ground::{ClimbLine, StoodOn, TileKey, UpperFloor};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::SeenInside;
 use crate::core::spatial::SpatialIndex;
+use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::build::laid::LaidLine;
 use crate::systems::build::{
     Building, BuildingStyleId, ClimbId, LaidClimb, LaidOn, StoreySight, TimedDoor, WallCrest,
     WallGap, WallRun, WallStops,
 };
-
-/// A place a body stands at: a point over an area's ground and the storey it is on there.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StoreyPos {
-    pub pos: Pos<Meters>,
-    pub storey: Storey,
-}
-
-/// A point named with no storey lies on the ground's own.
-impl From<Pos<Meters>> for StoreyPos {
-    fn from(pos: Pos<Meters>) -> StoreyPos {
-        StoreyPos::ground(pos)
-    }
-}
-
-impl StoreyPos {
-    pub fn new(pos: Pos<Meters>, storey: Storey) -> StoreyPos {
-        StoreyPos { pos, storey }
-    }
-
-    /// The point on the ground's own storey.
-    pub fn ground(pos: Pos<Meters>) -> StoreyPos {
-        StoreyPos {
-            pos,
-            storey: Storey::GROUND,
-        }
-    }
-}
 
 /// One end of a line of reach: where what reaches or is reached for stands, and how high over
 /// what it stands on the line ends there.
@@ -64,10 +37,9 @@ pub struct ReachEnd {
 pub struct AreaClimb {
     pub line: ClimbLine,
     pub kind: AreaClimbKind,
-    /// Whether it is walked as a floor is, rather than climbed.
-    pub walked: bool,
-    /// The share of its pace a body keeps on its rise.
-    pub pace: f32,
+    /// The share of its pace a body keeps on its rise where it is climbed, none where it is
+    /// walked as a floor is.
+    pub climbed: Option<f32>,
     /// The ground its line lies over.
     pub bounds: Rect<Meters>,
 }
@@ -87,8 +59,7 @@ impl AreaClimb {
         AreaClimb {
             line: laid.line,
             kind: AreaClimbKind::Made(laid.climb),
-            walked: def.walked(),
-            pace: def.pace,
+            climbed: def.climbed_pace(),
             bounds: bounds_of(&laid.line),
         }
     }
@@ -98,8 +69,7 @@ impl AreaClimb {
             bounds: bounds_of(&door.line),
             line: door.line,
             kind: AreaClimbKind::Door(door.when),
-            walked: true,
-            pace: 1.0,
+            climbed: None,
         }
     }
 
@@ -119,14 +89,18 @@ impl AreaClimb {
         }
     }
 
+    /// Whether it is walked as a floor is, rather than climbed.
+    pub fn walked(&self) -> bool {
+        self.climbed.is_none()
+    }
+
     /// The share of its pace over the ground a body going along the climb makes at `at`: all
-    /// of it on the level ends, and on the rise what the climb keeps of it, less the steeper
-    /// it rises.
+    /// of it where it is walked and on the level ends, and on the rise of one climbed what the
+    /// climb keeps of it, less the steeper it rises.
     pub fn pace_at(&self, at: Pos<Meters>) -> f64 {
-        if self.line.rising_at(at) {
-            f64::from(self.pace) * self.line.ground_share(at)
-        } else {
-            1.0
+        match self.climbed {
+            Some(pace) if self.line.rising_at(at) => f64::from(pace) * self.line.ground_share(at),
+            _ => 1.0,
         }
     }
 
@@ -155,9 +129,12 @@ impl AreaClimb {
         let line = &self.line;
         let (from, to) = (line.along(from), line.along(to));
         let (low, high) = (from.min(to), from.max(to));
+        let Some(pace) = self.climbed else {
+            return high - low;
+        };
         let risen = (high.min(line.run().0 - line.lead.0) - low.max(line.lead.0)).max(0.0);
         let steepness = line.climbed().0 / line.rising().max(f64::EPSILON);
-        (high - low - risen) + risen * steepness / f64::from(self.pace).max(f64::EPSILON)
+        (high - low - risen) + risen * steepness / f64::from(pace).max(f64::EPSILON)
     }
 }
 
@@ -442,6 +419,18 @@ impl Area {
     pub fn height_at(&self, at: Pos<Meters>, storey: Storey) -> Meters {
         self.stood_on
             .height_on(&self.heights, &self.liquid, at, storey)
+    }
+
+    /// Whether anything of `storey` lies at `at` to stand on: the ground's storey lies
+    /// everywhere, one above it only where one of its floors does.
+    pub fn floored(&self, at: Pos<Meters>, storey: Storey) -> bool {
+        storey.is_ground() || self.stood_on.floor_round(at, storey).is_some()
+    }
+
+    /// The highest a body steps up or down between two places it stands: as high as the
+    /// steepest ground that walks rises between two of the ground's samples.
+    pub fn step(&self) -> Meters {
+        Meters(TileKey::spacing(0).0 * f64::from(self.max_slope.0).to_radians().tan())
     }
 
     /// The building whose rooms of `storey` hold `at`, with its place among the area's.

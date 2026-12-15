@@ -186,9 +186,11 @@ fn cast(
             affects: Affects::Enemy,
             ..
         }
-        | Targeting::Spot { .. } => {
-            CastAim::Point(nearest_npc(world, at, |_, _| true).map_or(at, |(_, pos)| pos))
-        }
+        | Targeting::Spot { .. } => CastAim::Point(
+            nearest_npc(world, at, |_, _| true)
+                .map_or(at, |(_, pos)| pos)
+                .into(),
+        ),
         Targeting::RangedArea {
             affects: Affects::Ally,
             ..
@@ -196,7 +198,7 @@ fn cast(
         | Targeting::MeleeArea {
             affects: Affects::Ally,
             ..
-        } => CastAim::Point(at),
+        } => CastAim::Point(at.into()),
     };
     let conn = roster[index];
     from_client(world, conn, UseSkillRequest { skill, aim });

@@ -14,7 +14,9 @@ struct Clearing {
 // Drops the pixel `pixel` of the surface at `world` when the clearing takes it: where the eye's
 // sight goes on past the surface to within the clearing's radius of the subject, softening out to
 // its rim, `shown` being how far that clearing has come (1 untouched, 0 all of it). A surface the
-// subject stands in front of is never in its way, however near it shows on the picture. The
+// subject stands in front of is never in its way, however near it shows on the picture, and nor
+// is one the sight past which goes under the subject's feet, as the floor they stand on: an eye
+// over them sees nothing of them past what lies below their feet. The
 // cleared share of a pixel is dropped by a dither that shifts every frame where the picture
 // settles, which the temporal anti-aliasing turns into a plain translucency, so the thing keeps
 // its depth and its lighting and never shows its inside. Every pass of the frame drops the same
@@ -34,10 +36,11 @@ fn clear_at(pixel: vec2<f32>, world: vec3<f32>, shown: f32, clearing: Clearing) 
     }
     let nearest = clearing.foot + span * share;
     let past = dot(way, nearest - world);
-    if past <= 0.0 {
+    let passes = world + way * past;
+    if past <= 0.0 || passes.y < clearing.foot.y {
         return;
     }
-    let spread = distance(world + way * past, nearest) / clearing.radius;
+    let spread = distance(passes, nearest) / clearing.radius;
     let rim = smoothstep(RIM, 1.0, spread);
     let visibility = mix(rim, 1.0, shown);
     if dither(pixel) >= visibility {

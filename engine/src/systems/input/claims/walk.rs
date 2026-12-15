@@ -2,7 +2,7 @@ use bevy::prelude::*;
 
 use crate::core::render::world::decal::GroundDecal;
 use crate::core::render::{self, Pointed};
-use crate::systems::area::StoreyPos;
+use crate::core::units::StoreyPos;
 use crate::systems::input::claims::{Claimant, ClickClaim, Cursor};
 use crate::systems::input::map::{self, InputAction};
 use crate::systems::input::marks;

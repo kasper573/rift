@@ -13,10 +13,11 @@ use crate::core::script::{
     Compiler, Eval, Expr, QueryDef, ScriptFault, Value, ValueType, Vocabulary,
 };
 use crate::core::text::LineText;
+use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterPos, Meters};
 use crate::systems::actor::{Actor, Hitbox};
 use crate::systems::aim::actor;
-use crate::systems::area::{self, ReachEnd, StoreyPos};
+use crate::systems::area::{self, ReachEnd};
 use crate::systems::requirement::Describers;
 
 /// Where an actor stands.
@@ -106,11 +107,16 @@ pub(super) fn place<'c>(
 
 /// Where the place `value` names is on the ground.
 pub(super) fn placed(world: &World, value: &Value) -> Option<Pos<Meters>> {
-    value.as_point().or_else(|| {
+    placed_on(world, value).map(|place| place.pos)
+}
+
+/// Where the place `value` names is, on the storey it lies on.
+pub(super) fn placed_on(world: &World, value: &Value) -> Option<StoreyPos> {
+    value.as_place().or_else(|| {
         value
             .as_actors()
             .first()
-            .and_then(|actor| position(world, *actor))
+            .and_then(|actor| super::standing(world, *actor))
     })
 }
 
@@ -133,7 +139,7 @@ impl QueryDef for PositionOf {
             None => cx.actor(None)?,
         };
         Ok(Box::new(move |world, cx| {
-            Value::Point(placed(world, &of(world, cx)))
+            Value::Point(placed_on(world, &of(world, cx)))
         }))
     }
 }
@@ -156,13 +162,13 @@ impl QueryDef for OffsetPoint {
         let toward = place(cx, "toward", &self.toward)?;
         let by = cx.expr(&self.by, ValueType::Number)?;
         Ok(Box::new(move |world, cx| {
-            let ends = placed(world, &from(world, cx)).zip(placed(world, &toward(world, cx)));
+            let ends = placed_on(world, &from(world, cx)).zip(placed(world, &toward(world, cx)));
             let by = Meters(by(world, cx).as_num());
             Value::Point(ends.map(|(from, toward)| {
-                if from.distance(toward) == Meters(0.0) {
+                if from.pos.distance(toward) == Meters(0.0) {
                     from
                 } else {
-                    from.toward(toward, by)
+                    StoreyPos::new(from.pos.toward(toward, by), from.storey)
                 }
             }))
         }))
@@ -191,7 +197,8 @@ impl QueryDef for PointAhead {
             Value::Point(of(world, cx).as_actors().first().and_then(|&who| {
                 let facing = f64::from(world.get::<Actor>(who)?.facing.0 + turned.0);
                 let ahead = Offset::new(facing.cos(), facing.sin()) * by;
-                Some(position(world, who)? + ahead)
+                let stands = super::standing(world, who)?;
+                Some(StoreyPos::new(stands.pos + ahead, stands.storey))
             }))
         }))
     }
@@ -222,6 +229,7 @@ impl QueryDef for WalkablePoint {
                 let reached = walk.reach_around(stands, Rect::from_points([at]));
                 let step = Meters(area::of_in(content, world, who)?.bodies.radius.0 * 2.0);
                 walk.nearest_where(at, step, |spot| reached.holds(&walk, spot))
+                    .map(|spot| StoreyPos::new(spot, super::storey(world, who)))
             }))
         }))
     }

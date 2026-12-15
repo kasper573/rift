@@ -54,7 +54,7 @@ pub use script::{
 };
 pub use snap::SnapSurfaces;
 pub use soundscape::{LaidSoundscape, SoundChannel, SoundscapeDef, SoundscapeId};
-pub use storey::{AreaBuilding, AreaClimb, ReachEnd, StoreyPos, Storeys};
+pub use storey::{AreaBuilding, AreaClimb, ReachEnd, Storeys};
 
 use self::carve::Carvings;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
@@ -109,7 +109,7 @@ use crate::core::render::world::gpu::arena::Housed;
 use crate::core::script::{Expr, ScriptModule, Scripts};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{
-    Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Seconds, Storey,
+    Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Seconds, Storey, StoreyPos,
 };
 use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
@@ -523,6 +523,7 @@ impl AreaDef {
     ) -> PlayedGround {
         let ground = self.ground(content, modules);
         PlayedGround {
+            terrains: ground.terrains,
             heights: ground.heights,
             paint: ground.paint,
             liquid: ground.liquid,
@@ -1364,8 +1365,9 @@ pub struct Area {
     /// What stands over its ground for bodies to stand on: the decks its scene lays, and the
     /// liquids walked on as ground is.
     pub stood_on: StoodOn,
-    /// What each deck of `stood_on` is underfoot, by its place among them.
-    deck_underfoot: Vec<laid::DeckUnderfoot>,
+    /// What a step on each deck of `stood_on` sounds like, where the deck says, by its place
+    /// among them.
+    deck_steps: Vec<Option<SfxId>>,
     /// What it holds over its ground: its buildings, the climbs between its storeys, and what
     /// blocks on the storeys above.
     pub storeys: storey::Storeys,
@@ -1484,20 +1486,16 @@ impl Area {
         self.stood_on.stood_at(&self.heights, &self.liquid, at)
     }
 
-    /// The share of its pace a body on foot standing at `at` keeps: all of it on a floor over
-    /// the ground, and on the ground's storey what the steps of a way it climbs there leave it,
-    /// or the liquid it wades. What a climb leaves of it is the walk's along the climb to tell.
+    /// The share of its pace a body on foot standing at `at` keeps: all of it on a floor or a
+    /// deck, and on the ground what the liquid it wades leaves it. What a climb leaves of it is
+    /// the walk's along the climb to tell.
     pub fn pace_at(&self, content: &Content, at: impl Into<StoreyPos>) -> f32 {
         let at = at.into();
-        if !at.storey.is_ground() {
+        if !at.storey.is_ground() || self.stood_on.deck_at(at.pos).is_some() {
             return 1.0;
         }
-        match self.stood_on.deck_at(at.pos) {
-            Some((deck, _)) => self.deck_underfoot[deck].pace,
-            None => self
-                .immersed_on(content, at)
-                .map_or(1.0, |immersed| immersed.pace_kept(content)),
-        }
+        self.immersed_on(content, at)
+            .map_or(1.0, |immersed| immersed.pace_kept(content))
     }
 
     /// The outlines within `rect` of the ground the walls of its scene stand on.
@@ -1897,8 +1895,7 @@ impl Area {
         let cell = self.size.grid().cell_under(at)?;
         if let Some((deck, _)) = self.stood_on.deck_at(at) {
             return Some(
-                self.deck_underfoot[deck]
-                    .footstep
+                self.deck_steps[deck]
                     .as_ref()
                     .unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep),
             );
@@ -2607,10 +2604,11 @@ fn check_liquids(
     }
 }
 
-/// An area's ground as it is played: its heights, the terrains painted over it, the surface of
-/// its liquid, and which of `liquids` lies where, with what its scene lays worked in.
+/// An area's ground as it is played: its heights, which of `terrains` is painted where, the
+/// surface of its liquid, and which of `liquids` lies where, with what its scene lays worked in.
 #[derive(Clone)]
 pub struct PlayedGround {
+    pub terrains: Vec<TerrainId>,
     pub heights: Heightfield,
     pub paint: PaintMap,
     pub liquid: LiquidSurface,
@@ -2623,6 +2621,7 @@ impl PlayedGround {
     /// with all that one has worked out and read already.
     pub fn keeping(self, before: &PlayedGround) -> PlayedGround {
         PlayedGround {
+            terrains: self.terrains,
             heights: kept(self.heights, &before.heights),
             paint: kept(self.paint, &before.paint),
             liquid: kept(self.liquid, &before.liquid),
@@ -2634,6 +2633,7 @@ impl PlayedGround {
     /// The ground `area` is played on.
     pub fn of(area: &Area) -> PlayedGround {
         PlayedGround {
+            terrains: area.terrains.clone(),
             heights: area.heights.clone(),
             paint: area.paint.clone(),
             liquid: area.liquid.clone(),
@@ -2887,6 +2887,7 @@ fn build_area(
             _ => None,
         })
         .chain(ways.cleared(&on, &decks))
+        .chain(decks.climbs.iter().map(|(_, laid)| laid.line.taken()))
         .collect();
     let mut strew_clearing = StrewClearing::of(
         content,
@@ -3222,8 +3223,8 @@ fn build_area(
             .iter()
             .map(|liquid| LiquidAfoot::of(liquid.get(content)))
             .collect(),
-        deck_rails: decks.underfoot.iter().map(|_| OnceLock::new()).collect(),
-        deck_underfoot: decks.underfoot,
+        deck_rails: decks.deck_steps.iter().map(|_| OnceLock::new()).collect(),
+        deck_steps: decks.deck_steps,
         storeys: {
             let climbs: Vec<_> = decks.climbs.into_iter().map(|(_, climb)| climb).collect();
             storey::Storeys::of(content, &decks.stood, &climbs, over_ground)

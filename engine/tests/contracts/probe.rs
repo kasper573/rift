@@ -7,7 +7,7 @@ use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, SAMPLES_PER_M
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::sample::{GpuReport, RenderReport};
 use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, RenderOrigin, Shot};
-use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds, Storey};
+use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds, Storey, StoreyPos};
 use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::held_ground;
@@ -231,10 +231,36 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
                 "..............................",
                 "..............................",
             ]),
-            json!([]),
+            json!([{
+                "type": "floor", "floor": path("floor", "slab"), "height": 1.0, "storey": 1,
+                "outline": [[5.0, 3.0], [8.0, 3.0], [8.0, 4.4], [5.0, 4.4]],
+            }]),
         )
         .ground("valley", &heights)
         .hero("valley", 1.0, 5.0)
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .row(
+            "prop_material",
+            "stone",
+            json!({ "shader": path("vfx_shader", "stone") }),
+        )
+        .sfx("creak")
+        .row(
+            "surface",
+            "boards",
+            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
+        )
+        .row(
+            "floor",
+            "slab",
+            json!({
+                "name": "Slab",
+                "look": {
+                    "type": "slab", "material": path("prop_material", "stone"), "tile": 2.0,
+                    "thick": 0.2, "surface": path("surface", "boards"),
+                },
+            }),
+        )
         .load();
     let mut sim = Sim::new(content);
     sim.serve("valley");
@@ -272,25 +298,37 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     sim.tick();
     sim.tick();
 
-    let before_the_ridge = Pos::new(9.0, 5.0);
+    let before_the_ridge = StoreyPos::ground(Pos::new(9.0, 5.0));
+    let on_the_floor = StoreyPos::new(Pos::new(6.5, 3.7), Storey(1));
     let spots = [
         before_the_ridge,
-        Pos::new(22.0, 5.0),
-        Pos::new(8.5, 6.5),
-        Pos::new(0.5, 5.0),
-        Pos::new(3.0, 0.2),
+        StoreyPos::ground(Pos::new(22.0, 5.0)),
+        StoreyPos::ground(Pos::new(8.5, 6.5)),
+        StoreyPos::ground(Pos::new(0.5, 5.0)),
+        StoreyPos::ground(Pos::new(3.0, 0.2)),
+        on_the_floor,
+        StoreyPos::new(Pos::new(7.5, 5.0), Storey(1)),
     ];
-    let [before, hidden, blocked, behind, beside] = show(&mut sim.world, &spots)
-        .try_into()
-        .expect("an answer for each spot");
+    let [before, hidden, blocked, behind, beside, floored, unfloored] =
+        show(&mut sim.world, &spots)
+            .try_into()
+            .expect("an answer for each spot");
     assert_eq!(hidden, None, "ground the ridge hides from the eye");
     assert_eq!(blocked, None, "ground nobody walks on");
     assert_eq!(behind, None, "ground behind the camera");
     assert_eq!(beside, None, "ground beside the camera, out of the window");
+    assert_eq!(unfloored, None, "a storey with no floor there");
     let before = before.expect("open ground before the ridge");
     assert!(
-        before.lands.distance_to(before_the_ridge) <= before.span.0,
+        before.lands.storey == before_the_ridge.storey
+            && before.lands.pos.distance_to(before_the_ridge.pos) <= before.span.0,
         "{before:?}"
+    );
+    let floored = floored.expect("a floor over the ground in sight");
+    assert!(
+        floored.lands.storey == on_the_floor.storey
+            && floored.lands.pos.distance_to(on_the_floor.pos) <= floored.span.0,
+        "a spot on a floor shows where a click lands on that floor: {floored:?}"
     );
     let mut window = sim
         .world
@@ -301,8 +339,8 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     assert_eq!(
         claims::claim(&mut sim.world),
         ClickClaim::Walk {
-            at: before.lands,
-            storey: Storey::GROUND,
+            at: before.lands.pos,
+            storey: before.lands.storey,
         },
         "the pointer resting where the probe shows the spot walks the player where it said"
     );

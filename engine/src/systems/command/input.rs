@@ -12,7 +12,7 @@ use crate::core::content::{Content, ContentFile, NamedContent};
 use crate::core::math::Pos;
 use crate::core::script::VariableType;
 use crate::core::script::{VarValue, Variable};
-use crate::core::units::{MeterPos, Meters};
+use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::actor::Name as ActorName;
 use crate::systems::area::Place;
 use crate::systems::area::{self, AreaDef, AreaId};
@@ -68,7 +68,8 @@ pub enum InputKind<'c> {
     Text,
     /// A file of the table, by the name it shows.
     Row(&'c str),
-    /// An area by its name, then where in it: an x and a y, or neither.
+    /// An area by its name, then where in it: an x and a y, or neither, and the storey there,
+    /// or the ground's.
     Place,
     /// A player whose character stands in the sender's world, by name.
     LocalPlayer,
@@ -94,7 +95,7 @@ impl<'c> InputKind<'c> {
 
     fn slots(self) -> &'static [SlotPart] {
         match self {
-            InputKind::Place => &[SlotPart::Whole, SlotPart::X, SlotPart::Y],
+            InputKind::Place => &[SlotPart::Whole, SlotPart::X, SlotPart::Y, SlotPart::Storey],
             _ => &[SlotPart::Whole],
         }
     }
@@ -112,6 +113,7 @@ pub enum SlotPart {
     Whole,
     X,
     Y,
+    Storey,
 }
 
 impl InputSlot<'_, '_> {
@@ -121,6 +123,7 @@ impl InputSlot<'_, '_> {
             SlotPart::Whole => self.input.name,
             SlotPart::X => "x",
             SlotPart::Y => "y",
+            SlotPart::Storey => "storey",
         }
     }
 
@@ -254,7 +257,16 @@ pub fn bind(
                     (None, _) => return Err(InputRefusal::Needs("x".to_owned())),
                     (_, None) => return Err(InputRefusal::Needs("y".to_owned())),
                 };
-                VarValue::Place(PlaceValue::new(Place::ground(area, at)))
+                let storey = match typed(first + 3) {
+                    Some(typed) => typed
+                        .parse()
+                        .ok()
+                        .map(Storey)
+                        .filter(|&storey| area::load(content, area).floored(at, storey))
+                        .ok_or_else(|| refuses(typed))?,
+                    None => Storey::GROUND,
+                };
+                VarValue::Place(PlaceValue::new(Place { area, at, storey }))
             }
         };
         values.insert(input.name.to_owned(), value);

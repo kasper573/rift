@@ -27,7 +27,7 @@ use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::decal::GroundDecal;
 use crate::core::render::{self, Pointed, PointerReach};
-use crate::core::units::{Meters, Storey};
+use crate::core::units::{Meters, Storey, StoreyPos};
 use crate::systems::GameSettings;
 use crate::systems::interface::{CursorDef, CursorId, CursorShape};
 use crate::systems::movement::Position;
@@ -49,7 +49,7 @@ pub enum ClickClaim {
         #[schemars(with = "u64")]
         Entity,
     ),
-    AimAt(#[schemars(with = "PosSchema")] Pos<Meters>),
+    AimAt(StoreyPos),
     Pickup(
         #[entities]
         #[schemars(with = "u64")]

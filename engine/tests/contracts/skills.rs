@@ -320,7 +320,7 @@ fn an_area_skill_lands_where_its_targeting_lays_it_and_cools_down() {
     cast(
         &mut sim,
         cleave,
-        CastAim::Point(stood + Offset::new(9.0, 0.0)),
+        CastAim::Point((stood + Offset::new(9.0, 0.0)).into()),
     );
     assert!(sim.run_until(2.0, |world| {
         stat::effective(world, near, StatKind::Health) < full
@@ -332,7 +332,7 @@ fn an_area_skill_lands_where_its_targeting_lays_it_and_cools_down() {
     cast(
         &mut sim,
         cleave,
-        CastAim::Point(stood + Offset::new(9.0, 0.0)),
+        CastAim::Point((stood + Offset::new(9.0, 0.0)).into()),
     );
     sim.run(0.5);
     assert!(
@@ -353,7 +353,7 @@ fn an_area_skill_lands_where_its_targeting_lays_it_and_cools_down() {
     let full = stat::effective(&sim.world, behind, StatKind::Health);
     let sweep = sim.id::<SkillDef>("sweep");
 
-    cast(&mut sim, sweep, CastAim::Point(point));
+    cast(&mut sim, sweep, CastAim::Point(point.into()));
     assert!(sim.run_until(10.0, |world| {
         stat::effective(world, behind, StatKind::Health) < full
     }));
@@ -480,7 +480,7 @@ fn a_skill_used_mid_attack_cuts_the_swing_short_and_the_attack_goes_on_after_it(
         cast(
             &mut sim,
             cleave,
-            CastAim::Point(stood + Offset::new(1.0, 0.0)),
+            CastAim::Point((stood + Offset::new(1.0, 0.0)).into()),
         );
         if clicked_again {
             sim.tick();

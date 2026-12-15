@@ -317,7 +317,9 @@ pub(super) fn lift_housed(
     }
 }
 
-/// How far a model of `prop` standing `at` has cleared this frame, having cleared `was` far.
+/// How far a model of `prop` standing `at` has cleared this frame, having cleared `was` far: a
+/// step toward cleared while the way from the eye to the subject's foot, middle or top passes
+/// through its box or as near it as the subject reaches round.
 fn cleared(
     aim: &ClearingAim,
     eye: Vec3,
@@ -346,7 +348,12 @@ fn cleared(
             ..was
         };
     }
-    let in_the_way = subject.iter().any(|&to| crosses(eye, to, bounds));
+    let reach = Vec3A::splat(aim.radius.0 as f32 / at.scale().max_element());
+    let near = Aabb3d {
+        min: bounds.min - reach,
+        max: bounds.max + reach,
+    };
+    let in_the_way = subject.iter().any(|&to| crosses(eye, to, near));
     let holds = within(eye) || subject.iter().any(|&point| within(point));
     let wanted = if in_the_way && (def.fade || !holds) {
         0.0

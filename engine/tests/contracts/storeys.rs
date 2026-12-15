@@ -8,11 +8,15 @@ use bevy::prelude::Ray3d;
 use bevy_ecs::prelude::*;
 use engine::core::audio::playback::{Hush, HushedRooms};
 use engine::core::content::Content;
-use engine::core::geometry::{PlacedShape, Shape};
-use engine::core::math::{Pos, Rect};
+use engine::core::content::Fixture;
+use engine::core::geometry::{PlacedShape, Shape, inside_outline};
+use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::world::gpu::arena::Housed;
-use engine::core::render::{GroundHeights, PointerReach, RenderOrigin, ShownStoreys};
+use engine::core::render::{
+    self as render, GroundHeights, Pointed, PointerReach, RenderOrigin, ShownStoreys,
+};
 use engine::core::time::{TimeCourse, WeatherClock};
+use engine::core::units::StoreyPos;
 use engine::core::units::{Degrees, MeterSize, Meters, Radians, Seconds, Storey};
 use engine::core::vfx::{VfxInstance, VfxPlay, VfxSite};
 use engine::systems::area::prop::{PropDef, PropPlacement};
@@ -21,17 +25,21 @@ use engine::systems::area::scenery::IndoorLight;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::stages::RAIN;
 use engine::systems::area::vfx::Delivery;
-use engine::systems::area::{self, Area, AreaDef, AreaModule, Place, ReachEnd, StoreyPos};
+use engine::systems::area::{self, Area, AreaDef, AreaModule, Place, ReachEnd};
 use engine::systems::build::BuildingStyleDef;
 use engine::systems::combat::{self, AttackRequest, Attitude};
+use engine::systems::input::claims::{self, ClickClaim};
+use engine::systems::interface::InterfaceSound;
 use engine::systems::mount::seat::MountRequest;
 use engine::systems::mount::{self, MountDef};
 use engine::systems::movement::field::{CELL, WalkChunkAt};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, standing};
 use engine::systems::npc::{self, NpcDef};
-use engine::systems::player;
+use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::player::snapshot::{CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin};
-use engine::systems::skill::{self, CastAim, SkillDef, UseSkillRequest};
+use engine::systems::player::{self, ClientId};
+use engine::systems::skill::aim::{self, Aiming};
+use engine::systems::skill::{self, CastAim, Rank, SkillDef, UseSkillRequest};
 use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
@@ -67,8 +75,8 @@ const PEN: Pos<Meters> = Pos::new(4.5, 26.5);
 const UP: Storey = Storey(1);
 
 /// A body stands on the ground or on a floor laid over it, and goes from one to the other only
-/// by a climb: up a flight at the pace its kind leaves, up a ladder, and by a ladder over what
-/// parts the ground. Where no floor lies there is nothing to stand on.
+/// by a climb: up a flight at their pace over the ground, as on a floor, up a ladder, and by a
+/// ladder over what parts the ground. Where no floor lies there is nothing to stand on.
 #[test]
 fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
     let (mut sim, player) = play(town(house(true, "open", false)));
@@ -100,9 +108,9 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
     let pace = f64::from(stat::effective(&sim.world, player, StatKind::MovementSpeed));
     let level = 3.3 / pace * f64::from(engine::systems::TICK_HZ.0);
     assert!(
-        f64::from(rising) > level * 1.5,
-        "the flight is gone up at the share of one's pace its kind leaves: {rising} ticks on \
-         steps a floor as long takes {level:.0}"
+        f64::from(rising) <= level + 1.0,
+        "the flight is walked at one's pace over the ground: {rising} ticks on steps a floor \
+         as long takes {level:.0}"
     );
 
     assert!(
@@ -189,6 +197,109 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
             Some(CharacterStart::At(upstairs))
         ),
         "a character whose place is upstairs joins upstairs, and is saved there"
+    );
+}
+
+/// A floor laid upstairs against a house, as a balcony, is walked onto from the room inside
+/// through a door upstairs: its edge stands open where it meets the room's floor, and its rail
+/// stands only along what drops away.
+#[test]
+fn a_balcony_is_walked_onto_through_a_door_upstairs_and_railed_where_it_drops() {
+    let stone = path("prop_material", "stone");
+    let balcony = [(11.0, 13.0), (15.0, 13.0), (15.0, 15.0), (11.0, 15.0)]
+        .map(|(x, y)| json!({ "x": x, "y": y }));
+    let railed = || {
+        town(house(true, "open", false))
+            .row(
+                "wall",
+                "rail",
+                json!({
+                    "name": "Rail",
+                    "height": 1.0,
+                    "thick": 0.1,
+                    "look": { "type": "faced", "material": stone, "tile": 2.0 },
+                    "stops": "on_foot",
+                }),
+            )
+            .row(
+                "floor",
+                "balcony",
+                json!({
+                    "name": "Balcony",
+                    "look": {
+                        "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                        "surface": path("surface", "boards"),
+                    },
+                    "edge": { "along": [{ "type": "wall", "wall": path("wall", "rail") }] },
+                }),
+            )
+    };
+    let on_the_balcony = StoreyPos::new(Pos::new(13.0, 14.5), UP);
+    let laid = |door_upstairs: bool| {
+        railed().edit_scene("area", "town", |scene| {
+            if door_upstairs {
+                scene[0]["storeys"][1]["openings"] =
+                    json!([{ "prop": path("prop", "door"), "side": 2, "along": 6, "passes": "open" }]);
+            }
+            scene.as_array_mut().expect("a scene").push(json!({
+                "type": "floor", "floor": path("floor", "balcony"), "outline": balcony,
+                "height": STOREY_HIGH, "storey": 1,
+            }));
+        })
+    };
+    let (mut sim, player) = play(laid(true));
+    movement::relocate(&mut sim.world, player, StoreyPos::new(UPSTAIRS, UP));
+    assert!(
+        walks(&mut sim, player, on_the_balcony),
+        "out of the door upstairs onto the balcony: at {:?}",
+        standing(&sim.world, player)
+    );
+    assert!(
+        walks(&mut sim, player, StoreyPos::new(UPSTAIRS, UP)),
+        "and back in"
+    );
+    let (mut sim, player) = play(laid(false));
+    movement::relocate(&mut sim.world, player, StoreyPos::new(UPSTAIRS, UP));
+    assert!(
+        !walks(&mut sim, player, on_the_balcony),
+        "with no door upstairs the house's wall keeps it from the balcony"
+    );
+}
+
+/// Nothing strewn stands on a climb or where one steps onto or off it, so clutter strewn over a
+/// room never bars its flight.
+#[test]
+fn nothing_strewn_stands_in_the_way_of_a_climb() {
+    let room = testkit::box_border([HOUSE.x, HOUSE.y, 8.0, 5.0]);
+    let game = town(house(true, "open", false))
+        .prop(
+            "crate",
+            json!({ "type": "box", "width": 0.4, "depth": 0.4 }),
+        )
+        .edit_scene("area", "town", |scene| {
+            scene.as_array_mut().expect("a scene").push(json!({
+                "type": "strewn",
+                "strew": { "props": [path("prop", "crate")], "per_square_meter": 2.0 },
+                "outline": room,
+                "seed": 5,
+            }));
+        });
+    let content = game.load();
+    let town = standing_in(&content);
+    let strewn = town.strewn_within(Rect::new(HOUSE, Size::new(8.0, 5.0)));
+    let flight = town
+        .storeys
+        .climbs
+        .iter()
+        .find(|climb| climb.line.top.storey == UP && climb.line.foot.at.x < TOWER.x)
+        .expect("the house's flight")
+        .line;
+    assert!(
+        !strewn.is_empty()
+            && strewn
+                .iter()
+                .all(|placed| !inside_outline(&flight.taken(), placed.at)),
+        "clutter is strewn in the room, and none of it on the flight or at its ends"
     );
 }
 
@@ -352,7 +463,7 @@ fn nothing_reaches_through_a_wall_or_a_floor() {
         conn,
         UseSkillRequest {
             skill: quake,
-            aim: CastAim::Point(Pos::new(UPSTAIRS.x, UPSTAIRS.y + 1.0)),
+            aim: CastAim::Point(StoreyPos::new(Pos::new(UPSTAIRS.x, UPSTAIRS.y + 1.0), UP)),
         },
     );
     assert!(
@@ -737,14 +848,19 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
     );
 }
 
-/// A skill that moves its user keeps them on the storey they are on and stops at what is
-/// built: a blink and a leap at a wall, a dash at what it cannot walk through, and all of them
-/// at the edge of the floor they stand on. Only a blink that needs no clear line passes a
-/// wall, and then to ground its user could walk to.
+/// A skill that moves its user lands them where they could walk to, on whichever storey it is
+/// aimed at, within how far up and down it says: a blink onto ground below, a leap up onto a
+/// floor. What is built stops it short: a blink and a leap at a wall or a floor, a dash at what
+/// it cannot walk through and at the edge of the floor it runs on. Only a blink that needs no
+/// clear line passes a wall. Whoever aims at a storey nothing is laid on there, or one beyond
+/// the move's reach, lands where the move could take them on the storey they stand on. Armed and
+/// pointed at a place, the move aims where the pointer meets it: an open top seen from aside,
+/// never the ground past it.
 #[test]
-fn a_move_by_a_skill_keeps_to_its_movers_storey_and_stops_at_what_is_built() {
-    let (mut sim, player) = play(town(house(true, "open", false)));
-    let mut landed = |skill: &str, from: StoreyPos, to: Pos<Meters>| {
+fn a_move_by_a_skill_lands_where_its_mover_could_walk_within_its_reach() {
+    let game = town(house(true, "open", false)).sfx(InterfaceSound::UiMove.name());
+    let (mut sim, player) = play(game);
+    let mut landed = |skill: &str, from: StoreyPos, to: StoreyPos| {
         sim.world
             .entity_mut(player)
             .remove::<movement::displace::Displacement>();
@@ -765,45 +881,135 @@ fn a_move_by_a_skill_keeps_to_its_movers_storey_and_stops_at_what_is_built() {
     // The house's south wall lies along y = 13, its door at x = 13.
     let (outside, within) = (Pos::new(10.0, 16.0), Pos::new(10.0, 11.0));
     for skill in ["blink", "leap", "dash"] {
-        let at = landed(skill, StoreyPos::ground(outside), within);
+        let at = landed(skill, StoreyPos::ground(outside), StoreyPos::ground(within));
         assert!(
             at.storey.is_ground() && at.pos.y > 13.0 && at.pos.y < 16.0,
             "a {skill} at a house's wall stops before it: {at:?}"
         );
-        let at = landed(skill, StoreyPos::ground(LANE), Pos::new(LANE.x, HALL.y));
+        let at = landed(
+            skill,
+            StoreyPos::ground(LANE),
+            StoreyPos::ground(Pos::new(LANE.x, HALL.y)),
+        );
         assert!(
             at.storey.is_ground() && at.pos.y < 13.0,
             "and goes in by its open door: {at:?}"
         );
     }
-    let at = landed("hop", StoreyPos::ground(outside), within);
+    let at = landed("hop", StoreyPos::ground(outside), StoreyPos::ground(within));
     assert_eq!(
         at,
         StoreyPos::ground(within),
         "a blink that needs no clear line passes the wall"
     );
 
-    let over_the_lane = Pos::new(UPSTAIRS.x, 16.0);
+    let over_the_lane = StoreyPos::ground(Pos::new(UPSTAIRS.x, 16.0));
     for skill in ["blink", "hop", "leap", "dash"] {
         let at = landed(skill, StoreyPos::new(UPSTAIRS, UP), over_the_lane);
         assert!(
             at.storey == UP && at.pos.y > UPSTAIRS.y && at.pos.y < 13.0,
             "a {skill} upstairs toward the lane stays upstairs, within its walls: {at:?}"
         );
-        let at = landed(
-            skill,
-            StoreyPos::new(TOWER_TOP, UP),
-            Pos::new(20.0, TOWER_TOP.y),
+    }
+    let at = landed(
+        "leap",
+        StoreyPos::ground(HALL),
+        StoreyPos::new(Pos::new(HALL.x, UPSTAIRS.y), UP),
+    );
+    assert!(
+        at.storey.is_ground(),
+        "a leap goes up through no floor: {at:?}"
+    );
+
+    let off_the_top = StoreyPos::ground(Pos::new(20.0, TOWER_TOP.y));
+    for skill in ["blink", "leap"] {
+        assert_eq!(
+            landed(skill, StoreyPos::new(TOWER_TOP, UP), off_the_top),
+            off_the_top,
+            "a {skill} off an open top comes down to the ground it is aimed at"
         );
+    }
+    for skill in ["hop", "dash"] {
+        let at = landed(skill, StoreyPos::new(TOWER_TOP, UP), off_the_top);
         assert!(
             at.storey == UP && at.pos.x >= TOWER.x && at.pos.x < TOWER_TOP.x,
-            "and off the edge of an open top stays on it: {at:?}"
+            "a {skill}, which comes down no step so deep, stays on it: {at:?}"
+        );
+    }
+    let on_top = StoreyPos::new(TOWER_TOP, UP);
+    assert_eq!(
+        landed("leap", StoreyPos::ground(TOWER_FOOT), on_top),
+        on_top,
+        "a leap that reaches as high lands up on the top it is aimed at"
+    );
+    let at = landed("blink", StoreyPos::ground(TOWER_FOOT), on_top);
+    assert!(
+        at.storey.is_ground(),
+        "a blink that goes no higher than a step stays on the ground: {at:?}"
+    );
+
+    let open = Pos::new(LANE.x + 4.0, LANE.y);
+    for storey in [UP, Storey(9)] {
+        assert_eq!(
+            landed(
+                "leap",
+                StoreyPos::ground(LANE),
+                StoreyPos::new(open, storey)
+            ),
+            StoreyPos::ground(open),
+            "a leap aimed at storey {storey:?}, which nothing is laid on there, lands on the ground"
+        );
+    }
+
+    let content = sim.content().clone();
+    let town = standing_in(&content);
+    sim.world.insert_resource(GroundHeights {
+        heights: town.heights.clone(),
+        liquid: town.liquid.clone(),
+        stood: town.stood_on.clone(),
+        bounds: town.size.bounds(),
+    });
+    sim.world.insert_resource(RenderOrigin::CORNER);
+    sim.world.insert_resource(PointerReach {
+        round: TOWER_FOOT,
+        reach: Meters(100.0),
+    });
+    sim.world.insert_resource(MyClient(Some(ClientId(1))));
+    sim.world.insert_resource(MyCharacter(Some(player)));
+    sim.world.init_resource::<Aiming>();
+    movement::relocate(&mut sim.world, player, StoreyPos::ground(TOWER_FOOT));
+    let blink = sim.id::<SkillDef>("blink");
+    aim::arm(&mut sim.world, blink, Rank(1));
+    for (what, spot) in [
+        ("an open top", on_top),
+        ("the ground", StoreyPos::ground(LANE)),
+    ] {
+        let height = render::stood_height(&sim.world, spot.pos, spot.storey);
+        let at = RenderOrigin::CORNER.world_point(spot.pos, height);
+        let eye = RenderOrigin::CORNER.world_point(
+            Pos::new(spot.pos.x - 8.0, spot.pos.y + 8.0),
+            Meters(height.0 + 10.0),
+        );
+        let pointer = Ray3d::new(eye, Dir3::new(at - eye).expect("a look"));
+        let pointed = Pointed::along(&sim.world, pointer);
+        let aimed = match claims::claim_at(&mut sim.world, Some(&pointed)) {
+            ClickClaim::AimAt(aimed) => Some(aimed),
+            _ => None,
+        };
+        assert!(
+            aimed.is_some_and(
+                |aimed| aimed.storey == spot.storey && aimed.pos.distance_to(spot.pos) < 0.01
+            ),
+            "a blink armed and pointed at {what} from aside aims where the pointer meets it: \
+             {aimed:?}, not {spot:?}"
         );
     }
 }
 
 /// What is laid over the ground where nobody could stand on it is refused: a floor that is
-/// the ground laid above the ground, and a climb that ends on a storey no floor lies on there.
+/// the ground laid above the ground, a climb that ends on a storey no floor lies on there, a
+/// flight whose top rises to nothing, which a player could walk to but never up, and a flight
+/// with no room to stand at its foot.
 #[test]
 fn a_floor_or_a_climb_laid_where_nobody_could_stand_is_refused() {
     let rules = |game: Game| -> Vec<&'static str> {
@@ -839,6 +1045,23 @@ fn a_floor_or_a_climb_laid_where_nobody_could_stand_is_refused() {
     assert_eq!(
         rules(laid(&|scene| scene[2]["to"] = json!(2))),
         ["a climb to a storey with no floor where it ends"]
+    );
+    assert_eq!(
+        rules(laid(&|scene| {
+            scene.as_array_mut().expect("a scene").push(json!({
+                "type": "climb", "climb": path("climb", "stairs"),
+                "foot": { "x": 20.0, "y": 20.0 }, "top": { "x": 24.0, "y": 20.0 },
+            }));
+        })),
+        ["a flight that leads up to nothing"],
+        "a flight standing on level ground"
+    );
+    assert_eq!(
+        rules(laid(&|scene| {
+            scene[0]["storeys"][0]["flights"][0]["foot"] = json!([2, 2]);
+        })),
+        ["a flight with no room for it"],
+        "a flight whose foot leaves no room to stand clear of the wall behind it"
     );
 }
 
@@ -1123,7 +1346,6 @@ fn town(house: Value) -> Game {
             json!({
                 "name": "Stairs",
                 "gait": { "type": "walked" },
-                "pace": 0.5,
                 "look": {
                     "type": "steps", "material": stone, "tile": 2.0,
                     "rise": 0.25, "going": 0.3, "width": 1.0,
@@ -1135,8 +1357,7 @@ fn town(house: Value) -> Game {
             "ladder",
             json!({
                 "name": "Ladder",
-                "gait": { "type": "climbed", "cue": "climb" },
-                "pace": 0.5,
+                "gait": { "type": "climbed", "cue": "climb", "pace": 0.5 },
                 "look": { "type": "pieces", "piece": path("prop", "rung"), "every": 1.0, "width": 0.6 },
             }),
         )
@@ -1247,12 +1468,18 @@ fn town(house: Value) -> Game {
         .shader("damage_pop")
         .vfx("defeated");
     let game = [
-        ("blink", json!({ "type": "blink" })),
-        ("hop", json!({ "type": "blink", "clear": false })),
-        ("dash", json!({ "type": "dash", "speed": 10.0 })),
+        ("blink", json!({ "travel": { "type": "vanish" } })),
+        (
+            "hop",
+            json!({ "travel": { "type": "vanish", "clear": false }, "down": 1.0 }),
+        ),
+        (
+            "dash",
+            json!({ "travel": { "type": "ground", "speed": 10.0 } }),
+        ),
         (
             "leap",
-            json!({ "type": "leap", "seconds": 0.6, "height": 2.2 }),
+            json!({ "travel": { "type": "air", "seconds": 0.6, "arc": 2.2 }, "up": 4.5 }),
         ),
     ]
     .into_iter()

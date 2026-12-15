@@ -37,12 +37,13 @@ use crate::core::script::{
 };
 use crate::core::tick::Planner;
 use crate::core::time;
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::actor::held::{self, Held};
 use crate::systems::actor::preset::LookSource;
 use crate::systems::actor::{self, Action, Actor, ActorModel, Appearance, Pose, appearance};
 use crate::systems::area::sky::SkyOver;
-use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd, Resident, StoreyPos};
+use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd, Resident};
 use crate::systems::combat::{self, Attitude, Dead, Died};
 use crate::systems::identity::{GlobalId, Names};
 use crate::systems::interact::Interactive;

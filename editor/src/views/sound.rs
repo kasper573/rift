@@ -12,10 +12,11 @@ use engine::core::babble::{BabbleDef, BabbleRank, Babbling};
 use engine::core::content::Content;
 use engine::core::text::{StyledLine, Typewriter};
 use engine::core::units::Meters;
+use engine::core::units::StoreyPos;
 use engine::systems::GameSettings;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::soundscape::{self, HeardAround, ZoneSource};
-use engine::systems::area::{self, AreaId, StoreyPos};
+use engine::systems::area::{self, AreaId};
 use ui::egui::Ui;
 
 use crate::app::Editor;

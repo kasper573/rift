@@ -1,8 +1,10 @@
-//! Taking actors somewhere without their walking there: a blink, a dash or a leap, as a skill
-//! decides it. Only the server decides one. It works out where the move lands, and everyone who
-//! sees the actor draws a dash or a leap from the same record of it, so nothing here is predicted.
-//! A move stays in its area and never holds an arrival: the actor is put on its landing as a hop
-//! puts it, once the move has run.
+//! Taking actors somewhere without their walking there, as a skill decides it: what the move
+//! does (over the ground, through the air, or gone from sight between its ends) and how far up
+//! and down it may take its mover. The engine works out the rest, the same for every move: which
+//! floor, or the ground, at the aimed spot it lands on, what stands in its way, and the edges it
+//! comes down off. Only the server decides one. Everyone who sees the actor draws a move from the
+//! same record of it, so nothing here is predicted. A move stays in its area and never holds an
+//! arrival: the actor is put on its landing as a hop puts it, once the move has run.
 
 use bevy::prelude::Visibility;
 use bevy_ecs::prelude::*;
@@ -11,7 +13,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::query::{place, placed};
-use super::{MoveTarget, Path, RenderPosition, hop_beside, position, walk_of};
+use super::{MoveTarget, Path, RenderPosition, Wayfinder, hop_beside, position};
 use crate::core::content::{Content, SchemaMark, serial};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{Offset, Pos, Rect};
@@ -21,14 +23,15 @@ use crate::core::script::{
 };
 use crate::core::time::{UnixMillis, WallClock, server_now, shown_now};
 use crate::core::units::Storey;
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, MetersPerSec, Seconds};
 use crate::core::vfx::{VfxId, VfxPlay, VfxSite};
 use crate::systems::actor::{Actor, Aloft, Hitbox};
 use crate::systems::aim::is_character;
+use crate::systems::area::ReachEnd;
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::vfx::{self, Delivery};
 use crate::systems::area::{self, Area};
-use crate::systems::area::{ReachEnd, StoreyPos};
 use crate::systems::messages::{self, messages};
 use crate::systems::notification::pop::{PopShader, PopSubject};
 use crate::systems::notification::{self};
@@ -57,7 +60,9 @@ messages! {
 pub fn carried(world: &World, actor: Entity, by: Offset<Meters>) -> Option<Pos<Meters>> {
     let to = position(world, actor)? + by;
     let content = world.resource::<Content>();
-    walk_of(content, world, actor)?.walkable(to).then_some(to)
+    super::walk_of(content, world, actor)?
+        .walkable(to)
+        .then_some(to)
 }
 
 /// How far apart the points of a move's line lie that it is tried to land on, and that its line
@@ -82,7 +87,7 @@ pub struct Displace {
     /// Where to. Each of several actors is taken to its own reading of it: within it, the event
     /// value `moved` is the actor being taken.
     pub to: Expr,
-    pub by: Way,
+    pub by: DisplaceWay,
     /// What it faces as it lands: an actor or a point, read as `to` is. The way it went, when
     /// none, and whoever moved it for one that someone else moves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,32 +114,45 @@ pub struct Trail {
     pub width: Meters,
 }
 
-impl Way {
+impl DisplaceWay {
     /// Whether the move is under way for a while, rather than done at once.
     pub fn takes_time(&self) -> bool {
-        !matches!(self, Way::Blink { seconds, .. } if seconds.is_zero())
+        !matches!(self.travel, DisplaceTravel::Vanish { seconds, .. } if seconds.is_zero())
     }
 }
 
-/// How a move takes its actor there.
+/// How a move takes its actor there: what it does on the way, and how far over and under where
+/// it starts it may come to stand. Which floor, or the ground, at the aimed spot it lands on,
+/// what stops it short and the edges it comes down off, the engine works out alike for every
+/// move. It lands only where its mover could walk to, on whichever storey.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DisplaceWay {
+    pub travel: DisplaceTravel,
+    /// The highest over where it starts it comes to stand: no higher than a step, unless it says.
+    #[serde(default, skip_serializing_if = "Meters::is_zero")]
+    pub up: Meters,
+    /// The deepest under where it starts it comes to stand: any depth, unless it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub down: Option<Meters>,
+}
+
+/// What a move does between where it starts and where it lands.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Way {
-    /// There at once: a hop. `clear` says whether the line there must be clear, and one that
-    /// needs it stops in front of whatever stands in its way. One given `seconds` is gone from
-    /// sight for that long between leaving and arriving.
-    Blink {
-        #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
-        clear: bool,
+pub enum DisplaceTravel {
+    /// Over what its mover walks on, straight on at `speed` for as far as it can be walked, on
+    /// the storey it stands on.
+    Ground { speed: MetersPerSec },
+    /// Through the air in `seconds`, along an arc `arc` high over the straight line to where it
+    /// lands: whatever is built or stands in the arc's way stops it short.
+    Air { seconds: Seconds, arc: Meters },
+    /// Gone from sight between leaving and arriving, `seconds` later or at once. One that is
+    /// `clear` needs the line there clear to its mover's height, and stops short of whatever is
+    /// built or stands in it; one that isn't passes anything.
+    Vanish {
         #[serde(default, skip_serializing_if = "Seconds::is_zero")]
         seconds: Seconds,
-    },
-    /// Over the ground in a straight line, for as far as it can be walked.
-    Dash { speed: MetersPerSec },
-    /// Through the air, with or without needing a clear line, as a blink.
-    Leap {
-        seconds: Seconds,
-        height: Meters,
         #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
         clear: bool,
     },
@@ -153,6 +171,8 @@ pub struct Displacement {
     pub height: Meters,
     /// Whether the mover is gone from sight for as long as it lasts, as one blinking is.
     pub unseen: bool,
+    /// The storey it lands on.
+    pub storey: Storey,
 }
 
 impl Displacement {
@@ -163,12 +183,12 @@ impl Displacement {
             (true, share) => share.floor(),
             (false, share) => share,
         };
-        self.from.lerp(self.to, share) + DVec3::Y * arc(self.height, share)
+        self.from.lerp(self.to, share) + DVec3::Y * arc_over(self.height, share)
     }
 
-    /// Where on the ground it lands.
-    pub fn landing(&self) -> Pos<Meters> {
-        Pos::new(self.to.x, self.to.z)
+    /// Where it lands, on which storey.
+    pub fn landing(&self) -> StoreyPos {
+        StoreyPos::new(Pos::new(self.to.x, self.to.z), self.storey)
     }
 
     /// How far through it is at `now`.
@@ -187,51 +207,96 @@ impl Displacement {
 /// A script that takes its subject to the point its skill is aimed at, and how: what an aim shows
 /// the landing of before the skill is used.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Displaces(pub Way);
+pub struct Displaces(pub DisplaceWay);
 
 impl ReachDef for Displaces {}
 
-/// Where a move by `way` from where `mover` stands toward `to` would land: the farthest point of
-/// the line that a walk over the storey it stands on leads to and, when the way needs it,
-/// whose own line is clear. A move stays on its mover's storey: it lands on no other floor, and
-/// one that needs a clear line stops before a wall, a floor or a roof as before anything else
-/// that stands in its way. The server lands by it and the aim draws its marker by it.
-pub fn landing(world: &World, mover: Entity, to: Pos<Meters>, way: &Way) -> Option<Pos<Meters>> {
+/// Where a move by `way` from where `mover` stands toward `aim` would land: the farthest point
+/// of the line there that its mover could walk to, on the aimed storey where something of it
+/// lies there and else on the storey the mover stands on, within the reach up and down `way`
+/// gives it. A move over the ground goes on for as long as it can be walked, and so keeps to
+/// its storey as a walk does; one through the air or one that needs a clear line stops short
+/// of whatever is built or stands in its way. The server lands by it,
+/// and the aim draws its marker by it.
+pub fn landing(
+    world: &World,
+    mover: Entity,
+    aim: StoreyPos,
+    way: &DisplaceWay,
+) -> Option<StoreyPos> {
     let content = world.resource::<Content>();
     let area = area::of_in(content, world, mover)?;
-    let walk = walk_of(content, world, mover)?;
+    let finder = Wayfinder::of(content, world, mover)?;
+    let walk = finder.field(super::storey(world, mover));
     let stands = super::standing(world, mover).filter(|at| walk.walkable(at.pos))?;
     let from = standing(world, mover)?;
     let start = Pos::new(from.x, from.z);
-    let reached = walk.reach_around(stands.pos, Rect::from_points([start, to]));
-    let reach = start.distance(to);
+    let reached = walk.reach_around(stands.pos, Rect::from_points([start, aim.pos]));
+    let reach = start.distance(aim.pos);
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
     let stride = reach.0 / steps as f64;
-    let point = |step: usize| start.toward(to, Meters(stride * step as f64));
-    let lands = |step: usize| reached.holds(&walk, point(step));
-    let landed = match *way {
-        Way::Dash { .. } => (1..=steps).take_while(|&step| lands(step)).last(),
-        Way::Blink { clear: false, .. } | Way::Leap { clear: false, .. } => {
-            (1..=steps).rev().find(|&step| lands(step))
+    let point = |step: usize| start.toward(aim.pos, Meters(stride * step as f64));
+    let step_up = area.step().0;
+    let fits = |at: StoreyPos| {
+        let rise = area.height_at(at.pos, at.storey).0 - from.y;
+        finder.field(at.storey).walkable(at.pos)
+            && rise <= way.up.0.max(step_up)
+            && way.down.is_none_or(|down| -rise <= down.0)
+    };
+    let walked_to = |at: StoreyPos| {
+        if at.storey == stands.storey {
+            reached.holds(&walk, at.pos)
+        } else {
+            super::reaches(world, mover, at)
         }
-        Way::Blink { clear: true, .. } | Way::Leap { clear: true, .. } => {
+    };
+    let storeys = [aim.storey, stands.storey];
+    let storeys = &storeys[..if aim.storey == stands.storey { 1 } else { 2 }];
+    match way.travel {
+        DisplaceTravel::Ground { .. } => {
+            let on = |step: usize| StoreyPos::new(point(step), stands.storey);
+            (1..=steps)
+                .take_while(|&step| walked_to(on(step)))
+                .last()
+                .map(on)
+        }
+        DisplaceTravel::Air { arc, .. } => (1..=steps).rev().find_map(|step| {
+            storeys.iter().find_map(|&storey| {
+                let at = StoreyPos::new(point(step), storey);
+                let landed = area.height_at(at.pos, storey).0;
+                let line = Line::over(
+                    (content, world),
+                    area,
+                    [stands.storey, storey],
+                    (from.y, landed),
+                    (0..=step).map(point),
+                );
+                (fits(at) && line.clear(LEAP_CLEARS, |share| arc_over(arc, share)) && walked_to(at))
+                    .then_some(at)
+            })
+        }),
+        DisplaceTravel::Vanish { clear, .. } => {
             let tall = world
                 .get::<Hitbox>(mover)
                 .map_or(0.0, |hitbox| hitbox.0.height.0);
-            let points = (0..=steps).map(point);
-            let line = Line::over((content, world), area, stands.storey, from.y, points);
-            (1..=steps).rev().find(|&step| {
-                lands(step)
-                    && match *way {
-                        Way::Leap { height, .. } => {
-                            line.clear(step, LEAP_CLEARS, |share| arc(height, share))
-                        }
-                        _ => line.clear(step, 1, |_| tall),
-                    }
+            (1..=steps).rev().find_map(|step| {
+                storeys.iter().find_map(|&storey| {
+                    let at = StoreyPos::new(point(step), storey);
+                    let landed = area.height_at(at.pos, storey).0;
+                    let seen = !clear
+                        || Line::over(
+                            (content, world),
+                            area,
+                            [stands.storey, storey],
+                            (from.y, landed),
+                            (0..=step).map(point),
+                        )
+                        .clear(1, |_| tall);
+                    (fits(at) && seen && walked_to(at)).then_some(at)
+                })
             })
         }
-    };
-    landed.map(point)
+    }
 }
 
 /// How many straight stretches a leap's arc is tested as against what is built.
@@ -251,16 +316,16 @@ pub fn clear_between(world: &World, area: &Area, from: ReachEnd, to: ReachEnd) -
     let steps = (reach.0 / STEP.0).ceil().max(1.0) as usize;
     let stride = reach.0 / steps as f64;
     let point = |step: usize| from.at.pos.toward(to.at.pos, Meters(stride * step as f64));
-    let start = area.height_at(from.at.pos, from.at.storey).0 + from.over.0;
+    let height = |end: ReachEnd| area.height_at(end.at.pos, end.at.storey).0;
     let line = Line::over(
         (content, world),
         area,
-        from.at.storey,
-        start,
+        [from.at.storey, to.at.storey],
+        (height(from) + from.over.0, height(to)),
         (0..=steps).map(point),
     );
     let rise = to.over.0;
-    line.stands_under(steps, |share| rise * share)
+    line.stands_under(|share| rise * share)
 }
 
 /// Where the mover's feet are now, in the world's own metres: along the move that is taking it,
@@ -282,7 +347,7 @@ pub fn standing(world: &World, mover: Entity) -> Option<DVec3> {
 /// waited for one.
 pub fn land(world: &mut World) {
     let now = world.resource::<WallClock>().now;
-    let landed: Vec<(Entity, Pos<Meters>)> = world
+    let landed: Vec<(Entity, StoreyPos)> = world
         .query::<(Entity, &Displacement)>()
         .iter(world)
         .filter(|(_, record)| record.ends() <= now)
@@ -370,11 +435,23 @@ impl EffectDef for Displace {
         if self.trail.is_some_and(|trail| trail.width.0 <= 0.0) {
             return Err(ScriptFault::new("out of range", "a trail has a width"));
         }
-        let fault = match self.by {
-            Way::Blink { seconds, .. } if seconds.0 < 0.0 => Some("a blink takes time, or none"),
-            Way::Dash { speed } if speed.0.0 <= 0.0 => Some("a dash covers ground at a speed"),
-            Way::Leap { seconds, .. } if seconds.0 <= 0.0 => Some("a leap takes time"),
-            Way::Leap { height, .. } if height.0 < 0.0 => Some("a leap rises, or stays level"),
+        let fault = match self.by.travel {
+            _ if self.by.up.0 < 0.0 => Some("a move comes up no lower than where it starts"),
+            _ if self.by.down.is_some_and(|down| down.0 < 0.0) => {
+                Some("a move comes down no higher than where it starts")
+            }
+            DisplaceTravel::Vanish { seconds, .. } if seconds.0 < 0.0 => {
+                Some("a move gone from sight takes time, or none")
+            }
+            DisplaceTravel::Ground { speed } if speed.0.0 <= 0.0 => {
+                Some("a move over the ground covers it at a speed")
+            }
+            DisplaceTravel::Air { seconds, .. } if seconds.0 <= 0.0 => {
+                Some("a move through the air takes time")
+            }
+            DisplaceTravel::Air { arc, .. } if arc.0 < 0.0 => {
+                Some("a move through the air rises, or stays level")
+            }
             _ => None,
         };
         if let Some(fault) = fault {
@@ -403,7 +480,7 @@ impl EffectDef for Displace {
                 let mut reading = cx.clone();
                 reading.event.resize(moved, Value::Actor(None));
                 reading.event.push(Value::Actor(Some(mover)));
-                let Some(to) = to(world, &reading).as_point() else {
+                let Some(to) = to(world, &reading).as_place() else {
                     continue;
                 };
                 let face = face
@@ -455,7 +532,7 @@ struct Taking {
     mover: Entity,
     by: Option<Entity>,
     skill: Option<SkillId>,
-    to: Pos<Meters>,
+    to: StoreyPos,
     face: Option<Pos<Meters>>,
     trail: Option<Trail>,
     started: UnixMillis,
@@ -464,7 +541,7 @@ struct Taking {
 impl Taking {
     /// Starts the move at `started`, and tells when it lands: at once for a blink. None when the mover may not
     /// be moved or the move has nowhere to land.
-    fn take(&self, world: &mut World, way: &Way) -> Option<UnixMillis> {
+    fn take(&self, world: &mut World, way: &DisplaceWay) -> Option<UnixMillis> {
         let mover = self.mover;
         if !stat::stands(world, mover) || player::arriving(world, mover) {
             return None;
@@ -485,9 +562,10 @@ impl Taking {
             notification::pop_about(world, mover, "", PopShader::ImmunePop, unmoved);
             return None;
         }
-        let landing = landing(world, mover, self.to, way)?;
+        let landed = landing(world, mover, self.to, way)?;
+        let landing = landed.pos;
         let from = standing(world, mover)?;
-        let ground = area::of(world, mover)?.height_at(landing, super::storey(world, mover));
+        let ground = area::of(world, mover)?.height_at(landing, landed.storey);
         let start = Pos::new(from.x, from.z);
         let facing = match (self.face, self.by) {
             (Some(face), _) => Some(facing_from(landing, face)),
@@ -516,21 +594,19 @@ impl Taking {
             vfx::spawn(world, &VfxPlay::of(trail.vfx), VfxSite::Area(lane), dealt);
         }
         let started = self.started;
-        let (lasts, height, unseen) = match *way {
-            Way::Blink { seconds, .. } if seconds.is_zero() => {
+        let (lasts, height, unseen) = match way.travel {
+            DisplaceTravel::Vanish { seconds, .. } if seconds.is_zero() => {
                 world.entity_mut(mover).remove::<Displacement>();
-                hop_beside(world, mover, landing);
+                hop_beside(world, mover, landed);
                 return Some(started);
             }
-            Way::Blink { seconds, .. } => (seconds, Meters(0.0), true),
-            Way::Dash { speed } => (
+            DisplaceTravel::Vanish { seconds, .. } => (seconds, Meters(0.0), true),
+            DisplaceTravel::Ground { speed } => (
                 Seconds((start.distance(landing).0 / speed.0.0) as f32),
                 Meters(0.0),
                 false,
             ),
-            Way::Leap {
-                seconds, height, ..
-            } => (seconds, height, false),
+            DisplaceTravel::Air { seconds, arc } => (seconds, arc, false),
         };
         world
             .entity_mut(mover)
@@ -542,6 +618,7 @@ impl Taking {
                 lasts,
                 height,
                 unseen,
+                storey: landed.storey,
             });
         Some(started.after(lasts))
     }
@@ -562,14 +639,15 @@ struct Flown;
 #[derive(Component)]
 struct Shown(Displacement);
 
-/// The heights of a line of points over one storey of an area: what is stood on at each, and
-/// the tallest of that and what takes it up there, with how high the line starts.
+/// The heights of a line of points over an area, from where a move starts to where it ends:
+/// how high it starts and ends, and at each point the tallest of what is stood on and what
+/// stands there, on the storey it starts on and on the one it ends on, where that lies there.
 struct Line<'a> {
     area: &'a Area,
     sky: SkyOver<'a>,
     start: f64,
+    end: f64,
     points: Vec<Pos<Meters>>,
-    ground: Vec<f64>,
     tops: Vec<f64>,
 }
 
@@ -577,60 +655,66 @@ impl<'a> Line<'a> {
     fn over(
         (content, world): (&Content, &'a World),
         area: &'a Area,
-        storey: Storey,
-        start: f64,
+        storeys: [Storey; 2],
+        (start, end): (f64, f64),
         points: impl Iterator<Item = Pos<Meters>>,
     ) -> Line<'a> {
         let points: Vec<Pos<Meters>> = points.collect();
-        let (ground, tops) = points
+        let tops = points
             .iter()
             .map(|&at| {
-                let ground = area.height_at(at, storey).0;
-                let top = area
-                    .top_over(content, StoreyPos::new(at, storey))
-                    .map_or(ground, |top| top.0);
-                (ground, ground.max(top))
+                storeys
+                    .into_iter()
+                    .filter(|&storey| area.floored(at, storey))
+                    .map(|storey| {
+                        let ground = area.height_at(at, storey).0;
+                        area.top_over(content, StoreyPos::new(at, storey))
+                            .map_or(ground, |top| ground.max(top.0))
+                    })
+                    .fold(f64::MIN, f64::max)
             })
-            .unzip();
+            .collect();
         Line {
             area,
             sky: SkyOver::of(world),
             start,
+            end,
             points,
-            ground,
             tops,
         }
     }
 
-    /// How high the straight line from the line's start to its point `end`, raised by `rise`
-    /// at each share of the way, lies `share` of the way.
-    fn high(&self, end: usize, share: f64, rise: &impl Fn(f64) -> f64) -> f64 {
-        self.start + (self.ground[end] - self.start) * share + rise(share)
+    /// How high the straight line from its start to its end, raised by `rise` at each share of
+    /// the way, lies `share` of the way.
+    fn high(&self, share: f64, rise: &impl Fn(f64) -> f64) -> f64 {
+        self.start + (self.end - self.start) * share + rise(share)
     }
 
-    /// Whether everything that stands between the line's start and its point `end` stands
-    /// lower than the straight line between them raised by `rise` at each share of the way.
-    fn stands_under(&self, end: usize, rise: impl Fn(f64) -> f64) -> bool {
-        (1..end).all(|step| self.tops[step] < self.high(end, step as f64 / end as f64, &rise))
+    /// Whether everything that stands between its start and its end stands lower than the
+    /// straight line between them raised by `rise` at each share of the way.
+    fn stands_under(&self, rise: impl Fn(f64) -> f64) -> bool {
+        let last = self.points.len() - 1;
+        (1..last).all(|step| self.tops[step] < self.high(step as f64 / last as f64, &rise))
     }
 
-    /// Whether the way from the line's start to its point `end`, raised by `rise` at each
-    /// share of it, is clear: everything standing under it stands lower, and nothing built
-    /// stands in it, tested as `stretches` straight stretches.
-    fn clear(&self, end: usize, stretches: usize, rise: impl Fn(f64) -> f64) -> bool {
-        let (from, to) = (self.points[0], self.points[end]);
+    /// Whether the way from its start to its end, raised by `rise` at each share of it, is
+    /// clear: everything standing under it stands lower, and nothing built stands in it, tested
+    /// as `stretches` straight stretches.
+    fn clear(&self, stretches: usize, rise: impl Fn(f64) -> f64) -> bool {
+        let (from, to) = (self.points[0], self.points[self.points.len() - 1]);
         let at = |stretch: usize| {
             let share = stretch as f64 / stretches as f64;
-            (from.lerp(to, share), Meters(self.high(end, share, &rise)))
+            (from.lerp(to, share), Meters(self.high(share, &rise)))
         };
-        self.stands_under(end, &rise)
+        self.stands_under(&rise)
             && (0..stretches)
                 .all(|stretch| self.area.clear_line(at(stretch), at(stretch + 1), self.sky))
     }
 }
 
-/// How high over the straight line between its ends an arc of `height` stands `share` of the way.
-fn arc(height: Meters, share: f64) -> f64 {
+/// How high over the straight line between its ends an arc `height` high stands `share` of the
+/// way.
+fn arc_over(height: Meters, share: f64) -> f64 {
     height.0 * 4.0 * share * (1.0 - share)
 }
 

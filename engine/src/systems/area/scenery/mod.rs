@@ -56,8 +56,7 @@ use super::prop::PropDef;
 use super::prop_material::PropMaterialId;
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
-use super::storey::StoreyPos;
-use super::terrain::PieceShape;
+use super::terrain::{PieceShape, TerrainId};
 use super::{
     Area, AreaModule, ClimateDef, LaidFog, LightingDef, PlayedGround, PointLightDef, Weather, Wind,
     tile_alike,
@@ -95,6 +94,7 @@ use crate::core::render::world::terrain::{self, GroundLayer};
 use crate::core::render::world::{DRAWN_FRAMES_AFTER, frames_drawn};
 use crate::core::render::{CameraRig, Look, View, camera};
 use crate::core::spatial::SpatialIndex;
+use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterSize, Meters};
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render as vfx_render;
@@ -304,6 +304,7 @@ pub fn spawn(
         paint: area.paint.clone(),
         liquid: area.liquid.clone(),
         liquid_map: area.liquid_map.clone(),
+        terrains: area.terrains.clone(),
         liquids: area.liquids.clone(),
         mirrored: sky,
         terrain,
@@ -544,6 +545,7 @@ struct Earlier {
 impl Earlier {
     fn ground(&self) -> ShapedGround<'_> {
         ShapedGround {
+            terrains: &self.area.terrains,
             heights: &self.heights,
             paint: &self.paint,
             liquid: &self.liquid,
@@ -617,6 +619,7 @@ impl Restand {
         let changed = ground_changed(
             earlier.ground(),
             ShapedGround {
+                terrains: &area.terrains,
                 heights: &heights,
                 paint: &paint,
                 liquid: &liquid,
@@ -669,11 +672,13 @@ impl Restand {
         if self.liquids_changed {
             lay_liquids(world, streaming, content, &area.liquids);
         }
+        streaming.terrains.clone_from(&area.terrains);
         streaming.liquids.clone_from(&area.liquids);
         lay_changed_ground(
             world,
             streaming,
             ShapedGround {
+                terrains: &area.terrains,
                 heights: &self.heights,
                 paint: &self.paint,
                 liquid: &self.liquid,
@@ -1130,6 +1135,9 @@ struct Streaming {
     paint: PaintMap,
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
+    /// The terrains whose looks the ground reads, by their place in the paint: the area's, and
+    /// after them any a stroke lays that it has none of.
+    terrains: Vec<TerrainId>,
     /// The liquids whose sheets lie and whose looks the ground reads, by their place in the
     /// liquid map.
     liquids: Vec<LiquidId>,
@@ -2205,10 +2213,11 @@ impl IndoorLight {
     }
 }
 
-/// An area's ground as it is shaped: its heights, the terrains painted over it, the surface of its
-/// liquid, and which of `liquids` lies where.
+/// An area's ground as it is shaped: its heights, which of `terrains` is painted where, the
+/// surface of its liquid, and which of `liquids` lies where.
 #[derive(Clone, Copy)]
 pub struct ShapedGround<'a> {
+    pub terrains: &'a [TerrainId],
     pub heights: &'a Heightfield,
     pub paint: &'a PaintMap,
     pub liquid: &'a LiquidSurface,
@@ -2219,6 +2228,7 @@ pub struct ShapedGround<'a> {
 impl<'a> ShapedGround<'a> {
     pub fn of(area: &'a Area) -> ShapedGround<'a> {
         ShapedGround {
+            terrains: &area.terrains,
             heights: &area.heights,
             paint: &area.paint,
             liquid: &area.liquid,
@@ -2227,8 +2237,14 @@ impl<'a> ShapedGround<'a> {
         }
     }
 
-    pub fn played(ground: &'a PlayedGround, liquids: &'a [LiquidId]) -> ShapedGround<'a> {
+    /// `ground` as the scenery lays it, its terrains and liquids named by `listed`, the ids of
+    /// the content the scenery stands.
+    pub fn played(
+        ground: &'a PlayedGround,
+        (terrains, liquids): (&'a [TerrainId], &'a [LiquidId]),
+    ) -> ShapedGround<'a> {
         ShapedGround {
+            terrains,
             heights: &ground.heights,
             paint: &ground.paint,
             liquid: &ground.liquid,
@@ -2258,13 +2274,35 @@ fn resite(world: &mut World, mut cursor: Local<MessageCursor<OriginMoved>>) {
 pub fn lay_ground(world: &mut World, scenery: Scenery, ground: ShapedGround) {
     world.resource_scope(|world, mut streams: Mut<Streams>| {
         if let Some(streaming) = streams.0.get_mut(&scenery.root) {
+            let content = streaming.content.clone();
+            if ground.terrains != streaming.terrains {
+                lay_terrains(world, streaming, &content, ground.terrains);
+            }
             if ground.liquids != streaming.liquids {
-                let content = streaming.content.clone();
                 lay_liquids(world, streaming, &content, ground.liquids);
             }
             lay_streamed_ground(world, streaming, ground);
         }
     });
+}
+
+/// Paints the ground in the looks of `terrains`, read from `content`, in place of those of the
+/// terrains it was painted in, once their pictures are stacked: until then it keeps the looks it
+/// has. What grows on a terrain and what stands on it grow as the scenery stood them, so a
+/// terrain the area has none of grows nothing until the area that lays it stands.
+fn lay_terrains(
+    world: &mut World,
+    streaming: &mut Streaming,
+    content: &Content,
+    terrains: &[TerrainId],
+) {
+    let layers = terrain_layers(content, terrains);
+    let restacked = terrain::ground_pictures(
+        &layers,
+        (world.resource::<Work>(), world.resource::<AssetServer>()),
+    );
+    world.entity_mut(streaming.terrain).insert(restacked);
+    streaming.terrains = terrains.to_vec();
 }
 
 /// Lays the sheets and the looks of `liquids`, read from `content`, in place of those of the
@@ -2299,6 +2337,7 @@ fn lay_liquids(
 
 fn lay_streamed_ground(world: &mut World, streaming: &mut Streaming, ground: ShapedGround) {
     let was = ShapedGround {
+        terrains: &streaming.terrains,
         heights: &streaming.heights,
         paint: &streaming.paint,
         liquid: &streaming.liquid,
@@ -2367,7 +2406,7 @@ fn spawn_terrain(
     look: &Look,
     root: Entity,
 ) -> Entity {
-    let layers = ground_layers(content, area);
+    let layers = terrain_layers(content, &area.terrains);
     let liquids = liquids::looks(content, &area.liquids);
     let weather = world.resource::<ShaderBoardImage>().image.clone();
     let origin = *world.resource::<RenderOrigin>();
@@ -2406,9 +2445,9 @@ fn spawn_terrain(
         .id()
 }
 
-/// Each of the area's terrains as the ground is painted with it.
-fn ground_layers(content: &Content, area: &Area) -> Vec<GroundLayer> {
-    area.terrains
+/// Each of `terrains` as the ground is painted with it.
+fn terrain_layers(content: &Content, terrains: &[TerrainId]) -> Vec<GroundLayer> {
+    terrains
         .iter()
         .map(|terrain| {
             let def = terrain.get(content);

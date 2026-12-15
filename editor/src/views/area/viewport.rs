@@ -30,6 +30,7 @@ use engine::core::render::world::plumb::Plumb;
 use engine::core::render::world::rig_clip;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::{CameraFocus, Look, RenderOrigin, WorldPlace, camera};
+use engine::core::units::StoreyPos;
 use engine::core::units::{HourOfDay, Meters, Seconds};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::layering::{self, HandHold, Layering};
@@ -39,7 +40,6 @@ use engine::systems::actor::rigging::BuiltSkeleton;
 use engine::systems::actor::skeleton::Cue;
 use engine::systems::actor::stance::{HandIndex, StanceId};
 use engine::systems::actor::{Action, Pose};
-use engine::systems::area::StoreyPos;
 use engine::systems::area::prop::PropId;
 use engine::systems::area::render::view_reach;
 use engine::systems::area::scenery::ShapedGround;
@@ -47,6 +47,7 @@ use engine::systems::area::scenery::{self, Eyes, ShowsProp, Sight};
 use engine::systems::area::sky;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{Area, Picture, PlayedGround, Weather};
+use engine::systems::area::{TerrainDef, TerrainId};
 use engine::systems::item::{PropHold, Steady};
 use engine::systems::liquid::{LiquidDef, LiquidId};
 use ui::egui;
@@ -101,6 +102,8 @@ pub struct Request {
 pub struct StrokeTerrain {
     pub revision: u64,
     pub ground: Arc<PlayedGround>,
+    /// The files of the terrains the paint names, by their place in it.
+    pub terrains: Vec<String>,
     /// The files of the liquids the liquid map names, by their place in it.
     pub liquids: Vec<String>,
 }
@@ -521,16 +524,22 @@ impl RenderedView {
                 let Some(stroke) = self.read_stroke(world.resource::<Work>(), latest) else {
                     return;
                 };
-                let listed: Option<Vec<LiquidId>> = stroke
+                let terrains: Option<Vec<TerrainId>> = stroke
+                    .terrains
+                    .iter()
+                    .map(|terrain| request.content.by_path::<TerrainDef>(terrain))
+                    .collect();
+                let liquids: Option<Vec<LiquidId>> = stroke
                     .liquids
                     .iter()
                     .map(|liquid| request.content.by_path::<LiquidDef>(liquid))
                     .collect();
-                // A stroke naming a liquid the game no longer holds is laid once it does.
-                let Some(listed) = listed else {
+                // A stroke naming a terrain or a liquid the game no longer holds is laid once
+                // it does.
+                let (Some(terrains), Some(liquids)) = (terrains, liquids) else {
                     return;
                 };
-                Some((stroke, listed))
+                Some((stroke, (terrains, liquids)))
             }
             // Until the scene stands the picture asked for, it goes on showing the ground last
             // laid on it: the one it stands may be older than the stroke's that the picture
@@ -544,7 +553,9 @@ impl RenderedView {
         );
         self.shaped = shaped;
         let ground = match &stroked {
-            Some((stroke, listed)) => ShapedGround::played(&stroke.ground, listed),
+            Some((stroke, (terrains, liquids))) => {
+                ShapedGround::played(&stroke.ground, (terrains, liquids))
+            }
             None => ShapedGround::of(&area),
         };
         let dry = LiquidSurface::dry(area.heights.size(), area.liquid.relief());

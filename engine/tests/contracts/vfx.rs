@@ -485,7 +485,7 @@ fn cast(sim: &mut Sim, skill: &str, at: Pos<Meters>) {
         conn,
         UseSkillRequest {
             skill,
-            aim: CastAim::Point(at),
+            aim: CastAim::Point(at.into()),
         },
     );
 }

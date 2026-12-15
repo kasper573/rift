@@ -27,12 +27,13 @@ use crate::core::math::Pos;
 use crate::core::script::{OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts};
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds, Storey};
 use crate::systems::actor::model::{ActorModel, ModelId};
 use crate::systems::actor::skeleton::{self, Declared, JointName, MoveName, SkeletonDef};
 use crate::systems::actor::{Appearance, Hitbox, playing};
 use crate::systems::area::Place;
-use crate::systems::area::{self, AreaId, AreaTag, AreaWalk, StoreyPos};
+use crate::systems::area::{self, AreaId, AreaTag, AreaWalk};
 use crate::systems::history::HistoryTopic;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement;
@@ -400,7 +401,7 @@ pub fn uncallable(world: &World, caster: Entity, mount: MountId, aim: CastAim) -
             let floats = match aim {
                 CastAim::Point(spot) => area::load(content, tag.area)
                     .afloat(draught)
-                    .is_some_and(|liquid| liquid.walkable(spot)),
+                    .is_some_and(|liquid| liquid.walkable(spot.pos)),
                 CastAim::Actor(_) | CastAim::None => false,
             };
             (!floats).then(|| words.no_liquid_in_reach().into())
@@ -436,7 +437,9 @@ pub fn call(
     let riding = Riding { mount };
     let travels = mount.get(world.resource::<Content>()).travels;
     match (travels, aim) {
-        (Travels::Floating { .. }, CastAim::Point(spot)) => movement::hop(world, caster, spot),
+        (Travels::Floating { .. }, CastAim::Point(spot)) => {
+            movement::hop(world, caster, StoreyPos::ground(spot.pos))
+        }
         _ => movement::halt(world, caster),
     }
     seat(world, caster, riding);
@@ -450,7 +453,7 @@ pub fn step_off(world: &mut World, rider: Entity, at: Option<Pos<Meters>>) -> Re
     if !rides(world, rider) {
         return Ok(());
     }
-    let spot = landing(world, rider, at)?;
+    let spot = StoreyPos::new(landing(world, rider, at)?, movement::storey(world, rider));
     unseat(world, rider);
     movement::hop_beside(world, rider, spot);
     Ok(())
@@ -522,7 +525,7 @@ pub fn arrive(world: &mut World, rider: Entity, ride: CrossingRide) {
     if carried_to(&content, place, travels) {
         seat(world, rider, Riding { mount: ride.mount });
     } else {
-        movement::hop_beside(world, rider, place.at);
+        movement::hop_beside(world, rider, StoreyPos::new(place.at, place.storey));
         tell_on_foot(world, rider, ride.mount, place);
     }
 }

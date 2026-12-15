@@ -592,7 +592,7 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
         statuses: statuses(world, entity.id()),
         displacement: entity.get::<Displacement>().map(|taken| ProbeDisplacement {
             from: Pos::new(taken.from.x, taken.from.z),
-            to: taken.landing(),
+            to: taken.landing().pos,
             lasts: taken.lasts,
             left: time::server_now(world).map(|now| taken.ends().since(now)),
             height: taken.height,

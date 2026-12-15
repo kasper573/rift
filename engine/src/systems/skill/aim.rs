@@ -12,12 +12,11 @@ use super::{CastAim, Rank, SkillId, Targeting, UseSkillRequest, casting};
 use crate::core::content::fixture::FixtureLock;
 use crate::core::content::{Content, Fixture, Loading, Nearby};
 use crate::core::geometry::{PlacedShape, Shape};
-use crate::core::math::{Pos, PosSchema};
 use crate::core::render::Pointed;
 use crate::core::text::LineText;
 use crate::core::text::{self, StyledLine, TextLook};
 use crate::core::time::{self};
-use crate::core::units::{MeterPos, Meters, Radians, Storey};
+use crate::core::units::{MeterPos, Meters, Radians, Storey, StoreyPos};
 use crate::core::vfx::{
     ParamValue, SiteKind, VfxDef, VfxInstance, VfxParam, VfxParams, VfxPart, VfxSite,
     check_fixtures_played,
@@ -35,7 +34,7 @@ use crate::systems::mount::{self, MountId, Travels};
 use crate::systems::movement::RenderPosition;
 use crate::systems::movement::displace;
 use crate::systems::player::session;
-use crate::systems::{movement, notification};
+use crate::systems::{area, movement, notification};
 
 /// The parameters the engine fills in the vfx it shows while a skill is aimed: whether the skill
 /// hurts whom it lands on, and whether it is swung from where the character stands.
@@ -128,11 +127,9 @@ impl Aimed {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct SpotAim {
     pub aimed: Aimed,
-    #[schemars(with = "PosSchema")]
-    pub at: Pos<Meters>,
+    pub at: StoreyPos,
     pub reach: Meters,
-    #[schemars(with = "Option<PosSchema>")]
-    pub landing: Option<Pos<Meters>>,
+    pub landing: Option<StoreyPos>,
     pub refused: Option<String>,
 }
 
@@ -157,8 +154,8 @@ pub fn spot_aim(world: &mut World) -> Option<SpotAim> {
     ) {
         return None;
     }
-    let pointed = render::pointed(world)?.surface?;
-    let at = brought_in(world, me, aimed, pointed);
+    let pointed = render::pointed(world)?;
+    let at = brought_in(world, me, aimed, pointed.spot?);
     let landing = aimed.skill().and_then(|skill| {
         let way = casting::displaces(world.resource::<Content>(), skill)?;
         displace::landing(world, me, at, &way)
@@ -383,7 +380,9 @@ impl Claimant for AimClaimant {
         Some(match aim_at(world, pointed, targeting) {
             Some(CastAim::Actor(target)) => ClickClaim::Aim(target),
             Some(CastAim::Point(point)) => ClickClaim::AimAt(point),
-            Some(CastAim::None) | None => ClickClaim::AimAt(pointed.ground?),
+            Some(CastAim::None) | None => {
+                ClickClaim::AimAt(StoreyPos::new(pointed.ground?, pointed.storey))
+            }
         })
     }
 
@@ -427,7 +426,7 @@ impl Claimant for AimClaimant {
                 world.write_message(UseSkillRequest { skill, aim });
             }
             (Aimed::Landing, CastAim::Point(at)) => {
-                world.write_message(MountRequest::StepOff { at: Some(at) });
+                world.write_message(MountRequest::StepOff { at: Some(at.pos) });
             }
             (Aimed::Landing, CastAim::Actor(_) | CastAim::None) => {}
         }
@@ -461,7 +460,8 @@ pub fn draw_aim(world: &mut World) {
         };
         let ring = outline(
             world,
-            &PlacedShape::centred(shape, spot.at, Radians::default()),
+            &PlacedShape::centred(shape, spot.at.pos, Radians::default()),
+            spot.at.storey,
         )?;
         let said = spot.refused.clone().or_else(|| good_spot(world, me, aimed));
         Some((ring, spot.refused.is_some(), said))
@@ -528,19 +528,23 @@ impl LandingMark {
             .get::<Hitbox>(me)
             .map_or(SPOT_RADIUS, |hitbox| hitbox.0.radius);
         let shape = Shape::Circle { radius };
-        let ring = outline(world, &PlacedShape::centred(shape, at, Radians::default()))?;
+        let ring = outline(
+            world,
+            &PlacedShape::centred(shape, at.pos, Radians::default()),
+            at.storey,
+        )?;
+        let stands = movement::standing(world, me)?;
         let from = world
             .get::<RenderPosition>(me)
-            .map(|drawn| drawn.0)
-            .or_else(|| movement::position(world, me))?;
+            .map_or(stands, |drawn| StoreyPos::new(drawn.0, stands.storey));
         let view = render::view_of(world)?;
-        let seen = |world: &World, point: Pos<Meters>| {
-            let height = render::surface_height(world, point);
+        let seen = |world: &World, point: StoreyPos| {
+            let height = height_of(world, point);
             let origin = world.resource::<render::RenderOrigin>();
-            view.project(origin.world_point(point, height))
+            view.project(origin.world_point(point.pos, height))
                 .map(|at| egui::Pos2::new(at.x, at.y))
         };
-        let short = at.distance(spot.at) > radius;
+        let short = at.pos.distance(spot.at.pos) > radius || at.storey != spot.at.storey;
         Some(LandingMark {
             ring,
             way: [seen(world, from)?, seen(world, at)?],
@@ -563,7 +567,7 @@ impl LandingMark {
 
 /// The spot the pointer picks at `at` for what is armed: no farther from the character than a
 /// skill that takes them there reaches, as an area's aim stops at its range.
-fn brought_in(world: &World, me: Entity, aimed: Aimed, at: Pos<Meters>) -> Pos<Meters> {
+fn brought_in(world: &World, me: Entity, aimed: Aimed, at: StoreyPos) -> StoreyPos {
     let Aimed::Skill { skill, rank } = aimed else {
         return at;
     };
@@ -576,11 +580,11 @@ fn brought_in(world: &World, me: Entity, aimed: Aimed, at: Pos<Meters>) -> Pos<M
     ) else {
         return at;
     };
-    if from.distance(at) <= range {
+    if from.distance(at.pos) <= range {
         at
     } else {
         // A hair inside, so the server's own measure of the range holds the spot too.
-        from.toward(at, Meters(range.0 * WITHIN))
+        StoreyPos::new(from.toward(at.pos, Meters(range.0 * WITHIN)), at.storey)
     }
 }
 
@@ -659,22 +663,22 @@ fn reach_of(world: &World, me: Entity, aimed: Aimed) -> Option<Meters> {
 }
 
 /// What the spot `at` has against being taken by what is armed, in the game's words.
-fn spot_refusal(world: &World, me: Entity, aimed: Aimed, at: Pos<Meters>) -> Option<LineText> {
+fn spot_refusal(world: &World, me: Entity, aimed: Aimed, at: StoreyPos) -> Option<LineText> {
     match aimed {
         Aimed::Skill { skill, .. } => casting::spot_refused(world, me, skill, at),
-        Aimed::Landing => mount::landing(world, me, Some(at)).err(),
+        Aimed::Landing => mount::landing(world, me, Some(at.pos)).err(),
     }
 }
 
-/// The outline of `shape` as the window shows it, lying on the ground or the liquid over it: none
-/// while any of it is out of the camera's sight.
-fn outline(world: &mut World, shape: &PlacedShape) -> Option<Vec<egui::Pos2>> {
+/// The outline of `shape` as the window shows it, lying on the ground or the liquid over it, or
+/// on a floor of `storey`: none while any of it is out of the camera's sight.
+fn outline(world: &mut World, shape: &PlacedShape, storey: Storey) -> Option<Vec<egui::Pos2>> {
     let view = render::view_of(world)?;
     shape
         .outline()
         .iter()
         .map(|point| {
-            let height = render::surface_height(world, *point);
+            let height = height_of(world, StoreyPos::new(*point, storey));
             let origin = world.resource::<render::RenderOrigin>();
             view.project(origin.world_point(*point, height))
                 .map(|at| egui::Pos2::new(at.x, at.y))
@@ -694,10 +698,10 @@ fn aim_at(world: &mut World, pointed: &Pointed, targeting: Targeting) -> Option<
             })
             .map(CastAim::Actor)
         }
-        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } => {
-            Some(CastAim::Point(pointed.ground?))
-        }
-        Targeting::Spot { .. } => Some(CastAim::Point(pointed.surface?)),
+        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } => Some(CastAim::Point(
+            StoreyPos::new(pointed.ground?, pointed.storey),
+        )),
+        Targeting::Spot { .. } => Some(CastAim::Point(pointed.spot?)),
         Targeting::Caster => None,
     }
 }
@@ -725,4 +729,18 @@ fn aimed_area(world: &mut World, aimed: Aimed) -> Option<AimedArea> {
         hostile: def.target.hostile(),
         melee: matches!(def.target, Targeting::MeleeArea { .. }),
     })
+}
+
+/// How high what is stood on at `at` lies as the window shows it: the ground or the liquid over
+/// it on the ground's storey, a floor on one above.
+fn height_of(world: &World, at: StoreyPos) -> Meters {
+    if at.storey.is_ground() {
+        return render::surface_height(world, at.pos);
+    }
+    session::me(world)
+        .and_then(|me| area::of(world, me))
+        .map_or_else(
+            || render::surface_height(world, at.pos),
+            |area| area.height_at(at.pos, at.storey),
+        )
 }

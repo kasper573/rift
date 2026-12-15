@@ -51,7 +51,7 @@ use super::arena::{
     self, BOX_INDICES, ColorVariety, ExtractedPropArena, GpuChunk, GpuInstances, Housed,
     InstanceArenas, InstanceRecord, ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
 };
-use super::clearing::{self, Clearing, FramedWhole};
+use super::clearing::{self, Clearing, FollowedBody, FramedWhole};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
 use super::kept::{self, KeptBindGroup};
 use crate::core::math::Pos;
@@ -75,6 +75,7 @@ impl Plugin for PropCullPlugin {
         app.init_resource::<Clearing>()
             .init_resource::<ShownStoreys>()
             .init_resource::<FramedWhole>()
+            .init_resource::<FollowedBody>()
             .add_plugins((
                 ExtractResourcePlugin::<Clearing>::default(),
                 ExtractResourcePlugin::<VideoPreferences>::default(),
@@ -135,8 +136,8 @@ pub const PROP_OCCLUDE: &str = "prop_occlude";
 /// metre spans as many however far it lies, whether what lies behind the near half-space is left
 /// out, the sizes on screen the kernel judges by and how far off the eye its focus lies, how far off the eye props still stand (none
 /// for as far as they go), for the view that clears what hides the camera's subject, whom it
-/// follows, how far it reaches up and down, how far a fade moves this frame and whether everything
-/// in its way clears, and how many chunks it sees this frame.
+/// follows, how far it reaches up, down and round, how far a fade moves this frame and whether
+/// everything in its way clears, and how many chunks it sees this frame.
 #[derive(ShaderType, Clone, Copy, Debug, PartialEq)]
 pub struct CullView {
     planes: [Vec4; 6],
@@ -171,6 +172,7 @@ pub struct CullView {
     clears_all: u32,
     lifted: u32,
     chunks_seen: u32,
+    clearing_reach: f32,
 }
 
 impl CullView {
@@ -217,6 +219,7 @@ impl CullView {
             clears_all: 0,
             lifted: Housed::NOWHERE.bits(),
             chunks_seen: 0,
+            clearing_reach: 0.0,
         }
     }
 
@@ -264,25 +267,24 @@ impl CullView {
         }
     }
 
-    /// The view clearing what comes between its eye and `subject`, each fade moving `step` of the
-    /// way this frame. Every other view draws its props whole.
-    pub fn clearing(self, subject: Vec3, step: f32) -> CullView {
-        CullView {
-            subject,
-            fade_step: step,
-            ..self
-        }
-    }
-
-    /// The view clearing everything that comes between its eye and a subject framed whole,
-    /// `subject` its middle and `span` how far it reaches up and down from there, whether its
-    /// prop fades or not, but what holds the eye or the subject: each fade moving `step` of the
-    /// way this frame.
-    pub fn clearing_everything(self, subject: Vec3, span: Vec3, step: f32) -> CullView {
+    /// The view clearing what comes between its eye and its subject: `subject` its middle, `span`
+    /// how far it reaches up and down from there, and `reach` how far round it what is in its way
+    /// clears, each fade moving `step` of the way this frame. Every other view draws its props
+    /// whole.
+    pub fn clearing(self, subject: Vec3, span: Vec3, reach: f32, step: f32) -> CullView {
         CullView {
             subject,
             fade_step: step,
             subject_span: span,
+            clearing_reach: reach,
+            ..self
+        }
+    }
+
+    /// The view clearing as it does everything in the way of a subject framed whole, whether
+    /// its prop fades or not, but what holds the eye or the subject.
+    pub fn clearing_everything(self) -> CullView {
+        CullView {
             clears_all: 1,
             ..self
         }
@@ -1534,10 +1536,16 @@ pub(super) fn prepare_culls(
                 && !light
                 && view.retained_view_entity.main_entity.id() == clearing.camera
             {
+                let cleared = culled.clearing(
+                    clearing.target,
+                    clearing.span,
+                    clearing.radius.0 as f32,
+                    clearing.step,
+                );
                 culled = if clearing.everything {
-                    culled.clearing_everything(clearing.target, clearing.span, clearing.step)
+                    cleared.clearing_everything()
                 } else {
-                    culled.clearing(clearing.target, clearing.step)
+                    cleared
                 }
                 .lifting(clearing.inside);
             }

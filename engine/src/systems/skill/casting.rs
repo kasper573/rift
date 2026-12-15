@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 use super::{Cooldowns, Rank, SkillId, SkillKind, SkillMessages, Targeting};
 use crate::core::content::Content;
 use crate::core::content::{SchemaMark, serial};
-use crate::core::math::Pos;
-use crate::core::math::PosSchema;
 use crate::core::par;
 use crate::core::script::{
     Arrow, Compiler, EffectDef, EffectStep, Eval, NEXT, REFUSED, ScriptFault, Value, ValueType,
@@ -24,7 +22,7 @@ use crate::core::script::{EffectCall, EventKind, Expr, Instances, Owner, OwnerRo
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
 use crate::core::time::{UnixMillis, WallClock};
-use crate::core::units::{MeterPos, Meters};
+use crate::core::units::{MeterPos, Meters, StoreyPos};
 use crate::core::vfx::{VfxPlay, VfxSite};
 use crate::systems::actor::{self, Motion, playing};
 use crate::systems::aim::{self as effects};
@@ -34,7 +32,7 @@ use crate::systems::item::Inventory;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::mount;
-use crate::systems::movement::displace::{self, Displaces, Way};
+use crate::systems::movement::displace::{self, DisplaceWay, Displaces};
 use crate::systems::movement::{self, Berths};
 use crate::systems::notification::Audience;
 use crate::systems::npc;
@@ -62,7 +60,8 @@ pub enum CastAim {
         #[schemars(with = "u64")]
         Entity,
     ),
-    Point(#[schemars(with = "PosSchema")] Pos<Meters>),
+    /// A place on a storey: the ground's, or a floor over it.
+    Point(StoreyPos),
     None,
 }
 
@@ -183,7 +182,7 @@ pub fn cast(
         // nothing is spent, and no cooldown starts.
         if mount::rides_on(world, caster, mount) {
             let spot = match aim {
-                CastAim::Point(spot) => Some(spot),
+                CastAim::Point(spot) => Some(spot.pos),
                 CastAim::Actor(_) | CastAim::None => None,
             };
             return mount::step_off(world, caster, spot);
@@ -215,7 +214,7 @@ pub fn cast(
         }
         // An area is taken at a point, so an actor aimed at is taken where it stands now.
         (Targeting::RangedArea { .. } | Targeting::MeleeArea { .. }, CastAim::Actor(toward)) => {
-            match movement::position(world, toward) {
+            match movement::standing(world, toward) {
                 Some(point) => ReachTarget::Point(point),
                 None => return Err(said(&content, SkillMessages::needs_point, skill)),
             }
@@ -311,16 +310,16 @@ pub fn spot_refused(
     world: &World,
     caster: Entity,
     skill: SkillId,
-    spot: Pos<Meters>,
+    spot: StoreyPos,
 ) -> Option<LineText> {
     let mount = mount::called_by(world, skill);
     if mount.is_some_and(|mount| mount::rides_on(world, caster, mount)) {
-        return mount::landing(world, caster, Some(spot)).err();
+        return mount::landing(world, caster, Some(spot.pos)).err();
     }
     let range = super::range_of(world, caster, skill, super::rank_of(world, caster, skill));
     let near = movement::position(world, caster)
         .zip(range)
-        .is_some_and(|(from, range)| from.distance(spot) <= range);
+        .is_some_and(|(from, range)| from.distance(spot.pos) <= range);
     if !near {
         return Some(
             messages::of(world.resource::<Content>())
@@ -343,7 +342,7 @@ pub fn spot_refused(
 }
 
 /// The way the skill's script takes its user to the point it is aimed at, when it does.
-pub fn displaces(content: &Content, skill: SkillId) -> Option<Way> {
+pub fn displaces(content: &Content, skill: SkillId) -> Option<DisplaceWay> {
     content
         .built::<Scripts>()
         .may_do(OwnerRow::of_row(skill))

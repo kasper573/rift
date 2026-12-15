@@ -116,9 +116,9 @@ fn box_quads(spot: Vec3, size: Vec3) -> [(Vec3, [Vec3; 4]); 6] {
         };
         let quad = [
             corner(-1.0, -1.0),
-            corner(1.0, -1.0),
-            corner(1.0, 1.0),
             corner(-1.0, 1.0),
+            corner(1.0, 1.0),
+            corner(1.0, -1.0),
         ];
         (normal, quad)
     })

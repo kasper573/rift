@@ -431,15 +431,10 @@ enum Clears {
     Everything,
 }
 
-impl Clears {
-    /// How far the subject reaches up and down from its middle.
-    fn span(self) -> Vec3 {
-        match self {
-            Clears::Fading => Vec3::ZERO,
-            Clears::Everything => Vec3::Y,
-        }
-    }
-}
+/// How far the subject reaches up and down from its middle, and how far round it what is in its
+/// way clears.
+const SUBJECT_SPAN: Vec3 = Vec3::Y;
+const CLEARING_REACH: f32 = 2.2;
 
 /// The kernel's frame in a view that `clears`, after a frame over the whole field, against the
 /// reference's.
@@ -536,9 +531,12 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         shown.buffer().expect("the shares shown written"),
         &anchors,
         (seen, 0),
-        match clears {
-            Clears::Fading => view.clearing(subject, STEP),
-            Clears::Everything => view.clearing_everything(subject, clears.span(), STEP),
+        {
+            let cleared = view.clearing(subject, SUBJECT_SPAN, CLEARING_REACH, STEP);
+            match clears {
+                Clears::Fading => cleared,
+                Clears::Everything => cleared.clearing_everything(),
+            }
         }
         .lifting(Housed::on(INSIDE.0, INSIDE.1)),
     );
@@ -769,9 +767,9 @@ fn faded(
         .to_matrix()
         .inverse();
     let from = local_from_world.transform_point3(eye);
-    let span = clears.span();
-    let to = [subject - span, subject, subject + span]
+    let to = [subject - SUBJECT_SPAN, subject, subject + SUBJECT_SPAN]
         .map(|point| local_from_world.transform_point3(point));
+    let reach = CLEARING_REACH / record.scale;
     let middle = Vec3::from(model.bounds.center);
     let half = Vec3::from(model.bounds.half_extents);
     let boxed = |grown: f32| (middle - half - grown, middle + half + grown);
@@ -782,7 +780,7 @@ fn faded(
     let holds_the_eye = |grown: f32| inside(from, grown);
     let holds_the_subject = |grown: f32| to.iter().any(|&point| inside(point, grown));
     let crossed = |grown: f32| {
-        let (low, high) = boxed(grown);
+        let (low, high) = boxed(reach + grown);
         to.iter()
             .any(|&point| segment_crosses(from, point, low, high))
     };

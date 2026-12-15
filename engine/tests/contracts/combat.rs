@@ -292,7 +292,7 @@ fn a_fallen_player_who_asks_to_rise_stands_again_where_they_came_into_the_area()
     });
     let player = sim.join(1);
     let came_in = movement::position(&sim.world, player);
-    movement::hop(&mut sim.world, player, Pos::new(6.0, 6.0));
+    movement::hop(&mut sim.world, player, Pos::new(6.0, 6.0).into());
     let full = stat::effective(&sim.world, player, StatKind::Health);
     stat::apply_damage(&mut sim.world, player, full * 10.0);
     sim.tick();
@@ -349,7 +349,7 @@ fn fight() -> (Sim, Entity) {
                         "toward": { "type": "subject" },
                         "by": 1.0,
                     },
-                    "by": { "type": "leap", "seconds": 0.5, "height": 1.5 },
+                    "by": { "travel": { "type": "air", "seconds": 0.5, "arc": 1.5 } },
                     "next": "wind_up",
                 },
                 "wind_up": { "type": "animate", "action": "attack", "wait": "apex", "next": "hex" },

@@ -28,6 +28,13 @@ pub struct Clearing(pub Option<ClearingAim>);
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct FramedWhole(pub Option<BodySpan>);
 
+/// The body the camera follows, where the camera frames it: what fades clears from the way to
+/// any of it, not only to where the camera looks. Whoever follows one says so; without one, what
+/// clears is what stands in the way of where the camera looks.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct FollowedBody(pub Option<BodySpan>);
+
+/// A body upright from its `foot` to its `top`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BodySpan {
     pub foot: Vec3,
@@ -47,8 +54,8 @@ pub struct ClearingLook {
 
 /// What the frame clears, as `camera` sees it: what comes between its eye and the subject, the
 /// subject's middle `target` and how far it reaches up and down from there `span`; for a body
-/// framed whole, `everything` in the way, whether its prop fades or not; and of the building the
-/// subject stands `inside`, all that lies over the storey the subject is on.
+/// framed whole, `everything` in the way, whether its prop fades or not; and
+/// of the building the subject stands `inside`, all that lies over the storey the subject is on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ClearingAim {
     pub camera: Entity,
@@ -63,14 +70,14 @@ pub struct ClearingAim {
 }
 
 /// Aims the frame's clearing from the camera's rig, at the body it frames whole where there is
-/// one, while the subject shows on the picture. A host that shows the world through no rig aims
-/// the clearing itself.
+/// one, else at the body it follows, else where it looks, while the subject shows on the picture.
+/// A host that shows the world through no rig aims the clearing itself.
 pub(crate) fn aim_clearing(
     mut clearing: ResMut<Clearing>,
     time: Res<Time>,
     rig: Option<Res<CameraRig>>,
     look: Option<Res<Look>>,
-    (framed, shown): (Res<FramedWhole>, Res<ShownStoreys>),
+    (framed, followed, shown): (Res<FramedWhole>, Res<FollowedBody>, Res<ShownStoreys>),
     window: Query<&Window, With<PrimaryWindow>>,
     camera: Query<Entity, With<WorldCamera>>,
 ) {
@@ -80,7 +87,7 @@ pub(crate) fn aim_clearing(
     let aimed = (|| {
         let window = window.single().ok()?;
         let camera = camera.single().ok()?;
-        let body = framed.0;
+        let body = framed.0.or(followed.0);
         let (target, span) = match body {
             Some(body) => ((body.foot + body.top) / 2.0, (body.top - body.foot) / 2.0),
             None => (rig.followed(), Vec3::ZERO),
@@ -94,7 +101,7 @@ pub(crate) fn aim_clearing(
             camera,
             target,
             span,
-            everything: body.is_some(),
+            everything: framed.0.is_some(),
             inside: shown.housed(),
             step: time.delta_secs() / look.clearing.fades.0.max(f32::EPSILON),
             radius: look.clearing.radius,

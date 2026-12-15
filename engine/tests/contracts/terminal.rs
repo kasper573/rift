@@ -6,8 +6,9 @@ use bevy_terminal::{
     TerminalInput, TerminalLine,
 };
 use engine::core::content::Content;
+use engine::core::math::Pos;
 use engine::core::net::auth::TokenClaims;
-use engine::core::units::MeterPos;
+use engine::core::units::{MeterPos, Storey, StoreyPos};
 use engine::systems::account::{AccountIdentity, RoleDef};
 use engine::systems::chat::{ChatChannel, ChatEmbed, ChatEmbedKind, ChatLocation, ChatSpeaker};
 use engine::systems::input::map::InputMap;
@@ -62,6 +63,19 @@ fn a_command_runs_its_script_on_what_was_typed_and_says_why_it_cannot() {
         (3.0, 4.0),
         "a place is an area, then where in it"
     );
+    send(&mut sim, 1, "/warp camp, 4, 4, 1");
+    sim.tick();
+    assert_eq!(
+        movement::standing(&sim.world, me),
+        Some(StoreyPos::new(Pos::new(4.0, 4.0), Storey(1))),
+        "and on which storey, where a floor of it lies"
+    );
+    send(&mut sim, 1, "/warp camp, 1, 1, 1");
+    assert_eq!(
+        lines(&mut sim, 1).last(),
+        Some(&("1 is no to".to_owned(), LineKind::Failed)),
+        "a storey no floor of lies there is no place"
+    );
 
     send(&mut sim, 1, "/join player 2");
     sim.tick();
@@ -87,7 +101,7 @@ fn a_command_runs_its_script_on_what_was_typed_and_says_why_it_cannot() {
             "/join <player>",
             "/take <item>, [amount], [player]",
             "/visit <player>",
-            "/warp <to>, [x], [y]"
+            "/warp <to>, [x], [y], [storey]"
         ]
         .map(|usage| (usage.to_owned(), LineKind::Notice))
     );
@@ -408,7 +422,7 @@ fn a_command_being_typed_goes_on_by_name_and_then_by_what_the_input_at_hand_take
     assert_eq!(offered(&mut sim, 1, "/warp ca"), ["camp"]);
     assert_eq!(
         suggested(&mut sim, 1, "/warp camp, 3, ").usage,
-        "y: /warp <to>, [x], [y]"
+        "y: /warp <to>, [x], [y], [storey]"
     );
 }
 
@@ -425,7 +439,37 @@ fn option(text: &str, detail: &str) -> bevy_terminal::TerminalOption {
 /// area, one listing the commands.
 fn game() -> Game {
     Game::new()
-        .area("camp", &Map::open(6, 6), json!([]))
+        .area(
+            "camp",
+            &Map::open(6, 6),
+            json!([{
+                "type": "floor", "floor": path("floor", "loft"), "height": 2.0, "storey": 1,
+                "outline": [[3.0, 3.0], [5.0, 3.0], [5.0, 5.0], [3.0, 5.0]],
+            }]),
+        )
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .row(
+            "prop_material",
+            "stone",
+            json!({ "shader": path("vfx_shader", "stone") }),
+        )
+        .sfx("creak")
+        .row(
+            "surface",
+            "boards",
+            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
+        )
+        .row(
+            "floor",
+            "loft",
+            json!({
+                "name": "Loft",
+                "look": {
+                    "type": "slab", "material": path("prop_material", "stone"), "tile": 2.0,
+                    "thick": 0.2, "surface": path("surface", "boards"),
+                },
+            }),
+        )
         .area("wood", &Map::open(6, 6), json!([]))
         .hero("camp", 2.0, 2.0)
         .sfx("ui_refuse")

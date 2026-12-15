@@ -24,7 +24,7 @@ use engine::systems::build::building::{
 };
 use engine::systems::build::{
     Building, BuildingStyleId, Climb, ClimbDef, ClimbGait, ClimbId, ClimbLook, Floor, FloorId,
-    Lattice, Roof, RoofId, WallId, WallRun, climb_lead,
+    Lattice, Roof, RoofId, WallId, WallRun, clear_of_wall, climb_lead,
 };
 use engine::systems::liquid::{LiquidId, LiquidLaid};
 use engine::systems::npc::NpcId;
@@ -544,8 +544,8 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
     let storeys = Kind::Style(style)
         .amount()
         .map_or(1.0, |amount| amount.at(gesture.amount)) as usize;
-    let lead = (climb_lead(cx.content).0 / Lattice::STEP.0).ceil() as i32;
-    let least = LEAST_ROOM.max(flight_run(cx, style, storeys).map_or(0, |run| run + 2 * lead));
+    let stand = flight_stand(cx, style).ok_or_else(unloaded)?;
+    let least = LEAST_ROOM.max(flight_run(cx, style, storeys).map_or(0, |run| run + 2 * stand));
     if size.0.max(size.1) < least || size.0.min(size.1) < LEAST_ROOM {
         return Err(Refused::because(format!(
             "A house of {} is {:.1} m by {:.1} m at the least",
@@ -588,12 +588,11 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
         let long_east = size.0 >= size.1;
         for (storey, held) in house.storeys.iter_mut().enumerate().take(storeys - 1) {
             let near = storey % 2 == 0;
-            // Whoever takes the flight stands clear of the wall at its foot and at its top.
             let (foot, rises) = match (long_east, near) {
-                (true, true) => (Lattice(lead, 2), FlightHeading::East),
-                (true, false) => (Lattice(size.0 - lead, size.1 - 2), FlightHeading::West),
-                (false, true) => (Lattice(2, lead), FlightHeading::South),
-                (false, false) => (Lattice(size.0 - 2, size.1 - lead), FlightHeading::North),
+                (true, true) => (Lattice(stand, 2), FlightHeading::East),
+                (true, false) => (Lattice(size.0 - stand, size.1 - 2), FlightHeading::West),
+                (false, true) => (Lattice(2, stand), FlightHeading::South),
+                (false, false) => (Lattice(size.0 - 2, size.1 - stand), FlightHeading::North),
             };
             held.flights.push(BuildingFlight {
                 climb: None,
@@ -733,6 +732,22 @@ const SQUARE_REACH: Meters = Meters(24.0);
 /// How near a neighbouring house's wall a house drawn is set flush against it.
 const FLUSH_REACH: Meters = Meters(1.5);
 
+/// How many steps of the lattice a flight's foot, or its top, lies from the wall before it,
+/// so that whoever takes it stands clear of the wall at either end: what a body stands off a
+/// climb, and off the thickest of the style's walls.
+fn flight_stand(cx: &DrawCx, style: BuildingStyleId) -> Option<i32> {
+    let def = cx.def(style)?;
+    let thick = def
+        .walls
+        .iter()
+        .map(|wall| cx.def(*wall).map(|wall| wall.thick))
+        .collect::<Option<Vec<_>>>()?
+        .into_iter()
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    let stood_off = climb_lead(cx.content).0 + clear_of_wall(cx.content, thick).0;
+    Some((stood_off / Lattice::STEP.0).ceil() as i32)
+}
+
 /// How many steps of the lattice the style's flight runs between two storeys, when a building
 /// of `storeys` storeys has one.
 fn flight_run(cx: &DrawCx, style: BuildingStyleId, storeys: usize) -> Option<i32> {
@@ -775,6 +790,18 @@ pub fn climb(climb: ClimbId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         }
         _ => false,
     });
+    let def = cx.def(climb).ok_or_else(unloaded)?;
+    if let ClimbLook::Steps { rise, .. } = def.look
+        && def.walked()
+        && !floored
+    {
+        let height = |at: Pos<Meters>| cx.area.height_at(at, gesture.storey).0;
+        if height(top) - height(foot) < rise.0 {
+            return Err(Refused::because(
+                "A flight leads up: end its top on a floor of the storey above, or on higher ground",
+            ));
+        }
+    }
     Ok(vec![DrawnChange::Add(AreaModule::Climb(Climb {
         climb,
         foot,
