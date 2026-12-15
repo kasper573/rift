@@ -354,11 +354,13 @@ fn a_models_parts_and_levels_lie_where_their_bytes_are_written_and_keep_their_pl
             mesh: field.clone(),
             transform: at,
             material: None,
+            leaf: false,
         },
         Piece {
             mesh: field,
             transform: Transform::IDENTITY,
             material: Some(Handle::default()),
+            leaf: false,
         },
     ];
     let prepared = PreparedModel::of(&pieces).expect("a field's model");
@@ -417,6 +419,7 @@ fn model(rng: &mut Rng) -> PreparedModel {
                         strays: level as f32,
                     })
                     .collect(),
+                leaf: false,
             }
         })
         .collect();

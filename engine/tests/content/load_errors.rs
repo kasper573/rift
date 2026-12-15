@@ -1,3 +1,4 @@
+use bevy::math::Vec3;
 use engine::core::content::{Content, ErrorPlace, Fixture, LoadReport, SETTINGS_FILE};
 use engine::core::ground::{GroundSize, PaintMap, TileKey};
 use engine::systems::actor::model::MAX_CHARACTER_TRIANGLES;
@@ -5,7 +6,7 @@ use engine::systems::area::prop::MAX_PROP_TRIANGLES;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::input::map::InputFixture;
 use serde_json::{Value, json};
-use testkit::{Game, Map, ROCK, TURF, glb_of, path, png};
+use testkit::{BoxedNode, Game, Map, ROCK, TURF, glb_of, named_boxes_glb, path, png};
 
 use crate::support::game;
 
@@ -344,8 +345,10 @@ fn grey(width: u32, height: u32, depth: png::BitDepth) -> Vec<u8> {
     bytes
 }
 
+/// A model is refused at its row when it draws over the style's budget, or lacks a node its prop
+/// names: a door's leaf.
 #[test]
-fn a_model_over_the_style_budget_is_refused_at_its_row() {
+fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_its_row() {
     let rock = format!("{}/model.glb", path("prop", "rock"));
     let report = game()
         .file(
@@ -354,6 +357,18 @@ fn a_model_over_the_style_budget_is_refused_at_its_row() {
         )
         .prop("rock", json!({ "type": "none" }))
         .file(&rock, glb_of(MAX_PROP_TRIANGLES + 1, &[]))
+        .prop_of(
+            "door",
+            named_boxes_glb(&[BoxedNode {
+                name: "leaf",
+                boxes: &[(Vec3::ZERO, Vec3::ONE)],
+                color: [1.0; 4],
+            }]),
+            json!({
+                "footprint": { "type": "none" },
+                "opening": { "through": "z", "leaf": "slab" },
+            }),
+        )
         .try_load()
         .err()
         .expect("refused");
@@ -366,6 +381,10 @@ fn a_model_over_the_style_budget_is_refused_at_its_row() {
     assert_eq!(
         refused,
         [
+            (
+                "no such node",
+                format!("{}/config.json", path("prop", "door"))
+            ),
             ("out of range", path("model", "hero")),
             (
                 "out of range",

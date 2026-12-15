@@ -5,7 +5,7 @@
 // The model's vertices are the slab's, in the model's own metres.
 
 import engine::core::render::world::variety::draws;
-import engine::core::render::world::clearing::{Clearing, clear_at, dither};
+import engine::core::render::world::clearing::{Clearing, VEIL, clear_at, dither};
 @if(MARK)
 import bevy_pbr::render::mesh_view_bindings::view;
 
@@ -153,30 +153,36 @@ fn shown_of(index: u32) -> vec2<f32> {
 }
 
 // Drops the pixel at `pixel` of an instance's model, its surface at `world`, as `shown_of` says
-// in `shown`: the share of it not yet faded in, and where it clears, what of it hides the subject.
-fn clear_instance(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) {
-    if dither(pixel + FADE_OFFSET) >= shown.y {
+// in `shown`: the share of it not yet faded in, and where it clears, what of it hides the subject;
+// how much of it the clearing keeps.
+fn clear_instance(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) -> f32 {
+    if dither(pixel) >= shown.y {
         discard;
     }
-    if shown.x > 0.0 {
-        clear_at(pixel, world, clearing);
-    }
+    return cleared_instance(pixel, world, shown);
 }
 
 // Drops the pixel at `pixel` of an instance's impostor, its surface at `world`, as
 // `clear_instance` drops its model's: the pixels the model keeps while the two fade into each
 // other are the ones the impostor drops, so no pixel of the band shows both or neither.
-fn clear_impostor(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) {
-    if 1.0 - dither(pixel + FADE_OFFSET) > shown.y {
+fn clear_impostor(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) -> f32 {
+    if 1.0 - dither(pixel) > shown.y {
         discard;
     }
-    if shown.x > 0.0 {
-        clear_at(pixel, world, clearing);
-    }
+    return cleared_instance(pixel, world, shown);
 }
 
-// The fade's dither is stepped off the clearing's, so the two never drop the same pixels.
-const FADE_OFFSET: vec2<f32> = vec2<f32>(17.0, 29.0);
+// How much of the pixel `pixel` of an instance, its surface at `world`, the clearing keeps where
+// `shown` says it clears; the clearing's veil draws nothing of one that doesn't.
+fn cleared_instance(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) -> f32 {
+    if shown.x > 0.0 {
+        return clear_at(pixel, world, clearing);
+    }
+    if VEIL {
+        discard;
+    }
+    return 1.0;
+}
 
 // The quaternion an instance is turned by: about the up axis by its yaw, then along the shortest
 // arc that leans its up axis as its record says.

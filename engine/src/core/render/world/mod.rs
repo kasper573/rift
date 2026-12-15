@@ -27,6 +27,7 @@ pub mod shine;
 pub mod sky;
 pub mod sky_picture;
 pub mod terrain;
+pub mod veil;
 
 use std::fmt;
 use std::sync::Arc;
@@ -137,6 +138,7 @@ impl Plugin for WorldScenePlugin {
             gpu::clipmap::GroundClipmapPlugin,
             haze::HazePlugin,
             layers::JointLayersPlugin,
+            veil::MeshVeilPlugin,
         ))
         .add_plugins(outline::OutlineScenePlugin)
         // Every camera draws clear glass over a copy of what it has drawn behind the pane, which

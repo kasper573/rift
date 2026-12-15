@@ -29,6 +29,7 @@ import engine::core::render::world::gpu::impostor_bake::{BakeOutput, bake_clip, 
 @if(IMPOSTOR_BAKE)
 import engine::core::render::world::wear::worn;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
+import engine::core::render::world::clearing::VEIL;
 import engine::core::render::world::gpu::instance::{clear_instance, placement, shown_of, turned, world_of};
 @if(PICK)
 import engine::core::render::world::gpu::instance::id_of;
@@ -133,9 +134,12 @@ fn vertex(in: Vertex) -> InstancedOutput {
 @if(!PREPASS_PIPELINE && !IMPOSTOR_BAKE)
 @fragment
 fn fragment(in: InstancedOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    clear_instance(in.position.xy, in.world_position.xyz, in.shown);
+    let kept = clear_instance(in.position.xy, in.world_position.xyz, in.shown);
     var out: FragmentOutput;
     out.color = varied_lit_color(bevy_output(in), is_front, in.variety);
+    if VEIL {
+        out.color.a = kept;
+    }
     return out;
 }
 

@@ -108,22 +108,32 @@ impl ExtractComponent<RenderApp> for PropArena {
 }
 
 /// A model the arena holds: the one a glTF file holds, one cut from it by openings, told apart
-/// by the openings' hash, or one made in code, told apart by a hash of what it is made from.
+/// by the openings' hash, a part of a door it holds, or one made in code, told apart by a hash
+/// of what it is made from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ModelKey {
     Whole(AssetId<Gltf>),
     Cut(AssetId<Gltf>, u64),
+    Part(AssetId<Gltf>, DoorPart),
     Made(u128),
 }
 
 impl ModelKey {
-    /// The glTF the model is, or is cut from, none for a model made in code.
+    /// The glTF the model is, or is taken from, none for a model made in code.
     pub fn base(self) -> Option<AssetId<Gltf>> {
         match self {
-            ModelKey::Whole(gltf) | ModelKey::Cut(gltf, _) => Some(gltf),
+            ModelKey::Whole(gltf) | ModelKey::Cut(gltf, _) | ModelKey::Part(gltf, _) => Some(gltf),
             ModelKey::Made(_) => None,
         }
     }
+}
+
+/// A part of a door whose model names its leaf: the leaf, which turns as bodies go through, or
+/// the rest of the model, which stands round it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum DoorPart {
+    Leaf,
+    Frame,
 }
 
 /// The material a part of a model is drawn in: one of its glTF's, none where the file gives the
@@ -185,6 +195,8 @@ pub struct PreparedPart {
     pub material: PartMaterial,
     pub vertices: Vec<ModelVertex>,
     pub levels: Vec<PreparedLevel>,
+    /// Whether it is of the leaf of a door the model holds.
+    pub leaf: bool,
 }
 
 impl PreparedPart {
@@ -205,6 +217,7 @@ impl PreparedPart {
             material,
             vertices,
             levels,
+            leaf: false,
         }
     }
 }
@@ -227,26 +240,53 @@ impl PreparedModel {
         let bounds = Aabb::enclosing(positions)?;
         let parts = drawn
             .into_iter()
-            .map(|model::DrawnIn { material, vertices }| {
-                let model_vertices = (0..vertices.positions.len())
-                    .map(|vertex| ModelVertex {
-                        position: vertices.positions[vertex].to_array(),
-                        normal: vertices.normals[vertex].to_array(),
-                        uv: vertices.uvs[vertex],
-                        uv_b: vertices.uvs_b.as_ref().map_or([0.0; 2], |uvs| uvs[vertex]),
-                        color: vertices
-                            .colors
-                            .as_ref()
-                            .map_or([1.0; 4], |colors| colors[vertex]),
-                    })
-                    .collect();
-                PreparedPart::of(
-                    PartMaterial::Gltf(material),
-                    model_vertices,
-                    &vertices.indices,
-                )
-            })
+            .map(
+                |model::DrawnIn {
+                     material,
+                     leaf,
+                     vertices,
+                 }| {
+                    let model_vertices = (0..vertices.positions.len())
+                        .map(|vertex| ModelVertex {
+                            position: vertices.positions[vertex].to_array(),
+                            normal: vertices.normals[vertex].to_array(),
+                            uv: vertices.uvs[vertex],
+                            uv_b: vertices.uvs_b.as_ref().map_or([0.0; 2], |uvs| uvs[vertex]),
+                            color: vertices
+                                .colors
+                                .as_ref()
+                                .map_or([1.0; 4], |colors| colors[vertex]),
+                        })
+                        .collect();
+                    PreparedPart {
+                        leaf,
+                        ..PreparedPart::of(
+                            PartMaterial::Gltf(material),
+                            model_vertices,
+                            &vertices.indices,
+                        )
+                    }
+                },
+            )
             .collect();
+        Some(PreparedModel { parts, bounds })
+    }
+
+    /// The model's parts of a door's `part`, in the box they fill. None when the model holds
+    /// nothing of it.
+    pub fn door_part(&self, part: DoorPart) -> Option<PreparedModel> {
+        let parts: Vec<PreparedPart> = self
+            .parts
+            .iter()
+            .filter(|kept| kept.leaf == (part == DoorPart::Leaf))
+            .cloned()
+            .collect();
+        let bounds = Aabb::enclosing(
+            parts
+                .iter()
+                .flat_map(|kept| &kept.vertices)
+                .map(|vertex| Vec3::from_array(vertex.position)),
+        )?;
         Some(PreparedModel { parts, bounds })
     }
 
@@ -259,9 +299,10 @@ impl PreparedModel {
             .map(|part| {
                 let full = &part.levels[0].indices;
                 match carve::carve(&part.vertices, full, openings) {
-                    Some((vertices, indices)) => {
-                        PreparedPart::of(part.material.clone(), vertices, &indices)
-                    }
+                    Some((vertices, indices)) => PreparedPart {
+                        leaf: part.leaf,
+                        ..PreparedPart::of(part.material.clone(), vertices, &indices)
+                    },
                     None => {
                         warn!("an opening a gate cuts in a model doesn't go round a plane");
                         part.clone()
@@ -898,17 +939,20 @@ impl Default for GpuInstances {
     }
 }
 
-/// The prop models the world wants on the GPU, each by its asset, as cut from one or as made in
-/// code, as far as each has come: waiting for its asset to load or the model it is cut from to be
-/// prepared, being prepared, waiting for room in a frame's upload budget, or sent. A model that
-/// may be cut is kept prepared for the cuts wanted later.
+/// The prop models the world wants on the GPU, each by its asset, as taken from one or as made
+/// in code, as far as each has come: waiting for its asset to load or the model it is taken from
+/// to be prepared, being prepared, waiting for room in a frame's upload budget, or sent. A model
+/// that may be cut, or whose door parts are drawn apart, is kept prepared for the models taken
+/// from it later.
 #[derive(Resource, Default)]
 pub struct PropModels {
     models: HashMap<ModelKey, ModelState>,
-    /// The models a cut may be made from, and of those prepared, the prepared model: a model
-    /// once sent is gone from memory, and a cut is made from it whenever a gate comes to stand.
-    carvable: HashSet<AssetId<Gltf>>,
+    /// The models others are taken from, and of those prepared, the prepared model: a model once
+    /// sent is gone from memory, and a cut is made from it whenever a gate comes to stand.
+    taken_from: HashSet<AssetId<Gltf>>,
     kept: HashMap<AssetId<Gltf>, Arc<PreparedModel>>,
+    /// The node each model names the leaf of a door, of those that name one.
+    leaves: HashMap<AssetId<Gltf>, String>,
     /// The models made in code, each held for as long as anything else holds it too.
     made: HashMap<u128, Arc<()>>,
     /// The models to read from their files anew: each was sent, and so let go from memory,
@@ -920,16 +964,20 @@ pub struct PropModels {
 
 impl PropModels {
     /// Wants `gltf`'s model on the GPU, from when it has loaded for as long as a handle to it is
-    /// held, and kept in memory too if it is `carvable`, for the cuts gates make in it. One sent
-    /// before anything said it is carvable is read from its file anew, since a model once sent
-    /// is gone from memory, meshes and all.
-    pub fn want(&mut self, gltf: &Handle<Gltf>, carvable: bool) -> ModelKey {
+    /// held, its node `leaf` the leaf of a door when it names one, and kept in memory too if it
+    /// is `carvable` or names a leaf, for the cuts gates make in it and the door's parts. One
+    /// sent before anything said so is read from its file anew, since a model once sent is gone
+    /// from memory, meshes and all.
+    pub fn want(&mut self, gltf: &Handle<Gltf>, carvable: bool, leaf: Option<&str>) -> ModelKey {
         use std::collections::hash_map::Entry;
         let key = ModelKey::Whole(gltf.id());
-        let newly_carvable = carvable && self.carvable.insert(gltf.id());
+        if let Some(leaf) = leaf {
+            self.leaves.insert(gltf.id(), leaf.to_owned());
+        }
+        let newly_taken_from = (carvable || leaf.is_some()) && self.taken_from.insert(gltf.id());
         match self.models.entry(key) {
             Entry::Occupied(mut held) => {
-                if newly_carvable && matches!(held.get(), ModelState::Sent(..)) {
+                if newly_taken_from && matches!(held.get(), ModelState::Sent(..)) {
                     self.anew.push(gltf.clone());
                     held.insert(ModelState::Loading(gltf.clone()));
                 }
@@ -944,11 +992,21 @@ impl PropModels {
     /// Wants `gltf`'s model cut by `openings` on the GPU, for as long as a handle to `gltf` is
     /// held.
     pub fn want_cut(&mut self, gltf: &Handle<Gltf>, openings: Arc<[Opening]>) -> ModelKey {
-        self.want(gltf, true);
+        self.want(gltf, true, None);
         let key = ModelKey::Cut(gltf.id(), openings_hash(&openings));
         self.models
             .entry(key)
-            .or_insert_with(|| ModelState::Cutting(gltf.clone(), openings));
+            .or_insert_with(|| ModelState::Taking(gltf.clone(), Taken::Cut(openings)));
+        key
+    }
+
+    /// Wants the door's `part` of `gltf`'s model on the GPU, for as long as a handle to `gltf` is
+    /// held: the model must have been wanted naming its leaf.
+    pub fn want_part(&mut self, gltf: &Handle<Gltf>, part: DoorPart) -> ModelKey {
+        let key = ModelKey::Part(gltf.id(), part);
+        self.models
+            .entry(key)
+            .or_insert_with(|| ModelState::Taking(gltf.clone(), Taken::Part(part)));
         key
     }
 
@@ -1076,8 +1134,8 @@ impl Default for ModelArena {
 // sent.
 enum ModelState {
     Loading(Handle<Gltf>),
-    /// Cut from the model of the asset by the openings once that is prepared.
-    Cutting(Handle<Gltf>, Arc<[Opening]>),
+    /// Taken from the model of the asset once that is prepared.
+    Taking(Handle<Gltf>, Taken),
     Preparing(Option<Handle<Gltf>>, Task<Option<PreparedModel>>),
     Prepared {
         model: Arc<PreparedModel>,
@@ -1087,13 +1145,32 @@ enum ModelState {
     Sent(Arc<[PartMaterial]>, Aabb),
 }
 
-/// Lets go of the models whose asset is gone, those cut from them, and those made in code that
+/// What a model is taken from the whole model of its asset as: cut by openings, or a part of a
+/// door.
+#[derive(Clone)]
+enum Taken {
+    Cut(Arc<[Opening]>),
+    Part(DoorPart),
+}
+
+impl Taken {
+    /// The model taken from `whole`, none when it holds nothing.
+    fn from(&self, whole: &PreparedModel) -> Option<PreparedModel> {
+        match self {
+            Taken::Cut(openings) => Some(whole.cut(openings)),
+            Taken::Part(part) => whole.door_part(*part),
+        }
+    }
+}
+
+/// Lets go of the models whose asset is gone, those taken from them, and those made in code that
 /// nothing holds any more, on the GPU as well.
 fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut<PropModels>) {
     let PropModels {
         models,
-        carvable,
+        taken_from,
         kept,
+        leaves,
         made,
         outgoing,
         ..
@@ -1113,8 +1190,9 @@ fn forget_models(mut events: MessageReader<AssetEvent<Gltf>>, mut models: ResMut
     };
     for event in events.read() {
         if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event {
-            carvable.remove(&id);
+            taken_from.remove(&id);
             kept.remove(&id);
+            leaves.remove(&id);
             forget(models, &|key| key.base() == Some(id));
         }
     }
@@ -1143,8 +1221,9 @@ fn prepare_models(
 ) {
     let PropModels {
         models,
-        carvable,
+        taken_from,
         kept,
+        leaves,
         anew,
         ..
     } = &mut *models;
@@ -1153,10 +1232,10 @@ fn prepare_models(
             assets.reload(path.clone());
         }
     }
-    let cuttable: Vec<(ModelKey, Arc<PreparedModel>)> = models
+    let takeable: Vec<(ModelKey, Arc<PreparedModel>)> = models
         .iter()
         .filter_map(|(key, state)| {
-            let ModelState::Cutting(gltf, _) = state else {
+            let ModelState::Taking(gltf, _) = state else {
                 return None;
             };
             let base = kept.get(&gltf.id()).cloned().or_else(|| {
@@ -1168,21 +1247,21 @@ fn prepare_models(
             Some((*key, base))
         })
         .collect();
-    for (key, base) in cuttable {
-        if let Some(ModelState::Cutting(gltf, openings)) = models.get(&key) {
-            let (gltf, openings) = (gltf.clone(), openings.clone());
+    for (key, base) in takeable {
+        if let Some(ModelState::Taking(gltf, taken)) = models.get(&key) {
+            let (gltf, taken) = (gltf.clone(), taken.clone());
             kept.insert(gltf.id(), base.clone());
-            let task = work.spawn(&PREPARING, async move { Some(base.cut(&openings)) });
+            let task = work.spawn(&PREPARING, async move { taken.from(&base) });
             models.insert(key, ModelState::Preparing(Some(gltf), task));
         }
     }
     for (key, state) in models.iter_mut() {
         match state {
             ModelState::Loading(gltf) if assets.is_loaded_with_dependencies(gltf.id()) => {
-                let Some(pieces) = gltfs
-                    .get(gltf.id())
-                    .and_then(|loaded| model::pieces_of(loaded, &nodes, &gltf_meshes, &mut meshes))
-                else {
+                let leaf = leaves.get(&gltf.id()).map(String::as_str);
+                let Some(pieces) = gltfs.get(gltf.id()).and_then(|loaded| {
+                    model::pieces_of(loaded, &nodes, &gltf_meshes, &mut meshes, leaf)
+                }) else {
                     continue;
                 };
                 let task = work.spawn(&PREPARING, async move { PreparedModel::of(&pieces) });
@@ -1195,7 +1274,7 @@ fn prepare_models(
                             let prepared = Arc::new(prepared);
                             if let Some(gltf) = gltf
                                 && *key == ModelKey::Whole(gltf.id())
-                                && carvable.contains(&gltf.id())
+                                && taken_from.contains(&gltf.id())
                             {
                                 kept.insert(gltf.id(), prepared.clone());
                             }

@@ -145,7 +145,11 @@ impl PropKinds {
                 def.model.path(),
             );
             if let Some(mut models) = world.get_resource_mut::<PropModels>() {
-                models.want(&model, build::cut_ever(&asked.content, asked.prop));
+                models.want(
+                    &model,
+                    build::cut_ever(&asked.content, asked.prop),
+                    instances::leaf_of(def),
+                );
             }
             self.working.push((asked, model));
         }

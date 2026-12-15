@@ -20,20 +20,29 @@ struct Clearing {
     girth: f32,
 }
 
-// Drops the pixel `pixel` of a surface at `world` where the clearing takes it, as much of it as
-// `cleared_share` says, by a dither that shifts every frame where the picture settles, which the
-// temporal anti-aliasing turns into a plain translucency: the surface keeps its depth and its
-// lighting and never shows its inside. Every pass of the camera's picture drops the same pixels;
-// a light's shadow map keeps every one.
-fn clear_at(pixel: vec2<f32>, world: vec3<f32>, clearing: Clearing) {
-    if !PICTURE || clearing.radius <= 0.0 {
-        return;
+// How much of the pixel `pixel` of a surface at `world` the clearing keeps, as `cleared_share`
+// says, dropping it where the pass doesn't draw that much of it. The camera's picture draws its
+// solid passes without any pixel the clearing takes any of, so the world behind shows there whole,
+// and then, blended over it, its veil (`VEIL`): every pixel the clearing takes some but not all
+// of, as translucent as the share it takes. A blend is what keeps the clearing's soft edge even
+// while the camera moves: the picture's smoothing over the frames turns pixels dropped by a
+// dither into a translucency only while it holds still, and leaves them as blotches while it
+// moves. A light's shadow map keeps every pixel.
+fn clear_at(pixel: vec2<f32>, world: vec3<f32>, clearing: Clearing) -> f32 {
+    var share = 0.0;
+    if PICTURE && clearing.radius > 0.0 {
+        let facing = normalize(cross(dpdxFine(world), dpdyFine(world)));
+        let toward_eye = select(-facing, facing, dot(facing, view.world_position - world) >= 0.0);
+        share = cleared_share(pixel, world, toward_eye, clearing);
     }
-    let facing = normalize(cross(dpdxFine(world), dpdyFine(world)));
-    let toward_eye = select(-facing, facing, dot(facing, view.world_position - world) >= 0.0);
-    if dither(pixel) < cleared_share(pixel, world, toward_eye, clearing) {
+    if VEIL {
+        if share <= 0.0 || share >= 1.0 {
+            discard;
+        }
+    } else if share > 0.0 {
         discard;
     }
+    return 1.0 - share;
 }
 
 // How much of the surface at `world`, showing at `pixel` and facing the eye along `facing`, the
@@ -112,6 +121,13 @@ fn dither(pixel: vec2<f32>) -> f32 {
     }
     return fract(52.9829189 * fract(0.06711056 * p.x + 0.00583715 * p.y));
 }
+
+// Whether the pass draws the clearing's veil over the camera's picture: only what clears, only
+// where the clearing takes some but not all of it, blended as translucent as what it keeps.
+@if(CLEARING_VEIL)
+const VEIL: bool = true;
+@else
+const VEIL: bool = false;
 
 // Whether the pass draws a camera's picture rather than a light's shadow map: every picture of
 // the world writes its motion for its smoothing, and a shadow map writes none.

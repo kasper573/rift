@@ -1004,6 +1004,20 @@ pub fn triangles(bytes: &[u8]) -> Result<Vec<Triangle>, String> {
     Ok(out)
 }
 
+/// Every triangle of the node of `bytes` named `node` and of the nodes under it, read from its
+/// buffers, where the model places them.
+pub fn triangles_under(bytes: &[u8], node: &str) -> Result<Vec<Triangle>, String> {
+    let gltf = gltf::Gltf::from_slice(bytes).map_err(|error| error.to_string())?;
+    let blob = gltf.blob.as_deref();
+    let mut out = Vec::new();
+    for scene in gltf.document.scenes() {
+        for root in scene.nodes() {
+            gather_triangles_under(&root, Mat4::IDENTITY, node, blob, &mut out);
+        }
+    }
+    Ok(out)
+}
+
 /// The ground a model takes from whoever stands `tall`: one convex hull, on the ground plane, for
 /// every connected piece of the model that stands within `tall` of its lowest point, each going
 /// round counter-clockwise. Pieces join where triangles share a corner a walker meets, and pieces
@@ -1588,6 +1602,23 @@ fn gather_triangles(node: &gltf::Node, parent: Mat4, blob: Option<&[u8]>, out: &
     }
     for child in node.children() {
         gather_triangles(&child, world, blob, out);
+    }
+}
+
+fn gather_triangles_under(
+    node: &gltf::Node,
+    parent: Mat4,
+    named: &str,
+    blob: Option<&[u8]>,
+    out: &mut Vec<Triangle>,
+) {
+    if node.name() == Some(named) {
+        gather_triangles(node, parent, blob, out);
+        return;
+    }
+    let world = parent * Mat4::from_cols_array_2d(&node.transform().matrix());
+    for child in node.children() {
+        gather_triangles_under(&child, world, named, blob, out);
     }
 }
 

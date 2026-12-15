@@ -25,7 +25,7 @@ import engine::core::render::world::shade::{caster_way, lighting};
 import bevy_pbr::render::mesh_view_bindings::lights;
 import bevy_pbr::render::mesh_view_bindings::view;
 import bevy_pbr::render::view_transformations::position_world_to_clip;
-import engine::core::render::world::clearing::dither;
+import engine::core::render::world::clearing::{VEIL, dither};
 import engine::core::render::world::variety::varied;
 import engine::core::render::world::gpu::instance::{
     Placement, clear_impostor, placement, prop_of, props, seed_of, shown_of, turned, variety_of,
@@ -138,11 +138,12 @@ fn vertex(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance:
 }
 
 // What a pixel of the square shows of the instance: its colour and coverage, its normal in the
-// world, and where in the world its surface lies.
+// world, where in the world its surface lies, and how much of it the clearing keeps.
 struct Surface {
     color: vec4<f32>,
     normal: vec3<f32>,
     world: vec3<f32>,
+    kept: f32,
 }
 
 // The pixel's surface: for a proxy its face, else what the atlas shows there, dropped off the
@@ -159,12 +160,11 @@ fn surface(in: ImpostorOutput) -> Surface {
     @if(!PROXY) {
         out = read_atlas(in, dither(in.position.xy + COVER_OFFSET));
     }
-    clear_impostor(in.position.xy, out.world, in.shown);
+    out.kept = clear_impostor(in.position.xy, out.world, in.shown);
     return out;
 }
 
-// The coverage's dither is stepped off the clearing's and the fade's, so the three never drop the
-// same pixels.
+// The coverage's dither is stepped off the fade's, so the two never drop the same pixels.
 const COVER_OFFSET: vec2<f32> = vec2<f32>(41.0, 11.0);
 
 // What the atlas shows at the pixel, dropped where its coverage falls short of `kept`: the
@@ -261,6 +261,9 @@ fn fragment(in: ImpostorOutput) -> LitOutput {
     input.V = calculate_view(input.world_position, input.is_orthographic);
     var out: LitOutput;
     out.color = main_pass_post_lighting_processing(input, lighting(input));
+    if VEIL {
+        out.color.a = found.kept;
+    }
     out.depth = clip.z / clip.w;
     return out;
 }

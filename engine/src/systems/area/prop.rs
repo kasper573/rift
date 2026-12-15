@@ -4,7 +4,7 @@ use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use bevy::math::DVec2;
+use bevy::math::{DVec2, DVec3};
 
 use crate::core::carve::{self, CarveAxis};
 use crate::core::content::gltf::{self, GltfInfo, Triangle};
@@ -208,12 +208,21 @@ pub struct PropOpening {
     /// What passes through it, wherever what sets it in a wall says nothing else.
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub passes: OpeningPasses,
-    /// Its model's outline seen along `through`, across and up the model, and how far its model
-    /// runs along `through` either way, read from the model as the prop loads.
+    /// The node of its model that is the door's leaf, with the nodes under it: what turns out of
+    /// the way of bodies going through, while the rest of the model, a frame round it, a sill
+    /// under it, stands as it stood. The whole model is the leaf when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub leaf: Option<String>,
+    /// Its model's outline seen along `through`, across and up the model, how far its model
+    /// runs along `through` either way, and the line its leaf turns about, upright through this
+    /// point: the leaf's edge on its low side across, halfway through its depth. Read from the
+    /// model as the prop loads.
     #[serde(skip)]
     pub outline: Vec<DVec2>,
     #[serde(skip)]
     pub deep: f64,
+    #[serde(skip)]
+    pub hinge: DVec3,
 }
 
 /// What passes through an opening set in a wall.
@@ -349,10 +358,31 @@ impl Bundle for PropDef {
                     .flat_map(|triangle| triangle.corners)
                     .map(|corner| corner.as_dvec3().dot(through).abs())
                     .fold(0.0, f64::max);
+                let leaf = match &carving.leaf {
+                    Some(node) => parts
+                        .bytes(glb)
+                        .and_then(|bytes| gltf::triangles_under(&bytes, node).ok())
+                        .unwrap_or_default(),
+                    None => triangles,
+                };
+                carving.hinge = hinge_of(&leaf, carving.through);
             }
             if let Some(info) = parts.gltf_info(glb) {
                 let mut cx = RowCheck::default();
                 check_mesh(&info, parts.weight(glb), &mut cx);
+                if let Some(leaf) = self
+                    .opening
+                    .as_ref()
+                    .and_then(|opening| opening.leaf.as_ref())
+                    && info.tree.named(leaf).is_none()
+                {
+                    cx.error(
+                        "/opening/leaf",
+                        "no such node",
+                        leaf,
+                        "the name of a node of the model",
+                    );
+                }
                 for name in self.materials.keys() {
                     if !info.materials.contains(name) {
                         cx.error(
@@ -1324,4 +1354,25 @@ fn segments_cross(p1: Pos<Meters>, p2: Pos<Meters>, q1: Pos<Meters>, q2: Pos<Met
     let (d1, d2) = (side(q1, q2, p1), side(q1, q2, p2));
     let (d3, d4) = (side(p1, p2, q1), side(p1, p2, q2));
     (d1 * d2 < 0.0) && (d3 * d4 < 0.0)
+}
+
+/// The point a leaf of `triangles` turns about, set in an opening passed through along `through`:
+/// its edge on its low side across, halfway through its depth.
+fn hinge_of(triangles: &[Triangle], through: CarveAxis) -> DVec3 {
+    let (across, way) = (through.across(), through.way());
+    let corners = triangles
+        .iter()
+        .flat_map(|triangle| triangle.corners)
+        .map(|corner| corner.as_dvec3());
+    let (low, near, far) = corners.fold(
+        (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY),
+        |(low, near, far), corner| {
+            let along = corner.dot(way);
+            (low.min(corner.dot(across)), near.min(along), far.max(along))
+        },
+    );
+    if !low.is_finite() {
+        return DVec3::ZERO;
+    }
+    across * low + way * ((near + far) / 2.0)
 }

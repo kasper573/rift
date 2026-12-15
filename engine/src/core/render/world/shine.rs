@@ -106,7 +106,7 @@ pub const SHINE_BUFFER: Handle<ShaderBuffer> = Handle::Uuid(
 /// How a mesh's tag is laid out: its low bits how many of 255 pixels it drops for fading, a bit for
 /// clearing where it hides the camera's subject, a bit for being left out of the camera's picture
 /// whole, and the bits over all those its look's slot.
-const CLEARS: u32 = 1 << 8;
+pub(super) const CLEARS: u32 = 1 << 8;
 const LEFT_OUT: u32 = 1 << 9;
 const LOOK_SHIFT: u32 = 10;
 
