@@ -145,8 +145,8 @@ fn variety_of(index: u32) -> vec2<f32> {
     return draws(seed_of(index)) * vec2<f32>(prop.brightness, prop.hue);
 }
 
-// Whether the instance a command draws as its `index`th clears where it hides the camera's
-// subject, 1 or 0, and how far it fades in.
+// How far the instance a command draws as its `index`th stands in the way of the camera's
+// subject, the share of it that clears where it hides them, and how far it fades in.
 fn shown_of(index: u32) -> vec2<f32> {
     let listed = drawn[index];
     return vec2<f32>(bitcast<f32>(listed.z), f32(listed.w) / 65535.0);
@@ -172,16 +172,10 @@ fn clear_impostor(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) -> f32 {
     return cleared_instance(pixel, world, shown);
 }
 
-// How much of the pixel `pixel` of an instance, its surface at `world`, the clearing keeps where
-// `shown` says it clears; the clearing's veil draws nothing of one that doesn't.
+// How much of the pixel `pixel` of an instance, its surface at `world`, the clearing keeps, as far
+// as `shown` says the instance stands in the way of the camera's subject.
 fn cleared_instance(pixel: vec2<f32>, world: vec3<f32>, shown: vec2<f32>) -> f32 {
-    if shown.x > 0.0 {
-        return clear_at(pixel, world, clearing);
-    }
-    if VEIL {
-        discard;
-    }
-    return 1.0;
+    return clear_at(pixel, world, clearing, shown.x);
 }
 
 // The quaternion an instance is turned by: about the up axis by its yaw, then along the shortest

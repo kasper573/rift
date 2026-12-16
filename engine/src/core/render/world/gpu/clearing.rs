@@ -4,6 +4,7 @@
 //! frame. A model shown alone clears by the same rule, as its [`ClearedAway`] says.
 
 use bevy::asset::RenderAssetUsages;
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::render::RenderApp;
 use bevy::render::extract_resource::ExtractResource;
@@ -52,6 +53,33 @@ pub struct ClearingLook {
     /// How far round the subject a fading thing standing before them clears: a circle on the
     /// picture as wide as this where the subject stands.
     pub radius: Meters,
+}
+
+impl BodySpan {
+    /// The body as it stands in the frame of `local_from_world`, whose scale is alike every way.
+    pub fn in_frame(self, local_from_world: &Affine3A) -> BodySpan {
+        BodySpan {
+            foot: local_from_world.transform_point3(self.foot),
+            top: local_from_world.transform_point3(self.top),
+            girth: self.girth * local_from_world.matrix3.x_axis.length(),
+        }
+    }
+}
+
+/// How far the box from `low` to `high` stands in the way of the sight from `eye` of `body`, as
+/// the share of it that clears where it shows before the body: all of it while the box comes
+/// within the body's girth of a line from the eye to the body's middle line, hiding some of the
+/// body, and none once it misses every such line by twice that, standing aside however near the
+/// body it shows on the picture. A body with no girth has the box all in its way or none. The
+/// culling kernel judges the props an area stands by the same rule (`cull.wgsl`), as near as the
+/// GPU's rounding draws it.
+pub fn in_the_way(low: Vec3, high: Vec3, eye: Vec3, body: BodySpan) -> f32 {
+    let missed = missed_by(low, high, eye, body);
+    if body.girth <= 0.0 {
+        return if missed <= 0.0 { 1.0 } else { 0.0 };
+    }
+    let past = ((missed - body.girth) / body.girth).clamp(0.0, 1.0);
+    1.0 - past * past * (3.0 - 2.0 * past)
 }
 
 /// What the frame clears, as `camera` sees it: what stands before the subject, the subject's
@@ -119,12 +147,24 @@ pub(crate) fn aim_clearing(
     clearing.set_if_neq(Clearing(aimed));
 }
 
+impl ClearingAim {
+    /// The body the frame clears round, from its foot to its top.
+    pub fn body(&self) -> BodySpan {
+        BodySpan {
+            foot: self.target - self.span,
+            top: self.target + self.span,
+            girth: self.girth,
+        }
+    }
+}
+
 /// How a model shown alone clears out of the camera's way, as the kernel clears the props an
-/// area stands: whether what of it stands before the subject clears, and whether its box holds
-/// the eye, which leaves it out of the picture whole.
+/// area stands: how far it stands in the way of the subject, the share of what of it stands before
+/// them that clears (see [`in_the_way`]), and whether its box holds the eye, which leaves it out
+/// of the picture whole.
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct ClearedAway {
-    pub clears: bool,
+    pub in_the_way: f32,
     pub holds_the_eye: bool,
 }
 
@@ -174,6 +214,58 @@ impl ClearingUniform {
                 girth: aim.girth,
             })
     }
+}
+
+/// How far a sight line from `eye` to `body`'s middle line passes outside the box from `low` to
+/// `high` at the nearest, each way along the box's axes, the farthest of them: 0 or less where one
+/// crosses it. How far a point lies outside a box is convex over the lines' triangle, and so is
+/// its least across each slice of it as far from the eye toward the body: it is found by narrowing
+/// in on the nearest slice, and across it the nearest point, as the kernel does.
+fn missed_by(low: Vec3, high: Vec3, eye: Vec3, body: BodySpan) -> f32 {
+    let middle = (low + high) / 2.0;
+    let half = (high - low) / 2.0;
+    let reach = Vec3::splat(2.0 * body.girth.max(0.0));
+    let lowest = eye.min(body.foot).min(body.top);
+    let highest = eye.max(body.foot).max(body.top);
+    if (lowest - reach).cmpgt(high).any() || (highest + reach).cmplt(low).any() {
+        return f32::INFINITY;
+    }
+    let outside = |point: Vec3| ((point - middle).abs() - half).max_element();
+    let across = |share: f32| {
+        move |toward: f32| {
+            let to = body.foot + (body.top - body.foot) * toward;
+            outside(eye + (to - eye) * share)
+        }
+    };
+    nearest(|share| nearest(across(share)))
+}
+
+/// How many times [`nearest`] narrows its span, each time to the golden ratio's share of it.
+const NARROWINGS: u32 = 24;
+
+/// The least `convex` takes between 0 and 1, narrowed in on by golden section.
+fn nearest(convex: impl Fn(f32) -> f32) -> f32 {
+    let golden = (5f32.sqrt() - 1.0) / 2.0;
+    let (mut from, mut to) = (0.0, 1.0);
+    let mut left = to - golden * (to - from);
+    let mut right = from + golden * (to - from);
+    let (mut at_left, mut at_right) = (convex(left), convex(right));
+    for _ in 0..NARROWINGS {
+        if at_left <= at_right {
+            to = right;
+            right = left;
+            at_right = at_left;
+            left = to - golden * (to - from);
+            at_left = convex(left);
+        } else {
+            from = left;
+            left = right;
+            at_left = at_right;
+            right = from + golden * (to - from);
+            at_right = convex(right);
+        }
+    }
+    at_left.min(at_right).min(convex(0.0)).min(convex(1.0))
 }
 
 fn buffer(clearing: &Clearing) -> ShaderBuffer {

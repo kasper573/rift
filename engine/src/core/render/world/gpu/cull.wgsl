@@ -83,6 +83,8 @@ struct CullView {
     // Whether what fades clears where it hides the subject: none for a view that draws every
     // prop whole.
     clears: u32,
+    // How far the subject reaches out from its middle line.
+    subject_girth: f32,
 }
 
 
@@ -551,17 +553,12 @@ fn handing_over_at(off: f32) -> f32 {
 
 const EASED_PAST: f32 = 2.0;
 
-// Whether the instance clears where it hides the view's subject, 1 or 0: one whose prop fades,
-// in a view that clears; and in a view that clears everything, any but one whose box holds the
-// eye or the subject, as a room's or the floor's does.
+// How far the instance stands in the way of the view's subject, the share of it that clears
+// where it hides them: one whose prop fades, in a view that clears; and in a view that clears
+// everything, any but one whose box holds the eye or the subject, as a room's or the floor's
+// does. How far is `in_the_way`'s rule, of `clearing.rs`.
 fn clears(instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
-    if view.clears == 0u {
-        return 0.0;
-    }
-    if prop.fades != 0u {
-        return 1.0;
-    }
-    if view.clears_all == 0u {
+    if view.clears == 0u || (prop.fades == 0u && view.clears_all == 0u) {
         return 0.0;
     }
     let low = vec3<f32>(prop.x - prop.half_x, prop.y - prop.half_y, prop.z - prop.half_z);
@@ -571,10 +568,102 @@ fn clears(instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
     let foot = local_of(view.subject - view.subject_span, at, turn, instance.scale);
     let middle = local_of(view.subject, at, turn, instance.scale);
     let top = local_of(view.subject + view.subject_span, at, turn, instance.scale);
-    let holds = within(eye, low, high) || within(foot, low, high) || within(middle, low, high)
-        || within(top, low, high);
-    return select(1.0, 0.0, holds);
+    if prop.fades == 0u && (within(eye, low, high) || within(foot, low, high)
+        || within(middle, low, high) || within(top, low, high)) {
+        return 0.0;
+    }
+    return in_the_way(low, high, eye, foot, top, view.subject_girth / instance.scale);
 }
+
+// How far the box from `low` to `high` stands in the way of the sight from `eye` of a body from
+// `foot` to `top`, `girth` thick, as `in_the_way` of `clearing.rs` judges it.
+fn in_the_way(low: vec3<f32>, high: vec3<f32>, eye: vec3<f32>, foot: vec3<f32>, top: vec3<f32>, girth: f32) -> f32 {
+    let missed = missed_by(low, high, eye, foot, top, girth);
+    if girth <= 0.0 {
+        return select(0.0, 1.0, missed <= 0.0);
+    }
+    return 1.0 - smoothstep(0.0, 1.0, (missed - girth) / girth);
+}
+
+// How far a sight line from `eye` to the middle line from `foot` to `top` passes outside the box
+// from `low` to `high` at the nearest, as `missed_by` of `clearing.rs` finds it.
+fn missed_by(low: vec3<f32>, high: vec3<f32>, eye: vec3<f32>, foot: vec3<f32>, top: vec3<f32>, girth: f32) -> f32 {
+    let reach = vec3<f32>(2.0 * max(girth, 0.0));
+    let lowest = min(eye, min(foot, top));
+    let highest = max(eye, max(foot, top));
+    if any(lowest - reach > high) || any(highest + reach < low) {
+        return FAR;
+    }
+    let golden = (sqrt(5.0) - 1.0) / 2.0;
+    var least = 0.0;
+    var most = 1.0;
+    var left = most - golden * (most - least);
+    var right = least + golden * (most - least);
+    var at_left = nearest_across(left, low, high, eye, foot, top);
+    var at_right = nearest_across(right, low, high, eye, foot, top);
+    for (var narrowed = 0u; narrowed < NARROWINGS; narrowed++) {
+        if at_left <= at_right {
+            most = right;
+            right = left;
+            at_right = at_left;
+            left = most - golden * (most - least);
+            at_left = nearest_across(left, low, high, eye, foot, top);
+        } else {
+            least = left;
+            left = right;
+            at_left = at_right;
+            right = least + golden * (most - least);
+            at_right = nearest_across(right, low, high, eye, foot, top);
+        }
+    }
+    return min(min(at_left, at_right), min(nearest_across(0.0, low, high, eye, foot, top),
+        nearest_across(1.0, low, high, eye, foot, top)));
+}
+
+// How near the slice of the sight lines `share` of the way from the eye to the body passes the
+// box, at its nearest point.
+fn nearest_across(share: f32, low: vec3<f32>, high: vec3<f32>, eye: vec3<f32>, foot: vec3<f32>, top: vec3<f32>) -> f32 {
+    let golden = (sqrt(5.0) - 1.0) / 2.0;
+    var least = 0.0;
+    var most = 1.0;
+    var left = most - golden * (most - least);
+    var right = least + golden * (most - least);
+    var at_left = outside_at(share, left, low, high, eye, foot, top);
+    var at_right = outside_at(share, right, low, high, eye, foot, top);
+    for (var narrowed = 0u; narrowed < NARROWINGS; narrowed++) {
+        if at_left <= at_right {
+            most = right;
+            right = left;
+            at_right = at_left;
+            left = most - golden * (most - least);
+            at_left = outside_at(share, left, low, high, eye, foot, top);
+        } else {
+            least = left;
+            left = right;
+            at_left = at_right;
+            right = least + golden * (most - least);
+            at_right = outside_at(share, right, low, high, eye, foot, top);
+        }
+    }
+    return min(min(at_left, at_right), min(outside_at(share, 0.0, low, high, eye, foot, top),
+        outside_at(share, 1.0, low, high, eye, foot, top)));
+}
+
+// How far the point `share` of the way from the eye toward the body's middle line, `toward` of
+// the way up it, lies outside the box, the farthest each way along its axes.
+fn outside_at(share: f32, toward: f32, low: vec3<f32>, high: vec3<f32>, eye: vec3<f32>, foot: vec3<f32>, top: vec3<f32>) -> f32 {
+    let to = foot + (top - foot) * toward;
+    let point = eye + (to - eye) * share;
+    let off = abs(point - 0.5 * (low + high)) - 0.5 * (high - low);
+    return max(off.x, max(off.y, off.z));
+}
+
+// How many times the search for the sight line nearest a box narrows its span, each time to the
+// golden ratio's share of it, as `clearing.rs` does.
+const NARROWINGS: u32 = 24u;
+
+// How far a box lies off sight lines that pass nowhere near it.
+const FAR: f32 = 3.0e38;
 
 // How far the instance at `index` shows this frame for being lifted off: a step toward gone
 // from how far it showed while it lies over the storey of the building the subject stands in,

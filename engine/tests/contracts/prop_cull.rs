@@ -2,6 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use bevy::camera::primitives::{Aabb, Frustum, Sphere};
 use bevy::camera::{CameraProjection, OrthographicProjection, PerspectiveProjection};
+use bevy::math::Affine3A;
 use bevy::prelude::*;
 use bevy::render::render_resource::{
     BufferUsages, Extent3d, TexelCopyBufferLayout, TextureDescriptor, TextureDimension,
@@ -16,6 +17,7 @@ use engine::core::render::world::gpu::arena::{
     ColorVariety, GpuChunk, Housed, InstanceArena, InstanceChange, InstanceRecord, LevelRange,
     ModelKey, ModelSize, PartMaterial, PartRanges, PlacedModel,
 };
+use engine::core::render::world::gpu::clearing::{self, BodySpan};
 use engine::core::render::world::gpu::cull::{
     BAND_PIXELS, CullKernel, CullReadback, CullView, DrawTable, DrawnProp, GpuDrawTable,
     IMPOSTOR_PIXELS, ListedInstance, ViewCull, anchors_buffer, lit_frustum, seen_chunks,
@@ -429,8 +431,22 @@ enum Clears {
     Everything,
 }
 
-/// How far the subject reaches up and down from its middle.
+/// How far the subject reaches up and down from its middle, and out from its middle line.
 const SUBJECT_SPAN: Vec3 = Vec3::Y;
+const SUBJECT_GIRTH: f32 = 0.4;
+
+/// The subject standing with its middle at `middle`.
+fn subject_at(middle: Vec3) -> BodySpan {
+    BodySpan {
+        foot: middle - SUBJECT_SPAN,
+        top: middle + SUBJECT_SPAN,
+        girth: SUBJECT_GIRTH,
+    }
+}
+
+/// How far the kernel's share of an instance in the subject's way may stray from the reference's,
+/// for the GPU's rounding.
+const IN_THE_WAY_STRAYS: f32 = 0.01;
 
 /// The kernel's frame in a view that `clears`, after a frame over the whole field, against the
 /// reference's.
@@ -471,7 +487,7 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
                 .is_some_and(|commands| !commands.is_empty());
             let cleared = matches!(
                 shown_as(record, models, frustum_eye(), subject, clears),
-                Some(Shown::Drawn { clears: true, .. })
+                Some(Shown::Drawn { clears, .. }) if clears > 0.0
             );
             (drawn && cleared).then_some(subject)
         })
@@ -528,7 +544,7 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
         &anchors,
         (seen, 0),
         {
-            let cleared = view.clearing(subject, SUBJECT_SPAN);
+            let cleared = view.clearing(subject_at(subject));
             match clears {
                 Clears::Fading => cleared,
                 Clears::Everything => cleared.clearing_everything(),
@@ -570,7 +586,7 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
                 None => continue,
                 Some(Shown::Hidden) => {
                     hidden += u32::from(!expected.is_empty());
-                    (Vec::new(), false, 1.0)
+                    (Vec::new(), 0.0, 1.0)
                 }
                 Some(Shown::Drawn {
                     clears,
@@ -605,15 +621,16 @@ fn culls_as_the_reference(seed: u64, clears: Clears, field: &Field) {
                 got.scale
             );
             assert!(
-                got.clears == expected_clears && (got.faded_in - faded_in).abs() < 1e-3,
+                (got.in_the_way - expected_clears).abs() <= IN_THE_WAY_STRAYS
+                    && (got.faded_in - faded_in).abs() < 1e-3,
                 "instance {index} ({record:?}) clears and shows as the reference says, \
                  {expected_clears} and {faded_in} by its model without an impostor, not {} and \
                  {} ({clears:?}, test seed {seed})",
-                got.clears,
+                got.in_the_way,
                 got.faded_in
             );
         }
-        cleared += u32::from(!expected.is_empty() && expected_clears);
+        cleared += u32::from(!expected.is_empty() && expected_clears > 0.0);
     }
     assert!(
         drawn.is_empty(),
@@ -738,9 +755,9 @@ fn fades(prop: u32) -> bool {
 enum Shown {
     /// Left out, for holding the eye.
     Hidden,
-    /// Drawn, clearing where it hides the camera's subject or not, and lifted off a step as what
-    /// lies over the subject in the building it stands in or not.
-    Drawn { clears: bool, lifted: bool },
+    /// Drawn, clearing where it hides the camera's subject as far as it stands in their way, and
+    /// lifted off a step as what lies over the subject in the building it stands in or not.
+    Drawn { clears: f32, lifted: bool },
 }
 
 /// How the reference shows `record` after one frame of a view that `clears` from all of it shown:
@@ -760,7 +777,7 @@ fn shown_as(
         .filter(|_| fading || matches!(clears, Clears::Everything))
     else {
         return Some(Shown::Drawn {
-            clears: false,
+            clears: 0.0,
             lifted,
         });
     };
@@ -789,7 +806,16 @@ fn shown_as(
             Shown::Hidden
         } else {
             Shown::Drawn {
-                clears: fading || !(holds_the_eye(0.0) || holds_the_subject(0.0)),
+                clears: if fading || !(holds_the_eye(0.0) || holds_the_subject(0.0)) {
+                    clearing::in_the_way(
+                        middle - half,
+                        middle + half,
+                        from,
+                        subject_at(subject).in_frame(&Affine3A::from_mat4(local_from_world)),
+                    )
+                } else {
+                    0.0
+                },
                 lifted,
             }
         },

@@ -2,7 +2,6 @@
 //! prop's model the game's shaders draw.
 
 use bevy::prelude::*;
-use bevy::shape::Aabb3d;
 use bevy::world_serialization::WorldAssetRoot;
 
 use super::SkyLit;
@@ -13,7 +12,7 @@ use crate::core::content::{Content, FileHashes, ImageRef};
 use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::render::video::{PropDetail, VideoPreferences};
 use crate::core::render::world::gpu::arena::Housed;
-use crate::core::render::world::gpu::clearing::{ClearedAway, Clearing, ClearingAim};
+use crate::core::render::world::gpu::clearing::{self, ClearedAway, Clearing, ClearingAim};
 use crate::core::render::world::material::{
     LookWear, MaterialLook, PictureKind, PictureRead, SceneLooks, material_picture,
 };
@@ -83,11 +82,11 @@ pub(super) fn show_props(world: &mut World) {
     }
 }
 
-/// Tells every model shown alone whether it clears where it hides the clearing camera's subject,
+/// Tells every model shown alone how far it clears where it hides the clearing camera's subject,
 /// by the rule the culling kernel clears the props an area stands by: one whose prop fades clears
-/// round the subject, or is left out whole while its box holds the eye. While the camera frames a
-/// body whole, every model clears, unless its box holds the eye or the body. What nothing clears
-/// shows whole.
+/// round the subject as far as it stands in their way, or is left out whole while its box holds
+/// the eye. While the camera frames a body whole, every model clears so, unless its box holds the
+/// eye or the body. What nothing clears shows whole.
 pub(super) fn clear_in_the_way(
     clearing: Res<Clearing>,
     content: Option<Res<Content>>,
@@ -324,9 +323,10 @@ pub(super) fn lift_housed(
     }
 }
 
-/// How a model of `prop` standing `at` clears: where its prop fades, round the subject, or left
-/// out whole while its box holds the eye; while the camera frames a body whole, round the subject
-/// whether its prop fades or not, unless its box holds the eye or the body.
+/// How a model of `prop` standing `at` clears: where its prop fades, round the subject as far as
+/// it stands in their way, or left out whole while its box holds the eye; while the camera frames
+/// a body whole, round the subject as far as it stands in their way whether its prop fades or not,
+/// unless its box holds the eye or the body.
 fn cleared(
     aim: &ClearingAim,
     eye: Vec3,
@@ -339,23 +339,24 @@ fn cleared(
     let Some(info) = info.filter(|_| def.fade || aim.everything) else {
         return ClearedAway::default();
     };
-    let bounds = Aabb3d {
-        min: info.bounds.min.into(),
-        max: info.bounds.max.into(),
-    };
+    let (low, high) = (info.bounds.min, info.bounds.max);
     let local = at.affine().inverse();
     let eye = local.transform_point3(eye);
-    let within = |point: Vec3| Vec3::from(bounds.closest_point(point)) == point;
+    let body = aim.body().in_frame(&local);
+    let within = |point: Vec3| point.cmpge(low).all() && point.cmple(high).all();
+    let in_the_way = clearing::in_the_way(low, high, eye, body);
     if def.fade {
         return ClearedAway {
-            clears: true,
+            in_the_way,
             holds_the_eye: within(eye),
         };
     }
-    let subject = [aim.target - aim.span, aim.target, aim.target + aim.span]
-        .map(|point| local.transform_point3(point));
+    let holds = [body.foot, (body.foot + body.top) / 2.0, body.top]
+        .into_iter()
+        .chain([eye])
+        .any(within);
     ClearedAway {
-        clears: !(within(eye) || subject.iter().any(|&point| within(point))),
+        in_the_way: if holds { 0.0 } else { in_the_way },
         holds_the_eye: false,
     }
 }

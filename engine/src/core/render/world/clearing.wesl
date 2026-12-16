@@ -20,20 +20,24 @@ struct Clearing {
     girth: f32,
 }
 
-// How much of the pixel `pixel` of a surface at `world` the clearing keeps, as `cleared_share`
-// says, dropping it where the pass doesn't draw that much of it. The camera's picture draws its
-// solid passes without any pixel the clearing takes any of, so the world behind shows there whole,
-// and then, blended over it, its veil (`VEIL`): every pixel the clearing takes some but not all
-// of, as translucent as the share it takes. A blend is what keeps the clearing's soft edge even
-// while the camera moves: the picture's smoothing over the frames turns pixels dropped by a
-// dither into a translucency only while it holds still, and leaves them as blotches while it
-// moves. A light's shadow map keeps every pixel.
-fn clear_at(pixel: vec2<f32>, world: vec3<f32>, clearing: Clearing) -> f32 {
+// How much of the pixel `pixel` of a surface at `world` the clearing keeps, of a thing standing as
+// far `in_the_way` of the subject as `in_the_way` of `clearing.rs` judges: what `cleared_share`
+// takes of it, that far, dropping it where the pass doesn't draw that much of it. A thing standing
+// aside clears none of itself, however near the subject it shows on the picture, and so shows no
+// cut where it hides nothing. The camera's picture draws its solid passes without any pixel the
+// clearing takes any of, so the world behind shows there whole, and then, blended over it, its veil
+// (`VEIL`): every pixel the clearing takes some but not all of, as translucent as the share it
+// takes. A blend is what keeps the clearing's soft edge even while the camera moves: the picture's
+// smoothing over the frames turns pixels dropped by a dither into a translucency only while it
+// holds still, and leaves them as blotches while it moves. A light's shadow map keeps every pixel.
+fn clear_at(pixel: vec2<f32>, world: vec3<f32>, clearing: Clearing, in_the_way: f32) -> f32 {
     var share = 0.0;
-    if PICTURE && clearing.radius > 0.0 {
+    if PICTURE {
         let facing = normalize(cross(dpdxFine(world), dpdyFine(world)));
-        let toward_eye = select(-facing, facing, dot(facing, view.world_position - world) >= 0.0);
-        share = cleared_share(pixel, world, toward_eye, clearing);
+        if clearing.radius > 0.0 && in_the_way > 0.0 {
+            let toward_eye = select(-facing, facing, dot(facing, view.world_position - world) >= 0.0);
+            share = in_the_way * cleared_share(pixel, world, toward_eye, clearing);
+        }
     }
     if VEIL {
         if share <= 0.0 || share >= 1.0 {
@@ -51,11 +55,15 @@ fn clear_at(pixel: vec2<f32>, world: vec3<f32>, clearing: Clearing) -> f32 {
 // edge; and none of it outside. Only what stands before the subject, between it and the eye,
 // clears: a surface level with the body beside it on the picture, or behind it, keeps whole, and
 // one coming before it clears in step, wholly once it stands as far before the body as the body
-// is girth. Nor does what lies under the subject's feet, the floor they stand on, before them as
-// much as under them: an eye over the feet sees nothing of the body past anything lower than
-// them. Nor what lies level under the subject's top, as the steps of a flight they climb do,
-// or a floor, a deck or a table they stand by: what is walked on stays whole round whoever walks
-// on it, and only what lies over their head, or stands upright before them, clears.
+// is girth. Nor does a surface with the body on its eye's side, which can hide none of it however
+// near the eye it stands: a wall of the room the subject stands in, or one it walks along, keeps
+// whole round them, where cutting it would show the world behind it; one the subject stands
+// behind clears in step as the subject's middle line passes behind it. Nor does what lies under
+// the subject's feet, the floor they stand on, before them as much as under them: an eye over the
+// feet sees nothing of the body past anything lower than them. Nor what lies level under the
+// subject's top, as the steps of a flight they climb do, or a floor, a deck or a table they stand
+// by: what is walked on stays whole round whoever walks on it, and only what lies over their
+// head, or stands upright before them, clears.
 fn cleared_share(
     pixel: vec2<f32>,
     world: vec3<f32>,
@@ -86,16 +94,18 @@ fn cleared_share(
     }
     let beside = mix(clearing.foot, clearing.top, along);
     let before = depth_of(beside) - clearing.girth - depth_of(world);
-    return (1.0 - smoothstep(RIM, 1.0, spread)) * before_the_body(before, clearing.girth);
+    let behind = -min(dot(facing, clearing.foot - world), dot(facing, clearing.top - world));
+    return (1.0 - smoothstep(RIM, 1.0, spread)) * in_step(before, clearing.girth)
+        * in_step(behind, clearing.girth);
 }
 
-// How much a surface `before` its body's front clears, for a body `girth` thick: none behind
-// it, all of it once it lies a girth before, and a subject with no girth clears all before it.
-fn before_the_body(before: f32, girth: f32) -> f32 {
+// How much a surface `past` the body's side of it by that far clears, for a body `girth` thick:
+// none short of it, all of it once a girth past, and for a subject with no girth all past it.
+fn in_step(past: f32, girth: f32) -> f32 {
     if girth <= 0.0 {
-        return select(0.0, 1.0, before > 0.0);
+        return select(0.0, 1.0, past > 0.0);
     }
-    return smoothstep(0.0, girth, before);
+    return smoothstep(0.0, girth, past);
 }
 
 // Where `world` shows on the picture, in the pixels a fragment's position is told in.

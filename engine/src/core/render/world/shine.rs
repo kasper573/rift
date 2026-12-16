@@ -103,12 +103,14 @@ pub const SHINE_BUFFER: Handle<ShaderBuffer> = Handle::Uuid(
     std::marker::PhantomData,
 );
 
-/// How a mesh's tag is laid out: its low bits how many of 255 pixels it drops for fading, a bit for
-/// clearing where it hides the camera's subject, a bit for being left out of the camera's picture
-/// whole, and the bits over all those its look's slot.
-pub(super) const CLEARS: u32 = 1 << 8;
-const LEFT_OUT: u32 = 1 << 9;
-const LOOK_SHIFT: u32 = 10;
+/// How a mesh's tag is laid out: its low bits how many of 255 pixels it drops for fading, the next
+/// how far of 255 it stands in the camera's subject's way, the share of it that clears where it
+/// hides them, a bit for being left out of the camera's picture whole, and the bits over all
+/// those its look's slot.
+const CLEARS_SHIFT: u32 = 8;
+pub(super) const CLEARS: u32 = 255 << CLEARS_SHIFT;
+const LEFT_OUT: u32 = 1 << 16;
+const LOOK_SHIFT: u32 = 17;
 
 pub(super) fn install(app: &mut App) {
     let mut buffers = app.world_mut().resource_mut::<Assets<ShaderBuffer>>();
@@ -206,7 +208,7 @@ pub(super) fn tag(
                 .find_map(|(at, held)| slots.get(&at).map(|&slot| slot + u32::from(held)))
                 .unwrap_or(0);
             let wanted = dropped(shown)
-                | if cleared.clears { CLEARS } else { 0 }
+                | in_the_way(cleared.in_the_way) << CLEARS_SHIFT
                 | if cleared.holds_the_eye { LEFT_OUT } else { 0 }
                 | slot << LOOK_SHIFT;
             if tagged.map_or(0, |tag| tag.value) != wanted {
@@ -214,6 +216,11 @@ pub(super) fn tag(
             }
         }
     }
+}
+
+/// How far of 255 a mesh stands in the way of the camera's subject that stands `share` in it.
+fn in_the_way(share: f32) -> u32 {
+    (share.clamp(0.0, 1.0) * 255.0).round() as u32
 }
 
 /// How many of 255 pixels a mesh drops that shows `opacity` of itself.

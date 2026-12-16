@@ -51,7 +51,7 @@ use super::arena::{
     self, BOX_INDICES, ColorVariety, ExtractedPropArena, GpuChunk, GpuInstances, Housed,
     InstanceArenas, InstanceRecord, ModelArena, ModelKey, PlacedModel, QUAD_INDICES,
 };
-use super::clearing::{self, Clearing, FollowedBody, FramedWhole};
+use super::clearing::{self, BodySpan, Clearing, FollowedBody, FramedWhole};
 use super::impostor::{self, AtlasKey, ImpostorAtlas};
 use super::kept::{self, KeptBindGroup};
 use crate::core::math::Pos;
@@ -174,6 +174,7 @@ pub struct CullView {
     lifted: u32,
     chunks_seen: u32,
     clears: u32,
+    subject_girth: f32,
 }
 
 impl CullView {
@@ -221,6 +222,7 @@ impl CullView {
             lifted: Housed::NOWHERE.bits(),
             chunks_seen: 0,
             clears: 0,
+            subject_girth: 0.0,
         }
     }
 
@@ -268,12 +270,13 @@ impl CullView {
         }
     }
 
-    /// The view clearing what fades where it hides its subject: `subject` its middle, `span` how
-    /// far it reaches up and down from there. Every other view draws its props whole.
-    pub fn clearing(self, subject: Vec3, span: Vec3) -> CullView {
+    /// The view clearing what fades where it hides its subject, `body`, as far as it stands in
+    /// their way. Every other view draws its props whole.
+    pub fn clearing(self, body: BodySpan) -> CullView {
         CullView {
-            subject,
-            subject_span: span,
+            subject: (body.foot + body.top) / 2.0,
+            subject_span: (body.top - body.foot) / 2.0,
+            subject_girth: body.girth,
             clears: 1,
             ..self
         }
@@ -1230,7 +1233,7 @@ impl ViewCull {
                 .map(|&[record, scale, clears, packed]| ListedInstance {
                     record,
                     scale: f32::from_bits(scale),
-                    clears: f32::from_bits(clears) > 0.0,
+                    in_the_way: f32::from_bits(clears),
                     faded_in: packed as f32 / 65535.0,
                 })
                 .collect()
@@ -1270,14 +1273,14 @@ pub struct CullReadback {
     pub kept: Vec<ListedInstance>,
 }
 
-/// An instance a view draws: its place among the arena's, the scale it is drawn at, whether it
-/// clears where it hides the camera's subject, and how far it has faded into the representation
-/// the listing draws it as.
+/// An instance a view draws: its place among the arena's, the scale it is drawn at, how far it
+/// stands in the way of the camera's subject, the share of it that clears where it hides them,
+/// and how far it has faded into the representation the listing draws it as.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ListedInstance {
     pub record: u32,
     pub scale: f32,
-    pub clears: bool,
+    pub in_the_way: f32,
     pub faded_in: f32,
 }
 
@@ -1538,7 +1541,7 @@ pub(super) fn prepare_culls(
                 && !light
                 && view.retained_view_entity.main_entity.id() == clearing.camera
             {
-                let cleared = culled.clearing(clearing.target, clearing.span);
+                let cleared = culled.clearing(clearing.body());
                 culled = if clearing.everything {
                     cleared.clearing_everything()
                 } else {
