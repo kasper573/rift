@@ -20,7 +20,6 @@ use crate::core::render::world::body::Body;
 use crate::core::render::{CameraRig, Look, RenderOrigin, Shot, ground_height, window_size};
 use crate::core::time::{self, UnixMillis};
 use crate::core::units::{Degrees, Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey};
-use crate::core::work::WorkUnderWay;
 use crate::systems::GameSettings;
 use crate::systems::actor::held::{Held, stance_of};
 use crate::systems::actor::look::LookFraming;
@@ -32,7 +31,7 @@ use crate::systems::area::{self, render};
 use crate::systems::equipment::{self, Equipment};
 use crate::systems::item::ItemId;
 use crate::systems::movement::RenderPosition;
-use crate::systems::screen::ClientScreen;
+use crate::systems::screen::{ClientScreen, cover};
 
 /// One of the account's characters as the lineup stands it: its look and what it wears.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,12 +107,10 @@ pub fn close(world: &mut World) {
     world.resource_mut::<Soundscape>().0.clear();
 }
 
-/// Whether the lineup stands whole, ready to be seen.
+/// Whether the lineup stands whole, ready to be seen: nothing its covered view waits on is left.
 pub fn ready(world: &mut World) -> bool {
-    let select = character_select::area(world.resource::<Content>());
-    select.is_some()
-        && render::shown(world) == select
-        && !world.resource::<WorkUnderWay>().awaited()
+    character_select::area(world.resource::<Content>())
+        .is_some_and(|select| cover::view_waits(world, select).is_empty())
         && world
             .get_resource::<Lineup>()
             .is_some_and(|lineup| !lineup.glyphs.is_empty())

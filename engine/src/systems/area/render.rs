@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use bevy::camera::visibility::RenderLayers;
+use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
@@ -74,7 +75,8 @@ impl Plugin for AreaRenderPlugin {
     }
 }
 
-/// The area the view is set up for, its scenery and the hour its sun was last turned to.
+/// The area the view is set up for, its scenery, the hour its sun was last turned to and the
+/// frame it was set up on.
 #[derive(Resource, Default)]
 struct ShownArea(Option<Standing>);
 
@@ -82,6 +84,7 @@ struct Standing {
     area: AreaId,
     scenery: Scenery,
     shone: Option<Daylight>,
+    since: u32,
 }
 
 /// The area whose scenery stands in the view.
@@ -90,6 +93,19 @@ pub fn shown(world: &World) -> Option<AreaId> {
         .resource::<ShownArea>()
         .0
         .as_ref()
+        .map(|standing| standing.area)
+}
+
+/// The area whose scenery stands in the view once a frame that showed it has ended: the work
+/// under way is tallied as a frame ends, so only from then does the tally hold what showing the
+/// area set going, and a view waiting on that work can tell it is done.
+pub fn shown_and_tallied(world: &World) -> Option<AreaId> {
+    let frame = world.resource::<FrameCount>().0;
+    world
+        .resource::<ShownArea>()
+        .0
+        .as_ref()
+        .filter(|standing| frame > standing.since)
         .map(|standing| standing.area)
 }
 
@@ -162,10 +178,12 @@ fn show_area(world: &mut World) {
     let stood = timeline::time("area: scenery spawned", || {
         scenery::spawn(world, &content, &area, RenderLayers::default())
     });
+    let since = world.resource::<FrameCount>().0;
     world.resource_mut::<ShownArea>().0 = Some(Standing {
         area: area_id,
         scenery: stood,
         shone: None,
+        since,
     });
     light_area(world, area_id, &area, (&weather, &cover), weather.wind);
 }

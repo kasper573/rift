@@ -32,10 +32,22 @@ pub fn away_from(content: &Content, home: Place) -> Option<Place> {
     warps_from(content, home.area).find(|to| to.area != home.area)
 }
 
+/// How far from a staged place the player may stand and still count as put there: the server puts
+/// them beside it when someone else rests there.
+pub const PUT_DOWN_WITHIN: Meters = Meters(10.0);
+
+/// Whether the player stands at `place` and the view has come to show it whole since they were
+/// put there: a place far off in the area they were already in is put down under a cover just as
+/// one in another area is, and until the view shows it, what the view stands is the place left.
 pub fn arrived(snapshot: &ProbeSnapshot, place: Place) -> bool {
     snapshot.sight.area == Some(place.area)
-        && snapshot.sight.me.is_some()
+        && snapshot
+            .sight
+            .me
+            .as_ref()
+            .is_some_and(|me| me.at.distance(place.at) <= PUT_DOWN_WITHIN)
         && snapshot.transition == ScreenTransitionPhase::Idle
+        && snapshot.shown_whole.is_some()
 }
 
 pub fn staged(me: &Playtest, staging: Staging) {

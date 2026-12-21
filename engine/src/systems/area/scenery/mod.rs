@@ -172,7 +172,9 @@ impl Plugin for SceneryPlugin {
                 )
                     .chain(),
             )
-            .add_systems(Update, report_standing.after(stream))
+            // A tally tells the frame as it ends, so it counts a scenery any system of the frame
+            // put up or turned an eye on.
+            .add_systems(PostUpdate, report_standing)
             .add_systems(Update, props::show_props.run_if(resource_exists::<Content>))
             .add_systems(Update, props::lift_housed.after(stream))
             .add_systems(

@@ -175,7 +175,8 @@ impl Plugin for WorldScenePlugin {
                 cover::forget_dropped,
             ),
         )
-        .add_systems(Update, report_on_its_way)
+        // A tally tells the frame as it ends, so it counts what any system of the frame set going.
+        .add_systems(PostUpdate, report_on_its_way)
         // A lamp is lit, placed and faded with what carries it, a vfx or a held light, as the world
         // is viewed; dimmed before that, a lamp new this frame would shine its brightest once.
         .add_systems(PostUpdate, lights::shine.after(WorldViewSystems))

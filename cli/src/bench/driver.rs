@@ -29,6 +29,7 @@ use engine::systems::staging::Staging;
 
 use super::frames::Window;
 use super::hands::{self, BUDGET, Driven, Failure};
+use super::places::PUT_DOWN_WITHIN;
 use super::playtest::Playtest;
 use super::scenario::{Button, CameraOp, Cond, Scenario, Step};
 use crate::render::VideoPreset;
@@ -1123,9 +1124,6 @@ impl Measuring {
 }
 
 const LONG: Duration = Duration::from_secs(180);
-/// How far from a staged place the player may stand and still count as put there: the server puts
-/// them beside it when someone else rests there.
-const PUT_DOWN_WITHIN: Meters = Meters(10.0);
 /// Snapshots the zoom must hold still over to have stopped stepping.
 const ZOOM_STILL: u32 = 4;
 /// Steps of the wheel that take the map from one end of its zoom to the other, the frames let

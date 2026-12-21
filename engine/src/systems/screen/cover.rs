@@ -32,7 +32,8 @@ impl Plugin for CoverStatusPlugin {
 }
 
 /// Something a covered view of an area waits on before it is uncovered: the cover closing over
-/// it, the area it is put down in, and any work under way a view waits on.
+/// it, the area it is put down in, shown through a frame whose work is tallied, and any work
+/// under way a view waits on.
 #[derive(Clone, Copy)]
 pub enum ViewWait {
     Cover,
@@ -54,7 +55,7 @@ impl ViewWait {
 /// What a covered view of `area` still waits on, the earliest first.
 pub fn view_waits(world: &World, area: AreaId) -> Vec<ViewWait> {
     let covering = world.resource::<ActiveTransition>().phase() == ScreenTransitionPhase::Out;
-    let shown = area::render::shown(world) == Some(area);
+    let shown = area::render::shown_and_tallied(world) == Some(area);
     let holding = world.resource::<WorkUnderWay>().0.clone();
     (covering.then_some(ViewWait::Cover))
         .into_iter()
