@@ -11,7 +11,7 @@ use crate::core::script::Vocabulary;
 use crate::systems::player::session;
 use crate::systems::region::{ShownPlace, Whereabouts};
 use crate::systems::society::RequestCard;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
@@ -243,9 +243,9 @@ impl CharacterParty {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CharacterParties {
     parties: BTreeMap<PartyId, CharacterParty>,
-    of: HashMap<AccountId, PartyId>,
+    of: BTreeMap<AccountId, PartyId>,
     /// Since when each member's player has been gone.
-    absent: HashMap<AccountId, UnixMillis>,
+    absent: BTreeMap<AccountId, UnixMillis>,
     dealt: u64,
 }
 

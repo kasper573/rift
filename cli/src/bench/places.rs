@@ -5,9 +5,11 @@ use engine::core::content::Content;
 use engine::core::ground::TILE_SIDE;
 use engine::core::math::{Pos, Rect};
 use engine::core::render::transition::ScreenTransitionPhase;
+use engine::core::script::{OwnerRow, Scripts};
 use engine::core::units::{MeterPos, Meters};
 use engine::systems::area;
 use engine::systems::area::{AreaModule, ObjectShape, Place};
+use engine::systems::interact::Interactive;
 use engine::systems::mount::{MountDef, MountId, Travels};
 use engine::systems::movement::WalkLimits;
 use engine::systems::probe::ProbeSnapshot;
@@ -220,6 +222,33 @@ fn authored_spots(content: &Content, area: area::AreaId) -> Vec<Pos<Meters>> {
             _ => None,
         })
         .collect()
+}
+
+/// Walkable ground where `area` has those who talk with a player live, and where it has everything
+/// else that lives in it, in the order its scene lists them.
+pub fn homes(content: &Content, area: area::AreaId) -> (Vec<Place>, Vec<Place>) {
+    let ground = area::load(content, area).walk();
+    let scripts = content.built::<Scripts>();
+    let talks = |npc| Interactive::of(scripts.of(OwnerRow::of_row(npc))).is_some();
+    let (mut people, mut wild) = (Vec::new(), Vec::new());
+    for module in area::modules(content, area) {
+        let (at, homes) = match module {
+            AreaModule::Resident(resident) if talks(resident.npc) => {
+                (Some(resident.at), &mut people)
+            }
+            AreaModule::Resident(resident) => (Some(resident.at), &mut wild),
+            AreaModule::Population(lives) => (lives.anchor(), &mut wild),
+            AreaModule::Spawner(spawner) => {
+                (spawner.within.map(|within| within.center()), &mut wild)
+            }
+            _ => continue,
+        };
+        homes.extend(
+            at.and_then(|at| ground.nearest(at))
+                .map(|at| Place::ground(area, at)),
+        );
+    }
+    (people, wild)
 }
 
 /// The first of the game's mounts that travels as `kind` does.

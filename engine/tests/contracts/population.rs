@@ -344,11 +344,9 @@ fn held_moss(world: &World) -> usize {
         .count()
 }
 
-/// Runs until the wolves are as `done` wants them; the ground is held beside the tick, which
-/// takes real time, not the world's.
+/// Runs until the wolves are as `done` wants them.
 fn settle(sim: &mut Sim, mut done: impl FnMut(&[(Entity, Pos<Meters>)]) -> bool) {
     let settled = sim.run_until(5.0, |world| {
-        std::thread::sleep(std::time::Duration::from_millis(5));
         held_ground::settled(world) && done(&wolves(world))
     });
     assert!(settled, "the wolves: {:?}", wolves(&mut sim.world));

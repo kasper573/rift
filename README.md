@@ -372,6 +372,34 @@ through the journey, every place new to them: whatever the caches take, the memo
 over the journey's second half rather than grow with every place visited, however far it leads. A
 game with no warp out of its spawn area skips the crossings.
 
+#### The replay
+
+```sh
+rift bench <game> --replay 3000 --out before.tsv
+```
+
+`--replay` plays a game out for as many ticks as it is given and tells what each came to, rather
+than measuring anything. A world plays out alike from run to run on one seed, so two replays of a
+game are the same file, as are those of two builds or two forms of it that play the same. The server
+part's players play it, 25 to an area, spread over where the area's creatures and people live so that
+fights, loot, talk and quests all come up: fighters take on every quest they may and pick up what
+drops, talkers go round everyone in sight, and the fallen rise again. The clock moves by the tick
+alone, and the ticks are counted from when the ground within reach of the players is held. It writes a line for each tick and world, with tabs between:
+
+| Column | What it holds |
+| --- | --- |
+| seed | What the draws of chance were seeded with: the bench's own seed, or each `--seed` given in turn. |
+| tick | The tick, from 1. |
+| world | The name of the area: the one of the initial spawn, or each `--in <area>` names by its path. Each is seeded as the server seeds that area's world. |
+| positions | A hash of where everything stands. |
+| health | A hash of the health of everything that has any. |
+| statuses | A hash of the statuses everything is under. |
+| bags | A hash of what is in every bag. |
+| quests | A hash of how far everyone is with their quests. |
+
+The first column to differ tells what kind of thing drifted, and when. Things are told apart by the
+names the game shows for them and where they were made, never by the paths of their files.
+
 #### The report
 
 A run writes its report to `bench-report.json`, or wherever `--report` says, in the shape

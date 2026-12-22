@@ -2654,6 +2654,7 @@ dependencies = [
  "bevy_egui",
  "bevy_replication",
  "bevy_time",
+ "blake3",
  "clap",
  "editor",
  "engine",

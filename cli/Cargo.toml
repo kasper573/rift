@@ -9,6 +9,7 @@ name = "rift"
 path = "src/main.rs"
 
 [dependencies]
+blake3 = "1"
 rayon = { workspace = true }
 engine = { path = "../engine" }
 editor = { path = "../editor" }

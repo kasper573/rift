@@ -1,48 +1,30 @@
 use bevy_ecs::prelude::*;
-use engine::core::math::{Offset, Pos};
+use engine::core::content::Fixture;
+use engine::core::math::{Offset, Pos, Rng};
 use engine::core::units::{Meters, Millis, Seconds};
 use engine::systems::area::AreaDef;
+use engine::systems::attention::{self, AttentionMark};
 use engine::systems::combat::{self, AttackRequest, Attitude};
-use engine::systems::movement::{self, position};
+use engine::systems::movement::{self, Position, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::{self, RespawnRequest, SpawnPolicy, SpawnRules};
+use engine::systems::reach;
 use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, skill};
 use serde_json::json;
 use strum::VariantArray;
-use testkit::{APEX, BODY, CLIP, Game, Map, Sim, clip, hunting, path, rig_clips};
+use testkit::{APEX, BODY, CLIP, Game, Map, Sim, clip, drawn_seed, hunting, path, rig_clips};
 
 #[test]
 fn an_attacks_clips_take_turns_each_timed_by_its_own_clip() {
-    let long = Millis(CLIP.0 * 2.0);
     for (order, plays) in [("in_turn", vec![0, 1, 2, 0, 1]), ("random", Vec::new())] {
-        let clips: Vec<(&str, Seconds)> = rig_clips()
-            .into_iter()
-            .chain([("thrust", CLIP.seconds()), ("lunge", long.seconds())])
-            .collect();
-        let mut base: serde_json::Map<String, serde_json::Value> = actor::Action::VARIANTS
-            .iter()
-            .map(|action| (action.as_ref().to_owned(), json!(clip(action.as_ref()))))
-            .collect();
-        base.insert(
-            "attack".to_owned(),
-            json!({ "clips": [clip("attack"), clip("thrust"), clip("lunge")], "order": order }),
-        );
-        let apex =
-            |name: &str| json!({ "clip": clip(name), "cues": [{ "at": APEX.0, "apex": true }] });
-        let content = Game::new()
-            .area("field", &Map::open(7, 7), json!([]))
-            .skeleton_of(
-                BODY,
-                &clips,
-                json!({
-                    "base": { "clips": base },
-                    "cues": [apex("attack"), apex("thrust"), apex("lunge")],
-                }),
-            )
-            .hero("field", 3.0, 3.0)
-            .load();
+        let content = swinging(
+            Game::new().area("field", &Map::open(7, 7), json!([])),
+            order,
+        )
+        .hero("field", 3.0, 3.0)
+        .load();
         let mut sim = Sim::new(content);
         sim.serve("field").add(actor::playing::progress);
         let player = sim.join(1);
@@ -70,7 +52,7 @@ fn an_attacks_clips_take_turns_each_timed_by_its_own_clip() {
             .collect();
         let speed = stat::effective(&sim.world, player, StatKind::AttackSpeed);
         for (pick, apex, lasts) in &played {
-            let clip = if *pick == 2 { long } else { CLIP };
+            let clip = if *pick == 2 { LUNGE } else { CLIP };
             assert!(
                 (apex - APEX.0 / speed).abs() <= 1.0,
                 "{order}: pick {pick} strikes at its clip's apex: {played:?}"
@@ -162,6 +144,66 @@ fn an_attacked_monster_is_fought_until_it_falls() {
         assert!(
             sim.run_until(60.0, |world| stat::is_dead(world, foe)),
             "{case}"
+        );
+    }
+}
+
+/// Everyone draws from the world's one set of dice, so the order any system comes to the players
+/// in, the one that marks what draws their attention as much as the fight's own, decides what
+/// each rolls.
+#[test]
+fn a_crowds_fight_on_one_seed_plays_out_alike_from_run_to_run() {
+    const FIGHTERS: u32 = 8;
+    let content = swinging(
+        Game::new().area("field", &Map::open(30, 30), json!([])),
+        "random",
+    )
+    .hero("field", 5.0, 5.0)
+    .sword()
+    .npc("brute", 500.0, json!([]))
+    .mark(AttentionMark::Talking.name())
+    .shader("damage_pop")
+    .vfx("defeated")
+    .load();
+    let seed = drawn_seed();
+    let fight = || -> Vec<Vec<u32>> {
+        let mut sim = Sim::new(content.clone());
+        sim.world.insert_resource(Rng::new(seed));
+        fighting(&mut sim);
+        sim.plan(attention::MarkAttention::default());
+        let brutes: Vec<Entity> = (0..FIGHTERS)
+            .map(|nth| {
+                let player = sim.join(nth + 1);
+                sim.equip(player, "sword");
+                let at = Pos::new(3.0 + 3.0 * f64::from(nth), 10.0);
+                sim.world.entity_mut(player).insert(Position::at(at));
+                brute(&mut sim, player, Offset::new(1.0, 0.0))
+            })
+            .collect();
+        for (nth, &brute) in (1..).zip(&brutes) {
+            let conn = sim.conn(nth);
+            sim.send(conn, AttackRequest { target: brute });
+        }
+        (0..300)
+            .map(|_| {
+                sim.tick();
+                brutes
+                    .iter()
+                    .map(|&brute| stat::effective(&sim.world, brute, StatKind::Health).to_bits())
+                    .collect()
+            })
+            .collect()
+    };
+
+    let first = fight();
+    assert!(
+        first.iter().any(|healths| healths[0] != healths[1]),
+        "the dice tell one fight from the next"
+    );
+    for run in 1..4 {
+        assert!(
+            fight() == first,
+            "run {run} went another way on seed {seed}"
         );
     }
 }
@@ -396,11 +438,21 @@ fn fight() -> (Sim, Entity) {
         .vfx("defeated")
         .load();
     let mut sim = Sim::new(content);
+    fighting(&mut sim);
+    let player = sim.join(1);
+    sim.equip(player, "sword");
+    sim.tick();
+    (sim, player)
+}
+
+/// Has `sim` serve the field with everything a fight runs on.
+fn fighting(sim: &mut Sim) {
     sim.serve("field")
         .accept::<AttackRequest>()
         .add(movement::displace::land)
         .add((combat::request, actor::playing::progress))
         .add(skill::hotbar::settle_basic_attack)
+        .add(reach::mirror_engaged)
         .plan(skill::casting::StepCasts::default())
         .plan((
             engine::systems::roster::ListRoster::default(),
@@ -413,10 +465,34 @@ fn fight() -> (Sim, Entity) {
         .add(combat::defeats)
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
-    let player = sim.join(1);
-    sim.equip(player, "sword");
-    sim.tick();
-    (sim, player)
+}
+
+/// How long the last of the swings of [`swinging`] lasts.
+const LUNGE: Millis = Millis(CLIP.0 * 2.0);
+
+/// `game` with a body whose attack takes one of three clips, by `order`.
+fn swinging(game: Game, order: &str) -> Game {
+    let clips: Vec<(&str, Seconds)> = rig_clips()
+        .into_iter()
+        .chain([("thrust", CLIP.seconds()), ("lunge", LUNGE.seconds())])
+        .collect();
+    let mut base: serde_json::Map<String, serde_json::Value> = actor::Action::VARIANTS
+        .iter()
+        .map(|action| (action.as_ref().to_owned(), json!(clip(action.as_ref()))))
+        .collect();
+    base.insert(
+        "attack".to_owned(),
+        json!({ "clips": [clip("attack"), clip("thrust"), clip("lunge")], "order": order }),
+    );
+    let apex = |name: &str| json!({ "clip": clip(name), "cues": [{ "at": APEX.0, "apex": true }] });
+    game.skeleton_of(
+        BODY,
+        &clips,
+        json!({
+            "base": { "clips": base },
+            "cues": [apex("attack"), apex("thrust"), apex("lunge")],
+        }),
+    )
 }
 
 /// The modules of a monster that hunts, and runs the script `noticed` on whoever comes near.

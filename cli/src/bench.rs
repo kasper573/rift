@@ -10,6 +10,7 @@ mod memory;
 mod places;
 mod play;
 mod playtest;
+mod replay;
 mod report;
 mod scenario;
 mod scenarios;
@@ -33,6 +34,7 @@ use crate::search::{Search, budget_ms, verdict};
 use driver::Driver;
 use frames::{Class, Criteria, Fps, Window};
 use hands::Failure;
+use replay::Replay;
 use report::{
     BenchReport, KilobytesPerSecond, Resolution, RoleCount, ScenarioResult, Screen, ServerRun,
     TickStats, Verdict,
@@ -92,6 +94,14 @@ pub struct BenchArgs {
     /// Judges the client as on a machine confined to a few cores, which whoever starts the
     /// bench confines it to.
     pub confined: bool,
+    /// Plays the game out for this many ticks and tells what each came to, rather than measuring.
+    pub replay: Option<usize>,
+    /// What the replay's worlds are seeded with, each in turn, rather than the bench's own seed.
+    pub seeds: Vec<u64>,
+    /// The areas replayed, by their paths in the game folder, rather than the initial spawn's.
+    pub replayed_areas: Vec<String>,
+    /// Where the replay is written, rather than to stdout.
+    pub replay_out: Option<PathBuf>,
 }
 
 /// The server bench on the crowd, or on `game` followed by the client, editor and memory benches,
@@ -119,6 +129,15 @@ pub fn run(args: &BenchArgs) -> Result<i32, String> {
     };
     let began = Instant::now();
     let content = load(game);
+    if let Some(ticks) = args.replay {
+        let replay = Replay {
+            ticks,
+            seeds: &args.seeds,
+            areas: &args.replayed_areas,
+            out: args.replay_out.as_deref(),
+        };
+        return replay::run(&content, &replay).map(|()| 0);
+    }
     let loaded = began.elapsed().as_secs_f64();
     let mut report: Option<BenchReport> = None;
     if runs(BenchPart::Server) {

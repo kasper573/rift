@@ -47,24 +47,25 @@ pub fn mirror_engaged(
     intents: &mut Intents,
     engaged: &mut QueryState<(Entity, &Engaged)>,
 ) {
-    let mut wanted: std::collections::HashMap<Entity, Entity> = intents
+    let aims_at = |intent: &ReachIntent| intent.cast().and_then(|_| intent.target.actor());
+    let idle: Vec<Entity> = engaged
         .iter(world)
-        .filter(|(_, intent)| intent.cast().is_some())
-        .filter_map(|(actor, intent)| Some((actor, intent.target.actor()?)))
-        .collect();
-    let stale: Vec<Entity> = engaged
-        .iter(world)
-        .filter(|(actor, engaged)| wanted.remove(actor) != Some(engaged.0))
+        .filter(|(actor, _)| {
+            let intent = world.get::<ReachIntent>(*actor);
+            intent.and_then(aims_at).is_none()
+        })
         .map(|(actor, _)| actor)
         .collect();
-    for actor in stale {
+    let anew: Vec<(Entity, Engaged)> = intents
+        .iter(world)
+        .filter_map(|(actor, intent)| Some((actor, Engaged(aims_at(intent)?))))
+        .filter(|(actor, aimed)| world.get::<Engaged>(*actor) != Some(aimed))
+        .collect();
+    for actor in idle {
         world.entity_mut(actor).remove::<Engaged>();
     }
-    let missing: Vec<(Entity, Entity)> = wanted.into_iter().collect();
-    for (actor, target) in missing {
-        if world.get::<Engaged>(actor) != Some(&Engaged(target)) {
-            world.entity_mut(actor).insert(Engaged(target));
-        }
+    for (actor, aimed) in anew {
+        world.entity_mut(actor).insert(aimed);
     }
 }
 

@@ -9,7 +9,7 @@ pub mod sheet;
 pub mod snapshot;
 
 use std::any::TypeId;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use bevy_app::App;
 use bevy_ecs::bundle::Bundle;
@@ -297,8 +297,10 @@ pub fn stature_in_folder(reader: &FolderReader) -> Result<Meters, Unreadable> {
     Ok(Meters(model.hitbox.height.0 * f64::from(preset.0.size.0)))
 }
 
+/// The characters playing in this world. Kept in the clients' order, as what walks them can decide
+/// who draws chance first.
 #[derive(Resource, Default)]
-pub struct Players(pub HashMap<ClientId, Entity>);
+pub struct Players(pub BTreeMap<ClientId, Entity>);
 
 /// Whether any client is connected to this world, playing a character or about to.
 pub fn any_connected(world: &World) -> bool {

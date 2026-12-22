@@ -63,11 +63,7 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
     sim.world
         .entity_mut(hero)
         .insert(Position::at(Pos::new(540.0, 6.0)));
-    // The ground is held beside the tick, which takes real time, not the world's.
-    sim.tick_until(|world| {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        crows(world) == [550.0]
-    });
+    sim.tick_until(|world| crows(world) == [550.0]);
     assert!(held(&sim.world, Pos::new(540.0, 6.0)));
     assert!(!held(&sim.world, Pos::new(20.0, 6.0)));
 
@@ -75,10 +71,7 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
         .entity_mut(hero)
         .insert(Position::at(Pos::new(4.0, 6.0)));
     // What stood on the ground come back to is back, once.
-    sim.tick_until(|world| {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        crows(world) == [10.0]
-    });
+    sim.tick_until(|world| crows(world) == [10.0]);
     assert!(!held(&sim.world, Pos::new(540.0, 6.0)));
     assert_eq!(
         (
@@ -133,13 +126,7 @@ fn ground_that_comes_to_be_held_comes_to_life_a_little_each_tick_and_an_arrival_
     sim.send(conn, AreaDrawn);
     let mut most_in_a_tick = 0;
     let mut waited = true;
-    let began = std::time::Instant::now();
     while standing(&mut sim.world) < THINGS {
-        assert!(
-            began.elapsed() < std::time::Duration::from_secs(60),
-            "all of it comes to life"
-        );
-        std::thread::sleep(std::time::Duration::from_millis(1));
         let stood = standing(&mut sim.world);
         sim.tick();
         most_in_a_tick = most_in_a_tick.max(standing(&mut sim.world) - stood);
@@ -218,13 +205,63 @@ fn a_warp_to_ground_not_held_yet_puts_the_player_down_once_the_region_holds_it_t
         "let go before it was put down"
     );
 
-    // The ground is held beside the tick, which takes real time, not the world's.
-    sim.tick_until(|world| {
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        !commands_locked(world, hero)
-    });
+    sim.tick_until(|world| !commands_locked(world, hero));
     assert!(held(&sim.world, far));
     assert_eq!(position(&sim.world, hero), Some(far));
+}
+
+/// A world stepped by the tick waits for its ground, however long the threads that work it out
+/// take, so a player walking across a land meets everything on it on the same ticks every time.
+#[test]
+fn ground_a_player_crosses_comes_to_life_on_the_same_ticks_on_every_run() {
+    let crow = |nth: u32| format!("crow_{nth}");
+    let homes: Vec<serde_json::Value> = (0..12)
+        .map(|nth| {
+            json!({
+                "type": "resident",
+                "npc": path("npc", &crow(nth)),
+                "at": { "x": 45.0 * f64::from(nth) + 5.0, "y": 6.0 },
+            })
+        })
+        .collect();
+    let content = (0..12)
+        .fold(Game::new(), |game, nth| {
+            game.npc(&crow(nth), 5.0, json!([]))
+        })
+        .area("field", &Map::open(600, 12), json!(homes))
+        .hero("field", 4.0, 6.0)
+        .load_to_play();
+    let crossing = || -> Vec<Vec<u64>> {
+        let mut sim = Sim::new(content.clone());
+        sim.serve("field")
+            .add((sleep::settle, held_ground::settle, spawner::tend).chain());
+        let hero = sim.join(1);
+        (0..140)
+            .map(|step| {
+                sim.world
+                    .entity_mut(hero)
+                    .insert(Position::at(Pos::new(4.0 + 4.0 * f64::from(step), 6.0)));
+                sim.tick();
+                let mut standing: Vec<u64> = sim
+                    .world
+                    .query_filtered::<&Position, With<Npc>>()
+                    .iter(&sim.world)
+                    .map(|position| position.pos.x.to_bits())
+                    .collect();
+                standing.sort_unstable();
+                standing
+            })
+            .collect()
+    };
+
+    let first = crossing();
+    assert!(
+        first.iter().any(|standing| *standing != first[0]),
+        "the crossing comes to other crows"
+    );
+    for run in 1..4 {
+        assert_eq!(crossing(), first, "run {run}");
+    }
 }
 
 /// Whether `world` holds the ground at `at`.

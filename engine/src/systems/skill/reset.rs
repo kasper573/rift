@@ -1,7 +1,7 @@
 use crate::core::script::Reach;
 use crate::core::script::ReachDef;
 use crate::core::script::Vocabulary;
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
@@ -64,7 +64,7 @@ pub struct ResetAnswerRequest {
 }
 
 #[derive(Resource, Default)]
-pub struct PendingResets(HashMap<Entity, FlowKey>);
+pub struct PendingResets(BTreeMap<Entity, FlowKey>);
 
 impl EffectDef for AskSkillReset {
     fn needs_subject(&self) -> bool {

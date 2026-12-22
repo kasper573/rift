@@ -175,6 +175,25 @@ enum Command {
         /// meant, as with `taskset`.
         #[arg(long)]
         confined: bool,
+        /// Plays GAME out for this many ticks, the server bench's players at large where its
+        /// creatures and people live, and tells what each came to rather than measure it: a line for
+        /// each tick and area, of the seed, the tick, the area's name and the hashes of its
+        /// positions, health, statuses, bags and quests, with tabs between. Two runs of a game that
+        /// plays the same tell the same.
+        #[arg(long, value_name = "TICKS", requires = "game",
+              conflicts_with_all = ["areas", "capacity", "only", "spread"])]
+        replay: Option<usize>,
+        /// What the replay's draws of chance are seeded with, the replay told once for each given;
+        /// the bench's own seed unless given.
+        #[arg(long = "seed", value_name = "SEED", requires = "replay")]
+        seeds: Vec<u64>,
+        /// An area to replay, by its path in the game folder, one or more; the initial spawn's
+        /// unless given.
+        #[arg(long = "in", value_name = "AREA", requires = "replay")]
+        replayed_areas: Vec<String>,
+        /// The file the replay is written to; stdout unless given.
+        #[arg(long = "out", value_name = "PATH", requires = "replay")]
+        replay_out: Option<PathBuf>,
     },
     /// Simulated players against a running game server that takes any account's sign-in:
     /// COUNT of them, or as many as it holds within its tick budget.
@@ -342,6 +361,10 @@ fn main() {
             smoke,
             systems,
             confined,
+            replay,
+            seeds,
+            replayed_areas,
+            replay_out,
         } => {
             let args = bench::BenchArgs {
                 game,
@@ -359,6 +382,10 @@ fn main() {
                 smoke,
                 systems,
                 confined,
+                replay,
+                seeds,
+                replayed_areas,
+                replay_out,
             };
             match bench::run(&args) {
                 Ok(code) => std::process::exit(code),

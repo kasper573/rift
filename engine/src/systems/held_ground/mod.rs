@@ -14,6 +14,7 @@ use rayon::prelude::*;
 use crate::core::aged::AgedHold;
 use crate::core::chunk::{CHUNK_SIDE, Chunk, ChunkIndex, ChunkSpan};
 use crate::core::content::Content;
+use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par::{self, BesideJob};
 use crate::core::units::Meters;
@@ -96,15 +97,16 @@ impl HeldGround {
 
 /// Holds the chunks within reach of every character and of every place something waits to arrive
 /// at, and lets go of the rest. Where bodies walk on the chunks to hold is worked out beside the
-/// tick, which goes on meanwhile; what stands on them then comes to life, and what stands on
-/// those let go is taken away, a fixed amount of work a tick, so ground coming and going never
-/// makes a tick long. Players walk far slower than ground is held, and it is held as far past
-/// them as anything awake stands and a walk is headed, so they never reach its edge, and nothing
-/// awake stands on ground let go. Runs after the sleep settles.
+/// tick, which goes on meanwhile, and taken up as the world's [`Handoff`] says; what stands on them
+/// then comes to life, and what stands on those let go is taken away, a fixed amount of work a tick,
+/// so ground coming and going never makes a tick long. Players walk far slower than ground is held,
+/// and it is held as far past them as anything awake stands and a walk is headed, so they never
+/// reach its edge, and nothing awake stands on ground let go. Runs after the sleep settles.
 pub fn settle(world: &mut World) {
     let stood = world.resource::<Sleep>().stood().to_vec();
     follow(world, stood);
-    take_up(world, false);
+    let waiting = Handoff::of(world) == Handoff::NextFrame;
+    take_up(world, waiting);
     let most = work_a_tick(world, WORK_A_TICK);
     work(world, most as u32);
 }

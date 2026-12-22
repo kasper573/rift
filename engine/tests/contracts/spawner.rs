@@ -318,18 +318,11 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
     );
     hold(&mut sim, NOON);
     let hero = sim.join(1);
-    // The ground is held on a thread of its own, which takes real time, not the world's.
     let go_to = |sim: &mut Sim, x: f64, until: &dyn Fn(&mut Sim) -> bool| {
         sim.world
             .entity_mut(hero)
             .insert(movement::Position::at(Pos::new(x, 6.0)));
-        let began = std::time::Instant::now();
         while !until(sim) {
-            assert!(
-                began.elapsed() < std::time::Duration::from_secs(60),
-                "the ground at {x} came or went"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(5));
             sim.tick();
         }
     };
