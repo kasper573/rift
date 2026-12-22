@@ -36,6 +36,7 @@ import bevy_pbr::render::pbr_types::PbrInput;
 import engine::core::render::world::gpu::impostor_bake::{BakeOutput, bake_clip, bake_right, bake_seen, bake_up, baked};
 
 import engine::core::render::world::variety::varied;
+import engine::core::render::world::clearing::VEIL;
 import engine::core::render::world::gpu::instance::{
     clear_instance, placement, shown_of, turned, variety_of, world_of,
 };
@@ -370,9 +371,13 @@ fn fragment(prop: PropOutput, @builtin(front_facing) is_front: bool) -> BakeOutp
 @else
 @fragment
 fn fragment(prop: PropOutput, @builtin(front_facing) is_front: bool) -> FragmentOutput {
-    clear_instance(prop.position.xy, prop.world_position.xyz, prop.shown);
+    let kept = clear_instance(prop.position.xy, prop.world_position.xyz, prop.shown);
     variety = prop.variety;
-    return shade(unpacked(prop), is_front);
+    var out = shade(unpacked(prop), is_front);
+    if VEIL {
+        out.color.a = kept;
+    }
+    return out;
 }
 
 // The pixel the shader paints, where `stand` has said its piece stands.

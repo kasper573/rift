@@ -12,7 +12,7 @@ import bevy_pbr::render::mesh_view_bindings::screen_space_ambient_occlusion_text
 import bevy_pbr::ssao::utils::ssao_multibounce;
 import engine::core::render::world::gpu::terrain::{
     ground, ground_point, level_of, levels, paint_of, piece_point, sample_space, shore_at,
-    water_level, water_of,
+    liquid_level, liquid_of,
 };
 import engine::core::render::world::shade::{caster_way, lighting};
 
@@ -35,19 +35,19 @@ import engine::core::render::world::shade::{caster_way, lighting};
 @group(3) @binding(105) var canopy: texture_2d_array<f32>;
 @group(3) @binding(106) var canopy_props: texture_2d_array<f32>;
 @group(3) @binding(107) var canopy_sampler: sampler;
-// For each of the area's waters how fast it fades each colour, in the first row.
-@group(3) @binding(108) var waters: texture_2d<f32>;
+// For each of the area's liquids how fast it fades each colour, in the first row.
+@group(3) @binding(108) var liquids: texture_2d<f32>;
 
-// The deepest ground under the water's level that may yet lie behind the waterline, where the
-// water's map ends over it, in metres.
+// The deepest ground under the liquid's level that may yet lie behind the shoreline, where the
+// liquid's map ends over it, in metres.
 const BESIDE: f32 = 1.0;
-// How far behind such a waterline the ground lies wet, in metres.
+// How far behind such a shoreline the ground lies wet, in metres.
 const LAPPED_BACK: f32 = 0.3;
-// How deep under water wet ground has lost its gloss, in metres.
+// How deep under liquid wet ground has lost its gloss, in metres.
 const GLOSS_DROWNS: f32 = 0.03;
-// How high over a waterline the ground lies wet, in metres: a hand's height.
+// How high over a shoreline the ground lies wet, in metres: a hand's height.
 const LAPPED: f32 = 0.12;
-// The light the water's surface gathers on a bed just under it, in times the light that falls
+// The light the liquid's surface gathers on a bed just under it, in times the light that falls
 // there, how wide its net is in metres, and how deep the brightest of it lies: nearer the
 // surface the light has not yet gathered, deeper it has spread again.
 const NET_BRIGHTEST: f32 = 0.6;
@@ -99,8 +99,8 @@ struct Placed {
     @location(0) world_position: vec4<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) @interpolate(flat) instance: u32,
-    // How high the water's surface stands over the point, in metres.
-    @location(3) water: f32,
+    // How high the liquid's surface stands over the point, in metres.
+    @location(3) liquid: f32,
 }
 
 // What the terrains lay at a point: their colour, and how they look soaked, the share of their
@@ -115,11 +115,11 @@ fn vertex(in: Vertex) -> Placed {
     let point = ground_point(in.position, in.instance);
     let world = vec4<f32>(point.world, 1.0);
     let at = piece_point(in.position, in.instance);
-    var water = water_level(at.level, at.sample);
+    var liquid = liquid_level(at.level, at.sample);
     if at.morphed > 0.0 {
-        water = mix(water, water_level(at.level + 1u, at.onto), at.morphed);
+        liquid = mix(liquid, liquid_level(at.level + 1u, at.onto), at.morphed);
     }
-    return Placed(position_world_to_clip(point.world), world, point.normal, in.instance, water);
+    return Placed(position_world_to_clip(point.world), world, point.normal, in.instance, liquid);
 }
 
 @fragment
@@ -151,10 +151,10 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
     }
     let level = level_of(in.instance);
     let laid = painted(level, in.world_position.xyz, input.world_normal);
-    let under = in.water - in.world_position.y;
-    // Ground under the water's level is under water only out from the waterline, and ground
-    // lies wet only as far behind the waterline as the water laps: a point of the ground knows
-    // the water's level no farther from the water than that.
+    let under = in.liquid - in.world_position.y;
+    // Ground under the liquid's level is under liquid only out from the shoreline, and ground
+    // lies wet only as far behind the shoreline as the liquid laps: a point of the ground knows
+    // the liquid's level no farther from the liquid than that.
     var sunk = under;
     var lapped = 1.0 - smoothstep(0.0, LAPPED, -under);
     if lapped > 0.0 && under < BESIDE {
@@ -174,14 +174,14 @@ fn fragment(in: Placed) -> @location(0) vec4<f32> {
     let color = mix(laid.color, over.color, over.cover) * (1.0 + dancing(level, in.world_position.xyz, sunk, caster));
     let snowed = snowed(in.world_position.xyz, input.world_normal.y, under);
     input.material.base_color = vec4<f32>(mix(color * mix(1.0, laid.wet.x, soaked), snow_color, snowed), 1.0);
-    // The water over sunk ground is what mirrors: the ground under it shows no gloss of its own.
+    // The liquid over sunk ground is what mirrors: the ground under it shows no gloss of its own.
     let glossy = soaked * (1.0 - smoothstep(0.0, GLOSS_DROWNS, sunk));
     input.material.perceptual_roughness = mix(mix(finish.x, laid.wet.y, glossy), SNOW_ROUGHNESS, snowed);
     return main_pass_post_lighting_processing(input, lighting(input));
 }
 
 // How much of the ground at `at`, facing `up` of the way to the sky, `under` metres below the
-// water's level, lying snow hides: none under water, which snow melts into.
+// liquid's level, lying snow hides: none under liquid, which snow melts into.
 fn snowed(at: vec3<f32>, up: f32, under: f32) -> f32 {
     if under > 0.0 {
         return 0.0;
@@ -189,21 +189,21 @@ fn snowed(at: vec3<f32>, up: f32, under: f32) -> f32 {
     return snow_lying(at, up);
 }
 
-// How much brighter the light the water's surface gathers makes the bed at `at`, `under` metres
-// of water, lit from the way `caster`: a net of bright lines drifting over the bed where the sun
-// or the moon shines through the surface, brightest a little under it and gone where the water
+// How much brighter the light the liquid's surface gathers makes the bed at `at`, `under` metres
+// of liquid, lit from the way `caster`: a net of bright lines drifting over the bed where the sun
+// or the moon shines through the surface, brightest a little under it and gone where the liquid
 // fades the light away or the sky is overcast.
 fn dancing(level: u32, at: vec3<f32>, under: f32, caster: vec3<f32>) -> f32 {
     if under <= 0.0 {
         return 0.0;
     }
     let pixel = vec2<i32>(floor(sample_space(level, at.xz)));
-    let water = min(i32(water_of(level, pixel)), i32(textureDimensions(waters).x) - 1);
-    let fading = textureLoad(waters, vec2<i32>(water, 0), 0).rgb;
+    let liquid = min(i32(liquid_of(level, pixel)), i32(textureDimensions(liquids).x) - 1);
+    let fading = textureLoad(liquids, vec2<i32>(liquid, 0), 0).rgb;
     let through = exp(-max(fading.r, max(fading.g, fading.b)) * under);
     let gathered = under / NET_GATHERS * exp(1.0 - under / NET_GATHERS);
     let shining = max(caster.y, 0.0) * (1.0 - weather.clouds);
-    // Light slanting down through the water lands off to the side of where it went in.
+    // Light slanting down through the liquid lands off to the side of where it went in.
     let landed = at.xz - caster.xz * under;
     let drift = weather.time * 0.35;
     let narrow = NET_SPAN * NET_NARROWS;

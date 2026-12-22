@@ -1099,7 +1099,7 @@ fn start_run(
     let joined = live::join(
         &mut world,
         snapshot,
-        Place { area: area_id, at },
+        Place::ground(area_id, at),
         ClientId(CLIENT),
     )?;
     let (conn, subject) = (joined.conn, joined.actor);

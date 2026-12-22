@@ -30,7 +30,7 @@ use bevy::tasks::futures::check_ready;
 use serde::{Deserialize, Serialize};
 
 use super::arena::{
-    self, InstanceArenas, LevelRange, ModelArena, ModelKey, PartRanges, PlacedModel,
+    self, InstanceArenas, LevelRange, ModelArena, ModelKey, PartRanges, PlacedModel, PropModels,
 };
 use super::residency::Residency;
 use super::upload::{UploadBudget, UploadPlugin};
@@ -311,26 +311,33 @@ fn keep_impostors(
     work: Res<Work>,
     mut store: ResMut<ImpostorStore>,
     mut events: MessageReader<AssetEvent<Gltf>>,
+    models: Res<PropModels>,
     mut budget: UploadBudget,
     handoff: Option<Res<Handoff>>,
 ) {
     let handoff = handoff.as_deref().copied().unwrap_or_default();
     store.outgoing.clear();
+    let forget = |store: &mut ImpostorStore, gone: &dyn Fn(ModelKey) -> bool| {
+        let gone: Vec<AtlasKey> = store
+            .atlases
+            .iter()
+            .filter(|(_, wanted)| gone(wanted.model))
+            .map(|(key, _)| *key)
+            .collect();
+        for key in gone {
+            store.atlases.remove(&key);
+            store.seen.remove(&key);
+            store.outgoing.push(ImpostorOrder::Forget { key });
+        }
+    };
     for event in events.read() {
         if let AssetEvent::Removed { id } | AssetEvent::Unused { id } = *event {
-            let gone: Vec<AtlasKey> = store
-                .atlases
-                .iter()
-                .filter(|(_, wanted)| wanted.model.base() == id)
-                .map(|(key, _)| *key)
-                .collect();
-            for key in gone {
-                store.atlases.remove(&key);
-                store.seen.remove(&key);
-                store.outgoing.push(ImpostorOrder::Forget { key });
-            }
+            forget(&mut store, &|model| model.base() == Some(id));
         }
     }
+    forget(&mut store, &|model| {
+        matches!(model, ModelKey::Made(_)) && !models.holds(model)
+    });
     let ImpostorStore {
         atlases,
         seen,

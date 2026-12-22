@@ -752,7 +752,7 @@ fn draw_ground(
     }
 }
 
-/// Lays an effect over the ground or the water `size` metres round `at`, turned by `turn`, its
+/// Lays an effect over the ground or the liquid `size` metres round `at`, turned by `turn`, its
 /// patch built again only when it moved.
 fn lay_patch(
     world: &mut World,

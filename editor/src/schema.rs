@@ -1,6 +1,6 @@
 use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 
 use engine::core::content::SchemaMark;
 use engine::core::content::fixture::FixtureLock;
@@ -34,11 +34,11 @@ pub struct SchemaShapes {
 }
 
 impl SchemaShapes {
-    /// The shapes of this build's content, worked out once: they change only with the build.
-    pub fn load() -> Arc<SchemaShapes> {
-        static SHAPES: LazyLock<Arc<SchemaShapes>> =
-            LazyLock::new(|| Arc::new(SchemaShapes::of_build()));
-        SHAPES.clone()
+    /// The shapes of this build's content, which change only with the build: worked out once,
+    /// by whoever reads them first, so holding them costs nothing.
+    pub fn load() -> &'static LazyLock<SchemaShapes> {
+        static SHAPES: LazyLock<SchemaShapes> = LazyLock::new(SchemaShapes::of_build);
+        &SHAPES
     }
 
     fn of_build() -> SchemaShapes {
@@ -762,7 +762,7 @@ impl<'a> Nearby<'a> {
             })?;
         let corner = Pos::new(0.0, 0.0);
         let at = area::load(content, area).walk().nearest(corner)?;
-        let place = Place { area, at };
+        let place = Place::ground(area, at);
         with_content(ContentScope::of(content), || serde_json::to_value(place))
             .0
             .ok()

@@ -6,7 +6,7 @@
 use std::time::{Duration, Instant};
 
 use engine::core::math::Pos;
-use engine::core::units::Meters;
+use engine::core::units::{Meters, Storey};
 use engine::systems::TICK_HZ;
 use engine::systems::launch::{TICK_METRIC, fake_token};
 use engine::systems::movement::{MoveRequest, MoveSeq};
@@ -155,6 +155,7 @@ impl Pool {
                         around.x + heading.cos() * reach,
                         around.y + heading.sin() * reach,
                     ),
+                    storey: Storey::GROUND,
                     seq: MoveSeq(self.strides),
                 });
             }

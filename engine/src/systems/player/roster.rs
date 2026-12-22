@@ -109,10 +109,10 @@ impl ServerRoster {
         let listing = self.0.load();
         let (world, index) = listing.find(client)?;
         let enrollment = &listing.worlds[world];
-        Some(Place {
-            area: enrollment.players[index].area,
-            at: enrollment.at[index],
-        })
+        Some(Place::ground(
+            enrollment.players[index].area,
+            enrollment.at[index],
+        ))
     }
 
     /// Which of the server's worlds, in the order they confer, the character of `client` stands

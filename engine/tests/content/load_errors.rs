@@ -1,3 +1,4 @@
+use bevy::math::Vec3;
 use engine::core::content::{Content, ErrorPlace, Fixture, LoadReport, SETTINGS_FILE};
 use engine::core::ground::{GroundSize, PaintMap, TileKey};
 use engine::systems::actor::model::MAX_CHARACTER_TRIANGLES;
@@ -5,7 +6,7 @@ use engine::systems::area::prop::MAX_PROP_TRIANGLES;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::input::map::InputFixture;
 use serde_json::{Value, json};
-use testkit::{Game, Map, ROCK, TURF, glb_of, path, png};
+use testkit::{BoxedNode, Game, Map, ROCK, TURF, glb_of, named_boxes_glb, path, png};
 
 use crate::support::game;
 
@@ -344,8 +345,10 @@ fn grey(width: u32, height: u32, depth: png::BitDepth) -> Vec<u8> {
     bytes
 }
 
+/// A model is refused at its row when it draws over the style's budget, or lacks a node its prop
+/// names: a door's leaf.
 #[test]
-fn a_model_over_the_style_budget_is_refused_at_its_row() {
+fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_its_row() {
     let rock = format!("{}/model.glb", path("prop", "rock"));
     let report = game()
         .file(
@@ -354,6 +357,18 @@ fn a_model_over_the_style_budget_is_refused_at_its_row() {
         )
         .prop("rock", json!({ "type": "none" }))
         .file(&rock, glb_of(MAX_PROP_TRIANGLES + 1, &[]))
+        .prop_of(
+            "door",
+            named_boxes_glb(&[BoxedNode {
+                name: "leaf",
+                boxes: &[(Vec3::ZERO, Vec3::ONE)],
+                color: [1.0; 4],
+            }]),
+            json!({
+                "footprint": { "type": "none" },
+                "opening": { "through": "z", "leaf": "slab" },
+            }),
+        )
         .try_load()
         .err()
         .expect("refused");
@@ -366,6 +381,10 @@ fn a_model_over_the_style_budget_is_refused_at_its_row() {
     assert_eq!(
         refused,
         [
+            (
+                "no such node",
+                format!("{}/config.json", path("prop", "door"))
+            ),
             ("out of range", path("model", "hero")),
             (
                 "out of range",
@@ -605,34 +624,44 @@ fn a_shield_on_a_bar_passes_through_two_bands_or_more_from_top_to_bottom() {
 fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the_game_names() {
     let night = json!({ "type": "time_share", "time": "Night" });
     let light = |when: Value| {
-        json!([{
+        let lit = json!([{
             "type": "light", "at": { "x": 2.0, "y": 2.0 }, "color": [255, 200, 120],
             "intensity": 4.0, "radius": 3.0, "height": 2.0, "when": when,
-        }])
+        }]);
+        (lit, None)
     };
     let sound = |when: Value| {
-        json!([{
-            "type": "soundscape",
-            "shape": { "type": "rect", "x": -0.5, "y": -0.5, "w": 8.0, "h": 8.0 },
+        let heard = json!([{
+            "type": "region",
+            "border": testkit::box_border([-0.5, -0.5, 8.0, 8.0]),
+            "soundscape": path("soundscape", "nightly"),
             "reach": 4.0,
+        }]);
+        let birds = json!({
+            "name": "Birds",
             "channels": [
                 { "channel": 1, "file": "audio/owls.wav", "when": when },
                 { "channel": 1, "file": "audio/larks.wav" },
             ],
-        }])
+        });
+        (heard, Some(("soundscape", birds)))
     };
     let pack = |more: Value| {
         let mut population = json!({
-            "max_spawned_at_once": 2,
+            "name": "Pack",
             "spawns": [{ "type": "npc", "npc": path("npc", "wolf"), "when": night.clone() }],
         });
         population
             .as_object_mut()
             .expect("the population")
             .extend(more.as_object().expect("fields").clone());
-        json!([{ "type": "spawner", "populations": [population] }])
+        let kept = json!([{
+            "type": "spawner",
+            "populations": [{ "population": path("population", "nightly"), "max_spawned_at_once": 2 }],
+        }]);
+        (kept, Some(("population", population)))
     };
-    for (modules, refused) in [
+    for ((modules, nightly), refused) in [
         (light(night.clone()), None),
         (
             sound(json!({ "type": "not", "of": { "type": "during", "time": "Night" } })),
@@ -664,8 +693,12 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
                     ],
                 });
             })
-            .area("meadow", &Map::open(16, 16), modules.clone())
-            .try_load();
+            .area("meadow", &Map::open(16, 16), modules.clone());
+        let loaded = match nightly {
+            Some((table, fields)) => loaded.row(table, "nightly", fields),
+            None => loaded,
+        }
+        .try_load();
         let rules: Vec<&str> = loaded
             .as_ref()
             .err()

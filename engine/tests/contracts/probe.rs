@@ -3,11 +3,11 @@ use bevy::math::{Vec2, Vec3};
 use bevy::prelude::*;
 use bevy::window::{PrimaryWindow, WindowResolution};
 use engine::core::content::{Content, ContentScope, with_content};
-use engine::core::ground::{GroundSize, Heightfield, SAMPLES_PER_METER, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, SAMPLES_PER_METER};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::sample::{GpuReport, RenderReport};
 use engine::core::render::{CameraPreferences, CameraRig, GroundHeights, RenderOrigin, Shot};
-use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds};
+use engine::core::units::{Bytes, MeterSize, Meters, Millis, Radians, Seconds, Storey, StoreyPos};
 use engine::systems::area::terrain::TerrainId;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::held_ground;
@@ -17,7 +17,7 @@ use engine::systems::player::ClientId;
 use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::probe::{
     FrameSample, FrameSamples, GameAnswers, HITCH, MissingParts, ProbeFrames, ProbeGame,
-    ProbeGameQuestion, ProbeStanding, ProbeSystem, ProbeView, ProbeWater, STANDING_ASKED_AT_MOST,
+    ProbeGameQuestion, ProbeLiquid, ProbeStanding, ProbeSystem, ProbeView, STANDING_ASKED_AT_MOST,
     show,
 };
 use engine::systems::skill::aim::Aiming;
@@ -47,9 +47,9 @@ fn a_driver_finds_the_games_things_through_the_probe() {
         .hero("yard", 8.0, 1.0)
         .sword()
         .npc("keeper", 40.0, json!([]))
-        .water(
+        .liquid(
             "yard",
-            &WaterSurface::from_fn(
+            &LiquidSurface::from_fn(
                 GroundSize {
                     width: 10,
                     height: 8,
@@ -123,15 +123,15 @@ fn a_driver_finds_the_games_things_through_the_probe() {
     assert_eq!(corners.last(), Some(&Pos::new(8.0, 3.0)));
     assert!(corners.len() > 1, "the way bends around the wall");
 
-    let [dry, wet]: [ProbeWater; 2] = [Pos::new(1.5, 1.5), Pos::new(9.5, 3.0)]
-        .map(|at| ask(&content, &ProbeGameQuestion::Water { area, at }));
+    let [dry, wet]: [ProbeLiquid; 2] = [Pos::new(1.5, 1.5), Pos::new(9.5, 3.0)]
+        .map(|at| ask(&content, &ProbeGameQuestion::Liquid { area, at }));
     assert_eq!(
-        (dry.water, dry.surface, dry.depth),
+        (dry.liquid, dry.surface, dry.depth),
         (None, None, Meters(0.0))
     );
     assert_eq!(
-        wet.water.map(|water| water.path(&content).to_owned()),
-        Some(path("water", POND))
+        wet.liquid.map(|liquid| liquid.path(&content).to_owned()),
+        Some(path("liquid", POND))
     );
     let surface = wet.surface.expect("a surface where the pond lies");
     assert!((surface.0 - wet.ground.0 - 0.5).abs() < 0.01 && (wet.depth.0 - 0.5).abs() < 0.01);
@@ -231,10 +231,36 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
                 "..............................",
                 "..............................",
             ]),
-            json!([]),
+            json!([{
+                "type": "floor", "floor": path("floor", "slab"), "height": 1.0, "storey": 1,
+                "outline": [[5.0, 3.0], [8.0, 3.0], [8.0, 4.4], [5.0, 4.4]],
+            }]),
         )
         .ground("valley", &heights)
         .hero("valley", 1.0, 5.0)
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .row(
+            "prop_material",
+            "stone",
+            json!({ "shader": path("vfx_shader", "stone") }),
+        )
+        .sfx("creak")
+        .row(
+            "surface",
+            "boards",
+            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
+        )
+        .row(
+            "floor",
+            "slab",
+            json!({
+                "name": "Slab",
+                "look": {
+                    "type": "slab", "material": path("prop_material", "stone"), "tile": 2.0,
+                    "thick": 0.2, "surface": path("surface", "boards"),
+                },
+            }),
+        )
         .load();
     let mut sim = Sim::new(content);
     sim.serve("valley");
@@ -247,7 +273,8 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     let valley = area::shared(sim.content(), sim.id::<AreaDef>("valley")).clone();
     sim.world.insert_resource(GroundHeights {
         heights: valley.heights.clone(),
-        water: valley.water.clone(),
+        liquid: valley.liquid.clone(),
+        stood: valley.stood_on.clone(),
         bounds: valley.size.bounds(),
     });
     let mut rig = CameraRig::new(testkit::look().camera);
@@ -271,25 +298,37 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     sim.tick();
     sim.tick();
 
-    let before_the_ridge = Pos::new(9.0, 5.0);
+    let before_the_ridge = StoreyPos::ground(Pos::new(9.0, 5.0));
+    let on_the_floor = StoreyPos::new(Pos::new(6.5, 3.7), Storey(1));
     let spots = [
         before_the_ridge,
-        Pos::new(22.0, 5.0),
-        Pos::new(8.5, 6.5),
-        Pos::new(0.5, 5.0),
-        Pos::new(3.0, 0.2),
+        StoreyPos::ground(Pos::new(22.0, 5.0)),
+        StoreyPos::ground(Pos::new(8.5, 6.5)),
+        StoreyPos::ground(Pos::new(0.5, 5.0)),
+        StoreyPos::ground(Pos::new(3.0, 0.2)),
+        on_the_floor,
+        StoreyPos::new(Pos::new(7.5, 5.0), Storey(1)),
     ];
-    let [before, hidden, blocked, behind, beside] = show(&mut sim.world, &spots)
-        .try_into()
-        .expect("an answer for each spot");
+    let [before, hidden, blocked, behind, beside, floored, unfloored] =
+        show(&mut sim.world, &spots)
+            .try_into()
+            .expect("an answer for each spot");
     assert_eq!(hidden, None, "ground the ridge hides from the eye");
     assert_eq!(blocked, None, "ground nobody walks on");
     assert_eq!(behind, None, "ground behind the camera");
     assert_eq!(beside, None, "ground beside the camera, out of the window");
+    assert_eq!(unfloored, None, "a storey with no floor there");
     let before = before.expect("open ground before the ridge");
     assert!(
-        before.lands.distance_to(before_the_ridge) <= before.span.0,
+        before.lands.storey == before_the_ridge.storey
+            && before.lands.pos.distance_to(before_the_ridge.pos) <= before.span.0,
         "{before:?}"
+    );
+    let floored = floored.expect("a floor over the ground in sight");
+    assert!(
+        floored.lands.storey == on_the_floor.storey
+            && floored.lands.pos.distance_to(on_the_floor.pos) <= floored.span.0,
+        "a spot on a floor shows where a click lands on that floor: {floored:?}"
     );
     let mut window = sim
         .world
@@ -299,7 +338,10 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
     window.set_cursor_position(Some(Vec2::new(before.at.x, before.at.y)));
     assert_eq!(
         claims::claim(&mut sim.world),
-        ClickClaim::Walk(before.lands),
+        ClickClaim::Walk {
+            at: before.lands.pos,
+            storey: before.lands.storey,
+        },
         "the pointer resting where the probe shows the spot walks the player where it said"
     );
 }

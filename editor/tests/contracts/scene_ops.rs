@@ -10,7 +10,7 @@ use editor::views::area::nodes::{self, Landing, NodeFlag, SceneTree};
 use engine::core::content::{ContentScope, with_content};
 use engine::core::math::Rng;
 use engine::systems::area::AreaModule;
-use engine::systems::area::scene::{self, ModuleNode, SceneNode, scene_file};
+use engine::systems::area::scene::{self, SceneNode, scene_file};
 use serde_json::Value;
 
 #[test]
@@ -203,11 +203,8 @@ fn distinct(mut pointers: Vec<String>) -> Vec<String> {
 
 /// What tells a module apart through every change but its own taking away: its object's name.
 fn identity(node: &SceneNode) -> Option<String> {
-    match node {
-        SceneNode::Module(ModuleNode {
-            module: AreaModule::Object(object),
-            ..
-        }) => object.name.clone(),
+    match node.as_module() {
+        Some(AreaModule::Object(object)) => object.name.clone(),
         _ => None,
     }
 }

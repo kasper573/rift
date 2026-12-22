@@ -85,7 +85,7 @@ fn a_placement_turned_by_quarter_turns_turns_what_it_places_about_its_spot_and_b
                 json!({}),
                 json!([
                     { "type": "prop", "prop": path("prop", "rock"), "at": { "x": 2.0, "y": 1.0 }, "yaw": 30.0 },
-                    { "type": "safe_zone", "rect": { "x": 1.0, "y": 0.0, "w": 2.0, "h": 1.0 } },
+                    { "type": "region", "safe": true, "border": testkit::box_border([1.0, 0.0, 2.0, 1.0]) },
                     { "type": "resident", "npc": path("npc", "wren"), "at": { "x": 1.0, "y": 0.0 }, "facing": 350.0 },
                     { "type": "object", "name": "chest", "shape": { "type": "point", "x": 3.0, "y": 2.0 }, "yaw": 10.0 },
                 ]),
@@ -98,8 +98,8 @@ fn a_placement_turned_by_quarter_turns_turns_what_it_places_about_its_spot_and_b
         let placed = area::placed(&content, start);
         let (at, yaw) = prop_at(&placed[0].module);
         let zone = match &placed[1].module {
-            AreaModule::SafeZone(zone) => zone.rect,
-            _ => panic!("not a safe zone"),
+            AreaModule::Region(region) => Rect::from_points(region.border.iter().copied()),
+            _ => panic!("not a region"),
         };
         let (home, facing) = match &placed[2].module {
             AreaModule::Resident(resident) => (resident.at, resident.facing),

@@ -4,7 +4,7 @@ use bevy_replication::ToClient;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::time::WallClock;
-use engine::core::units::{MeterPos, Meters, Seconds};
+use engine::core::units::{MeterPos, Meters, Seconds, Storey};
 use engine::systems::area::Place;
 use engine::systems::area::transition::Crossing;
 use engine::systems::area::warp::warp;
@@ -15,6 +15,7 @@ use engine::systems::interact::{self, InteractRequest};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, moving, position};
 use engine::systems::player::{self, AreaDrawn, JoinRequest, Welcome, Xp, commands_locked};
+use engine::systems::skill::casting::CastAim;
 use engine::systems::{notification, npc, stat};
 use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, dialogue};
@@ -42,10 +43,10 @@ fn an_arrival_holds_until_the_client_reports_its_area_drawn_however_long_that_ta
     assert_eq!(sim.errors(1), ["Mind the gap"]);
 
     let start = position(&sim.world, player).expect("placed");
-    let aside = Place {
-        area: sim.id::<AreaDef>("harbour"),
-        at: Pos::new(start.x - 2.0, start.y),
-    };
+    let aside = Place::ground(
+        sim.id::<AreaDef>("harbour"),
+        Pos::new(start.x - 2.0, start.y),
+    );
     warp(&mut sim.world, player, aside).expect("a warp within the area");
     assert!(
         commands_locked(&sim.world, player),
@@ -94,10 +95,7 @@ fn a_warp_leaves_you_standing_where_it_put_you_counted_as_a_jump_where_a_walk_is
             "you never got there"
         );
         assert_eq!(jumps(&sim), before, "the walk counted as a jump");
-        let back = Place {
-            area: sim.id::<AreaDef>("harbour"),
-            at: start,
-        };
+        let back = Place::ground(sim.id::<AreaDef>("harbour"), start);
         warp(&mut sim.world, player, back).expect("a warp within the area");
         assert_ne!(jumps(&sim), before, "the warp went uncounted");
     }
@@ -113,14 +111,33 @@ fn a_warp_leaves_you_standing_where_it_put_you_counted_as_a_jump_where_a_walk_is
             sim.run_until(5.0, |world| { position(world, player) != Some(start) }),
             "you never set off"
         );
-        let to = Place {
-            area: sim.id::<AreaDef>("harbour"),
-            at: there,
-        };
+        let to = Place::ground(sim.id::<AreaDef>("harbour"), there);
         warp(&mut sim.world, player, to).expect("a warp within the area");
         sim.later(2.0);
         assert_eq!(position(&sim.world, player), Some(there));
         assert!(!moving(&sim.world, player));
+    }
+}
+
+/// A place, and a point a cast is aimed at, cross the wire between server and client as they
+/// were written, on the ground or on a storey over it.
+#[test]
+fn a_place_or_a_point_reaches_the_other_side_as_written_on_the_ground_or_a_storey_over_it() {
+    let sim = harbour();
+    let on_the_ground = Place::ground(sim.id::<AreaDef>("harbour"), Pos::new(3.0, 4.0));
+    let upstairs = Place {
+        storey: Storey(2),
+        ..on_the_ground
+    };
+    for sent in [on_the_ground, upstairs] {
+        let wire = postcard::to_allocvec(&sent).expect("a place serializes");
+        let received: Place = postcard::from_bytes(&wire).expect("it deserializes");
+        assert_eq!(received, sent);
+    }
+    for sent in [on_the_ground.stands(), upstairs.stands()] {
+        let wire = postcard::to_allocvec(&CastAim::Point(sent)).expect("an aim serializes");
+        let received: CastAim = postcard::from_bytes(&wire).expect("it deserializes");
+        assert_eq!(received, CastAim::Point(sent));
     }
 }
 
@@ -419,6 +436,7 @@ fn walk(sim: &mut Sim, to: Pos<Meters>) {
         conn,
         MoveRequest {
             pos: to,
+            storey: Storey::GROUND,
             seq: MoveSeq(1),
         },
     );

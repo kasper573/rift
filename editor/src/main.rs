@@ -10,6 +10,7 @@ use editor::app::{EditorLaunch, EditorPlugin};
 use editor::scenes::SceneStep;
 use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::playback::SfxPlugin;
+use engine::core::audio::soundscape::SoundscapePlugin;
 use engine::core::babble::BabblePlugin;
 use engine::core::jobs;
 use engine::core::math::Rng;
@@ -18,6 +19,7 @@ use engine::core::stage::StagePlugin;
 use engine::core::text::StyledTextPlugin;
 use engine::core::timeline;
 use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::core::work::Work;
 use engine::systems::actor::portrait::PortraitPlugin;
 use engine::systems::area::scenery::SceneryPlugin;
 use engine::systems::budgets::VideoBudgetPlugin;
@@ -69,13 +71,19 @@ fn main() -> AppExit {
         frame_log: options.frame_log,
         probe: options.probe,
     };
+    // The threads are shared out before the editor starts on its folder, which works on them.
+    let task_pool_options = jobs::view_threads(FRAME_WORKERS);
+    let work = Work::default();
+    let editor = launch.editor(work.clone());
     let files = SyncedAssetReader::default();
     let mut app = App::new();
     if launch.probe.is_some() || launch.frame_log.is_some() {
         engine::systems::probe::time_systems(&mut app);
     }
     app.insert_resource(files.clone())
-        .insert_resource(Rng::from_entropy());
+        .insert_resource(Rng::from_entropy())
+        .insert_resource(work)
+        .insert_resource(editor);
     files.register(&mut app);
     app.add_plugins(
         DefaultPlugins
@@ -94,12 +102,10 @@ fn main() -> AppExit {
                 ..default()
             })
             .set(ImagePlugin::default_nearest())
-            .set(TaskPoolPlugin {
-                task_pool_options: jobs::view_threads(FRAME_WORKERS),
-            }),
+            .set(TaskPoolPlugin { task_pool_options }),
     )
     .add_plugins(engine::core::render::HardwareAdapterPlugin)
-    .add_plugins((SfxPlugin, StyledTextPlugin, BabblePlugin))
+    .add_plugins((SfxPlugin, SoundscapePlugin, StyledTextPlugin, BabblePlugin))
     .add_plugins((WorldScenePlugin, VfxMaterialsPlugin, SceneryPlugin))
     .add_plugins((StagePlugin, PortraitPlugin))
     .add_plugins(VideoBudgetPlugin(editor::budget::editor))

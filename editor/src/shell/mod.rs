@@ -29,10 +29,10 @@ use ui::egui::{Align, Context, Layout};
 use ui::egui_dock::{DockArea, DockState, TabViewer};
 use ui::face::{self, TextRole};
 use ui::menu;
-use ui::sheet::{Tab, TabSize};
+use ui::sheet::TabSize;
 use ui::{float, ink, sheet};
 
-use crate::app::{BottomTab, Editor};
+use crate::app::{BottomTab, Editor, LeftTab};
 use crate::icons::IconTone;
 use crate::keymap::EditorKey;
 use crate::modal::{CloseDialog, CloseThen, ModalDialog};
@@ -312,12 +312,27 @@ fn workspace(editor: &mut Editor, root: &mut egui::Ui) {
         .show_separator_line(false)
         .frame(egui::Frame::new())
         .show(root, |ui| {
-            let tabs = [Tab::new((), "Content")];
-            sheet::tabs(ui, TabSize::Sub, &tabs, &mut (), ui.available_width());
+            let tabs = views::left_tabs(editor);
+            if !tabs.iter().any(|tab| tab.key == editor.left_tab) {
+                editor.left_tab = LeftTab::Content;
+            }
+            sheet::tabs(
+                ui,
+                TabSize::Sub,
+                &tabs,
+                &mut editor.left_tab,
+                ui.available_width(),
+            );
             panel::rest(ui, |ui| {
                 egui::Frame::new()
                     .inner_margin(egui::Margin::symmetric(10, 8))
-                    .show(ui, |ui| content_tree::show(editor, ui));
+                    .show(ui, |ui| match editor.left_tab {
+                        LeftTab::Content => content_tree::show(editor, ui),
+                        LeftTab::Scene => {
+                            ui.set_min_height(ui.available_height());
+                            views::left_show(editor, ui);
+                        }
+                    });
             });
         });
     panel::divide(root, content.response.rect, panel::Edge::Right);
@@ -331,7 +346,7 @@ fn workspace(editor: &mut Editor, root: &mut egui::Ui) {
     }
     let bottom = egui::Panel::bottom("bottom")
         .resizable(true)
-        .default_size(200.0)
+        .default_size(248.0)
         .show_separator_line(false)
         .frame(egui::Frame::new().inner_margin(egui::Margin {
             top: 6,

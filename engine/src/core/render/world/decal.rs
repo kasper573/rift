@@ -14,15 +14,17 @@ use super::camera::GroundHeights;
 use super::terrain;
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
-use crate::core::units::{Meters, Radians};
+use crate::core::units::{Meters, Radians, Storey};
 
 /// How far above the ground a decal is laid, so it draws over the terrain without fighting it.
 pub const LIFT: f32 = 0.03;
 
-/// A mark on the ground at `at`, `size` metres across, drawn as its `look`.
+/// A mark on the ground at `at`, or on the floor of `storey` there, `size` metres across, drawn
+/// as its `look`.
 #[derive(Component, Clone, Debug, PartialEq)]
 pub struct GroundDecal {
     pub at: Pos<Meters>,
+    pub storey: Storey,
     pub size: Meters,
     pub yaw: Radians,
     pub look: DecalLook,
@@ -115,6 +117,7 @@ impl DecalLook {
 #[derive(Component, Clone, Copy, PartialEq)]
 pub(super) struct Laid {
     at: Pos<Meters>,
+    storey: Storey,
     size: Meters,
     yaw: Radians,
 }
@@ -138,12 +141,16 @@ pub(super) fn lay_decals(
     for (entity, decal, laid, material) in &decals {
         let placing = Laid {
             at: decal.at,
+            storey: decal.storey,
             size: decal.size,
             yaw: decal.yaw,
         };
         if laid != Some(&placing) {
             let patch = terrain::patch(
-                |at| ground.surface_at(at),
+                |at| match decal.storey {
+                    Storey::GROUND => ground.surface_at(at),
+                    storey => ground.height_on(at, storey),
+                },
                 &origin,
                 origin.ground_point(decal.at),
                 Vec2::splat(decal.size.0 as f32),

@@ -22,7 +22,7 @@ pub enum SceneOp {
     /// Puts the node held as `held` down at `at`.
     Land { at: NodePath, held: Held },
     /// Puts `node` in place of the module at `at`.
-    Replace { at: NodePath, node: ModuleNode },
+    Replace { at: NodePath, node: Box<ModuleNode> },
     /// Sets the label and flags of the node at `at`, keeping what a folder holds.
     SetHead { at: NodePath, head: NodeHead },
 }

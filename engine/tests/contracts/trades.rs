@@ -201,10 +201,10 @@ fn a_trade_ends_for_both_when_either_cancels_or_can_no_longer_trade() {
             &[],
             |host| {
                 let hale = host.character(2);
-                let forest = Place {
-                    area: host.server.village.id::<AreaDef>("forest"),
-                    at: Pos::new(2.0, 2.0),
-                };
+                let forest = Place::ground(
+                    host.server.village.id::<AreaDef>("forest"),
+                    Pos::new(2.0, 2.0),
+                );
                 area::warp::warp(&mut host.server.village.world, hale, forest)
                     .expect("a warp to the forest");
             },

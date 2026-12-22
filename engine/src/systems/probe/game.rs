@@ -12,7 +12,7 @@ use crate::core::content::ContentId;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, Fixture, with_content};
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
-use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm};
+use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm, StoreyPos};
 use crate::systems::GameSettings;
 use crate::systems::actor::ActorModel;
 use crate::systems::actor::skeleton::BuildName;
@@ -24,14 +24,14 @@ use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use crate::systems::interface::InterfaceIcon;
 use crate::systems::item::{ItemDef, ItemId};
+use crate::systems::liquid::LiquidId;
 use crate::systems::mount::{self, MountDef, MountId, MountKind};
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::snapshot::CharacterSnapshot;
+use crate::systems::population::Spawns;
 use crate::systems::region::RegionId;
 use crate::systems::skill::{SkillDef, SkillId, Targeting};
-use crate::systems::spawner::{SpawnSurface, Spawns};
-use crate::systems::water::WaterId;
 
 /// A question for the probe that only a frame of a running client answers, one JSON line each,
 /// answered with one JSON line before the next is asked.
@@ -58,15 +58,12 @@ pub enum ProbeFrameQuestion {
         of: Entity,
     },
     /// Where each of `spots` shows in the window, in a frame after the question, to be clicked as
-    /// the game reads a click there now: on the ground, or on what lies open to the sky (over
-    /// water its surface) while a spot is aimed or a mount carries the player over it, whatever
-    /// the interface draws over it. Answered with a list in the same order, each a
-    /// [`super::ProbeShown`], or null where the spot lies out of the window or hidden from the
-    /// eye.
-    Show {
-        #[schemars(with = "Vec<PosSchema>")]
-        spots: Vec<Pos<Meters>>,
-    },
+    /// the game reads a click there now: on the floor of its storey, or on the ground's storey
+    /// on the ground or on what lies open to the sky (over liquid its surface) while a spot is
+    /// aimed or a mount carries the player over it, whatever the interface draws over it.
+    /// Answered with a list in the same order, each a [`super::ProbeShown`], or null where the
+    /// spot lies out of the window or hidden from the eye.
+    Show { spots: Vec<StoreyPos> },
     /// What the client measured of itself beside its frames. With `systems`, every run of every
     /// system is timed from this question until the next, which costs the frames between them:
     /// for telling where their time goes, never for holding them to a frame rate. Answered with
@@ -153,8 +150,8 @@ pub enum ProbeGameQuestion {
         #[schemars(with = "PosSchema")]
         at: Pos<Meters>,
     },
-    /// The water at `at`. Answered with [`ProbeWater`].
-    Water {
+    /// The liquid at `at`. Answered with [`ProbeLiquid`].
+    Liquid {
         area: AreaId,
         #[schemars(with = "PosSchema")]
         at: Pos<Meters>,
@@ -193,13 +190,13 @@ pub struct ProbeStanding {
     pub tall: Meters,
 }
 
-/// The water at a point of an area: the height of the ground, which water lies over it and the
-/// height of its surface, or null for both where the ground lies dry, how deep the water lies
+/// The liquid at a point of an area: the height of the ground, which liquid lies over it and the
+/// height of its surface, or null for both where the ground lies dry, how deep the liquid lies
 /// there, and the share of their pace someone wading through keeps in it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
-pub struct ProbeWater {
+pub struct ProbeLiquid {
     pub ground: Meters,
-    pub water: Option<WaterId>,
+    pub liquid: Option<LiquidId>,
     pub surface: Option<Meters>,
     pub depth: Meters,
     pub pace: f32,
@@ -285,7 +282,8 @@ pub struct ProbeArea {
     pub size: Size<Meters>,
     /// The townsfolk who live here, each where they stand at home.
     pub residents: Vec<ProbeResident>,
-    /// What the area keeps standing, each spawner over its own corner of the area or all of it.
+    /// What the area keeps standing by a count: its spawners, and the populations laid in it as
+    /// a lair or a counted patch, each over its own ground.
     pub spawners: Vec<ProbeSpawner>,
     /// The objects that carry a name, each at its middle.
     pub objects: Vec<ProbeNamedObject>,
@@ -330,8 +328,8 @@ pub struct ProbeSpawner {
     pub dormant: bool,
     #[schemars(with = "RectSchema")]
     pub over: Rect<Meters>,
-    /// What its entries are placed on.
-    pub on: SpawnSurface,
+    /// Whether what it keeps lives afloat on liquid rather than on the ground.
+    pub afloat: bool,
 }
 
 /// One population of a spawner.
@@ -541,7 +539,7 @@ fn answer_in_scope(
         }
         &ProbeGameQuestion::Safe { area, at } => json(&area::load(content, area).safe(at)),
         &ProbeGameQuestion::Pictured { area, at } => json(&pictured(content, area, at)),
-        &ProbeGameQuestion::Water { area, at } => json(&water(content, area, at)),
+        &ProbeGameQuestion::Liquid { area, at } => json(&liquid(content, area, at)),
         &ProbeGameQuestion::Terrain { area, at } => json(&terrain(content, area, at)),
         &ProbeGameQuestion::Standing { area, within } => json(&standing(content, area, within)),
     }
@@ -649,32 +647,36 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
             _ => None,
         })
         .collect();
-    let spawners = area::modules(content, id)
-        .filter_map(|module| match module {
-            AreaModule::Spawner(spawner) => Some(ProbeSpawner {
+    let spawners = area
+        .all_stocked()
+        .map(|(_, stocked)| {
+            let spawner = &stocked.spawner;
+            ProbeSpawner {
                 name: spawner.name.clone(),
                 populations: spawner
                     .populations
                     .iter()
-                    .map(|population| ProbePopulation {
-                        spawns: population
-                            .spawns
-                            .iter()
-                            .map(|share| ProbeSpawnShare {
-                                what: share.what,
-                                weight: share.weight,
-                            })
-                            .collect(),
-                        size: population.size,
-                        max_spawned_at_once: population.max_spawned_at_once,
-                        respawn: population.respawn,
+                    .map(|wave| {
+                        let population = wave.population.get(content);
+                        ProbePopulation {
+                            spawns: population
+                                .spawns
+                                .iter()
+                                .map(|share| ProbeSpawnShare {
+                                    what: share.what,
+                                    weight: share.weight,
+                                })
+                                .collect(),
+                            size: wave.size,
+                            max_spawned_at_once: wave.max_spawned_at_once,
+                            respawn: population.respawn,
+                        }
                     })
                     .collect(),
                 dormant: spawner.dormant,
-                over: spawner.within.unwrap_or_else(|| Rect::from_size(area.size)),
-                on: spawner.on,
-            }),
-            _ => None,
+                over: stocked.ground.bounds,
+                afloat: spawner.afloat(content),
+            }
         })
         .collect();
     let objects = area::objects(area::placed(content, id))
@@ -761,7 +763,7 @@ fn route(
 }
 
 /// Where a walker goes in the area, or someone `riding` a mount: none for a mount the area bars
-/// or has no water for.
+/// or has no liquid for.
 fn walk(content: &Content, id: AreaId, riding: Option<MountId>) -> Option<area::AreaWalk<'_>> {
     match riding {
         Some(mount) => mount::walk_in(content, id, mount.get(content).travels),
@@ -769,21 +771,15 @@ fn walk(content: &Content, id: AreaId, riding: Option<MountId>) -> Option<area::
     }
 }
 
-fn water(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeWater {
+fn liquid(content: &Content, id: AreaId, at: Pos<Meters>) -> ProbeLiquid {
     let area = area::load(content, id);
-    let depth = area.water.depth_at(&area.heights, at);
-    let surface = area.water.surface_over(&area.heights, at);
-    let wading = content.built::<GameSettings>().wading;
-    ProbeWater {
+    let lying = area.lying_at(at);
+    ProbeLiquid {
         ground: area.heights.height_at(at),
-        water: area
-            .waters
-            .get(usize::from(area.water_map.at(at)))
-            .copied()
-            .filter(|_| surface.is_some()),
-        surface,
-        depth,
-        pace: wading.map_or(1.0, |wading| wading.share_at(depth)),
+        liquid: lying.map(|lying| lying.liquid),
+        surface: area.liquid.surface_over(&area.heights, at),
+        depth: area.liquid.depth_at(&area.heights, at),
+        pace: area.pace_at(content, at),
     }
 }
 
@@ -800,7 +796,7 @@ fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<P
     let models = content.built::<GltfInfos>();
     let grown = area.stands.props_within(
         area.laid(),
-        &area.scatter_clearing,
+        &area.strew_clearing,
         area.size.bounds(),
         within,
     );
@@ -840,7 +836,7 @@ fn pictured(content: &Content, id: AreaId, at: Pos<Meters>) -> bool {
 fn over_ground(area: &area::Area, placed: &PropPlacement) -> Meters {
     let foot = area
         .snap_surfaces
-        .stand((&area.heights, &area.water), placed)
+        .stand((&area.heights, &area.liquid), placed)
         .foot;
     Meters(foot.0 - area.heights.height_at(placed.at).0)
 }

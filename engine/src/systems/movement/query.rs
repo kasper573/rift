@@ -1,5 +1,6 @@
 //! The points a script works out where to take an actor, and whether one end sees another.
 
+use bevy_ecs::entity::Entity;
 use bevy_ecs::world::World;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -12,10 +13,11 @@ use crate::core::script::{
     Compiler, Eval, Expr, QueryDef, ScriptFault, Value, ValueType, Vocabulary,
 };
 use crate::core::text::LineText;
+use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterPos, Meters};
 use crate::systems::actor::{Actor, Hitbox};
 use crate::systems::aim::actor;
-use crate::systems::area;
+use crate::systems::area::{self, ReachEnd};
 use crate::systems::requirement::Describers;
 
 /// Where an actor stands.
@@ -105,11 +107,16 @@ pub(super) fn place<'c>(
 
 /// Where the place `value` names is on the ground.
 pub(super) fn placed(world: &World, value: &Value) -> Option<Pos<Meters>> {
-    value.as_point().or_else(|| {
+    placed_on(world, value).map(|place| place.pos)
+}
+
+/// Where the place `value` names is, on the storey it lies on.
+pub(super) fn placed_on(world: &World, value: &Value) -> Option<StoreyPos> {
+    value.as_place().or_else(|| {
         value
             .as_actors()
             .first()
-            .and_then(|actor| position(world, *actor))
+            .and_then(|actor| super::standing(world, *actor))
     })
 }
 
@@ -132,7 +139,7 @@ impl QueryDef for PositionOf {
             None => cx.actor(None)?,
         };
         Ok(Box::new(move |world, cx| {
-            Value::Point(placed(world, &of(world, cx)))
+            Value::Point(placed_on(world, &of(world, cx)))
         }))
     }
 }
@@ -155,13 +162,13 @@ impl QueryDef for OffsetPoint {
         let toward = place(cx, "toward", &self.toward)?;
         let by = cx.expr(&self.by, ValueType::Number)?;
         Ok(Box::new(move |world, cx| {
-            let ends = placed(world, &from(world, cx)).zip(placed(world, &toward(world, cx)));
+            let ends = placed_on(world, &from(world, cx)).zip(placed(world, &toward(world, cx)));
             let by = Meters(by(world, cx).as_num());
             Value::Point(ends.map(|(from, toward)| {
-                if from.distance(toward) == Meters(0.0) {
+                if from.pos.distance(toward) == Meters(0.0) {
                     from
                 } else {
-                    from.toward(toward, by)
+                    StoreyPos::new(from.pos.toward(toward, by), from.storey)
                 }
             }))
         }))
@@ -190,7 +197,8 @@ impl QueryDef for PointAhead {
             Value::Point(of(world, cx).as_actors().first().and_then(|&who| {
                 let facing = f64::from(world.get::<Actor>(who)?.facing.0 + turned.0);
                 let ahead = Offset::new(facing.cos(), facing.sin()) * by;
-                Some(position(world, who)? + ahead)
+                let stands = super::standing(world, who)?;
+                Some(StoreyPos::new(stands.pos + ahead, stands.storey))
             }))
         }))
     }
@@ -221,6 +229,7 @@ impl QueryDef for WalkablePoint {
                 let reached = walk.reach_around(stands, Rect::from_points([at]));
                 let step = Meters(area::of_in(content, world, who)?.bodies.radius.0 * 2.0);
                 walk.nearest_where(at, step, |spot| reached.holds(&walk, spot))
+                    .map(|spot| StoreyPos::new(spot, super::storey(world, who)))
             }))
         }))
     }
@@ -253,12 +262,17 @@ impl QueryDef for ClearLine {
                 Some((who, placed(world, value)?, over))
             };
             let clear = end(&from).zip(end(&to)).and_then(|(from, to)| {
-                let area = from
-                    .0
-                    .or(to.0)
-                    .and_then(|who| area::of_in(content, world, who))
-                    .or_else(|| cx.subject.and_then(|who| area::of_in(content, world, who)))?;
-                Some(clear_between(content, area, (from.1, from.2), (to.1, to.2)))
+                let among = from.0.or(to.0).or(cx.subject)?;
+                let area = area::of_in(content, world, among)?;
+                // A point is taken on the storey of whoever the line is drawn for.
+                let storey = super::storey(world, among);
+                let end = |(who, at, over): (Option<Entity>, Pos<Meters>, Meters)| ReachEnd {
+                    at: who
+                        .and_then(|who| super::standing(world, who))
+                        .unwrap_or(StoreyPos::new(at, storey)),
+                    over,
+                };
+                Some(clear_between(world, area, end(from), end(to)))
             });
             Value::Bool(clear.unwrap_or(false))
         }))

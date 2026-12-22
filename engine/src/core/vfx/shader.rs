@@ -1,6 +1,10 @@
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::hash::{Hash, Hasher};
+use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
+
+use bevy::shader::Shader;
+use rayon::prelude::*;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -147,9 +151,64 @@ pub struct ParamSlot {
     pub default: ParamValue,
 }
 
-/// The composed source of every shader row, built once at load so every client compiles the same
-/// text the load validated.
-pub struct CompiledVfxShaders(pub HashMap<VfxShaderId, String>);
+/// Every shader row as composed, built once at load so every client compiles the same text the
+/// load validated.
+pub struct CompiledVfxShaders(pub HashMap<VfxShaderId, CompiledVfxShader>);
+
+/// A shader row's composed source, and the asset a program that draws holds it as.
+pub struct CompiledVfxShader {
+    pub source: String,
+    name: String,
+    wesl: bool,
+    asset: OnceLock<Shader>,
+}
+
+impl CompiledVfxShaders {
+    /// Reads every shader as the asset it is drawn with, side by side: what a program that
+    /// draws does as it loads, so the frame that takes the content in finds them read.
+    pub fn read(&self) {
+        self.0.par_iter().for_each(|(_, shader)| {
+            shader.asset();
+        });
+    }
+}
+
+impl CompiledVfxShader {
+    /// The shader composed from the file at `path` to `source`, in WESL where its stage composes
+    /// that.
+    fn of(path: &str, source: String, wesl: bool) -> CompiledVfxShader {
+        let mut text = std::collections::hash_map::DefaultHasher::new();
+        source.hash(&mut text);
+        CompiledVfxShader {
+            name: format!(
+                "vfx_shader/{path}-{:016x}.{}",
+                text.finish(),
+                if wesl { "wesl" } else { "wgsl" }
+            ),
+            source,
+            wesl,
+            asset: OnceLock::new(),
+        }
+    }
+
+    /// What its asset is named: by its file and its text, so a load keeps the pipelines compiled
+    /// for every shader whose text it didn't change, and compiles anew the ones it did.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The asset it is drawn with, read when first asked for: reading it finds what its text
+    /// imports, which for a game's worth of shaders holds a frame up.
+    pub fn asset(&self) -> &Shader {
+        self.asset.get_or_init(|| {
+            if self.wesl {
+                Shader::from_wesl(self.source.clone(), self.name.clone())
+            } else {
+                Shader::from_wgsl(self.source.clone(), self.name.clone())
+            }
+        })
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ShaderError {
@@ -525,7 +584,9 @@ pub fn compile_all(loading: &mut Loading) {
         };
         match checked {
             Ok(composed) => {
-                compiled.insert(id, composed);
+                let shader =
+                    CompiledVfxShader::of(id.path(&content), composed, def.stage.composes_wesl());
+                compiled.insert(id, shader);
             }
             Err(error) => {
                 let defining = def.stage.spec().required.join(", ");

@@ -235,11 +235,8 @@ pub(crate) fn kind_tag(node: &SceneNode) -> &'static str {
 
 /// The placement a node is, when it is one.
 pub fn placement_of(node: &SceneNode) -> Option<&Placement> {
-    match node {
-        SceneNode::Module(ModuleNode {
-            module: AreaModule::Blueprint(placement),
-            ..
-        }) => Some(placement),
+    match node.as_module() {
+        Some(AreaModule::Blueprint(placement)) => Some(placement),
         _ => None,
     }
 }
@@ -287,7 +284,7 @@ pub fn modules(nodes: &[SceneNode]) -> Vec<SceneModule> {
         if let SceneNode::Module(node) = node {
             found.push(SceneModule {
                 pointer: pointer.to_owned(),
-                node: node.clone(),
+                node: (**node).clone(),
             });
         }
     });
@@ -608,14 +605,19 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         self.pointers_in_order(made)
     }
 
-    /// Adds `new` at the end of `folder`, answering where each landed.
+    /// Adds `new` at the end of `folder`, answering where each landed; a label a sibling there
+    /// has already gets the next free number.
     pub fn append(&mut self, folder: &str, new: Vec<SceneNode>) -> Vec<String> {
         let Some(folder) = self.folder_path(folder) else {
             return Vec::new();
         };
         let mut made = Vec::new();
-        for node in new {
-            let end = siblings_at(self.edit.nodes(), &folder).map_or(0, <[SceneNode]>::len);
+        for mut node in new {
+            let siblings = siblings_at(self.edit.nodes(), &folder).unwrap_or_default();
+            if let Some(label) = node.label().map(str::to_owned) {
+                set_label(&mut node, free_label(&label, siblings));
+            }
+            let end = siblings.len();
             made.extend(self.insert(&folder, end, node));
         }
         made.iter().filter_map(|&mark| self.pointer(mark)).collect()

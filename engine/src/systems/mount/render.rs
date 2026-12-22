@@ -1,10 +1,10 @@
 //! Mounts as the client draws them: a body of the mount's model stood under each rider, the rider
 //! hung on the joint of their seat making their seat's move, and both drawn as high as the mount
-//! travels, over the land for one that flies and on the water for one that floats.
+//! travels, over the land for one that flies and on the liquid for one that floats.
 //!
 //! A body of every mount's look waits in a stable out of sight, loaded, dressed and drawn, and a
 //! rider who mounts is stood on it: a body dressed only then would leave its rider in the air, or
-//! on the water, for the frames its files take to load and its first draw takes to prepare.
+//! on the liquid, for the frames its files take to load and its first draw takes to prepare.
 
 use std::collections::{HashMap, HashSet};
 
@@ -107,7 +107,7 @@ pub fn gear_places(world: &mut World, rider: Entity) -> Option<GearPlaces> {
 }
 
 /// Shows every rider as high as their mount travels: one that flies its height over the land or
-/// water below, risen and sunk to over the time it eases, one that floats on the water. A rider a
+/// liquid below, risen and sunk to over the time it eases, one that floats on the liquid. A rider a
 /// dash or a leap is taking is shown as high as the move has them.
 fn carry(world: &mut World) {
     let content = world.resource::<Content>().clone();

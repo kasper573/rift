@@ -1,32 +1,32 @@
-//! The viewport's tools and the hand on the camera: which tool is taken, how the pointer and the
-//! keys drive it, and what each draws over the picture while it works.
+//! The hand on the stage: how the pointer and the keys drive Select and Draw, the camera, and
+//! what each draws over the picture while it works.
 
+use std::sync::Arc;
+
+use engine::core::ground::LaysGroundwork;
 use engine::core::jobs::Handoff;
-use engine::core::math::{Offset, Rect};
-use engine::core::units::{MeterSize, Meters};
-
-use engine::systems::area::TerrainDef;
-use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind};
-use engine::systems::water::WaterDef;
-use strum::VariantArray;
+use engine::core::math::{Offset, Pos, Rect};
+use engine::core::units::{Degrees, MeterSize, Meters, Storey};
+use engine::systems::area::landform::LandDef;
+use engine::systems::area::scene::ModuleNode;
+use engine::systems::area::{AreaModule, AreaModuleKind};
+use engine::systems::liquid::LiquidId;
 use ui::egui;
-use ui::egui::{Color32, Pos2, Stroke as EStroke, Ui, Vec2};
-use ui::paint;
-use ui::theme;
+use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::words;
 
-use super::brush::{HeldStroke, SculptMode, StrokeKind};
+use super::brush::{HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
-use super::modules::{context_menu_at, open_add_menu, show_add_menu};
+use super::draw::{self, Drawn, DrawnChange, Gesture};
+use super::kinds::{Armed, Click, GroundBrush, Kind, Shelf};
+use super::liquid::Flood;
+use super::modules::{context_menu_at, show_menu};
 use super::select::{
     copy_selection, delete_selection, duplicate_selection, move_selection, paste_anchor,
     paste_in_place, select_input, selected_nodes, snapped_delta, start_paste,
 };
-use super::water::{Flood, FloodRefused, OVER_THE_GROUND, WaterMode};
-use super::{
-    AreaDrag, AreaFrame, AreaTool, AreaViewState, Placeable, blueprint, nodes, pins, place,
-    placement, scatter, shapes, stamp,
-};
+use super::viewport::Ghost;
+use super::{AreaDrag, AreaFrame, AreaOverlay, blueprint, lay, nodes, pins, placement, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
@@ -36,148 +36,8 @@ use crate::tabs::file_title;
 /// Metres a second the arrow keys pan at, scaled by how far the camera stands back.
 const PAN_PER_SECOND: f32 = 0.6;
 
-pub fn rail(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    let view = editor.views.area.view_mut(view_key);
-    let mut switched = None;
-    ui.add_space(6.0);
-    for &tool in AreaTool::VARIANTS {
-        let selected = view.tool == tool;
-        let (rect, response) = ui.allocate_exact_size(Vec2::new(32.0, 34.0), egui::Sense::click());
-        let painter = ui.painter();
-        if selected {
-            painter.rect(
-                rect,
-                4.0,
-                theme::SELECTION,
-                egui::Stroke::new(1.0, theme::TEXT),
-                egui::StrokeKind::Inside,
-            );
-        } else if response.hovered() {
-            paint::row_wash(painter, rect);
-        }
-        tool_icon(
-            painter,
-            tool,
-            rect.center() - Vec2::new(0.0, 3.0),
-            theme::TEXT,
-        );
-        painter.text(
-            rect.right_bottom() - Vec2::new(4.0, 2.0),
-            egui::Align2::RIGHT_BOTTOM,
-            tool.key().name(),
-            egui::FontId::monospace(9.0),
-            theme::MUTED,
-        );
-        if response
-            .on_hover_text(format!("{} ({})", tool.as_ref(), tool.key().name()))
-            .clicked()
-        {
-            view.set_tool(tool);
-            switched = Some(tool);
-        }
-        ui.add_space(2.0);
-    }
-    if let Some(tool) = switched {
-        took(editor, tool);
-    }
-}
-
-/// What taking a tool brings along: its bottom tab.
-fn took(editor: &mut Editor, tool: AreaTool) {
-    if let Some(bottom) = tool.bottom_tab() {
-        editor.bottom_tab = bottom;
-    }
-}
-
-fn tool_icon(painter: &egui::Painter, tool: AreaTool, c: Pos2, ink: Color32) {
-    let p = |x: f32, y: f32| Pos2::new(c.x + x, c.y + y);
-    let stroke = EStroke::new(1.8, ink);
-    match tool {
-        AreaTool::Select => {
-            painter.add(egui::Shape::convex_polygon(
-                vec![
-                    p(-5.0, -7.0),
-                    p(5.0, 2.0),
-                    p(1.0, 2.5),
-                    p(3.5, 7.0),
-                    p(1.5, 8.0),
-                    p(-1.0, 3.5),
-                    p(-5.0, 6.0),
-                ],
-                ink,
-                EStroke::NONE,
-            ));
-        }
-        AreaTool::Sculpt => {
-            painter.add(egui::Shape::line(
-                vec![
-                    p(-8.0, 6.0),
-                    p(-5.0, 2.0),
-                    p(-2.0, -5.0),
-                    p(1.0, -2.0),
-                    p(4.0, -6.0),
-                    p(8.0, 6.0),
-                ],
-                stroke,
-            ));
-            painter.line_segment([p(-8.0, 6.0), p(8.0, 6.0)], stroke);
-        }
-        AreaTool::Paint => {
-            painter.line_segment([p(5.0, -7.0), p(-2.0, 0.0)], EStroke::new(2.5, ink));
-            painter.add(egui::Shape::convex_polygon(
-                vec![p(-3.0, -1.0), p(0.0, 2.0), p(-3.0, 7.0), p(-7.0, 5.0)],
-                ink,
-                EStroke::NONE,
-            ));
-        }
-        AreaTool::Water => {
-            for y in [-4.0, 1.0, 6.0] {
-                painter.add(egui::Shape::line(
-                    vec![
-                        p(-8.0, y),
-                        p(-4.0, y - 2.5),
-                        p(0.0, y),
-                        p(4.0, y - 2.5),
-                        p(8.0, y),
-                    ],
-                    stroke,
-                ));
-            }
-        }
-        AreaTool::Place => {
-            painter.circle_stroke(p(0.0, -3.0), 4.5, stroke);
-            painter.line_segment([p(0.0, 1.5), p(0.0, 7.0)], stroke);
-            painter.line_segment([p(-5.0, 7.0), p(5.0, 7.0)], stroke);
-        }
-        AreaTool::Scatter => {
-            for (x, y) in [
-                (-5.0, -4.0),
-                (3.0, -6.0),
-                (-1.0, 1.0),
-                (5.0, 3.0),
-                (-6.0, 5.0),
-            ] {
-                painter.circle_filled(p(x, y), 2.0, ink);
-            }
-        }
-        AreaTool::Module => {
-            painter.line_segment([p(-6.0, 0.0), p(6.0, 0.0)], EStroke::new(2.2, ink));
-            painter.line_segment([p(0.0, -6.0), p(0.0, 6.0)], EStroke::new(2.2, ink));
-        }
-        AreaTool::Region => {
-            painter.add(egui::Shape::closed_line(
-                vec![
-                    p(-7.0, -2.0),
-                    p(-1.0, -7.0),
-                    p(7.0, -4.0),
-                    p(5.0, 6.0),
-                    p(-5.0, 6.0),
-                ],
-                stroke,
-            ));
-        }
-    }
-}
+/// How far one press of the turn key turns what is laid next, or a prop selected.
+const TURN_STEP: Degrees = Degrees(15.0);
 
 pub fn input(
     editor: &mut Editor,
@@ -188,7 +48,7 @@ pub fn input(
 ) {
     let response = frame.response;
     let modifiers = ui.input(|i| i.modifiers);
-    level_by_wheel(editor, ui, view_key, frame);
+    draw::wheel(editor, ui, view_key, frame);
     if navigate(editor, ui, view_key, frame) {
         return;
     }
@@ -206,38 +66,57 @@ pub fn input(
         && let Some(Dragged::Row { table, key }) = response
             .dnd_release_payload::<Dragged>()
             .map(|dragged| (*dragged).clone())
-        && super::spawner::spawns_table(&table)
+        && Shelf::of_table(&table).is_some()
     {
-        super::spawner::drop_file(editor, frame, &key, ground);
+        drop_file(editor, view_key, frame, key, ground);
         return;
     }
-    let tool = editor.views.area.view(view_key).tool;
     if response.secondary_clicked() {
         context_menu_at(editor, view_key, frame);
     }
-    match tool {
-        AreaTool::Select => select_input(editor, ui, view_key, frame, modifiers),
-        AreaTool::Sculpt | AreaTool::Paint => brush_input(editor, ui, view_key, frame, tool),
-        AreaTool::Water => water_input(editor, ui, view_key, frame),
-        AreaTool::Place => place::input(editor, ui, view_key, frame),
-        AreaTool::Scatter => scatter::input(editor, ui, view_key, frame),
-        AreaTool::Module => {
-            if response.clicked()
-                && let Some(ground) = frame.pointer_ground
-            {
-                let view = editor.views.area.view_mut(view_key);
-                match view.placing.take() {
-                    Some(kind) => {
-                        view.set_tool(AreaTool::Select);
-                        super::modules::add_module(editor, view_key, frame, kind, ground);
-                    }
-                    None => open_add_menu(ui, editor, view_key, frame, ground),
-                }
-            }
-        }
-        AreaTool::Region => super::regions::input(editor, ui, view_key, frame),
+    if editor.views.area.view(view_key).draws() {
+        draw::input(editor, ui, view_key, frame);
+    } else {
+        editor.views.area.view_mut(view_key).liquid.cancel();
+        select_input(editor, ui, view_key, frame, modifiers);
     }
-    show_add_menu(ui, editor, view_key, frame);
+    show_menu(ui, editor, view_key, frame);
+    super::automatic::show_menu(ui, editor, view_key, frame);
+}
+
+/// A file of a kind dragged from the content tree and let go of over the stage: what a click of
+/// the kind lays there, or the kind armed when a click of it lays nothing.
+fn drop_file(
+    editor: &mut Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+    path: String,
+    ground: Pos<Meters>,
+) {
+    let armed = Armed::File(path);
+    let Some(kind) = Kind::of(&armed, &frame.reader) else {
+        editor.toast(format!(
+            "{} doesn't load, so nothing of it is laid",
+            armed.name()
+        ));
+        return;
+    };
+    match kind.click(false) {
+        Click::Lays(shape) => {
+            let gesture = Gesture {
+                shape,
+                points: vec![crate::views::snap(ground, false)],
+                storey: editor.views.area.view(view_key).storey,
+                whole: false,
+                take_away: false,
+                unsnapped: false,
+                amount: 0,
+                height: None,
+            };
+            draw::lay(editor, view_key, frame, &armed, &kind, &gesture);
+        }
+        _ => super::catalogue::arm(editor, view_key, armed),
+    }
 }
 
 pub(crate) fn navigate(
@@ -257,205 +136,165 @@ pub(crate) fn navigate(
     )
 }
 
-/// How far a notch of the wheel moves a flood's level, and how many points the wheel scrolls a
-/// notch.
-const LEVEL_A_NOTCH: Meters = Meters(0.25);
-const POINTS_A_NOTCH: f32 = 50.0;
-
-/// While the Water tool shows a flood, the wheel moves its level in place of the camera, which
-/// the zoom key still gives the wheel to.
-fn level_by_wheel(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
-    let view = editor.views.area.view_mut(view_key);
-    if view.tool != AreaTool::Water
-        || view.water.mode != WaterMode::Flood
-        || view.water.laying
-        || view.water.flood.is_none()
-        || !frame.response.hovered()
-        || ui.input(|i| EditorKey::Zoom.held(i))
-    {
-        return;
-    }
-    let scrolled = ui.input_mut(|i| std::mem::take(&mut i.smooth_scroll_delta).y);
-    if scrolled == 0.0 {
-        return;
-    }
-    let from = view
-        .water
-        .level
-        .or(view.water.flood.as_ref().map(|flood| flood.level));
-    if let Some(from) = from {
-        view.water.level = Some(Meters(
-            from.0 + f64::from(scrolled / POINTS_A_NOTCH) * LEVEL_A_NOTCH.0,
-        ));
-    }
-}
-
-/// The Water tool at work: a level picked off water that lies, the flood shown from under the
-/// pointer and laid at a click, or a stroke of the brush over water.
-fn water_input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
-    let response = frame.response;
-    let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
-        if response.clicked() || response.drag_started() {
-            editor.toast("A blueprint has no ground to lay water on; lay it in an area");
-        }
-        return;
-    };
-    let view = editor.views.area.view_mut(view_key);
-    let picking = view.water.picking_level || ui.input(|i| EditorKey::Unsnapped.held(i));
-    if picking && response.clicked() {
-        let Some(ground) = frame.pointer_ground else {
-            return;
-        };
-        if area.water.depth_at(&area.heights, ground).0 > 0.0 {
-            let lying = area
-                .waters
-                .get(usize::from(area.water_map.at(ground)))
-                .and_then(|&water| frame.reader.path_of(water));
-            view.water.cancel();
-            view.water.level = Some(area.water.height_at(ground));
-            if let Some(lying) = lying {
-                view.water.file = Some(lying.to_owned());
-            }
-        } else {
-            editor.toast("No water lies there to take a level from");
-        }
-        return;
-    }
-    if view.water.picking_level {
-        return;
-    }
-    match view.water.mode {
-        WaterMode::Flood => flood_input(editor, ui, view_key, frame, &area),
-        _ => brush_input(editor, ui, view_key, frame, AreaTool::Water),
-    }
-}
-
-/// A flood: shown from the ground under the pointer as far as it has spread, a little farther
-/// every frame, and laid as one step by a click once it stands whole.
-fn flood_input(
+/// The shore an armed liquid would reach from under the pointer, spread a little farther every
+/// frame: begun again where the pointer comes to ground the flood shown doesn't cover, or where
+/// a body laid there would stand at another level.
+pub(super) fn flood_ghost(
     editor: &mut Editor,
     ui: &mut Ui,
     view_key: &str,
     frame: &AreaFrame,
-    area: &AreaDef,
+    liquid: LiquidId,
 ) {
     let work = editor.work.clone();
-    let response = frame.response;
     let revision = editor
         .project
         .as_ref()
         .map(|project| project.files.revision());
     let view = editor.views.area.view_mut(view_key);
-    let picked = view
-        .water
-        .file
-        .as_deref()
-        .and_then(|path| frame.reader.id_of::<WaterDef>(path));
-    let Some(water) = picked else {
-        view.water.cancel();
-        if response.clicked() {
-            editor.toast("Pick a water to lay in the inspector, or make a new one there");
-        }
+    let over = Kind::Liquid(liquid)
+        .amount()
+        .map_or(1.0, |amount| amount.at(view.drawing.notches));
+    let ghost = &mut view.liquid;
+    let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
+        ghost.cancel();
         return;
     };
-    let tool = &mut view.water;
-    if response.clicked() && !tool.laying {
-        tool.asked = frame
-            .pointer_ground
-            .or(tool.flood.as_ref().map(|flood| flood.from));
-        tool.refused = None;
+    if frame.behind {
+        return;
     }
-    if !tool.laying && !frame.behind {
-        if tool.flood_on != revision {
-            tool.flood = None;
-        }
-        let at = tool
-            .asked
-            .or(frame.pointer_ground)
-            .or(tool.flood.as_ref().map(|flood| flood.from));
-        if let Some(at) = at {
-            let shown = tool.flood.as_ref().is_some_and(|flood| {
-                flood.water == water
-                    && tool.level.is_none_or(|level| level == flood.level)
-                    && (frame.pointer_ground.is_none() || flood.floods(at))
-            });
-            let start = super::water::start_tile(area, at);
-            if !shown
-                && !super::water::read(&work, &mut tool.reads, &area.heights, &area.water, start)
-            {
-                ui.ctx().request_repaint();
-            } else if !shown {
-                match Flood::begin(&work, area, at, water, tool.level) {
-                    Ok(flood) => {
-                        tool.flood = Some(flood);
-                        tool.flood_on = revision;
-                        tool.refused = None;
-                    }
-                    Err(refused) => {
-                        tool.flood = None;
-                        tool.refused = Some(refused);
-                    }
-                }
-            }
-        }
-        if let Some(asked) = tool.asked {
-            if tool.flood.as_ref().is_some_and(|flood| flood.floods(asked)) {
-                tool.laying = true;
-                tool.asked = None;
-            } else if tool.refused.is_some() {
-                tool.asked = None;
-            }
-        }
+    if ghost.flood_on != revision {
+        ghost.flood = None;
     }
-    let Some(flood) = &mut tool.flood else {
+    let Some(at) = frame.pointer_ground else {
         return;
     };
-    if !flood.spread() {
+    let at = crate::views::snap(at, ui.input(|i| EditorKey::Unsnapped.held(i)));
+    let Some(hollow) = ghost.hollow(&work, frame.made, &frame.area().heights, at) else {
         ui.ctx().request_repaint();
+        return;
+    };
+    let level = lay::body_level(&hollow, over);
+    if hollow.within(level).is_none() {
+        ghost.flood = None;
+        return;
     }
-    if tool.laying && flood.is_whole() {
-        tool.laying = false;
-        if let Some(flood) = tool.flood.take() {
-            super::brush::commit(editor, &frame.bundle, flood.stroke);
+    let shown = ghost
+        .flood
+        .as_ref()
+        .is_some_and(|flood| flood.liquid == liquid && flood.level == level && flood.floods(at));
+    if !shown {
+        let start = super::liquid::start_tile(&area, at);
+        if !super::liquid::read(&work, &mut ghost.reads, &area.heights, &area.liquid, start) {
+            ui.ctx().request_repaint();
+        } else {
+            ghost.flood = PlayedOn::of(frame)
+                .and_then(|on| Flood::begin(&work, &area, Arc::new(on), at, liquid, level).ok());
+            ghost.flood_on = revision;
         }
+    }
+    if let Some(flood) = &mut ghost.flood
+        && !flood.spread()
+    {
+        ui.ctx().request_repaint();
     }
 }
 
-/// A stroke of the brush: begun where the button goes down on the ground, applied every frame
-/// the pointer is dragged, written as one step when it comes up. A stroke begun while the bundle
-/// is read again after an edit, or while the stroke before it is laid, is held as the brush goes
-/// and laid on the bundle as it stands once it can be.
-fn brush_input(
+/// How much the flood an armed liquid shows would lay and how deep, as far as it has spread,
+/// and whether it stands as high as its hollow's `rim` lets it.
+pub(super) fn flood_said(flood: &Flood, rim: Option<Meters>) -> String {
+    format!(
+        "{} · deepest {} m{}{}",
+        area_said(flood.flooded()),
+        crate::forms::metres(flood.deepest.0),
+        if rim == Some(flood.level) {
+            " · up to its rim"
+        } else {
+            ""
+        },
+        if flood.is_whole() {
+            ""
+        } else {
+            " · spreading"
+        }
+    )
+}
+
+/// A stroke of an armed brush or terrain: begun where the button goes down on the ground,
+/// applied every frame the pointer is dragged, written as one step when it comes up. A stroke
+/// begun while the bundle is read again after an edit, or while the stroke before it is laid, is
+/// held as the brush goes and laid on the bundle as it stands once it can be.
+pub(super) fn brush_input(
     editor: &mut Editor,
     ui: &mut Ui,
     view_key: &str,
     frame: &AreaFrame,
-    tool: AreaTool,
+    kind: &Kind,
 ) {
     let work = editor.work.clone();
     let response = frame.response;
     let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
         if response.clicked() || response.drag_started() {
-            editor.toast("A blueprint has no terrain to shape; sculpt and paint in an area");
+            editor.toast("A blueprint has no ground to shape or paint; do it in an area");
         }
         return;
     };
-    let modifiers = ui.input(|i| i.modifiers);
+    let take_away = ui.input(|i| EditorKey::ToggleSelection.held(i));
+    let whole = ui.input(|i| EditorKey::ExtendSelection.held(i));
     let seconds = ui.input(|i| i.stable_dt).min(0.1);
+    let filled = match (kind, whole && !take_away && response.clicked()) {
+        (Kind::Terrain(_), true) => {
+            match frame
+                .press_ground(ui)
+                .map(|at| enclosed(editor, view_key, frame, at))
+            {
+                Some(Some(outline)) => Some(outline),
+                Some(None) => {
+                    editor.toast("Nothing encloses the pointer here: a floor, a room or a walled yard is filled");
+                    return;
+                }
+                None => None,
+            }
+        }
+        _ => None,
+    };
+    let below = hand_paint_below(frame, &area);
     let view = editor.views.area.view_mut(view_key);
+    if let (Kind::Brush(_), Some(amount)) = (kind, kind.amount()) {
+        view.brush.strength = amount.at(view.drawing.notches) as f32;
+    }
+    let Some(what) = stroke_kind(kind, take_away, view.paint_mask, below) else {
+        return;
+    };
+    if let Some(outline) = filled {
+        let mut held = HeldStroke::new(what);
+        held.fill(&view.brush, outline);
+        held.end();
+        view.held_strokes.push_back(held);
+    }
+    if response.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down()) {
+        // A frame is drawn only when something changes, and a brush held still changes nothing
+        // but the ground under it.
+        ui.ctx().request_repaint();
+    }
     if (response.drag_started_by(egui::PointerButton::Primary) || response.clicked())
-        && let Some(ground) = frame.drag_ground()
+        && filled_none(whole, kind)
+        && let Some(ground) = frame.press_ground(ui)
     {
-        let mut held = HeldStroke::new(sculpt_mode(view.sculpt, modifiers));
-        held.dab(&view.brush, ground, seconds.max(1.0 / 60.0), view.level);
+        if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(frame, ground)) {
+            editor.toast(held_said(&holder));
+            return;
+        }
+        let mut held = HeldStroke::new(what);
+        held.dab(&view.brush, ground, seconds.max(1.0 / 60.0));
         view.held_strokes.push_back(held);
     } else if response.dragged_by(egui::PointerButton::Primary)
         && let Some(ground) = frame.drag_ground()
     {
         match (view.held_strokes.back_mut(), &mut view.stroke) {
-            (Some(held), _) if !held.ended() => held.dab(&view.brush, ground, seconds, view.level),
+            (Some(held), _) if !held.ended() => held.dab(&view.brush, ground, seconds),
             (None, Some(stroke)) if !stroke.ended() => {
-                stroke.dab(&view.brush, ground, seconds, view.level);
+                stroke.dab(&view.brush, ground, seconds);
             }
             _ => {}
         }
@@ -471,19 +310,14 @@ fn brush_input(
         && !frame.behind
         && let Some(held) = view.held_strokes.pop_front()
     {
-        let what = match stroke_kind(view, frame, tool, held.sculpt) {
-            Ok(what) => what,
-            Err(refused) => {
-                view.held_strokes.clear();
-                editor.toast(refused);
-                return;
-            }
+        let Some(on) = PlayedOn::of(frame) else {
+            return;
         };
-        let Some(stroke) = held.begin(&work, &area, what) else {
+        let Some(stroke) = held.begin(&work, &area, Arc::new(on)) else {
             view.held_strokes.clear();
             editor.toast(format!(
-                "{} already names every terrain or water it can; pick one it has",
-                frame.bundle
+                "{} already names every terrain it can; paint with one it has",
+                file_title(&frame.bundle)
             ));
             return;
         };
@@ -500,56 +334,70 @@ fn brush_input(
     } else if stroke.is_whole()
         && let Some(stroke) = view.stroke.take()
     {
+        let armed = view.drawing.armed().cloned();
         super::brush::commit(editor, &frame.bundle, stroke);
+        if let Some(armed) = armed {
+            super::catalogue::used(editor, armed);
+        }
     }
 }
 
-/// What a stroke of `tool` lays, as the view has it set, a sculpt stroke shaping the ground the
-/// way `sculpt` says: refused, with why, where the view has nothing picked to lay.
-fn stroke_kind(
-    view: &AreaViewState,
+/// Whether a press with `kind` armed begins a stroke of the brush: all but a Shift click with a
+/// terrain armed, which fills.
+fn filled_none(whole: bool, kind: &Kind) -> bool {
+    !(whole && matches!(kind, Kind::Terrain(_)))
+}
+
+/// The outline of what encloses `at` on the frame's stage: a floor, a room or a walled yard.
+fn enclosed(
+    editor: &Editor,
+    view_key: &str,
     frame: &AreaFrame,
-    tool: AreaTool,
-    sculpt: SculptMode,
-) -> Result<StrokeKind, &'static str> {
-    match tool {
-        AreaTool::Paint => view
-            .paint_terrain
-            .as_deref()
-            .and_then(|path| frame.reader.id_of::<TerrainDef>(path))
-            .map(|terrain| StrokeKind::Paint {
-                terrain,
-                mask: view.paint_mask,
-            })
-            .ok_or("Pick a terrain to paint with in the inspector"),
-        AreaTool::Water => view
-            .water
-            .file
-            .as_deref()
-            .and_then(|path| frame.reader.id_of::<WaterDef>(path))
-            .map(|water| StrokeKind::Water {
-                water,
-                mode: view.water.mode,
-            })
-            .ok_or("Pick a water to lay in the inspector, or make a new one there"),
-        _ => Ok(StrokeKind::Sculpt(sculpt)),
-    }
+    at: Pos<Meters>,
+) -> Option<Vec<Pos<Meters>>> {
+    let view = editor.views.area.view(view_key);
+    let scene = nodes::modules(frame.doc.bundle().nodes());
+    let cx = super::draw::DrawCx {
+        reader: &frame.reader,
+        bundle: &frame.bundle,
+        content: &frame.content,
+        area: frame.area(),
+        scene: &scene,
+        turn: view.drawing.turn,
+        inside: view.inside.as_deref(),
+        hollow: None,
+    };
+    Some(super::enclose::around(&cx, at, view.storey)?.outline())
 }
 
-/// The sculpt mode the modifiers turn the brush to: Shift inverts raising and lowering, Ctrl
-/// smooths.
-fn sculpt_mode(chosen: SculptMode, modifiers: egui::Modifiers) -> SculptMode {
-    if EditorKey::ToggleSelection.held_among(modifiers) {
-        return SculptMode::Smooth;
-    }
-    if EditorKey::ExtendSelection.held_among(modifiers) {
-        return match chosen {
-            SculptMode::Raise => SculptMode::Lower,
-            SculptMode::Lower => SculptMode::Raise,
-            other => other,
-        };
-    }
-    chosen
+/// The coarsest level of `area`'s paint a designer paints by hand on, and one past it: every
+/// level finer than the one its land recipe lays, or every level where it names none.
+fn hand_paint_below(frame: &AreaFrame, area: &engine::systems::area::AreaDef) -> u8 {
+    let laid = area
+        .land
+        .and_then(|land| frame.reader.path_of(land.recipe))
+        .and_then(|path| frame.content.by_path::<LandDef>(path))
+        .map(|recipe| recipe.get(&frame.content).level);
+    laid.unwrap_or(area.paint.top() + 1)
+}
+
+/// What a stroke of `kind` lays: Ctrl turns raising to lowering, and painting to taking hand
+/// paint off every level finer than `below`.
+fn stroke_kind(
+    kind: &Kind,
+    take_away: bool,
+    mask: super::brush::PaintMask,
+    below: u8,
+) -> Option<StrokeKind> {
+    Some(match *kind {
+        Kind::Terrain(_) if take_away => StrokeKind::Unpaint { mask, below },
+        Kind::Brush(GroundBrush::Raise) if take_away => StrokeKind::Sculpt(SculptMode::Lower),
+        Kind::Brush(GroundBrush::Raise) => StrokeKind::Sculpt(SculptMode::Raise),
+        Kind::Brush(GroundBrush::Level) => StrokeKind::Sculpt(SculptMode::Level),
+        Kind::Brush(GroundBrush::Smooth) => StrokeKind::Sculpt(SculptMode::Smooth),
+        Kind::Terrain(terrain) => StrokeKind::Paint { terrain, mask },
+        _ => return None,
+    })
 }
 
 /// A place being picked for a file's field: the ground under the pointer, shown as the game would
@@ -622,6 +470,9 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
             }
         }
         _ => {}
+    }
+    if !view.draws() {
+        super::handles::overlay(editor, painter, view_key, frame);
     }
     fog_overlay(editor, painter, frame);
     if let Some(listener) = view.listener {
@@ -700,46 +551,7 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
             EditorKey::PasteInPlace.name()
         ));
     }
-    let view = editor.views.area.view(view_key);
-    match view.tool {
-        AreaTool::Module if view.placing.is_some() => {
-            let Some(ground) = frame.pointer_ground else {
-                return;
-            };
-            let kind = view.placing.expect("a kind being placed");
-            let color = super::overlays::module_color(kind);
-            let bounds = super::modules::template_bounds(kind, crate::views::snap(ground, false));
-            ui::paint::dashed_line(
-                painter,
-                &canvas.outline(bounds),
-                EStroke::new(1.5, color),
-                6.0,
-                4.0,
-            );
-            frame.labels.chip(
-                canvas.rect(bounds).min + Vec2::new(0.0, -4.0),
-                format!("new {}", kind.tag().replace('_', " ")),
-                color,
-            );
-        }
-        AreaTool::Module => {
-            if let Some(ground) = frame.pointer_ground {
-                painter.add(egui::Shape::closed_line(
-                    canvas.circle(crate::views::snap(ground, false), 0.5),
-                    EStroke::new(1.0, accent),
-                ));
-            }
-        }
-        AreaTool::Region => super::regions::draw(editor, painter, view_key, frame),
-        AreaTool::Place => place::overlay(editor, painter, view_key, frame),
-        AreaTool::Scatter => scatter::overlay(editor, painter, view_key, frame),
-        AreaTool::Sculpt | AreaTool::Paint => brush_overlay(editor, painter, view_key, frame),
-        AreaTool::Water => match view.water.mode {
-            WaterMode::Flood => flood_overlay(editor, view_key, frame),
-            _ => brush_overlay(editor, painter, view_key, frame),
-        },
-        AreaTool::Select => {}
-    }
+    draw::overlay(editor, painter, view_key, frame);
 }
 
 /// A fog bank selected alone, shown where its numbers apply: its sight as a ring on the ground
@@ -759,7 +571,7 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
         .fogs
         .iter()
         .find(|laid| laid.bank == *bank)
-        .and_then(|laid| laid.floor(&area.heights, &area.water, (&editor.work, Handoff::AsDone)));
+        .and_then(|laid| laid.floor(&area.heights, &area.liquid, (&editor.work, Handoff::AsDone)));
     match floor {
         Some(floor) => {
             let top = floor + bank.depth;
@@ -793,66 +605,6 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     }
 }
 
-/// What a flood would lay, or why it lays nothing, said at the pointer.
-fn flood_overlay(editor: &Editor, view_key: &str, frame: &AreaFrame) {
-    let tool = &editor.views.area.view(view_key).water;
-    let Some(pointer) = frame.pointer_ground else {
-        return;
-    };
-    let ink = Color32::from_rgb(120, 190, 255);
-    let said = if tool.picking_level {
-        "click water to take its level".to_owned()
-    } else {
-        match (&tool.flood, tool.refused) {
-            (Some(flood), _) => flood_said(flood),
-            (None, Some(refused)) => refusal_said(refused, tool.level),
-            (None, None) => return,
-        }
-    };
-    frame.labels.chip(
-        frame.canvas.to_screen(pointer) + Vec2::new(12.0, -8.0),
-        said,
-        ink,
-    );
-}
-
-/// How much a flood lays and how deep, as far as it has spread.
-pub(super) fn flood_said(flood: &Flood) -> String {
-    format!(
-        "{} · deepest {} m{}",
-        area_said(flood.flooded()),
-        crate::forms::metres(flood.deepest.0),
-        if flood.is_whole() {
-            ""
-        } else {
-            " · spreading"
-        }
-    )
-}
-
-/// Why a flood lays nothing where it would start, against the level `set` or the one it took.
-pub(super) fn refusal_said(refused: FloodRefused, set: Option<Meters>) -> String {
-    let level = |stands: Meters| match set {
-        Some(level) => format!("the level of {} m", crate::forms::metres(level.0)),
-        None => format!("{} m", crate::forms::metres(stands.0 + OVER_THE_GROUND.0)),
-    };
-    match refused {
-        FloodRefused::AboveTheLevel { ground } => format!(
-            "The ground here stands at {} m, above {}.",
-            crate::forms::metres(ground.0),
-            level(ground)
-        ),
-        FloodRefused::AlreadyUnder { surface } => format!(
-            "Water already stands here at {} m, above {}.",
-            crate::forms::metres(surface.0),
-            level(surface)
-        ),
-        FloodRefused::NoRoomForAWater => {
-            "This area already names every water it can; pick one it has.".to_owned()
-        }
-    }
-}
-
 /// A stretch of ground of `square_metres` as a designer reads it: in hectares once it is one
 /// tenth of one.
 fn area_said(square_metres: f64) -> String {
@@ -863,38 +615,89 @@ fn area_said(square_metres: f64) -> String {
     }
 }
 
-/// The brush as a ring on the ground under the pointer, and a fainter ring where its strength
-/// starts to fall off.
-fn brush_overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: &AreaFrame) {
+/// What the ring of a kind that works by strokes says a stroke does, with Ctrl held when
+/// `take_away`, and the colour it is drawn in: none for a kind that works otherwise.
+pub(super) fn ring_said(
+    editor: &Editor,
+    view_key: &str,
+    frame: &AreaFrame,
+    kind: &Kind,
+    take_away: bool,
+) -> Option<(Color32, String)> {
+    let view = editor.views.area.view(view_key);
+    let (color, does) = match *kind {
+        Kind::Terrain(terrain) => {
+            let def = draw::loaded(&frame.content, &frame.reader, terrain)?;
+            let [r, g, b, _] = <[u8; 4]>::from(def.color);
+            (
+                Color32::from_rgb(r, g, b),
+                if take_away {
+                    format!("{} · drag takes hand paint off", def.name)
+                } else {
+                    format!(
+                        "{} · drag paints · {} click fills what encloses the pointer · {} takes \
+                         hand paint off · {}% fray",
+                        def.name,
+                        EditorKey::ExtendSelection.name(),
+                        EditorKey::ToggleSelection.name(),
+                        (view.brush.falloff * 100.0).round()
+                    )
+                },
+            )
+        }
+        Kind::Brush(_)
+            if let Some(holder) = frame.pointer_ground.and_then(|at| ground_held(frame, at)) =>
+        {
+            (Color32::from_rgb(200, 70, 60), held_said(&holder))
+        }
+        Kind::Brush(brush) => {
+            let does = match (brush, take_away) {
+                (GroundBrush::Raise, true) => "drag lowers".to_owned(),
+                (GroundBrush::Raise, false) => {
+                    format!("drag raises · {} lowers", EditorKey::ToggleSelection.name())
+                }
+                (GroundBrush::Level, _) => "drag levels to where the stroke began".to_owned(),
+                (GroundBrush::Smooth, _) => "drag smooths".to_owned(),
+            };
+            (
+                kind.ink(),
+                format!(
+                    "{} · {does} · {}% strength",
+                    brush.as_ref(),
+                    (view.brush.strength * 100.0).round()
+                ),
+            )
+        }
+        _ => return None,
+    };
+    Some((
+        color,
+        format!(
+            "{does} · {} m · {} {} sizes",
+            crate::forms::metres(view.brush.radius.0),
+            EditorKey::BrushSmaller.name(),
+            EditorKey::BrushLarger.name()
+        ),
+    ))
+}
+
+/// The brush as a ring on the ground under the pointer, a fainter ring where its strength
+/// starts to fall off, and a tip that says what a stroke does.
+pub(super) fn brush_overlay(
+    editor: &Editor,
+    painter: &egui::Painter,
+    view_key: &str,
+    frame: &AreaFrame,
+    kind: &Kind,
+) {
     let view = editor.views.area.view(view_key);
     let Some(ground) = frame.pointer_ground else {
         return;
     };
     let canvas = &frame.canvas;
-    let (color, what) = match view.tool {
-        AreaTool::Paint => {
-            let picked = view
-                .paint_terrain
-                .as_deref()
-                .and_then(|path| editor.read::<TerrainDef>(path))
-                .and_then(Result::ok);
-            match picked {
-                Some(terrain) => {
-                    let [r, g, b, _] = <[u8; 4]>::from(terrain.color);
-                    (Color32::from_rgb(r, g, b), terrain.name.clone())
-                }
-                None => (Color32::GRAY, "no terrain picked".to_owned()),
-            }
-        }
-        AreaTool::Water => (
-            Color32::from_rgb(120, 190, 255),
-            view.water.mode.as_ref().to_owned(),
-        ),
-        _ => {
-            let modifiers = painter.ctx().input(|i| i.modifiers);
-            let mode = sculpt_mode(view.sculpt, modifiers);
-            (Color32::from_rgb(255, 230, 120), mode.as_ref().to_owned())
-        }
+    let take_away = painter.ctx().input(|i| EditorKey::ToggleSelection.held(i));
+    let Some((color, what)) = ring_said(editor, view_key, frame, kind, take_away) else {
+        return;
     };
     painter.add(egui::Shape::closed_line(
         canvas.circle(ground, view.brush.radius.0),
@@ -911,21 +714,26 @@ fn brush_overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame
     }
     frame.labels.chip(
         canvas.to_screen(ground) + Vec2::new(12.0, -8.0),
-        format!(
-            "{what} · {} m · {}",
-            crate::forms::metres(view.brush.radius.0),
-            match view.tool {
-                AreaTool::Paint => format!("{}% fray", (view.brush.falloff * 100.0).round()),
-                AreaTool::Water => format!("{}% soft", (view.brush.falloff * 100.0).round()),
-                _ => format!(
-                    "{} inverts · {} smooths",
-                    EditorKey::ExtendSelection.name(),
-                    EditorKey::ToggleSelection.name()
-                ),
-            }
-        ),
+        what,
         color,
     );
+}
+
+/// The prop the armed kind would stand under the pointer, for the viewport to show where it
+/// would land.
+pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Ghost> {
+    let changes = draw::would_lay(editor, view_key, frame)?.ok()?;
+    let placed = changes.iter().find_map(|change| match change {
+        DrawnChange::Add(AreaModule::Prop(placed)) => Some(placed),
+        _ => None,
+    })?;
+    let area = frame.area();
+    Some(Ghost {
+        prop: placed.prop,
+        place: area
+            .snap_surfaces
+            .stand((&area.heights, &area.liquid), placed),
+    })
 }
 
 pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame) {
@@ -938,23 +746,22 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
         }
         return;
     }
-    let mut switched = None;
+    super::catalogue::keys(editor, &input, view_key);
     {
         let view = editor.views.area.view_mut(view_key);
-        for &tool in AreaTool::VARIANTS {
-            if pressed(tool.key()) {
-                view.set_tool(tool);
-                switched = Some(tool);
+        if pressed(EditorKey::SelectTool) {
+            view.select_mode();
+        }
+        for (key, overlay) in [
+            (EditorKey::WalkOverlay, AreaOverlay::Walk),
+            (EditorKey::ContoursOverlay, AreaOverlay::Contours),
+            (EditorKey::FootprintsOverlay, AreaOverlay::Footprints),
+            (EditorKey::AutomaticOverlay, AreaOverlay::Automatic),
+            (EditorKey::FlowOverlay, AreaOverlay::Flow),
+        ] {
+            if pressed(key) {
+                view.toggle(overlay);
             }
-        }
-        if pressed(EditorKey::WalkOverlay) {
-            view.toggle(super::AreaOverlay::Walk);
-        }
-        if pressed(EditorKey::ContoursOverlay) {
-            view.toggle(super::AreaOverlay::Contours);
-        }
-        if pressed(EditorKey::FootprintsOverlay) {
-            view.toggle(super::AreaOverlay::Footprints);
         }
         if pressed(EditorKey::BrushSmaller) {
             view.brush.shrink();
@@ -965,59 +772,54 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
         if pressed(EditorKey::TopDown) {
             view.camera.top_down();
         }
+        if pressed(EditorKey::StoreyUp) {
+            view.storey = Storey(view.storey.0.saturating_add(1).min(top_storey(frame).0));
+        }
+        if pressed(EditorKey::StoreyDown) {
+            view.storey = Storey(view.storey.0.saturating_sub(1));
+        }
     }
-    if let Some(tool) = switched {
-        took(editor, tool);
+    if pressed(EditorKey::ArmUnderPointer) {
+        arm_under_pointer(editor, view_key, frame);
     }
     if pressed(EditorKey::FrameSelection) {
         frame_selection(editor, view_key, frame);
     }
     let clockwise = pressed(EditorKey::TurnClockwise);
     if clockwise || pressed(EditorKey::TurnCounter) {
-        let view = editor.views.area.view(view_key);
-        match (view.tool, &view.placeable) {
-            (AreaTool::Place, Some(Placeable::Blueprint(_))) => {
-                stamp::turn_stamp(editor, view_key, clockwise)
-            }
-            (AreaTool::Place, _) => place::turn(editor, view_key, frame, clockwise),
-            _ => {
-                let turned = selected_nodes(editor, frame);
-                let props: Vec<String> = turned
-                    .iter()
-                    .filter(|node| frame.module(node).is_some_and(place::turns_by_step))
-                    .cloned()
-                    .collect();
-                if !props.is_empty() {
-                    place::turn(editor, view_key, frame, clockwise);
-                } else if !turned.is_empty() {
-                    nodes::change_scene(editor, &frame.bundle, |scene| {
-                        for node in &turned {
-                            shapes::turn(&mut scene.module_mut(node)?.module, clockwise);
-                        }
-                        Some(format!("Turn {} modules", turned.len()))
-                    });
-                }
-            }
-        }
+        turn(editor, view_key, frame, clockwise);
     }
     if pressed(EditorKey::Cancel) {
         let view = editor.views.area.view_mut(view_key);
-        if !view.cancel_gesture() && view.paste.take().is_none() && view.show_only.take().is_none()
-        {
+        if view.cancel_gesture() || view.paste.take().is_some() {
+            return;
+        }
+        if view.draws() {
+            view.select_mode();
+        } else if view.show_only.take().is_none() && view.inside.take().is_none() {
             view.in_place.pop();
             editor.selection.parts.clear();
         }
         return;
     }
+    if editor.views.area.view(view_key).draws() {
+        pan_keys(editor, view_key, &input);
+        return;
+    }
     if pressed(EditorKey::Confirm)
         && let [node] = selected_nodes(editor, frame).as_slice()
-        && frame
-            .module(node)
-            .is_some_and(|module| matches!(module, AreaModule::Blueprint(_)))
     {
-        placement::edit_in_place(editor, view_key, frame, node);
+        match frame.module(node) {
+            Some(AreaModule::Blueprint(_)) => {
+                placement::edit_in_place(editor, view_key, frame, node)
+            }
+            Some(AreaModule::Building(_)) => {
+                super::select::go_inside(editor, view_key, frame, node)
+            }
+            _ => {}
+        }
     }
-    if pressed(EditorKey::Delete) {
+    if pressed(EditorKey::Delete) && !super::handles::remove_point(editor, view_key, frame) {
         delete_selection(editor, frame);
     }
     let (copied, pasted) = ui.input(|i| {
@@ -1050,21 +852,15 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if pressed(EditorKey::MakeBlueprint) {
         blueprint::make_blueprint_from_selection(editor, frame);
     }
-    if let Some([x, y]) = EditorKey::Move.arrow(&input) {
-        if editor.selection.parts.is_empty() {
-            let view = editor.views.area.view_mut(view_key);
-            let step =
-                view.camera.distance.0 * f64::from(PAN_PER_SECOND * input.stable_dt.min(0.1)) * 8.0;
-            view.camera
-                .pan(bevy::math::DVec2::new(f64::from(x), -f64::from(y)) * step);
+    if editor.selection.parts.is_empty() {
+        pan_keys(editor, view_key, &input);
+    } else if let Some([x, y]) = EditorKey::Move.arrow(&input) {
+        let step = if EditorKey::FineStep.held(&input) {
+            1.0 / 16.0
         } else {
-            let step = if EditorKey::FineStep.held(&input) {
-                1.0 / 16.0
-            } else {
-                0.5
-            };
-            move_selection(editor, frame, f64::from(x) * step, f64::from(y) * step);
-        }
+            0.5
+        };
+        move_selection(editor, frame, f64::from(x) * step, f64::from(y) * step);
     }
     if pressed(EditorKey::ContextMenu) {
         let at = frame.pointer.unwrap_or(frame.canvas.screen.center());
@@ -1086,4 +882,141 @@ fn frame_selection(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
         .unwrap_or_else(|| frame.size().bounds());
     let view = editor.views.area.view_mut(view_key);
     view.camera.frame(bounds.inflate(1.0, 1.0));
+}
+
+/// The arrow keys pan the camera.
+fn pan_keys(editor: &mut Editor, view_key: &str, input: &egui::InputState) {
+    let Some([x, y]) = EditorKey::Move.arrow(input) else {
+        return;
+    };
+    let view = editor.views.area.view_mut(view_key);
+    let step = view.camera.distance.0 * f64::from(PAN_PER_SECOND * input.stable_dt.min(0.1)) * 8.0;
+    view.camera
+        .pan(bevy::math::DVec2::new(f64::from(x), -f64::from(y)) * step);
+}
+
+/// The highest storey anything of the scene stands on.
+pub(super) fn top_storey(frame: &AreaFrame) -> Storey {
+    top_storey_of(frame)
+}
+
+/// The highest storey anything of `snapshot`'s scene stands on.
+pub(super) fn top_storey_of(snapshot: &super::AreaSnapshot) -> Storey {
+    let top = nodes::modules(snapshot.doc.bundle().nodes())
+        .iter()
+        .map(|module| match module.module() {
+            AreaModule::Building(building) => building.storeys.len().saturating_sub(1),
+            AreaModule::Floor(floor) => floor.storey.index(),
+            AreaModule::Climb(climb) => climb.to.index(),
+            _ => 0,
+        })
+        .max()
+        .unwrap_or(0);
+    Storey(u8::try_from(top).unwrap_or(u8::MAX))
+}
+
+/// Arms the kind of whatever is under the pointer, with its turn, its scale and a floor's height:
+/// a module of the scene, else the liquid that lies there, else the terrain of the ground.
+fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
+    let Some(ground) = frame.pointer_ground else {
+        return;
+    };
+    let module = frame
+        .hit(ground)
+        .and_then(|node| frame.module(&node).cloned());
+    let area = frame.area();
+    let armed = match &module {
+        Some(module) => Armed::of_module(module, &frame.reader),
+        None => area
+            .lying_at(ground)
+            .map(|lying| lying.liquid.path(&frame.content))
+            .or_else(|| {
+                let laid = usize::from(area.laid().at(ground));
+                Some(area.terrains.get(laid)?.path(&frame.content))
+            })
+            .map(|path| Armed::File(path.to_owned())),
+    };
+    let Some(armed) = armed else {
+        editor.toast("Nothing here has a kind to arm");
+        return;
+    };
+    let height = match &module {
+        Some(AreaModule::Floor(floor)) => Some(floor.height),
+        _ => None,
+    };
+    let (turn, scale) = match &module {
+        Some(AreaModule::Prop(placed)) => (Some(placed.yaw), Some(placed.scale)),
+        Some(AreaModule::Blueprint(placed)) => (Some(placed.yaw), None),
+        Some(AreaModule::Building(building)) => (Some(building.yaw), None),
+        Some(AreaModule::Object(object)) => (Some(object.yaw), None),
+        _ => (None, None),
+    };
+    super::catalogue::arm(editor, view_key, armed);
+    let drawing = &mut editor.views.area.view_mut(view_key).drawing;
+    if let Some(turn) = turn {
+        drawing.turn = turn;
+    }
+    drawing.height = height;
+    if let (Some(scale), Some(amount)) = (
+        scale,
+        drawing
+            .armed()
+            .and_then(|armed| Kind::of(armed, &frame.reader))
+            .and_then(|kind| kind.amount()),
+    ) {
+        drawing.notches = ((f64::from(scale) - amount.from) / amount.step).round() as i32;
+    }
+}
+
+/// Turns what is laid next by a step while a kind is armed, else the selection: props and
+/// objects by the step, anything else a quarter.
+fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool) {
+    let step = Degrees(if clockwise { TURN_STEP.0 } else { -TURN_STEP.0 });
+    let view = editor.views.area.view_mut(view_key);
+    if view.draws() {
+        view.drawing.turn = Degrees((view.drawing.turn.0 + step.0).rem_euclid(360.0));
+        return;
+    }
+    let turned = selected_nodes(editor, frame);
+    if turned.is_empty() {
+        return;
+    }
+    nodes::change_scene(editor, &frame.bundle, |scene| {
+        for node in &turned {
+            match scene.module_mut(node)? {
+                ModuleNode {
+                    module: AreaModule::Prop(prop),
+                    ..
+                } => prop.yaw = Degrees((prop.yaw.0 + step.0).rem_euclid(360.0)),
+                ModuleNode {
+                    module: AreaModule::Object(object),
+                    ..
+                } => object.yaw = Degrees((object.yaw.0 + step.0).rem_euclid(360.0)),
+                node => shapes::turn(&mut node.module, clockwise),
+            }
+        }
+        Some(format!("Turn {} modules", turned.len()))
+    });
+}
+
+/// What holds the ground at `at` with groundwork of its own, so a brush shapes nothing there:
+/// the floor, way or building, by the path of its node in the scene.
+fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
+    let (content, ground) = (&frame.content, &frame.area().heights);
+    frame.picture.placed.iter().find_map(|placed| {
+        let work = match &placed.module {
+            AreaModule::Floor(floor) => floor.groundwork(content, ground),
+            AreaModule::Building(building) => building.groundwork(content, ground),
+            AreaModule::Way(way) => way.groundwork(content, &way.dry(|_| 0.0)),
+            _ => return None,
+        };
+        work.iter()
+            .any(|work| work.holds(at))
+            .then(|| placed.origin.clone())
+    })
+}
+
+/// What a brush is told over ground `holder` holds.
+fn held_said(holder: &str) -> String {
+    format!("{holder} holds this ground: move or reshape it to change the ground here")
 }

@@ -7,8 +7,9 @@ mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorFrameQuestion, EditorPanel, EditorScenery, EditorSnapshot, EditorStage,
-    EditorStageGlance, EditorStageMark, EditorTree, EditorTreeRow, EditorTrees,
+    EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion, EditorHotbarSlot, EditorPanel,
+    EditorScenery, EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark,
+    EditorTree, EditorTreeRow, EditorTrees,
 };
 
 pub use frames::{
@@ -17,8 +18,8 @@ pub use frames::{
 };
 pub use game::{
     GameAnswers, ProbeArea, ProbeBinding, ProbeBindings, ProbeButton, ProbeFrameQuestion,
-    ProbeGame, ProbeGameQuestion, ProbeGesture, ProbeInterfaceIcon, ProbeItem, ProbeNamedObject,
-    ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeStanding, ProbeWater,
+    ProbeGame, ProbeGameQuestion, ProbeGesture, ProbeInterfaceIcon, ProbeItem, ProbeLiquid,
+    ProbeNamedObject, ProbeNpc, ProbeProp, ProbeResident, ProbeSkill, ProbeSpawner, ProbeStanding,
     STANDING_ASKED_AT_MOST,
 };
 pub use hitches::{SystemTimes, time_systems, timing_layer};
@@ -53,7 +54,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::audio::Hearing;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, Listener};
-use crate::core::audio::soundscape::{self, SoundscapeMixer, SoundscapeShape};
+use crate::core::audio::soundscape::{self, SoundscapeMixer};
 use crate::core::card::{CardMaterial, CardStyleDef, CardStyleId};
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::geometry::Capsule;
@@ -72,13 +73,13 @@ use crate::core::render::world::layers::Layered;
 use crate::core::render::world::outline::Outline;
 use crate::core::render::world::sky::{Daylight, SkyLights};
 use crate::core::render::{
-    self, CameraRig, Look, Pointed, RenderOrigin, View, ground_height, surface_height,
+    self, CameraRig, Look, Pointed, RenderOrigin, View, ground_height, stood_height, surface_height,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::stage::card::HungCardLamp;
 use crate::core::time;
 use crate::core::units::{
-    Bytes, Degrees, Meters, Millis, PlaybackRate, Radians, Seconds, WindowPx,
+    Bytes, Degrees, Meters, Millis, PlaybackRate, Radians, Seconds, StoreyPos, WindowPx,
 };
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::vfx::{VfxId, VfxInstance, VfxSite};
@@ -162,7 +163,7 @@ pub struct ProbeProtocol {
     pub route: Option<Vec<Pos<Meters>>>,
     #[schemars(with = "Vec<PosSchema>")]
     pub points: Vec<Pos<Meters>>,
-    pub water: ProbeWater,
+    pub liquid: ProbeLiquid,
     pub terrain: Option<TerrainId>,
     pub standing: Option<Vec<ProbeStanding>>,
     pub batch: Vec<serde_json::Value>,
@@ -173,6 +174,8 @@ pub struct ProbeProtocol {
     pub editor_snapshot: EditorSnapshot,
     pub editor_stage: EditorStageGlance,
     pub editor_trees: EditorTrees,
+    #[schemars(with = "Vec<Option<PosSchema>>")]
+    pub editor_spots: Vec<Option<Pos<WindowPx>>>,
 }
 
 /// Answers the driver at `driver`: the frame after it asks for a snapshot answers it, and every
@@ -928,7 +931,6 @@ pub struct ProbeSoundscape {
 pub struct ProbeSoundZone {
     #[schemars(with = "RectSchema")]
     pub bounds: Rect<Meters>,
-    pub ellipse: bool,
     pub reach: Meters,
     pub proximity: f32,
     pub tracks: Vec<ProbeTrack>,
@@ -1185,8 +1187,7 @@ fn publish(world: &mut World) {
 pub struct ProbeShown {
     #[schemars(with = "PosSchema")]
     pub at: Pos<WindowPx>,
-    #[schemars(with = "PosSchema")]
-    pub lands: Pos<Meters>,
+    pub lands: StoreyPos,
     pub span: Meters,
 }
 
@@ -1451,7 +1452,6 @@ fn soundscape(world: &World) -> ProbeSoundscape {
             .iter()
             .map(|zone| ProbeSoundZone {
                 bounds: zone.shape.bounds(),
-                ellipse: matches!(zone.shape, SoundscapeShape::Ellipse(_)),
                 reach: zone.reach,
                 proximity: listener
                     .zip(hearing)
@@ -1729,10 +1729,11 @@ fn object_aim(
 }
 
 /// Where each of `spots` shows to be clicked as a click reads the window now: the pixel over the
-/// spot, on what lies open to the sky there or on the ground under it, whose click lands no
-/// farther from the spot than the ground the pixel spans; none where no such pixel lies in the
-/// window, for a spot hidden from the eye or one a click there takes something else at.
-pub fn show(world: &mut World, spots: &[Pos<Meters>]) -> Vec<Option<ProbeShown>> {
+/// spot, on the floor of its storey there, or for one on the ground's storey on what lies open to
+/// the sky there or on the ground under it, whose click lands on the spot's storey no farther
+/// from it than the ground the pixel spans; none where no such pixel lies in the window, for a
+/// spot hidden from the eye or one a click there takes something else at.
+pub fn show(world: &mut World, spots: &[StoreyPos]) -> Vec<Option<ProbeShown>> {
     let origin = *world.resource::<RenderOrigin>();
     let Some(view) = render::view_of(world) else {
         return vec![None; spots.len()];
@@ -1740,31 +1741,37 @@ pub fn show(world: &mut World, spots: &[Pos<Meters>]) -> Vec<Option<ProbeShown>>
     spots
         .iter()
         .map(|&spot| {
-            let surface = surface_height(world, spot);
-            let ground = ground_height(world, spot);
-            let heights = if surface == ground {
-                vec![ground]
+            let heights = if spot.storey.is_ground() {
+                let surface = surface_height(world, spot.pos);
+                let ground = ground_height(world, spot.pos);
+                if surface == ground {
+                    vec![ground]
+                } else {
+                    vec![surface, ground]
+                }
             } else {
-                vec![surface, ground]
+                vec![stood_height(world, spot.pos, spot.storey)]
             };
             heights.into_iter().find_map(|height| {
-                let pixel = pixel_of(&view, origin.world_point(spot, height))?;
+                let pixel = pixel_of(&view, origin.world_point(spot.pos, height))?;
                 let lands = landing(world, &view, pixel)?;
                 let span = span(world, &view, pixel)?;
-                (lands.distance_to(spot) <= span.0).then_some(ProbeShown {
-                    at: pixel,
-                    lands,
-                    span,
-                })
+                (lands.storey == spot.storey && lands.pos.distance_to(spot.pos) <= span.0)
+                    .then_some(ProbeShown {
+                        at: pixel,
+                        lands,
+                        span,
+                    })
             })
         })
         .collect()
 }
 
 /// Where a click at `pixel` goes or aims, if it does either.
-fn landing(world: &mut World, view: &View, pixel: Pos<WindowPx>) -> Option<Pos<Meters>> {
+fn landing(world: &mut World, view: &View, pixel: Pos<WindowPx>) -> Option<StoreyPos> {
     match claims::claim_at(world, Some(&pointed_through(world, view, pixel))) {
-        ClickClaim::Walk(at) | ClickClaim::AimAt(at) => Some(at),
+        ClickClaim::Walk { at, storey } => Some(StoreyPos::new(at, storey)),
+        ClickClaim::AimAt(at) => Some(at),
         _ => None,
     }
 }
@@ -1803,7 +1810,7 @@ fn clicked(world: &mut World, pointed: &Pointed) -> Option<Entity> {
         ClickClaim::Interface
         | ClickClaim::Locked
         | ClickClaim::AimAt(_)
-        | ClickClaim::Walk(_)
+        | ClickClaim::Walk { .. }
         | ClickClaim::Nothing => None,
     }
 }
@@ -1891,7 +1898,12 @@ pub fn interface_elements(
                 role,
                 accesskit::Role::TextInput | accesskit::Role::MultilineTextInput
             );
-            if text.is_none() && image.is_none() && !editable && slider.is_none() {
+            if text.is_none()
+                && image.is_none()
+                && !editable
+                && slider.is_none()
+                && role != accesskit::Role::CheckBox
+            {
                 return None;
             }
             Some(ProbeUiElement {

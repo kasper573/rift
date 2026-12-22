@@ -84,14 +84,14 @@ fn a_spawner_turns_with_the_sky_from_one_share_to_the_next_over_its_wait_but_for
         LONG,
         json!({
             "type": "spawner",
-            "populations": [{
-                "spawns": [
-                    { "type": "npc", "npc": path("npc", "boar"), "when": during("Day") },
-                    { "type": "npc", "npc": path("npc", "wolf"), "when": during("Night") },
-                ],
-                "max_spawned_at_once": COUNT,
-                "respawn": WAIT,
-            }],
+            "populations": [{ "population": path("population", "pack"), "max_spawned_at_once": COUNT }],
+        }),
+        json!({
+            "spawns": [
+                { "type": "npc", "npc": path("npc", "boar"), "when": during("Day") },
+                { "type": "npc", "npc": path("npc", "wolf"), "when": during("Night") },
+            ],
+            "respawn": WAIT,
         }),
         NOON,
     );
@@ -180,7 +180,6 @@ fn wilds(more: Value) -> Sim {
             { "type": "npc", "npc": path("npc", "wolf"), "weight": 3 },
             { "type": "npc", "npc": path("npc", "boar") },
         ],
-        "max_spawned_at_once": COUNT,
     });
     population
         .as_object_mut()
@@ -188,16 +187,18 @@ fn wilds(more: Value) -> Sim {
         .extend(more.as_object().expect("fields").clone());
     let pack = json!({
         "type": "spawner",
-        "populations": [population],
+        "populations": [{ "population": path("population", "pack"), "max_spawned_at_once": COUNT }],
         "within": { "x": 2.0, "y": 2.0, "w": 36.0, "h": 26.0 },
     });
-    field(40, pack, NOON)
+    field(40, pack, population, NOON)
 }
 
-/// A field `width` metres wide of wolves and boars that `pack` keeps, its day held at `hour`.
-fn field(width: usize, pack: Value, hour: f32) -> Sim {
+/// A field `width` metres wide where `pack` keeps the wolves and boars of `population`, its day
+/// held at `hour`.
+fn field(width: usize, pack: Value, population: Value, hour: f32) -> Sim {
     let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
     let game = beasts(Game::new().area("wilds", &Map::open(width, 30), json!([pack])))
+        .population("pack", population)
         .hero("wilds", 1.0, 1.0)
         .asset("icons/time.png", testkit::png(1, 1))
         .edit_settings(|settings| {
@@ -212,9 +213,13 @@ fn field(width: usize, pack: Value, hour: f32) -> Sim {
 
 /// Wolves, boars and hawks, and what their falls show.
 fn beasts(game: Game) -> Game {
+    let alone = |npc: &str| json!({ "spawns": [{ "type": "npc", "npc": path("npc", npc) }] });
     game.npc("wolf", 20.0, json!([]))
         .npc("boar", 30.0, json!([]))
         .npc("hawk", 5.0, json!([]))
+        .population("wolf", alone("wolf"))
+        .population("boar", alone("boar"))
+        .population("hawk", alone("hawk"))
         .shader("damage_pop")
         .vfx("defeated")
 }
@@ -270,6 +275,10 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
     let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
     let content = Game::new()
         .npc("hawk", 5.0, json!([]))
+        .population(
+            "hawks",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "hawk") }], "respawn": RESPAWN }),
+        )
         .npc(
             "keeper",
             40.0,
@@ -281,11 +290,7 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
             json!([
                 {
                     "type": "spawner",
-                    "populations": [{
-                        "spawns": [{ "type": "npc", "npc": path("npc", "hawk") }],
-                        "max_spawned_at_once": 1,
-                        "respawn": RESPAWN,
-                    }],
+                    "populations": [{ "population": path("population", "hawks"), "max_spawned_at_once": 1 }],
                     "within": { "x": 540.0, "y": 2.0, "w": 20.0, "h": 8.0 },
                 },
                 { "type": "resident", "npc": path("npc", "keeper"), "at": { "x": HOME.x, "y": HOME.y } },
@@ -356,7 +361,7 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
 #[test]
 fn a_spawners_populations_take_their_turns_one_after_another_and_its_area_hears_of_each() {
     const DELAY: f32 = 8.0;
-    let wave = |npc: &str, size: u32| json!({ "spawns": [{ "type": "npc", "npc": path("npc", npc) }], "size": size, "max_spawned_at_once": size });
+    let wave = |npc: &str, size: u32| json!({ "population": path("population", npc), "size": size, "max_spawned_at_once": size });
     let game = |more: Value| {
         let mut waves = json!({
             "type": "spawner",

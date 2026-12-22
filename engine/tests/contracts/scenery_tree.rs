@@ -36,10 +36,9 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
             f64::from(rng.rand_float()) * 800.0,
         );
         scene.push(json!({
-            "type": "scatter",
-            "props": [path("prop", "rock"), path("prop", "pine")],
-            "region": { "x": x, "y": y, "w": 200.0, "h": 200.0 },
-            "per_square_meter": 0.01,
+            "type": "strewn",
+            "strew": { "props": [path("prop", "rock"), path("prop", "pine")], "per_square_meter": 0.01 },
+            "outline": testkit::box_border([x, y, 200.0, 200.0]),
             "seed": u64::from(rng.rand_range(0..u32::MAX)),
         }));
     }
@@ -98,7 +97,7 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
             .chain(
                 forest
                     .stands
-                    .props_in(forest.laid(), &forest.scatter_clearing, ground, chunk),
+                    .props_in(forest.laid(), &forest.strew_clearing, ground, chunk),
             )
             .collect()
     };

@@ -14,15 +14,16 @@ use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
 use engine::systems::actor::{MaterialDef, ModelDef, ModelPartDef};
-use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::landform::LandDef;
-use engine::systems::area::prop::PropDef;
+use engine::systems::area::prop::{PropDef, StrewDef};
 use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::spawnable::SpawnableDef;
 use engine::systems::area::terrain::{SurfaceDef, TerrainDef};
 use engine::systems::area::world_map::WorldMapDef;
+use engine::systems::area::{AreaDef, ClimateDef, LightingDef, SoundscapeDef};
 use engine::systems::attention::AttentionDef;
+use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
 use engine::systems::chat::ChatChannelDef;
 use engine::systems::class::ClassDef;
 use engine::systems::combat::damage_type::DamageTypeDef;
@@ -34,6 +35,7 @@ use engine::systems::input::map::InputDef;
 use engine::systems::interface::{CursorDef, InterfaceIconDef};
 use engine::systems::item::rarity::ItemRarityDef;
 use engine::systems::item::{ItemDef, ToolTypeDef};
+use engine::systems::liquid::LiquidDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::messages::Messages;
 use engine::systems::mount::MountDef;
@@ -42,13 +44,15 @@ use engine::systems::npc::NpcDef;
 use engine::systems::player::CharacterDef;
 use engine::systems::player::names::WordListDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::population::PopulationDef;
 use engine::systems::quest::QuestDef;
+use engine::systems::region::naming::LandNamesDef;
 use engine::systems::resource::ResourceDef;
 use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::{SkillDef, SkillTypeDef};
 use engine::systems::status::{StatusEffectDef, StatusTypeDef};
-use engine::systems::water::WaterDef;
+use engine::systems::way::WayDef;
 use ui::egui;
 use ui::egui::{Color32, Painter, Rect, TextureId, Vec2};
 use ui::glyph::{Icon, Mark, phosphor};
@@ -171,13 +175,25 @@ impl KindFamily {
     pub fn of_table(table: &str) -> Option<KindFamily> {
         Some(match table {
             AreaDef::TABLE
+            | LightingDef::TABLE
+            | ClimateDef::TABLE
+            | SoundscapeDef::TABLE
+            | StrewDef::TABLE
+            | PopulationDef::TABLE
             | LandDef::TABLE
+            | LandNamesDef::TABLE
             | BlueprintDef::TABLE
             | PropDef::TABLE
             | PropMaterialDef::TABLE
+            | WallDef::TABLE
+            | FloorDef::TABLE
+            | RoofDef::TABLE
+            | ClimbDef::TABLE
+            | WayDef::TABLE
+            | BuildingStyleDef::TABLE
             | TerrainDef::TABLE
             | SurfaceDef::TABLE
-            | WaterDef::TABLE
+            | LiquidDef::TABLE
             | ResourceDef::TABLE
             | SpawnableDef::TABLE
             | WorldMapDef::TABLE => KindFamily::World,
@@ -242,13 +258,25 @@ impl KindFamily {
 pub fn of_table(table: &str) -> KindIcon {
     let icon = match table {
         AreaDef::TABLE => KindIcon::plain(phosphor::MAP_TRIFOLD),
+        LightingDef::TABLE => KindIcon::plain(phosphor::SUN),
+        ClimateDef::TABLE => KindIcon::plain(phosphor::CLOUD_SUN),
+        SoundscapeDef::TABLE => KindIcon::plain(phosphor::VINYL_RECORD),
+        StrewDef::TABLE => KindIcon::plain(phosphor::GRAINS),
+        PopulationDef::TABLE => KindIcon::plain(phosphor::PAW_PRINT),
         LandDef::TABLE => KindIcon::plain(phosphor::MOUNTAINS),
+        LandNamesDef::TABLE => KindIcon::plain(phosphor::SIGNPOST),
         BlueprintDef::TABLE => KindIcon::plain(phosphor::STAMP),
         PropDef::TABLE => KindIcon::plain(phosphor::TREE).unpictured(),
         PropMaterialDef::TABLE => KindIcon::plain(phosphor::PAINT_BRUSH),
+        WallDef::TABLE => KindIcon::plain(phosphor::WALL),
+        FloorDef::TABLE => KindIcon::plain(phosphor::CHECKERBOARD),
+        RoofDef::TABLE => KindIcon::plain(phosphor::TRIANGLE),
+        ClimbDef::TABLE => KindIcon::plain(phosphor::STAIRS),
+        WayDef::TABLE => KindIcon::plain(phosphor::ROAD_HORIZON),
+        BuildingStyleDef::TABLE => KindIcon::plain(phosphor::HOUSE_LINE),
         TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR).unpictured(),
         SurfaceDef::TABLE => KindIcon::plain(phosphor::FOOTPRINTS),
-        WaterDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
+        LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
         WorldMapDef::TABLE => KindIcon::plain(phosphor::GLOBE_HEMISPHERE_WEST),
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
         CharacterDef::TABLE => KindIcon::plain(phosphor::USER).unpictured(),

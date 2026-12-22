@@ -1,4 +1,4 @@
-use engine::systems::area::stages::COVER;
+use engine::systems::area::stages::{COVER, PROP};
 use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
@@ -56,6 +56,70 @@ fn strewn_field(ratio: f32, map: &Map, scene: serde_json::Value) -> Game {
                 }],
             })
         })
+}
+
+/// A field holding `scene`, with a style of houses of stone to lay, their doors boxes.
+fn housed(scene: serde_json::Value) -> Game {
+    let stone = path("prop_material", "stone");
+    strewn_field(0.0016, &Map::open(128, 16), scene)
+        .shader_on("stone", PROP)
+        .row(
+            "prop_material",
+            "stone",
+            json!({ "shader": path("vfx_shader", "stone") }),
+        )
+        .row(
+            "wall",
+            "plain",
+            json!({
+                "name": "Plain wall",
+                "height": 3.0,
+                "thick": 0.2,
+                "look": { "type": "faced", "material": stone, "tile": 2.0 },
+            }),
+        )
+        .row(
+            "floor",
+            "slab",
+            json!({
+                "name": "Slab",
+                "look": {
+                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                    "surface": path("surface", testkit::TURF),
+                },
+            }),
+        )
+        .row(
+            "roof",
+            "flat",
+            json!({
+                "name": "Flat",
+                "shape": { "type": "flat" },
+                "eaves": 0.2,
+                "verge": 0.2,
+                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
+            }),
+        )
+        .row(
+            "building_style",
+            "house",
+            json!({
+                "name": "House",
+                "walls": [path("wall", "plain")],
+                "inner": path("wall", "plain"),
+                "floor": path("floor", "slab"),
+                "roof": path("roof", "flat"),
+                "door": path("prop", "door"),
+            }),
+        )
+        .prop_of(
+            "door",
+            box_glb(Vec3::new(2.0, 2.2, 0.1), "paint", [1.0, 0.0, 0.0, 1.0]),
+            json!({
+                "footprint": { "type": "none" },
+                "opening": { "through": "z", "passes": "open" },
+            }),
+        )
 }
 
 /// What a client's world holds, as the counts of every kind of asset scenery is made of, the
@@ -288,8 +352,10 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
 
 /// A scenery takes in its area as an edit leaves it in place of standing anew: a prop moved
 /// across the field, taken away, or of a kind the area stood none of stands where it now does or
-/// goes, while every other prop and all that grows on the ground keep standing as they stood; a
-/// scatter under an object put down stands without what the object's ground now clears. What the
+/// goes, while every other prop and all that grows on the ground keep standing as they stood,
+/// however the props before and after them in the scene changed; a
+/// scatter under an object put down stands without what the object's ground now clears, and a
+/// house laid stands whole, its door too, however far along its walls it stands. What the
 /// two stand alike is worked out off the frame, what stood standing on until it is. An area that
 /// differs in what only standing anew takes in, lit otherwise, is refused and changes nothing.
 #[test]
@@ -304,17 +370,17 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         strewn_field(0.0016, &Map::open(128, 16), scene).prop("stone", json!({ "type": "none" }))
     };
     let folder = tempfile::tempdir().expect("a scratch folder");
-    let (mut app, area) = client(field(tufts(&[8.0, 9.0, 40.0, 41.0])), folder.path());
+    let (mut app, area) = client(field(tufts(&[41.0, 8.0, 9.0, 40.0])), folder.path());
     let stood = stand(&mut app, &area);
     let standing =
         |app: &App, node: &str| scenery::instances_of(app.world(), stood, |origin| origin == node);
-    let kept = (standing(&app, "/0"), standing(&app, "/1"));
+    let kept = (standing(&app, "/1"), standing(&app, "/2"));
     let copies = scenery::arena_copies(app.world(), stood);
     let blades = scenery::grass_blades(app.world(), stood);
     assert_eq!(scenery::arena_props(app.world(), stood), 4);
 
     let edited_folder = tempfile::tempdir().expect("a scratch folder");
-    let mut edited_scene = tufts(&[8.0, 9.0, 100.0]);
+    let mut edited_scene = tufts(&[100.0, 8.0, 9.0]);
     if let serde_json::Value::Array(nodes) = &mut edited_scene {
         nodes.push(
             json!({ "type": "prop", "prop": path("prop", "stone"), "at": { "x": 60.0, "y": 8.0 } }),
@@ -340,7 +406,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     assert_eq!(
         (
             scenery::arena_props(app.world(), stood),
-            standing(&app, "/2").len(),
+            standing(&app, "/0").len(),
             standing(&app, "/3").len(),
         ),
         (4, 1, 1),
@@ -348,7 +414,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     );
     assert_eq!(
         (
-            (standing(&app, "/0"), standing(&app, "/1")),
+            (standing(&app, "/1"), standing(&app, "/2")),
             scenery::arena_copies(app.world(), stood),
             scenery::grass_blades(app.world(), stood),
         ),
@@ -358,8 +424,8 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
 
     let lit_folder = tempfile::tempdir().expect("a scratch folder");
     let (content, lit) = picture(
-        field(tufts(&[8.0, 9.0, 100.0])).edit("area", "field", |row| {
-            row["lighting"]["moist_scatter"] = json!(0.9);
+        field(tufts(&[8.0, 9.0, 100.0])).edit("lighting", "field", |row| {
+            row["moist_scatter"] = json!(0.9);
         }),
         lit_folder.path(),
     );
@@ -372,10 +438,9 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
 
     let strewn = |shed: bool| {
         let mut scene = vec![json!({
-            "type": "scatter",
-            "props": [path("prop", "tuft")],
-            "region": { "x": 56.0, "y": -0.5, "w": 16.0, "h": 16.0 },
-            "per_square_meter": 0.5,
+            "type": "strewn",
+            "strew": { "props": [path("prop", "tuft")], "per_square_meter": 0.5 },
+            "outline": testkit::box_border([56.0, -0.5, 16.0, 16.0]),
             "seed": 3,
         })];
         if shed {
@@ -420,6 +485,34 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         "a scenery that goes lets go of all it held, and stands again as it stood"
     );
     clear(&mut app, again, &bare);
+
+    let house = json!([{
+        "type": "building",
+        "style": path("building_style", "house"),
+        "at": { "x": 24.0, "y": 4.0 },
+        "storeys": [{
+            "rooms": [{ "outline": [[0, 0], [32, 0], [32, 12], [0, 12]] }],
+            "openings": [{ "prop": path("prop", "door"), "side": 0, "along": 28 }],
+        }],
+    }]);
+    let unbuilt_folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, unbuilt) = client(housed(json!([])), unbuilt_folder.path());
+    let stood = stand(&mut app, &unbuilt);
+    let built_folder = tempfile::tempdir().expect("a scratch folder");
+    let (content, built) = picture(housed(house.clone()), built_folder.path());
+    assert_eq!(restand(&mut app, stood, &content, &built), Restood::Stood);
+    settle(&mut app, |app| {
+        !scenery::standing(app.world_mut()) && !world::readying(app.world_mut())
+    });
+    let laid = scenery::instances_of(app.world(), stood, |origin| origin == "/0").len();
+    let whole_folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, whole) = client(housed(house), whole_folder.path());
+    let stood = stand(&mut app, &whole);
+    assert_eq!(
+        laid,
+        scenery::instances_of(app.world(), stood, |origin| origin == "/0").len(),
+        "a house laid stands as whole as one that stood from the start"
+    );
 }
 
 /// Props seen from afar thin out with distance as the view shows them, down to none where one
@@ -435,10 +528,9 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
     })];
     for &off in BANDS.iter().chain([&TOO_FAR]) {
         scene.push(json!({
-            "type": "scatter",
-            "props": [path("prop", "shrub")],
-            "region": { "x": EYE.x + off, "y": 0.0, "w": BAND_WIDTH, "h": BAND_DEPTH },
-            "per_square_meter": SHRUBS_PER_SQUARE_METER,
+            "type": "strewn",
+            "strew": { "props": [path("prop", "shrub")], "per_square_meter": SHRUBS_PER_SQUARE_METER },
+            "outline": testkit::box_border([EYE.x + off, 0.0, BAND_WIDTH, BAND_DEPTH]),
             "seed": 5,
         }));
     }
@@ -521,10 +613,9 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
             "field",
             &Map::open(2048, 64),
             json!([{
-                "type": "scatter",
-                "props": [path("prop", "pine")],
-                "region": { "x": WOOD, "y": 0.0, "w": WOOD_WIDTH, "h": WOOD_DEPTH },
-                "per_square_meter": TREES_PER_SQUARE_METER,
+                "type": "strewn",
+                "strew": { "props": [path("prop", "pine")], "per_square_meter": TREES_PER_SQUARE_METER },
+                "outline": testkit::box_border([WOOD, 0.0, WOOD_WIDTH, WOOD_DEPTH]),
                 "seed": 3,
             }]),
         )
@@ -609,10 +700,9 @@ fn the_far_field_out_of_a_view_stands_ahead_of_it() {
             "field",
             &Map::open(2048, 64),
             json!([{
-                "type": "scatter",
-                "props": [path("prop", "pine")],
-                "region": { "x": 1200.0, "y": 0.0, "w": 256.0, "h": 63.0 },
-                "per_square_meter": 0.02,
+                "type": "strewn",
+                "strew": { "props": [path("prop", "pine")], "per_square_meter": 0.02 },
+                "outline": testkit::box_border([1200.0, 0.0, 256.0, 63.0]),
                 "seed": 3,
             }]),
         )

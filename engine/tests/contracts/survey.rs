@@ -4,7 +4,7 @@ use std::sync::Arc;
 use bevy::color::LinearRgba;
 use bevy::math::Vec2;
 use engine::core::content::Content;
-use engine::core::ground::{GroundSize, Heightfield, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use engine::core::units::{MeterSize, Meters};
 use engine::systems::area::prop::PropDef;
@@ -19,7 +19,7 @@ use testkit::{Declared, Game, HEIGHTS, Map, path};
 const DETAIL: MapDetail = MapDetail(8.0);
 
 #[test]
-fn a_map_draws_each_terrain_the_water_and_every_prop_from_its_plan_where_they_lie() {
+fn a_map_draws_each_terrain_the_liquid_and_every_prop_from_its_plan_where_they_lie() {
     let content = field(160.0);
     let survey = survey_of(&content, &hut_plans(&content));
     let square = |column| {
@@ -183,7 +183,7 @@ fn field_game(hut_at: f32) -> Game {
         width: 192,
         height: 128,
     };
-    let pond = WaterSurface::from_fn(size, HEIGHTS, |column, row| {
+    let pond = LiquidSurface::from_fn(size, HEIGHTS, |column, row| {
         let at = Vec2::new(column as f32, row as f32) / 2.0;
         Meters(if at.distance(Vec2::new(32.0, 32.0)) < 12.0 {
             1.0
@@ -198,7 +198,7 @@ fn field_game(hut_at: f32) -> Game {
             &Map::of(&rows),
             json!([{ "type": "prop", "prop": path("prop", "hut"), "at": { "x": hut_at, "y": 32.0 } }]),
         )
-        .water("field", &pond)
+        .liquid("field", &pond)
         .hero("field", 1.0, 1.0)
         .edit_settings(|settings| settings["map_detail"] = json!(DETAIL.0))
 }

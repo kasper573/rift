@@ -9,7 +9,7 @@ use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Field, LandDef};
+use super::{Field, SeededLand};
 use crate::core::math::{Rng, smoothstep};
 use crate::core::units::{Celsius, Meters};
 
@@ -112,7 +112,7 @@ impl Raised {
 }
 
 /// Raises `design`'s wonders on `land`, each where the land stands over `sea_level`.
-pub(super) fn raise(land: &mut Field, design: &LandDef, sea_level: f64) -> Raised {
+pub(super) fn raise(land: &mut Field, design: &SeededLand, sea_level: f64) -> Raised {
     let land_area = land
         .values
         .iter()

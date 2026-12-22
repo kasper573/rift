@@ -17,7 +17,7 @@ use bevy::tasks::Task;
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
-use engine::core::ground::{Heightfield, PaintMap, WaterMap, WaterSurface};
+use engine::core::ground::LiquidSurface;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
 use engine::core::render::video::VideoPreferences;
@@ -30,6 +30,7 @@ use engine::core::render::world::plumb::Plumb;
 use engine::core::render::world::rig_clip;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::{CameraFocus, Look, RenderOrigin, WorldPlace, camera};
+use engine::core::units::StoreyPos;
 use engine::core::units::{HourOfDay, Meters, Seconds};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::layering::{self, HandHold, Layering};
@@ -45,9 +46,10 @@ use engine::systems::area::scenery::ShapedGround;
 use engine::systems::area::scenery::{self, Eyes, ShowsProp, Sight};
 use engine::systems::area::sky;
 use engine::systems::area::sky::Sky;
-use engine::systems::area::{Area, Picture, Weather};
+use engine::systems::area::{Area, Picture, PlayedGround, Weather};
+use engine::systems::area::{TerrainDef, TerrainId};
 use engine::systems::item::{PropHold, Steady};
-use engine::systems::water::{WaterDef, WaterId};
+use engine::systems::liquid::{LiquidDef, LiquidId};
 use ui::egui;
 
 use super::camera::{OrbitCamera, view_from};
@@ -56,6 +58,8 @@ use super::render_sync::{StagePick, StandingScene};
 use crate::app::Editor;
 use crate::tabs::EditorTab;
 use crate::views::area::camera::LENS;
+use engine::core::render::world::gpu::arena::Housed;
+use engine::core::render::world::gpu::clearing::{Clearing, ClearingAim};
 
 const FIRST_LAYER: usize = 400;
 
@@ -77,7 +81,7 @@ pub struct Request {
     pub content: Content,
     /// The terrain as a brush stroke is shaping it, shown in place of the picture's.
     pub stroke: Option<StrokeTerrain>,
-    /// Whether the ground is shown without its water.
+    /// Whether the ground is shown without its liquid.
     pub bare_bed: bool,
     pub ghost: Option<Ghost>,
     pub cast: Arc<[StandingActor]>,
@@ -87,18 +91,21 @@ pub struct Request {
     pub outlines: [OutlineSet; 2],
     /// The pixel of the picture the pointer is over, none while it is off it.
     pub pointer: Option<UVec2>,
+    /// The storey of a building the view is inside of: what lies over it is lifted off the
+    /// picture.
+    pub lifted: Option<Housed>,
 }
 
-/// A terrain mid-stroke, numbered so it is laid again only when the stroke moves on.
+/// The ground a stroke shapes as it is played, numbered so it is laid again only when the stroke
+/// moves on.
 #[derive(Clone)]
 pub struct StrokeTerrain {
     pub revision: u64,
-    pub heights: Arc<Heightfield>,
-    pub paint: Arc<PaintMap>,
-    pub water: Arc<WaterSurface>,
-    pub water_map: Arc<WaterMap>,
-    /// The files of the waters the water map names, by their place in it.
-    pub waters: Vec<String>,
+    pub ground: Arc<PlayedGround>,
+    /// The files of the terrains the paint names, by their place in it.
+    pub terrains: Vec<String>,
+    /// The files of the liquids the liquid map names, by their place in it.
+    pub liquids: Vec<String>,
 }
 
 /// A model shown where nothing of the scene stands: a prop following the pointer before it is
@@ -226,10 +233,10 @@ struct RenderedView {
     size: [u32; 2],
     rendered: OrbitCamera,
     scene: StandingScene,
-    /// The stroke whose terrain is laid, and whether it is laid bare of water.
+    /// The stroke whose terrain is laid, and whether it is laid bare of liquid.
     shaped: (Option<u64>, bool),
     /// The stroke whose terrain's top tiles are being read before it is laid.
-    reading_tops: Option<(u64, Task<()>)>,
+    reading_tops: Option<(StrokeTerrain, Task<()>)>,
     ghost: Option<(PropId, Entity)>,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
@@ -247,6 +254,18 @@ impl Viewports {
     /// Whether any view shows the world this frame.
     pub fn showing(&self) -> bool {
         !self.shown.is_empty()
+    }
+
+    /// Whether every view drawn this frame shows all its scenery's sight does.
+    pub fn show_whole(&self, world: &World) -> bool {
+        self.shown
+            .values()
+            .filter(|view| {
+                world
+                    .get::<Camera>(view.camera)
+                    .is_some_and(|camera| camera.is_active)
+            })
+            .all(|view| view.scene.shows(world))
     }
 
     /// What the world last found under the pointer in the view `key`'s picture.
@@ -310,7 +329,9 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             viewport.scene.unsee(world);
         }
     }
+    let mut lifting = None;
     for request in requests {
+        let made = !viewports.shown.contains_key(&request.key);
         let viewport = viewports
             .shown
             .entry(request.key.clone())
@@ -321,8 +342,30 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 viewports.layers.push(layer);
                 RenderedView::spawn(world, layer, request.size)
             });
+        // The frame that first draws a view makes all the view is drawn through, and the frame
+        // that first draws a scene all the scene is drawn with: a view made this frame stands
+        // its scene from the next, so that no one frame makes both.
+        if made {
+            continue;
+        }
+        if let Some(inside) = request.lifted {
+            // Aimed at the eye itself, so that nothing stands in the way of it to clear.
+            lifting = Some(ClearingAim {
+                camera: viewport.camera,
+                target: request.transform.translation,
+                span: Vec3::ZERO,
+                girth: 0.0,
+                everything: false,
+                inside,
+                step: 1.0,
+                radius: Meters(0.0),
+            });
+        }
         viewport.draw(world, request);
     }
+    world
+        .resource_mut::<Clearing>()
+        .set_if_neq(Clearing(lifting));
     hang_props(world);
     run_layers(world);
 }
@@ -479,51 +522,68 @@ impl RenderedView {
     }
 
     /// Lays the terrain as the stroke shapes it, once per step of the stroke, and without its
-    /// water while the bare bed is asked for.
+    /// liquid while the bare bed is asked for.
     fn shape(&mut self, world: &mut World, request: &Request) {
         let Some(area) = self.scene.area().cloned() else {
             return;
         };
-        let shaped = (
+        if request.stroke.is_none() {
+            // What a read under way reads is of a stroke no longer shown, which another stroke
+            // must never be shown as.
+            self.reading_tops = None;
+        }
+        let asked = (
             request.stroke.as_ref().map(|stroke| stroke.revision),
             request.bare_bed,
         );
-        if self.shaped == shaped {
+        if self.shaped == asked {
             return;
         }
         let stroked = match &request.stroke {
-            Some(stroke) if !self.tops_read(world.resource::<Work>(), stroke) => return,
-            Some(stroke) => {
-                let listed: Option<Vec<WaterId>> = stroke
-                    .waters
-                    .iter()
-                    .map(|water| request.content.by_path::<WaterDef>(water))
-                    .collect();
-                // A stroke naming a water the game no longer holds is laid once it does.
-                let Some(listed) = listed else {
+            Some(latest) => {
+                let Some(stroke) = self.read_stroke(world.resource::<Work>(), latest) else {
                     return;
                 };
-                Some((stroke, listed))
+                let terrains: Option<Vec<TerrainId>> = stroke
+                    .terrains
+                    .iter()
+                    .map(|terrain| request.content.by_path::<TerrainDef>(terrain))
+                    .collect();
+                let liquids: Option<Vec<LiquidId>> = stroke
+                    .liquids
+                    .iter()
+                    .map(|liquid| request.content.by_path::<LiquidDef>(liquid))
+                    .collect();
+                // A stroke naming a terrain or a liquid the game no longer holds is laid once
+                // it does.
+                let (Some(terrains), Some(liquids)) = (terrains, liquids) else {
+                    return;
+                };
+                Some((stroke, (terrains, liquids)))
             }
+            // Until the scene stands the picture asked for, it goes on showing the ground last
+            // laid on it: the one it stands may be older than the stroke's that the picture
+            // holds.
+            None if !Arc::ptr_eq(&area, &request.picture.area) => return,
             None => None,
         };
+        let shaped = (
+            stroked.as_ref().map(|(stroke, _)| stroke.revision),
+            request.bare_bed,
+        );
         self.shaped = shaped;
         let ground = match &stroked {
-            Some((stroke, listed)) => ShapedGround {
-                heights: &stroke.heights,
-                paint: &stroke.paint,
-                water: &stroke.water,
-                water_map: &stroke.water_map,
-                waters: listed,
-            },
+            Some((stroke, (terrains, liquids))) => {
+                ShapedGround::played(&stroke.ground, (terrains, liquids))
+            }
             None => ShapedGround::of(&area),
         };
-        let dry = WaterSurface::dry(area.heights.size(), area.water.relief());
+        let dry = LiquidSurface::dry(area.heights.size(), area.liquid.relief());
         self.scene.lay_ground(
             world,
             if request.bare_bed {
                 ShapedGround {
-                    water: &dry,
+                    liquid: &dry,
                     ..ground
                 }
             } else {
@@ -532,39 +592,42 @@ impl RenderedView {
         );
     }
 
-    /// Whether the top tiles of `stroke`'s grounds are in memory, so a read of them on a frame
-    /// works nothing out: set reading on the view's task threads where they aren't, the terrain
-    /// laid before standing until they are, as the game reads an area's before it shows it.
-    fn tops_read(&mut self, work: &Work, stroke: &StrokeTerrain) -> bool {
-        let read = stroke.heights.top_read()
-            && stroke.paint.top_read()
-            && stroke.water.top_read()
-            && stroke.water_map.top_read();
-        if read {
+    /// The latest of the stroke's grounds whose top tiles are in memory, so a read of them on a
+    /// frame works nothing out: `stroke`'s once they are, else the one whose tops were read last
+    /// while `stroke`'s are read on the view's task threads, as the game reads an area's before
+    /// it shows it. A read under way is let finish however far the stroke has gone since, so the
+    /// view shows each ground its reads reach.
+    fn read_stroke(&mut self, work: &Work, stroke: &StrokeTerrain) -> Option<StrokeTerrain> {
+        if tops_read(&stroke.ground) {
             self.reading_tops = None;
-            return true;
+            return Some(stroke.clone());
         }
-        if let Some((revision, reading)) = &self.reading_tops
-            && *revision == stroke.revision
+        if self
+            .reading_tops
+            .as_ref()
+            .is_some_and(|(_, reading)| !reading.is_finished())
         {
-            // A read that ended without them, as one of a file that doesn't load, lets the
-            // terrain be laid all the same.
-            return reading.is_finished();
+            return None;
         }
-        let grounds = stroke.clone();
-        let reading = work.spawn(&READING_TOPS, async move {
-            let read = [
-                grounds.heights.read_top(),
-                grounds.paint.read_top(),
-                grounds.water.read_top(),
-                grounds.water_map.read_top(),
-            ];
-            for problem in read.into_iter().filter_map(Result::err) {
-                warn!("the ground being edited doesn't load: {problem}");
-            }
-        });
-        self.reading_tops = Some((stroke.revision, reading));
-        false
+        // A read that ended without them, as one of a file that doesn't load, lets its ground be
+        // laid all the same.
+        let read = self.reading_tops.take().map(|(read, _)| read);
+        if read.as_ref().map(|read| read.revision) != Some(stroke.revision) {
+            let grounds = stroke.ground.clone();
+            let reading = work.spawn(&READING_TOPS, async move {
+                let read = [
+                    grounds.heights.read_top(),
+                    grounds.paint.read_top(),
+                    grounds.liquid.read_top(),
+                    grounds.liquid_map.read_top(),
+                ];
+                for problem in read.into_iter().filter_map(Result::err) {
+                    warn!("the ground being edited doesn't load: {problem}");
+                }
+            });
+            self.reading_tops = Some((stroke.clone(), reading));
+        }
+        read
     }
 
     /// Keeps the ghost of what is being placed under the pointer.
@@ -718,6 +781,7 @@ fn sound(world: &mut World, area: &Area, cast: &[StandingActor]) {
     for standing in cast {
         let crossed: Vec<&Cue> = standing.crossed.iter().collect();
         let at = standing.place.at;
+        let at = StoreyPos::ground(at);
         let (sounds, _) = render::cue_sounds(&crossed, None, Some(area), at);
         for sound in sounds {
             playback::play(
@@ -915,4 +979,12 @@ fn render_target(
         .resource_mut::<EguiUserTextures>()
         .add_image(EguiTextureHandle::Strong(image.clone()));
     (image, texture)
+}
+
+/// Whether the top tiles of each of `ground`'s grids are in memory.
+fn tops_read(ground: &PlayedGround) -> bool {
+    ground.heights.top_read()
+        && ground.paint.top_read()
+        && ground.liquid.top_read()
+        && ground.liquid_map.top_read()
 }

@@ -216,10 +216,7 @@ fn a_character_that_left_is_read_from_memory_until_the_store_has_it() {
 fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_became_of_it() {
     let before = game(Some(&Map::open(9, 9))).load();
     let forest = id::<AreaDef>(&before, "forest");
-    let stood = Place {
-        area: forest,
-        at: Pos::new(6.0, 4.0),
-    };
+    let stood = Place::ground(forest, Pos::new(6.0, 4.0));
     let token = ItemStack::new(id::<ItemDef>(&before, "token"), 3);
     let plank = |count| ItemStack::new(id::<ItemDef>(&before, "plank"), count);
     let wren = SavedCharacter {

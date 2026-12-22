@@ -45,10 +45,12 @@ use crate::core::script::{
 };
 use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::core::vfx::{SiteKind, VfxId, check_played};
 use crate::systems::actor::skeleton::{Declared, MoveName};
-use crate::systems::area::AreaTag;
+use crate::systems::area::sky::SkyOver;
+use crate::systems::area::{self, AreaTag, ReachEnd};
 use crate::systems::class::{self, NodeKey, SkillPoints, SkillTree};
 use crate::systems::combat::Regard;
 use crate::systems::crafting::{self, RecipeKey};
@@ -60,7 +62,8 @@ use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement;
 use crate::systems::npc::{Npc, NpcDef};
-use crate::systems::roster::{Among, TickRoster};
+use crate::systems::reach;
+use crate::systems::roster::{Among, Listed, TickRoster};
 use crate::systems::stat::{self, StatKind};
 use crate::systems::status::Attempt;
 use crate::systems::status::aspect::{Activated, Cast, Deactivated, Dealt, Interval, Struck};
@@ -144,8 +147,8 @@ messages! {
         step_off,
         /// What the dismiss key does while aiming where to step off a mount.
         stay_aboard,
-        /// The prompt shown while aiming where to launch a mount on water.
-        pick_water,
+        /// The prompt shown while aiming where to launch a mount on liquid.
+        pick_liquid,
         /// What the click does while aiming where to launch a mount.
         launch,
         /// What the dismiss key does while aiming a skill at a spot.
@@ -1293,6 +1296,7 @@ pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
             let mut inside: Vec<(Entity, Meters)> = roster
                 .near(Among::Anyone, footprint.at, footprint.reach())
                 .filter(|listed| listed.area == area && footprint.contains(listed.at))
+                .filter(|listed| lands_on(world, caster, &footprint, listed))
                 .filter(|listed| casting::fits(world, caster, listed.entity, target))
                 .map(|listed| (listed.entity, listed.at.distance(anchor)))
                 .collect();
@@ -1306,18 +1310,36 @@ pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
     }
 }
 
+/// Whether an area `caster` laid as `footprint` lands on `listed`, who stands within its
+/// outline: no farther from where it is laid, on its caster's storey, than it reaches, a
+/// storey's height counted, and along a clear line from its caster.
+fn lands_on(world: &World, caster: Entity, footprint: &PlacedShape, listed: &Listed) -> bool {
+    let (Some(from), Some(area)) = (reach::end(world, caster), area::of(world, caster)) else {
+        return false;
+    };
+    if area.storeys.is_empty() {
+        return true;
+    }
+    let laid = StoreyPos::new(footprint.at, from.at.storey);
+    let there = ReachEnd {
+        at: listed.stands(),
+        over: movement::top_of(world, listed.entity),
+    };
+    area.apart(laid, there.at) <= footprint.reach() && area.sees(from, there, SkyOver::of(world))
+}
+
 /// The ground a cast covers, laid as its targeting lays it toward the aimed point.
 pub fn footprint(world: &World, cx: &FlowCx, skill: SkillId) -> Option<PlacedShape> {
     laid(world, cx, skill).map(|(footprint, _)| footprint)
 }
 
-pub fn aimed_point(world: &World, cx: &FlowCx, skill: SkillId) -> Option<Pos<Meters>> {
+pub fn aimed_point(world: &World, cx: &FlowCx, skill: SkillId) -> Option<StoreyPos> {
     let caster = cx.subject?;
     match skill.get(world.resource::<Content>()).target {
-        Targeting::Caster => movement::position(world, caster),
-        Targeting::Single { .. } => movement::position(world, used_target(world, cx)?),
+        Targeting::Caster => movement::standing(world, caster),
+        Targeting::Single { .. } => movement::standing(world, used_target(world, cx)?),
         Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot { .. } => {
-            cx.event.get(USED_POINT)?.as_point()
+            cx.event.get(USED_POINT)?.as_place()
         }
     }
 }
@@ -1328,7 +1350,7 @@ fn laid(world: &World, cx: &FlowCx, skill: SkillId) -> Option<(PlacedShape, Pos<
     let def = skill.get(world.resource::<Content>());
     let shape = def.shape_at(used_rank(cx))?;
     let from = movement::position(world, caster)?;
-    let point = aimed_point(world, cx, skill).unwrap_or(from);
+    let point = aimed_point(world, cx, skill).map_or(from, |point| point.pos);
     Some((
         def.target.place(shape, from, point),
         def.target.anchor(from, point),

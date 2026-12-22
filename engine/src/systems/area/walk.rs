@@ -1,5 +1,5 @@
 //! Where an area's bodies go: a field for each way of going (the ground and the air, each for
-//! everyone and for the wild, and the water deep enough for each draught), built a chunk at a time
+//! everyone and for the wild, and the liquid deep enough for each draught), built a chunk at a time
 //! from the area's ground and what stands on it, when a question first reaches the chunk. An area
 //! as wide as a continent costs what was asked of it lately, and what someone holds of it.
 
@@ -15,14 +15,16 @@ use super::{Area, Obstacle};
 use crate::core::aged::{Aged, AgedHold};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
-use crate::core::ground::TILE_SIDE;
-use crate::core::math::{Pos, Rect, Rng, Size};
-use crate::core::units::{Bytes, CellPos, GridSize, GroundCell, MeterPos, MeterSize, Meters};
+use crate::core::ground::{TILE_SIDE, TileKey, UpperFloor};
+use crate::core::math::{Offset, Pos, Rect, Rng, Size};
+use crate::core::units::{
+    Bytes, CellPos, Degrees, GridSize, GroundCell, MeterPos, MeterSize, Meters, Storey,
+};
+use crate::systems::liquid::Footing;
 use crate::systems::movement::field::{
     BlockedOutline, CELL, WALK_FIELD_AGES, WalkBlocking, WalkChunk, WalkChunkAt, WalkChunkSource,
-    WalkField, WalkFieldReach,
+    WalkDeck, WalkField, WalkFieldReach,
 };
-use crate::systems::spawner::SpawnSurface;
 
 /// What a terrain is underfoot: whether actors walk on it, and what a step on it sounds like.
 #[derive(Clone, Debug)]
@@ -35,21 +37,25 @@ pub struct Underfoot {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum WalkLayer {
     /// The ground: it blocks where it is painted mostly with a terrain that blocks, where it is
-    /// steeper than the area's `max_slope`, where its water is too deep to wade and under every
+    /// steeper than the area's `max_slope`, where its liquid is too deep to wade and under every
     /// prop's footprint, an object's look standing as a prop does. A safe zone keeps the wild
     /// out of it.
     Ground { wild: bool },
     /// The air, which knows only the area's edge and, for the wild, the safe zones.
     Air { wild: bool },
-    /// The water at least as deep as the draught at this place among the area's, whatever lies
+    /// The liquid at least as deep as the draught at this place among the area's, whatever lies
     /// under it, less every prop's footprint.
-    Water { draught: usize },
+    Liquid { draught: usize },
+    /// The floors of a storey over the ground, less its walls, the wells in its floors, the
+    /// steps that rise from it and the footprint of every prop that stands on it. Nobody walks
+    /// off the edge of a floor, and a safe zone keeps the wild out of it.
+    Upper { storey: Storey, wild: bool },
 }
 
 /// The fields of an area, as far as they were asked about lately.
 pub struct WalkFields {
     chunks: Arc<Aged<(WalkLayer, WalkChunkAt), WalkChunk>>,
-    /// The water each floating field is laid over, at the shallowest.
+    /// The liquid each floating field is laid over, at the shallowest.
     draughts: Vec<Meters>,
 }
 
@@ -260,13 +266,17 @@ impl<'a> AreaWalk<'a> {
         let near = near(self.area, at);
         let zoned = || {
             self.area
-                .safe_zones
+                .safe
                 .iter()
-                .any(|zone| zone.intersects(&near))
+                .any(|ground| ground.bounds.intersects(&near))
         };
         match self.layer {
             WalkLayer::Ground { wild: true } if !zoned() => WalkLayer::Ground { wild: false },
             WalkLayer::Air { wild: true } if !zoned() => WalkLayer::Air { wild: false },
+            WalkLayer::Upper { storey, wild: true } if !zoned() => WalkLayer::Upper {
+                storey,
+                wild: false,
+            },
             layer => layer,
         }
     }
@@ -291,6 +301,12 @@ impl WalkReach {
     pub fn touches(&self, walk: &AreaWalk, bounds: Rect<Meters>) -> bool {
         self.0.touches(&walk.field(), bounds)
     }
+
+    /// Which lattice points of the chunk at `at` the walk was found to lead to, as
+    /// [`AreaWalk::clear_points`] lays them out.
+    pub fn points(&self, walk: &AreaWalk, at: WalkChunkAt) -> Vec<bool> {
+        self.0.points(&walk.field(), at)
+    }
 }
 
 /// What a check asks of an area's ground.
@@ -300,8 +316,8 @@ pub enum WalkQuestion {
     Walkable(Pos<Meters>),
     /// Whether some ground within the bounds is walked: by the wild, or by everyone.
     Covers { bounds: Rect<Meters>, wild: bool },
-    /// Whether water stands somewhere within the bounds, clear of every prop. Asked only of an
-    /// area that spawns on water.
+    /// Whether liquid stands somewhere within the bounds, clear of every prop. Asked only of an
+    /// area that spawns on liquid.
     Wet(Rect<Meters>),
 }
 
@@ -323,40 +339,39 @@ pub(super) fn answer(area: &Area, questions: &[WalkQuestion]) -> Vec<bool> {
             WalkQuestion::Walkable(at) => area.walk().walkable(at),
             WalkQuestion::Covers { bounds, wild } => area.walk_for(wild, false).covers(bounds),
             WalkQuestion::Wet(bounds) => area
-                .standing_water()
-                .is_some_and(|water| water.covers(bounds)),
+                .standing_liquid()
+                .is_some_and(|liquid| liquid.covers(bounds)),
         })
         .collect()
 }
 
-/// The least water there is: any at all. What an area spawns on water lies wherever it stands.
-pub(super) const ANY_WATER: Meters = Meters(0.0);
+/// The least liquid there is: any at all. What an area spawns on liquid lies wherever it stands.
+pub(super) const ANY_LIQUID: Meters = Meters(0.0);
 
-/// The draughts `area_modules` and the game's mounts have an area keep a field of water for, the
-/// shallowest first: every mount's, and any water at all where something is spawned on it.
+/// The draughts `area_modules` and the game's mounts have an area keep a field of liquid for, the
+/// shallowest first: every mount's, and any liquid at all where something is spawned on it.
 pub(super) fn draughts(content: &Content, area_modules: &[super::Flattened]) -> Vec<Meters> {
     let mut draughts = crate::systems::mount::draughts(content);
-    let spawns_afloat = area_modules.iter().any(|placed| {
-        matches!(
-            &placed.module,
-            super::AreaModule::Spawner(spawner) if spawner.on == SpawnSurface::Water
-        )
+    let spawns_afloat = area_modules.iter().any(|placed| match &placed.module {
+        super::AreaModule::Spawner(spawner) => spawner.afloat(content),
+        super::AreaModule::Population(lives) => lives.population().get(content).afloat(),
+        _ => false,
     });
-    if spawns_afloat && !draughts.contains(&ANY_WATER) {
-        draughts.insert(0, ANY_WATER);
+    if spawns_afloat && !draughts.contains(&ANY_LIQUID) {
+        draughts.insert(0, ANY_LIQUID);
     }
     draughts
 }
 
-/// The field whatever draws `draught` of water floats on in `area`: none for a draught the area
+/// The field whatever draws `draught` of liquid floats on in `area`: none for a draught the area
 /// keeps no field for.
-pub(super) fn water(area: &Area, draught: Meters) -> Option<AreaWalk<'_>> {
+pub(super) fn liquid(area: &Area, draught: Meters) -> Option<AreaWalk<'_>> {
     let place = area
         .fields
         .draughts
         .iter()
         .position(|held| *held == draught)?;
-    Some(AreaWalk::of(area, WalkLayer::Water { draught: place }))
+    Some(AreaWalk::of(area, WalkLayer::Liquid { draught: place }))
 }
 
 /// What each of `terrains` is underfoot, by its index in the area.
@@ -408,42 +423,155 @@ fn near(area: &Area, at: WalkChunkAt) -> Rect<Meters> {
 fn blocking(area: &Area, layer: WalkLayer, at: WalkChunkAt) -> WalkBlocking {
     let near = near(area, at);
     let bounds = area.size.bounds();
-    let zones = || {
-        area.safe_zones
+    let safe = || {
+        area.safe
             .iter()
-            .filter(|zone| zone.intersects(&near))
-            .copied()
+            .filter(|ground| ground.bounds.intersects(&near))
+            .map(|ground| BlockedOutline::new(ground.outline.clone()))
     };
-    let (mut patches, outlines) = match layer {
+    let (patches, mut outlines) = match layer {
         WalkLayer::Air { .. } => (Vec::new(), Vec::new()),
-        WalkLayer::Ground { .. } => (unwalked(area, near), taken_within(area, near)),
-        WalkLayer::Water { draught } => (
-            shallow(area, near, area.fields.draughts[draught]),
-            taken_within(area, near),
+        WalkLayer::Ground { .. } => (
+            unwalked(area, near),
+            taken_within(area, near, Storey::GROUND),
         ),
+        WalkLayer::Liquid { draught } => (
+            shallow(area, near, area.fields.draughts[draught]),
+            taken_within(area, near, Storey::GROUND),
+        ),
+        WalkLayer::Upper { storey, .. } => (Vec::new(), taken_within(area, near, storey)),
     };
     if matches!(
         layer,
-        WalkLayer::Ground { wild: true } | WalkLayer::Air { wild: true }
+        WalkLayer::Ground { wild: true }
+            | WalkLayer::Air { wild: true }
+            | WalkLayer::Upper { wild: true, .. }
     ) {
-        patches.extend(zones());
+        outlines.extend(safe());
     }
+    let decks = match layer {
+        WalkLayer::Ground { .. } => area
+            .stood_on
+            .decks_within(near)
+            .map(|(index, deck)| WalkDeck::new(deck.outline.clone(), area.rails_of(index).to_vec()))
+            .collect(),
+        WalkLayer::Air { .. } | WalkLayer::Liquid { .. } | WalkLayer::Upper { .. } => Vec::new(),
+    };
+    let (floors, rails) = match layer {
+        WalkLayer::Upper { storey, .. } => {
+            let laid: Vec<(usize, &UpperFloor)> = area
+                .stood_on
+                .floors_among(near)
+                .filter(|(_, floor)| floor.storey == storey)
+                .collect();
+            (
+                Some(
+                    laid.iter()
+                        .map(|(_, floor)| BlockedOutline::new(floor.outline.clone()))
+                        .collect(),
+                ),
+                laid.iter()
+                    .flat_map(|(index, _)| area.storeys.rails_of(*index).iter().copied())
+                    .collect(),
+            )
+        }
+        _ => (None, Vec::new()),
+    };
     WalkBlocking {
         bounds: (!bounds.contains_rect(&near)).then_some(bounds),
         patches,
         outlines,
+        decks,
+        floors,
+        rails,
     }
 }
 
-/// The outlines of the ground the props standing within `reach` take up: those placed and
-/// scattered, and those the terrains' stands grow there.
-fn taken_within(area: &Area, reach: Rect<Meters>) -> Vec<BlockedOutline> {
+/// The stretches of the edge of the deck at `deck` among those `area` lays that no body
+/// crosses: wherever what lies beside the deck lies more than a step higher or lower than it,
+/// or is ground nobody walks.
+pub(super) fn rails(area: &Area, deck: usize) -> Vec<[Pos<Meters>; 2]> {
+    let Some(laid) = area.stood_on.decks().nth(deck) else {
+        return Vec::new();
+    };
+    let spacing = TileKey::spacing(0).0;
+    let step = spacing * f64::from(area.max_slope.0).to_radians().tan();
+    let bounds = area.size.bounds();
+    let count = laid.outline.len();
+    let turns: f64 = (0..count)
+        .map(|at| {
+            laid.outline[at]
+                .to_vector()
+                .cross(laid.outline[(at + 1) % count].to_vector())
+        })
+        .sum();
+    let crossed = |on: Pos<Meters>, beside: Pos<Meters>| {
+        let height = laid.height_at(on).0;
+        match area.stood_on.deck_at(beside) {
+            Some((other, _)) if other == deck => true,
+            Some((_, other)) => (other.height_at(beside).0 - height).abs() <= step,
+            None => {
+                let stood = area
+                    .stood_on
+                    .under_decks(&area.heights, &area.liquid, beside)
+                    .0;
+                bounds.contains(beside)
+                    && (stood - height).abs() <= step
+                    && !unwalked_at(area, beside)
+            }
+        }
+    };
+    let mut rails: Vec<[Pos<Meters>; 2]> = Vec::new();
+    for at in 0..count {
+        let (from, to) = (laid.outline[at], laid.outline[(at + 1) % count]);
+        let run = from.distance_to(to);
+        if run <= 0.0 {
+            continue;
+        }
+        let way = (to - from) / run;
+        // Round to the left the outside of an edge lies to its right.
+        let out = Offset::new(way.y, -way.x) * turns.signum();
+        let steps = (run / CELL.0).ceil().max(1.0) as usize;
+        let mut open: Option<Pos<Meters>> = None;
+        for step in 0..steps {
+            let (start, end) = (
+                from + way * (run * step as f64 / steps as f64),
+                from + way * (run * (step + 1) as f64 / steps as f64),
+            );
+            let middle = start.lerp(end, 0.5);
+            if crossed(middle, middle + out * spacing) {
+                rails.extend(open.take().map(|began| [began, start]));
+            } else {
+                open.get_or_insert(start);
+            }
+        }
+        rails.extend(open.map(|began| [began, to]));
+    }
+    rails
+}
+
+/// The outlines within `reach` no body of `storey` stands within. On the ground's storey: the
+/// ground the props standing there take up, those placed and scattered and those the terrains'
+/// stands grow there, and the ground the walls of the area's scene stand on. On a storey over
+/// it: what the props placed on it take up, its walls, the wells in its floors and the steps
+/// that rise from it.
+fn taken_within(area: &Area, reach: Rect<Meters>, storey: Storey) -> Vec<BlockedOutline> {
+    let placed = area
+        .footprints_within(reach)
+        .into_iter()
+        .filter(|footprint| area.storey_of(&footprint.placed) == storey)
+        .map(|footprint| footprint.outline);
+    if !storey.is_ground() {
+        return placed
+            .chain(area.storeys.blocks_within(storey, reach).cloned())
+            .map(BlockedOutline::new)
+            .collect();
+    }
     let grown = SceneryChunk::within(area.size.bounds(), reach)
         .iter()
         .map(|chunk| area.grown_in(chunk));
-    area.footprints_within(reach)
-        .into_iter()
-        .map(|footprint| footprint.outline)
+    placed
+        .chain(area.blocks_within(reach).cloned())
         .chain(grown.flat_map(|grown| {
             let outlines = grown.iter().map(|grown| &grown.placed);
             outlines
@@ -468,18 +596,16 @@ fn cells_within(area: &Area, rect: Rect<Meters>) -> Option<(CellPos, GridSize)> 
 }
 
 /// The patches of ground within `rect` nobody walks: terrain that doesn't walk, ground steeper
-/// than the area allows, and ground under water too deep to wade.
+/// than the area allows, and ground under liquid too deep to wade or that nobody enters on foot.
+/// A liquid walked on as ground is carries anyone, whatever lies under it, and so does a deck.
 fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
     let Some((origin, dims)) = cells_within(area, rect) else {
         return Vec::new();
     };
-    // Ground nothing read yet is read from a file each of its water, paint and heights: on a
+    // Ground nothing read yet is read from a file each of its liquid, paint and heights: on a
     // core each, a chunk asked about for the first time waits for the slowest of them alone.
-    let (depths, (terrains, slopes)) = rayon::join(
-        || {
-            area.too_deep
-                .map(|too_deep| (too_deep, area.water.depths_in(&area.heights, origin, dims)))
-        },
+    let (liquids, (terrains, slopes)) = rayon::join(
+        || liquids_in(area, origin, dims),
         || {
             rayon::join(
                 || area.laid().dominant_in(origin, dims),
@@ -487,33 +613,124 @@ fn unwalked(area: &Area, rect: Rect<Meters>) -> Vec<Rect<Meters>> {
             )
         },
     );
-    let too_deep = |index: usize| {
-        depths
-            .as_ref()
-            .is_some_and(|(too_deep, depths)| depths[index] > *too_deep)
+    let cells = barred(area, liquids, terrains, slopes);
+    patches(origin, dims, &under_no_deck(area, origin, dims, cells))
+}
+
+/// Whether nobody walks the ground at `at`, as [`unwalked`] tells it. Read on the thread that
+/// asks: a deck's rails are worked out under a lock, and a rayon thread waiting on work it
+/// handed out takes up other work meanwhile, which may want the lock the thread itself holds.
+fn unwalked_at(area: &Area, at: Pos<Meters>) -> bool {
+    let Some((origin, dims)) = cells_within(area, Rect::new(at, Size::zero())) else {
+        return false;
     };
-    let cells: Vec<bool> = terrains
+    let cells = barred(
+        area,
+        liquids_in(area, origin, dims),
+        area.laid().dominant_in(origin, dims),
+        area.heights.steepest_in(origin, dims),
+    );
+    under_no_deck(area, origin, dims, cells).contains(&true)
+}
+
+type LiquidsIn = Option<(Vec<Meters>, Vec<u8>)>;
+
+fn liquids_in(area: &Area, origin: CellPos, dims: GridSize) -> LiquidsIn {
+    (!area.liquid.is_dry()).then(|| {
+        (
+            area.liquid.depths_in(&area.heights, origin, dims),
+            area.liquid_map.dominant_in(origin, dims),
+        )
+    })
+}
+
+fn barred(area: &Area, liquids: LiquidsIn, terrains: Vec<u8>, slopes: Vec<Degrees>) -> Vec<bool> {
+    let footing = |index: usize| {
+        let (depths, lying) = liquids.as_ref()?;
+        let depth = depths[index];
+        (depth.0 > 0.0).then(|| (area.afoot_in(lying[index]).footing, depth))
+    };
+    terrains
         .into_iter()
         .zip(slopes)
         .enumerate()
-        .map(|(index, (terrain, slope))| {
-            !area.underfoot_of(terrain).walkable || slope > area.max_slope || too_deep(index)
+        .map(|(index, (terrain, slope))| match footing(index) {
+            Some((Footing::Solid, _)) => false,
+            Some((footing, depth)) if footing.bars(depth) => true,
+            _ => !area.underfoot_of(terrain).walkable || slope > area.max_slope,
         })
-        .collect();
-    patches(origin, dims, &cells)
+        .collect()
 }
 
-/// The patches of ground within `rect` whose water stands shallower than `draught`, or not at
-/// all.
+/// `blocked`, the cells of the `size` from `origin` nobody walks, less those a deck lies over
+/// the middle of: what lies under a deck keeps nobody off it.
+fn under_no_deck(
+    area: &Area,
+    origin: CellPos,
+    size: GridSize,
+    mut blocked: Vec<bool>,
+) -> Vec<bool> {
+    let over = Rect::from_points([
+        origin.bounds().min(),
+        (origin + CellPos::new(size.width as i32 - 1, size.height as i32 - 1).to_vector())
+            .bounds()
+            .max(),
+    ]);
+    if area.stood_on.decks_within(over).next().is_none() {
+        return blocked;
+    }
+    let width = size.width as usize;
+    for (index, blocked) in blocked
+        .iter_mut()
+        .enumerate()
+        .filter(|(_, blocked)| **blocked)
+    {
+        let cell =
+            origin + CellPos::new((index % width) as i32, (index / width) as i32).to_vector();
+        let middle = cell.bounds().center();
+        *blocked = area.stood_on.deck_at(middle).is_none() && !meets_a_deck(area, middle);
+    }
+    blocked
+}
+
+/// Whether `at` lies on the edge of a deck where the deck meets the ground, within a step of
+/// it: the ground a body crosses onto the deck by, whatever lies under the deck beside it.
+fn meets_a_deck(area: &Area, at: Pos<Meters>) -> bool {
+    let step = TileKey::spacing(0).0 * f64::from(area.max_slope.0).to_radians().tan();
+    let ground = area.heights.height_at(at).0;
+    area.stood_on
+        .decks_within(Rect::new(at, Size::zero()).inflate(ON_AN_EDGE, ON_AN_EDGE))
+        .any(|(_, deck)| {
+            let count = deck.outline.len();
+            let on_edge = (0..count).any(|side| {
+                let (from, to) = (deck.outline[side], deck.outline[(side + 1) % count]);
+                let run = to - from;
+                let along =
+                    ((at - from).dot(run) / run.square_length().max(f64::EPSILON)).clamp(0.0, 1.0);
+                (from + run * along).distance_to(at) <= ON_AN_EDGE
+            });
+            on_edge && (deck.height_at(at).0 - ground).abs() <= step
+        })
+}
+
+/// How near a deck's outline, in metres, a point lies on its edge.
+const ON_AN_EDGE: f64 = 1e-6;
+
+/// The patches of ground within `rect` whose liquid stands shallower than `draught`, or not at
+/// all, or floats nothing.
 fn shallow(area: &Area, rect: Rect<Meters>, draught: Meters) -> Vec<Rect<Meters>> {
     let Some((origin, dims)) = cells_within(area, rect) else {
         return Vec::new();
     };
+    let lying = area.liquid_map.dominant_in(origin, dims);
     let cells: Vec<bool> = area
-        .water
+        .liquid
         .depths_in(&area.heights, origin, dims)
         .into_iter()
-        .map(|depth| depth <= Meters(0.0) || depth < draught)
+        .zip(lying)
+        .map(|(depth, lying)| {
+            depth <= Meters(0.0) || depth < draught || !area.afoot_in(lying).floats
+        })
         .collect();
     patches(origin, dims, &cells)
 }

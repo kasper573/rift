@@ -1,5 +1,5 @@
 //! The brushes that shape an area's terrain: sculpting its heights, painting its materials and
-//! moving the water that lies on it, a stroke at a time. A stroke works on a copy of the terrain
+//! moving the liquid that lies on it, a stroke at a time. A stroke works on a copy of the terrain
 //! the viewport shows as it goes, and lands in the area's files as one step when the button comes
 //! up. A brush edits the level of the ground its size fits: a small one the finest, and each one
 //! twice as wide the level above, so a continent is shaped in as few samples as a hill is.
@@ -10,21 +10,22 @@ use std::sync::{Arc, OnceLock};
 
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
+use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
+use engine::core::geometry::inside_outline;
 use engine::core::ground::{
-    GroundGrid, GroundHeight, GroundValue, Heightfield, Level, PaintMap, TileKey, WaterLevel,
-    WaterMap, WaterSurface,
+    GroundGrid, GroundHeight, GroundValue, Heightfield, Level, LiquidMap, LiquidSurface, PaintMap,
+    TileKey,
 };
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::units::{GROUND_ORIGIN, MeterPos, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::AreaDef;
-use engine::systems::area::TerrainId;
-use engine::systems::water::{MAX_WATERS, WaterId};
+use engine::systems::area::{AreaDef, Picture, PlayedGround, TerrainId};
+use engine::systems::liquid::{LiquidId, MAX_LIQUIDS};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, VariantArray};
 
-use super::nodes;
-use super::water::WaterMode;
+use super::viewport::StrokeTerrain;
+use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::doc::SceneChanges;
 use crate::project::{ContentEdit, FileBytes};
@@ -41,8 +42,6 @@ const SCULPT_RATE: f32 = 6.0;
 const SMOOTH_RATE: f32 = 4.0;
 /// How much of the way toward the anchor a second of full-strength flattening goes.
 const FLATTEN_RATE: f32 = 4.0;
-/// Metres a second a full-strength stroke moves the level of water by.
-const LEVEL_RATE: f32 = 2.0;
 
 /// How wide and hard a brush is, and how its strength falls toward its edge: 0 keeps full
 /// strength to the rim, 1 falls off from the centre.
@@ -101,19 +100,17 @@ pub enum SculptMode {
     Lower,
     Smooth,
     /// Toward the height where the stroke began.
-    Flatten,
-    /// Toward a height set on the brush.
     Level,
 }
 
-/// Which ground a paint stroke may lay its terrain on, told by the water over it.
+/// Which ground a paint stroke may lay its terrain on, told by the liquid over it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray, AsRefStr)]
 pub enum PaintMask {
     #[default]
     #[strum(serialize = "anywhere")]
     Anywhere,
-    #[strum(serialize = "under water")]
-    UnderWater,
+    #[strum(serialize = "under liquid")]
+    UnderLiquid,
     #[strum(serialize = "dry ground")]
     DryGround,
 }
@@ -122,14 +119,19 @@ pub enum PaintMask {
 /// numbered anew at every change, the height a flatten stroke pulls toward, and the dabs of the
 /// brush still waiting on the ground under them to be read.
 pub struct Stroke {
+    /// The ground as it is played once the stroke is written, as far as it is laid: what the
+    /// view shows of it.
+    pub shown: Arc<PlayedGround>,
+    /// What the stroke's ground is played with.
+    played: Arc<PlayedOn>,
     pub heights: Arc<Heightfield>,
     pub paint: Arc<PaintMap>,
-    pub water: Arc<WaterSurface>,
-    pub water_map: Arc<WaterMap>,
+    pub liquid: Arc<LiquidSurface>,
+    pub liquid_map: Arc<LiquidMap>,
     /// The area's terrains, with the one a paint stroke lays added when the area lacked it.
     pub terrains: Vec<TerrainId>,
-    /// The area's waters, with the one a water stroke lays added when the area lacked it.
-    pub waters: Vec<WaterId>,
+    /// The area's liquids, with the one a liquid stroke lays added when the area lacked it.
+    pub liquids: Vec<LiquidId>,
     /// Unlike that of any other stroke, and of this one before its last change.
     pub revision: u64,
     /// The height under the stroke's first dab, once it is laid.
@@ -137,39 +139,50 @@ pub struct Stroke {
     pub what: StrokeKind,
     /// The dabs not yet laid, in the order the brush made them.
     waiting: VecDeque<Dab>,
-    /// The run of dabs being laid on the view's task threads, over the ground as it stood.
-    laying: Option<Task<Laid>>,
+    /// The run of dabs being laid on the view's task threads, over the ground as it stood, with
+    /// the ground it plays as then.
+    laying: Option<Task<(Laid, Option<PlayedGround>)>>,
     /// The tiles of ground read off the frame for the dabs.
     reads: GroundReads,
     ended: bool,
     pub(super) work: Work,
 }
 
-/// A stroke of the brush before it is laid on the ground: the way a sculpt stroke shapes it, as
-/// the keys held when it began turned the brush, its dabs, in the order the brush made them, and
-/// whether it has ended.
+/// A stroke of the brush before it is laid on the ground: what it lays, as the kind armed and
+/// the keys held when it began said, its dabs, in the order the brush made them, and whether it
+/// has ended.
 pub struct HeldStroke {
-    pub sculpt: SculptMode,
+    pub what: StrokeKind,
     dabs: VecDeque<Dab>,
     ended: bool,
 }
 
 impl HeldStroke {
-    pub fn new(sculpt: SculptMode) -> HeldStroke {
+    pub fn new(what: StrokeKind) -> HeldStroke {
         HeldStroke {
-            sculpt,
+            what,
             dabs: VecDeque::new(),
             ended: false,
         }
     }
 
     /// Adds the brush at `at` for `seconds` of stroke.
-    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32) {
         self.dabs.push_back(Dab {
             brush: *brush,
             at,
             seconds,
-            level,
+            fill: None,
+        });
+    }
+
+    /// Adds the whole of `outline`, laid at once as the brush lays what it covers.
+    pub fn fill(&mut self, brush: &Brush, outline: Vec<Pos<Meters>>) {
+        self.dabs.push_back(Dab {
+            brush: *brush,
+            at: Rect::from_points(outline.iter().copied()).center(),
+            seconds: 0.0,
+            fill: Some(outline.into()),
         });
     }
 
@@ -183,56 +196,109 @@ impl HeldStroke {
         self.ended
     }
 
-    /// The stroke laying `what` on `area`, its dabs waiting to be laid in order; none when the
-    /// area already names every terrain or water it can and `what` lays yet another.
-    pub fn begin(self, work: &Work, area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
-        let mut stroke = Stroke::begin(work, area, what)?;
+    /// The stroke on `area`, played on as `on` plays it, its dabs waiting to be laid in order;
+    /// none when the area already names every terrain or liquid it can and the stroke lays yet
+    /// another.
+    pub fn begin(self, work: &Work, area: &AreaDef, on: Arc<PlayedOn>) -> Option<Stroke> {
+        let mut stroke = Stroke::begin(work, area, on, self.what)?;
         stroke.waiting = self.dabs;
         stroke.ended = self.ended;
         Some(stroke)
     }
 }
 
-/// The brush as it stood at a moment of a stroke: where, for how long, and the level a level
-/// stroke pulls toward then.
-#[derive(Clone, Copy)]
+/// The brush as it stood at a moment of a stroke: where, and for how long; or the outline it
+/// fills whole.
+#[derive(Clone)]
 struct Dab {
     brush: Brush,
     at: Pos<Meters>,
     seconds: f32,
-    level: Meters,
+    fill: Option<Arc<[Pos<Meters>]>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StrokeKind {
     Sculpt(SculptMode),
-    Paint { terrain: TerrainId, mask: PaintMask },
-    Water { water: WaterId, mode: WaterMode },
+    Paint {
+        terrain: TerrainId,
+        mask: PaintMask,
+    },
+    /// The paint laid by hand taken off, on every level finer than `below`, so the ground shows
+    /// what the land and the area's made terrains lay there.
+    Unpaint {
+        mask: PaintMask,
+        below: u8,
+    },
+    /// A liquid flooded up to a level, shown before a body of it is laid.
+    Flood {
+        liquid: LiquidId,
+    },
+}
+
+/// What a stroke's ground is played with: the area as the content the view shows holds it, the
+/// picture of what its scene lays on it, and the reader whose ids the stroke's files name.
+pub struct PlayedOn {
+    area: AreaDef,
+    content: Content,
+    picture: Arc<Picture>,
+    reader: Arc<FolderReader>,
+}
+
+impl PlayedOn {
+    /// What plays the ground of the area `frame` shows: none for one the content doesn't hold.
+    pub fn of(frame: &AreaSnapshot) -> Option<PlayedOn> {
+        let area = frame.content.table::<AreaDef>().get(frame.area_id()?)?;
+        Some(PlayedOn {
+            area: area.clone(),
+            content: frame.content.clone(),
+            picture: frame.picture.clone(),
+            reader: frame.reader.clone(),
+        })
+    }
+
+    /// The ids of the content of what the reader's `ids` name, in their order: none when the
+    /// content lacks any of them.
+    fn in_content<Row: ContentFile>(&self, ids: &[ContentId<Row>]) -> Option<Vec<ContentId<Row>>> {
+        ids.iter()
+            .map(|&id| self.content.by_path::<Row>(self.reader.path_of(id)?))
+            .collect()
+    }
 }
 
 impl Stroke {
-    /// A stroke starting on `area`'s ground; none when the area already names every terrain or
-    /// water it can and `what` lays yet another.
-    pub fn begin(work: &Work, area: &AreaDef, what: StrokeKind) -> Option<Stroke> {
+    /// A stroke starting on `area`'s ground, played on as `on` plays it; none when the area
+    /// already names every terrain or liquid it can and `what` lays yet another.
+    pub fn begin(
+        work: &Work,
+        area: &AreaDef,
+        on: Arc<PlayedOn>,
+        what: StrokeKind,
+    ) -> Option<Stroke> {
         let mut terrains = area.terrains.clone();
-        let mut waters = area.waters.clone();
+        let mut liquids = area.liquids.clone();
         match what {
             StrokeKind::Paint { terrain, .. } => {
+                listed_as_shown(&on, &mut terrains, terrain);
                 terrain_index(&mut terrains, terrain)?;
             }
-            StrokeKind::Water { water, .. } => {
-                water_index(&mut waters, water)?;
+            StrokeKind::Flood { liquid } => {
+                liquid_index(&mut liquids, liquid)?;
             }
-            StrokeKind::Sculpt(_) => {}
+            StrokeKind::Sculpt(_) | StrokeKind::Unpaint { .. } => {}
         }
+        // The ground the content holds wherever it says what the files' ground does, so the
+        // stroke's ground is played on with all the picture's ground has worked out already.
+        let loaded = &on.area;
         Some(Stroke {
             anchor: None,
-            heights: Arc::new(area.heights.clone()),
-            paint: Arc::new(area.paint.clone()),
-            water: Arc::new(area.water.clone()),
-            water_map: Arc::new(area.water_map.clone()),
+            shown: Arc::new(PlayedGround::of(&on.picture.area)),
+            heights: Arc::new(shared(&area.heights, &loaded.heights)),
+            paint: Arc::new(shared(&area.paint, &loaded.paint)),
+            liquid: Arc::new(shared(&area.liquid, &loaded.liquid)),
+            liquid_map: Arc::new(shared(&area.liquid_map, &loaded.liquid_map)),
             terrains,
-            waters,
+            liquids,
             revision: next_revision(),
             what,
             waiting: VecDeque::new(),
@@ -240,17 +306,18 @@ impl Stroke {
             reads: GroundReads::default(),
             ended: false,
             work: work.clone(),
+            played: on,
         })
     }
 
     /// Adds the brush at `at` for `seconds` of stroke, laid once the ground under it is read,
     /// after every dab before it.
-    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32, level: Meters) {
+    pub fn dab(&mut self, brush: &Brush, at: Pos<Meters>, seconds: f32) {
         self.waiting.push_back(Dab {
             brush: *brush,
             at,
             seconds,
-            level,
+            fill: None,
         });
     }
 
@@ -260,22 +327,25 @@ impl Stroke {
     /// laid.
     pub fn lay(&mut self) -> bool {
         if let Some(laying) = &mut self.laying {
-            let Some(laid) = check_ready(laying) else {
+            let Some((laid, shown)) = check_ready(laying) else {
                 return false;
             };
             self.laying = None;
+            if let Some(shown) = shown {
+                self.shown = Arc::new(shown);
+            }
             self.heights = laid.heights;
             self.paint = laid.paint;
-            self.water = laid.water;
-            self.water_map = laid.water_map;
+            self.liquid = laid.liquid;
+            self.liquid_map = laid.liquid_map;
             self.terrains = laid.terrains;
-            self.waters = laid.waters;
+            self.liquids = laid.liquids;
             self.anchor = laid.anchor;
             self.revision = next_revision();
         }
         let mut ready = Vec::new();
-        while let Some(&Dab { brush, at, .. }) = self.waiting.front() {
-            if !self.read_under(&brush, at) {
+        while let Some(dab) = self.waiting.front().cloned() {
+            if !self.read_under(&dab) {
                 break;
             }
             ready.extend(self.waiting.pop_front());
@@ -283,21 +353,15 @@ impl Stroke {
         if ready.is_empty() {
             return self.waiting.is_empty();
         }
-        let mut laid = Laid {
-            heights: self.heights.clone(),
-            paint: self.paint.clone(),
-            water: self.water.clone(),
-            water_map: self.water_map.clone(),
-            terrains: self.terrains.clone(),
-            waters: self.waters.clone(),
-            anchor: self.anchor,
-        };
+        let ready = stamped(ready);
+        let mut laid = self.laid();
         let what = self.what;
         self.laying = Some(self.work.spawn(&LAYING, async move {
             for dab in ready {
                 laid.apply(what, &dab);
             }
-            laid
+            let shown = laid.played();
+            (laid, shown)
         }));
         false
     }
@@ -312,6 +376,42 @@ impl Stroke {
         self.ended
     }
 
+    /// The ground the stroke shows, as the view lays it: the liquids named by their files.
+    pub fn terrain(&self) -> StrokeTerrain {
+        let content = &self.played.content;
+        StrokeTerrain {
+            revision: self.revision,
+            ground: self.shown.clone(),
+            terrains: self
+                .shown
+                .terrains
+                .iter()
+                .map(|terrain| terrain.path(content).to_owned())
+                .collect(),
+            liquids: self
+                .shown
+                .liquids
+                .iter()
+                .map(|liquid| liquid.path(content).to_owned())
+                .collect(),
+        }
+    }
+
+    /// The ground as the stroke has laid it so far, with what plays it, to work on off the frame.
+    pub(super) fn laid(&self) -> Laid {
+        Laid {
+            heights: self.heights.clone(),
+            paint: self.paint.clone(),
+            liquid: self.liquid.clone(),
+            liquid_map: self.liquid_map.clone(),
+            terrains: self.terrains.clone(),
+            liquids: self.liquids.clone(),
+            anchor: self.anchor,
+            played: self.played.clone(),
+            shown: self.shown.clone(),
+        }
+    }
+
     /// Whether the stroke has ended and every dab of it is laid, so it is whole.
     pub fn is_whole(&self) -> bool {
         self.ended && self.waiting.is_empty() && self.laying.is_none()
@@ -320,31 +420,51 @@ impl Stroke {
     /// Whether the ground under the brush at `at` is read from its files, at the level the brush
     /// works on, each tile not yet read set reading off the frame: until then a tile is known by
     /// the levels above it alone, and a stroke would shape what isn't there.
-    fn read_under(&mut self, brush: &Brush, at: Pos<Meters>) -> bool {
-        let level = brush.level();
-        let reach = brush.radius.0 + TileKey::spacing(level).0;
-        let under = Rect::new(
-            Pos::new(at.x - reach, at.y - reach),
-            Size::new(reach * 2.0, reach * 2.0),
-        );
+    fn read_under(&mut self, dab: &Dab) -> bool {
+        let Dab { brush, at, .. } = *dab;
+        let levels = match (&dab.fill, self.what) {
+            (Some(_), _) => 0..1,
+            (None, StrokeKind::Unpaint { below, .. }) => 0..below.max(1),
+            (None, _) => brush.level()..brush.level() + 1,
+        };
+        let mut read = true;
+        for level in levels {
+            let under = match &dab.fill {
+                Some(outline) => Rect::from_points(outline.iter().copied()),
+                None => {
+                    let reach = brush.radius.0 + TileKey::spacing(level).0;
+                    Rect::new(
+                        Pos::new(at.x - reach, at.y - reach),
+                        Size::new(reach * 2.0, reach * 2.0),
+                    )
+                }
+            };
+            read &= self.read_tiles(level, under);
+        }
+        read
+    }
+
+    /// Whether the ground's tiles of `level` within `under` are read, as [`Stroke::read_under`]
+    /// reads them.
+    fn read_tiles(&mut self, level: u8, under: Rect<Meters>) -> bool {
         let mut read = true;
         for tile in self.heights.size().keys_within(level, under) {
             let loaded = self.heights.is_read(tile)
                 && self.paint.is_read(tile)
-                && self.water.is_read(tile)
-                && self.water_map.is_read(tile);
-            let (heights, paint, water, water_map) = (
+                && self.liquid.is_read(tile)
+                && self.liquid_map.is_read(tile);
+            let (heights, paint, liquid, liquid_map) = (
                 (*self.heights).clone(),
                 (*self.paint).clone(),
-                (*self.water).clone(),
-                (*self.water_map).clone(),
+                (*self.liquid).clone(),
+                (*self.liquid_map).clone(),
             );
             read &= self.reads.ready(&self.work, tile, loaded, move || {
                 let read = [
                     heights.read(tile),
                     paint.read(tile),
-                    water.read(tile),
-                    water_map.read(tile),
+                    liquid.read(tile),
+                    liquid_map.read(tile),
                 ];
                 let mut whole = true;
                 for problem in read.into_iter().filter_map(Result::err) {
@@ -358,25 +478,49 @@ impl Stroke {
     }
 }
 
-/// A stroke's ground as a run of its dabs lays it, off the frame.
-struct Laid {
+/// A stroke's ground as a run of its dabs lays it, off the frame, and what plays it.
+pub(super) struct Laid {
     heights: Arc<Heightfield>,
     paint: Arc<PaintMap>,
-    water: Arc<WaterSurface>,
-    water_map: Arc<WaterMap>,
+    pub(super) liquid: Arc<LiquidSurface>,
+    pub(super) liquid_map: Arc<LiquidMap>,
     terrains: Vec<TerrainId>,
-    waters: Vec<WaterId>,
+    liquids: Vec<LiquidId>,
     anchor: Option<Meters>,
+    played: Arc<PlayedOn>,
+    /// The ground as it was shown before the run.
+    shown: Arc<PlayedGround>,
 }
 
 impl Laid {
+    /// The ground as it is played over the files' ground as laid: none while the content the
+    /// view shows lacks a terrain or a liquid the stroke lays.
+    pub(super) fn played(&self) -> Option<PlayedGround> {
+        let area = AreaDef {
+            heights: (*self.heights).clone(),
+            paint: (*self.paint).clone(),
+            liquid: (*self.liquid).clone(),
+            liquid_map: (*self.liquid_map).clone(),
+            terrains: self.played.in_content(&self.terrains)?,
+            liquids: self.played.in_content(&self.liquids)?,
+            ..self.played.area.clone()
+        };
+        let modules = self
+            .played
+            .picture
+            .placed
+            .iter()
+            .map(|placed| &placed.module);
+        Some(
+            area.played_ground(&self.played.content, modules)
+                .keeping(&self.shown),
+        )
+    }
+
     /// Applies `dab` of a stroke laying `what`, over ground read already.
     fn apply(&mut self, what: StrokeKind, dab: &Dab) {
         let Dab {
-            brush,
-            at,
-            seconds,
-            level,
+            brush, at, seconds, ..
         } = *dab;
         let brush = &brush;
         let anchor = *self
@@ -384,10 +528,6 @@ impl Laid {
             .get_or_insert_with(|| self.heights.height_at(at));
         match what {
             StrokeKind::Sculpt(mode) => {
-                let anchor = match mode {
-                    SculptMode::Level => level,
-                    _ => anchor,
-                };
                 sculpt(
                     Arc::make_mut(&mut self.heights),
                     brush,
@@ -399,39 +539,24 @@ impl Laid {
             }
             StrokeKind::Paint { terrain, mask } => {
                 let index = terrain_index(&mut self.terrains, terrain).unwrap_or(0);
-                let (heights, water) = (&self.heights, &self.water);
-                paint(
-                    Arc::make_mut(&mut self.paint),
-                    brush,
-                    index,
-                    at,
-                    |column, row| {
-                        let wet = water.depth_at(heights, PaintMap::pixel_pos(column, row)).0 > 0.0;
-                        match mask {
-                            PaintMask::Anywhere => true,
-                            PaintMask::UnderWater => wet,
-                            PaintMask::DryGround => !wet,
-                        }
-                    },
-                );
-            }
-            StrokeKind::Water { water, mode } => {
-                let index = water_index(&mut self.waters, water).unwrap_or(0);
-                match mode {
-                    WaterMode::Flood => {}
-                    WaterMode::Raise | WaterMode::Lower => {
-                        let rise = match mode {
-                            WaterMode::Lower => -LEVEL_RATE,
-                            _ => LEVEL_RATE,
-                        };
-                        lift(Arc::make_mut(&mut self.water), brush, at, rise * seconds);
-                    }
-                    WaterMode::Drain => drain(Arc::make_mut(&mut self.water), brush, at),
-                    WaterMode::Repaint => {
-                        name_water(Arc::make_mut(&mut self.water_map), brush, index, at);
-                    }
+                let (heights, liquid) = (&self.heights, &self.liquid);
+                let takes = |column, row| masked(mask, heights, liquid, column, row);
+                let painted = Arc::make_mut(&mut self.paint);
+                match &dab.fill {
+                    Some(outline) => fill(painted, outline, index, takes),
+                    None => paint(painted, brush, Some(index), at, takes),
                 }
             }
+            StrokeKind::Unpaint { mask, below } => {
+                let (heights, liquid) = (&self.heights, &self.liquid);
+                let painted = Arc::make_mut(&mut self.paint);
+                for level in 0..below.min(painted.top() + 1) {
+                    paint_on(painted, brush, level, None, at, |column, row| {
+                        masked(mask, heights, liquid, column, row)
+                    });
+                }
+            }
+            StrokeKind::Flood { .. } => {}
         }
     }
 }
@@ -471,6 +596,48 @@ impl GroundReads {
         }
     }
 }
+
+/// `loaded` where it says just what `files` does, else `files`.
+fn shared<T: GroundValue>(files: &GroundGrid<T>, loaded: &GroundGrid<T>) -> GroundGrid<T> {
+    if loaded.says_as(files) {
+        loaded.clone()
+    } else {
+        files.clone()
+    }
+}
+
+/// The dabs of a run as the brush stamps them: each nearer the stamp before it than
+/// [`DAB_SPACING`] of the brush's radius is laid as part of that stamp, its time added and the
+/// stamp drawn toward it by its share of the time, so a run costs as many stamps as the way the
+/// brush went holds, however many frames dabbed it.
+fn stamped(dabs: Vec<Dab>) -> Vec<Dab> {
+    let mut stamps: Vec<Dab> = Vec::with_capacity(dabs.len());
+    for dab in dabs {
+        match stamps.last_mut() {
+            Some(stamp)
+                if stamp.brush == dab.brush
+                    && stamp.fill.is_none()
+                    && dab.fill.is_none()
+                    && stamp.at.distance_to(dab.at) < dab.brush.radius.0 * DAB_SPACING =>
+            {
+                let seconds = stamp.seconds + dab.seconds;
+                if seconds > 0.0 {
+                    let share = f64::from(dab.seconds / seconds);
+                    stamp.at = Pos::new(
+                        stamp.at.x + (dab.at.x - stamp.at.x) * share,
+                        stamp.at.y + (dab.at.y - stamp.at.y) * share,
+                    );
+                }
+                stamp.seconds = seconds;
+            }
+            _ => stamps.push(dab),
+        }
+    }
+    stamps
+}
+
+/// How far apart, as a share of a brush's radius, the stamps of a stroke lie at the least.
+const DAB_SPACING: f64 = 0.25;
 
 static LAYING: WorkKind = WorkKind::new("Laying a stroke", WorkStep::Preparing);
 static READING_GROUND: WorkKind =
@@ -527,7 +694,7 @@ pub fn sculpt(
                         / 4.0;
                     here + (mean - here) * f64::from((SMOOTH_RATE * weight * seconds).min(1.0))
                 }
-                SculptMode::Flatten | SculptMode::Level => {
+                SculptMode::Level => {
                     here + (anchor.0 - here) * f64::from((FLATTEN_RATE * weight * seconds).min(1.0))
                 }
             };
@@ -542,14 +709,28 @@ pub fn sculpt(
 pub fn paint(
     paint: &mut PaintMap,
     brush: &Brush,
-    index: u8,
+    index: Option<u8>,
     at: Pos<Meters>,
     takes: impl Fn(u32, u32) -> bool + Sync,
 ) {
-    let level = brush.level();
+    paint_on(paint, brush, brush.level(), index, at, takes);
+}
+
+/// Paints the terrain at `index` among the area's under `brush` at `at`, on `level` of the
+/// paint, or takes what was painted there off where `index` is none; only where `takes` lets it
+/// at each finest pixel.
+fn paint_on(
+    paint: &mut PaintMap,
+    brush: &Brush,
+    level: u8,
+    index: Option<u8>,
+    at: Pos<Meters>,
+    takes: impl Fn(u32, u32) -> bool + Sync,
+) {
     let Some(reach) = Reach::of(level, false, brush, at) else {
         return;
     };
+    let laid = index.unwrap_or(<u8 as GroundValue>::UNSAID);
     paint.put_block(
         level,
         reach.first,
@@ -559,67 +740,76 @@ pub fn paint(
             let weight = brush.weight(reach.distance(column, row)?);
             let finest = (column << level, row << level);
             (weight > 0.0 && weight >= dither(column, row) && takes(finest.0, finest.1))
-                .then_some(index)
+                .then_some(laid)
         },
     );
 }
 
-/// Moves the level of the water under the brush at `at` by up to `rise` metres, wherever the
-/// surface holds a level at all: the dry ground round a water holds the water's level too, so a
-/// rising water climbs its shore.
-pub fn lift(water: &mut WaterSurface, brush: &Brush, at: Pos<Meters>, rise: f32) {
-    let level = brush.level();
-    let Some(reach) = Reach::of(level, true, brush, at) else {
-        return;
-    };
-    let pace = f64::from(1u32 << level);
-    let relief = water.relief();
-    let before = Around::read(water, level, &reach, 0);
-    water.put_block(
-        level,
-        reach.first,
-        reach.columns,
-        reach.rows,
+/// Paints the terrain at `index` among the area's over the whole of `outline`, at the finest
+/// level, where `takes` lets it.
+fn fill(
+    paint: &mut PaintMap,
+    outline: &[Pos<Meters>],
+    index: u8,
+    takes: impl Fn(u32, u32) -> bool + Sync,
+) {
+    let bounds = Rect::from_points(outline.iter().copied());
+    let cell = TileKey::spacing(0).0;
+    let to = |at: f64, origin: f64| ((at - origin) / cell).floor().max(0.0) as u32;
+    let first = (
+        to(bounds.min_x(), GROUND_ORIGIN.x),
+        to(bounds.min_y(), GROUND_ORIGIN.y),
+    );
+    let last = (
+        to(bounds.max_x(), GROUND_ORIGIN.x),
+        to(bounds.max_y(), GROUND_ORIGIN.y),
+    );
+    paint.put_block(
+        0,
+        first,
+        last.0 - first.0 + 1,
+        last.1 - first.1 + 1,
         |column, row| {
-            let weight = brush.weight(reach.distance(column, row)?) * brush.strength;
-            if weight <= 0.0 {
-                return None;
-            }
-            let here = before.at(column, row).height()?;
-            let moved = relief.clamp(Meters(here.0 + f64::from(rise * weight) * pace));
-            Some(WaterLevel::of(moved))
+            let at = PaintMap::pixel_pos(column, row);
+            (inside_outline(outline, at) && takes(column, row)).then_some(index)
         },
     );
 }
 
-/// Leaves the ground under the brush at `at` dry.
-pub fn drain(water: &mut WaterSurface, brush: &Brush, at: Pos<Meters>) {
-    let level = brush.level();
-    let Some(reach) = Reach::of(level, true, brush, at) else {
-        return;
-    };
-    water.put_block(
-        level,
-        reach.first,
-        reach.columns,
-        reach.rows,
-        |column, row| reach.distance(column, row).map(|_| WaterLevel::DRY),
-    );
+/// Whether a stroke painting where `mask` says takes the finest pixel at `(column, row)`.
+fn masked(
+    mask: PaintMask,
+    heights: &Heightfield,
+    liquid: &LiquidSurface,
+    column: u32,
+    row: u32,
+) -> bool {
+    let wet = liquid.depth_at(heights, PaintMap::pixel_pos(column, row)).0 > 0.0;
+    match mask {
+        PaintMask::Anywhere => true,
+        PaintMask::UnderLiquid => wet,
+        PaintMask::DryGround => !wet,
+    }
 }
 
-/// Names the water `index` as the one lying under the brush at `at`, whatever its level.
-pub fn name_water(waters: &mut WaterMap, brush: &Brush, index: u8, at: Pos<Meters>) {
-    let level = brush.level();
-    let Some(reach) = Reach::of(level, false, brush, at) else {
+/// Lists `terrain` among an area's `terrains` where the ground `on` shows already plays it, among
+/// the terrains its scene lays after the area's own, with those before it: so the stroke's ground
+/// numbers every terrain as the view stands it, and what grows on each grows on it alike.
+fn listed_as_shown(on: &PlayedOn, terrains: &mut Vec<TerrainId>, terrain: TerrainId) {
+    if terrains.contains(&terrain) {
+        return;
+    }
+    let shown: Option<Vec<TerrainId>> = (on.picture.area.terrains.iter())
+        .map(|shown| on.reader.id_of(shown.path(&on.content)))
+        .collect();
+    let Some(shown) = shown.filter(|shown| shown.starts_with(terrains)) else {
         return;
     };
-    waters.put_block(
-        level,
-        reach.first,
-        reach.columns,
-        reach.rows,
-        |column, row| reach.distance(column, row).map(|_| index),
-    );
+    if let Some(at) = shown.iter().position(|&played| played == terrain)
+        && at < engine::core::ground::MAX_TERRAINS
+    {
+        *terrains = shown[..=at].to_vec();
+    }
 }
 
 /// The index the paint names `terrain` by in `terrains`, listing it when it is new; none when the
@@ -635,17 +825,17 @@ pub fn terrain_index(terrains: &mut Vec<TerrainId>, terrain: TerrainId) -> Optio
     u8::try_from(terrains.len() - 1).ok()
 }
 
-/// The index the water map names `water` by in `waters`, listing it when it is new; none when the
+/// The index the liquid map names `liquid` by in `liquids`, listing it when it is new; none when the
 /// list is full.
-pub fn water_index(waters: &mut Vec<WaterId>, water: WaterId) -> Option<u8> {
-    if let Some(index) = waters.iter().position(|known| *known == water) {
+pub fn liquid_index(liquids: &mut Vec<LiquidId>, liquid: LiquidId) -> Option<u8> {
+    if let Some(index) = liquids.iter().position(|known| *known == liquid) {
         return u8::try_from(index).ok();
     }
-    if waters.len() >= MAX_WATERS {
+    if liquids.len() >= MAX_LIQUIDS {
         return None;
     }
-    waters.push(water);
-    u8::try_from(waters.len() - 1).ok()
+    liquids.push(liquid);
+    u8::try_from(liquids.len() - 1).ok()
 }
 
 /// A threshold in 0..1 fixed to the pixel, so a stroke's rim frays the same way however often the
@@ -789,27 +979,22 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                 .map(crate::tabs::file_title)
                 .unwrap_or("terrain")
         ),
-        StrokeKind::Water { water, mode } => {
-            let reader = project.reader();
-            let water = reader
-                .path_of(water)
+        StrokeKind::Unpaint { .. } => format!("Take hand paint off {bundle}"),
+        StrokeKind::Flood { liquid } => format!(
+            "Flood {bundle} with {}",
+            project
+                .reader()
+                .path_of(liquid)
                 .map(crate::tabs::file_title)
-                .unwrap_or("water");
-            match mode {
-                WaterMode::Flood => format!("Flood {bundle} with {water}"),
-                WaterMode::Raise => format!("Raise the water of {bundle}"),
-                WaterMode::Lower => format!("Lower the water of {bundle}"),
-                WaterMode::Drain => format!("Drain {bundle}"),
-                WaterMode::Repaint => format!("Lay {water} on the water of {bundle}"),
-            }
-        }
+                .unwrap_or("liquid")
+        ),
     };
     area.heights = (*stroke.heights).clone();
     area.paint = (*stroke.paint).clone();
-    area.water = (*stroke.water).clone();
-    area.water_map = (*stroke.water_map).clone();
+    area.liquid = (*stroke.liquid).clone();
+    area.liquid_map = (*stroke.liquid_map).clone();
     area.terrains = stroke.terrains.clone();
-    area.waters = stroke.waters.clone();
+    area.liquids = stroke.liquids.clone();
     let reader = project.reader();
     let scope = Arc::clone(&reader);
     let (bundle, view, revision) = (bundle.to_owned(), super::view_key(bundle), stroke.revision);
@@ -823,7 +1008,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
         move |_| -> std::io::Result<_> {
             let changed = area.ground_files_changed(&before, &target);
             let written = reader.write_only(&target, &area, move |file| changed.contains(file))?;
-            let fields = (area.terrains != before.terrains || area.waters != before.waters)
+            let fields = (area.terrains != before.terrains || area.liquids != before.liquids)
                 .then(|| reader.write_fields(&target, &area))
                 .transpose()?;
             Ok((area, written, fields))
@@ -834,8 +1019,9 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                     .committing
                     .as_ref()
                     .is_some_and(|committing| committing.revision == revision)
+                && let Some(committed) = view.committing.take()
             {
-                view.committing = None;
+                view.written = Some(committed.terrain());
             }
             let (area, written, fields) = match written {
                 Ok(written) => written,

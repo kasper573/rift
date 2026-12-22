@@ -27,7 +27,7 @@ use engine::core::audio::playback::Listener;
 use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, LoadPurpose};
 use engine::core::geometry::{PlacedShape, Shape, facing_from};
-use engine::core::ground::{GroundSize, Heightfield, Relief, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, Relief};
 use engine::core::gui::{self, Band, GuiPlugin};
 use engine::core::jobs::Handoff;
 use engine::core::math::{Pos, Rng};
@@ -40,7 +40,7 @@ use engine::core::render::world::shine::drawn_with_in;
 use engine::core::render::world::{WorldScenePlugin, body as world_body, lights};
 use engine::core::render::{CameraFocus, Look};
 use engine::core::time::{ServerClock, UnixMillis, server_now};
-use engine::core::units::{Degrees, Meters, Radians, Seconds};
+use engine::core::units::{Degrees, Meters, Radians, Seconds, Storey};
 use engine::core::vfx::render::{SiteExtent, VfxHand, VfxRenderPlugin};
 use engine::core::vfx::sheet::{TileSize, VfxCarrier, VfxSheet, VfxTile};
 use engine::core::vfx::standing::StandingVfx;
@@ -228,7 +228,8 @@ impl Page {
         };
         GroundHeights {
             heights: Heightfield::flat(size, range),
-            water: WaterSurface::dry(size, range),
+            liquid: LiquidSurface::dry(size, range),
+            stood: Default::default(),
             bounds: size.bounds(),
         }
     }
@@ -619,6 +620,7 @@ fn stand(world: &mut World, content: &Content, slot: usize, tile: &Staged) -> Sh
         heading: None,
         started: now,
         until: None,
+        storey: Storey::GROUND,
     };
     let mut shown = Shown {
         label: tile.label.clone(),

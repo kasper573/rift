@@ -232,7 +232,7 @@ fn cover_passes() -> Vec<ShaderPass> {
     ]
 }
 
-/// A sky's shader draws the sky, and the picture of it the water mirrors.
+/// A sky's shader draws the sky, and the picture of it the liquid mirrors.
 fn sky_passes() -> Vec<ShaderPass> {
     vec![
         ShaderPass {

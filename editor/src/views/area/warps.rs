@@ -1,4 +1,5 @@
-use super::stamp::object_names;
+use std::collections::HashSet;
+
 use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
 use crate::project::IdPaths;
@@ -109,14 +110,8 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
         shown: None,
         scripts: object.scripts.clone(),
     };
-    redirect_places(
-        &mut door,
-        Place {
-            area: here_in_files,
-            at: back_to,
-        },
-    );
-    let door = SceneNode::Module(ModuleNode::new(AreaModule::Object(door)));
+    redirect_places(&mut door, Place::ground(here_in_files, back_to));
+    let door = SceneNode::module(ModuleNode::new(AreaModule::Object(door)));
     let applied = nodes::change_scene(editor, &target_area, |scene| {
         nodes::SceneTree::new(scene).append("", vec![door]);
         Some(format!(
@@ -131,4 +126,11 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
             beside_arrival.x, beside_arrival.y
         ));
     }
+}
+
+/// The names the objects of `placed` go by.
+pub(crate) fn object_names(placed: &[area::blueprint::Flattened]) -> HashSet<String> {
+    area::objects(placed)
+        .filter_map(|(_, object)| object.name.clone())
+        .collect()
 }

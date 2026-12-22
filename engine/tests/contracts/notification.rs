@@ -381,7 +381,7 @@ fn an_item_gained_reaches_the_client_as_its_inline_item_and_is_kept_so_in_histor
     assert!(history.records().any(|record| record.entry.text == ring));
 }
 
-/// An island with a pier the gulls haunt, a forest across the water that greets newcomers, and a
+/// An island with a pier the gulls haunt, a forest across the liquid that greets newcomers, and a
 /// chief who taunts whoever is after his tusks.
 fn game() -> Content {
     let intro = |notice: &str| {

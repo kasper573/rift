@@ -1,127 +1,69 @@
-use crate::tabs::file_title;
-use engine::core::content::ContentFile;
 use engine::core::math::Pos;
-use engine::core::script::ScriptDef;
-use engine::core::units::Meters;
-use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::prop::PropDef;
-use engine::systems::area::scene::{ModuleNode, SceneNode};
-use engine::systems::area::{self, AreaDef, AreaModuleKind};
-use engine::systems::npc::NpcDef;
+use engine::core::units::StoreyPos;
+use engine::core::units::{Meters, Storey};
+use engine::systems::area::AreaModule;
+use engine::systems::area::blueprint::Flattened;
+use engine::systems::area::soundscape::ZoneSource;
+use engine::systems::liquid::LiquidLaid;
 
-use super::{AreaFrame, modules, nodes, shapes};
+use super::AreaFrame;
 use crate::app::{BottomTab, Editor};
-use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
-use crate::schema;
-use crate::views::sound;
+use crate::views::sound::{self, SourcePick};
 
-/// The type of file a module of `kind` names, picked when one is added: whose npc, which blueprint.
-pub(crate) fn named_table(kind: AreaModuleKind) -> Option<&'static str> {
-    match kind {
-        AreaModuleKind::Spawner | AreaModuleKind::Habitat | AreaModuleKind::Resident => {
-            Some(NpcDef::TABLE)
-        }
-        AreaModuleKind::Blueprint => Some(BlueprintDef::TABLE),
-        AreaModuleKind::Script => Some(ScriptDef::TABLE),
-        AreaModuleKind::Prop | AreaModuleKind::Scatter => Some(PropDef::TABLE),
-        AreaModuleKind::Object
-        | AreaModuleKind::SafeZone
-        | AreaModuleKind::Fog
-        | AreaModuleKind::Soundscape
-        | AreaModuleKind::Light
-        | AreaModuleKind::CharacterPlace
-        | AreaModuleKind::Overlook
-        | AreaModuleKind::Region => None,
-    }
+/// Hears what a player standing at `ground` on `storey` hears, and shows it.
+pub fn listen(editor: &mut Editor, frame: &AreaFrame, ground: Pos<Meters>, storey: Storey) {
+    hear(editor, frame, StoreyPos::new(ground, storey));
+    editor.bottom_tab = BottomTab::Listen;
 }
 
-/// Asks which file a new module of `kind` names, then adds it at `at`, or area-wide without one, to
-/// `bundle`'s insertion folder.
-pub(crate) fn pick_then_add(
-    editor: &mut Editor,
-    bundle: &str,
-    kind: AreaModuleKind,
-    at: Option<Pos<Meters>>,
-) {
-    let Some(table) = named_table(kind) else {
-        return;
-    };
-    let options = match (kind, editor.project.as_ref()) {
-        (AreaModuleKind::Spawner | AreaModuleKind::Habitat, Some(project)) => {
-            super::spawner::SPAWNED_TABLES
-                .iter()
-                .flat_map(|table| project.files.paths_of(table))
-                .collect()
-        }
-        _ => Vec::new(),
-    };
-    let named = match kind {
-        AreaModuleKind::Spawner | AreaModuleKind::Habitat => "an npc or a resource".to_owned(),
-        _ => format!("a {table}"),
-    };
-    editor.dialogs.push(ModalDialog::PickRow(PickRowDialog {
-        title: format!("Pick {named} for the new {}", schema::title(kind.tag())),
-        table: table.to_owned(),
-        search: String::new(),
-        picked: None,
-        options,
-        then: PickRowThen::AddModule {
-            area: bundle.to_owned(),
-            kind,
-            at,
-        },
-    }));
-}
-
-/// Adds a module of `kind` at `at`, or area-wide without one, to `area`, naming the file at
-/// `picked`.
-pub(crate) fn add_picked(
-    editor: &mut Editor,
-    area: &str,
-    kind: AreaModuleKind,
-    at: Option<Pos<Meters>>,
-    picked: &str,
-) {
-    let Some(reader) = editor.reader() else {
-        return;
-    };
-    let underfoot = at.and_then(|at| underfoot(editor, area, at));
-    let module =
-        match modules::module_template(&reader, area, kind, at, Some(picked), underfoot.as_deref())
-        {
-            Ok(module) => module,
-            Err(why) => {
-                editor.toast(why);
-                return;
-            }
-        };
-    let label = format!(
-        "Add {} to {}",
-        shapes::label(&module, reader.as_ref()),
-        file_title(area)
-    );
-    nodes::add(
-        editor,
-        area,
-        vec![SceneNode::Module(ModuleNode::new(module))],
-        &label,
-    );
-}
-
-pub fn listen(editor: &mut Editor, frame: &AreaFrame, ground: Pos<Meters>) {
+/// Hears the area of `frame` from `at`, under the sky the stage shows.
+pub(super) fn hear(editor: &mut Editor, frame: &AreaFrame, at: StoreyPos) {
     let Some(area) = frame.area_id() else {
         return;
     };
     let sky = super::shown_sky(editor, frame);
-    sound::listen(editor, &frame.content, area, ground, &sky);
-    editor.bottom_tab = BottomTab::Listen;
+    sound::listen(editor, &frame.content, area, at, &sky, |source| {
+        source_pick(frame, source)
+    });
 }
 
-/// The path of the terrain painted at `at` in the area `bundle`, once the project's content has
-/// loaded it.
-fn underfoot(editor: &Editor, bundle: &str, at: Pos<Meters>) -> Option<String> {
-    let content = editor.project.as_ref()?.content.as_ref()?;
-    let area = area::loaded(content, content.by_path::<AreaDef>(bundle)?)?;
-    let terrain = area.terrains.get(usize::from(area.laid().at(at)))?;
-    Some(terrain.path(content).to_owned())
+/// What a click on the name of what makes a sound picks: the node of the scene that lays it, or
+/// the file of the terrain that sounds.
+fn source_pick(frame: &AreaFrame, source: &ZoneSource) -> Option<SourcePick> {
+    let placed = &frame.picture.placed;
+    let node =
+        |found: Option<&Flattened>| found.map(|placed| SourcePick::Node(placed.origin.clone()));
+    match source {
+        ZoneSource::Region { soundscape, border } => node(placed.iter().find(|placed| {
+            matches!(&placed.module, AreaModule::Region(region)
+                if region.soundscape == Some(*soundscape) && *region.border == **border)
+        })),
+        ZoneSource::Prop { prop, at } => node(placed.iter().find(|placed| {
+            matches!(&placed.module, AreaModule::Prop(placement)
+                if placement.prop == *prop && placement.at == *at)
+        }))
+        .or_else(|| frame.hit(*at).map(SourcePick::Node)),
+        ZoneSource::Liquid(heard) => {
+            let off = |laid: &LiquidLaid| {
+                laid.points()
+                    .iter()
+                    .map(|point| (*point - heard.nearest).length())
+                    .fold(f64::INFINITY, f64::min)
+            };
+            let liquids = placed.iter().filter_map(|placed| match &placed.module {
+                AreaModule::Liquid(
+                    laid @ (LiquidLaid::Body { liquid, .. } | LiquidLaid::Path { liquid, .. }),
+                ) if *liquid == heard.liquid => Some((off(laid), placed)),
+                _ => None,
+            });
+            node(
+                liquids
+                    .min_by(|a, b| a.0.total_cmp(&b.0))
+                    .map(|(_, placed)| placed),
+            )
+        }
+        ZoneSource::Ground { terrain, .. } => {
+            Some(SourcePick::File(terrain.path(&frame.content).to_owned()))
+        }
+    }
 }

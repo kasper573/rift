@@ -116,6 +116,31 @@ impl Carvings {
         carvings
     }
 
+    /// Cuts the model of `prop`, standing as the prop source `source`, by `opening` besides
+    /// whatever gates stand in it.
+    pub fn cut(&mut self, source: u32, prop: PropId, opening: Opening) {
+        let (mut openings, traces) = match self.by_source.get(&source) {
+            Some(carved) => (
+                self.cuts[carved.cut].openings.to_vec(),
+                carved.traces.clone(),
+            ),
+            None => (Vec::new(), Vec::new()),
+        };
+        openings.push(opening);
+        let model = CutModel {
+            prop,
+            openings: openings.into(),
+        };
+        let cut = match self.cuts.iter().position(|cut| *cut == model) {
+            Some(cut) => cut,
+            None => {
+                self.cuts.push(model);
+                self.cuts.len() - 1
+            }
+        };
+        self.by_source.insert(source, Carved { cut, traces });
+    }
+
     /// Which of the cuts the prop source `source` is drawn as, when a gate stands in it.
     pub fn cut_of(&self, source: u32) -> Option<usize> {
         self.by_source.get(&source).map(|carved| carved.cut)
@@ -158,7 +183,7 @@ struct Gate {
 
 impl Gate {
     fn of(content: &Content, prop: PropId) -> Option<Gate> {
-        let carving = prop.get(content).carves.as_ref()?;
+        let carving = prop.get(content).opening.as_ref()?;
         (carving.outline.len() >= 3).then(|| Gate {
             outline: carving.outline.clone(),
             through: carving.through.way(),

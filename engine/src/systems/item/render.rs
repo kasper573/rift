@@ -13,12 +13,11 @@ use crate::core::audio::playback::{PlaySfx, SfxId, SfxPlace};
 use crate::core::content::Content;
 use crate::core::content::gltf::MeshBounds;
 use crate::core::content::media::GltfInfos;
-use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::decal::{DecalLook, GroundDecal};
-use crate::core::render::{RenderOrigin, ground_height};
+use crate::core::render::{RenderOrigin, stood_height};
 use crate::core::time;
-use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::units::{MeterPos, Meters, Seconds, Storey, StoreyPos};
 use crate::core::vfx::render::SiteExtent;
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::vfx::{VfxInstance, VfxSite};
@@ -82,8 +81,8 @@ pub struct CalmEffects(pub bool);
 /// An item in the air, on its way from whoever dropped it to where it lands.
 #[derive(Component)]
 pub(super) struct DropAnim {
-    from: Pos<Meters>,
-    to: Pos<Meters>,
+    from: StoreyPos,
+    to: StoreyPos,
     delay: Seconds,
     elapsed: Seconds,
     drop_sfx: SfxId,
@@ -227,7 +226,7 @@ fn start_drops(
             };
             commands.entity(entity).try_insert(DropAnim {
                 from: dropped.from,
-                to: position.pos,
+                to: position.stands(),
                 delay: DROP_STAGGER * index as f32,
                 elapsed: Seconds(0.0),
                 drop_sfx: item.item.get(&content).sfx.drop,
@@ -242,15 +241,15 @@ fn start_drops(
 fn place_drops(world: &mut World) {
     let origin = *world.resource::<RenderOrigin>();
     let spin = world.resource::<Time>().elapsed_secs() * SPIN;
-    let drops: Vec<(Entity, Pos<Meters>)> = world
+    let drops: Vec<(Entity, StoreyPos)> = world
         .query_filtered::<(Entity, &Position), (With<DroppedItem>, Without<DropAnim>)>()
         .iter(world)
-        .map(|(entity, position)| (entity, position.pos))
+        .map(|(entity, position)| (entity, position.stands()))
         .collect();
     for (entity, at) in drops {
-        let ground = ground_height(world, at);
+        let floor = stood_height(world, at.pos, at.storey);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-            transform.translation = origin.world_point(at, ground);
+            transform.translation = origin.world_point(at.pos, floor);
             transform.rotation = Quat::from_rotation_y(spin);
         }
     }
@@ -274,17 +273,22 @@ fn animate_drops(world: &mut World) {
         let landed = anim.elapsed - anim.delay >= DROP_DURATION;
         let (from, to) = (anim.from, anim.to);
         let sounds = [Some(anim.drop_sfx), anim.rarity_sfx];
-        let at = from.lerp(to, f64::from(motion::ease_out(t)));
+        let along = f64::from(motion::ease_out(t));
+        let at = from.pos.lerp(to.pos, along);
         let hop = DROP_HOP.0 * f64::from((std::f32::consts::PI * t).sin());
-        let ground = ground_height(world, at);
+        let (high, low) = (
+            stood_height(world, from.pos, from.storey),
+            stood_height(world, to.pos, to.storey),
+        );
+        let floor = Meters(high.0 + (low.0 - high.0) * along);
         if let Some(mut transform) = world.get_mut::<Transform>(entity) {
-            transform.translation = origin.world_point(at, ground + Meters(hop));
+            transform.translation = origin.world_point(at, floor + Meters(hop));
         }
         if landed {
             for id in sounds.into_iter().flatten() {
                 world.write_message(PlaySfx {
                     id,
-                    place: SfxPlace::World(to),
+                    place: SfxPlace::World(to.pos),
                 });
             }
             let now = time::uptime(world);
@@ -310,7 +314,7 @@ fn mark_drops(world: &mut World) {
         .map(|(disc, of)| (disc, of.0))
         .collect();
     let marked: HashSet<Entity> = discs.iter().map(|(_, of)| *of).collect();
-    let lying: Vec<(Entity, DroppedItem, Pos<Meters>, bool, bool)> = world
+    let lying: Vec<(Entity, DroppedItem, StoreyPos, bool, bool)> = world
         .query::<(
             Entity,
             &DroppedItem,
@@ -321,7 +325,7 @@ fn mark_drops(world: &mut World) {
         .iter(world)
         .map(|(entity, dropped, position, reservation, flying)| {
             let mine = item::takeable(reservation, &me);
-            (entity, dropped.clone(), position.pos, mine, flying)
+            (entity, dropped.clone(), position.stands(), mine, flying)
         })
         .collect();
     for (disc, of) in discs {
@@ -340,9 +344,10 @@ fn mark_drops(world: &mut World) {
             color: rarity.gradient.from.color().with_alpha(shown),
         };
         if let Some(mut decal) = world.get_mut::<GroundDecal>(disc)
-            && (decal.at != *at || decal.look != look)
+            && (decal.at != at.pos || decal.storey != at.storey || decal.look != look)
         {
-            decal.at = *at;
+            decal.at = at.pos;
+            decal.storey = at.storey;
             decal.look = look;
         }
     }
@@ -351,7 +356,8 @@ fn mark_drops(world: &mut World) {
             world.spawn((
                 DropDisc(*entity),
                 GroundDecal {
-                    at: *at,
+                    at: at.pos,
+                    storey: at.storey,
                     size: DISC,
                     yaw: default(),
                     look: DecalLook::Glow { color: Color::NONE },
@@ -449,6 +455,9 @@ fn play_effects(world: &mut World) {
             .zip(now);
         if let Some((play, now)) = burst {
             let until = now.after(play.vfx.get(&content).lasts());
+            let storey = world
+                .get::<Position>(entity)
+                .map_or(Storey::GROUND, |at| at.stands().storey);
             world.spawn((
                 VfxInstance {
                     vfx: play.vfx,
@@ -459,6 +468,7 @@ fn play_effects(world: &mut World) {
                     heading: None,
                     started: now,
                     until: Some(until),
+                    storey,
                 },
                 LandingBurst(until),
             ));

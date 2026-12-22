@@ -1,17 +1,19 @@
 use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::schema::{self, SchemaShapes};
-use editor::views::area::{AreaAction, AreaSnapshot, modules, nodes, placement, run_action};
+use editor::views::area::draw::{self, DrawShape, Gesture};
+use editor::views::area::kinds::{Armed, Kind, PlainKind};
+use editor::views::area::{AreaAction, AreaSnapshot, nodes, placement, run_action, view_key};
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::script::VariableType;
-use engine::core::units::MeterSize;
+use engine::core::units::{MeterSize, Meters, Storey};
 use engine::systems::area::blueprint::{self, BlueprintDef, Placement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
 use serde_json::json;
 use strum::VariantArray;
-use testkit::{Game, path};
+use testkit::{Game, Map, path};
 
 use crate::support::{self, area, names, object};
 
@@ -33,28 +35,74 @@ fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
     }
 }
 
+/// A kind drawn on the stage lands in the area as the game takes it: a strew along a stroke too,
+/// however a hand wavers along it and however long it runs.
 #[test]
-fn a_module_placed_on_the_map_naming_no_file_lands_in_the_area_as_the_game_takes_it() {
+fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let game = support::game().file("audio/wind.wav", testkit::wav());
+    let game = Game::new()
+        .area(support::AREA, &Map::open(64, 64), json!([]))
+        .hero(support::AREA, 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .prop("tuft", json!({ "type": "none" }))
+        .row(
+            "strew",
+            "tufts",
+            json!({
+                "name": "Tufts",
+                "mix": { "props": [path("prop", "tuft")], "per_square_meter": 0.5 },
+            }),
+        );
     let mut editor = support::open(game, &scratch);
-    let unnamed = [
-        AreaModuleKind::Object,
-        AreaModuleKind::SafeZone,
-        AreaModuleKind::Soundscape,
+    let spot = vec![Pos::new(2.0, 2.0)];
+    let boxed = vec![Pos::new(2.0, 2.0), Pos::new(5.0, 4.0)];
+    let inner = vec![Pos::new(3.0, 2.5), Pos::new(4.0, 3.5)];
+    let wavering = vec![
+        Pos::new(6.5, 8.0),
+        Pos::new(7.7, 9.7),
+        Pos::new(7.8, 6.3),
+        Pos::new(9.0, 9.7),
+        Pos::new(9.5, 8.0),
+    ];
+    let long_wavering: Vec<Pos<Meters>> = (0..56)
+        .map(|step| {
+            let side = if step % 4 < 2 { 3.0 } else { -3.0 };
+            Pos::new(4.0 + f64::from(step), 32.0 + side)
+        })
+        .collect();
+    let tufts = Armed::File(path("strew", "tufts"));
+    let drawn = [
+        (Armed::Plain(PlainKind::Object), DrawShape::Spot, &spot),
+        (Armed::Plain(PlainKind::Light), DrawShape::Spot, &spot),
+        (Armed::Plain(PlainKind::Fog), DrawShape::Patch, &boxed),
+        (Armed::Plain(PlainKind::Region), DrawShape::Patch, &boxed),
+        (Armed::Plain(PlainKind::Region), DrawShape::Patch, &inner),
+        (tufts.clone(), DrawShape::Line, &wavering),
+        (tufts, DrawShape::Line, &long_wavering),
     ];
 
-    for kind in unnamed {
-        let reader = editor.reader().expect("a reader");
-        let module =
-            modules::module_template(&reader, &area(), kind, Some(Pos::new(2.0, 2.0)), None, None)
-                .unwrap_or_else(|why| panic!("{}: {why}", kind.tag()));
-
-        let added = nodes::add(
+    for (armed, shape, points) in drawn {
+        let before = support::scene(&editor, &area()).len();
+        let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area opens");
+        let kind = Kind::of(&armed, &snapshot.reader).expect("a kind the game holds");
+        let gesture = Gesture {
+            shape,
+            points: points.clone(),
+            storey: Storey::GROUND,
+            whole: false,
+            take_away: false,
+            unsnapped: false,
+            amount: 0,
+            height: None,
+        };
+        draw::lay(
             &mut editor,
-            &area(),
-            vec![SceneNode::Module(ModuleNode::new(module))],
-            kind.tag(),
+            &view_key(&area()),
+            &snapshot,
+            &armed,
+            &kind,
+            &gesture,
         );
         support::files(&mut editor);
 
@@ -63,10 +111,60 @@ fn a_module_placed_on_the_map_naming_no_file_lands_in_the_area_as_the_game_takes
             .as_mut()
             .and_then(|project| project.take_refused());
         assert!(
-            added && refused.is_none(),
-            "{}: {:?}",
-            kind.tag(),
+            support::scene(&editor, &area()).len() == before + 1 && refused.is_none(),
+            "{armed:?}: {:?}",
             refused.map(|taken| taken.refusal.sentence())
+        );
+    }
+}
+
+#[test]
+fn a_blueprint_is_never_laid_inside_itself() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let pew = path("blueprint", "pew");
+    let pews = json!([
+        { "type": "prop", "prop": path("prop", "plank"), "at": { "x": 0.5, "y": 0.5 } }
+    ]);
+    let game = Game::new()
+        .area(support::AREA, &Map::open(64, 64), json!([]))
+        .hero(support::AREA, 10.0, 10.0)
+        .engine_rows()
+        .whole()
+        .prop(
+            "plank",
+            json!({ "type": "box", "width": 1.0, "depth": 1.0 }),
+        )
+        .blueprint("pew", (1, 1), json!({}), pews);
+    let mut editor = open(game, &scratch);
+    let armed = Armed::File(pew.clone());
+    for (bundle, laid) in [(area(), true), (pew.clone(), false)] {
+        let placed = |editor: &Editor| nodes::modules(&support::scene(editor, &bundle)).len();
+        let before = placed(&editor);
+        let snapshot = AreaSnapshot::for_bundle(&mut editor, &bundle).expect("the scene opens");
+        let kind = Kind::of(&armed, &snapshot.reader).expect("the pew is a kind");
+        let gesture = Gesture {
+            shape: DrawShape::Spot,
+            points: vec![Pos::new(1.0, 1.0)],
+            storey: Storey::GROUND,
+            whole: false,
+            take_away: false,
+            unsnapped: false,
+            amount: 0,
+            height: None,
+        };
+        draw::lay(
+            &mut editor,
+            &view_key(&bundle),
+            &snapshot,
+            &armed,
+            &kind,
+            &gesture,
+        );
+        support::files(&mut editor);
+        assert_eq!(
+            placed(&editor),
+            before + usize::from(laid),
+            "a pew is laid in {bundle} only when it doesn't hold itself there"
         );
     }
 }
@@ -106,7 +204,7 @@ fn new_nodes_land_in_the_selected_folder_or_beside_the_selected_node() {
     assert_eq!(editor.selection.parts, ["/0/children/2"]);
 
     let reader = editor.reader().expect("a reader");
-    let pew = SceneNode::Module(ModuleNode::new(AreaModule::Blueprint(Placement {
+    let pew = SceneNode::module(ModuleNode::new(AreaModule::Blueprint(Placement {
         blueprint: reader
             .id_of(&path("blueprint", "pew"))
             .expect("the pew blueprint"),
@@ -214,18 +312,13 @@ fn unpacking_a_placement_leaves_a_folder_of_what_it_placed_and_the_area_as_it_wa
     let unpacked = nodes::node(&scene, "/0/children/1").expect("the folder");
     assert!(nodes::is_folder(unpacked));
     assert_eq!(unpacked.label(), Some("pew (1)"));
+    let unpacked: Vec<Option<&AreaModule>> = nodes::children_of(unpacked)
+        .iter()
+        .map(SceneNode::as_module)
+        .collect();
     assert!(matches!(
-        nodes::children_of(unpacked),
-        [
-            SceneNode::Module(ModuleNode {
-                module: AreaModule::Prop(_),
-                ..
-            }),
-            SceneNode::Module(ModuleNode {
-                module: AreaModule::Prop(_),
-                ..
-            })
-        ]
+        unpacked[..],
+        [Some(AreaModule::Prop(_)), Some(AreaModule::Prop(_))]
     ));
     assert_eq!(shown(support::content(&mut editor)), before);
 }

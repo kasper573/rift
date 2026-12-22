@@ -12,6 +12,7 @@ use engine::core::content::{
     BundlePartLists, ContentFolder, ContentScope, FileHash, FileHashes, FileVersion, FolderEntry,
     SETTINGS_FILE, entries_in, table_of,
 };
+use engine::core::par;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::registry;
 use imbl::ordmap::DiffItem;
@@ -856,7 +857,10 @@ pub(crate) fn list(
     root: &Path,
     progress: &(dyn Fn(usize) + Sync),
 ) -> io::Result<Vec<(String, OnDisk)>> {
+    // On threads of its own: on the pool of whoever lists, the walk waits for a worker other
+    // than the one listing, and gives the folder up when the pool has none to spare.
     let walk = jwalk::WalkDir::new(root)
+        .parallelism(jwalk::Parallelism::RayonNewPool(par::workers_beside_view()))
         .follow_links(true)
         .skip_hidden(false)
         .process_read_dir(|depth, _, _, children| {

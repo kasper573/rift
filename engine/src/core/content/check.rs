@@ -24,6 +24,17 @@ impl RowCheck {
         self.problem(pointer, ContentProblem::new(rule, found, expected));
     }
 
+    /// Something wrong the game loads with all the same.
+    pub fn flaw(
+        &mut self,
+        pointer: impl Into<String>,
+        rule: &'static str,
+        found: impl Display,
+        expected: impl Display,
+    ) {
+        self.problem(pointer, ContentProblem::new(rule, found, expected).flaw());
+    }
+
     pub fn problem(&mut self, pointer: impl Into<String>, problem: ContentProblem) {
         self.errors.push(RowError {
             pointer: pointer.into(),

@@ -19,7 +19,7 @@ use crate::core::ground::{GroveField, Groves, LaidGround, RankedNoise, SAMPLES_P
 use crate::core::math::{Pos, Rect, Rng};
 use crate::core::units::{Bytes, Degrees, Meters};
 use crate::systems::area::PropPlacement;
-use crate::systems::area::prop::{Footprint, PropId, ScatterClearing, Wades};
+use crate::systems::area::prop::{Footprint, PropId, StrewClearing, Wades};
 use crate::systems::area::scenery::expand::{SceneryChunk, SeedMix, mixed_seed};
 use crate::systems::area::scenery::tree::SceneryNode;
 use crate::systems::area::terrain::{Stand, StandKeepsTo, TerrainId};
@@ -162,7 +162,7 @@ impl Stands {
     pub fn props_in(
         &self,
         laid: LaidGround<'_>,
-        clearing: &ScatterClearing,
+        clearing: &StrewClearing,
         ground: Rect<Meters>,
         chunk: SceneryChunk,
     ) -> Vec<PropPlacement> {
@@ -179,7 +179,7 @@ impl Stands {
     pub fn shared_props_in(
         &self,
         laid: LaidGround<'_>,
-        clearing: &ScatterClearing,
+        clearing: &StrewClearing,
         ground: Rect<Meters>,
         chunk: SceneryChunk,
     ) -> Vec<GrownProp> {
@@ -197,7 +197,7 @@ impl Stands {
 
     /// The props the stands grow `within` a stretch of `ground` that a view from far off
     /// `shows`: where `paint`, the paint of a stretch of the ground holding `within` at whatever
-    /// level, has the stand's terrain, and by the water and the ground read no finer than
+    /// level, has the stand's terrain, and by the liquid and the ground read no finer than
     /// `spacing`, or at their finest with none. Only the sites drawing a share low enough to
     /// show are gone over, and of those only the ones that could grow large enough have
     /// anything worked out, so a view that shows few works out and reads little, however much
@@ -205,7 +205,7 @@ impl Stands {
     pub fn props_shown_in(
         &self,
         paint: &PaintBlock,
-        clearing: &ScatterClearing,
+        clearing: &StrewClearing,
         (ground, within): (Rect<Meters>, Rect<Meters>),
         spacing: Option<Meters>,
         shown: &impl StandsShown,
@@ -225,7 +225,7 @@ impl Stands {
     pub fn props_within(
         &self,
         laid: LaidGround<'_>,
-        clearing: &ScatterClearing,
+        clearing: &StrewClearing,
         ground: Rect<Meters>,
         rect: Rect<Meters>,
     ) -> Vec<PropPlacement> {
@@ -245,7 +245,7 @@ impl Stands {
     pub fn props_shown_within(
         &self,
         (laid, paints): (LaidGround<'_>, &NodePaints),
-        clearing: &ScatterClearing,
+        clearing: &StrewClearing,
         (ground, rect): (Rect<Meters>, Rect<Meters>),
         level: u8,
         shown: &impl StandsShown,

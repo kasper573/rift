@@ -17,7 +17,8 @@ use crate::core::script::{
     Bind, EventDef, EventKind, Instances, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
     RunnerSpec, ScriptSite, Scripts, Vocabulary, owner_label, owner_site,
 };
-use crate::core::units::Meters;
+use crate::core::units::StoreyPos;
+use crate::core::units::{Meters, Storey};
 use crate::systems::WorldArea;
 use crate::systems::area_instance::EntersInstance;
 use crate::systems::npc::{NPC_RUNNER, Npc};
@@ -50,12 +51,33 @@ impl EventDef for Started {
 }
 
 /// A place in the game: a point of an area.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-#[serde(from = "PlaceRow", into = "PlaceRow")]
-#[schemars(inline)]
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq)]
+#[schemars(from = "PlaceRow", into = "PlaceRow", inline)]
 pub struct Place {
     pub area: AreaId,
     pub at: Pos<Meters>,
+    /// The storey of the area the point is on: the ground's, or a floor laid over it.
+    pub storey: Storey,
+}
+
+impl Place {
+    /// A point of an area on the ground's own storey.
+    pub fn ground(area: AreaId, at: Pos<Meters>) -> Place {
+        Place::on(area, StoreyPos::ground(at))
+    }
+
+    pub fn on(area: AreaId, at: StoreyPos) -> Place {
+        Place {
+            area,
+            at: at.pos,
+            storey: at.storey,
+        }
+    }
+
+    /// Where in its area the place is, and on which storey.
+    pub fn stands(&self) -> StoreyPos {
+        StoreyPos::new(self.at, self.storey)
+    }
 }
 
 #[derive(JsonSchema, Serialize, Deserialize)]
@@ -65,6 +87,36 @@ struct PlaceRow {
     area: AreaId,
     x: f64,
     y: f64,
+    #[serde(default, skip_serializing_if = "Storey::is_ground")]
+    storey: Storey,
+}
+
+/// The wire form: every field written, as a binary format reads none it isn't given.
+#[derive(Serialize, Deserialize)]
+struct PlaceWire(AreaId, f64, f64, Storey);
+
+impl Serialize for Place {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            PlaceRow::from(*self).serialize(serializer)
+        } else {
+            PlaceWire(self.area, self.at.x, self.at.y, self.storey).serialize(serializer)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Place {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Place, D::Error> {
+        if deserializer.is_human_readable() {
+            return PlaceRow::deserialize(deserializer).map(Place::from);
+        }
+        let PlaceWire(area, x, y, storey) = PlaceWire::deserialize(deserializer)?;
+        Ok(Place {
+            area,
+            at: Pos::new(x, y),
+            storey,
+        })
+    }
 }
 
 impl From<PlaceRow> for Place {
@@ -72,6 +124,7 @@ impl From<PlaceRow> for Place {
         Place {
             area: row.area,
             at: Pos::new(row.x, row.y),
+            storey: row.storey,
         }
     }
 }
@@ -82,13 +135,15 @@ impl From<Place> for PlaceRow {
             area: place.area,
             x: place.at.x,
             y: place.at.y,
+            storey: place.storey,
         }
     }
 }
 
 impl PlaceDef for Place {
-    fn point_in(&self, world: &World) -> Option<Pos<Meters>> {
-        (world.resource::<WorldArea>().0 == self.area).then_some(self.at)
+    fn point_in(&self, world: &World) -> Option<StoreyPos> {
+        (world.resource::<WorldArea>().0 == self.area)
+            .then_some(StoreyPos::new(self.at, self.storey))
     }
 }
 

@@ -103,6 +103,11 @@ pub struct StoredPart {
 }
 
 impl StoredPart {
+    /// The file at `path` of `folder`, to read later.
+    pub fn in_folder(folder: Arc<dyn ContentFolder>, path: String) -> StoredPart {
+        StoredPart { folder, path }
+    }
+
     pub fn read(&self) -> std::io::Result<Vec<u8>> {
         self.folder.read(&self.path)
     }
@@ -115,6 +120,12 @@ impl StoredPart {
     /// What tells this version of the part from every other, as its folder tells it.
     pub fn version(&self) -> Option<FileVersion> {
         self.folder.version(&self.path)
+    }
+
+    /// Whether its version tells it apart only while what the program holds in memory stays as
+    /// it is.
+    pub fn held_in_memory(&self) -> bool {
+        self.folder.held_in_memory(&self.path)
     }
 }
 

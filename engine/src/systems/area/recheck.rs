@@ -8,7 +8,7 @@ use super::object::ObjectDef;
 use super::prop::PropPlacement;
 use super::scene::scene_file;
 use super::{
-    AreaDef, AreaId, AreaModule, HEIGHT, PAINT, RAIN, WARMTH, WATER, WATER_MAP, doorway_objects,
+    AreaDef, AreaId, AreaModule, HEIGHT, LIQUID, LIQUID_MAP, PAINT, RAIN, WARMTH, doorway_objects,
     placed, tile_alike,
 };
 use crate::core::content::{
@@ -17,6 +17,7 @@ use crate::core::content::{
 use crate::core::ground::{GroundGrid, GroundValue, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
+use crate::systems::population::Lives;
 
 /// The ground of an area a thorough load holds to its rules again.
 #[derive(Clone, Debug)]
@@ -128,8 +129,8 @@ fn differing(
     let mut ground = Vec::new();
     ground.extend(tiles_differing(&before.heights, &def.heights, hashes));
     ground.extend(tiles_differing(&before.paint, &def.paint, hashes));
-    ground.extend(tiles_differing(&before.water, &def.water, hashes));
-    ground.extend(tiles_differing(&before.water_map, &def.water_map, hashes));
+    ground.extend(tiles_differing(&before.liquid, &def.liquid, hashes));
+    ground.extend(tiles_differing(&before.liquid_map, &def.liquid_map, hashes));
     let mut scene = Vec::new();
     if scene_differs {
         if written(earlier, doorway_objects(earlier, was))
@@ -143,7 +144,7 @@ fn differing(
 }
 
 /// The parts of an area that hold its ground, tile by tile.
-const GROUND: [PartSpec; 6] = [HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
+const GROUND: [PartSpec; 6] = [HEIGHT, PAINT, LIQUID, LIQUID_MAP, RAIN, WARMTH];
 
 /// Every file that one load hashed otherwise than the other, or that only one of them held.
 fn differing_files<'a>(
@@ -260,14 +261,15 @@ fn covered(content: &Content, module: &AreaModule) -> Option<Rect<Meters>> {
     };
     match module {
         AreaModule::Prop(prop) => Some(stood(prop)),
-        AreaModule::Scatter(scatter) => {
-            let reach = scatter
+        AreaModule::Strewn(strewn) => {
+            let mix = &strewn.mix;
+            let reach = mix
                 .props
                 .iter()
                 .filter_map(|prop| prop.get(content).footprint.reach())
-                .map(|reach| reach.0 * f64::from(scatter.scale.max))
+                .map(|reach| reach.0 * f64::from(mix.scale.max))
                 .fold(0.0, f64::max);
-            Some(scatter.region.inflate(reach, reach))
+            Some(strewn.bounds().inflate(reach, reach))
         }
         AreaModule::Object(object) => Some(match object.standing() {
             Some(placed) => object.shape.bounds().union(&stood(&placed)),
@@ -275,6 +277,10 @@ fn covered(content: &Content, module: &AreaModule) -> Option<Rect<Meters>> {
         }),
         AreaModule::Resident(resident) => Some(at(resident.at)),
         AreaModule::Spawner(spawner) => spawner.within,
+        AreaModule::Population(lives) => match lives {
+            Lives::Everywhere { .. } => None,
+            _ => Some(lives.ground(Rect::zero()).bounds),
+        },
         AreaModule::Light(light) => Some(at(light.at)),
         _ => None,
     }

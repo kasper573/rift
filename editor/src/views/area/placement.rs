@@ -434,7 +434,7 @@ pub(super) fn nested_bounds(
     placement: &Placement,
 ) -> Option<Rect<Meters>> {
     let loaded = rescoped(placement, reader.scope(), &ContentScope::of(content)).ok()?;
-    let node = SceneNode::Module(ModuleNode::new(AreaModule::Blueprint(loaded)));
+    let node = SceneNode::module(ModuleNode::new(AreaModule::Blueprint(loaded)));
     let mut errors = Vec::new();
     let flattening = blueprint::flatten(content, std::slice::from_ref(&node), &mut errors);
     let bounds = flattening
@@ -464,7 +464,7 @@ fn start_in_place(editor: &mut Editor, view_key: &str, area_key: &str, node: &st
     };
     let view = editor.views.area.view_mut(view_key);
     view.in_place = vec![node.to_owned()];
-    view.set_tool(super::AreaTool::Select);
+    view.select_mode();
     editor.selection = RowSelection::row(BlueprintDef::TABLE, &blueprint);
 }
 
@@ -578,10 +578,10 @@ pub fn unpacked(reader: &FolderReader, place: &AreaPlacement) -> Option<Vec<Scen
                     children: unpack(&folder.children, reader, place)?,
                     ..folder.clone()
                 })),
-                SceneNode::Module(module) => out.push(SceneNode::Module(ModuleNode {
+                SceneNode::Module(module) => out.push(SceneNode::module(ModuleNode {
                     module: placed_part(reader, module, place)?,
                     holes: Default::default(),
-                    ..module.clone()
+                    ..(**module).clone()
                 })),
             }
         }

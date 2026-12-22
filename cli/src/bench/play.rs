@@ -6,7 +6,7 @@ use bevy_ecs::prelude::*;
 use engine::core::chunk::ChunkIndex;
 use engine::core::content::Content;
 use engine::core::math::{Pos, Size};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::units::{MeterPos, Meters, Storey};
 use engine::systems::area::AreaId;
 use engine::systems::area::Place;
 use engine::systems::dialogue::{Conversation, ConversationRequest};
@@ -186,9 +186,11 @@ fn cast(
             affects: Affects::Enemy,
             ..
         }
-        | Targeting::Spot { .. } => {
-            CastAim::Point(nearest_npc(world, at, |_, _| true).map_or(at, |(_, pos)| pos))
-        }
+        | Targeting::Spot { .. } => CastAim::Point(
+            nearest_npc(world, at, |_, _| true)
+                .map_or(at, |(_, pos)| pos)
+                .into(),
+        ),
         Targeting::RangedArea {
             affects: Affects::Ally,
             ..
@@ -196,7 +198,7 @@ fn cast(
         | Targeting::MeleeArea {
             affects: Affects::Ally,
             ..
-        } => CastAim::Point(at),
+        } => CastAim::Point(at.into()),
     };
     let conn = roster[index];
     from_client(world, conn, UseSkillRequest { skill, aim });
@@ -230,6 +232,7 @@ fn walk(world: &mut World, conn: Entity, player: Entity, round: usize, size: Siz
         conn,
         MoveRequest {
             pos: to,
+            storey: Storey::GROUND,
             seq: MoveSeq(round as u32),
         },
     );

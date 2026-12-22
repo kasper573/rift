@@ -1,6 +1,6 @@
 //! How the maps draw an area: as a survey map does. Each terrain is a smooth shape in the colour
 //! its ground shows from above, the relief is shaded from the north-west and traced in contour
-//! lines, each water is tinted by its depth within its shore line, and the props are drawn from
+//! lines, each liquid is tinted by its depth within its shore line, and the props are drawn from
 //! their own plans from above: every prop large enough to tell apart in the picture as its
 //! outline, and the smaller ones gathered into stands wherever they grow close together. Every
 //! shape is traced from the ground's grids and drawn with antialiasing at the picture's own scale,
@@ -23,19 +23,19 @@ use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
     GROUND_BLOCK_AGES, GroundGrid, GroundSize, GroundValue as Value, GroveField, Heightfield,
-    LaidGround, Level, MadeTerrains, PaintMap, SAMPLES_PER_METER, TileKey, WarmthMap, WaterMap,
-    WaterSurface,
+    LaidGround, Level, LiquidMap, LiquidSurface, MadeTerrains, PaintMap, SAMPLES_PER_METER,
+    TileKey, WarmthMap,
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::render::world::gpu::impostor::{PLAN_PIXELS, PlanFromAbove};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::GROUND_ORIGIN;
 use crate::core::units::{Degrees, Meters};
-use crate::systems::area::prop::{Footprint, PropDef, Scatter, ScatterClearing};
+use crate::systems::area::prop::{Footprint, PropDef, StrewClearing, Strewn};
 use crate::systems::area::stand::{GrownProp, NodePaints, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
 use crate::systems::area::{Area, AreaModule, PropId};
-use crate::systems::water::WaterDef;
+use crate::systems::liquid::LiquidDef;
 
 /// Every prop's plan from above, as far as the impostors have come.
 pub type PropPlans = HashMap<PropId, Arc<PlanFromAbove>>;
@@ -46,7 +46,7 @@ pub struct Survey {
     size: GroundSize,
     ground: SurveyGround,
     terrain_fills: Vec<[u8; 3]>,
-    water_looks: Vec<WaterLook>,
+    liquid_looks: Vec<LiquidTint>,
     /// The plan each kind of prop the area stands that takes up ground is drawn from, each once;
     /// none for a prop whose plan never came.
     shapes: Vec<Option<PropShape>>,
@@ -59,10 +59,10 @@ pub struct Survey {
     grown: Stands,
     /// The paint the stands grow by, node by node, as one picture lays it for the next.
     paints: Arc<NodePaints>,
-    /// What each scatter strews, as the maps draw it, and the scatters filed by their regions.
-    scatters: Vec<SurveyScatter>,
-    scatter_regions: SpatialIndex,
-    clearing: Arc<ScatterClearing>,
+    /// What each strewn patch strews, as the maps draw it, and the patches filed by their bounds.
+    strews: Vec<SurveyStrewn>,
+    strew_regions: SpatialIndex,
+    clearing: Arc<StrewClearing>,
     /// Where each of `placed` reaches over the ground, filed by its place among them.
     reaches: SpatialIndex,
     /// The files of the area that every square of it is drawn from, and the style it is drawn in.
@@ -96,11 +96,11 @@ impl Survey {
             .filter(|placed| !matches!(placed.prop.get(content).footprint, Footprint::None))
             .collect();
         let drawn = |prop: &PropId| !matches!(prop.get(content).footprint, Footprint::None);
-        let strewn: Vec<&Scatter> = area
+        let strewn: Vec<&Strewn> = area
             .prop_sources
             .iter()
             .filter_map(|module| match module {
-                AreaModule::Scatter(scatter) => Some(scatter),
+                AreaModule::Strewn(strewn) => Some(strewn),
                 _ => None,
             })
             .collect();
@@ -111,7 +111,7 @@ impl Survey {
             .chain(
                 strewn
                     .iter()
-                    .flat_map(|scatter| scatter.props.iter().copied())
+                    .flat_map(|strewn| strewn.mix.props.iter().copied())
                     .filter(drawn),
             )
             .collect();
@@ -172,25 +172,25 @@ impl Survey {
                 }
             })
             .collect();
-        let scatters: Vec<SurveyScatter> = strewn
+        let strews: Vec<SurveyStrewn> = strewn
             .iter()
-            .map(|scatter| {
-                let (min, max) = (scatter.scale.min, scatter.scale.max);
-                SurveyScatter {
-                    props: scatter
-                        .props
-                        .iter()
+            .map(|strewn| {
+                let mix = &strewn.mix;
+                let (min, max) = (mix.scale.min, mix.scale.max);
+                SurveyStrewn {
+                    props: (mix.props.iter())
                         .filter_map(|prop| index.get(prop).copied())
                         .collect(),
-                    per_prop: scatter.per_square_meter / scatter.props.len().max(1) as f32,
+                    per_prop: mix.per_square_meter / mix.props.len().max(1) as f32,
                     mean_square: (min * min + min * max + max * max) / 3.0,
                     largest: max,
-                    scatter: (*scatter).clone(),
+                    region: strewn.bounds(),
+                    strewn: (*strewn).clone(),
                 }
             })
             .collect();
-        let mut scatter_regions = SpatialIndex::new(PROP_CELL);
-        scatter_regions.refile(scatters.iter().map(|strewn| strewn.scatter.region));
+        let mut strew_regions = SpatialIndex::new(PROP_CELL);
+        strew_regions.refile(strews.iter().map(|strewn| strewn.region));
         let mut reaches = SpatialIndex::new(PROP_CELL);
         reaches.refile(placed.iter().map(|placed| {
             let reach = f64::from(placed.reach);
@@ -206,8 +206,8 @@ impl Survey {
         for terrain in &area.terrains {
             whole.update(hash_of(terrain.path(content)).as_bytes());
         }
-        for water in &area.waters {
-            whole.update(hash_of(water.path(content)).as_bytes());
+        for liquid in &area.liquids {
+            whole.update(hash_of(liquid.path(content)).as_bytes());
         }
         let prop_files: Vec<blake3::Hash> = props
             .iter()
@@ -230,8 +230,8 @@ impl Survey {
             paint: area.paint.clone(),
             warmth: area.warmth.clone(),
             made: area.made_terrains.clone(),
-            water: area.water.clone(),
-            waters: area.water_map.clone(),
+            liquid: area.liquid.clone(),
+            liquids: area.liquid_map.clone(),
         };
         let size = area.ground_size();
         let ground_files = ground
@@ -251,10 +251,10 @@ impl Survey {
                 .iter()
                 .map(|terrain| terrain_fill(terrain.get(content)))
                 .collect(),
-            water_looks: area
-                .waters
+            liquid_looks: area
+                .liquids
                 .iter()
-                .map(|water| WaterLook::of(water.get(content)))
+                .map(|liquid| LiquidTint::of(liquid.get(content)))
                 .collect(),
             shapes,
             group_fills,
@@ -262,9 +262,9 @@ impl Survey {
             stands,
             grown: area.stands.clone(),
             paints: NodePaints::new(&GROUND_BLOCK_AGES),
-            scatters,
-            scatter_regions,
-            clearing: area.scatter_clearing.clone(),
+            strews,
+            strew_regions,
+            clearing: area.strew_clearing.clone(),
             reaches,
             whole: whole.finalize(),
             prop_files,
@@ -297,12 +297,12 @@ impl Survey {
             })
     }
 
-    /// The scatters strewing over any of `rect`.
-    fn strewn_over(&self, rect: Rect<Meters>) -> impl Iterator<Item = &SurveyScatter> {
-        self.scatter_regions
+    /// The patches strewing over any of `rect`.
+    fn strewn_over(&self, rect: Rect<Meters>) -> impl Iterator<Item = &SurveyStrewn> {
+        self.strew_regions
             .within(rect)
-            .map(|index| &self.scatters[index])
-            .filter(move |strewn| strewn.scatter.region.intersects(&rect))
+            .map(|index| &self.strews[index])
+            .filter(move |strewn| strewn.region.intersects(&rect))
     }
 
     /// The key of the picture of `tile`: what it shows of the area, and the style it is drawn in.
@@ -324,24 +324,16 @@ impl Survey {
             for &prop in &strewn.props {
                 hasher.update(self.prop_files[prop as usize].as_bytes());
             }
-            let scatter = &strewn.scatter;
-            let region = scatter.region;
-            for value in [
-                region.min_x(),
-                region.min_y(),
-                region.max_x(),
-                region.max_y(),
-            ] {
+            let patch = &strewn.strewn;
+            for corner in &patch.outline {
+                hasher.update(&corner.x.to_le_bytes());
+                hasher.update(&corner.y.to_le_bytes());
+            }
+            let mix = &patch.mix;
+            for value in [mix.per_square_meter, mix.scale.min, mix.scale.max] {
                 hasher.update(&value.to_le_bytes());
             }
-            for value in [
-                scatter.per_square_meter,
-                scatter.scale.min,
-                scatter.scale.max,
-            ] {
-                hasher.update(&value.to_le_bytes());
-            }
-            hasher.update(&scatter.seed.to_le_bytes());
+            hasher.update(&patch.seed.to_le_bytes());
         }
         for placed in self.near(reached) {
             hasher.update(self.prop_files[placed.prop as usize].as_bytes());
@@ -369,7 +361,7 @@ impl Survey {
         self.fill_terrains(&mut picture, &grids);
         shade_relief(&mut picture, &canvas, &grids.heights);
         trace_contours(&mut picture, &canvas, &grids.heights);
-        self.fill_waters(&mut picture, &canvas, &grids);
+        self.fill_liquids(&mut picture, &canvas, &grids);
         self.draw_props(&mut picture, &canvas, rect, &grids);
         Ok(picture.take())
     }
@@ -407,23 +399,23 @@ impl Survey {
         }
     }
 
-    /// Each water tinted by its depth, deeper in darker bands, within its shore line.
-    fn fill_waters(&self, picture: &mut Pixmap, canvas: &Canvas, grids: &Grids) {
+    /// Each liquid tinted by its depth, deeper in darker bands, within its shore line.
+    fn fill_liquids(&self, picture: &mut Pixmap, canvas: &Canvas, grids: &Grids) {
         let mut present: Vec<u8> = grids
             .depths
             .iter()
-            .zip(&grids.waters)
+            .zip(&grids.liquids)
             .filter(|(depth, _)| **depth > 0.0)
-            .map(|(_, water)| *water)
+            .map(|(_, liquid)| *liquid)
             .collect();
         present.sort_unstable();
         present.dedup();
-        for water in present {
-            let Some(look) = self.water_looks.get(usize::from(water)) else {
+        for liquid in present {
+            let Some(look) = self.liquid_looks.get(usize::from(liquid)) else {
                 continue;
             };
-            let of_it = |at: usize| grids.waters[at] == water && grids.depths[at] > DRY.0 as f32;
-            let Some(mut depths) = Field::around(of_it, WATER_SMOOTHING, |at| {
+            let of_it = |at: usize| grids.liquids[at] == liquid && grids.depths[at] > DRY.0 as f32;
+            let Some(mut depths) = Field::around(of_it, LIQUID_SMOOTHING, |at| {
                 if of_it(at) {
                     grids.depths[at]
                 } else {
@@ -432,8 +424,8 @@ impl Survey {
             }) else {
                 continue;
             };
-            depths.blur(WATER_SMOOTHING);
-            for (band, fill_color) in WATER_BANDS.iter().zip(look.bands) {
+            depths.blur(LIQUID_SMOOTHING);
+            for (band, fill_color) in LIQUID_BANDS.iter().zip(look.bands) {
                 fill(picture, &depths.traced(band.0 as f32), fill_color);
             }
             let shore = depths.lines(&[0.0]);
@@ -492,7 +484,7 @@ impl Survey {
                 })
             };
             if strewn.props.iter().any(|&prop| outlines(prop)) {
-                scattered.extend(strewn.scatter.expand(&self.clearing).filter_map(|placed| {
+                scattered.extend(strewn.strewn.expand(&self.clearing).filter_map(|placed| {
                     let prop = *self.index.get(&placed.prop)?;
                     Some(Placed {
                         at: placed.at,
@@ -504,7 +496,7 @@ impl Survey {
                 }));
                 continue;
             }
-            let region = strewn.scatter.region;
+            let region = strewn.region;
             let (first, last) = (canvas.grid_at(region.min()), canvas.grid_at(region.max()));
             for &prop in &strewn.props {
                 let Some(shape) = &self.shapes[prop as usize] else {
@@ -514,7 +506,7 @@ impl Survey {
                 let cover = stands[shape.group].get_or_insert_with(|| vec![0.0; GRID * GRID]);
                 for row in first.1..=last.1.min(GRID - 1) {
                     for column in first.0..=last.0.min(GRID - 1) {
-                        if region.contains(canvas.ground_at(column, row)) {
+                        if strewn.strewn.holds(canvas.ground_at(column, row)) {
                             cover[grid_index(column, row)] += share;
                         }
                     }
@@ -678,17 +670,18 @@ struct SurveyStand {
     thick: Option<GroveField>,
 }
 
-/// What a scatter strews, as the maps draw it: its props by their place among the survey's
-/// shapes, how many of each a square metre of its region holds, the mean of the squares of the
-/// scales it strews them at, and the largest; and the scatter itself, for the props it strews
-/// where the pictures outline them.
+/// What a patch strews, as the maps draw it: its props by their place among the survey's
+/// shapes, how many of each a square metre of it holds, the mean of the squares of the scales it
+/// strews them at, and the largest; the ground it reaches over, and the patch itself, for the
+/// props it strews where the pictures outline them.
 #[derive(Clone, Debug)]
-struct SurveyScatter {
+struct SurveyStrewn {
     props: Vec<u32>,
     per_prop: f32,
     mean_square: f32,
     largest: f32,
-    scatter: Scatter,
+    region: Rect<Meters>,
+    strewn: Strewn,
 }
 
 /// A prop's plan as the maps draw it: its outline in its own metres about its origin, at its
@@ -1231,8 +1224,8 @@ struct SurveyGround {
     paint: PaintMap,
     warmth: WarmthMap,
     made: MadeTerrains,
-    water: WaterSurface,
-    waters: WaterMap,
+    liquid: LiquidSurface,
+    liquids: LiquidMap,
 }
 
 impl SurveyGround {
@@ -1241,7 +1234,7 @@ impl SurveyGround {
             paint: &self.paint,
             heights: &self.heights,
             warmth: &self.warmth,
-            water: &self.water,
+            liquid: &self.liquid,
             made: &self.made,
         }
     }
@@ -1251,8 +1244,8 @@ impl SurveyGround {
         let mut paths = stored_paths_of(&self.heights);
         paths.extend(stored_paths_of(&self.paint));
         paths.extend(stored_paths_of(&self.warmth));
-        paths.extend(stored_paths_of(&self.water));
-        paths.extend(stored_paths_of(&self.waters));
+        paths.extend(stored_paths_of(&self.liquid));
+        paths.extend(stored_paths_of(&self.liquids));
         paths
     }
 
@@ -1265,8 +1258,8 @@ impl SurveyGround {
             file_of(&self.heights, key, hashes),
             file_of(&self.paint, key, hashes),
             file_of(&self.warmth, key, hashes),
-            file_of(&self.water, key, hashes),
-            file_of(&self.waters, key, hashes),
+            file_of(&self.liquid, key, hashes),
+            file_of(&self.liquids, key, hashes),
         ] {
             files.update(hash.as_bytes());
         }
@@ -1274,14 +1267,14 @@ impl SurveyGround {
     }
 }
 
-/// The ground under every cell of a picture's grids: its height, its terrain, how deep the water
-/// stands over it (how far under the water's level it lies where it is dry beside the water,
-/// `DRY` further off) and which water lies there.
+/// The ground under every cell of a picture's grids: its height, its terrain, how deep the liquid
+/// stands over it (how far under the liquid's level it lies where it is dry beside the liquid,
+/// `DRY` further off) and which liquid lies there.
 struct Grids {
     heights: Vec<f32>,
     terrains: Vec<u8>,
     depths: Vec<f32>,
-    waters: Vec<u8>,
+    liquids: Vec<u8>,
 }
 
 impl Grids {
@@ -1303,17 +1296,17 @@ impl Grids {
         let first = canvas.ground_at(0, 0);
         let last = canvas.ground_at(GRID - 1, GRID - 1);
         let heights = Block::of(&ground.heights, level, first, last, true);
-        let surface = Block::of(&ground.water, level, first, last, true);
+        let surface = Block::of(&ground.liquid, level, first, last, true);
         let paint = Block::read(level, first, last, false, |first, columns, rows| {
             ground.laid().block_at(level, first, columns, rows)
         });
-        let waters = Block::of(&ground.waters, level, first, last, false);
+        let liquids = Block::of(&ground.liquids, level, first, last, false);
         let cells = GRID * GRID;
         let mut grids = Grids {
             heights: Vec::with_capacity(cells),
             terrains: Vec::with_capacity(cells),
             depths: Vec::with_capacity(cells),
-            waters: Vec::with_capacity(cells),
+            liquids: Vec::with_capacity(cells),
         };
         let mut levels: Vec<Option<f32>> = Vec::with_capacity(cells);
         for row in 0..GRID {
@@ -1322,13 +1315,15 @@ impl Grids {
                 let height = heights.between(at, |value| value.millimeters() as f64);
                 grids.heights.push((height / 1000.0) as f32);
                 let nearest = heights.nearest(at);
-                let water = surface.nearest(at);
-                let wet = water.height().is_some_and(|level| level > nearest.meters());
+                let liquid = surface.nearest(at);
+                let wet = liquid
+                    .height()
+                    .is_some_and(|level| level > nearest.meters());
                 levels.push(wet.then(|| {
                     (surface.between(at, |value| value.millimeters() as f64) / 1000.0) as f32
                 }));
                 grids.terrains.push(paint.nearest(at));
-                grids.waters.push(waters.nearest(at));
+                grids.liquids.push(liquids.nearest(at));
             }
         }
         for _ in 0..LEVEL_RUNS_ON {
@@ -1438,18 +1433,18 @@ impl<T: Value> Block<T> {
     }
 }
 
-/// How a water is tinted on the maps: a band for each of `WATER_BANDS` deeper, and its shore line.
+/// How a liquid is tinted on the maps: a band for each of `LIQUID_BANDS` deeper, and its shore line.
 #[derive(Clone, Copy, Debug)]
-struct WaterLook {
+struct LiquidTint {
     bands: [[u8; 3]; 4],
     shore: [u8; 3],
 }
 
-impl WaterLook {
-    /// The tints of a water with its own hue, as light as a map shows shallows and growing
+impl LiquidTint {
+    /// The tints of a liquid with its own hue, as light as a map shows shallows and growing
     /// darker and richer with the depth.
-    fn of(def: &WaterDef) -> WaterLook {
-        let [r, g, b] = def.depths.0;
+    fn of(def: &LiquidDef) -> LiquidTint {
+        let [r, g, b] = def.look.depths.0;
         let depths = Oklcha::from(Srgba::rgb_u8(r, g, b));
         let tint = |(lightness, chroma): (f32, f32)| {
             srgb_of(LinearRgba::from(Oklcha::new(
@@ -1459,8 +1454,8 @@ impl WaterLook {
                 1.0,
             )))
         };
-        WaterLook {
-            bands: WATER_TINTS.map(tint),
+        LiquidTint {
+            bands: LIQUID_TINTS.map(tint),
             shore: tint(SHORE_TINT),
         }
     }
@@ -1914,17 +1909,17 @@ const CONTOUR_MAJOR: i64 = 5;
 const CONTOUR_MAJOR_LINE: (f32, u8) = (0.9, 225);
 const CONTOUR_MINOR_LINE: (f32, u8) = (0.35, 140);
 
-/// How far under the water's level dry ground beside the water is taken to lie at the most, and
-/// how many cells past the water its level is carried over the ground, so the shore line runs
-/// where the ground rises out of the water rather than between the cells.
+/// How far under the liquid's level dry ground beside the liquid is taken to lie at the most, and
+/// how many cells past the liquid its level is carried over the ground, so the shore line runs
+/// where the ground rises out of the liquid rather than between the cells.
 const DRY: Meters = Meters(-5.0);
 const LEVEL_RUNS_ON: usize = 2;
-/// How widely a water's depths are smoothed, in pixels.
-const WATER_SMOOTHING: f32 = 0.8;
-/// The depths each band of a water's tint begins at.
-const WATER_BANDS: [Meters; 4] = [Meters(0.0), Meters(2.0), Meters(5.0), Meters(10.0)];
-/// Each band's lightness, and its share of the water's own chroma, in Oklch.
-const WATER_TINTS: [(f32, f32); 4] = [(0.86, 0.6), (0.8, 0.75), (0.73, 0.9), (0.66, 1.0)];
+/// How widely a liquid's depths are smoothed, in pixels.
+const LIQUID_SMOOTHING: f32 = 0.8;
+/// The depths each band of a liquid's tint begins at.
+const LIQUID_BANDS: [Meters; 4] = [Meters(0.0), Meters(2.0), Meters(5.0), Meters(10.0)];
+/// Each band's lightness, and its share of the liquid's own chroma, in Oklch.
+const LIQUID_TINTS: [(f32, f32); 4] = [(0.86, 0.6), (0.8, 0.75), (0.73, 0.9), (0.66, 1.0)];
 const SHORE_TINT: (f32, f32) = (0.46, 1.2);
 /// How wide the shore line is on the sharpest pictures and the coarsest.
 const SHORE_WIDTH: (f32, f32) = (1.4, 0.9);

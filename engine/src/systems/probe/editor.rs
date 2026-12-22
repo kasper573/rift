@@ -27,6 +27,13 @@ pub enum EditorFrameQuestion {
     Frames { since: u32 },
     /// Answered with the [`EditorTrees`] a frame after the question drew.
     TreeRows,
+    /// Where each of `spots`, points on the ground of the area the stage shows, shows in the
+    /// window in a frame after the question: none for one out of the stage's viewport, and
+    /// none at all while no stage shows. Answered with a list as long as `spots`.
+    Spots {
+        #[schemars(with = "Vec<PosSchema>")]
+        spots: Vec<Pos<Meters>>,
+    },
     /// What the editor measured of itself beside its frames, as a client tells it. Answered with
     /// [`super::ProbeMeasures`].
     Measures {
@@ -58,6 +65,8 @@ pub struct EditorSnapshot {
     pub tab: Option<String>,
     /// The stage of the area or blueprint view in front, when one shows.
     pub stage: Option<EditorStage>,
+    /// The catalogue of the view in front, when it shows.
+    pub catalogue: Option<EditorCatalogue>,
     pub scenery: EditorScenery,
     /// How many views' sceneries have yet to stand what their sight takes in.
     pub sceneries_standing: u32,
@@ -73,6 +82,9 @@ pub struct EditorSnapshot {
     /// Whether an edit made on a stage is still on its way into the files: a stroke of the brush
     /// whose ground is still being read, or a flood still spreading.
     pub laying: bool,
+    /// What the editor tells its designer in passing, such as why an edit was refused, while it
+    /// shows it.
+    pub told: Option<String>,
     /// The rows selected, as the scene tree names them.
     pub selected: Vec<String>,
     /// How many edits undo and redo would step through.
@@ -125,6 +137,75 @@ pub struct EditorStage {
     pub marks: Vec<EditorStageMark>,
     /// The row of the scene tree a click at the pointer picks, when the pointer is over the stage.
     pub picked: Option<String>,
+    /// The ground under the pointer, when the pointer is over the stage.
+    #[schemars(with = "Option<PosSchema>")]
+    pub pointer: Option<Pos<Meters>>,
+    pub drawing: EditorDrawing,
+}
+
+/// What is being drawn on a stage: the kind armed, what its ghost says, and where the view
+/// works.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, Default)]
+pub struct EditorDrawing {
+    /// The kind armed, as a card names its kind: none in Select mode.
+    pub armed: Option<String>,
+    /// What the ghost says the next click and drag do, when the pointer is over the stage.
+    pub tip: Option<String>,
+    /// Why the gesture is refused where the pointer is, when it is.
+    pub refused: Option<String>,
+    /// How many points the gesture not yet ended holds.
+    pub points: usize,
+    /// The storey worked on.
+    pub storey: u8,
+    /// The row of the building the view is inside of.
+    pub inside: Option<String>,
+}
+
+/// The catalogue under a stage: its shelves, the cards it shows and the hotbar.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorCatalogue {
+    /// The shelf picked, by its name.
+    pub shelf: String,
+    pub shelves: Vec<EditorShelf>,
+    /// Where what is searched for across every shelf is typed.
+    #[schemars(with = "RectSchema")]
+    pub search: Rect<WindowPx>,
+    /// The cards in sight, in reading order: those scrolled out of sight are not told.
+    pub cards: Vec<EditorCard>,
+    /// The hotbar's slots that hold a kind.
+    pub hotbar: Vec<EditorHotbarSlot>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorShelf {
+    pub name: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// A card of the catalogue. Its kind is the path of its file in the game folder, or the name
+/// of a brush or of a module that has no file.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorCard {
+    pub kind: String,
+    /// The name the card shows.
+    pub name: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub armed: bool,
+    /// Why the kind can't be armed, when its file doesn't load.
+    pub refused: Option<String>,
+}
+
+/// A slot of the hotbar: the digit that arms it, and the kind it holds, as a card names it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorHotbarSlot {
+    pub digit: u8,
+    pub kind: String,
+    pub pinned: bool,
+    pub armed: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
 }
 
 impl EditorStage {

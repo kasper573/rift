@@ -1475,7 +1475,7 @@ fn ring_reach(open: f32) -> f32 {
     (RING + ATTENTION / 2.0 + 3.0) * open
 }
 
-/// The dark edge under every mark's shape, so it reads on grass, sand, water and roofs alike.
+/// The dark edge under every mark's shape, so it reads on grass, sand, liquid and roofs alike.
 fn halo(opacity: f32) -> Stroke {
     Stroke::new(1.5 + 2.0 * HALO_WIDTH, HALO.gamma_multiply(opacity))
 }

@@ -26,20 +26,23 @@ use engine::core::render::video::{
     GrassQuality, PropDetail, Quality, ShadowQuality, VideoPreferences,
 };
 use engine::core::render::world::clouds::CloudDrift;
-use engine::core::render::world::gpu::clearing::Clearing;
+use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FollowedBody};
 use engine::core::render::world::gpu::pick::{self, Outline, Picking};
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::world::terrain::PICTURE_STRETCH;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{CameraRig, Shot, WorldCamera};
-use engine::core::units::{Celsius, Degrees, Meters};
+use engine::core::units::StoreyPos;
+use engine::core::units::{Celsius, Degrees, Meters, Storey};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
-use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, ShowsProp, Sight};
+use engine::systems::area::scenery::{self, Eyes, Restood, SceneryPlugin, ShowsProp, Sight};
 use engine::systems::area::{self, Area, AreaDef, PropDef};
 use serde_json::json;
 use tempfile::TempDir;
-use testkit::{Game, Map, box_glb, boxes_glb, path, pixels_png, plain_png};
+use testkit::{
+    BoxedNode, Game, Map, box_glb, boxes_glb, named_boxes_glb, path, pixels_png, plain_png,
+};
 
 use crate::gpu::Gpu;
 
@@ -78,6 +81,15 @@ const WALL: Pos<Meters> = Pos::new(10.0, 20.0);
 const SHOWN_WALL: Pos<Meters> = Pos::new(24.0, 20.0);
 const WALL_HALF: f64 = 5.0;
 const BEHIND: f64 = 4.0;
+/// How tall the one the camera follows stands, how far they reach out from their middle line, and
+/// how far past a wall's end they stand, clear of every line from the eye to them but within the
+/// clearing's circle.
+const TALL: f32 = 1.8;
+const GIRTH: f32 = 0.35;
+const PAST_THE_END: f32 = 0.3;
+/// How far past a wall's end the one the camera follows stands when it stands aside the way to
+/// them, hiding nothing of them, though it shows within the clearing's circle, before them.
+const ASIDE: f32 = 0.8;
 /// Where a ledge that fades stands, the area's and one shown alone, with the one the camera
 /// follows on its middle: a wall `LEDGE_BACK` metres behind them, away from the eye, and a sill on
 /// the ground `LEDGE_SILL` metres before them, `LEDGE_WIDE` across. Its box holds the one followed,
@@ -87,6 +99,40 @@ const SHOWN_LEDGE: Pos<Meters> = Pos::new(30.5, 10.0);
 const LEDGE_BACK: f32 = 2.0;
 const LEDGE_SILL: f32 = 3.0;
 const LEDGE_WIDE: f32 = 2.0;
+/// Where a deck that fades lies, `DECK_HIGH` thick, with the one the camera follows standing on
+/// its middle, on a part of the field nothing else of the scene's way to the eye crosses.
+const DECK: Pos<Meters> = Pos::new(3.0, 27.0);
+const DECK_HIGH: f32 = 0.2;
+/// Where a deck that fades lies `LOFT_HIGH` over the field, as a balcony over a street, with the
+/// one the camera follows standing under its middle.
+const LOFT: Pos<Meters> = Pos::new(3.0, 10.0);
+const LOFT_HIGH: f32 = 3.0;
+/// Where a step that fades lies before the one the camera follows, toward the eye, `STEP_AHEAD`
+/// metres off their middle line and `STEP_HIGH` over the field, as the next step of a flight they
+/// climb.
+const STEP: Pos<Meters> = Pos::new(17.0, 27.0);
+const STEP_AHEAD: f32 = 1.0;
+const STEP_HIGH: f32 = 0.6;
+/// Where the corner of a room that fades stands, with the one the camera follows in it: its back
+/// wall `CORNER_BACK` metres behind them, away from the eye, and its side wall `CORNER_SIDE`
+/// metres off their middle line, running toward the eye, both `CORNER_HIGH` tall.
+const CORNER: Pos<Meters> = Pos::new(27.0, 29.0);
+const CORNER_BACK: f32 = 0.5;
+const CORNER_SIDE: f32 = 0.75;
+const CORNER_HIGH: f32 = 4.0;
+/// How far the camera pans each frame after the one it follows behind a wall, a walker's pace, and
+/// for how many frames, past what the picture's smoothing keeps of its earlier frames.
+const PAN_STEP: f64 = 0.05;
+const PAN_FRAMES: u32 = 60;
+/// How far out on the clearing's circle its soft edge is read, as a share of its radius, at how
+/// many points round the side of the one followed the wall stands over, and how far those may
+/// stray from their mean, as a share of how far the wall whole lies from the wall cleared.
+const RIM_SPREAD: f32 = 0.8;
+const RIM_SAMPLES: usize = 48;
+const UNEVEN_MOST: f32 = 0.07;
+/// How much of the wall the soft edge keeps where it is read, at least and at most short of
+/// whole: some way through its fade.
+const RIM_KEPT_LEAST: f32 = 0.2;
 /// How tall the props stand: enough to span more than the impostor band on the picture, so each
 /// is drawn by its model in its material rather than by its impostor.
 const PROP_TALL: f32 = 12.0;
@@ -248,11 +294,22 @@ fn a_picture_of_a_scenery_shows_its_props_names_the_one_pointed_at_and_edges_the
     );
 }
 
-/// A prop that fades clears out of the camera's way round the one it follows, as a tree the
-/// player walks behind does, alike whether the area stands it or it is shown alone, as a resource
-/// is: it drops its pixels where it stands between the eye and them, and everywhere else it shows
-/// whole. What stands behind the one followed never clears, however near them it shows on the
-/// picture, as the trunk of a tree the player stands before under its crown.
+/// A prop that fades clears out of the camera's way round the one it follows, as a wall the
+/// player walks behind does, alike whether the area stands it or it is shown alone: within a
+/// circle on the picture round the middle of their body, as wide as the clearing's radius where
+/// they stand, it drops its pixels wherever it stands before them, the same way off the middle
+/// whichever way the picture is read, and outside the circle it shows whole. It clears whatever
+/// stands in their way: the end of a wall beside the way to them clears with the rest, as a deck
+/// over whoever stands under it; but not what stands aside, hiding nothing of them, however near
+/// them it shows before them on the picture. What stands behind the one followed never clears, however near them
+/// it shows on the picture, as the wall of a room behind the player, and neither does what lies
+/// under their feet, as the floor they stand on, before them as much as under them, nor what lies
+/// level under their head, as the next step of a flight they climb. Nor does a wall with them on
+/// the eye's side of it, which hides nothing of them however near the eye it stands: the walls of
+/// the room they stand in, the one they walk along as the one behind their head. Toward the
+/// circle's edge the
+/// wall fades softly, and as evenly all round while the camera pans after the one it follows as
+/// while it holds still.
 #[test]
 fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_elsewhere() {
     let gpu = crate::gpu::exclusive();
@@ -292,25 +349,83 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
     world.entity_mut(staged.camera).insert(WorldCamera);
 
     let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b && r > 60.0;
-    for (what, followed, in_the_way) in [
+    let radius = testkit::look().clearing.radius.0 as f32;
+    // Past a wall's end, east or west, the wall standing beside the way to the one followed.
+    let past_the_end = |wall: Pos<Meters>, side: f64, by: f32| {
+        Pos::new(wall.x + side * (WALL_HALF + f64::from(by)), wall.y - BEHIND)
+    };
+    // A camera low over the field, which sees past the one followed to what stands behind them,
+    // and one as steep as a game's, which sees down past a deck to whoever stands under it.
+    let low = Vec3::new(0.0, 6.0, 20.0);
+    let steep = Vec3::new(0.0, 14.0, 10.0);
+    for (what, followed, floor, eye, seen) in [
         (
             "the area's wall",
             Pos::new(WALL.x, WALL.y - BEHIND),
-            Some(WALL),
+            0.0,
+            low,
+            Seen::Round,
         ),
         (
             "the wall shown alone",
             Pos::new(SHOWN_WALL.x, SHOWN_WALL.y - BEHIND),
-            Some(SHOWN_WALL),
+            0.0,
+            low,
+            Seen::Round,
         ),
-        ("the area's ledge", LEDGE, None),
-        ("the ledge shown alone", SHOWN_LEDGE, None),
+        (
+            "the area's wall, past its end",
+            past_the_end(WALL, 1.0, PAST_THE_END),
+            0.0,
+            low,
+            Seen::PastTheEnd(-1.0),
+        ),
+        (
+            "the wall shown alone, past its end",
+            past_the_end(SHOWN_WALL, -1.0, PAST_THE_END),
+            0.0,
+            low,
+            Seen::PastTheEnd(1.0),
+        ),
+        (
+            "the area's wall, aside",
+            past_the_end(WALL, 1.0, ASIDE),
+            0.0,
+            low,
+            Seen::Aside(-1.0),
+        ),
+        (
+            "the wall shown alone, aside",
+            past_the_end(SHOWN_WALL, -1.0, ASIDE),
+            0.0,
+            low,
+            Seen::Aside(1.0),
+        ),
+        (
+            "the deck over the one under it",
+            LOFT,
+            0.0,
+            steep,
+            Seen::Round,
+        ),
+        ("the area's ledge", LEDGE, 0.0, low, Seen::Behind),
+        ("the ledge shown alone", SHOWN_LEDGE, 0.0, low, Seen::Behind),
+        ("the deck stood on", DECK, DECK_HIGH, low, Seen::Underfoot),
+        ("the step climbed to", STEP, 0.0, steep, Seen::Climbed),
+        ("the room stood in", CORNER, 0.0, steep, Seen::InRoom),
     ] {
+        let foot = ORIGIN.world_point(followed, Meters(f64::from(floor)));
+        let body = BodySpan {
+            foot,
+            top: foot + Vec3::Y * TALL,
+            girth: GIRTH,
+        };
+        let middle = (body.foot + body.top) / 2.0;
         let mut rig = CameraRig::new(testkit::look().camera);
-        rig.look_at(&ORIGIN, followed, Meters(1.0));
+        rig.look_at(&ORIGIN, followed, Meters(f64::from(floor + TALL / 2.0)));
         let target = rig.followed();
         rig.cut_to(Shot {
-            eye: target + Vec3::new(0.0, 6.0, 20.0),
+            eye: target + eye,
             target,
         });
         let world = staged.app.world_mut();
@@ -318,6 +433,7 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
             .entity_mut(staged.camera)
             .insert((rig.transform(), camera::lens(rig.framing().fov, SIDE, SIDE)));
         world.insert_resource(rig);
+        world.insert_resource(FollowedBody(Some(body)));
         let begun = Instant::now();
         assert!(
             settle(&mut staged.app, Duration::from_secs(120), |app| {
@@ -331,37 +447,294 @@ fn a_prop_in_the_cameras_way_clears_round_the_one_it_follows_and_shows_whole_els
             .resource::<Clearing>()
             .0
             .expect("a clearing round the one the camera follows");
-        assert_eq!(aim.target, target, "the clearing is round the one followed");
+        assert_eq!(aim.target, middle, "the clearing is round the one followed");
         let picture = staged.shoot();
-        let shown = |at: Vec2| {
-            let (x, y) = (at.x as u32, at.y as u32);
-            picture.at(x, y)
+        let center = picture.pixel(middle);
+        let across = picture.pixel(middle + Vec3::X * radius).distance(center);
+        let shown = |share: f32, way: Vec2| {
+            let at = center + way.normalize() * across * share;
+            picture.at(at.x as u32, at.y as u32)
         };
-        let focus = picture.pixel(target);
-        let Some(wall) = in_the_way else {
-            assert!(
-                red(shown(focus)),
+        match seen {
+            Seen::Round => {
+                for way in [
+                    Vec2::X,
+                    Vec2::NEG_X,
+                    Vec2::NEG_Y,
+                    Vec2::new(1.0, -1.0),
+                    Vec2::new(-1.0, -1.0),
+                ] {
+                    assert!(
+                        !red(shown(0.4, way)),
+                        "before the one followed, {what} drops its pixels {way} of them, as far \
+                         off them every way: {:?}",
+                        shown(0.4, way)
+                    );
+                    assert!(
+                        red(shown(1.3, way)),
+                        "out of the circle round the one followed, {what} shows whole {way} of \
+                         them: {:?}",
+                        shown(1.3, way)
+                    );
+                }
+            }
+            Seen::PastTheEnd(side) => {
+                let way = Vec2::X * side;
+                assert!(
+                    !red(shown(0.5, way)),
+                    "{what} drops its pixels as near the one followed as anything before them: \
+                     {:?}",
+                    shown(0.5, way)
+                );
+                assert!(
+                    red(shown(1.4, way)),
+                    "out of the circle round the one followed, {what} shows whole: {:?}",
+                    shown(1.4, way)
+                );
+            }
+            Seen::Aside(side) => {
+                let way = Vec2::X * side;
+                assert!(
+                    red(shown(0.6, way)),
+                    "{what}, standing aside the way to the one followed, shows whole near them: \
+                     {:?}",
+                    shown(0.6, way)
+                );
+            }
+            Seen::Behind => assert!(
+                red(picture.around(middle, 1)),
                 "{what}, behind the one followed, shows whole round them: {:?}",
-                shown(focus)
-            );
-            continue;
+                picture.around(middle, 1)
+            ),
+            Seen::Underfoot => {
+                for before in [0.5, 1.5] {
+                    let deck = picture.around(foot + Vec3::Z * before, 1);
+                    assert!(
+                        red(deck),
+                        "{what} shows whole {before} m before the feet of the one on it: {deck:?}"
+                    );
+                }
+            }
+            Seen::InRoom => {
+                let side = picture.around(foot + Vec3::new(-CORNER_SIDE, 1.0, 1.5), 1);
+                assert!(
+                    red(side),
+                    "{what}, its wall the one followed walks along nearer the eye than them, shows \
+                     whole: {side:?}"
+                );
+                assert!(
+                    red(shown(0.8, Vec2::NEG_Y)),
+                    "{what}, its wall behind the one followed, shows whole over their head: {:?}",
+                    shown(0.8, Vec2::NEG_Y)
+                );
+            }
+            Seen::Climbed => {
+                let tread = picture.around(foot + Vec3::new(0.0, STEP_HIGH, STEP_AHEAD), 1);
+                assert!(
+                    red(tread),
+                    "{what}, level before the one followed, shows whole: {tread:?}"
+                );
+            }
+        }
+    }
+
+    let low = Vec3::new(0.0, 6.0, 20.0);
+    for (what, wall) in [
+        ("the area's wall", WALL),
+        ("the wall shown alone", SHOWN_WALL),
+    ] {
+        let body_at = |x: f64| {
+            let foot = ORIGIN.world_point(Pos::new(x, wall.y - BEHIND), Meters(0.0));
+            BodySpan {
+                foot,
+                top: foot + Vec3::Y * TALL,
+                girth: GIRTH,
+            }
         };
-        assert!(
-            !red(shown(focus)),
-            "before the one followed, {what} drops its pixels: {:?}",
-            shown(focus)
+        let walked = PAN_STEP * f64::from(PAN_FRAMES);
+        let from = wall.x - walked / 2.0;
+        let mut rig = CameraRig::new(testkit::look().camera);
+        rig.look_at(
+            &ORIGIN,
+            Pos::new(from, wall.y - BEHIND),
+            Meters(f64::from(TALL / 2.0)),
         );
-        let aside = ORIGIN.world_point(Pos::new(wall.x - WALL_HALF + 1.0, wall.y), Meters(4.0));
+        let target = rig.followed();
+        rig.cut_to(Shot {
+            eye: target + low,
+            target,
+        });
+        let world = staged.app.world_mut();
+        world
+            .entity_mut(staged.camera)
+            .insert((rig.transform(), camera::lens(rig.framing().fov, SIDE, SIDE)));
+        world.insert_resource(rig);
+        world.insert_resource(FollowedBody(Some(body_at(from))));
+        let begun = Instant::now();
         assert!(
-            (aside - target).x.abs() > testkit::look().clearing.radius.0 as f32,
-            "the wall's far end stands off the way to the one followed"
+            settle(&mut staged.app, Duration::from_secs(120), |app| {
+                !world::readying(app.world_mut()) && begun.elapsed() > Duration::from_secs(1)
+            }),
+            "{what} has had time to clear before the camera pans"
+        );
+        for frame in 1..=PAN_FRAMES {
+            let x = from + PAN_STEP * f64::from(frame);
+            let target = target + (body_at(x).foot - body_at(from).foot);
+            let world = staged.app.world_mut();
+            let mut rig = world.resource_mut::<CameraRig>();
+            rig.cut_to(Shot {
+                eye: target + low,
+                target,
+            });
+            let placed = rig.transform();
+            world.entity_mut(staged.camera).insert(placed);
+            world.insert_resource(FollowedBody(Some(body_at(x))));
+            staged.app.update();
+        }
+        let body = body_at(from + walked);
+        let picture = staged.read();
+        let middle = (body.foot + body.top) / 2.0;
+        let center = picture.pixel(middle);
+        let across = picture.pixel(middle + Vec3::X * radius).distance(center);
+        let redness = |at: Vec2| {
+            let [r, g, b] = picture.around_pixel(at, 1);
+            r - (g + b) / 2.0
+        };
+        let whole = redness(center + Vec2::NEG_Y * across * 1.3);
+        let cleared = redness(center + Vec2::NEG_Y * across * 0.3);
+        let rim: Vec<f32> = (0..RIM_SAMPLES)
+            .map(|sample| {
+                let turned =
+                    std::f32::consts::PI * (0.15 + 0.7 * sample as f32 / (RIM_SAMPLES - 1) as f32);
+                let way = Vec2::new(turned.cos(), -turned.sin());
+                redness(center + way * across * RIM_SPREAD)
+            })
+            .collect();
+        let mean = rim.iter().sum::<f32>() / rim.len() as f32;
+        let spread =
+            (rim.iter().map(|red| (red - mean).powi(2)).sum::<f32>() / rim.len() as f32).sqrt();
+        let kept = (mean - cleared) / (whole - cleared);
+        assert!(
+            (RIM_KEPT_LEAST..=1.0 - RIM_KEPT_LEAST).contains(&kept),
+            "{what} shows part way through on the clearing's soft edge, neither whole nor \
+             gone: {kept} of it kept"
         );
         assert!(
-            red(picture.around(aside, 1)),
-            "off the way to the one followed, {what} shows whole: {:?}",
-            picture.around(aside, 1)
+            spread < UNEVEN_MOST * (whole - cleared),
+            "while the camera pans after the one followed, {what} fades as evenly all round the \
+         clearing's soft edge as when it holds still: {rim:?} round them, the wall whole {whole} \
+         and cleared {cleared}"
         );
     }
+}
+
+/// A scenery takes in an edit of its area while what it drew stands, drawing on what stood until
+/// what replaces it stands: a wall whose gate the edit takes away stands shut, and a wall the
+/// edit leaves gated stands on, cut as it was, though the area counts its cut walls anew.
+#[test]
+fn a_scenery_takes_in_an_edit_drawing_each_wall_cut_as_it_was_until_it_stands_anew() {
+    let gpu = crate::gpu::exclusive();
+    let middle = ORIGIN.world_point(Pos::new(16.0, GATED_ROW), Meters(0.0));
+    let eye = middle + Vec3::new(0.0, 24.0, 12.0);
+    let mut staged = stage(&gpu, gated(&[0, 1]), eye, middle, plain_video());
+    let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b;
+    let beside_the_gate =
+        ORIGIN.world_point(Pos::new(f64::from(WALLS[1]) - 2.0, GATED_ROW), Meters(2.0));
+    let shown = staged.shoot().around(beside_the_gate, 1);
+    assert!(red(shown), "the gated wall stands: {shown:?}");
+
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let edited = gated(&[1]);
+    edited.write_to(folder.path());
+    let content = edited.load();
+    let id = content
+        .by_path::<AreaDef>(&path("area", "field"))
+        .expect("the field loads");
+    let area = area::picture(&content, area::Pictured::Area(id), area::Kept::All)
+        .expect("the field is pictured")
+        .area;
+    let stood = staged.stood;
+    let mut restood = Restood::Standing;
+    assert!(
+        settle(&mut staged.app, Duration::from_secs(120), |app| {
+            restood = scenery::restand(app.world_mut(), stood, &content, &area);
+            restood != Restood::Standing
+        }),
+        "the edit is taken in"
+    );
+    assert_eq!(restood, Restood::Stood);
+    stand_whole(&mut staged.app);
+    let shown = staged.shoot().around(beside_the_gate, 1);
+    assert!(
+        red(shown),
+        "the wall the edit left gated stands on: {shown:?}"
+    );
+}
+
+/// How a scene of [`walls`] shows round the one the camera follows: a prop before them cleared
+/// in a circle round them; the end of a wall beside the way to them cleared on the side, east or
+/// west, the wall reaches out toward them on the picture; the end of a wall aside the way to
+/// them, whole on that side; a prop behind them, whole; a floor
+/// they stand on, whole before their feet; a step before them, whole; and the walls of a room
+/// they stand in, whole round them.
+#[derive(Clone, Copy)]
+enum Seen {
+    Round,
+    PastTheEnd(f32),
+    Aside(f32),
+    Behind,
+    Underfoot,
+    Climbed,
+    InRoom,
+}
+
+/// A door bodies go through swings out of the way of one that comes to it, and shut again
+/// once it has gone: its leaf fills its doorway until a body stands before it, turns aside into
+/// the house, away from the body, and fills the doorway again behind it, while the frame round
+/// it stands where it stood throughout.
+#[test]
+fn a_door_bodies_go_through_swings_out_of_the_way_of_one_that_comes_to_it_and_shut_behind_it() {
+    let gpu = crate::gpu::exclusive();
+    let middle = ORIGIN.world_point(DOOR, Meters(1.0));
+    let eye = ORIGIN.world_point(Pos::new(DOOR.x, DOOR.y + 8.0), Meters(3.0));
+    let mut staged = stage(&gpu, doored(), eye, middle, plain_video());
+    let jambs = [-JAMB_OFF, JAMB_OFF]
+        .map(|off| ORIGIN.world_point(Pos::new(DOOR.x + f64::from(off), DOOR.y), Meters(1.0)));
+    let red = |[r, g, b]: [f32; 3]| r > 2.0 * g && r > 2.0 * b;
+    let blue = |[r, g, b]: [f32; 3]| b > 2.0 * r && b > 2.0 * g;
+    let mut door_shown = |bodies: &[StoreyPos]| {
+        scenery::bodies_stand(staged.app.world_mut(), staged.stood, bodies);
+        staged.app.update();
+        let picture = staged.shoot();
+        let frame = jambs.map(|jamb| picture.counted_near(jamb, 2, blue));
+        (picture.counted_near(middle, 10, red), frame)
+    };
+    let (shut, frame) = door_shown(&[]);
+    assert!(
+        shut > 400,
+        "shut, the leaf fills its doorway: {shut} pixels"
+    );
+    assert!(
+        frame.iter().all(|&jamb| jamb > 20),
+        "the frame stands either side of it: {frame:?} pixels"
+    );
+    let before_it = StoreyPos::ground(Pos::new(DOOR.x, DOOR.y + 0.6));
+    let (open, framing) = door_shown(&[before_it]);
+    assert!(
+        open * 10 < shut,
+        "with a body before it the leaf stands aside: {open} of {shut} pixels"
+    );
+    assert_eq!(
+        framing, frame,
+        "and the frame stands where it stood, round the open doorway"
+    );
+    let upstairs = StoreyPos::new(before_it.pos, Storey(1));
+    let (behind, framing) = door_shown(&[upstairs]);
+    assert!(
+        behind * 10 > shut * 9,
+        "and shut again once no body of its storey is near: {behind} of {shut} pixels"
+    );
+    assert_eq!(framing, frame, "the frame round it as it was");
 }
 
 /// The field standing whole before a camera whose picture is read back: the app, kept so what
@@ -453,9 +826,14 @@ impl Staged {
         );
     }
 
-    /// Takes the camera's picture as the world stands now.
+    /// Takes the camera's picture as the world stands now, its smoothing started over.
     fn shoot(&mut self) -> Picture<'_> {
         camera::forget_history(self.app.world_mut());
+        self.read()
+    }
+
+    /// Reads the camera's picture as it shows next, smoothed over the frames before.
+    fn read(&mut self) -> Picture<'_> {
         let readback = self
             .app
             .world_mut()
@@ -541,7 +919,7 @@ fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
 /// it was, to the pixel, so a range never flickers as the player walks, and so does moving the
 /// origin the views are told from.
 #[test]
-fn raised_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
+fn generated_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
     let gpu = crate::gpu::exclusive();
     let first = DVec3::new(f64::from(LAND_SIDE) / 2.0, 0.0, f64::from(LAND_SIDE) / 2.0);
     let mut staged = stage(
@@ -620,7 +998,7 @@ fn raised_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_
     }
 }
 
-/// How wide the land of [`landscape`] is, the level of its ground it is raised at, and how far off
+/// How wide the land of [`landscape`] is, the level of its ground it is generated at, and how far off
 /// the peaks looked at stand.
 const LAND_SIDE: u32 = 320_000;
 const LAND_LEVEL: u8 = 9;
@@ -643,10 +1021,10 @@ const OUTLINE_STEP: f32 = 4.0;
 /// One step of a pixel's colour, as the picture holds it.
 const COLOUR_STEP: f32 = 1.0;
 
-/// A field [`LAND_SIDE`] wide of land raised as weather shapes it: ranges some three kilometres
+/// A field [`LAND_SIDE`] wide of land generated as weather shapes it: ranges some three kilometres
 /// high, the sea round them, rivers and lakes.
 fn landscape() -> Game {
-    let pond = path("water", testkit::POND);
+    let pond = path("liquid", testkit::POND);
     Game::new()
         .landscape(
             "field",
@@ -665,10 +1043,10 @@ fn landscape() -> Game {
                     "lowlands": 250.0, "rolling": 180.0, "ranges": 0.35, "peaks": 3200.0,
                     "ridges": 22000.0, "apart": 70400.0, "swells": 24200.0, "warp": 9000.0,
                 },
-                "sea": { "water": pond, "share": 0.15, "level": 0.0, "depth": 600.0, "lands": 160000.0 },
+                "sea": { "liquid": pond, "share": 0.15, "level": 0.0, "depth": 600.0, "lands": 160000.0 },
                 "wear": { "rain": 0.5, "rest": 38.0 },
-                "rivers": { "water": pond, "gathers": 400.0, "depth": 2.0, "cuts": 30.0, "deepest": 600.0 },
-                "lakes": { "water": pond, "deeper_than": 4.0 },
+                "rivers": { "liquid": pond, "gathers": 400.0, "depth": 2.0, "cuts": 30.0, "deepest": 600.0 },
+                "lakes": { "liquid": pond, "deeper_than": 4.0 },
                 "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "damp": 40000.0, "soaks": 2000.0 },
                 "fray": { "reach": 3000.0, "warmth": 1.5, "wetness": 0.08, "slope": 4.0 },
                 "blend": 0.0,
@@ -765,11 +1143,11 @@ impl Land {
             .collect()
     }
 
-    /// The height of the land at `at`, or of the water over it, at the detail of `spacing`.
+    /// The height of the land at `at`, or of the liquid over it, at the detail of `spacing`.
     fn surface(&self, at: Pos<Meters>, spacing: Meters) -> f64 {
         let ground = self.area.heights.height_at_spacing(at, spacing).0;
-        let water = self.area.water.height_at_spacing(at, spacing).0;
-        ground.max(water)
+        let liquid = self.area.liquid.height_at_spacing(at, spacing).0;
+        ground.max(liquid)
     }
 }
 
@@ -878,11 +1256,14 @@ fn a_wide_ground_seen_from_far_above_lies_in_one_daylight_from_edge_to_edge() {
     let gpu = crate::gpu::exclusive();
     let middle = DVec3::new(ACROSS / 2.0, 0.0, ACROSS / 2.0);
     let eye = middle + DVec3::new(0.0, ACROSS, 1.0);
-    let game = open(json!([])).edit("area", "field", |row| {
-        row["size"] = json!({ "width": ACROSS as u32, "height": ACROSS as u32 });
-        row["lighting"]["sun"]["elevation"] = json!(10.0);
-        row["lighting"]["sun"]["azimuth"] = json!(90.0);
-    });
+    let game = open(json!([]))
+        .edit("area", "field", |row| {
+            row["size"] = json!({ "width": ACROSS as u32, "height": ACROSS as u32 });
+        })
+        .edit("lighting", "field", |row| {
+            row["sun"]["elevation"] = json!(10.0);
+            row["sun"]["azimuth"] = json!(90.0);
+        });
     let told = |at: DVec3| ORIGIN.render_point(at);
     let mut staged = stage(&gpu, game, told(eye), told(middle), plain_video());
     staged.look(eye, middle);
@@ -1173,10 +1554,9 @@ fn field() -> Game {
                 { "type": "prop", "prop": path("prop", "vane"), "at": { "x": VANE.x, "y": VANE.y } },
                 { "type": "prop", "prop": path("prop", "poster"), "at": { "x": POSTER.x, "y": POSTER.y } },
                 {
-                    "type": "scatter",
-                    "props": [path("prop", "speck")],
-                    "region": { "x": SPECKS.0.x, "y": SPECKS.0.y, "w": SPECKS.1.x - SPECKS.0.x, "h": SPECKS.1.y - SPECKS.0.y },
-                    "per_square_meter": 2.0,
+                    "type": "strewn",
+                    "strew": { "props": [path("prop", "speck")], "per_square_meter": 2.0 },
+                    "outline": testkit::box_border([SPECKS.0.x, SPECKS.0.y, SPECKS.1.x - SPECKS.0.x, SPECKS.1.y - SPECKS.0.y]),
                     "seed": 11,
                 },
             ]),
@@ -1228,16 +1608,182 @@ fn walls() -> Game {
             ),
             json!({ "footprint": { "type": "none" }, "fade": true }),
         )
+        .prop_of(
+            "deck",
+            box_glb(Vec3::new(8.0, DECK_HIGH, 8.0), "paint", [1.0, 0.0, 0.0, 1.0]),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
+        .prop_of(
+            "step",
+            boxes_glb(
+                &[(Vec3::Z * STEP_AHEAD, Vec3::new(4.0, STEP_HIGH, 1.0))],
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
+        .prop_of(
+            "loft",
+            boxes_glb(
+                &[(Vec3::Y * LOFT_HIGH, Vec3::new(8.0, DECK_HIGH, 8.0))],
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
+        .prop_of(
+            "corner",
+            boxes_glb(
+                &[
+                    (
+                        Vec3::new(0.5, 0.0, -CORNER_BACK - 0.25),
+                        Vec3::new(3.5, CORNER_HIGH, 0.5),
+                    ),
+                    (
+                        Vec3::new(-CORNER_SIDE - 0.25, 0.0, 1.25),
+                        Vec3::new(0.5, CORNER_HIGH, 3.5),
+                    ),
+                ],
+                "paint",
+                [1.0, 0.0, 0.0, 1.0],
+            ),
+            json!({ "footprint": { "type": "none" }, "fade": true }),
+        )
         .area(
             "field",
             &Map::of(&rows),
             json!([
                 { "type": "prop", "prop": path("prop", "wall"), "at": { "x": WALL.x, "y": WALL.y } },
+                { "type": "prop", "prop": path("prop", "corner"), "at": { "x": CORNER.x, "y": CORNER.y } },
                 { "type": "prop", "prop": path("prop", "ledge"), "at": { "x": LEDGE.x, "y": LEDGE.y } },
+                { "type": "prop", "prop": path("prop", "deck"), "at": { "x": DECK.x, "y": DECK.y } },
+                { "type": "prop", "prop": path("prop", "loft"), "at": { "x": LOFT.x, "y": LOFT.y } },
+                { "type": "prop", "prop": path("prop", "step"), "at": { "x": STEP.x, "y": STEP.y } },
             ]),
         )
         .hero("field", 2.0, 2.0)
 }
+
+/// How far along the field each wall of [`gated`] stands, how far along it its gate stands
+/// when it has one, each wall's off its middle another way, so each is cut a way of its own, and
+/// how far into the field the row of them.
+const WALLS: [f32; 2] = [8.0, 24.0];
+const GATES: [f32; 2] = [6.0, 26.0];
+const GATED_ROW: f64 = 16.0;
+
+/// A field with a red wall that gates cut standing across it at each of [`WALLS`], and a gate
+/// standing in each wall of `gated`, by its place among them, at its place among [`GATES`].
+fn gated(gated: &[usize]) -> Game {
+    let at = |prop: &str, x: f32| json!({ "type": "prop", "prop": path("prop", prop), "at": { "x": x, "y": GATED_ROW } });
+    let scene: Vec<serde_json::Value> = WALLS
+        .iter()
+        .map(|&x| at("wall", x))
+        .chain(gated.iter().map(|&wall| at("gate", GATES[wall])))
+        .collect();
+    open(json!(scene))
+        .prop_of(
+            "wall",
+            box_glb(Vec3::new(8.0, 3.0, 0.4), "paint", [1.0, 0.0, 0.0, 1.0]),
+            json!({ "footprint": { "type": "box", "width": 8.0, "depth": 0.4 }, "carvable": true }),
+        )
+        .prop_of(
+            "gate",
+            box_glb(Vec3::new(1.5, 2.2, 0.2), "paint", [0.0, 0.0, 1.0, 1.0]),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+        )
+}
+
+/// Where the door of the house of [`doored`] stands: in the middle of its south wall.
+const DOOR: Pos<Meters> = Pos::new(16.0, 14.0);
+
+/// A field with a house of grey stone on it, a red door bodies go through in its south wall.
+fn doored() -> Game {
+    let stone = path("prop_material", "stone");
+    open(json!([{
+        "type": "building",
+        "style": path("building_style", "house"),
+        "at": { "x": DOOR.x - 4.0, "y": DOOR.y - 4.0 },
+        "storeys": [{
+            "rooms": [{ "outline": [[0, 0], [16, 0], [16, 8], [0, 8]] }],
+            "openings": [{ "prop": path("prop", "door"), "side": 2, "along": 8 }],
+        }],
+    }]))
+    .shader_on("stone", PROP)
+    .row(
+        "prop_material",
+        "stone",
+        json!({ "shader": path("vfx_shader", "stone") }),
+    )
+    .row(
+        "wall",
+        "plain",
+        json!({
+            "name": "Plain wall",
+            "height": 3.0,
+            "thick": 0.2,
+            "look": { "type": "faced", "material": stone, "tile": 2.0 },
+        }),
+    )
+    .row(
+        "floor",
+        "slab",
+        json!({
+            "name": "Slab",
+            "look": {
+                "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                "surface": path("surface", testkit::TURF),
+            },
+        }),
+    )
+    .row(
+        "roof",
+        "flat",
+        json!({
+            "name": "Flat",
+            "shape": { "type": "flat" },
+            "eaves": 0.2,
+            "verge": 0.2,
+            "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
+        }),
+    )
+    .row(
+        "building_style",
+        "house",
+        json!({
+            "name": "House",
+            "walls": [path("wall", "plain")],
+            "inner": path("wall", "plain"),
+            "floor": path("floor", "slab"),
+            "roof": path("roof", "flat"),
+            "door": path("prop", "door"),
+        }),
+    )
+    .prop_of(
+        "door",
+        named_boxes_glb(&[
+            BoxedNode {
+                name: "frame",
+                boxes: &[-JAMB_OFF, JAMB_OFF].map(|off| (Vec3::new(off, 0.0, 0.0), JAMB)),
+                color: [0.0, 0.0, 1.0, 1.0],
+            },
+            BoxedNode {
+                name: "leaf",
+                boxes: &[(Vec3::ZERO, LEAF)],
+                color: [1.0, 0.0, 0.0, 1.0],
+            },
+        ]),
+        json!({
+            "footprint": { "type": "none" },
+            "opening": { "through": "z", "passes": "open", "leaf": "leaf" },
+        }),
+    )
+}
+
+/// How large a door's leaf is, how large each jamb of the frame round it, and how far either
+/// jamb stands off its middle.
+const LEAF: Vec3 = Vec3::new(1.6, 2.2, 0.1);
+const JAMB: Vec3 = Vec3::new(0.2, 2.4, 0.3);
+const JAMB_OFF: f32 = 0.9;
 
 /// What the camera read back, by the readback that asked for it.
 #[derive(Resource, Default)]
@@ -1294,7 +1840,11 @@ impl Picture<'_> {
 
     /// The colour at the pixel showing `at`, averaged `radius` pixels around.
     fn around(&self, at: Vec3, radius: i32) -> [f32; 3] {
-        let center = self.pixel(at);
+        self.around_pixel(self.pixel(at), radius)
+    }
+
+    /// The colour at the pixel `center`, averaged `radius` pixels around.
+    fn around_pixel(&self, center: Vec2, radius: i32) -> [f32; 3] {
         let mut sum = [0.0; 3];
         let mut count = 0.0f32;
         for dy in -radius..=radius {

@@ -189,8 +189,7 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
     let lasting = json!({ "shortest": 3600.0, "longest": 3600.0 });
     let content = Game::new()
         .area("marches", &Map::open(SIDE as usize, SIDE as usize), json!([]))
-        .edit("area", "marches", |area| {
-            area["climate"] = json!({
+        .climate("marches", json!({
                 "turns": 30.0,
                 "regions": 256.0,
                 "spells": [
@@ -198,8 +197,7 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
                     { "name": "clear", "weather": {}, "lasts": lasting, "next": [{ "spell": "clear", "weight": 1.0 }], "within": { "warmth": { "from": 0.0 } } },
                 ],
                 "air": { "warmth": 20.0, "lapse": 6.0 },
-            });
-        })
+            }))
         .hero("marches", 8.0, 8.0)
         .tiles(
             "marches",

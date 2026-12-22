@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ui::egui;
 
-use editor::app::Editor;
+use editor::app::{Editor, LeftTab};
 use editor::busy::Progress;
 use editor::doc::SceneEdit;
 use editor::modal::{DeleteDialog, ModalDialog};
@@ -125,15 +125,23 @@ pub fn area_frames(
     bundle: &str,
     events: Vec<egui::Event>,
 ) -> Drawn {
-    let mut drawn = frames.run(events, |ui| editor::views::area::show(editor, ui, bundle));
+    editor.left_tab = LeftTab::Scene;
+    let mut drawn = frames.run(events, |ui| scene_and_stage(editor, ui, bundle));
     let key = editor::views::area::view_key(bundle);
     while editor.views.area.view(&key).making_doc() {
         std::thread::yield_now();
-        drawn = frames.run(Vec::new(), |ui| {
-            editor::views::area::show(editor, ui, bundle)
-        });
+        drawn = frames.run(Vec::new(), |ui| scene_and_stage(editor, ui, bundle));
     }
     drawn
+}
+
+/// The view of `bundle` as the editor lays it out: its scene graph in the left panel, and the
+/// stage beside it.
+fn scene_and_stage(editor: &mut Editor, ui: &mut egui::Ui, bundle: &str) {
+    ui::panel::column(ui, "scene", ui::panel::Side::Left, |ui| {
+        editor::views::area::left(editor, ui, bundle);
+    });
+    editor::views::area::show(editor, ui, bundle);
 }
 
 /// The open view of `bundle` as it shows the scene once it has caught up with its files, as the
@@ -149,7 +157,7 @@ pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
 
 /// An object named `name` at a point of the map.
 pub fn object(name: &str) -> SceneNode {
-    SceneNode::Module(ModuleNode::new(AreaModule::Object(ObjectDef {
+    SceneNode::module(ModuleNode::new(AreaModule::Object(ObjectDef {
         name: Some(name.to_owned()),
         title: None,
         nameplate: false,
@@ -210,12 +218,9 @@ pub fn restructured<R>(scene: &mut Vec<SceneNode>, change: impl FnOnce(&mut Scen
 pub fn names(nodes: &[SceneNode]) -> Vec<String> {
     let mut found = Vec::new();
     editor::views::area::nodes::walk(nodes, &mut |_, node| {
-        let name = match node {
-            SceneNode::Module(ModuleNode {
-                module: AreaModule::Object(object),
-                ..
-            }) => object.name.clone(),
-            node => node.label().map(str::to_owned),
+        let name = match node.as_module() {
+            Some(AreaModule::Object(object)) => object.name.clone(),
+            _ => node.label().map(str::to_owned),
         };
         found.push(name.unwrap_or_default());
     });

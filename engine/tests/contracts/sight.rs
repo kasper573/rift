@@ -162,7 +162,7 @@ fn a_concealed_actor_is_there_only_for_itself_its_party_and_those_with_sight_of_
     );
 
     let (bite, burst) = (sim.id::<SkillDef>("bite"), sim.id::<SkillDef>("burst"));
-    let at_wren = CastAim::Point(position(&sim.world, wren).expect("a position"));
+    let at_wren = CastAim::Point(position(&sim.world, wren).expect("a position").into());
     assert!(
         skill::cast(
             &mut sim.world,

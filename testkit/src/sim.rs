@@ -45,6 +45,9 @@ impl Sim {
     }
 
     pub fn new(content: Content) -> Sim {
+        // The systems a test adds hand work to bevy's pools, which a game's app makes as it
+        // starts.
+        bevy_app::TaskPoolOptions::default().create_default_pools();
         let mut world = World::new();
         world.insert_resource(Rng::new(drawn_seed()));
         world.insert_resource(Handoff::NextFrame);

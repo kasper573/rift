@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use bevy::math::{Vec2, Vec3};
 use bevy_ecs::prelude::*;
 use engine::core::geometry::facing_from;
-use engine::core::ground::{GroundSize, Heightfield, SAMPLES_PER_METER, WaterSurface};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, SAMPLES_PER_METER};
 use engine::core::math::Pos;
-use engine::core::units::{MeterPos, Meters, Seconds};
+use engine::core::units::{MeterPos, Meters, Seconds, Storey};
 use engine::systems::actor::held::Wielded;
 use engine::systems::actor::{self, Actor};
 use engine::systems::area::{self, AreaDef, PropDef};
@@ -47,7 +47,7 @@ fn a_move_lands_as_far_along_its_line_as_its_way_and_the_ground_let_it() {
     let (mut sim, player, _) = course();
     let landed = |sim: &mut Sim, skill: &str, lane: f64| {
         place(sim, player, Pos::new(FROM, lane));
-        cast(sim, skill, CastAim::Point(Pos::new(TO, lane)));
+        cast(sim, skill, CastAim::Point(Pos::new(TO, lane).into()));
         sim.run(1.5);
         position(&sim.world, player).expect("position")
     };
@@ -110,17 +110,21 @@ fn a_move_lands_as_far_along_its_line_as_its_way_and_the_ground_let_it() {
     );
 
     let at = landed(&mut sim, "blink", POND);
-    assert!(aimed(at, POND), "water never blocks a line: {at:?}");
+    assert!(aimed(at, POND), "liquid never blocks a line: {at:?}");
     let at = landed(&mut sim, "leap", POND);
     assert!(aimed(at, POND), "nor an arc: {at:?}");
     let at = landed(&mut sim, "dash", POND);
     assert!(
         short_of(at, POND, ACROSS),
-        "a dash stops at the water's edge: {at:?}"
+        "a dash stops at the liquid's edge: {at:?}"
     );
 
     place(&mut sim, player, Pos::new(FROM, POCKET));
-    cast(&mut sim, "teleport", CastAim::Point(Pos::new(13.5, POCKET)));
+    cast(
+        &mut sim,
+        "teleport",
+        CastAim::Point(Pos::new(13.5, POCKET).into()),
+    );
     sim.run(0.3);
     let at = position(&sim.world, player).expect("position");
     assert!(
@@ -130,7 +134,11 @@ fn a_move_lands_as_far_along_its_line_as_its_way_and_the_ground_let_it() {
 
     place(&mut sim, player, Pos::new(10.4, POCKET));
     sim.forget_notified();
-    cast(&mut sim, "teleport", CastAim::Point(Pos::new(13.5, POCKET)));
+    cast(
+        &mut sim,
+        "teleport",
+        CastAim::Point(Pos::new(13.5, POCKET).into()),
+    );
     sim.run(0.3);
     assert_eq!(
         (position(&sim.world, player), sim.errors(1).pop()),
@@ -147,7 +155,7 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
     let (mut sim, player, _) = course();
 
     place(&mut sim, player, Pos::new(FROM, OPEN));
-    cast(&mut sim, "dash", CastAim::Point(Pos::new(TO, OPEN)));
+    cast(&mut sim, "dash", CastAim::Point(Pos::new(TO, OPEN).into()));
     sim.run(0.4);
     let under_way = displace::standing(&sim.world, player).expect("standing");
     assert!(
@@ -170,7 +178,11 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
         "it lands where it was going, walking held meanwhile, and crossing a plate triggers nothing"
     );
 
-    cast(&mut sim, "dash", CastAim::Point(Pos::new(ACROSS, OPEN)));
+    cast(
+        &mut sim,
+        "dash",
+        CastAim::Point(Pos::new(ACROSS, OPEN).into()),
+    );
     sim.run(1.0);
     assert!(
         carries(&sim, player, "stepped"),
@@ -179,7 +191,7 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
 
     lift(&mut sim, player, &["arrived"]);
     place(&mut sim, player, Pos::new(FROM, FENCE));
-    cast(&mut sim, "leap", CastAim::Point(Pos::new(TO, FENCE)));
+    cast(&mut sim, "leap", CastAim::Point(Pos::new(TO, FENCE).into()));
     sim.run(0.3);
     let aloft = displace::standing(&sim.world, player).expect("standing");
     assert!(
@@ -200,7 +212,11 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
 
     hold(&mut sim, player, "rooted", 5.0);
     sim.forget_notified();
-    cast(&mut sim, "blink", CastAim::Point(Pos::new(FROM, FENCE)));
+    cast(
+        &mut sim,
+        "blink",
+        CastAim::Point(Pos::new(FROM, FENCE).into()),
+    );
     sim.run(0.3);
     assert_eq!(
         (
@@ -218,12 +234,12 @@ fn a_dash_and_a_leap_take_their_time_and_only_their_landing_counts() {
     lift(&mut sim, player, &["rooted", "blocked"]);
 
     place(&mut sim, player, Pos::new(FROM, OPEN));
-    cast(&mut sim, "crawl", CastAim::Point(Pos::new(TO, OPEN)));
+    cast(&mut sim, "crawl", CastAim::Point(Pos::new(TO, OPEN).into()));
     sim.run(1.0);
     cast(
         &mut sim,
         "teleport",
-        CastAim::Point(Pos::new(FROM + 1.0, WALL)),
+        CastAim::Point(Pos::new(FROM + 1.0, WALL).into()),
     );
     sim.run(0.2);
     let hopped = position(&sim.world, player);
@@ -374,7 +390,7 @@ fn course() -> (Sim, Entity, Entity) {
             0.0
         })
     });
-    let water = WaterSurface::from_fn(SIZE, HEIGHTS, |column, row| {
+    let liquid = LiquidSurface::from_fn(SIZE, HEIGHTS, |column, row| {
         Meters(if lane(row, POND) && mid(column, 1.0) {
             1.0
         } else {
@@ -414,7 +430,11 @@ fn course() -> (Sim, Entity, Entity) {
             ]),
         )
         .ground("course", &heights)
-        .water("course", &water)
+        .liquid("course", &liquid)
+        .edit("liquid", testkit::POND, |pond| {
+            pond["footing"] =
+                json!({ "type": "waded", "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
+        })
         .script(
             "plate_stepped",
             "object",
@@ -424,9 +444,6 @@ fn course() -> (Sim, Entity, Entity) {
             }),
         )
         .hero("course", FROM, OPEN)
-        .edit_settings(|settings| {
-            settings["wading"] = json!({ "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
-        })
         .edit("class", "hero", |hero| {
             hero["tree"] = json!({
                 "blink": { "skill": "blink.skill.json", "at": { "x": 0.0, "y": 0.0 } },
@@ -440,18 +457,18 @@ fn course() -> (Sim, Entity, Entity) {
         })
         .asset("icons/skill.png", testkit::png(1, 1))
         .row("skill", "blink", spot("blink_used"))
-        .script("blink_used", "skill", goes(json!({ "type": "blink" })))
+        .script("blink_used", "skill", goes(json!({ "travel": { "type": "vanish" } })))
         .row("skill", "teleport", spot("teleport_used"))
-        .script("teleport_used", "skill", goes(json!({ "type": "blink", "clear": false })))
+        .script("teleport_used", "skill", goes(json!({ "travel": { "type": "vanish", "clear": false } })))
         .row("skill", "dash", spot("dash_used"))
-        .script("dash_used", "skill", goes(json!({ "type": "dash", "speed": 10.0 })))
+        .script("dash_used", "skill", goes(json!({ "travel": { "type": "ground", "speed": 10.0 } })))
         .row("skill", "crawl", spot("crawl_used"))
-        .script("crawl_used", "skill", goes(json!({ "type": "dash", "speed": 2.0 })))
+        .script("crawl_used", "skill", goes(json!({ "travel": { "type": "ground", "speed": 2.0 } })))
         .row("skill", "leap", spot("leap_used"))
         .script(
             "leap_used",
             "skill",
-            goes(json!({ "type": "leap", "seconds": 0.6, "height": 2.2 })),
+            goes(json!({ "travel": { "type": "air", "seconds": 0.6, "arc": 2.2 } })),
         )
         .row("skill", "pull", single("pull_used"))
         .script(
@@ -462,7 +479,7 @@ fn course() -> (Sim, Entity, Entity) {
                 "drag": {
                     "type": "displace",
                     "who": { "type": "skill_targets" },
-                    "by": { "type": "dash", "speed": 12.0 },
+                    "by": { "travel": { "type": "ground", "speed": 12.0 } },
                     "to": {
                         "type": "walkable",
                         "of": { "type": "event", "event": "moved" },
@@ -502,7 +519,7 @@ fn course() -> (Sim, Entity, Entity) {
                 },
                 "go": {
                     "type": "displace",
-                    "by": { "type": "blink" },
+                    "by": { "travel": { "type": "vanish" } },
                     "to": { "type": "ahead_of", "of": { "type": "skill_targets" }, "by": -1.0 },
                     "face": { "type": "skill_targets" },
                     "next": "blade",
@@ -511,7 +528,7 @@ fn course() -> (Sim, Entity, Entity) {
                 "linger": { "type": "wait", "seconds": 0.5, "at_most": 0.5, "next": "back" },
                 "back": {
                     "type": "displace",
-                    "by": { "type": "blink" },
+                    "by": { "travel": { "type": "vanish" } },
                     "to": { "type": "local", "local": "home" },
                 },
             }),
@@ -623,7 +640,14 @@ fn cast(sim: &mut Sim, skill: &str, aim: CastAim) {
 fn walk(sim: &mut Sim, to: Pos<Meters>) {
     let conn = sim.conn(1);
     let seq = movement::MoveSeq(1);
-    sim.send(conn, movement::MoveRequest { pos: to, seq });
+    sim.send(
+        conn,
+        movement::MoveRequest {
+            pos: to,
+            storey: Storey::GROUND,
+            seq,
+        },
+    );
 }
 
 fn hold(sim: &mut Sim, on: Entity, status: &str, seconds: f32) {

@@ -25,7 +25,7 @@ use crate::core::script::Value;
 use crate::core::script::{EventKind, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow};
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
-use crate::core::units::{MeterPos, Meters, Percent, PlaybackRate, Seconds};
+use crate::core::units::{MeterPos, Meters, Percent, PlaybackRate, Seconds, Storey};
 use crate::systems::actor::playing::{self, Motion};
 use crate::systems::actor::skeleton::Declared;
 use crate::systems::actor::{self, Hitbox, Hurt};
@@ -229,8 +229,10 @@ pub fn check_all(loading: &mut Loading) {
         .flat_map(|area| area::modules(&content, area))
         .flat_map(|module| -> Box<dyn Iterator<Item = ResourceId> + '_> {
             match module {
-                AreaModule::Spawner(spawner) => Box::new(spawner.resources()),
-                AreaModule::Habitat(habitat) => Box::new(habitat.resources()),
+                AreaModule::Spawner(spawner) => Box::new(spawner.resources(&content)),
+                AreaModule::Population(lives) => {
+                    Box::new(lives.population().get(&content).resources())
+                }
                 _ => Box::new(std::iter::empty()),
             }
         })
@@ -262,7 +264,7 @@ pub fn check_all(loading: &mut Loading) {
                 ContentProblem::new(
                     "never spawned",
                     id.path(&content),
-                    "a spawner or a habitat that spawns it",
+                    "a spawner or a population that spawns it",
                 ),
             );
         }
@@ -316,7 +318,7 @@ pub struct Resource {
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Left(pub u32);
 
-/// On a resource that lies on water: it stands on the water's surface, over the bed below.
+/// On a resource that lies on liquid: it stands on the liquid's surface, over the bed below.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResourceAfloat;
 
@@ -363,7 +365,11 @@ pub fn spawn(world: &mut World, def: ResourceId, at: Pos<Meters>, area: AreaId) 
             AreaTag { area },
             Resource { def },
             Left(row.quantity),
-            Spot { area, at },
+            Spot {
+                area,
+                at,
+                storey: Storey::GROUND,
+            },
             Hitbox(row.look.get(&content).body(&content)),
             actor::Name {
                 name: row.name.clone(),

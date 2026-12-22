@@ -137,7 +137,7 @@ fn pitched(sim: &mut Sim, player: Entity, pitch: skill::SkillId, at: Pos<Meters>
         conn,
         UseSkillRequest {
             skill: pitch,
-            aim: CastAim::Point(at),
+            aim: CastAim::Point(at.into()),
         },
     );
     assert!(
@@ -183,8 +183,7 @@ fn moor() -> Sim {
             &Map::open(MOOR, MOOR),
             json!([{ "type": "prop", "prop": path("prop", "roof"), "at": { "x": ROOF.x, "y": ROOF.y } }]),
         )
-        .edit("area", "moor", |area| {
-            area["climate"] = json!({
+        .climate("moor", json!({
                 "turns": 10.0,
                 "spells": [
                     {
@@ -205,8 +204,7 @@ fn moor() -> Sim {
                     "wets": 10.0,
                     "dries": 10.0,
                 },
-            });
-        })
+            }))
         .shader_on("falling", RAIN)
         .prop_of(
             "roof",

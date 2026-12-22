@@ -7,8 +7,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::scene::{self, Holes, ModuleNode, SCENE, SCENE_FILE, SceneNode, scene_file};
-use super::{AreaId, AreaModule, ModuleFields, ObjectShape};
-use crate::core::audio::soundscape::SoundscapeShape;
+use super::{AreaId, AreaModule, ModuleFields, ObjectShape, Strewn};
 use crate::core::content::id::{Leaf, in_scope, nearest, nearest_path, read_aside};
 use crate::core::content::is_device;
 use crate::core::content::load::{ParseError, parse_value, shape_problem};
@@ -23,6 +22,9 @@ use crate::core::script::ScriptModule;
 use crate::core::script::{RowValue, VarValue, Variable, VariableType};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::Place;
+use crate::systems::build::{Floor, WallRun};
+use crate::systems::region::RegionDef;
+use crate::systems::way::Way;
 
 pub type BlueprintId = ContentId<BlueprintDef>;
 
@@ -281,11 +283,9 @@ fn stand_in(variable: &Variable) -> Option<Value> {
         | VariableType::Audio
         | VariableType::LocalPlayer
         | VariableType::GlobalPlayer => Some(Value::String(String::new())),
-        VariableType::Place => serde_json::to_value(Place {
-            area: AreaId::new(0),
-            at: Pos::new(0.0, 0.0),
-        })
-        .ok(),
+        VariableType::Place => {
+            serde_json::to_value(Place::ground(AreaId::new(0), Pos::new(0.0, 0.0))).ok()
+        }
         VariableType::Row => in_scope(|scope| {
             scope
                 .paths_named(variable.table.as_deref()?)
@@ -353,15 +353,27 @@ pub struct Flattened {
     /// The placed blueprints it came through, each with the path of the node in that blueprint's
     /// scene that is the module or places the next one.
     pub chain: Vec<(BlueprintId, String)>,
+    /// For a strew a building is dressed with, the place of its dressing among its style's: the
+    /// building is the module before it brought by the same node.
+    pub dressing: Option<usize>,
     written: OnceLock<String>,
 }
 
 impl Flattened {
-    fn new(module: AreaModule, origin: String, chain: Vec<(BlueprintId, String)>) -> Flattened {
+    fn new(
+        content: &Content,
+        mut module: AreaModule,
+        origin: String,
+        chain: Vec<(BlueprintId, String)>,
+    ) -> Flattened {
+        if let AreaModule::Strewn(strewn) = &mut module {
+            strewn.resolve(content);
+        }
         Flattened {
             module,
             origin,
             chain,
+            dressing: None,
             written: OnceLock::new(),
         }
     }
@@ -423,6 +435,31 @@ pub struct Flattening {
     pub placements: Vec<PlacedBlueprint>,
 }
 
+impl Flattening {
+    /// Strews each building round with its style's dressing, `noon` the way the sun stands at
+    /// noon over the area under a sky that has one: each patch right after its building, brought
+    /// by the same node.
+    pub fn dress(&mut self, content: &Content, noon: Option<Degrees>) {
+        let modules = std::mem::take(&mut self.modules);
+        for placed in modules {
+            let dressing = match &placed.module {
+                AreaModule::Building(building) => building.dressing(content, noon),
+                _ => Vec::new(),
+            };
+            let (origin, chain) = (placed.origin.clone(), placed.chain.clone());
+            self.modules.push(placed);
+            self.modules
+                .extend(dressing.into_iter().map(|(index, strewn)| Flattened {
+                    module: AreaModule::Strewn(strewn),
+                    origin: origin.clone(),
+                    chain: chain.clone(),
+                    dressing: Some(index),
+                    written: OnceLock::new(),
+                }));
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FlattenAt {
     /// A JSON pointer in the area's scene.
@@ -482,7 +519,7 @@ pub fn flatten_kept(
                 };
                 cx.expand(placement, placement.at, placement.yaw, &placement.values);
             }
-            module => out.push(Flattened::new(module.clone(), pointer, Vec::new())),
+            module => out.push(Flattened::new(content, module.clone(), pointer, Vec::new())),
         }
     }
     Flattening {
@@ -782,8 +819,12 @@ impl Expansion<'_> {
                 }
                 mut module => {
                     place(&mut module, at, yaw);
-                    self.out
-                        .push(Flattened::new(module, self.origin.clone(), chain));
+                    self.out.push(Flattened::new(
+                        self.content,
+                        module,
+                        self.origin.clone(),
+                        chain,
+                    ));
                 }
             }
         }
@@ -911,25 +952,19 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
             };
             object.yaw = turned(object.yaw);
         }
-        AreaModule::SafeZone(zone) => zone.rect = rect(zone.rect),
         AreaModule::Fog(bank) => bank.rect = rect(bank.rect),
-        AreaModule::Soundscape(soundscape) => {
-            soundscape.shape = match soundscape.shape {
-                SoundscapeShape::Rect(r) => SoundscapeShape::Rect(rect(r)),
-                SoundscapeShape::Ellipse(r) => SoundscapeShape::Ellipse(rect(r)),
-            };
-        }
         AreaModule::Prop(prop) => {
             prop.at = point(prop.at);
             prop.yaw = turned(prop.yaw);
         }
-        AreaModule::Scatter(scatter) => scatter.region = rect(scatter.region),
         AreaModule::Light(light) => light.at = point(light.at),
         AreaModule::Spawner(spawner) => {
             spawner.within = spawner.within.map(rect);
         }
-        AreaModule::Habitat(habitat) => {
-            habitat.within = habitat.within.map(rect);
+        AreaModule::Population(lives) => {
+            for at in lives.points_mut() {
+                *at = point(*at);
+            }
         }
         AreaModule::Resident(resident) => {
             resident.at = point(resident.at);
@@ -943,8 +978,37 @@ pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
             overlook.eye = point(overlook.eye);
             overlook.target = point(overlook.target);
         }
-        AreaModule::Region(region) => {
-            for at in &mut region.border {
+        AreaModule::Region(RegionDef { border: points, .. })
+        | AreaModule::Strewn(Strewn {
+            outline: points, ..
+        }) => {
+            for at in points {
+                *at = point(*at);
+            }
+        }
+        AreaModule::Building(building) => {
+            building.at = point(building.at);
+            building.yaw = turned(building.yaw);
+        }
+        AreaModule::Roof(roof) => {
+            roof.at = point(roof.at);
+            roof.yaw = turned(roof.yaw);
+        }
+        AreaModule::Climb(climb) => {
+            climb.foot = point(climb.foot);
+            climb.top = point(climb.top);
+        }
+        AreaModule::Liquid(laid) => {
+            for at in laid.points_mut() {
+                *at = point(*at);
+            }
+        }
+        AreaModule::Floor(Floor {
+            outline: points, ..
+        })
+        | AreaModule::Wall(WallRun { points, .. })
+        | AreaModule::Way(Way { points, .. }) => {
+            for at in points {
                 *at = point(*at);
             }
         }

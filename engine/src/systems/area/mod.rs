@@ -1,9 +1,12 @@
+pub mod automatic;
 pub mod blueprint;
 pub mod carve;
 pub mod character_select;
+pub mod climbs;
 pub mod fog;
 pub mod ground_sound;
 pub mod heavens;
+pub mod laid;
 pub mod landform;
 pub mod lighting;
 pub mod made_terrain;
@@ -20,9 +23,11 @@ pub mod script;
 pub mod shown_weather;
 pub mod sky;
 pub mod snap;
+pub mod soundscape;
 pub mod spawnable;
 pub mod stages;
 pub mod stand;
+pub mod storey;
 pub mod terrain;
 pub mod transition;
 pub mod vfx;
@@ -35,29 +40,35 @@ pub use blueprint::{BlueprintDef, Flattened, PlacedBlueprint, Placement};
 pub use character_select::{AreaFixture, CharacterPlace, CharacterPlaceIndex, Overlook};
 pub use fog::{FogBank, FogShafts, LaidFog};
 
-pub use lighting::{Lighting, PointLightDef};
+pub use climbs::{ClimbStep, FoundWay, Goer};
+pub use lighting::{LightingDef, LightingId, PointLightDef};
 pub use made_terrain::MadeTerrain;
 pub use object::{AreaObject, ObjectDef, ObjectShape};
-pub use prop::{Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, ScatterClearing};
+pub use prop::{
+    Footprint, PropDef, PropId, PropPlacement, PropStance, StrewClearing, StrewDef, StrewId,
+    StrewMix, StrewOf, Strewn,
+};
 pub use scene::SceneNode;
 pub use script::{
     AREA_RUNNER, BLUEPRINT_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps,
 };
 pub use snap::SnapSurfaces;
+pub use soundscape::{LaidSoundscape, SoundChannel, SoundscapeDef, SoundscapeId};
+pub use storey::{AreaBuilding, AreaClimb, ReachEnd, Storeys};
 
 use self::carve::Carvings;
 pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
 pub use walk::{AreaWalk, WalkLayer, WalkQuestion, WalkReach, WalksHeld};
 pub use weather::{
-    Climate, ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall,
-    RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,
-    TimeOfDayName, Weather, WeatherRegion, Wind,
+    ClimateDef, ClimateId, ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS,
+    NextSpell, Rainfall, RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength,
+    TimeOfDay, TimeOfDayName, Weather, WeatherRegion, Wind,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::convert::Infallible;
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use rayon::prelude::*;
 
@@ -73,30 +84,33 @@ use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use self::recheck::{AreasRechecked, Rechecked};
 use crate::core::aged::AgedHold;
-use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::SfxId;
-use crate::core::audio::soundscape::{
-    SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
-};
+use crate::core::carve::Opening;
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
+use crate::core::content::AssetKind;
 use crate::core::content::ErrorPlace;
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileHash, FileHashes,
     FileShape, FileWriter, LoadStep, Loading, NamedContent, Nearby, PartSpec, Parts, RowCheck,
     fields_file, serial,
 };
 use crate::core::derived::{self, DerivedKey};
+use crate::core::geometry::inside_outline;
 use crate::core::ground::{
-    GroundGrid, GroundSize, GroundValue, Heightfield, KeptGround, LaidGround, MAX_TERRAINS,
-    MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, TILE_SIDE, TileAt,
-    TileKey, TileVersion, WarmthMap, WaterMap, WaterSurface,
+    BodyHeld, Channel, DrawnBody, DrawnLiquid, DrawnLiquids, FreezingLiquids, GroundGrid,
+    GroundSize, GroundValue, Groundwork, Groundworks, Heightfield, KeptGround, LaidGround,
+    LiquidMap, LiquidSurface, MAX_TERRAINS, MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief,
+    SAMPLES_PER_METER, StoodOn, TILE_SIDE, TileAt, TileKey, TileVersion, UpperFloor, WalkedLiquids,
+    WarmthMap, frozen_over, painted_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
+use crate::core::render::world::gpu::arena::Housed;
 use crate::core::script::{Expr, ScriptModule, Scripts};
 use crate::core::spatial::SpatialIndex;
-use crate::core::units::{Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Seconds};
+use crate::core::units::{
+    Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Seconds, Storey, StoreyPos,
+};
 use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
 use crate::systems::area::scenery::expand::SceneryChunk;
@@ -105,13 +119,21 @@ use crate::systems::area::sky::SkyTable;
 use crate::systems::area::stand::{GrownProp, Stands};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
-use crate::systems::habitat::Habitat;
+use crate::systems::build::building::DoorLeaf;
+use crate::systems::build::{
+    Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, LaidProp, LaidWork, Roof,
+    WallRun,
+};
+use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
+use crate::systems::movement::field::CELL;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
-use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
-use crate::systems::spawner::{SpawnSurface, Spawner};
-use crate::systems::water::{MAX_WATERS, WaterDef, WaterId};
+use crate::systems::population::{Lives, PopulationDef, ThickPopulation};
+use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, RegionKey, Regions};
+use crate::systems::spawner::{Spawner, Stocked};
+use crate::systems::way::Way;
+use automatic::{AutomaticPiece, LaidAutomatic, Skip};
 use blueprint::{FlattenAt, FlattenError};
 use lighting::MAX_LIGHTS;
 use prop::MAX_PROPS;
@@ -137,7 +159,12 @@ pub fn content(registry: &mut ContentRegistry) {
         .bundle::<BlueprintDef>()
         .bundle::<AreaDef>()
         .named::<AreaDef>()
+        .file::<LightingDef>()
+        .file::<ClimateDef>()
+        .file::<SoundscapeDef>()
+        .file::<StrewDef>()
         .file::<landform::LandDef>()
+        .file::<crate::systems::region::naming::LandNamesDef>()
         .file::<world_map::WorldMapDef>()
         .file::<spawnable::SpawnableDef>()
         .named::<spawnable::SpawnableDef>()
@@ -150,7 +177,8 @@ pub fn content(registry: &mut ContentRegistry) {
         .hook(LoadStep::Across, terrain::check_pictures)
         .hook(LoadStep::Across, prop_material::check_all)
         .hook(LoadStep::Across, prop::check_pictured)
-        .hook(LoadStep::Across, lighting::check_area_shaders)
+        .hook(LoadStep::Across, lighting::check_shaders)
+        .hook(LoadStep::Across, check_made_warmth)
         .hook(LoadStep::Expand, flatten_all)
         .hook(LoadStep::Assemble, build_all)
         .hook(LoadStep::Across, world_map::check_all)
@@ -183,10 +211,10 @@ const GROWN_CHUNKS_KEPT: usize = 512;
 const REGION_READS: f64 = 4.0;
 /// Ground can lean no further than upright.
 const UPRIGHT: Degrees = Degrees(90.0);
-/// Metres a pictured water's shore rises for each metre back from the waterline.
+/// Metres a pictured liquid's shore rises for each metre back from the shoreline.
 const SHORE_RISE: f64 = 0.15;
 
-/// The ground's heights, its paint, the surface of its water and the map of which of its waters
+/// The ground's heights, its paint, the surface of its liquid and the map of which of its liquids
 /// lies where, a tile of each level of each to a file named by the tile's level and place.
 pub const HEIGHT: PartSpec = PartSpec::Keyed {
     folder: "height",
@@ -196,12 +224,12 @@ pub const PAINT: PartSpec = PartSpec::Keyed {
     folder: "paint",
     exts: AssetKind::Image.extensions(),
 };
-pub const WATER: PartSpec = PartSpec::Keyed {
-    folder: "water",
+pub const LIQUID: PartSpec = PartSpec::Keyed {
+    folder: "liquid",
     exts: AssetKind::Image.extensions(),
 };
-pub const WATER_MAP: PartSpec = PartSpec::Keyed {
-    folder: "water_map",
+pub const LIQUID_MAP: PartSpec = PartSpec::Keyed {
+    folder: "liquid_map",
     exts: AssetKind::Image.extensions(),
 };
 /// The share of the downpour each stretch of the area gets, in tiles at whatever level their maker
@@ -217,9 +245,9 @@ pub const WARMTH: PartSpec = PartSpec::Keyed {
     exts: AssetKind::Image.extensions(),
 };
 
-/// A place in the world: a stretch of ground painted with terrains, with water lying on it, the
+/// A place in the world: a stretch of ground painted with terrains, with liquid lying on it, the
 /// light it stands in, its climate and how its rain falls over it, and a scene of modules on it.
-/// Its scene, the tiles of its heights, paint and water, and its rain map are parts of its bundle.
+/// Its scene, the tiles of its heights, paint and liquid, and its rain map are parts of its bundle.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaDef {
@@ -233,17 +261,29 @@ pub struct AreaDef {
     /// The terrains the paint names by their index here: the first is the ground where nothing is
     /// painted. The editor adds a terrain as it is first painted.
     pub terrains: Vec<TerrainId>,
-    /// The waters the water map names by their index here. The editor adds a water as it is
+    /// The liquids the liquid map names by their index here. The editor adds a liquid as it is
     /// first laid.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub waters: Vec<WaterId>,
+    pub liquids: Vec<LiquidId>,
     /// The terrains its made ground takes by its slope and the air over it, finer than any file
     /// of its paint says: the first that holds for a made pixel wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made_terrains: Vec<MadeTerrain>,
-    pub lighting: Lighting,
-    #[serde(default, skip_serializing_if = "Climate::is_still")]
-    pub climate: Climate,
+    pub lighting: LightingId,
+    pub climate: ClimateId,
+    /// The recipe its land is raised from, with the seed that makes this land of it. Its ground
+    /// is only what its tiles hold without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub land: Option<landform::AreaLand>,
+    /// The file of names its regions are drawn from its land by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<crate::systems::region::naming::LandNamesId>,
+    /// The regions named from its land that are left out here, by their keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unnamed: Vec<RegionKey>,
+    /// The places its ground leaves out a prop it grows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skips: Vec<Skip>,
     /// The kinds of mount nobody rides here: one called here is refused, and a rider who warps in
     /// arrives on foot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -268,9 +308,9 @@ pub struct AreaDef {
     #[serde(skip)]
     pub paint: PaintMap,
     #[serde(skip)]
-    pub water: WaterSurface,
+    pub liquid: LiquidSurface,
     #[serde(skip)]
-    pub water_map: WaterMap,
+    pub liquid_map: LiquidMap,
     #[serde(skip)]
     pub rain: RainMap,
     #[serde(skip)]
@@ -298,21 +338,25 @@ impl ContentFile for AreaDef {
             relief,
             max_slope: Degrees(38.0),
             terrains: vec![near.file()?],
-            waters: Vec::new(),
+            liquids: Vec::new(),
             made_terrains: Vec::new(),
-            lighting: Lighting::day(),
-            climate: Climate::always(Weather::breezy()),
+            lighting: near.file()?,
+            climate: near.file()?,
+            land: None,
+            names: None,
+            unnamed: Vec::new(),
+            skips: Vec::new(),
             bars_mounts: Vec::new(),
             instance: None,
             map_detail: None,
             parent: None,
-            scene: Arc::new(vec![SceneNode::Module(scene::ModuleNode::new(
+            scene: Arc::new(vec![SceneNode::module(scene::ModuleNode::new(
                 AreaModule::Fog(FogBank::light_over(size.bounds())),
             ))]),
             heights: Heightfield::flat(size, relief),
             paint: PaintMap::plain(size),
-            water: WaterSurface::dry(size, relief),
-            water_map: WaterMap::plain(size),
+            liquid: LiquidSurface::dry(size, relief),
+            liquid_map: LiquidMap::plain(size),
             rain: RainMap::everywhere(size),
             warmth: WarmthMap::climates(size),
         })
@@ -336,10 +380,8 @@ impl ContentFile for AreaDef {
             MAX_TERRAINS,
             "terrains",
         );
-        cx.range("/waters", self.waters.len(), 0, MAX_WATERS, "waters");
-        made_terrain::check(&self.made_terrains, &self.terrains, self.climate.air, cx);
-        self.lighting.check("/lighting", cx);
-        self.climate.check("/climate", cx);
+        cx.range("/liquids", self.liquids.len(), 0, MAX_LIQUIDS, "liquids");
+        made_terrain::check(&self.made_terrains, &self.terrains, cx);
         if let Some(rules) = &self.instance {
             rules.check("/instance", cx);
         }
@@ -356,9 +398,9 @@ impl NamedContent for AreaDef {
 }
 
 impl Bundle for AreaDef {
-    const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
+    const PARTS: &'static [PartSpec] = &[SCENE, HEIGHT, PAINT, LIQUID, LIQUID_MAP, RAIN, WARMTH];
     const WRITTEN: &'static [PartSpec] = Self::PARTS;
-    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, WATER, WATER_MAP, RAIN, WARMTH];
+    const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, LIQUID, LIQUID_MAP, RAIN, WARMTH];
 
     fn part_shapes(settings: &SchemaSettings) -> BTreeMap<&'static str, serde_json::Value> {
         let modules = settings
@@ -373,13 +415,13 @@ impl Bundle for AreaDef {
         scene::read(Arc::make_mut(&mut self.scene), &BTreeMap::new(), parts);
         self.heights = Heightfield::flat(self.size, self.relief);
         self.paint = PaintMap::plain(self.size);
-        self.water = WaterSurface::dry(self.size, self.relief);
-        self.water_map = WaterMap::plain(self.size);
+        self.liquid = LiquidSurface::dry(self.size, self.relief);
+        self.liquid_map = LiquidMap::plain(self.size);
         read_ground(parts, HEIGHT, &mut self.heights);
         read_ground(parts, PAINT, &mut self.paint);
-        read_ground(parts, WATER, &mut self.water);
+        read_ground(parts, LIQUID, &mut self.liquid);
         self.rain = RainMap::everywhere(self.size);
-        read_ground(parts, WATER_MAP, &mut self.water_map);
+        read_ground(parts, LIQUID_MAP, &mut self.liquid_map);
         read_ground(parts, RAIN, &mut self.rain);
         self.warmth = WarmthMap::climates(self.size);
         read_ground(parts, WARMTH, &mut self.warmth);
@@ -387,36 +429,19 @@ impl Bundle for AreaDef {
 
     fn write_parts(&self, bundle: &str, writer: &mut FileWriter) -> io::Result<()> {
         scene::write(&self.scene, bundle, writer)?;
-        let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
-        for key in self.heights.sources() {
-            put(writer, part(HEIGHT, &key.name()), || {
-                self.heights.encode_tile(key)
-            })?;
-        }
-        for key in self.paint.sources() {
-            put(writer, part(PAINT, &key.name()), || {
-                self.paint.encode_tile(key)
-            })?;
-        }
-        for key in self.water.sources() {
-            put(writer, part(WATER, &key.name()), || {
-                self.water.encode_tile(key)
-            })?;
-        }
-        for key in self.water_map.sources() {
-            put(writer, part(WATER_MAP, &key.name()), || {
-                self.water_map.encode_tile(key)
-            })?;
-        }
-        for key in self.rain.sources() {
-            put(writer, part(RAIN, &key.name()), || {
-                self.rain.encode_tile(key)
-            })?;
-        }
-        for key in self.warmth.sources() {
-            put(writer, part(WARMTH, &key.name()), || {
-                self.warmth.encode_tile(key)
-            })?;
+        let mut tiles = tile_files(&self.heights, bundle, HEIGHT);
+        tiles.extend(tile_files(&self.paint, bundle, PAINT));
+        tiles.extend(tile_files(&self.liquid, bundle, LIQUID));
+        tiles.extend(tile_files(&self.liquid_map, bundle, LIQUID_MAP));
+        tiles.extend(tile_files(&self.rain, bundle, RAIN));
+        tiles.extend(tile_files(&self.warmth, bundle, WARMTH));
+        tiles.retain(|(file, _)| writer.wants(file));
+        let encoded: Vec<Option<Arc<[u8]>>> =
+            tiles.par_iter().map(|(_, encode)| encode()).collect();
+        for ((file, _), bytes) in tiles.iter().zip(encoded) {
+            if let Some(bytes) = bytes {
+                writer.file(file, &bytes)?;
+            }
         }
         Ok(())
     }
@@ -424,7 +449,7 @@ impl Bundle for AreaDef {
 
 impl AreaDef {
     /// The files of the area at `bundle` its ground keeps that differ from `before`'s: each tile
-    /// of its heights, paint, water or water map whose values changed.
+    /// of its heights, paint, liquid or liquid map whose values changed.
     pub fn ground_files_changed(&self, before: &AreaDef, bundle: &str) -> BTreeSet<String> {
         let part = |spec: PartSpec, key: &str| format!("{bundle}/{}", spec.named(key, "png"));
         let resized = self.size != before.size;
@@ -451,14 +476,14 @@ impl AreaDef {
             &|key| self.paint.changed(&before.paint, key),
         );
         changed(
-            WATER,
-            both(self.water.sources(), before.water.sources()),
-            &|key| self.water.changed(&before.water, key),
+            LIQUID,
+            both(self.liquid.sources(), before.liquid.sources()),
+            &|key| self.liquid.changed(&before.liquid, key),
         );
         changed(
-            WATER_MAP,
-            both(self.water_map.sources(), before.water_map.sources()),
-            &|key| self.water_map.changed(&before.water_map, key),
+            LIQUID_MAP,
+            both(self.liquid_map.sources(), before.liquid_map.sources()),
+            &|key| self.liquid_map.changed(&before.liquid_map, key),
         );
         changed(
             RAIN,
@@ -473,14 +498,14 @@ impl AreaDef {
         files
     }
 
-    /// The area over ground of `size`, its heights, paint and water kept from the top-left corner.
+    /// The area over ground of `size`, its heights, paint and liquid kept from the top-left corner.
     pub fn resized(&self, size: GroundSize) -> AreaDef {
         let mut area = self.clone();
         area.size = size;
         area.heights = self.heights.resized(size);
         area.paint = self.paint.resized(size);
-        area.water = self.water.resized(size);
-        area.water_map = self.water_map.resized(size);
+        area.liquid = self.liquid.resized(size);
+        area.liquid_map = self.liquid_map.resized(size);
         area.rain = self.rain.resized(size);
         area.warmth = self.warmth.resized(size);
         area
@@ -490,27 +515,254 @@ impl AreaDef {
         self.size.meters()
     }
 
-    fn ground(&self) -> Ground {
+    /// The ground an area built of this one is played on with `modules` laid on it, as its
+    /// scenery stands on it: what the editor shows of a ground it shapes before it is written.
+    pub fn played_ground<'a>(
+        &self,
+        content: &Content,
+        modules: impl IntoIterator<Item = &'a AreaModule>,
+    ) -> PlayedGround {
+        let ground = self.ground(content, modules);
+        PlayedGround {
+            terrains: ground.terrains,
+            heights: ground.heights,
+            paint: ground.paint,
+            liquid: ground.liquid,
+            liquid_map: ground.liquid_map,
+            liquids: ground.liquids,
+        }
+    }
+
+    /// The area's ground as it is played: what its files hold with what its scene's `modules`
+    /// lay on it worked in, the ground they shape first and then the liquid they lay.
+    fn ground<'a>(
+        &self,
+        content: &Content,
+        modules: impl IntoIterator<Item = &'a AreaModule>,
+    ) -> Ground {
+        let modules: Vec<&AreaModule> = modules.into_iter().collect();
+        let laid: Vec<&LiquidLaid> = modules
+            .iter()
+            .filter_map(|module| match module {
+                AreaModule::Liquid(laid) => Some(laid),
+                _ => None,
+            })
+            .collect();
+        // The bed each laid liquid cuts, by the liquid's place among those laid.
+        let beds: Vec<Option<Groundwork>> = laid
+            .iter()
+            .map(|path| path.bed(self.joined_by(path, &laid)))
+            .collect();
+        let channels_of = |worked: &Option<Arc<Groundworks>>, at: &[Option<usize>]| {
+            let channels: Vec<Option<Arc<Channel>>> = at
+                .iter()
+                .map(|bed| worked.as_ref()?.channel((*bed)?))
+                .collect();
+            channels
+        };
+        // A way grades and paints only what lies dry of it, so the liquid is first laid over
+        // the ground with nothing but its beds cut, to tell where that is.
+        let has_ways = modules
+            .iter()
+            .any(|module| matches!(module, AreaModule::Way(_)));
+        let before_ways = has_ways.then(|| {
+            let cut: Vec<Groundwork> = beds.iter().flatten().cloned().collect();
+            let mut next = 0;
+            let at: Vec<Option<usize>> = beds
+                .iter()
+                .map(|bed| {
+                    bed.as_ref().map(|_| {
+                        next += 1;
+                        next - 1
+                    })
+                })
+                .collect();
+            let worked = Groundworks::over(&self.heights, &cut);
+            let heights = worked
+                .as_ref()
+                .map_or_else(|| self.heights.clone(), |worked| worked.heights());
+            let lying = self.lying_liquids(content, &heights, &laid, &channels_of(&worked, &at));
+            (heights, lying.surface)
+        });
+        let depth = |at: Pos<Meters>| match &before_ways {
+            Some((heights, liquid)) => liquid.depth_at(heights, at).0,
+            None => 0.0,
+        };
+        let floor_levels: Vec<Groundwork> = modules
+            .iter()
+            .filter(|module| matches!(module, AreaModule::Floor(_)))
+            .flat_map(|module| laid::groundwork(content, &self.heights, module, &depth))
+            .collect();
+        let floored = Groundworks::over(&self.heights, &floor_levels)
+            .map_or_else(|| self.heights.clone(), |worked| worked.heights());
+        // A module reads the ground it lies on, and ground is worked out by whoever first reads
+        // it: what is said under the modules is worked out side by side first, and the modules
+        // then read side by side, so no tile waits for another to be worked out.
+        let lies = laid::places(modules.iter().copied());
+        let read_floored = || floored.read_said_at(lies.iter().copied());
+        match &before_ways {
+            Some((heights, liquid)) => read_side_by_side(&[
+                &read_floored,
+                &|| heights.read_said_at(lies.iter().copied()),
+                &|| liquid.read_said_at(lies.iter().copied()),
+            ]),
+            None => read_side_by_side(&[&read_floored]),
+        }
+        let shaped: Vec<_> = modules
+            .par_iter()
+            .map(|module| {
+                (
+                    laid::groundwork(content, &floored, module, &depth),
+                    laid::terrains(content, module, &depth),
+                )
+            })
+            .collect();
+        let mut groundwork = Vec::new();
+        let mut bed_at = vec![None; laid.len()];
+        let mut painted = Vec::new();
+        let mut liquid = 0;
+        for (module, (shapes, paints)) in modules.iter().zip(shaped) {
+            if let AreaModule::Liquid(_) = module {
+                if let Some(bed) = &beds[liquid] {
+                    bed_at[liquid] = Some(groundwork.len());
+                    groundwork.push(bed.clone());
+                }
+                liquid += 1;
+            }
+            groundwork.extend(shapes);
+            painted.extend(paints);
+        }
+        let mut terrains = self.terrains.clone();
+        let painted = laid::paint(&mut terrains, painted);
+        let worked = Groundworks::over(&self.heights, &groundwork);
+        let heights = worked
+            .as_ref()
+            .map_or_else(|| self.heights.clone(), |worked| worked.heights());
+        let channels = channels_of(&worked, &bed_at);
+        let lying = self.lying_liquids(content, &heights, &laid, &channels);
         Ground {
             size: self.size,
             max_slope: self.max_slope,
-            terrains: self.terrains.clone(),
-            waters: self.waters.clone(),
+            terrains,
+            liquids: lying.liquids,
             made_terrains: made_terrain::rules(
                 &self.made_terrains,
                 &self.terrains,
-                self.climate.air,
+                self.climate.get(content).air,
             ),
-            heights: self.heights.clone(),
-            paint: self.paint.clone(),
-            water: self.water.clone(),
-            water_map: self.water_map.clone(),
+            floored: worked.is_some().then_some(floored),
+            heights,
+            paint: painted_over(&self.paint, painted),
+            liquid: lying.surface,
+            liquid_map: lying.map,
+            drawn: lying.drawn,
+            channels,
             rain: self.rain.clone(),
             warmth: self.warmth.clone(),
-            lighting: self.lighting.clone(),
-            climate: self.climate.clone(),
+            lighting: self.lighting.get(content).clone(),
+            climate: self.climate.get(content).clone(),
+            skips: self.skips.clone(),
         }
     }
+
+    /// The level of the liquid a path runs into where it ends: that of a body among `laid`
+    /// whose hollow its last point lies in, or of the liquid the area's tiles hold there. None
+    /// for what is no path, or ends on dry ground.
+    fn joined_by(&self, path: &LiquidLaid, laid: &[&LiquidLaid]) -> Option<Meters> {
+        let LiquidLaid::Path { points, .. } = path else {
+            return None;
+        };
+        let end = *points.last()?;
+        let ground = self.heights.height_at(end);
+        let body = laid.iter().find_map(|laid| match laid {
+            LiquidLaid::Body {
+                at, level, within, ..
+            } if level.0 > ground.0 && at.distance_to(end) <= within.0 => Some(*level),
+            _ => None,
+        });
+        body.or_else(|| self.liquid.surface_over(&self.heights, end))
+    }
+
+    /// The liquids that lie on the area and where, as it is played: those its tiles hold with
+    /// those `laid` by its scene worked in over the ground of `heights`, a path in the bed of
+    /// `channels` cut for it, each then lying as the liquid it freezes into where the air over
+    /// it is cold enough. A liquid only the scene lays, or only freezing makes, is listed after
+    /// the area's own.
+    fn lying_liquids(
+        &self,
+        content: &Content,
+        heights: &Heightfield,
+        laid: &[&LiquidLaid],
+        channels: &[Option<Arc<Channel>>],
+    ) -> LyingLiquids {
+        let mut liquids = self.liquids.clone();
+        let listed = |liquids: &mut Vec<LiquidId>, liquid: LiquidId| {
+            let at = liquids.iter().position(|listed| *listed == liquid);
+            let at = at.unwrap_or_else(|| {
+                liquids.push(liquid);
+                liquids.len() - 1
+            });
+            // An index past what a map can name is refused where the liquids are counted.
+            u8::try_from(at).unwrap_or(u8::MAX)
+        };
+        let drawn = laid
+            .iter()
+            .zip(channels)
+            .filter_map(|(laid, channel)| match laid {
+                LiquidLaid::Body {
+                    liquid,
+                    at,
+                    level,
+                    within,
+                } => Some(DrawnLiquid::Body(DrawnBody {
+                    liquid: listed(&mut liquids, *liquid),
+                    at: *at,
+                    level: *level,
+                    within: *within,
+                })),
+                LiquidLaid::Dry { outline } => Some(DrawnLiquid::Dry(outline.clone())),
+                LiquidLaid::Path { liquid, .. } => Some(DrawnLiquid::Path {
+                    liquid: listed(&mut liquids, *liquid),
+                    channel: channel.clone()?,
+                }),
+            })
+            .collect();
+        let drawn = DrawnLiquids::over(heights, &self.liquid, drawn);
+        let (surface, map) = match &drawn {
+            Some(drawn) => (drawn.surface(), drawn.map(&self.liquid_map)),
+            None => (self.liquid.clone(), self.liquid_map.clone()),
+        };
+        let map = match self.climate.get(content).air {
+            Some(air) => {
+                let freezes = liquids
+                    .clone()
+                    .iter()
+                    .map(|liquid| {
+                        let freezes = content.table::<LiquidDef>().get(*liquid)?.freezes?;
+                        Some((freezes.below, listed(&mut liquids, freezes.into)))
+                    })
+                    .collect();
+                let freezing = FreezingLiquids { freezes, air };
+                frozen_over(&map, &surface, &self.warmth, freezing)
+            }
+            None => map,
+        };
+        LyingLiquids {
+            liquids,
+            surface,
+            map,
+            drawn,
+        }
+    }
+}
+
+/// The liquids lying on an area as it is played, the surface they lie at and the map naming
+/// which lies where, with what the scene drew of them.
+struct LyingLiquids {
+    liquids: Vec<LiquidId>,
+    surface: LiquidSurface,
+    map: LiquidMap,
+    drawn: Option<Arc<DrawnLiquids>>,
 }
 
 /// Reads one grid of the ground from the bundle into `ground`: every tile of every level,
@@ -570,20 +822,25 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AreaModule {
     Object(ObjectDef),
-    SafeZone(SafeZone),
-    Soundscape(SoundscapeDef),
     Prop(PropPlacement),
-    Scatter(Scatter),
+    Strewn(Strewn),
     Light(PointLightDef),
     Fog(FogBank),
     Blueprint(Placement),
     Spawner(Spawner),
-    Habitat(Habitat),
+    Population(Lives),
     Resident(Resident),
     Script(ScriptModule),
     CharacterPlace(CharacterPlace),
     Overlook(Overlook),
     Region(RegionDef),
+    Building(Building),
+    Liquid(LiquidLaid),
+    Floor(Floor),
+    Roof(Roof),
+    Wall(WallRun),
+    Way(Way),
+    Climb(Climb),
 }
 
 /// A module's own fields, written without its kind.
@@ -591,40 +848,50 @@ pub enum AreaModule {
 #[serde(untagged)]
 pub(crate) enum ModuleFields<'a> {
     Object(&'a ObjectDef),
-    SafeZone(&'a SafeZone),
-    Soundscape(&'a SoundscapeDef),
     Prop(&'a PropPlacement),
-    Scatter(&'a Scatter),
+    Strewn(&'a Strewn),
     Light(&'a PointLightDef),
     Fog(&'a FogBank),
     Blueprint(&'a Placement),
     Spawner(&'a Spawner),
-    Habitat(&'a Habitat),
+    Population(&'a Lives),
     Resident(&'a Resident),
     Script(&'a ScriptModule),
     CharacterPlace(&'a CharacterPlace),
     Overlook(&'a Overlook),
     Region(&'a RegionDef),
+    Building(&'a Building),
+    Liquid(&'a LiquidLaid),
+    Floor(&'a Floor),
+    Roof(&'a Roof),
+    Wall(&'a WallRun),
+    Way(&'a Way),
+    Climb(&'a Climb),
 }
 
 impl AreaModule {
     pub(crate) fn fields(&self) -> ModuleFields<'_> {
         match self {
             AreaModule::Object(fields) => ModuleFields::Object(fields),
-            AreaModule::SafeZone(fields) => ModuleFields::SafeZone(fields),
-            AreaModule::Soundscape(fields) => ModuleFields::Soundscape(fields),
             AreaModule::Prop(fields) => ModuleFields::Prop(fields),
-            AreaModule::Scatter(fields) => ModuleFields::Scatter(fields),
+            AreaModule::Strewn(fields) => ModuleFields::Strewn(fields),
             AreaModule::Light(fields) => ModuleFields::Light(fields),
             AreaModule::Fog(fields) => ModuleFields::Fog(fields),
             AreaModule::Blueprint(fields) => ModuleFields::Blueprint(fields),
             AreaModule::Spawner(fields) => ModuleFields::Spawner(fields),
-            AreaModule::Habitat(fields) => ModuleFields::Habitat(fields),
+            AreaModule::Population(fields) => ModuleFields::Population(fields),
             AreaModule::Resident(fields) => ModuleFields::Resident(fields),
             AreaModule::Script(fields) => ModuleFields::Script(fields),
             AreaModule::CharacterPlace(fields) => ModuleFields::CharacterPlace(fields),
             AreaModule::Overlook(fields) => ModuleFields::Overlook(fields),
             AreaModule::Region(fields) => ModuleFields::Region(fields),
+            AreaModule::Building(fields) => ModuleFields::Building(fields),
+            AreaModule::Liquid(fields) => ModuleFields::Liquid(fields),
+            AreaModule::Floor(fields) => ModuleFields::Floor(fields),
+            AreaModule::Roof(fields) => ModuleFields::Roof(fields),
+            AreaModule::Wall(fields) => ModuleFields::Wall(fields),
+            AreaModule::Way(fields) => ModuleFields::Way(fields),
+            AreaModule::Climb(fields) => ModuleFields::Climb(fields),
         }
     }
 }
@@ -647,20 +914,25 @@ impl AreaModule {
 #[strum(serialize_all = "snake_case")]
 pub enum AreaModuleKind {
     Object,
-    SafeZone,
-    Soundscape,
     Prop,
-    Scatter,
+    Strewn,
     Light,
     Fog,
     Blueprint,
     Spawner,
-    Habitat,
+    Population,
     Resident,
     Script,
     CharacterPlace,
     Overlook,
     Region,
+    Building,
+    Liquid,
+    Floor,
+    Roof,
+    Wall,
+    Way,
+    Climb,
 }
 
 impl AreaModuleKind {
@@ -673,20 +945,25 @@ impl AreaModule {
     pub fn kind(&self) -> AreaModuleKind {
         match self {
             AreaModule::Object(_) => AreaModuleKind::Object,
-            AreaModule::SafeZone(_) => AreaModuleKind::SafeZone,
-            AreaModule::Soundscape(_) => AreaModuleKind::Soundscape,
             AreaModule::Prop(_) => AreaModuleKind::Prop,
-            AreaModule::Scatter(_) => AreaModuleKind::Scatter,
+            AreaModule::Strewn(_) => AreaModuleKind::Strewn,
             AreaModule::Light(_) => AreaModuleKind::Light,
             AreaModule::Fog(_) => AreaModuleKind::Fog,
             AreaModule::Blueprint(_) => AreaModuleKind::Blueprint,
             AreaModule::Spawner(_) => AreaModuleKind::Spawner,
-            AreaModule::Habitat(_) => AreaModuleKind::Habitat,
+            AreaModule::Population(_) => AreaModuleKind::Population,
             AreaModule::Resident(_) => AreaModuleKind::Resident,
             AreaModule::Script(_) => AreaModuleKind::Script,
             AreaModule::CharacterPlace(_) => AreaModuleKind::CharacterPlace,
             AreaModule::Overlook(_) => AreaModuleKind::Overlook,
             AreaModule::Region(_) => AreaModuleKind::Region,
+            AreaModule::Building(_) => AreaModuleKind::Building,
+            AreaModule::Liquid(_) => AreaModuleKind::Liquid,
+            AreaModule::Floor(_) => AreaModuleKind::Floor,
+            AreaModule::Roof(_) => AreaModuleKind::Roof,
+            AreaModule::Wall(_) => AreaModuleKind::Wall,
+            AreaModule::Way(_) => AreaModuleKind::Way,
+            AreaModule::Climb(_) => AreaModuleKind::Climb,
         }
     }
 
@@ -701,31 +978,50 @@ impl AreaModule {
                     ObjectShape::Rect(rect) => ObjectShape::Rect(moved_rect(rect)),
                 };
             }
-            AreaModule::Soundscape(soundscape) => {
-                soundscape.shape = match soundscape.shape {
-                    SoundscapeShape::Rect(rect) => SoundscapeShape::Rect(moved_rect(rect)),
-                    SoundscapeShape::Ellipse(rect) => SoundscapeShape::Ellipse(moved_rect(rect)),
-                };
-            }
-            AreaModule::SafeZone(zone) => zone.rect = moved_rect(zone.rect),
             AreaModule::Fog(bank) => bank.rect = moved_rect(bank.rect),
             AreaModule::Prop(prop) => prop.at = moved(prop.at),
-            AreaModule::Scatter(scatter) => scatter.region = moved_rect(scatter.region),
             AreaModule::Light(light) => light.at = moved(light.at),
             AreaModule::Blueprint(placement) => placement.at = moved(placement.at),
             AreaModule::Resident(resident) => resident.at = moved(resident.at),
             AreaModule::Spawner(spawner) => spawner.within = spawner.within.map(moved_rect),
-            AreaModule::Habitat(habitat) => habitat.within = habitat.within.map(moved_rect),
+            AreaModule::Population(lives) => {
+                for point in lives.points_mut() {
+                    *point = moved(*point);
+                }
+            }
             AreaModule::Script(_) => {}
             AreaModule::CharacterPlace(place) => place.at = moved(place.at),
             AreaModule::Overlook(overlook) => {
                 overlook.eye = moved(overlook.eye);
                 overlook.target = moved(overlook.target);
             }
-            AreaModule::Region(region) => {
-                for point in &mut region.border {
+            AreaModule::Region(RegionDef { border: points, .. })
+            | AreaModule::Strewn(Strewn {
+                outline: points, ..
+            }) => {
+                for point in points {
                     *point = moved(*point);
                 }
+            }
+            AreaModule::Building(building) => building.at = moved(building.at),
+            AreaModule::Roof(roof) => roof.at = moved(roof.at),
+            AreaModule::Liquid(laid) => {
+                for point in laid.points_mut() {
+                    *point = moved(*point);
+                }
+            }
+            AreaModule::Floor(Floor {
+                outline: points, ..
+            })
+            | AreaModule::Wall(WallRun { points, .. })
+            | AreaModule::Way(Way { points, .. }) => {
+                for point in points {
+                    *point = moved(*point);
+                }
+            }
+            AreaModule::Climb(climb) => {
+                climb.foot = moved(climb.foot);
+                climb.top = moved(climb.top);
             }
         }
     }
@@ -735,36 +1031,56 @@ impl AreaModule {
     pub fn anchor(&self) -> Option<Pos<Meters>> {
         match self {
             AreaModule::Object(object) => Some(object.shape.center()),
-            AreaModule::Soundscape(soundscape) => Some(match soundscape.shape {
-                SoundscapeShape::Rect(rect) | SoundscapeShape::Ellipse(rect) => rect.center(),
-            }),
-            AreaModule::SafeZone(zone) => Some(zone.rect.center()),
             AreaModule::Fog(bank) => Some(bank.rect.center()),
             AreaModule::Prop(prop) => Some(prop.at),
-            AreaModule::Scatter(scatter) => Some(scatter.region.center()),
+            AreaModule::Strewn(strewn) => Some(strewn.bounds().center()),
             AreaModule::Light(light) => Some(light.at),
             AreaModule::Blueprint(placement) => Some(placement.at),
             AreaModule::Resident(resident) => Some(resident.at),
             AreaModule::Spawner(spawner) => spawner.within.map(|within| within.center()),
-            AreaModule::Habitat(habitat) => habitat.within.map(|within| within.center()),
+            AreaModule::Population(lives) => lives.anchor(),
             AreaModule::Script(_) => None,
             AreaModule::CharacterPlace(place) => Some(place.at),
             AreaModule::Overlook(overlook) => Some(overlook.eye),
             AreaModule::Region(_) => None,
+            AreaModule::Building(building) => Some(building.at),
+            AreaModule::Liquid(laid) => Some(laid.anchor()),
+            AreaModule::Floor(floor) => Some(floor.middle()),
+            AreaModule::Roof(roof) => Some(roof.middle()),
+            AreaModule::Wall(run) => Some(run.middle()),
+            AreaModule::Way(way) => Some(way.middle()),
+            AreaModule::Climb(climb) => Some(climb.middle()),
+        }
+    }
+
+    /// The places the module leaves out a piece it works out.
+    pub fn skips(&self) -> &[Skip] {
+        match self {
+            AreaModule::Floor(floor) => &floor.skips,
+            AreaModule::Way(way) => &way.skips,
+            AreaModule::Wall(run) => &run.skips,
+            AreaModule::Building(building) => &building.skips,
+            AreaModule::Strewn(strewn) => &strewn.skips,
+            _ => &[],
+        }
+    }
+
+    /// The places the module leaves out a piece it works out, to change: none for one that
+    /// works out nothing.
+    pub fn skips_mut(&mut self) -> Option<&mut Vec<Skip>> {
+        match self {
+            AreaModule::Floor(floor) => Some(&mut floor.skips),
+            AreaModule::Way(way) => Some(&mut way.skips),
+            AreaModule::Wall(run) => Some(&mut run.skips),
+            AreaModule::Building(building) => Some(&mut building.skips),
+            AreaModule::Strewn(strewn) => Some(&mut strewn.skips),
+            _ => None,
         }
     }
 
     /// Every condition of the sky the module follows, with where in the module it is written.
     pub fn whens(&self) -> Vec<(String, &SkyCondition)> {
         match self {
-            AreaModule::Soundscape(soundscape) => soundscape
-                .channels
-                .iter()
-                .enumerate()
-                .filter_map(|(index, channel)| {
-                    Some((format!("/channels/{index}/when"), channel.when.as_ref()?))
-                })
-                .collect(),
             AreaModule::Light(light) => light
                 .when
                 .iter()
@@ -775,23 +1091,7 @@ impl AreaModule {
                 .iter()
                 .map(|when| ("/when".to_owned(), when))
                 .collect(),
-            AreaModule::Spawner(spawner) => spawner
-                .populations
-                .iter()
-                .enumerate()
-                .flat_map(|(population, held)| {
-                    held.spawns
-                        .iter()
-                        .enumerate()
-                        .map(move |(index, share)| (population, index, share))
-                })
-                .filter_map(|(population, index, share)| {
-                    Some((
-                        format!("/populations/{population}/spawns/{index}/when"),
-                        share.when.as_ref()?,
-                    ))
-                })
-                .collect(),
+            AreaModule::Building(building) => building.whens(),
             _ => Vec::new(),
         }
     }
@@ -800,12 +1100,18 @@ impl AreaModule {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         match self {
             AreaModule::Spawner(spawner) => spawner.check(pointer, cx),
-            AreaModule::Habitat(habitat) => habitat.check(pointer, cx),
-            AreaModule::Soundscape(soundscape) => soundscape.check(pointer, cx),
+            AreaModule::Population(lives) => lives.check(pointer, cx),
             AreaModule::Prop(prop) => prop.check(pointer, cx),
-            AreaModule::Scatter(scatter) => scatter.check(pointer, cx),
+            AreaModule::Strewn(strewn) => strewn.check(pointer, cx),
             AreaModule::Light(light) => light.check(pointer, cx),
             AreaModule::Fog(bank) => bank.check(pointer, cx),
+            AreaModule::Building(building) => building.check(pointer, cx),
+            AreaModule::Liquid(laid) => laid.check(pointer, cx),
+            AreaModule::Floor(floor) => floor.check(pointer, cx),
+            AreaModule::Roof(roof) => roof.check(pointer, cx),
+            AreaModule::Wall(run) => run.check(pointer, cx),
+            AreaModule::Way(way) => way.check(pointer, cx),
+            AreaModule::Climb(climb) => climb.check(pointer, cx),
             AreaModule::Resident(resident) => {
                 cx.range(
                     format!("{pointer}/facing"),
@@ -823,108 +1129,16 @@ impl AreaModule {
     }
 }
 
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SafeZone {
-    #[schemars(with = "serial::RectRow")]
-    #[serde(
-        serialize_with = "serial::rect",
-        deserialize_with = "serial::rect_from"
-    )]
-    pub rect: Rect<Meters>,
+/// The ground of a safe region.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SafeGround {
+    pub outline: Vec<Pos<Meters>>,
+    pub bounds: Rect<Meters>,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SoundscapeDef {
-    pub shape: SoundscapeShape,
-    /// How far from its shape it is heard, fading out as it goes.
-    pub reach: Meters,
-    pub channels: Vec<SoundChannel>,
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SoundChannel {
-    pub channel: u32,
-    pub file: AudioRef,
-    #[schemars(extend("default" = serial::one_f32()))]
-    #[serde(
-        default = "serial::one_f32",
-        skip_serializing_if = "serial::is_one_f32"
-    )]
-    pub volume: f32,
-    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
-    pub pan: f32,
-    #[serde(default, skip_serializing_if = "is_ambience")]
-    pub category: AudioCategory,
-    /// How much of the sound is there under the sky, taking that share of its channel's power;
-    /// all of it without one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub when: Option<SkyCondition>,
-}
-
-fn is_ambience(category: &AudioCategory) -> bool {
-    *category == AudioCategory::Ambience
-}
-
-impl SoundscapeDef {
-    fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.range(format!("{pointer}/reach"), self.reach.0, 0.5, 64.0, "m");
-        cx.count(
-            format!("{pointer}/channels"),
-            self.channels.len(),
-            1,
-            16,
-            "channels",
-        );
-        for (index, channel) in self.channels.iter().enumerate() {
-            let at = format!("{pointer}/channels/{index}");
-            cx.range(
-                format!("{at}/channel"),
-                channel.channel,
-                1,
-                16,
-                "a channel number",
-            );
-            cx.range(format!("{at}/volume"), channel.volume, 0.0, 4.0, "volume");
-            cx.range(format!("{at}/pan"), channel.pan, -1.0, 1.0, "pan");
-            if self.channels[..index]
-                .iter()
-                .any(|other| other.channel == channel.channel && other.file == channel.file)
-            {
-                cx.error(
-                    format!("{at}/file"),
-                    "duplicate name",
-                    format!(
-                        "{} twice on channel {}",
-                        channel.file.as_str(),
-                        channel.channel
-                    ),
-                    "each sound once per channel of a soundscape",
-                );
-            }
-        }
-    }
-
-    /// The zone it sounds in, each of its sounds as much there as `share` says of its `when`.
-    pub fn zone(&self, share: impl Fn(Option<&SkyCondition>) -> f32) -> SoundscapeZone {
-        SoundscapeZone {
-            shape: self.shape,
-            reach: self.reach,
-            layers: self
-                .channels
-                .iter()
-                .map(|channel| SoundscapeLayer {
-                    channel: SoundscapeChannel(channel.channel),
-                    share: share(channel.when.as_ref()),
-                    src: channel.file.clone(),
-                    volume: channel.volume,
-                    pan: channel.pan,
-                    category: channel.category,
-                })
-                .collect(),
-        }
+impl SafeGround {
+    pub fn holds(&self, at: Pos<Meters>) -> bool {
+        self.bounds.contains(at) && inside_outline(&self.outline, at)
     }
 }
 
@@ -936,6 +1150,9 @@ pub struct Resident {
     #[schemars(with = "serial::PosRow")]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub at: Pos<Meters>,
+    /// The storey it lives on: the ground's, or a floor laid over it.
+    #[serde(default, skip_serializing_if = "Storey::is_ground")]
+    pub storey: Storey,
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub facing: Degrees,
     #[serde(default, skip_serializing_if = "is_idle")]
@@ -949,6 +1166,13 @@ pub struct Resident {
 
 fn is_idle(pose: &Pose) -> bool {
     *pose == Pose::Idle
+}
+
+impl Resident {
+    /// Where it lives, and on which storey.
+    pub fn stands(&self) -> StoreyPos {
+        StoreyPos::new(self.at, self.storey)
+    }
 }
 
 pub struct PlacedModules(pub Vec<Vec<Flattened>>);
@@ -979,10 +1203,9 @@ pub fn modules(content: &Content, area: AreaId) -> impl Iterator<Item = &AreaMod
 pub fn residence(content: &Content, npc: NpcId) -> Option<Place> {
     content.ids::<AreaDef>().find_map(|area| {
         modules(content, area).find_map(|module| match module {
-            AreaModule::Resident(resident) if resident.npc == npc => Some(Place {
-                area,
-                at: resident.at,
-            }),
+            AreaModule::Resident(resident) if resident.npc == npc => {
+                Some(Place::on(area, resident.stands()))
+            }
             _ => None,
         })
     })
@@ -998,14 +1221,17 @@ pub fn objects(modules: &[Flattened]) -> impl Iterator<Item = (u32, &ObjectDef)>
         })
 }
 
-pub fn npcs(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
+pub fn npcs<'a>(
+    content: &'a Content,
+    modules: &'a [Flattened],
+) -> impl Iterator<Item = NpcId> + 'a {
     modules
         .iter()
-        .flat_map(|placed| -> Box<dyn Iterator<Item = NpcId> + '_> {
+        .flat_map(move |placed| -> Box<dyn Iterator<Item = NpcId> + 'a> {
             match &placed.module {
                 AreaModule::Resident(resident) => Box::new(std::iter::once(resident.npc)),
-                AreaModule::Spawner(spawner) => Box::new(spawner.npcs()),
-                AreaModule::Habitat(habitat) => Box::new(habitat.npcs()),
+                AreaModule::Spawner(spawner) => Box::new(spawner.npcs(content)),
+                AreaModule::Population(lives) => Box::new(lives.population().get(content).npcs()),
                 _ => Box::new(std::iter::empty()),
             }
         })
@@ -1047,6 +1273,37 @@ pub struct Obstacle {
     pub placed: PropPlacement,
 }
 
+/// A liquid lying at a place, and how deep it stands there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LiquidLying {
+    pub liquid: LiquidId,
+    pub depth: Meters,
+}
+
+impl LiquidLying {
+    /// The share of their pace a body on foot keeps in it.
+    pub fn pace_kept(&self, content: &Content) -> f32 {
+        let liquid = self.liquid.get(content);
+        liquid.footing.pace_kept(liquid.viscosity, self.depth)
+    }
+}
+
+/// What a liquid is to whoever goes on it: on foot, and afloat.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct LiquidAfoot {
+    pub footing: Footing,
+    pub floats: bool,
+}
+
+impl LiquidAfoot {
+    fn of(liquid: &LiquidDef) -> LiquidAfoot {
+        LiquidAfoot {
+            footing: liquid.footing,
+            floats: liquid.floats && liquid.footing != Footing::Solid,
+        }
+    }
+}
+
 /// An area as the game plays it: its ground, where it walks and flies, what stands and shines on
 /// it, and what it sounds like.
 pub struct Area {
@@ -1055,26 +1312,26 @@ pub struct Area {
     /// The bodies its walk fields keep clear of what blocks.
     pub bodies: Bodies,
     pub terrains: Vec<TerrainId>,
-    pub waters: Vec<WaterId>,
+    pub liquids: Vec<LiquidId>,
     pub heights: Heightfield,
     pub paint: PaintMap,
     /// What its made paint takes by its slope and the air over it.
     pub made_terrains: MadeTerrains,
-    pub water: WaterSurface,
-    pub water_map: WaterMap,
-    /// How deep water carries nobody on foot, in a game whose water stops anyone.
-    pub too_deep: Option<Meters>,
+    pub liquid: LiquidSurface,
+    pub liquid_map: LiquidMap,
     /// The share of the downpour each stretch of the area gets.
     pub rain: RainMap,
     /// How warm the air lies at height zero over each stretch of the area.
     pub warmth: WarmthMap,
-    pub lighting: Lighting,
-    pub climate: Climate,
-    pub safe_zones: Vec<Rect<Meters>>,
+    pub lighting: LightingDef,
+    pub climate: ClimateDef,
+    /// The ground of its regions that are safe, which the wild keep out of.
+    pub safe: Vec<SafeGround>,
     /// The parts of it its makers named, as a tree.
     pub regions: Arc<Regions>,
     pub fogs: Vec<LaidFog>,
-    pub soundscapes: Vec<SoundscapeDef>,
+    /// The soundscapes its regions carry, each over its region's ground.
+    pub soundscapes: Vec<LaidSoundscape>,
     /// The props the area's objects stand as: each one's look where it stands, keeping the ground
     /// under it as a placed prop does.
     pub stood: Vec<PropPlacement>,
@@ -1084,9 +1341,9 @@ pub struct Area {
     /// ground (where bodies walk on it, what shelters it) asks about every chunk around it, and
     /// many ask about the same.
     grown_lately: quick_cache::sync::Cache<SceneryChunk, Arc<[GrownProp]>>,
-    /// The ground the area's scatters strew nothing on, which every expansion of them keeps
-    /// clear of.
-    pub scatter_clearing: Arc<ScatterClearing>,
+    /// The ground the area's strewn patches strew nothing on, which every expansion of them
+    /// keeps clear of.
+    pub strew_clearing: Arc<StrewClearing>,
     /// What its props that snap to the ground rest on.
     pub snap_surfaces: SnapSurfaces,
     /// Every prop the area's placed props, scatters and stands may stand, once each and in order.
@@ -1094,21 +1351,58 @@ pub struct Area {
     /// The modules that stand the area's props, placed and scattered, in the order of the scene:
     /// what any chunk's props are worked out from alone.
     pub prop_sources: Arc<[AreaModule]>,
+    /// The module that brings each of `prop_sources`, by its place among the placed modules.
+    pub prop_brought_by: Vec<u32>,
+    /// The part of a building each of `prop_sources` stands in or is set in the wall of.
+    pub prop_housing: Arc<[Housed]>,
     /// Which of `prop_sources` reach each chunk of the area's ground.
     pub sources_by_chunk: Arc<scenery::expand::SourcesByChunk>,
+    /// What its buildings build, each among `prop_sources` followed by the props set in its
+    /// walls.
+    pub built: Arc<BuiltPieces>,
     /// How many props and lights each block of its ground holds, once a thorough load counted
     /// them: what the load after it counts its own from.
     counted: Option<Arc<BudgetCounts>>,
     /// Where each of `prop_sources` was written: the path of the node in the area's scene that is
     /// the module or brings it.
     pub prop_origins: Vec<String>,
+    /// The lights standing in it: those its scene places, and those the props it stands carry.
     pub lights: Vec<PointLightDef>,
+    /// The module that brings each of `lights`, by its place among the placed modules.
+    pub lit_by: Vec<u32>,
+    /// Each piece the area's modules worked out by themselves and laid, with the module that
+    /// laid it, by its place among the placed modules.
+    pub automatic: Vec<(u32, LaidAutomatic)>,
+    /// The props standing in it whose kinds are heard round them.
+    pub sounding: Vec<PropPlacement>,
+    /// The doors bodies go through, by their place among the prop sources.
+    pub door_leaves: Arc<HashMap<u32, DoorLeaf>>,
     /// The props, placed and scattered, that act of their own accord, playing vfx or sending
-    /// ripples over the water.
+    /// ripples over the liquid.
     pub acting: Vec<PropPlacement>,
     underfoot: Vec<walk::Underfoot>,
-    /// What a step in each of `waters` sounds like.
+    /// What a step in each of `liquids` sounds like.
     wading: Vec<SfxId>,
+    /// What each of `liquids` is to whoever goes on it.
+    afoot: Vec<LiquidAfoot>,
+    /// What stands over its ground for bodies to stand on: the decks its scene lays, and the
+    /// liquids walked on as ground is.
+    pub stood_on: StoodOn,
+    /// What a step on each deck of `stood_on` sounds like, where the deck says, by its place
+    /// among them.
+    deck_steps: Vec<Option<SfxId>>,
+    /// What it holds over its ground: its buildings, the climbs between its storeys, and what
+    /// blocks on the storeys above.
+    pub storeys: storey::Storeys,
+    /// The stretches of each deck's edge no body crosses, worked out when first asked for.
+    deck_rails: Vec<OnceLock<Vec<[Pos<Meters>; 2]>>>,
+    /// The outlines of the ground its scene's walls stand on, which no body on foot stands
+    /// within, and where each is found among them.
+    laid_blocks: Vec<Vec<Pos<Meters>>>,
+    laid_block_index: SpatialIndex,
+    /// What its scene could not lay, each with the place among its modules of what lays it.
+    laid_faults: Vec<(usize, LaidFault)>,
+    liquids_act: bool,
     /// The walls the gates set into them cut, in their models and on the ground.
     pub carvings: Arc<Carvings>,
     /// The footprints of the props placed one by one and of those its objects stand as.
@@ -1123,13 +1417,14 @@ pub struct Area {
     /// The objects and residents of its scene by the chunk they are anchored in, as indices among
     /// its placed modules.
     modules_by_chunk: HashMap<Chunk, Vec<u32>>,
-    /// The spawners of its scene, each with the ground it spawns on, and where each is found
-    /// among them by that ground.
-    spawners: Vec<(u32, Rect<Meters>)>,
+    /// What its scene keeps stocked by a count, its spawners and the populations it lays so,
+    /// each by its place among the placed modules, in their order, and where each is found among
+    /// them by the ground it stocks.
+    spawners: Vec<(u32, Stocked)>,
     spawner_index: SpatialIndex,
     placements_by_chunk: HashMap<Chunk, Vec<u32>>,
-    /// The habitats of its scene, as indices among its placed modules.
-    habitats: Vec<u32>,
+    /// The populations its scene lays by their thickness, in their order among its modules.
+    populations: Vec<ThickPopulation>,
     /// Its doorways, as its scripts say once the game has loaded.
     pub doorways: Vec<warp::WarpObject>,
 }
@@ -1137,7 +1432,7 @@ pub struct Area {
 impl Area {
     /// Its paint as it lies on its heights under its air: what reads which terrain lies where.
     pub fn laid(&self) -> LaidGround<'_> {
-        self.laid_on(&self.heights, &self.paint)
+        self.laid_on(&self.heights, &self.paint, &self.liquid)
     }
 
     /// The props the area's stands grow in `chunk`, each with the share its site draws.
@@ -1148,7 +1443,7 @@ impl Area {
         let Ok(grown) = self.grown_lately.get_or_insert_with(&chunk, || {
             let grown = self.stands.shared_props_in(
                 self.laid(),
-                &self.scatter_clearing,
+                &self.strew_clearing,
                 self.size.bounds(),
                 chunk,
             );
@@ -1157,20 +1452,148 @@ impl Area {
         grown
     }
 
-    /// `paint` as it lies on `heights` under the area's air: the area's ground as a stroke being
-    /// laid on it changes it.
-    pub fn laid_on<'a>(&'a self, heights: &'a Heightfield, paint: &'a PaintMap) -> LaidGround<'a> {
+    /// `paint` as it lies on `heights` under `liquid` and the area's air: the area's ground as a
+    /// stroke being laid on it changes it.
+    pub fn laid_on<'a>(
+        &'a self,
+        heights: &'a Heightfield,
+        paint: &'a PaintMap,
+        liquid: &'a LiquidSurface,
+    ) -> LaidGround<'a> {
         LaidGround {
             paint,
             heights,
             warmth: &self.warmth,
-            water: &self.water,
+            liquid,
             made: &self.made_terrains,
         }
     }
 
+    /// The liquid lying at `at` and how deep it stands there: none on dry ground.
+    pub fn lying_at(&self, at: Pos<Meters>) -> Option<LiquidLying> {
+        let depth = self.liquid.depth_at(&self.heights, at);
+        if depth.0 <= 0.0 {
+            return None;
+        }
+        let liquid = *self.liquids.get(usize::from(self.liquid_map.at(at)))?;
+        Some(LiquidLying { liquid, depth })
+    }
+
+    /// The liquid a body on foot at `at` on the ground's storey stands in: none on dry ground,
+    /// on a deck laid over the liquid, nor on a liquid walked on as ground is.
+    pub fn immersed(&self, content: &Content, at: Pos<Meters>) -> Option<LiquidLying> {
+        self.lying_at(at)
+            .filter(|lying| lying.liquid.get(content).footing != Footing::Solid)
+            .filter(|_| self.stood_on.deck_at(at).is_none())
+    }
+
+    /// The liquid a body on foot standing at `at` stands in: none over the ground's storey,
+    /// nor on the rise of a climb.
+    pub fn immersed_on(&self, content: &Content, at: StoreyPos) -> Option<LiquidLying> {
+        if !at.storey.is_ground() || self.rise_under(at).is_some() {
+            return None;
+        }
+        self.immersed(content, at.pos)
+    }
+
+    /// The storey a prop placed in the area stands on: that of the highest floor over the
+    /// ground lying where it stands that its foot stands no lower than, the ground's without.
+    pub fn storey_of(&self, placed: &PropPlacement) -> Storey {
+        floor_under(&self.stood_on, &self.heights, (placed.at, placed.rise))
+            .map_or(Storey::GROUND, |floor| floor.storey)
+    }
+
+    /// How high what a body stands on at `at` lies: the ground, a deck laid over it, or the
+    /// surface of a liquid walked on as ground is where one lies over it.
+    pub fn stood_at(&self, at: Pos<Meters>) -> Meters {
+        self.stood_on.stood_at(&self.heights, &self.liquid, at)
+    }
+
+    /// The share of its pace a body on foot standing at `at` keeps: all of it on a floor or a
+    /// deck, and on the ground what the liquid it wades leaves it. What a climb leaves of it is
+    /// the walk's along the climb to tell.
+    pub fn pace_at(&self, content: &Content, at: impl Into<StoreyPos>) -> f32 {
+        let at = at.into();
+        if !at.storey.is_ground() || self.stood_on.deck_at(at.pos).is_some() {
+            return 1.0;
+        }
+        self.immersed_on(content, at)
+            .map_or(1.0, |immersed| immersed.pace_kept(content))
+    }
+
+    /// The outlines within `rect` of the ground the walls of its scene stand on.
+    pub(super) fn blocks_within(
+        &self,
+        rect: Rect<Meters>,
+    ) -> impl Iterator<Item = &Vec<Pos<Meters>>> {
+        self.laid_block_index
+            .within(rect)
+            .map(|index| &self.laid_blocks[index])
+    }
+
+    /// The stretches of the edge of the deck at `deck` among those stood on that no body
+    /// crosses.
+    pub(super) fn rails_of(&self, deck: usize) -> &[[Pos<Meters>; 2]] {
+        self.deck_rails[deck].get_or_init(|| walk::rails(self, deck))
+    }
+
+    /// Whether any liquid of the area does anything to whoever stands in it: gives a status
+    /// effect, or carries them along.
+    pub fn liquids_act(&self) -> bool {
+        self.liquids_act
+    }
+
+    /// Which way and how fast the liquid lying at `at` runs, in metres a second east and south:
+    /// down the fall of its surface, as fast as the liquid runs down a fall that steep. None
+    /// where none lies, or it lies still.
+    pub fn flow_at(&self, content: &Content, at: Pos<Meters>) -> Option<Offset<Meters>> {
+        let lying = self.lying_at(at)?;
+        let liquid = lying.liquid.get(content);
+        let flow = liquid.flow?;
+        let level = |at: Pos<Meters>| self.liquid.surface_over(&self.heights, at);
+        let here = level(at)?;
+        let reach = TileKey::spacing(0).0;
+        let falls = |east: f64, south: f64| {
+            let ahead = level(at + Offset::new(east, south)).unwrap_or(here);
+            let behind = level(at - Offset::new(east, south)).unwrap_or(here);
+            (behind.0 - ahead.0) / (2.0 * reach)
+        };
+        let down = Offset::new(falls(reach, 0.0), falls(0.0, reach));
+        let fall = down.length();
+        (fall > 0.0).then(|| down * (flow.speed(liquid.viscosity, fall).0.0 / fall))
+    }
+
+    /// How fast the liquid lying at `at` carries whoever stands in it there, in metres a second
+    /// east and south: as much of its flow as it carries a body along, the less the shallower
+    /// it is waded. None where nothing carries.
+    pub fn carries_at(&self, content: &Content, at: Pos<Meters>) -> Option<Offset<Meters>> {
+        let lying = self.immersed(content, at)?;
+        let liquid = lying.liquid.get(content);
+        let carries = liquid
+            .flow
+            .map(|flow| flow.carries)
+            .filter(|carries| *carries > 0.0)?;
+        let deep = match liquid.footing {
+            Footing::Waded { deepest, .. } => (lying.depth.0 / deepest.0).clamp(0.0, 1.0),
+            Footing::Solid | Footing::Barred => 1.0,
+        };
+        Some(self.flow_at(content, at)? * (f64::from(carries) * deep))
+    }
+
+    /// What the liquid the area's map names `index` is to whoever goes on it: one nobody goes on
+    /// where the map names none of the area's.
+    pub(super) fn afoot_in(&self, index: u8) -> LiquidAfoot {
+        self.afoot
+            .get(usize::from(index))
+            .copied()
+            .unwrap_or(LiquidAfoot {
+                footing: Footing::Barred,
+                floats: false,
+            })
+    }
+
     pub fn safe(&self, at: Pos<Meters>) -> bool {
-        self.safe_zones.iter().any(|zone| zone.contains(at))
+        self.safe.iter().any(|ground| ground.holds(at))
     }
 
     /// The share of the downpour that falls at `at`, 0 none to 1 all of it.
@@ -1229,15 +1652,15 @@ impl Area {
         )
     }
 
-    /// Where whatever draws `draught` of water floats: none for a draught no mount of the game
+    /// Where whatever draws `draught` of liquid floats: none for a draught no mount of the game
     /// floats at.
     pub fn afloat(&self, draught: Meters) -> Option<AreaWalk<'_>> {
-        walk::water(self, draught)
+        walk::liquid(self, draught)
     }
 
-    /// Wherever water stands: none in an area that spawns nothing on water.
-    pub fn standing_water(&self) -> Option<AreaWalk<'_>> {
-        walk::water(self, walk::ANY_WATER)
+    /// Wherever liquid stands: none in an area that spawns nothing on liquid.
+    pub fn standing_liquid(&self) -> Option<AreaWalk<'_>> {
+        walk::liquid(self, walk::ANY_LIQUID)
     }
 
     /// What the area keeps in memory of where its bodies walk.
@@ -1246,7 +1669,7 @@ impl Area {
     }
 
     /// Holds the ground of `rect` at hand for as long as what this hands back lives: where
-    /// bodies walk over it, everyone and the wild, and how high it and its water lie, worked out
+    /// bodies walk over it, everyone and the wild, and how high it and its liquid lie, worked out
     /// where they aren't. Whoever can't wait for any of it (a tick, a frame) asks for it ahead,
     /// off the tick or the frame, and keeps the hold while it has bodies there.
     pub fn hold_ground(&self, rect: Rect<Meters>) -> AgedHold {
@@ -1254,7 +1677,26 @@ impl Area {
             .hold(rect)
             .and(self.walk_for(true, false).hold(rect))
             .and(self.heights.hold(rect))
-            .and(self.water.hold(rect))
+            .and(self.liquid.hold(rect))
+    }
+
+    /// The part of a building the prop of the `source`th of the area's prop sources stands in,
+    /// none for one strewn or grown, which stands on the ground.
+    pub fn housing_of(&self, source: Option<u32>) -> Housed {
+        source
+            .and_then(|source| self.prop_housing.get(source as usize))
+            .copied()
+            .unwrap_or(Housed::NOWHERE)
+    }
+
+    /// The part of a building `placed` stands in, by the floor it stands on.
+    pub fn housing(&self, placed: &PropPlacement) -> Housed {
+        self.housing_at(placed.at, placed.rise)
+    }
+
+    /// The part of a building what lies `over` the ground at `at` is in, by the floor under it.
+    pub fn housing_at(&self, at: Pos<Meters>, over: Meters) -> Housed {
+        housing(&self.stood_on, &self.heights, (at, over))
     }
 
     /// The props placed one by one in the area's scene.
@@ -1273,11 +1715,22 @@ impl Area {
             .collect()
     }
 
-    /// The props the area's scatters strew within `rect`, in the order of the scatters.
-    pub fn scattered_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
+    /// The props the area's strewn patches strew within `rect`, each with the module that strews
+    /// it by its place among the placed modules, in the order of the patches.
+    pub fn strewn_by_module_within(&self, rect: Rect<Meters>) -> Vec<(u32, PropPlacement)> {
         self.sourced_within(rect)
             .filter(|(source, _)| {
-                matches!(self.prop_sources[*source as usize], AreaModule::Scatter(_))
+                matches!(self.prop_sources[*source as usize], AreaModule::Strewn(_))
+            })
+            .map(|(source, placed)| (self.prop_brought_by[source as usize], placed))
+            .collect()
+    }
+
+    /// The props the area's strewn patches strew within `rect`, in the order of the patches.
+    pub fn strewn_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
+        self.sourced_within(rect)
+            .filter(|(source, _)| {
+                matches!(self.prop_sources[*source as usize], AreaModule::Strewn(_))
             })
             .map(|(_, placed)| placed)
             .collect()
@@ -1288,10 +1741,10 @@ impl Area {
     pub fn footprints_within(&self, rect: Rect<Meters>) -> Vec<Obstacle> {
         let reach = self.strewn_reach.0;
         let scattered = self
-            .scattered_within(rect.inflate(reach, reach))
+            .strewn_within(rect.inflate(reach, reach))
             .into_iter()
             .flat_map(|placed| {
-                self.scatter_clearing
+                self.strew_clearing
                     .strewn_footprint(placed.prop)
                     .map(|footprint| footprint.outlines(placed.at, placed.yaw, placed.scale))
                     .unwrap_or_default()
@@ -1308,20 +1761,23 @@ impl Area {
             .collect()
     }
 
-    /// How high the tallest prop taking up the ground at `at` stands there, as its model tells
-    /// it; none where no footprint covers the point.
-    pub fn top_over(&self, content: &Content, at: Pos<Meters>) -> Option<Meters> {
+    /// How high the tallest prop of its storey taking up what is stood on at `at` stands
+    /// there, as its model tells it; none where no footprint of the storey covers the point.
+    pub fn top_over(&self, content: &Content, at: StoreyPos) -> Option<Meters> {
         let models = content.built::<GltfInfos>();
+        let StoreyPos { pos: at, storey } = at;
         self.footprints_within(Rect::new(at, Size::zero()))
             .into_iter()
-            .filter(|obstacle| prop::inside_polygon(&obstacle.outline, at))
+            .filter(|obstacle| {
+                inside_outline(&obstacle.outline, at) && self.storey_of(&obstacle.placed) == storey
+            })
             .filter_map(|obstacle| {
                 let model = models
                     .0
                     .get(&obstacle.placed.prop.get(content).model.path())?;
                 let stands = self
                     .snap_surfaces
-                    .stand((&self.heights, &self.water), &obstacle.placed);
+                    .stand((&self.heights, &self.liquid), &obstacle.placed);
                 let local = stands.into_model(at, stands.foot).xz();
                 let height = model.top.over(local)?;
                 Some(Meters(
@@ -1335,8 +1791,8 @@ impl Area {
     pub fn tops_read(&self) -> bool {
         self.heights.top_read()
             && self.paint.top_read()
-            && self.water.top_read()
-            && self.water_map.top_read()
+            && self.liquid.top_read()
+            && self.liquid_map.top_read()
             && self.rain.top_read()
             && self.warmth.top_read()
     }
@@ -1348,15 +1804,12 @@ impl Area {
         let reads: [&(dyn Fn() -> Result<(), ContentProblem> + Sync); 6] = [
             &|| self.heights.read_top(),
             &|| self.paint.read_top(),
-            &|| self.water.read_top(),
-            &|| self.water_map.read_top(),
+            &|| self.liquid.read_top(),
+            &|| self.liquid_map.read_top(),
             &|| self.rain.read_top(),
             &|| self.warmth.read_top(),
         ];
-        let read: Vec<Result<(), ContentProblem>> = reads.par_iter().map(|read| read()).collect();
-        for problem in read.into_iter().filter_map(Result::err) {
-            bevy::log::warn!("the ground of an area doesn't load: {problem}");
-        }
+        read_side_by_side(&reads);
     }
 
     /// Takes into memory what `earlier`, this area as `was` loaded it, read and worked out of its
@@ -1366,8 +1819,8 @@ impl Area {
         let hashes = (&was.built::<FileHashes>().0, &now.built::<FileHashes>().0);
         take_in(&self.heights, &earlier.heights, hashes);
         take_in(&self.paint, &earlier.paint, hashes);
-        take_in(&self.water, &earlier.water, hashes);
-        take_in(&self.water_map, &earlier.water_map, hashes);
+        take_in(&self.liquid, &earlier.liquid, hashes);
+        take_in(&self.liquid_map, &earlier.liquid_map, hashes);
         take_in(&self.rain, &earlier.rain, hashes);
         take_in(&self.warmth, &earlier.warmth, hashes);
     }
@@ -1403,27 +1856,44 @@ impl Area {
         let mut reaching: Vec<u32> = self
             .spawner_index
             .within(ground)
-            .map(|found| self.spawners[found])
-            .filter(|(_, spawns_on)| chunk.share_of(*spawns_on) > 0.0)
-            .map(|(index, _)| index)
+            .map(|found| &self.spawners[found])
+            .filter(|(_, stocked)| chunk.share_of(stocked.ground.bounds) > 0.0)
+            .map(|(index, _)| *index)
             .collect();
         reaching.sort_unstable();
         reaching
     }
 
-    /// The ground `module` stands what it keeps on: a spawner's bounds, or all the area's ground
-    /// without them, and a resident's home.
-    pub fn spawns_on(&self, module: &AreaModule) -> Rect<Meters> {
-        match module {
-            AreaModule::Spawner(spawner) => spawner.within.unwrap_or(self.size.bounds()),
-            AreaModule::Resident(resident) => Rect::new(resident.at, Size::zero()),
-            _ => Rect::new(self.size.bounds().origin, Size::zero()),
-        }
+    /// What the `module`th of the area's placed modules keeps stocked by a count, where it
+    /// keeps anything so: a spawner, or a population laid as a lair or a counted patch.
+    pub fn stocked(&self, module: u32) -> Option<&Stocked> {
+        let at = self
+            .spawners
+            .binary_search_by_key(&module, |(index, _)| *index)
+            .ok()?;
+        Some(&self.spawners[at].1)
     }
 
-    /// The habitats of the area's scene, as indices among its placed modules.
-    pub fn habitats(&self) -> impl Iterator<Item = u32> + '_ {
-        self.habitats.iter().copied()
+    /// Everything the area's scene keeps stocked by a count, each with its place among the
+    /// placed modules, in their order.
+    pub fn all_stocked(&self) -> impl Iterator<Item = (u32, &Stocked)> {
+        self.spawners
+            .iter()
+            .map(|(module, stocked)| (*module, stocked))
+    }
+
+    /// The populations the area's scene lays by their thickness.
+    pub fn thick_populations(&self) -> impl Iterator<Item = &ThickPopulation> + '_ {
+        self.populations.iter()
+    }
+
+    /// The population the `module`th of the area's placed modules lays by its thickness.
+    pub fn thick_population(&self, module: u32) -> Option<&ThickPopulation> {
+        let at = self
+            .populations
+            .binary_search_by_key(&module, |laid| laid.module)
+            .ok()?;
+        Some(&self.populations[at])
     }
 
     /// The blueprint placements anchored in `chunk`, as indices among the area's.
@@ -1433,14 +1903,27 @@ impl Area {
             .map_or(&[], Vec::as_slice)
     }
 
-    /// What a foot put down at `at` sounds like: the water's surface where water stands over
-    /// the ground there, and else the terrain painting most of the cell.
-    pub fn footstep_at(&self, at: Pos<Meters>) -> Option<&SfxId> {
+    /// What a foot put down by a body standing at `at` sounds like: over the ground's storey
+    /// the floor laid there, and on it the deck laid there where it says, else the liquid's
+    /// surface where liquid stands over the ground, and else the terrain painting most of the
+    /// cell.
+    pub fn footstep_at(&self, at: impl Into<StoreyPos>) -> Option<&SfxId> {
+        let StoreyPos { pos: at, storey } = at.into();
+        if !storey.is_ground() {
+            return self.floor_footstep(at, storey);
+        }
         let cell = self.size.grid().cell_under(at)?;
+        if let Some((deck, _)) = self.stood_on.deck_at(at) {
+            return Some(
+                self.deck_steps[deck]
+                    .as_ref()
+                    .unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep),
+            );
+        }
         let wading = self
             .wading
-            .get(usize::from(self.water_map.at(at)))
-            .filter(|_| self.water.depth_at(&self.heights, at).0 > 0.0);
+            .get(usize::from(self.liquid_map.at(at)))
+            .filter(|_| self.liquid.depth_at(&self.heights, at).0 > 0.0);
         Some(wading.unwrap_or_else(|| &self.underfoot_of(self.laid().dominant(cell)).footstep))
     }
 
@@ -1499,6 +1982,39 @@ impl Area {
     }
 }
 
+/// How far under a floor the foot of a prop may stand and the prop still stand on the floor.
+const STANDS_WITHIN: f64 = 0.25;
+
+/// The floor over the ground what lies `over` what is stood on at `at` on the ground's storey
+/// stands on: the highest lying there that it lies no lower than, none for what is on the
+/// ground's storey.
+fn floor_under<'a>(
+    stood: &'a StoodOn,
+    heights: &Heightfield,
+    (at, over): (Pos<Meters>, Meters),
+) -> Option<&'a UpperFloor> {
+    let mut round = stood
+        .floors_within(Rect::from_points([at]))
+        .filter(|floor| inside_outline(&floor.outline, at))
+        .peekable();
+    round.peek()?;
+    let under = stood
+        .deck_at(at)
+        .map_or_else(|| heights.height_at(at), |(_, deck)| deck.height_at(at));
+    let foot = under.0 + over.0;
+    round
+        .filter(|floor| floor.height.0 <= foot + STANDS_WITHIN)
+        .max_by_key(|floor| floor.storey)
+}
+
+/// The part of a building what lies `over` the ground at `at` is in: the storey of the floor
+/// under it, where a building's roof or storeys lie over that floor.
+fn housing(stood: &StoodOn, heights: &Heightfield, placed: (Pos<Meters>, Meters)) -> Housed {
+    floor_under(stood, heights, placed)
+        .and_then(|floor| Some(Housed::on(floor.under?, floor.storey.0)))
+        .unwrap_or(Housed::NOWHERE)
+}
+
 /// How many readings of the ground a reach holds at the least, so a terrain's share of the ground
 /// near a place moves by a step too small to hear as the place moves.
 const GROUND_SHARE_GRAIN: u32 = 16;
@@ -1524,59 +2040,59 @@ pub fn shared(content: &Content, area: AreaId) -> &Arc<Area> {
 }
 
 /// What the editor pictures: an area, a blueprint on its own canvas, a prop standing in the
-/// middle of a stage, the bare stage for a rig the editor stands on it, a water over each bed it
-/// lies on, or a patch of a terrain, dry or under a metre of a water.
+/// middle of a stage, the bare stage for a rig the editor stands on it, a liquid over each bed it
+/// lies on, or a patch of a terrain, dry or under a metre of a liquid.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Pictured {
     Area(AreaId),
     Blueprint(blueprint::BlueprintId),
     Prop(prop::PropId),
     Stage,
-    Water(WaterId),
-    Terrain(TerrainId, Option<WaterId>),
+    Liquid(LiquidId),
+    Terrain(TerrainId, Option<LiquidId>),
 }
 
-/// How wide the dry shore of a pictured water is, how far out from it the water's bed runs, and
+/// How wide the dry shore of a pictured liquid is, how far out from it the liquid's bed runs, and
 /// how wide the band of each bed it is pictured over is.
 pub const PICTURED_SHORE: Meters = Meters(4.0);
 pub const PICTURED_REACH: Meters = Meters(28.0);
 pub const PICTURED_BED: Meters = Meters(4.0);
-/// How deep a terrain pictured under a water lies.
+/// How deep a terrain pictured under a liquid lies.
 pub const PICTURED_UNDER: Meters = Meters(1.0);
 
-/// How many times its clarity deep a pictured water stands where its bed ends: deep enough to
+/// How many times its clarity deep a pictured liquid stands where its bed ends: deep enough to
 /// show the colour of its depths.
 pub const PICTURED_CLARITIES: f64 = 2.0;
 
-/// How deep a pictured water of `clarity` stands `out` from its shore: nothing at the shore,
-/// deepening faster the farther out, so the shallows, where a water's colour turns, take most of
+/// How deep a pictured liquid of `clarity` stands `out` from its shore: nothing at the shore,
+/// deepening faster the farther out, so the shallows, where a liquid's colour turns, take most of
 /// the picture.
 fn pictured_depth(clarity: Meters, out: Meters) -> Meters {
     let share = (out.0 / PICTURED_REACH.0).clamp(0.0, 1.0);
     Meters(PICTURED_CLARITIES * clarity.0 * share * share)
 }
 
-/// How far out from its shore a pictured water of `clarity` stands `depth` deep.
+/// How far out from its shore a pictured liquid of `clarity` stands `depth` deep.
 pub fn pictured_out(clarity: Meters, depth: Meters) -> Meters {
     let share = depth.0 / (PICTURED_CLARITIES * clarity.0);
     Meters(PICTURED_REACH.0 * share.clamp(0.0, 1.0).sqrt())
 }
 
-/// The areas that lay `water`.
-pub fn laying(content: &Content, water: WaterId) -> impl Iterator<Item = AreaId> + '_ {
+/// The areas that lay `liquid`.
+pub fn laying(content: &Content, liquid: LiquidId) -> impl Iterator<Item = AreaId> + '_ {
     content.ids::<AreaDef>().filter(move |&area| {
         content
             .table::<AreaDef>()
             .get(area)
-            .is_some_and(|def| def.waters.contains(&water))
+            .is_some_and(|def| def.liquids.contains(&liquid))
     })
 }
 
-/// The beds `water` is pictured over: every terrain of the areas that lay it, the home terrain
+/// The beds `liquid` is pictured over: every terrain of the areas that lay it, the home terrain
 /// when none does.
-pub fn pictured_beds(content: &Content, water: WaterId) -> Vec<TerrainId> {
+pub fn pictured_beds(content: &Content, liquid: LiquidId) -> Vec<TerrainId> {
     let mut beds = Vec::new();
-    for area in laying(content, water) {
+    for area in laying(content, liquid) {
         let Some(def) = content.table::<AreaDef>().get(area) else {
             continue;
         };
@@ -1633,14 +2149,15 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
     };
-    let (ground, flattening) = match pictured {
+    let (ground, mut flattening) = match pictured {
         Pictured::Area(id) => {
             let def = content.table::<AreaDef>().get(id)?;
-            let ground = def.ground();
-            (
-                ground,
-                blueprint::flatten_kept(content, &def.scene, keep, &mut errors),
-            )
+            let flattening = blueprint::flatten_kept(content, &def.scene, keep, &mut errors);
+            let ground = def.ground(
+                content,
+                flattening.modules.iter().map(|placed| &placed.module),
+            );
+            (ground, flattening)
         }
         Pictured::Blueprint(id) => {
             let def = content.table::<BlueprintDef>().get(id)?;
@@ -1648,45 +2165,49 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 size: def.size,
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
-                waters: Vec::new(),
+                liquids: Vec::new(),
                 made_terrains: MadeTerrains::default(),
                 heights: Heightfield::flat(def.size, Relief::default()),
                 paint: PaintMap::plain(def.size),
-                water: WaterSurface::dry(def.size, Relief::default()),
-                water_map: WaterMap::plain(def.size),
+                liquid: LiquidSurface::dry(def.size, Relief::default()),
+                liquid_map: LiquidMap::plain(def.size),
+                floored: None,
+                drawn: None,
+                channels: Vec::new(),
                 rain: RainMap::everywhere(def.size),
                 warmth: WarmthMap::climates(def.size),
-                lighting: Lighting::day(),
-                climate: Climate::always(Weather::breezy()),
+                lighting: LightingDef::day(),
+                climate: ClimateDef::always(Weather::breezy()),
+                skips: Vec::new(),
             };
             (
                 ground,
                 blueprint::flatten_blueprint(content, id, keep, &mut errors),
             )
         }
-        Pictured::Water(water) => {
-            let def = content.table::<WaterDef>().get(water)?;
-            let beds = pictured_beds(content, water);
+        Pictured::Liquid(liquid) => {
+            let def = content.table::<LiquidDef>().get(liquid)?;
+            let beds = pictured_beds(content, liquid);
             let lit_as =
-                laying(content, water).find_map(|area| content.table::<AreaDef>().get(area));
+                laying(content, liquid).find_map(|area| content.table::<AreaDef>().get(area));
             let size = GroundSize {
                 width: (PICTURED_SHORE.0 + PICTURED_REACH.0) as u32,
                 height: (beds.len() as u32 * PICTURED_BED.0 as u32).max(MIN_SIDE),
             };
             let relief = Relief {
-                lowest: Meters(-pictured_depth(def.clarity, PICTURED_REACH).0 - 1.0),
+                lowest: Meters(-pictured_depth(def.look.clarity, PICTURED_REACH).0 - 1.0),
                 highest: Meters(8.0),
                 detail: 0,
                 roughness: 0,
             };
-            let clarity = def.clarity;
+            let clarity = def.look.clarity;
             let band = PICTURED_BED.0 as u32 * SAMPLES_PER_METER;
             let last = beds.len().saturating_sub(1) as u32;
             let ground = Ground {
                 size,
                 max_slope: UPRIGHT,
                 terrains: beds,
-                waters: vec![water],
+                liquids: vec![liquid],
                 made_terrains: MadeTerrains::default(),
                 heights: Heightfield::from_fn(size, relief, |column, _| {
                     let out = f64::from(column) / f64::from(SAMPLES_PER_METER) - PICTURED_SHORE.0;
@@ -1697,15 +2218,20 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                     }
                 }),
                 paint: PaintMap::from_fn(size, |_, row| (row / band).min(last) as u8),
-                water: WaterSurface::from_fn(size, relief, |_, _| Meters(0.0)),
-                water_map: WaterMap::plain(size),
+                liquid: LiquidSurface::from_fn(size, relief, |_, _| Meters(0.0)),
+                liquid_map: LiquidMap::plain(size),
+                floored: None,
+                drawn: None,
+                channels: Vec::new(),
                 rain: RainMap::everywhere(size),
                 warmth: WarmthMap::climates(size),
-                lighting: lit_as.map_or_else(Lighting::day, |area| area.lighting.clone()),
+                lighting: lit_as
+                    .map_or_else(LightingDef::day, |area| area.lighting.get(content).clone()),
                 climate: lit_as.map_or_else(
-                    || Climate::always(Weather::breezy()),
-                    |area| area.climate.clone(),
+                    || ClimateDef::always(Weather::breezy()),
+                    |area| area.climate.get(content).clone(),
                 ),
+                skips: Vec::new(),
             };
             (
                 ground,
@@ -1728,19 +2254,23 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 size: PROP_STAGE,
                 max_slope: UPRIGHT,
                 terrains: vec![terrain],
-                waters: under.into_iter().collect(),
+                liquids: under.into_iter().collect(),
                 made_terrains: MadeTerrains::default(),
                 heights: Heightfield::from_fn(PROP_STAGE, relief, |_, _| bed),
                 paint: PaintMap::plain(PROP_STAGE),
-                water: match under {
-                    Some(_) => WaterSurface::from_fn(PROP_STAGE, relief, |_, _| Meters(0.0)),
-                    None => WaterSurface::dry(PROP_STAGE, relief),
+                liquid: match under {
+                    Some(_) => LiquidSurface::from_fn(PROP_STAGE, relief, |_, _| Meters(0.0)),
+                    None => LiquidSurface::dry(PROP_STAGE, relief),
                 },
-                water_map: WaterMap::plain(PROP_STAGE),
+                liquid_map: LiquidMap::plain(PROP_STAGE),
+                floored: None,
+                drawn: None,
+                channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
-                lighting: Lighting::day(),
-                climate: Climate::always(Weather::breezy()),
+                lighting: LightingDef::day(),
+                climate: ClimateDef::always(Weather::breezy()),
+                skips: Vec::new(),
             };
             (
                 ground,
@@ -1752,19 +2282,23 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 size: PROP_STAGE,
                 max_slope: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
-                waters: Vec::new(),
+                liquids: Vec::new(),
                 made_terrains: MadeTerrains::default(),
                 heights: Heightfield::flat(PROP_STAGE, Relief::default()),
                 paint: PaintMap::plain(PROP_STAGE),
-                water: WaterSurface::dry(PROP_STAGE, Relief::default()),
-                water_map: WaterMap::plain(PROP_STAGE),
+                liquid: LiquidSurface::dry(PROP_STAGE, Relief::default()),
+                liquid_map: LiquidMap::plain(PROP_STAGE),
+                floored: None,
+                drawn: None,
+                channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
-                lighting: Lighting::day(),
-                climate: Climate::always(Weather::breezy()),
+                lighting: LightingDef::day(),
+                climate: ClimateDef::always(Weather::breezy()),
+                skips: Vec::new(),
             };
             let standing: Vec<scene::SceneNode> = match pictured {
-                Pictured::Prop(id) => vec![scene::SceneNode::Module(scene::ModuleNode::new(
+                Pictured::Prop(id) => vec![scene::SceneNode::module(scene::ModuleNode::new(
                     AreaModule::Prop(prop::PropPlacement {
                         prop: id,
                         at: PROP_STAGE.bounds().center(),
@@ -1781,6 +2315,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             )
         }
     };
+    flattening.dress(content, ground.lighting.sun.map(|sun| sun.azimuth));
     let (regions, _) = Regions::of(&region_defs(&flattening.modules));
     let area = build_area(
         content,
@@ -1830,7 +2365,9 @@ fn flatten_all(loading: &mut Loading) {
         .collect();
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let mut errors = Vec::new();
-        let flattening = blueprint::flatten(&content, &def.scene, &mut errors);
+        let mut flattening = blueprint::flatten(&content, &def.scene, &mut errors);
+        let noon = def.lighting.get(&content).sun.map(|sun| sun.azimuth);
+        flattening.dress(&content, noon);
         let mut parts: HashMap<Option<TileAt>, usize> = HashMap::new();
         for placed in &flattening.modules {
             let tile = placed.module.anchor().map(|at| def.size.tile_at(at));
@@ -1888,12 +2425,28 @@ fn build_all(loading: &mut Loading) {
     let mut sky = SkyTable::default();
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let modules = placed(&content, id);
+        let climbs: Vec<&Climb> = modules
+            .iter()
+            .filter_map(|placed| match &placed.module {
+                AreaModule::Climb(climb) => Some(climb),
+                _ => None,
+            })
+            .collect();
         for module in modules {
             let (file, pointer) = module.site(&content, id);
             let mut check = RowCheck::default();
             module.module.check(&pointer, &mut check);
-            if let AreaModule::Habitat(habitat) = &module.module {
-                habitat.check_terrains(&pointer, &def.terrains, &mut check);
+            match &module.module {
+                AreaModule::Building(building) => {
+                    building.check_made(&content, &climbs, &pointer, &mut check);
+                }
+                AreaModule::Floor(floor) => floor.check_made(&content, &pointer, &mut check),
+                AreaModule::Strewn(strewn) => strewn.check_count(&pointer, &mut check),
+                AreaModule::Spawner(spawner) => spawner.check_waves(&content, &pointer, &mut check),
+                AreaModule::Population(lives) => {
+                    lives.check_laid(&content, &def.terrains, &pointer, &mut check);
+                }
+                _ => {}
             }
             for (field, when) in module.module.whens() {
                 if let Err(fault) = sky.follow(&content, when) {
@@ -1923,7 +2476,7 @@ fn build_all(loading: &mut Loading) {
         let Some(bodies) = bodies else {
             continue;
         };
-        let ground = def.ground();
+        let ground = def.ground(&content, modules.iter().map(|placed| &placed.module));
         let mut check = RowCheck::default();
         check_bounds(&content, ground.size, modules, &mut check);
         let mut area = build_area(
@@ -1949,6 +2502,7 @@ fn build_all(loading: &mut Loading) {
             area.doorways = warp::doorways(scripts, id, modules);
         }
         check_placed(&content, id, modules, &mut check);
+        check_laid(&ground, &area, modules, &mut check);
         let again = Rechecked::of(loading, &content, id, def, modules);
         if !matches!(again, Rechecked::Nothing) {
             let earlier = (&again, before.as_ref());
@@ -1958,8 +2512,11 @@ fn build_all(loading: &mut Loading) {
         }
         if again.anything() {
             check_terrains(&content, id, def, &again, loading);
-            check_waters(&content, id, def, &again, loading);
+            check_liquids(&content, id, def, &again, loading);
             check_footing(&content, id, &area, modules, &again, &mut check);
+            check_laid_liquid(&ground, modules, &mut check);
+            check_lived(&content, &area, modules, &again, &mut check);
+            check_used(&content, &area, modules, &again, &mut check);
         }
         rechecked[id.index()] = again;
         let scene = scene_file(id.path(&content));
@@ -1970,17 +2527,41 @@ fn build_all(loading: &mut Loading) {
     }
     for (id, prop) in loading.rows::<PropDef>(&content) {
         let mut check = RowCheck::default();
-        for (index, effect) in prop.effects.iter().enumerate() {
-            let Some(when) = &effect.when else {
-                continue;
-            };
+        let effects = prop
+            .effects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, effect)| {
+                Some((format!("/effects/{index}/when"), effect.when.as_ref()?))
+            });
+        let door = prop.opening.iter().filter_map(|opening| {
+            Some(("/opening/passes/when".to_owned(), opening.passes.when()?))
+        });
+        let light = (prop.light.iter())
+            .filter_map(|light| Some(("/light/when".to_owned(), light.when.as_ref()?)));
+        let sound = (prop.sound.iter())
+            .filter_map(|sound| Some(("/sound/when".to_owned(), sound.when.as_ref()?)));
+        for (pointer, when) in effects.chain(door).chain(light).chain(sound) {
             if let Err(fault) = sky.follow(&content, when) {
-                check.error(
-                    format!("/effects/{index}/when"),
-                    fault.rule,
-                    format!("{when:?}"),
-                    fault.expected,
-                );
+                check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
+            }
+        }
+        loading.row_errors(id, check);
+    }
+    for (id, soundscape) in loading.rows::<SoundscapeDef>(&content) {
+        let mut check = RowCheck::default();
+        for (pointer, when) in soundscape.whens() {
+            if let Err(fault) = sky.follow(&content, when) {
+                check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
+            }
+        }
+        loading.row_errors(id, check);
+    }
+    for (id, population) in loading.rows::<PopulationDef>(&content) {
+        let mut check = RowCheck::default();
+        for (pointer, when) in population.whens() {
+            if let Err(fault) = sky.follow(&content, when) {
+                check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
             }
         }
         loading.row_errors(id, check);
@@ -2014,10 +2595,10 @@ fn check_terrains(
     }
 }
 
-/// Every water the water map names must be listed, in an area that keeps any water: a check over
-/// every tile of the map held to the rules `again`. An area without water names none, and its
+/// Every liquid the liquid map names must be listed, in an area that keeps any liquid: a check over
+/// every tile of the map held to the rules `again`. An area without liquid names none, and its
 /// map says nothing.
-fn check_waters(
+fn check_liquids(
     content: &Content,
     id: AreaId,
     def: &AreaDef,
@@ -2025,22 +2606,107 @@ fn check_waters(
     loading: &mut Loading,
 ) {
     let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
-    let highest = usize::from(def.water_map.highest(under));
-    let wet = !def.water.is_dry();
-    if (wet || highest > 0) && highest >= def.waters.len() {
+    let highest = usize::from(def.liquid_map.highest(under));
+    let wet = !def.liquid.is_dry();
+    if (wet || highest > 0) && highest >= def.liquids.len() {
         loading.json_error(
             fields_file(id.path(content)),
-            "/waters",
+            "/liquids",
             ContentProblem::new(
-                "the water map names a missing water",
-                format!("the water map names water {highest}"),
-                match def.waters.len() {
-                    0 => "a water listed for the area's water to be".to_string(),
-                    listed => format!("waters 0 to {} listed", listed - 1),
+                "the liquid map names a missing liquid",
+                format!("the liquid map names liquid {highest}"),
+                match def.liquids.len() {
+                    0 => "a liquid listed for the area's liquid to be".to_string(),
+                    listed => format!("liquids 0 to {} listed", listed - 1),
                 },
             ),
         );
     }
+}
+
+/// An area's ground as it is played: its heights, which of `terrains` is painted where, the
+/// surface of its liquid, and which of `liquids` lies where, with what its scene lays worked in.
+#[derive(Clone)]
+pub struct PlayedGround {
+    pub terrains: Vec<TerrainId>,
+    pub heights: Heightfield,
+    pub paint: PaintMap,
+    pub liquid: LiquidSurface,
+    pub liquid_map: LiquidMap,
+    pub liquids: Vec<LiquidId>,
+}
+
+impl PlayedGround {
+    /// This ground, each of its grids that says just what `before`'s does being `before`'s,
+    /// with all that one has worked out and read already.
+    pub fn keeping(self, before: &PlayedGround) -> PlayedGround {
+        PlayedGround {
+            terrains: self.terrains,
+            heights: kept(self.heights, &before.heights),
+            paint: kept(self.paint, &before.paint),
+            liquid: kept(self.liquid, &before.liquid),
+            liquid_map: kept(self.liquid_map, &before.liquid_map),
+            liquids: self.liquids,
+        }
+    }
+
+    /// The ground `area` is played on.
+    pub fn of(area: &Area) -> PlayedGround {
+        PlayedGround {
+            terrains: area.terrains.clone(),
+            heights: area.heights.clone(),
+            paint: area.paint.clone(),
+            liquid: area.liquid.clone(),
+            liquid_map: area.liquid_map.clone(),
+            liquids: area.liquids.clone(),
+        }
+    }
+}
+
+/// `now`, or `before` where it says just what `now` does.
+fn kept<T: GroundValue>(now: GroundGrid<T>, before: &GroundGrid<T>) -> GroundGrid<T> {
+    if now.says_as(before) {
+        before.clone()
+    } else {
+        now
+    }
+}
+
+/// Where each prop `stands` grow on `ground` stands that a skip of the ground's leaves out: the
+/// one nearest it, among those `clearing` lets grow.
+fn grown_left_out(ground: &Ground, stands: &Stands, clearing: &StrewClearing) -> Vec<Pos<Meters>> {
+    let skips: Vec<Skip> = (ground.skips.iter())
+        .filter(|skip| skip.piece == AutomaticPiece::Stand)
+        .copied()
+        .collect();
+    if skips.is_empty() || stands.is_empty() {
+        return Vec::new();
+    }
+    let laid = LaidGround {
+        paint: &ground.paint,
+        heights: &ground.heights,
+        warmth: &ground.warmth,
+        liquid: &ground.liquid,
+        made: &ground.made_terrains,
+    };
+    let bounds = ground.size.meters().bounds();
+    let reach = automatic::SKIP_REACH.0;
+    let chunks: HashSet<scenery::expand::SceneryChunk> = skips
+        .iter()
+        .flat_map(|skip| {
+            let around = Rect::new(skip.at, Size::zero()).inflate(reach, reach);
+            scenery::expand::SceneryChunk::within(bounds, around).iter()
+        })
+        .collect();
+    let grown: Vec<Pos<Meters>> = chunks
+        .into_iter()
+        .flat_map(|chunk| stands.props_in(laid, clearing, bounds, chunk))
+        .map(|placed| placed.at)
+        .collect();
+    automatic::hidden(&skips, AutomaticPiece::Stand, grown.iter().copied())
+        .into_iter()
+        .map(|index| grown[index])
+        .collect()
 }
 
 /// The ground an area is built on: what its config and parts say before any module stands on it.
@@ -2048,16 +2714,27 @@ pub(super) struct Ground {
     size: GroundSize,
     max_slope: Degrees,
     terrains: Vec<TerrainId>,
-    waters: Vec<WaterId>,
+    liquids: Vec<LiquidId>,
     made_terrains: MadeTerrains,
+    /// The heights as the files hold them with the floors laid on the ground worked in, which a
+    /// building stands on, where anything laid on the ground shapes it: `heights` are those
+    /// without.
+    floored: Option<Heightfield>,
     heights: Heightfield,
     paint: PaintMap,
-    water: WaterSurface,
-    water_map: WaterMap,
+    liquid: LiquidSurface,
+    liquid_map: LiquidMap,
+    /// What the scene drew of the liquid, where it drew any.
+    drawn: Option<Arc<DrawnLiquids>>,
+    /// The bed cut for each liquid the scene lays, by its place among them: none for what is
+    /// no path.
+    channels: Vec<Option<Arc<Channel>>>,
     rain: RainMap,
     warmth: WarmthMap,
-    lighting: Lighting,
-    climate: Climate,
+    lighting: LightingDef,
+    climate: ClimateDef,
+    /// The places it leaves out a prop it grows.
+    skips: Vec<Skip>,
 }
 
 /// The regions of the area at `id` as the earlier thorough load that passed worked them out, where
@@ -2101,6 +2778,28 @@ fn report_region_faults(
     }
 }
 
+/// A made terrain that bounds a warmth needs the area's climate to tell its air.
+fn check_made_warmth(loading: &mut Loading) {
+    let content = loading.content();
+    for (id, area) in loading.rows::<AreaDef>(&content) {
+        if area.climate.get(&content).air.is_some() {
+            continue;
+        }
+        let mut check = RowCheck::default();
+        for (index, rule) in area.made_terrains.iter().enumerate() {
+            if rule.warmth.is_some() {
+                check.error(
+                    format!("/made_terrains/{index}/warmth"),
+                    "bounds a warmth the area can't tell",
+                    "a climate with no air",
+                    "an air in the area's climate",
+                );
+            }
+        }
+        loading.row_errors(id, check);
+    }
+}
+
 fn check_parents(loading: &mut Loading) {
     let content = loading.content();
     for (area, problem) in region::check_parents(&content) {
@@ -2119,13 +2818,25 @@ fn build_area(
     regions: Arc<Regions>,
 ) -> Area {
     let mut modules_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
-    let mut spawners: Vec<(u32, Rect<Meters>)> = Vec::new();
+    let mut spawners: Vec<(u32, Stocked)> = Vec::new();
+    let mut populations: Vec<ThickPopulation> = Vec::new();
     for (index, placed) in modules.iter().enumerate() {
         let anchor = match &placed.module {
             AreaModule::Object(object) => object.shape.center(),
             AreaModule::Resident(resident) => resident.at,
-            AreaModule::Spawner(spawner) => {
-                spawners.push((index as u32, spawner.within.unwrap_or(ground.size.bounds())));
+            AreaModule::Spawner(_) | AreaModule::Population(_) => {
+                match (
+                    Stocked::of(&placed.module, ground.size.bounds()),
+                    &placed.module,
+                ) {
+                    (Some(stocked), _) => spawners.push((index as u32, stocked)),
+                    (None, AreaModule::Population(lives)) => populations.push(ThickPopulation {
+                        module: index as u32,
+                        population: lives.population(),
+                        ground: lives.ground(ground.size.bounds()),
+                    }),
+                    _ => {}
+                }
                 continue;
             }
             _ => continue,
@@ -2136,7 +2847,7 @@ fn build_area(
             .push(index as u32);
     }
     let mut spawner_index = SpatialIndex::new(TILE_SIDE);
-    spawner_index.refile(spawners.iter().map(|(_, spawns_on)| *spawns_on));
+    spawner_index.refile(spawners.iter().map(|(_, stocked)| stocked.ground.bounds));
     let mut placements_by_chunk: HashMap<Chunk, Vec<u32>> = HashMap::new();
     for (index, placement) in placements.iter().enumerate() {
         placements_by_chunk
@@ -2144,10 +2855,13 @@ fn build_area(
             .or_default()
             .push(index as u32);
     }
-    let safe_zones: Vec<Rect<Meters>> = modules
+    let safe: Vec<SafeGround> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::SafeZone(zone) => Some(zone.rect),
+            AreaModule::Region(region) if region.safe => Some(SafeGround {
+                bounds: Rect::from_points(region.border.iter().copied()),
+                outline: region.border.clone(),
+            }),
             _ => None,
         })
         .collect();
@@ -2162,7 +2876,47 @@ fn build_area(
         .filter_map(|(_, object)| object.standing())
         .collect();
     let stands = Stands::of(content, &ground.terrains);
-    let scatter_clearing = ScatterClearing::of(
+    let walked = WalkedLiquids::of(
+        &ground.liquid_map,
+        ground
+            .liquids
+            .iter()
+            .map(|liquid| liquid.get(content).footing == Footing::Solid)
+            .collect(),
+    );
+    // What is said under the modules laid is worked out side by side before they read it.
+    let lies = laid::places(modules.iter().map(|placed| &placed.module));
+    read_side_by_side(&[
+        &|| ground.heights.read_said_at(lies.iter().copied()),
+        &|| ground.liquid.read_said_at(lies.iter().copied()),
+        &|| ground.liquid_map.read_said_at(lies.iter().copied()),
+    ]);
+    let mut decks = laid::LaidDecks::of(content, ground, modules, walked);
+    let on = LaidOn {
+        content,
+        heights: &ground.heights,
+        liquid: &ground.liquid,
+        stood: &decks.stood,
+        max_slope: ground.max_slope,
+    };
+    let ways = laid::LaidWays::of(content, modules);
+    let walls: Vec<&WallRun> = modules
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Wall(run) => Some(run),
+            _ => None,
+        })
+        .collect();
+    let cleared: Vec<Vec<Pos<Meters>>> = modules
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Floor(floor) => floor.deck(content).map(|(deck, _)| deck.outline),
+            _ => None,
+        })
+        .chain(ways.cleared(&on, &decks))
+        .chain(decks.climbs.iter().map(|(_, laid)| laid.line.taken()))
+        .collect();
+    let mut strew_clearing = StrewClearing::of(
         content,
         modules
             .iter()
@@ -2174,24 +2928,192 @@ fn build_area(
         modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Scatter(scatter) => Some(scatter.props.iter().copied()),
+                AreaModule::Strewn(strewn) => Some(strewn.mix.props.iter().copied()),
                 _ => None,
             })
             .flatten()
             .chain(stands.kinds()),
-        (&ground.heights, &ground.water),
+        (&ground.heights, &ground.liquid),
+        cleared,
     );
+    strew_clearing.leave_out(grown_left_out(ground, &stands, &strew_clearing));
     let mut prop_sources: Vec<AreaModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
+    // The module that brings each prop source, by its place among the placed modules.
+    let mut brought_by: Vec<u32> = Vec::new();
     let mut lights: Vec<PointLightDef> = Vec::new();
-    for placed in modules {
+    let mut lit_by: Vec<u32> = Vec::new();
+    let mut built: Vec<(u32, BuiltPiece)> = Vec::new();
+    // The storey of its building each prop set in a wall is of, by its place among the sources.
+    let mut set_in_walls: HashMap<usize, Housed> = HashMap::default();
+    let mut door_leaves: HashMap<u32, DoorLeaf> = HashMap::default();
+    let mut laid_blocks: Vec<Vec<Pos<Meters>>> = Vec::new();
+    let mut laid_faults = std::mem::take(&mut decks.faults);
+    let mut laid_automatic: Vec<(u32, LaidAutomatic)> = Vec::new();
+    // The props cut to fit where they are laid, each by its place among the prop sources.
+    let mut cut_to_fit: Vec<(u32, PropId, Opening)> = Vec::new();
+    let mut groundless: HashSet<u32> = HashSet::new();
+    let mut over_ground = storey::StoreysLaid {
+        footsteps: std::mem::take(&mut decks.floor_steps),
+        ..Default::default()
+    };
+    // What a climb rises over is walked by nobody of the storey it rises from: a body is on
+    // the rise only by going up or down the climb.
+    for (_, climb) in &decks.climbs {
+        match climb.line.foot.storey {
+            Storey::GROUND => laid_blocks.push(climb.line.rise()),
+            storey => over_ground.blocks.push((storey, climb.line.rise())),
+        }
+    }
+    for floor in decks.stood.floors() {
+        let wells = floor.wells.iter().cloned();
+        over_ground
+            .blocks
+            .extend(wells.map(|well| (floor.storey, well)));
+    }
+    let nth_ways: Vec<usize> = modules
+        .iter()
+        .scan(0, |ways, placed| {
+            let nth = *ways;
+            *ways += usize::from(matches!(placed.module, AreaModule::Way(_)));
+            Some(nth)
+        })
+        .collect();
+    // Laid side by side, as each reads the ground it lies on and works out what of it nothing
+    // read before.
+    let works: Vec<Option<LaidWork>> = modules
+        .par_iter()
+        .enumerate()
+        .map(|(index, placed)| {
+            laid::lay(
+                &on,
+                (index, &placed.module),
+                (&ways, &decks, nth_ways[index], &walls),
+            )
+        })
+        .collect();
+    for ((index, placed), work) in modules.iter().enumerate().zip(works) {
+        if let Some(mut work) = work {
+            let (worked_out, mut props): (Vec<LaidProp>, Vec<LaidProp>) =
+                work.props.into_iter().partition(|laid| laid.worked_out);
+            let worked_out = automatic::left_out(
+                placed.module.skips(),
+                AutomaticPiece::Prop,
+                worked_out,
+                |laid| laid.placed.at,
+            );
+            let laid_by = index as u32;
+            laid_automatic.extend(
+                (worked_out.iter())
+                    .map(|laid| (laid_by, LaidAutomatic::prop(laid.placed.clone())))
+                    .chain(work.automatic.drain(..).map(|laid| (laid_by, laid))),
+            );
+            props.extend(worked_out);
+            work.props = props;
+            let source = prop_sources.len() as u32;
+            prop_sources.push(placed.module.clone());
+            prop_origins.push(placed.origin.clone());
+            brought_by.push(index as u32);
+            built.extend(work.pieces.into_iter().map(|piece| (source, piece)));
+            for laid in work.props {
+                if let Some(cut) = laid.cut {
+                    cut_to_fit.push((prop_sources.len() as u32, laid.placed.prop, cut));
+                }
+                if !laid.takes_ground {
+                    groundless.insert(prop_sources.len() as u32);
+                }
+                prop_sources.push(AreaModule::Prop(laid.placed));
+                prop_origins.push(placed.origin.clone());
+                brought_by.push(index as u32);
+            }
+            over_ground.covers.extend(work.covers);
+            match &placed.module {
+                AreaModule::Floor(floor) if !floor.storey.is_ground() => over_ground
+                    .blocks
+                    .extend(work.blocks.into_iter().map(|block| (floor.storey, block))),
+                _ => laid_blocks.extend(work.blocks),
+            }
+            laid_faults.extend(work.faults.into_iter().map(|fault| (index, fault)));
+            if let AreaModule::Wall(run) = &placed.module {
+                over_ground
+                    .walls
+                    .extend(storey::sight_walls(&on, run, &ways.gaps_in(&run.points)));
+            }
+        }
         match &placed.module {
-            AreaModule::Prop(_) | AreaModule::Scatter(_) => {
+            AreaModule::Prop(_) | AreaModule::Strewn(_) => {
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
+                brought_by.push(index as u32);
             }
-            AreaModule::Light(light) => lights.push(light.clone()),
+            AreaModule::Building(building) => {
+                let source = prop_sources.len() as u32;
+                prop_sources.push(placed.module.clone());
+                prop_origins.push(placed.origin.clone());
+                brought_by.push(index as u32);
+                let foot = building.foot(ground.floored.as_ref().unwrap_or(&ground.heights));
+                let nth = over_ground.buildings.len() as u32;
+                let stood = building.stand(content, foot, nth, |at| Meters(on.under(at)));
+                laid_blocks.extend(building.blocks(content, 0));
+                for above in 1..building.storeys.len() {
+                    let blocks = building.blocks(content, above).into_iter();
+                    over_ground
+                        .blocks
+                        .extend(blocks.map(|block| (Storey(above as u8), block)));
+                }
+                over_ground.buildings.push(storey::AreaBuilding::of(
+                    content,
+                    (index as u32, building),
+                    foot,
+                ));
+                over_ground
+                    .doors
+                    .extend(building.timed_doors(content, foot));
+                built.extend(stood.pieces.into_iter().map(|piece| (source, piece)));
+                for opening in stood.openings {
+                    if opening.passes.bodies() || opening.passes.when().is_some() {
+                        door_leaves.insert(
+                            prop_sources.len() as u32,
+                            DoorLeaf {
+                                storey: Storey(opening.housed.storey()),
+                                when: opening.passes.when().cloned(),
+                            },
+                        );
+                    }
+                    set_in_walls.insert(prop_sources.len(), opening.housed);
+                    prop_sources.push(AreaModule::Prop(opening.placed));
+                    prop_origins.push(placed.origin.clone());
+                    brought_by.push(index as u32);
+                }
+            }
+            AreaModule::Light(light) => {
+                lights.push(light.clone());
+                lit_by.push(index as u32);
+            }
             _ => {}
+        }
+    }
+    let mut sounding: Vec<PropPlacement> = Vec::new();
+    for (module, &brought_by) in prop_sources.iter().zip(&brought_by) {
+        let AreaModule::Prop(placed) = module else {
+            continue;
+        };
+        let kind = placed.prop.get(content);
+        if let Some(light) = &kind.light {
+            let over = match kind.stands {
+                PropStance::Afloat => ground.liquid.depth_at(&ground.heights, placed.at),
+                PropStance::Ground | PropStance::Snap => decks
+                    .stood
+                    .deck_at(placed.at)
+                    .map_or(Meters(0.0), |(_, deck)| {
+                        deck.height_at(placed.at) - ground.heights.height_at(placed.at)
+                    }),
+            };
+            lights.push(light.carried(placed, Meters(over.0 + placed.rise.0)));
+            lit_by.push(brought_by);
+        }
+        if kind.sound.is_some() {
+            sounding.push(placed.clone());
         }
     }
     let sourced_props: Vec<(u32, &PropPlacement)> = prop_sources
@@ -2208,16 +3130,21 @@ fn build_area(
             .iter()
             .map(|(_, placed)| *placed)
             .chain(&stood),
+        decks.stood.clone(),
     );
-    let carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
+    let mut carvings = Carvings::of(content, sourced_props.iter().copied(), |placed| {
         snap_surfaces
-            .stand((&ground.heights, &ground.water), placed)
+            .stand((&ground.heights, &ground.liquid), placed)
             .foot
     });
+    for (source, prop, cut) in cut_to_fit {
+        carvings.cut(source, prop, cut);
+    }
     let footprints = walk::footprints(
         content,
         sourced_props
             .iter()
+            .filter(|(source, _)| !groundless.contains(source))
             .map(|(source, placed)| (Some(*source), *placed))
             .chain(stood.iter().map(|placed| (None, placed))),
         &carvings,
@@ -2228,6 +3155,25 @@ fn build_area(
             .iter()
             .map(|obstacle| Rect::from_points(obstacle.outline.iter().copied())),
     );
+    let mut laid_block_index = SpatialIndex::new(prop::FOOTPRINT_CELL);
+    laid_block_index.refile(
+        laid_blocks
+            .iter()
+            .map(|outline| Rect::from_points(outline.iter().copied())),
+    );
+    let prop_housing: Arc<[Housed]> = prop_sources
+        .iter()
+        .enumerate()
+        .map(
+            |(source, module)| match (set_in_walls.get(&source), module) {
+                (Some(housed), _) => *housed,
+                (None, AreaModule::Prop(placed)) => {
+                    housing(&decks.stood, &ground.heights, (placed.at, placed.rise))
+                }
+                (None, _) => Housed::NOWHERE,
+            },
+        )
+        .collect();
     let acts = |prop: PropId| {
         let def = prop.get(content);
         !def.effects.is_empty() || def.ripples.is_some()
@@ -2237,9 +3183,9 @@ fn build_area(
         .flat_map(|module| -> Vec<PropPlacement> {
             match module {
                 AreaModule::Prop(prop) if acts(prop.prop) => vec![prop.clone()],
-                AreaModule::Scatter(scatter) if scatter.props.iter().any(|&prop| acts(prop)) => {
-                    scatter
-                        .expand(&scatter_clearing)
+                AreaModule::Strewn(strewn) if strewn.mix.props.iter().any(|&prop| acts(prop)) => {
+                    strewn
+                        .expand(&strew_clearing)
                         .filter(|placed| acts(placed.prop))
                         .collect()
                 }
@@ -2250,13 +3196,13 @@ fn build_area(
     let strewn_reach = prop_sources
         .iter()
         .filter_map(|module| match module {
-            AreaModule::Scatter(scatter) => Some(scatter),
+            AreaModule::Strewn(strewn) => Some(&strewn.mix),
             _ => None,
         })
-        .flat_map(|scatter| {
-            scatter.props.iter().filter_map(|prop| {
+        .flat_map(|mix| {
+            mix.props.iter().filter_map(|prop| {
                 let reach = prop.get(content).footprint.reach()?;
-                Some(reach.0 * f64::from(scatter.scale.max))
+                Some(reach.0 * f64::from(mix.scale.max))
             })
         })
         .fold(0.0, f64::max);
@@ -2264,7 +3210,7 @@ fn build_area(
         .iter()
         .flat_map(|module| match module {
             AreaModule::Prop(prop) => vec![prop.prop],
-            AreaModule::Scatter(scatter) => scatter.props.clone(),
+            AreaModule::Strewn(strewn) => strewn.mix.props.clone(),
             _ => Vec::new(),
         })
         .chain(stands.kinds())
@@ -2272,10 +3218,10 @@ fn build_area(
     prop_kinds.sort_unstable();
     prop_kinds.dedup();
     let prop_sources: Arc<[AreaModule]> = prop_sources.into();
-    let scatter_clearing = Arc::new(scatter_clearing);
+    let strew_clearing = Arc::new(strew_clearing);
     let sources_by_chunk = Arc::new(scenery::expand::SourcesByChunk::of(
         prop_sources.clone(),
-        scatter_clearing.clone(),
+        strew_clearing.clone(),
         ground.size.meters().bounds(),
     ));
     Area {
@@ -2284,36 +3230,55 @@ fn build_area(
         max_slope: ground.max_slope,
         bodies,
         terrains: ground.terrains.clone(),
-        waters: ground.waters.clone(),
+        liquids: ground.liquids.clone(),
         heights: ground.heights.clone(),
         paint: ground.paint.clone(),
         made_terrains: ground.made_terrains.clone(),
-        water: ground.water.clone(),
-        water_map: ground.water_map.clone(),
-        too_deep: content
-            .try_built::<GameSettings>()
-            .and_then(|settings| settings.wading)
-            .map(|wading| wading.too_deep),
+        liquid: ground.liquid.clone(),
+        liquid_map: ground.liquid_map.clone(),
         rain: ground.rain.clone(),
         warmth: ground.warmth.clone(),
         lighting: ground.lighting.clone(),
         climate: ground.climate.clone(),
-        safe_zones,
+        safe,
         regions,
         fogs,
         soundscapes: modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Soundscape(soundscape) => Some(soundscape.clone()),
+                AreaModule::Region(region) => Some(LaidSoundscape {
+                    soundscape: region.soundscape?,
+                    border: region.border.as_slice().into(),
+                    reach: region.reach,
+                }),
                 _ => None,
             })
             .collect(),
         underfoot: walk::underfoot(content, &ground.terrains),
         wading: ground
-            .waters
+            .liquids
             .iter()
-            .map(|water| water.get(content).surface.get(content).footstep)
+            .map(|liquid| liquid.get(content).surface.get(content).footstep)
             .collect(),
+        afoot: ground
+            .liquids
+            .iter()
+            .map(|liquid| LiquidAfoot::of(liquid.get(content)))
+            .collect(),
+        deck_rails: decks.deck_steps.iter().map(|_| OnceLock::new()).collect(),
+        deck_steps: decks.deck_steps,
+        storeys: {
+            let climbs: Vec<_> = decks.climbs.into_iter().map(|(_, climb)| climb).collect();
+            storey::Storeys::of(content, &decks.stood, &climbs, over_ground)
+        },
+        stood_on: decks.stood,
+        laid_block_index,
+        laid_blocks,
+        laid_faults,
+        liquids_act: ground.liquids.iter().any(|liquid| {
+            let liquid = liquid.get(content);
+            !liquid.carries.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
+        }),
         carvings: Arc::new(carvings),
         footprints,
         footprint_index,
@@ -2321,14 +3286,21 @@ fn build_area(
         stood,
         stands,
         grown_lately: quick_cache::sync::Cache::new(GROWN_CHUNKS_KEPT),
-        scatter_clearing,
+        strew_clearing,
         snap_surfaces,
         prop_kinds: prop_kinds.into(),
         prop_sources,
+        prop_housing,
         sources_by_chunk,
+        built: Arc::new(BuiltPieces::of(ground.size.meters().bounds(), built)),
         counted: None,
         prop_origins,
+        prop_brought_by: brought_by,
         lights,
+        lit_by,
+        automatic: laid_automatic,
+        sounding,
+        door_leaves: Arc::new(door_leaves),
         acting,
         fields: walk::WalkFields::empty(walk::draughts(content, modules)),
         // A game whose settings didn't load is only told what is wrong with it.
@@ -2339,12 +3311,15 @@ fn build_area(
         spawners,
         spawner_index,
         placements_by_chunk,
-        habitats: modules
-            .iter()
-            .enumerate()
-            .filter(|(_, placed)| matches!(placed.module, AreaModule::Habitat(_)))
-            .map(|(index, _)| index as u32)
-            .collect(),
+        populations,
+    }
+}
+
+/// Runs `reads` of an area's ground side by side, telling of what doesn't load.
+fn read_side_by_side(reads: &[&(dyn Fn() -> Result<(), ContentProblem> + Sync)]) {
+    let read: Vec<Result<(), ContentProblem>> = reads.par_iter().map(|read| read()).collect();
+    for problem in read.into_iter().filter_map(Result::err) {
+        bevy::log::warn!("the ground of an area doesn't load: {problem}");
     }
 }
 
@@ -2378,7 +3353,7 @@ fn check_budgets(
     count_budgets(area, modules, &Rechecked::Whole, check)
 }
 
-/// Counts the props and lights `modules` stand in `area` block by block, each scatter that
+/// Counts the props and lights `modules` stand in `area` block by block, each strewn patch that
 /// strews a block held to the rules `again` strewn over all of its ground for it, and refuses
 /// what brings a block over its share. A block none of them reaches counts fewer than it holds.
 fn count_budgets(
@@ -2394,39 +3369,48 @@ fn count_budgets(
     let strewn: Vec<Vec<Pos<Meters>>> = modules
         .par_iter()
         .map(|placed| match &placed.module {
-            AreaModule::Scatter(scatter) if again.reaches(scatter.region, block) => scatter
-                .expand(&area.scatter_clearing)
+            AreaModule::Strewn(strewn) if again.reaches(strewn.bounds(), block) => strewn
+                .expand(&area.strew_clearing)
                 .map(|strewn| strewn.at)
                 .collect(),
             _ => Vec::new(),
         })
         .collect();
+    let mut refuse = |placed: &Flattened, over: Option<usize>, what: &str, per_tile: usize| {
+        let Some(over) = over else {
+            return;
+        };
+        let side = block.0;
+        check.error(
+            module_pointer(placed, ""),
+            match what {
+                "lights" => "too many lights",
+                _ => "too many props",
+            },
+            format!("{over} {what} on a {side} m square of ground"),
+            format!(
+                "at most {per_tile} {what} a {} m tile of ground on average over each {side} m \
+                 square, {} in all",
+                TILE_SIDE.0,
+                BlockBudget::most(per_tile),
+            ),
+        );
+    };
     for (placed, strewn) in modules.iter().zip(&strewn) {
-        let (over, rule, what, per_tile) = match &placed.module {
-            AreaModule::Prop(prop) => (propped.add(prop.at), "too many props", "props", MAX_PROPS),
-            AreaModule::Scatter(_) => {
-                let over = strewn.iter().filter_map(|&at| propped.add(at)).last();
-                (over, "too many props", "props", MAX_PROPS)
-            }
-            AreaModule::Light(light) => {
-                (lit.add(light.at), "too many lights", "lights", MAX_LIGHTS)
-            }
+        let over = match &placed.module {
+            AreaModule::Prop(prop) => propped.add(prop.at),
+            AreaModule::Strewn(_) => strewn.iter().filter_map(|&at| propped.add(at)).last(),
             _ => continue,
         };
-        if let Some(over) = over {
-            let side = block.0;
-            check.error(
-                module_pointer(placed, ""),
-                rule,
-                format!("{over} {what} on a {side} m square of ground"),
-                format!(
-                    "at most {per_tile} {what} a {} m tile of ground on average over each {side} \
-                     m square, {} in all",
-                    TILE_SIDE.0,
-                    BlockBudget::most(per_tile),
-                ),
-            );
-        }
+        refuse(placed, over, "props", MAX_PROPS);
+    }
+    for (light, &by) in area.lights.iter().zip(&area.lit_by) {
+        refuse(
+            &modules[by as usize],
+            lit.add(light.at),
+            "lights",
+            MAX_LIGHTS,
+        );
     }
     BudgetCounts {
         props: propped.counts,
@@ -2504,7 +3488,7 @@ impl BudgetCounts {
     }
 
     /// These counts, of the area as it was `before`, as the area and its modules `now` change
-    /// them: by the modules gone and come where its `scene` differs, and by what each scatter
+    /// them: by the modules gone and come where its `scene` differs, and by what each patch
     /// left as it was strews otherwise where the `ground` differs or the ground its props keep
     /// clear of does. With them, the blocks that now hold more than their share.
     fn changed_by(
@@ -2514,7 +3498,7 @@ impl BudgetCounts {
         before: &AreaBefore,
     ) -> (BudgetCounts, Vec<Rect<Meters>>) {
         let size = area.ground_size();
-        let (now, was) = (&area.scatter_clearing, &before.area.scatter_clearing);
+        let (now, was) = (&area.strew_clearing, &before.area.strew_clearing);
         let (gone, come) = if scene.is_empty() {
             (Vec::new(), Vec::new())
         } else {
@@ -2522,22 +3506,24 @@ impl BudgetCounts {
         };
         let mut shifts: Vec<(Counted, Pos<Meters>, bool)> = Vec::new();
         let apart = [
-            (&gone, before.modules, was, false),
-            (&come, modules, now, true),
+            (&gone, before.modules, (before.area, was), false),
+            (&come, modules, (area, now), true),
         ];
-        for (places, modules, clearing, more) in apart {
+        for (places, modules, (area, clearing), more) in apart {
             for placed in places.iter().map(|&place| &modules[place]) {
                 match &placed.module {
                     AreaModule::Prop(prop) => shifts.push((Counted::Prop, prop.at, more)),
-                    AreaModule::Scatter(scatter) => shifts.extend(
-                        scatter
+                    AreaModule::Strewn(strewn) => shifts.extend(
+                        strewn
                             .expand(clearing)
                             .map(|strewn| (Counted::Prop, strewn.at, more)),
                     ),
-                    AreaModule::Light(light) => shifts.push((Counted::Light, light.at, more)),
                     _ => {}
                 }
             }
+            let brought = (area.lights.iter().zip(&area.lit_by))
+                .filter(|(_, by)| places.contains(&(**by as usize)));
+            shifts.extend(brought.map(|(light, _)| (Counted::Light, light.at, more)));
         }
         let mut stretches = ground.to_vec();
         if !scene.is_empty() {
@@ -2550,25 +3536,27 @@ impl BudgetCounts {
                 .enumerate()
                 .filter(|(place, _)| !come.contains(place))
                 .flat_map_iter(|(_, placed)| {
-                    let AreaModule::Scatter(scatter) = &placed.module else {
+                    let AreaModule::Strewn(strewn) = &placed.module else {
                         return Vec::new();
                     };
-                    let reach = scatter
+                    let mix = &strewn.mix;
+                    let reach = mix
                         .props
                         .iter()
                         .filter_map(|&prop| now.strewn_footprint(prop)?.reach())
-                        .map(|reach| reach.0 * f64::from(scatter.scale.max))
+                        .map(|reach| reach.0 * f64::from(mix.scale.max))
                         .fold(0.0, f64::max);
+                    let bounds = strewn.bounds();
                     let near: Vec<Rect<Meters>> = stretches
                         .iter()
                         .map(|stretch| stretch.inflate(reach, reach))
-                        .filter(|stretch| stretch.intersects(&scatter.region))
+                        .filter(|stretch| stretch.intersects(&bounds))
                         .collect();
                     if near.is_empty() {
                         return Vec::new();
                     }
                     let within = |at| near.iter().any(|stretch| stretch.contains(at));
-                    scatter.grows_otherwise(within, now, was).collect()
+                    strewn.grows_otherwise(within, now, was).collect()
                 })
                 .collect();
             shifts.extend(
@@ -2639,6 +3627,39 @@ enum Counted {
 /// hold over on average: as much ground as a view takes in at once, so a dense thicket or a lit
 /// square stands beside a bare field.
 pub const BUDGET_BLOCK: u32 = 8;
+
+/// The lights that stand on a block of an area's ground, against the most the block may hold.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BlockLights {
+    /// The ground the block covers.
+    pub ground: Rect<Meters>,
+    /// Each light on it, by its place among the area's lights.
+    pub lights: Vec<usize>,
+    pub most: usize,
+}
+
+impl BlockLights {
+    pub fn over(&self) -> bool {
+        self.lights.len() > self.most
+    }
+}
+
+impl Area {
+    /// The lights on the block of ground `at` lies on, as the load counts them against its
+    /// budget.
+    pub fn lights_on_block(&self, at: Pos<Meters>) -> BlockLights {
+        let size = self.ground_size();
+        let block = BlockBudget::block_at(size, at);
+        BlockLights {
+            ground: BlockBudget::ground_of(size, block),
+            lights: (self.lights.iter().enumerate())
+                .filter(|(_, light)| BlockBudget::block_at(size, light.at) == block)
+                .map(|(index, _)| index)
+                .collect(),
+            most: BlockBudget::most(MAX_LIGHTS),
+        }
+    }
+}
 
 /// What an area stands, counted by the block of [`BUDGET_BLOCK`] tiles a side it stands on, held
 /// to `per_tile` a tile of each block on average.
@@ -2714,7 +3735,7 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
         let lands = match &placed.module {
             AreaModule::Object(object) => corner_outside(object.shape.bounds()),
             AreaModule::Prop(prop) => outside(prop.at),
-            AreaModule::Scatter(scatter) => corner_outside(scatter.region),
+            AreaModule::Strewn(strewn) => corner_outside(strewn.bounds()),
             AreaModule::Fog(bank) => corner_outside(bank.rect),
             AreaModule::Light(light) => outside(light.at),
             AreaModule::Resident(resident) => outside(resident.at),
@@ -2723,11 +3744,12 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
             AreaModule::Spawner(Spawner {
                 within: Some(within),
                 ..
-            })
-            | AreaModule::Habitat(Habitat {
-                within: Some(within),
-                ..
             }) => outside(within.min()),
+            AreaModule::Population(lives) => match lives {
+                Lives::Lair { at, .. } => outside(*at),
+                Lives::Patch { outline, .. } => outline.iter().find_map(|at| outside(*at)),
+                Lives::Everywhere { .. } => None,
+            },
             _ => None,
         };
         if let Some(at) = lands {
@@ -2817,6 +3839,244 @@ fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mu
     }
 }
 
+/// Whether every body of liquid the scene draws lies in a hollow that holds it within the body's
+/// reach, every path's bed runs its whole path, and the liquids lying on the area are no more
+/// than a map can name.
+/// What the scene could not lay on the area's ground, each told at the module that lays it.
+fn check_laid(ground: &Ground, area: &Area, modules: &[Flattened], check: &mut RowCheck) {
+    if ground.terrains.len() > MAX_TERRAINS {
+        check.error(
+            "",
+            "too many terrains",
+            format!("{} terrains lie on the area", ground.terrains.len()),
+            format!("at most {MAX_TERRAINS}, those its floors and ways lay among them"),
+        );
+    }
+    for (index, fault) in &area.laid_faults {
+        check.error(
+            module_pointer(&modules[*index], fault.field),
+            fault.rule,
+            &fault.found,
+            fault.expected.clone(),
+        );
+    }
+}
+
+/// Refuses a lair or a patch that holds no ground its population lives on, naming what it
+/// needs.
+fn check_lived(
+    content: &Content,
+    area: &Area,
+    modules: &[Flattened],
+    again: &Rechecked,
+    check: &mut RowCheck,
+) {
+    let near = walk_reach(area);
+    for placed in modules {
+        let AreaModule::Population(lives) = &placed.module else {
+            continue;
+        };
+        if matches!(lives, Lives::Everywhere { .. }) {
+            continue;
+        }
+        let ground = lives.ground(area.size.bounds());
+        if !again.reaches(ground.bounds, near) {
+            continue;
+        }
+        let population = lives.population().get(content);
+        let across = LIVED_LOOKS;
+        let step = ground.bounds.size / f64::from(across);
+        let lived = (0..across * across).any(|look| {
+            let at = ground.bounds.origin
+                + Offset::new(
+                    (f64::from(look % across) + 0.5) * step.width,
+                    (f64::from(look / across) + 0.5) * step.height,
+                );
+            population.suits(area, &ground, at)
+        });
+        if !lived {
+            check.flaw(
+                module_pointer(placed, ""),
+                "no ground it lives on",
+                format!("{} lives nowhere inside it", population.named(content)),
+                format!("ground of {} inside it", population.ground_named(content)),
+            );
+        }
+    }
+}
+
+/// Finds what is laid where nobody can use it: a floor on the ground's storey that liquid
+/// stands over, and a way a prop standing on it closes from side to side.
+fn check_used(
+    content: &Content,
+    area: &Area,
+    modules: &[Flattened],
+    again: &Rechecked,
+    check: &mut RowCheck,
+) {
+    let near = walk_reach(area);
+    let spacing = area.bodies.spacing().0.max(CELL.0);
+    let standing: Vec<&PropPlacement> = modules
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Prop(prop) => Some(prop),
+            _ => None,
+        })
+        .collect();
+    let walk = area.walk();
+    for placed in modules {
+        match &placed.module {
+            AreaModule::Floor(floor) if floor.storey.is_ground() => {
+                let bounds = Rect::from_points(floor.outline.iter().copied());
+                if !again.reaches(bounds, near) {
+                    continue;
+                }
+                let across = LIVED_LOOKS;
+                let step = bounds.size / f64::from(across);
+                let deepest = (0..across * across)
+                    .filter_map(|look| {
+                        let at = bounds.origin
+                            + Offset::new(
+                                (f64::from(look % across) + 0.5) * step.width,
+                                (f64::from(look / across) + 0.5) * step.height,
+                            );
+                        if !inside_outline(&floor.outline, at) {
+                            return None;
+                        }
+                        let lying = area.lying_at(at)?;
+                        let over = area.heights.height_at(at).0 + lying.depth.0 - floor.height.0;
+                        (over > FLOODED.0).then_some((over, lying.liquid))
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0));
+                if let Some((over, liquid)) = deepest {
+                    check.flaw(
+                        module_pointer(placed, "/height"),
+                        "a floor under liquid",
+                        format!("{over:.1} m under {}", liquid.get(content).name),
+                        "a floor over the liquid's level, or liquid that lies lower",
+                    );
+                }
+            }
+            AreaModule::Way(way) => {
+                let bounds = Rect::from_points(way.points.iter().copied());
+                if !again.reaches(bounds, near) {
+                    continue;
+                }
+                let half = way.width.unwrap_or(way.way.get(content).width).0 / 2.0;
+                let closed = way.points.windows(2).find_map(|ends| {
+                    let stretch = ends[0].distance_to(ends[1]);
+                    let along = (ends[1] - ends[0]) / stretch.max(f64::EPSILON);
+                    let across = Offset::new(-along.y, along.x);
+                    let sides = (half / spacing).floor() as i32;
+                    (0..(stretch / spacing).ceil() as u32).find_map(|step| {
+                        let at = ends[0] + along * (f64::from(step) * spacing);
+                        let by = standing.iter().find(|prop| {
+                            let footprint = &prop.prop.get(content).footprint;
+                            footprint.covers(prop.at, prop.yaw, prop.scale, at)
+                        })?;
+                        let passed = (-sides..=sides)
+                            .any(|side| walk.walkable(at + across * (f64::from(side) * spacing)));
+                        (!passed).then_some((at, *by))
+                    })
+                });
+                if let Some((at, by)) = closed {
+                    check.problem(
+                        module_pointer(placed, "/points"),
+                        ContentProblem::new(
+                            "a way something closes",
+                            format!("closed {} by {}", describe_point(at), by.prop.path(content)),
+                            "room to walk past whatever stands on it",
+                        )
+                        .at_spot(Some(at))
+                        .flaw(),
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// How far liquid stands over a floor before the floor lies under it: what a height loses
+/// kept to the centimetre.
+const FLOODED: Meters = Meters(0.01);
+
+/// How finely the ground of a lair or a patch is looked at for ground its population lives on.
+const LIVED_LOOKS: u32 = 16;
+
+fn check_laid_liquid(ground: &Ground, modules: &[Flattened], check: &mut RowCheck) {
+    let laid = modules
+        .iter()
+        .filter(|placed| matches!(placed.module, AreaModule::Liquid(_)));
+    for (placed, channel) in laid.zip(&ground.channels) {
+        let ends = channel.as_ref().and_then(|channel| channel.ends_short());
+        let (Some(ends), AreaModule::Liquid(LiquidLaid::Path { deepest_cut, .. })) =
+            (ends, &placed.module)
+        else {
+            continue;
+        };
+        check.error(
+            module_pointer(placed, "/deepest_cut"),
+            "a path cut too deep",
+            format!(
+                "past {} its bed would be cut deeper than {} m to keep falling",
+                describe_point(ends),
+                deepest_cut.0
+            ),
+            "a path over ground its bed can fall across, or a deeper cut",
+        );
+    }
+    let Some(drawn) = &ground.drawn else {
+        return;
+    };
+    if ground.liquids.len() > MAX_LIQUIDS {
+        check.error(
+            "",
+            "too many liquids",
+            format!("{} liquids lie on the area", ground.liquids.len()),
+            format!(
+                "at most {MAX_LIQUIDS}, those its scene lays and those they freeze into among them"
+            ),
+        );
+    }
+    let laid = modules
+        .iter()
+        .filter(|placed| matches!(placed.module, AreaModule::Liquid(_)));
+    for (index, placed) in laid.enumerate() {
+        let AreaModule::Liquid(LiquidLaid::Body {
+            at, level, within, ..
+        }) = &placed.module
+        else {
+            continue;
+        };
+        match drawn.held(index) {
+            Some(BodyHeld::Nothing) => check.flaw(
+                module_pointer(placed, "/level"),
+                "a body that holds no liquid",
+                format!(
+                    "a level of {} m where the ground at {} lies at {} m",
+                    level.0,
+                    describe_point(*at),
+                    ground.heights.height_at(*at).0
+                ),
+                "a level over the ground at the body's point",
+            ),
+            Some(BodyHeld::Spills) => check.flaw(
+                module_pointer(placed, "/within"),
+                "a body that spills",
+                format!(
+                    "the hollow runs on under {} m past {} m of {}",
+                    level.0,
+                    within.0,
+                    describe_point(*at)
+                ),
+                "a level the hollow holds within the body's reach, or a wider reach",
+            ),
+            Some(BodyHeld::Held) | None => {}
+        }
+    }
+}
+
 /// Whether everything placed in the area that stands on its ground has ground to stand on: asked
 /// of what stands near the ground held to the rules `again`.
 fn check_footing(
@@ -2857,14 +4117,16 @@ fn check_footing(
             ObjectShape::Rect(_) => None,
         },
         AreaModule::Resident(resident) => Some(WalkQuestion::Walkable(resident.at)),
-        AreaModule::Spawner(spawner) => {
-            let bounds = spawner.within?;
-            Some(match spawner.on {
-                SpawnSurface::Ground => WalkQuestion::Covers {
+        AreaModule::Spawner(_) | AreaModule::Population(_) => {
+            let stocked = Stocked::of(&placed.module, area.size.bounds())?;
+            let bounds = stocked.spawner.within?;
+            Some(if stocked.spawner.afloat(content) {
+                WalkQuestion::Wet(bounds)
+            } else {
+                WalkQuestion::Covers {
                     bounds,
-                    wild: spawner.keeps_wild(),
-                },
-                SpawnSurface::Water => WalkQuestion::Wet(bounds),
+                    wild: stocked.spawner.keeps_wild(content),
+                }
             })
         }
         _ => None,
@@ -2918,7 +4180,8 @@ fn check_footing(
                                 None => "a point object on walkable ground",
                             },
                         )
-                        .near(nearest_ground(at)),
+                        .near(nearest_ground(at))
+                        .flaw(),
                     );
                 }
             }
@@ -2932,7 +4195,8 @@ fn check_footing(
                             format!("{key} {}", describe_point(resident.at)),
                             "a resident on walkable ground",
                         )
-                        .near(nearest_ground(resident.at)),
+                        .near(nearest_ground(resident.at))
+                        .flaw(),
                     );
                 } else if let Some(door) = in_warp(resident.at) {
                     check.error(
@@ -2946,18 +4210,22 @@ fn check_footing(
                     );
                 }
             }
-            AreaModule::Spawner(spawner) if !stands => {
-                let (rule, wanted) = match spawner.on {
-                    SpawnSurface::Water => ("no water to spawn on", "water to spawn on"),
-                    SpawnSurface::Ground if spawner.keeps_wild() => (
-                        "no ground to spawn on",
-                        "walkable ground outside every safe zone to spawn on",
-                    ),
-                    SpawnSurface::Ground => {
-                        ("no ground to spawn on", "walkable ground to spawn on")
-                    }
+            AreaModule::Spawner(_) | AreaModule::Population(_) if !stands => {
+                let Some(Stocked { spawner, .. }) = Stocked::of(&placed.module, area.size.bounds())
+                else {
+                    continue;
                 };
-                check.error(
+                let (rule, wanted) = if spawner.afloat(content) {
+                    ("no liquid to spawn on", "liquid to spawn on")
+                } else if spawner.keeps_wild(content) {
+                    (
+                        "no ground to spawn on",
+                        "walkable ground outside every safe region to spawn on",
+                    )
+                } else {
+                    ("no ground to spawn on", "walkable ground to spawn on")
+                };
+                check.flaw(
                     site(""),
                     rule,
                     format!("{} in {}", spawner.named(content), id.path(content)),
@@ -2969,7 +4237,7 @@ fn check_footing(
     }
     for ((object_index, _, name), covered) in warps.iter().zip(answered) {
         if !covered {
-            check.error(
+            check.flaw(
                 module_pointer(&modules[*object_index as usize], ""),
                 "warp object has no ground",
                 name.clone(),
@@ -3027,15 +4295,18 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
                     AskedPlace::At(resident.at),
                     None,
                 ),
-                AreaModule::Spawner(spawner) => match spawner.within {
-                    Some(within) => (
-                        site(""),
-                        spawner.named(content),
-                        AskedPlace::Within(within),
-                        None,
-                    ),
-                    None => continue,
-                },
+                AreaModule::Spawner(_) | AreaModule::Population(_) => {
+                    let stocked = Stocked::of(&placed.module, area.size.bounds());
+                    match stocked.and_then(|stocked| Some((stocked.spawner.within?, stocked))) {
+                        Some((within, stocked)) => (
+                            site(""),
+                            stocked.spawner.named(content),
+                            AskedPlace::Within(within),
+                            None,
+                        ),
+                        None => continue,
+                    }
+                }
                 AreaModule::Object(object)
                     if several
                         && entrances
@@ -3110,7 +4381,8 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
                     "ground a walk leads out of, or a warp into the area or the spawn reaches",
                 )
                 .near(nearest.map(describe_point))
-                .at_spot(nearest),
+                .at_spot(nearest)
+                .flaw(),
             ));
         }
     }
@@ -3155,15 +4427,12 @@ pub fn standable(content: &Content, place: Place) -> Option<Place> {
         return Some(place);
     }
     let area = loaded(content, place.area)?;
-    let at = area
-        .walk()
-        .nearest_where(place.at, area.bodies.spacing(), |at| {
-            !area.doorways.iter().any(|warp| warp.shape.covers(at))
-        })?;
-    Some(Place {
-        area: place.area,
-        at,
-    })
+    let at =
+        area.walk_on(place.storey, false)
+            .nearest_where(place.at, area.bodies.spacing(), |at| {
+                !area.doorways.iter().any(|warp| warp.shape.covers(at))
+            })?;
+    Some(Place { at, ..place })
 }
 
 /// How far from a point lies all that decides whether it walks in `area`.
@@ -3183,7 +4452,7 @@ pub fn check_place(content: &Content, place: Place) -> Result<(), ContentProblem
     let Some(area) = loaded(content, place.area) else {
         return Ok(());
     };
-    let walk = area.walk();
+    let walk = area.walk_on(place.storey, false);
     let key = place.area.path(content);
     let problem = |rule: &'static str, found: String| {
         let nearest = walk
@@ -3228,16 +4497,23 @@ pub fn sixteenth(v: f64) -> f64 {
     (v * 16.0).round() / 16.0
 }
 
-/// Writes `file` as `encode` makes it, if `writer` wants it and there is anything to write.
-fn put<Bytes: AsRef<[u8]>>(
-    writer: &mut FileWriter,
-    file: String,
-    encode: impl FnOnce() -> Option<Bytes>,
-) -> io::Result<()> {
-    match writer.wants(&file).then(encode).flatten() {
-        Some(bytes) => writer.file(&file, bytes.as_ref()),
-        None => Ok(()),
-    }
+/// What makes the file of a tile of the ground: none for a tile with nothing to write.
+type TileEncode<'a> = Box<dyn Fn() -> Option<Arc<[u8]>> + Send + Sync + 'a>;
+
+/// The tiles `grid` keeps, each as its file of `spec` in `bundle` and what makes it.
+fn tile_files<'a, T: GroundValue>(
+    grid: &'a GroundGrid<T>,
+    bundle: &str,
+    spec: PartSpec,
+) -> Vec<(String, TileEncode<'a>)> {
+    grid.sources()
+        .into_iter()
+        .map(|key| {
+            let file = format!("{bundle}/{}", spec.named(&key.name(), "png"));
+            let encode: TileEncode<'a> = Box::new(move || grid.encode_tile(key));
+            (file, encode)
+        })
+        .collect()
 }
 
 /// Whether the tile at `at` holds the same values in `standing` as in `new`: the very same tile,

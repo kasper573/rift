@@ -38,7 +38,7 @@ pub struct ServerLink {
     epoch: u32,
     received: Vec<Vec<u8>>,
     outgoing: Vec<Vec<u8>>,
-    broken: bool,
+    unread: Option<&'static str>,
 }
 
 impl ServerLink {
@@ -52,10 +52,10 @@ impl ServerLink {
         std::mem::take(&mut self.outgoing)
     }
 
-    /// Whether the server sent anything that isn't of the protocol, which no server of this build
-    /// does: the transport is to end the connection.
-    pub fn broken(&self) -> bool {
-        self.broken
+    /// What the server sent that isn't of the protocol, which no server of this build does: the
+    /// transport is to end the connection.
+    pub fn unread(&self) -> Option<&'static str> {
+        self.unread
     }
 }
 
@@ -140,8 +140,8 @@ fn receive(world: &mut World) {
     world.resource_scope(|world, protocol: Mut<Protocol>| {
         world.resource_scope(|world, mut entities: Mut<ServerEntities>| {
             for bytes in &frames {
-                if apply(world, &protocol, &mut entities, bytes).is_none() {
-                    world.resource_mut::<ServerLink>().broken = true;
+                if let Err(unread) = apply(world, &protocol, &mut entities, bytes) {
+                    world.resource_mut::<ServerLink>().unread = Some(unread);
                     break;
                 }
             }
@@ -154,8 +154,8 @@ fn apply(
     protocol: &Protocol,
     entities: &mut ServerEntities,
     bytes: &[u8],
-) -> Option<()> {
-    let frame: ServerFrame = postcard::from_bytes(bytes).ok()?;
+) -> Result<(), &'static str> {
+    let frame: ServerFrame = postcard::from_bytes(bytes).map_err(|_| FRAME)?;
     let despawn = world.resource::<ReplicatedDespawn>().0;
     if let Some(epoch) = frame.fresh {
         world.resource_mut::<ServerLink>().epoch = epoch;
@@ -166,7 +166,7 @@ fn apply(
         }
     }
     for left in frame.left {
-        if let Some(entity) = entities.forget(left.entity()?)
+        if let Some(entity) = entities.forget(left.entity().ok_or(FRAME)?)
             && let Ok(entity) = world.get_entity_mut(entity)
         {
             despawn(entity);
@@ -176,29 +176,34 @@ fn apply(
         apply_changes(world, protocol, entities, changes)?;
     }
     for part in frame.messages {
-        let rule = protocol.server_messages.get(part.kind as usize)?;
-        (rule.receive)(world, entities, part.bytes).ok()?;
+        let rule = protocol
+            .server_messages
+            .get(part.kind as usize)
+            .ok_or(FRAME)?;
+        (rule.receive)(world, entities, part.bytes).map_err(|_| rule.name)?;
     }
-    Some(())
+    Ok(())
 }
+
+const FRAME: &str = "a frame";
 
 fn apply_changes(
     world: &mut World,
     protocol: &Protocol,
     entities: &mut ServerEntities,
     changes: EntityChanges,
-) -> Option<()> {
-    let server = changes.entity.entity()?;
+) -> Result<(), &'static str> {
+    let server = changes.entity.entity().ok_or(FRAME)?;
     let entity = entity_for(world, entities, server);
     for change in changes.changes {
         let kind = change.kind();
-        let rule = protocol.components.get(kind as usize)?;
+        let rule = protocol.components.get(kind as usize).ok_or(FRAME)?;
         let held = entities.held.entry(server).or_default();
         let at = held.iter().position(|(holds, _)| *holds == kind);
         let patched;
         let bytes = match at {
             Some(at) if change.is_patch() => {
-                apply_patch(&mut held[at].1, change.bytes)?;
+                apply_patch(&mut held[at].1, change.bytes).ok_or(rule.name)?;
                 patched = held[at].1.clone();
                 &patched
             }
@@ -212,15 +217,15 @@ fn apply_changes(
                 held[at].1.extend_from_slice(change.bytes);
                 change.bytes
             }
-            None if change.is_patch() => return None,
+            None if change.is_patch() => return Err(rule.name),
             None => {
                 held.push((kind, change.bytes.to_vec()));
                 change.bytes
             }
         };
-        (rule.write)(world, entities, entity, bytes).ok()?;
+        (rule.write)(world, entities, entity, bytes).map_err(|_| rule.name)?;
     }
-    Some(())
+    Ok(())
 }
 
 fn send(world: &mut World) {

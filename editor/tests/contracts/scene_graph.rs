@@ -381,16 +381,14 @@ fn rows_never_drop_onto_a_placement_or_into_themselves() {
 /// A folder holding many scatters lists them under one row of their own, where the first of them
 /// was, which opens on them all, selects them all from its menu, and takes a drop as the folder.
 #[test]
-fn many_scatters_in_a_folder_fold_into_one_row() {
+fn many_strewn_patches_in_a_folder_fold_into_one_row() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let scatter = |seed: u32| {
-        json!({
-            "type": "scatter",
-            "props": [path("prop", "tuft")],
-            "region": { "x": 5.0, "y": 5.0, "w": 2.0, "h": 2.0 },
-            "per_square_meter": 0.5,
-            "seed": seed
-        })
+        testkit::strewn_over(
+            json!({ "props": [path("prop", "tuft")], "per_square_meter": 0.5 }),
+            [5.0, 5.0, 2.0, 2.0],
+            u64::from(seed),
+        )
     };
     let game = support::game()
         .prop("tuft", json!({ "type": "box", "width": 0.2, "depth": 0.2 }))
@@ -432,7 +430,10 @@ fn many_scatters_in_a_folder_fold_into_one_row() {
     let folded = &listed[1];
     let row = source.row(folded);
     assert!(row.folder && source.is_folder(folded));
-    assert_eq!((row.name.as_str(), row.detail.as_str()), ("Scatters", "40"));
+    assert_eq!(
+        (row.name.as_str(), row.detail.as_str()),
+        ("Strewn patches", "40")
+    );
     let members = source.children(folded);
     assert_eq!(members.len(), 40);
     assert_eq!(members[0], format!("{many}/children/1"));

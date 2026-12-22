@@ -182,6 +182,43 @@ pub struct WalkBlocking {
     pub patches: Vec<Rect<Meters>>,
     /// Outlines no body stands within.
     pub outlines: Vec<BlockedOutline>,
+    /// Stretches bodies stand on whatever lies under them.
+    pub decks: Vec<WalkDeck>,
+    /// The only stretches bodies stand on, for a field laid over floors alone: no body stands
+    /// outside all of them.
+    pub floors: Option<Vec<BlockedOutline>>,
+    /// Stretches no body reaches over, from either side.
+    pub rails: Vec<[Pos<Meters>; 2]>,
+}
+
+/// A stretch bodies stand on whatever lies under it: no patch blocks within its outline, and
+/// no body reaches over the `rails` along its edge, from either side.
+pub struct WalkDeck {
+    outline: BlockedOutline,
+    rails: Vec<[Pos<Meters>; 2]>,
+}
+
+impl WalkDeck {
+    pub fn new(outline: Vec<Pos<Meters>>, rails: Vec<[Pos<Meters>; 2]>) -> WalkDeck {
+        WalkDeck {
+            outline: BlockedOutline::new(outline),
+            rails,
+        }
+    }
+
+    fn holds(&self, at: Pos<Meters>) -> bool {
+        self.outline.bounds.contains(at)
+            && crate::core::geometry::inside_outline(&self.outline.points, at)
+    }
+
+    /// Whether a body of `radius` centred on `at` reaches over a rail.
+    fn railed(&self, at: Pos<Meters>, radius: f64) -> bool {
+        within_reach(self.outline.bounds, at, radius)
+            && self
+                .rails
+                .iter()
+                .any(|[from, to]| distance_to_segment(*from, *to, at) < radius)
+    }
 }
 
 /// A closed outline with the rectangle that holds it.
@@ -194,6 +231,11 @@ impl BlockedOutline {
     pub fn new(points: Vec<Pos<Meters>>) -> BlockedOutline {
         let bounds = Rect::from_points(points.iter().copied());
         BlockedOutline { points, bounds }
+    }
+
+    /// Whether `at` lies inside the outline.
+    fn holds(&self, at: Pos<Meters>) -> bool {
+        self.bounds.contains(at) && crate::core::geometry::inside_outline(&self.points, at)
     }
 
     /// Whether a body of `radius` centred on `at` reaches into the outline.
@@ -224,7 +266,31 @@ impl BlockedOutline {
 impl WalkBlocking {
     /// Whether nothing blocks at all: no body is kept off anything of the chunk.
     fn is_empty(&self) -> bool {
-        self.bounds.is_none() && self.patches.is_empty() && self.outlines.is_empty()
+        self.bounds.is_none()
+            && self.patches.is_empty()
+            && self.outlines.is_empty()
+            && self.decks.is_empty()
+            && self.floors.is_none()
+            && self.rails.is_empty()
+    }
+
+    /// Whether `at` lies on no floor of a field laid over floors alone.
+    fn unfloored(&self, at: Pos<Meters>) -> bool {
+        self.floors
+            .as_ref()
+            .is_some_and(|floors| !floors.iter().any(|floor| floor.holds(at)))
+    }
+
+    /// Whether a body of `radius` centred on `at` reaches over a rail.
+    fn railed(&self, at: Pos<Meters>, radius: f64) -> bool {
+        self.rails
+            .iter()
+            .any(|[from, to]| distance_to_segment(*from, *to, at) < radius)
+    }
+
+    /// Whether `at` lies on a deck, where no patch blocks.
+    fn decked(&self, at: Pos<Meters>) -> bool {
+        self.decks.iter().any(|deck| deck.holds(at))
     }
 
     /// Whether a body of `radius` centred on `at` reaches into anything that blocks.
@@ -237,13 +303,18 @@ impl WalkBlocking {
         {
             return true;
         }
-        self.patches
+        let patched = self
+            .patches
             .iter()
-            .any(|patch| distance_to_rect(*patch, at) < radius)
+            .any(|patch| distance_to_rect(*patch, at) < radius);
+        (patched && !self.decked(at))
+            || self.unfloored(at)
+            || self.railed(at, radius)
             || self
                 .outlines
                 .iter()
                 .any(|outline| outline.keeps_off(at, radius))
+            || self.decks.iter().any(|deck| deck.railed(at, radius))
     }
 
     fn bytes(&self) -> usize {
@@ -255,6 +326,24 @@ impl WalkBlocking {
                     size_of::<BlockedOutline>() + outline.points.len() * size_of::<Pos<Meters>>()
                 })
                 .sum::<usize>()
+            + self
+                .decks
+                .iter()
+                .map(|deck| {
+                    size_of::<WalkDeck>()
+                        + deck.outline.points.len() * size_of::<Pos<Meters>>()
+                        + deck.rails.len() * size_of::<[Pos<Meters>; 2]>()
+                })
+                .sum::<usize>()
+            + self
+                .floors
+                .iter()
+                .flatten()
+                .map(|floor| {
+                    size_of::<BlockedOutline>() + floor.points.len() * size_of::<Pos<Meters>>()
+                })
+                .sum::<usize>()
+            + self.rails.len() * size_of::<[Pos<Meters>; 2]>()
     }
 }
 
@@ -349,7 +438,22 @@ impl WalkChunk {
         for patch in &blocking.patches {
             let reach = patch.inflate(radius, radius);
             block(reach.min(), reach.max(), &|point| {
-                distance_to_rect(*patch, point) < radius
+                distance_to_rect(*patch, point) < radius && !blocking.decked(point)
+            });
+        }
+        for deck in &blocking.decks {
+            let reach = deck.outline.bounds.inflate(radius, radius);
+            block(reach.min(), reach.max(), &|point| {
+                deck.railed(point, radius)
+            });
+        }
+        if blocking.floors.is_some() {
+            block(whole.min(), whole.max(), &|point| blocking.unfloored(point));
+        }
+        for rail in &blocking.rails {
+            let reach = Rect::from_points(*rail).inflate(radius, radius);
+            block(reach.min(), reach.max(), &|point| {
+                distance_to_segment(rail[0], rail[1], point) < radius
             });
         }
         for outline in &blocking.outlines {
@@ -912,6 +1016,24 @@ impl WalkFieldReach {
                     .is_some_and(|piece| self.pieces.contains(&piece))
             })
         })
+    }
+
+    /// Which lattice points of the chunk at `at` the walk was found to lead to, laid out as
+    /// [`WalkField::clear_points`] lays them.
+    pub fn points<S: WalkChunkSource>(&self, field: &WalkField<S>, at: WalkChunkAt) -> Vec<bool> {
+        let mut chunks = Chunks::of(field.source);
+        let first = at.first();
+        (0..=SIDE)
+            .flat_map(|y| (0..=SIDE).map(move |x| (x, y)))
+            .map(|(x, y)| {
+                chunks
+                    .piece(Node {
+                        x: first.x + x,
+                        y: first.y + y,
+                    })
+                    .is_some_and(|piece| self.pieces.contains(&piece))
+            })
+            .collect()
     }
 }
 

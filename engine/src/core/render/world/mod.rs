@@ -13,6 +13,7 @@ pub mod gpu;
 pub mod haze;
 pub mod layers;
 pub mod lights;
+pub mod liquid;
 pub mod lod;
 pub mod mannequin;
 pub mod material;
@@ -26,7 +27,7 @@ pub mod shine;
 pub mod sky;
 pub mod sky_picture;
 pub mod terrain;
-pub mod water;
+pub mod veil;
 
 use std::fmt;
 use std::sync::Arc;
@@ -34,6 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use bevy::app::HierarchyPropagatePlugin;
 use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::blit::{BlitPipeline, BlitPipelineKey, init_blit_pipeline};
 use bevy::light::cascade::build_directional_light_cascades;
 use bevy::light::cluster::GlobalClusterSettings;
 use bevy::light::{DirectionalLightShadowMap, PointLightShadowMap, SimulationLightSystems};
@@ -41,7 +43,9 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, ScreenSpace
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use bevy::render::batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport};
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache, TextureUsages};
+use bevy::render::render_resource::{
+    CachedPipelineState, PipelineCache, SpecializedRenderPipelines, TextureFormat, TextureUsages,
+};
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::world_serialization::{WorldAssetRoot, WorldInstance, WorldInstanceSpawner};
@@ -72,6 +76,10 @@ impl Plugin for WorldScenePlugin {
 
     fn build(&self, app: &mut App) {
         crate::core::work::WorkPlugin::ensure(app);
+        app.world()
+            .resource::<Work>()
+            .spawn(&DRAWING_CLOUDS, async { clouds::draw_noises() })
+            .detach();
         app.init_resource::<crate::core::render::RenderOrigin>();
         crate::shader_library!(app, "shade.wesl");
         crate::shader_library!(app, "wear.wesl");
@@ -109,16 +117,23 @@ impl Plugin for WorldScenePlugin {
                 )
                 .add_systems(
                     RenderStartup,
-                    draw_meshes_directly_on_lavapipe
-                        .after(bevy::render::init_gpu_resource::<GpuPreprocessingSupport>),
+                    (
+                        draw_meshes_directly_on_lavapipe
+                            .after(bevy::render::init_gpu_resource::<GpuPreprocessingSupport>),
+                        ask_picture_upscaling.after(init_blit_pipeline).after(
+                            bevy::render::init_gpu_resource::<
+                                SpecializedRenderPipelines<BlitPipeline>,
+                            >,
+                        ),
+                    ),
                 );
             app.insert_resource(progress);
         }
         app.add_plugins((
             MaterialPlugin::<cover::CoverMaterial>::default(),
             MaterialPlugin::<backdrop::BackdropMaterial>::default(),
-            MaterialPlugin::<water::WaterMaterial>::default(),
-            MaterialPlugin::<afloat::WaterLidMaterial>::default(),
+            MaterialPlugin::<liquid::LiquidMaterial>::default(),
+            MaterialPlugin::<afloat::LiquidLidMaterial>::default(),
             sky_picture::SkyPicturePlugin,
             air::FlatAirPlugin,
         ));
@@ -137,6 +152,7 @@ impl Plugin for WorldScenePlugin {
             gpu::clipmap::GroundClipmapPlugin,
             haze::HazePlugin,
             layers::JointLayersPlugin,
+            veil::MeshVeilPlugin,
         ))
         .add_plugins(outline::OutlineScenePlugin)
         // Every camera draws clear glass over a copy of what it has drawn behind the pane, which
@@ -146,6 +162,7 @@ impl Plugin for WorldScenePlugin {
         .init_resource::<PointLightShadowMap>()
         .init_resource::<VideoPreferences>()
         .init_resource::<material::MaterialCache>()
+        .init_resource::<material::PlainMaterial>()
         .init_resource::<material::MaterialPictures>()
         .init_resource::<afloat::LidMaterial>()
         .init_resource::<sky::AirShape>()
@@ -172,7 +189,8 @@ impl Plugin for WorldScenePlugin {
                 cover::forget_dropped,
             ),
         )
-        .add_systems(Update, report_on_its_way)
+        // A tally tells the frame as it ends, so it counts what any system of the frame set going.
+        .add_systems(PostUpdate, report_on_its_way)
         // A lamp is lit, placed and faded with what carries it, a vfx or a held light, as the world
         // is viewed; dimmed before that, a lamp new this frame would shine its brightest once.
         .add_systems(PostUpdate, lights::shine.after(WorldViewSystems))
@@ -249,6 +267,34 @@ fn draw_meshes_directly_on_lavapipe(
 ) {
     if adapter.backend == Backend::Vulkan && adapter.driver == "llvmpipe" {
         support.max_supported_mode = support.min(GpuPreprocessingMode::PreprocessingOnly);
+    }
+}
+
+/// The formats the engine draws a picture off screen in: a view's or a stage's, and a sky's.
+const PICTURE_FORMATS: [TextureFormat; 2] =
+    [TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgba16Float];
+
+/// Asks for the pipeline that writes a picture drawn off screen to its texture, in each format
+/// the engine draws one in, before any is drawn. Bevy holds the frame a view of a format it has
+/// no such pipeline for is first drawn in until the pipeline is made, which comes behind every
+/// pipeline asked for before it, the view's own among them: a tenth of a second and more of the
+/// frame an area is first shown in.
+fn ask_picture_upscaling(
+    cache: Res<PipelineCache>,
+    blit: Res<BlitPipeline>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<BlitPipeline>>,
+) {
+    for target_format in PICTURE_FORMATS {
+        pipelines.specialize(
+            &cache,
+            &blit,
+            BlitPipelineKey {
+                target_format,
+                blend_state: None,
+                samples: 1,
+                source_space: None,
+            },
+        );
     }
 }
 
@@ -359,7 +405,7 @@ pub fn frames_drawn(world: &World) -> Option<u64> {
 
 pub const DRAWN_FRAMES_AFTER: u64 = 2;
 
-/// How many lengths of fading through fog or water leave a twentieth of a thing's contrast: what
+/// How many lengths of fading through fog or liquid leave a twentieth of a thing's contrast: what
 /// counts as the farthest it is seen, as weather services measure visibility.
 pub const SIGHT_LENGTHS: f32 = 3.0;
 
@@ -469,6 +515,7 @@ pub fn on_its_way(world: &mut World) -> OnItsWay {
 }
 
 pub static COMPILING: WorkKind = WorkKind::new("Compiling shaders", WorkStep::Preparing);
+static DRAWING_CLOUDS: WorkKind = WorkKind::new("Drawing the clouds' noise", WorkStep::Preparing);
 pub static PAINTING: WorkKind = WorkKind::new("Painting the ground", WorkStep::Preparing);
 pub static DRESSING: WorkKind = WorkKind::new("Dressing characters", WorkStep::Preparing);
 pub static PLACING_MODELS: WorkKind = WorkKind::new("Placing models", WorkStep::Preparing);

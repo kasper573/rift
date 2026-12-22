@@ -13,8 +13,8 @@ use engine::core::content::{
 };
 use engine::core::ground::Air;
 use engine::core::ground::{
-    GroundGrid, GroundSize, GroundValue, Heightfield, MIN_SIDE, PaintMap, Relief,
-    SAMPLES_PER_METER, WaterSurface,
+    GroundGrid, GroundSize, GroundValue, Heightfield, LiquidSurface, MIN_SIDE, PaintMap, Relief,
+    SAMPLES_PER_METER,
 };
 use engine::core::math::Rgb;
 use engine::core::math::Rgba;
@@ -35,12 +35,13 @@ use engine::core::vfx::{
 };
 use engine::systems::actor::Action;
 use engine::systems::area;
-use engine::systems::area::landform::{self, LandDef};
+use engine::systems::area::landform;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
-use engine::systems::area::{AreaDef, Climate};
+use engine::systems::area::{AreaDef, ClimateDef};
 use engine::systems::item;
-use engine::systems::water::WATER;
+use engine::systems::liquid::LIQUID;
+use engine::systems::region::naming;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
@@ -138,9 +139,47 @@ pub const GEAR: &str = "gear";
 /// The terrains and the footstep of every area a test declares.
 pub const TURF: &str = "turf";
 pub const ROCK: &str = "rock";
-/// The water [`Game::water`] lays.
+/// A liquid called `name` that looks and sounds as the pond does: waded without slowing anyone
+/// however deep it stands, still, smooth, and floating what draws no more than it.
+pub fn still_liquid(name: &str) -> Value {
+    json!({
+        "name": name,
+        "look": {
+            "clarity": 4.0,
+            "depths": [22, 74, 112],
+            "murk": 0.2,
+            "shader": path("vfx_shader", POND),
+        },
+        "surface": path("surface", POND),
+        "footing": { "type": "waded", "slowest": 1.0, "deepest": 100.0, "too_deep": 1.0e6 },
+        "floats": true,
+    })
+}
+
+/// The liquid [`Game::liquid`] lays.
 pub const POND: &str = "pond";
 const STEP: &str = "step";
+
+/// A patch of a scene strewing `strew`, a strew file's path or a mix of its own, over the box
+/// `x, y, w, h` from `seed`.
+pub fn strewn_over(strew: Value, [x, y, w, h]: [f64; 4], seed: u64) -> Value {
+    json!({
+        "type": "strewn",
+        "strew": strew,
+        "outline": box_border([x, y, w, h]),
+        "seed": seed,
+    })
+}
+
+/// The border of a region of a scene over the box `x, y, w, h`.
+pub fn box_border([x, y, w, h]: [f64; 4]) -> Value {
+    json!([
+        { "x": x, "y": y },
+        { "x": x + w, "y": y },
+        { "x": x + w, "y": y + h },
+        { "x": x, "y": y + h },
+    ])
+}
 
 /// The path of the file of type `table` a test declares as `name`: the fixture of that name where
 /// the engine has one, and otherwise `<name>.<table>.json`, or the bundle `<name>.<table>`, at the
@@ -905,29 +944,53 @@ impl Game {
 
     /// The area `name`'s fields and scene, its ground plain turf.
     fn area_row(self, name: &str, size: GroundSize, modules: Value) -> Game {
-        let game = self.terrains().row(
-            "area",
-            name,
-            json!({
-                "name": name,
-                "size": { "width": size.width, "height": size.height },
-                "relief": HEIGHTS,
-                "max_slope": 38.0,
-                "terrains": [path("terrain", TURF), path("terrain", ROCK)],
-                "lighting": {
+        let game = self
+            .terrains()
+            .row(
+                "lighting",
+                name,
+                json!({
+                    "name": name,
                     "sun": { "elevation": 52.0, "azimuth": 215.0, "color": [255, 236, 190] },
                     "ambient": [98, 122, 160],
                     "grade": { "color": [255, 255, 255], "strength": 0.0 },
                     "moist_scatter": 12.0,
-                },
-            }),
-        );
+                }),
+            )
+            .climate(name, json!(ClimateDef::default()))
+            .row(
+                "area",
+                name,
+                json!({
+                    "name": name,
+                    "size": { "width": size.width, "height": size.height },
+                    "relief": HEIGHTS,
+                    "max_slope": 38.0,
+                    "terrains": [path("terrain", TURF), path("terrain", ROCK)],
+                    "lighting": path("lighting", name),
+                    "climate": path("climate", name),
+                }),
+            );
         game.part("area", name, &SCENE.named("", "json"), json_bytes(&modules))
     }
 
+    /// Declares the climate of the area `name`, a file of its own named as the area is: `fields`
+    /// in place of the still air an area is declared in.
+    pub fn climate(self, name: &str, mut fields: Value) -> Game {
+        fields["name"] = json!(name);
+        self.row("climate", name, fields)
+    }
+
+    /// Declares the population `name` of `fields`: what spawns, and where and how thickly it lives
+    /// where a test says.
+    pub fn population(self, name: &str, mut fields: Value) -> Game {
+        fields["name"] = json!(name);
+        self.row("population", name, fields)
+    }
+
     /// Declares an area `size` across whose climate's air is `air`, and the land `name` over it, of
-    /// `design`, as [`Self::land`] declares it, and raises the land over the area as `rift raise`
-    /// does.
+    /// `design`, as [`Self::land`] declares it, and generates the land over the area as
+    /// `rift generate` does.
     pub fn landscape(self, name: &str, size: GroundSize, air: Air, design: Value) -> Game {
         let relief = Relief {
             lowest: Meters(LANDSCAPE_LOWEST),
@@ -935,14 +998,14 @@ impl Game {
             detail: LANDSCAPE_DETAIL,
             roughness: 0,
         };
-        let climate = Climate {
+        let climate = ClimateDef {
             air: Some(air),
-            ..Climate::default()
+            ..ClimateDef::default()
         };
         self.area_row(name, size, json!([]))
+            .climate(name, json!(climate))
             .edit("area", name, |row| {
                 row["relief"] = json!(relief);
-                row["climate"] = json!(climate);
                 let listed = row["terrains"]
                     .as_array_mut()
                     .expect("an area lists its terrains");
@@ -952,13 +1015,13 @@ impl Game {
                 row["made_terrains"] = landscape_beds();
             })
             .land(name, design)
-            .raised(name)
+            .generated(name)
     }
 
-    /// Declares the land `name` over the area `name`, of `design`: the fields of a land file but
-    /// the area it names and, where the design gives none, the rules of where each of its grounds
-    /// lies. Each of the grounds is a terrain of its own under a picture of its own, and the pond
-    /// is its every water.
+    /// Declares the land recipe `name`, of `design`, and has the area `name` name it: the fields
+    /// of a land file with the seed the area generates it from, 1 without, and, where the design
+    /// gives none, the rules of where each of its grounds lies. Each of the grounds is a terrain of its own under a picture of its own, and the pond
+    /// is its every liquid.
     pub fn land(self, name: &str, design: Value) -> Game {
         let game = Material::VARIANTS
             .iter()
@@ -980,28 +1043,53 @@ impl Game {
                     )
             });
         let mut land = design;
-        land["area"] = json!(path("area", name));
+        let seed = land
+            .as_object_mut()
+            .and_then(|land| land.remove("seed"))
+            .unwrap_or(json!(1));
         if land.get("grounds").is_none() {
             land["grounds"] = landscape_grounds();
         }
-        game.row("land", name, land)
+        game.row("land", name, land).edit("area", name, |area| {
+            area["land"] = json!({ "recipe": path("land", name), "seed": seed });
+        })
     }
 
-    /// Raises the land `name` over the area it names, as `rift raise` does.
-    pub fn raised(mut self, name: &str) -> Game {
+    /// Declares the land names `name`, of `fields`, and has the area `name` name them.
+    pub fn land_names(self, name: &str, fields: Value) -> Game {
+        self.row("land_names", name, fields)
+            .edit("area", name, |area| {
+                area["names"] = json!(path("land_names", name));
+            })
+    }
+
+    /// Names the land of the area `name` as the file it names lays it out, as `rift regions`
+    /// does.
+    pub fn named(mut self, name: &str) -> Game {
         let reader = FolderReader::new(self.registry(), Arc::new(self.folder()));
-        let land_path = path("land", name);
-        let land: LandDef = reader
-            .read(&land_path)
-            .unwrap_or_else(|errors| panic!("{land_path} does not read: {errors:?}"));
-        let area_path = reader
-            .path_of(land.area)
-            .expect("the land's area declared")
-            .to_owned();
+        let area_path = path("area", name);
         let mut area: AreaDef = reader
             .read(&area_path)
             .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
-        landform::raise(&land, &mut area);
+        naming::name_named(&reader, &mut area).unwrap_or_else(|why| panic!("{area_path}: {why}"));
+        let written = reader
+            .write(&area_path, &area)
+            .unwrap_or_else(|error| panic!("{area_path} does not write: {error}"));
+        for (file, bytes) in written.files {
+            self.put(&file, bytes);
+        }
+        self
+    }
+
+    /// Generates over the area `name` the land it names, as `rift generate` does.
+    pub fn generated(mut self, name: &str) -> Game {
+        let reader = FolderReader::new(self.registry(), Arc::new(self.folder()));
+        let area_path = path("area", name);
+        let mut area: AreaDef = reader
+            .read(&area_path)
+            .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
+        landform::generate_named(&reader, &mut area)
+            .unwrap_or_else(|refused| panic!("{area_path}: {}", refused.why));
         let written = reader
             .write(&area_path, &area)
             .unwrap_or_else(|error| panic!("{area_path} does not write: {error}"));
@@ -1020,12 +1108,12 @@ impl Game {
         self.tiles(area, area::HEIGHT, heights)
     }
 
-    /// Lays `water` on the area `area`, as the one water the area names: the pond.
-    pub fn water(self, area: &str, water: &WaterSurface) -> Game {
+    /// Lays `liquid` on the area `area`, as the one liquid the area names: the pond.
+    pub fn liquid(self, area: &str, liquid: &LiquidSurface) -> Game {
         let game = self.pond().edit("area", area, |row| {
-            row["waters"] = json!([path("water", POND)]);
+            row["liquids"] = json!([path("liquid", POND)]);
         });
-        game.tiles(area, area::WATER, water)
+        game.tiles(area, area::LIQUID, liquid)
     }
 
     /// Writes every tile `grid` says anything of into the area `area`'s bundle, as the part of
@@ -1044,28 +1132,17 @@ impl Game {
             })
     }
 
-    /// The pond: a water drawn by a shader that draws nothing, which sounds like nothing else to
-    /// wade.
+    /// The pond: a liquid drawn by a shader that draws nothing, which sounds like nothing else to
+    /// wade, slows nobody however deep it stands, and floats what draws no more than it.
     pub fn pond(self) -> Game {
-        self.shader_on(POND, WATER)
+        self.shader_on(POND, LIQUID)
             .sfx(POND)
             .row(
                 "surface",
                 POND,
                 json!({ "name": "Pond", "footstep": path("sfx", POND) }),
             )
-            .row(
-                "water",
-                POND,
-                json!({
-                    "name": "Pond",
-                    "clarity": 4.0,
-                    "depths": [22, 74, 112],
-                    "murk": 0.2,
-                    "surface": path("surface", POND),
-                    "shader": path("vfx_shader", POND),
-                }),
-            )
+            .row("liquid", POND, still_liquid("Pond"))
     }
 
     /// The two terrains every declared area is painted with: turf to walk on and rock that
@@ -1122,6 +1199,24 @@ impl Game {
         .unwrap_or_else(|report| panic!("{report}"))
     }
 
+    /// The rules of the flaws the game loads with, held to every rule: what is wrong with the
+    /// world its files make, which it loads with all the same.
+    pub fn flaws(self) -> Vec<&'static str> {
+        let content = engine::core::content::load(
+            self.registry(),
+            Arc::new(self.folder()),
+            version::build(),
+            "the test game did not load",
+            engine::core::content::LoadPurpose::Check,
+        )
+        .unwrap_or_else(|report| panic!("{report}"));
+        content
+            .flaws()
+            .iter()
+            .map(|flaw| flaw.problem.rule)
+            .collect()
+    }
+
     /// Holds the game to everything a whole game must provide besides what it declares: every file
     /// the engine itself requires, and every quest and shop within a character's reach.
     pub fn whole(mut self) -> Game {
@@ -1137,6 +1232,7 @@ impl Game {
             "the test game did not load",
             engine::core::content::LoadPurpose::Check,
         )
+        .and_then(Content::held)
     }
 
     /// The game loaded again after `earlier` passed a thorough load, as an editor loads a folder
@@ -1162,6 +1258,7 @@ impl Game {
             engine::core::content::LoadPurpose::Check,
             Some(passed),
         )
+        .and_then(Content::held)
     }
 
     /// What the game is held to: a whole game's every type, settings and fixture, or, unless it is
@@ -1444,15 +1541,15 @@ fn landscape_terrain(material: Material) -> String {
 }
 
 /// Where each ground of a landscape lies, as land shaped by weather lays it: sand and gravel
-/// under its waters, bare rock on cliffs, glacier ice where it lies coldest and
+/// under its liquids, bare rock on cliffs, glacier ice where it lies coldest and
 /// gentle enough to hold it, snow where it lies cold and gentle enough, scree under the cliffs and
 /// where it lies too cold for anything to grow, dirt where it lies dry or barely warm enough, and
 /// grass everywhere else.
 fn landscape_grounds() -> Value {
     let terrain = |material: Material| path("terrain", &landscape_terrain(material));
     json!([
-        { "terrain": terrain(Material::Gravel), "under_water": true, "slope": { "from": 6.0 } },
-        { "terrain": terrain(Material::Sand), "under_water": true },
+        { "terrain": terrain(Material::Gravel), "under_liquid": true, "slope": { "from": 6.0 } },
+        { "terrain": terrain(Material::Sand), "under_liquid": true },
         { "terrain": terrain(Material::Rock), "slope": { "from": 40.0 } },
         { "terrain": terrain(Material::Ice), "warmth": { "to": -10.0 }, "slope": { "to": 30.0 } },
         { "terrain": terrain(Material::Snow), "warmth": { "to": -2.0 }, "slope": { "to": 36.0 } },
@@ -1464,13 +1561,13 @@ fn landscape_grounds() -> Value {
     ])
 }
 
-/// What a landscape's ground lies under at its waters, at the ground's own scale finer than its
-/// land's samples: gravel and sand under the water, and sand along it.
+/// What a landscape's ground lies under at its liquids, at the ground's own scale finer than its
+/// land's samples: gravel and sand under the liquid, and sand along it.
 fn landscape_beds() -> Value {
     let terrain = |material: Material| path("terrain", &landscape_terrain(material));
     json!([
-        { "terrain": terrain(Material::Gravel), "under_water": true, "slope": { "from": 6.0 } },
-        { "terrain": terrain(Material::Sand), "under_water": true },
+        { "terrain": terrain(Material::Gravel), "under_liquid": true, "slope": { "from": 6.0 } },
+        { "terrain": terrain(Material::Sand), "under_liquid": true },
         { "terrain": terrain(Material::Sand), "shore": 20.0, "slope": { "to": 14.0 } },
     ])
 }

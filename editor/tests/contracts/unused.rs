@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use editor::unused::{self, UnusedRow};
-use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule};
 use serde_json::json;
 use testkit::{Game, path, png};
@@ -111,11 +111,7 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
         };
     rescened(&mut editor, "Move Wren", |scene| {
         for node in scene {
-            if let SceneNode::Module(ModuleNode {
-                module: AreaModule::Resident(resident),
-                ..
-            }) = node
-            {
+            if let Some(AreaModule::Resident(resident)) = node.as_module_mut() {
                 resident.at.x += 1.0;
             }
         }
@@ -123,15 +119,7 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
     let project = support::settled(&mut editor);
     assert!(project.unused.row(&path("npc", "wren")).is_none());
     rescened(&mut editor, "Send Wren away", |scene| {
-        scene.retain(|node| {
-            !matches!(
-                node,
-                SceneNode::Module(ModuleNode {
-                    module: AreaModule::Resident(_),
-                    ..
-                })
-            )
-        });
+        scene.retain(|node| !matches!(node.as_module(), Some(AreaModule::Resident(_))));
     });
     let project = support::settled(&mut editor);
     assert_eq!(

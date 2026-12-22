@@ -760,13 +760,13 @@ impl CharacterSnapshot {
         let now = world.resource::<WallClock>().now;
         let day = world.resource::<WallClock>().day();
         let area = world.resource::<WorldArea>().0;
-        let at = world.get::<Position>(player)?.pos;
+        let at = world.get::<Position>(player)?.stands();
         let state = CharacterState::of(world, player, world.get::<SpawnPoint>(player)?.0)?;
         // An instance is a run, gone with the server: whoever is saved inside one comes back
         // where leaving it leads.
         let (start, rises_at) = match world.get_resource::<AreaInstanceWorld>() {
             Some(run) => (run.return_to, run.return_to.at),
-            None => (Place { area, at }, state.spawn.0),
+            None => (Place::on(area, at), state.spawn.0),
         };
         let log = &state.quests;
         let active = log.active.iter().map(|active| SnapshotQuest {

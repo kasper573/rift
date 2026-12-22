@@ -2,7 +2,7 @@
 //! own bindings at the places and tabs the game lends them.
 
 use engine::core::content::Content;
-use engine::core::units::{Degrees, Meters, Seconds};
+use engine::core::units::{Degrees, Meters, Seconds, Storey};
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::input::map::InputAction;
@@ -130,7 +130,10 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
         };
         let mut script = vec![Step::Stage(Staging::Mount { mount })];
         for leg in places::legs(content, home, to) {
-            script.push(Step::Stage(Staging::Walk { to: leg }));
+            script.push(Step::Stage(Staging::Walk {
+                to: leg,
+                storey: Storey::GROUND,
+            }));
             script.push(Step::Wait(Cond::AtRest));
         }
         script.push(Step::Stage(Staging::Dismount));
@@ -149,7 +152,10 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
     if let Some(to) = slots.walk_to {
         let mut script = Vec::new();
         for leg in places::legs(content, home, to) {
-            script.push(Step::Stage(Staging::Walk { to: leg }));
+            script.push(Step::Stage(Staging::Walk {
+                to: leg,
+                storey: Storey::GROUND,
+            }));
             script.push(Step::Wait(Cond::AtRest));
         }
         script.push(Step::Stage(Staging::Place { place: home }));

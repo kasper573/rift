@@ -12,8 +12,8 @@ use crate::core::render::world::body::Body;
 use crate::core::render::world::material::WorldMaterial;
 use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::shine::drawn_with_in;
-use crate::core::render::{RenderOrigin, facing_of, facing_rotation, ground_height};
-use crate::core::units::Radians;
+use crate::core::render::{RenderOrigin, facing_of, facing_rotation, stood_height};
+use crate::core::units::{Radians, Storey};
 
 /// A thing whose meshes stand only for its vfx to wrap: drawn somewhere else, it holds them
 /// hidden, and what its coats wrap them in shows of its own.
@@ -106,8 +106,10 @@ impl Scene {
             VfxSite::Area(footprint) => {
                 let turn = facing_rotation(footprint.facing);
                 let origin = world.resource::<RenderOrigin>();
-                let ground = |at| origin.world_point(at, ground_height(world, at));
-                let at = ground(footprint.at);
+                let at = origin.world_point(
+                    footprint.at,
+                    stood_height(world, footprint.at, instance.storey),
+                );
                 let (across, along, ahead) = match footprint.shape {
                     Shape::Circle { radius } => (2.0 * radius.0, 2.0 * radius.0, 0.0),
                     Shape::Rect { width, height } => (height.0, width.0, 0.0),
@@ -135,7 +137,7 @@ impl Scene {
                 path: stops
                     .iter()
                     .enumerate()
-                    .map(|(index, stop)| stop_point(world, stop, index == 0))
+                    .map(|(index, stop)| stop_point(world, stop, (index == 0, instance.storey)))
                     .collect::<Option<Vec<Vec3>>>()?,
                 facing: instance.heading.unwrap_or_default(),
                 heading: facing_rotation(instance.heading.unwrap_or_default()),
@@ -408,15 +410,15 @@ fn thing(world: &World, entity: Entity) -> Option<Thing> {
 }
 
 /// Where a stop of a path stands: the first actor's hand, where the path leaves from, the middle
-/// of every other actor, or a point on the ground.
-fn stop_point(world: &World, stop: &PathStop, first: bool) -> Option<Vec3> {
+/// of every other actor, or a point on what is stood on there on `storey`.
+fn stop_point(world: &World, stop: &PathStop, (first, storey): (bool, Storey)) -> Option<Vec3> {
     match stop {
         PathStop::Actor(actor) if first => hand(world, *actor),
         PathStop::Actor(actor) => middle(world, *actor),
         PathStop::Point(at) => Some(
             world
                 .resource::<RenderOrigin>()
-                .world_point(*at, ground_height(world, *at)),
+                .world_point(*at, stood_height(world, *at, storey)),
         ),
     }
 }

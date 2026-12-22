@@ -18,7 +18,7 @@ use bevy::math::DVec3;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 use engine::core::content::{Content, FolderReader};
-use engine::core::math::{Pos, Rect};
+use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{MeterPos, MeterSize, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::blueprint::BlueprintDef;
@@ -27,7 +27,7 @@ use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlac
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
 use super::camera::AreaCanvas;
-use super::{AreaFrame, AreaSnapshot, AreaTool, selected_parts, shapes};
+use super::{AreaFrame, AreaSnapshot, selected_parts, shapes};
 use crate::app::Editor;
 use crate::doc::{DocModule, NodeId};
 use crate::forms;
@@ -68,7 +68,8 @@ pub(super) fn overlay_bounds(painter: &egui::Painter, frame: &AreaFrame) {
 }
 
 /// The line round the ground bodies walk on, wherever the view comes close enough to tell it,
-/// and the safe zones.
+/// the stretches of it a climb joins tinted as one, ground too steep to climb hatched, with how
+/// much too steep under the pointer, the safe zones, and each climb as a link between its ends.
 pub(super) fn overlay_walk(
     editor: &mut Editor,
     painter: &egui::Painter,
@@ -84,23 +85,141 @@ pub(super) fn overlay_walk(
         .view_mut(view_key)
         .walk_outlines
         .shown(canvas);
-    for [from, to] in shown.iter().flat_map(|segments| segments.iter()) {
+    let mut joined = egui::Mesh::default();
+    let tint = ink::wash(theme::ACCENT, 0.22);
+    for square in shown.joined.iter().filter(|square| canvas.sees(**square)) {
+        let first = joined.vertices.len() as u32;
+        for corner in engine::core::geometry::corners(*square) {
+            joined.colored_vertex(canvas.to_screen(corner), tint);
+        }
+        joined.add_triangle(first, first + 1, first + 2);
+        joined.add_triangle(first, first + 2, first + 3);
+    }
+    painter.add(joined);
+    for [from, to] in shown.traces.iter().flat_map(|traced| traced.outline.iter()) {
         if canvas.sees(Rect::from_points([*from, *to])) {
             painter.line_segment([canvas.to_screen(*from), canvas.to_screen(*to)], outline);
         }
     }
-    for zone in &area.safe_zones {
-        let corners = engine::core::geometry::corners(*zone).map(|corner| canvas.to_screen(corner));
-        painter.add(egui::Shape::convex_polygon(
-            corners.to_vec(),
-            Color32::from_rgba_unmultiplied(80, 120, 220, 40),
-            EStroke::NONE,
+    let hatch = EStroke::new(1.0, ink::wash(theme::BLOCKED, 0.6));
+    let mut under_pointer = None;
+    for (square, steeper) in shown.traces.iter().flat_map(|traced| traced.steep.iter()) {
+        if !canvas.sees(*square) {
+            continue;
+        }
+        let low = square.origin;
+        let high = low + Offset::new(square.size.width, square.size.height);
+        painter.line_segment([canvas.to_screen(low), canvas.to_screen(high)], hatch);
+        if frame.pointer_ground.is_some_and(|at| square.contains(at)) {
+            under_pointer = Some(*steeper);
+        }
+    }
+    if let (Some(steeper), Some(at)) = (under_pointer, frame.pointer_ground) {
+        frame.labels.chip(
+            canvas.to_screen(at) + egui::Vec2::new(12.0, 14.0),
+            format!(
+                "{:.0}° steeper than the {:.0}° a body climbs",
+                steeper.0, area.max_slope.0
+            ),
+            theme::BLOCKED,
+        );
+    }
+    for ground in &area.safe {
+        painter.add(egui::Shape::closed_line(
+            canvas.closed(&ground.outline),
+            EStroke::new(2.0, Color32::from_rgba_unmultiplied(80, 120, 220, 160)),
         ));
+    }
+    let link = EStroke::new(2.0, ink::wash(theme::ACCENT, 0.85));
+    for climb in &area.storeys.climbs {
+        if !canvas.sees(climb.bounds) {
+            continue;
+        }
+        let ends = [climb.line.foot, climb.line.top].map(|end| {
+            canvas.lifted(
+                end.at,
+                Meters(end.height.0 - area.heights.height_at(end.at).0),
+            )
+        });
+        painter.line_segment(ends, link);
+        for (from, to) in [(ends[0], ends[1]), (ends[1], ends[0])] {
+            arrowhead(painter, from, to, link);
+        }
     }
 }
 
+/// An arrowhead at `to` on the line from `from`.
+fn arrowhead(painter: &egui::Painter, from: Pos2, to: Pos2, stroke: EStroke) {
+    let along = (to - from).normalized();
+    if !along.is_finite() {
+        return;
+    }
+    let across = along.rot90();
+    let back = to - along * ARROW_PIXELS;
+    painter.line_segment([to, back + across * ARROW_PIXELS * 0.5], stroke);
+    painter.line_segment([to, back - across * ARROW_PIXELS * 0.5], stroke);
+}
+
+/// How long an arrowhead's sides are on the screen.
+const ARROW_PIXELS: f32 = 8.0;
+
+/// Draws which way the liquid the view shows runs and how fast: an arrow down its fall at each
+/// point of a grid over the tiles it sees, longer the faster it runs, and under the pointer how
+/// fast it runs there. A liquid lying still has none.
+pub(super) fn overlay_flow(painter: &egui::Painter, frame: &AreaFrame) {
+    let canvas = &frame.canvas;
+    let area = frame.area();
+    let size = area.ground_size();
+    let tiles = canvas.seen_tiles(size, |_, across| across <= FLOW_TILE_PIXELS);
+    let ink = ink::wash(theme::DROP, 0.9);
+    let stroke = EStroke::new(1.5, ink);
+    for key in tiles {
+        let rect = key.rect(size);
+        let step = rect.size.width / f64::from(FLOW_ARROWS);
+        for column in 0..FLOW_ARROWS {
+            for row in 0..FLOW_ARROWS {
+                let at = rect.origin
+                    + Offset::new(
+                        (f64::from(column) + 0.5) * step,
+                        (f64::from(row) + 0.5) * step,
+                    );
+                let Some(flow) = area.flow_at(&frame.content, at) else {
+                    continue;
+                };
+                let speed = flow.length();
+                let reach = step * 0.8 * speed / (speed + 1.0);
+                let tail = at - flow * (reach / (2.0 * speed));
+                let head = at + flow * (reach / (2.0 * speed));
+                let (from, to) = (canvas.to_screen(tail), canvas.to_screen(head));
+                painter.line_segment([from, to], stroke);
+                arrowhead(painter, from, to, stroke);
+            }
+        }
+    }
+    let Some(pointer) = frame.pointer_ground else {
+        return;
+    };
+    if area.lying_at(pointer).is_none() {
+        return;
+    }
+    let said = match area.flow_at(&frame.content, pointer) {
+        Some(flow) => format!("runs {:.1} m a second", flow.length()),
+        None => "lies still".to_owned(),
+    };
+    if let Some(screen) = frame.pointer {
+        frame
+            .labels
+            .chip(screen + Vec2::new(14.0, -10.0), said, ink);
+    }
+}
+
+/// How many pixels across a tile shows at most before its arrows are drawn, and how many arrows
+/// a side of it holds.
+const FLOW_TILE_PIXELS: f32 = 320.0;
+const FLOW_ARROWS: u32 = 8;
+
 /// Lines where the ground crosses each whole metre of height, every fifth one stronger, and where
-/// the bed under water drops to each depth traced.
+/// the bed under liquid drops to each depth traced.
 pub(super) fn overlay_contours(
     editor: &mut Editor,
     painter: &egui::Painter,
@@ -171,7 +290,7 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
         .seen_tiles(size, |_, across| across < STREWN_TILE_PIXELS)
         .into_iter()
         .filter(|key| key.level == 0)
-        .flat_map(|key| area.scattered_within(key.rect(size)))
+        .flat_map(|key| area.strewn_within(key.rect(size)))
         .collect();
     for prop in area.placed_props().chain(&area.stood).chain(&scattered) {
         let def = prop.prop.get(&frame.content);
@@ -205,31 +324,33 @@ pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
 /// over it to be drawn: on a tile any smaller, each would be lost in the pixel it falls on.
 const STREWN_TILE_PIXELS: f32 = 64.0;
 
-/// The colour `module` is outlined in: its kind's, but a spawner of resources alone in its own.
+/// The colour `module` is outlined in.
 pub(crate) fn color_of(module: &AreaModule) -> Color32 {
-    match module {
-        AreaModule::Spawner(spawner) if !spawner.keeps_wild() => Color32::from_rgb(110, 170, 255),
-        _ => module_color(module.kind()),
-    }
+    module_color(module.kind())
 }
 
 pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
     match kind {
         AreaModuleKind::Object => Color32::from_rgb(255, 200, 80),
-        AreaModuleKind::SafeZone => Color32::from_rgb(90, 160, 255),
         AreaModuleKind::Fog => Color32::from_rgb(200, 210, 225),
-        AreaModuleKind::Soundscape => Color32::from_rgb(170, 110, 255),
         AreaModuleKind::Prop => Color32::from_rgb(140, 220, 140),
-        AreaModuleKind::Scatter => Color32::from_rgb(110, 190, 110),
+        AreaModuleKind::Strewn => Color32::from_rgb(110, 190, 110),
         AreaModuleKind::Light => Color32::from_rgb(255, 240, 160),
         AreaModuleKind::Blueprint => Color32::from_rgb(90, 220, 220),
         AreaModuleKind::Spawner => Color32::from_rgb(255, 120, 120),
-        AreaModuleKind::Habitat => Color32::from_rgb(230, 150, 90),
+        AreaModuleKind::Population => Color32::from_rgb(230, 150, 90),
         AreaModuleKind::Resident => Color32::from_rgb(255, 160, 200),
         AreaModuleKind::Script => Color32::from_gray(200),
         AreaModuleKind::CharacterPlace => Color32::from_rgb(255, 220, 150),
         AreaModuleKind::Overlook => Color32::from_rgb(200, 180, 255),
         AreaModuleKind::Region => Color32::from_rgb(0, 220, 240),
+        AreaModuleKind::Building => Color32::from_rgb(220, 170, 120),
+        AreaModuleKind::Liquid => Color32::from_rgb(80, 150, 230),
+        AreaModuleKind::Floor => Color32::from_rgb(190, 190, 170),
+        AreaModuleKind::Roof => Color32::from_rgb(200, 110, 90),
+        AreaModuleKind::Wall => Color32::from_rgb(170, 150, 140),
+        AreaModuleKind::Way => Color32::from_rgb(210, 190, 140),
+        AreaModuleKind::Climb => Color32::from_rgb(200, 170, 130),
     }
 }
 
@@ -495,9 +616,10 @@ pub(super) fn overlay_modules(
         }
     }
     let editing = view.in_place.first().cloned();
-    let pointed = match view.tool {
-        AreaTool::Select | AreaTool::Module => frame.hit_pointer(),
-        _ => None,
+    let pointed = if view.draws() {
+        None
+    } else {
+        frame.hit_pointer()
     };
     let held = |pointer: &str| Held {
         selected: !selected.is_empty() && selected.contains(pointer),
@@ -617,28 +739,31 @@ pub(super) fn overlay_modules(
             continue;
         }
         if !on_ground {
-            if !held.asked() && !shapes::shows_shape(across) {
+            if shapes::shows_shape(across) {
+                let footprint = match module {
+                    AreaModule::Prop(prop) => *footprints.entry(prop.prop).or_insert_with(|| {
+                        frame
+                            .reader
+                            .path_of(prop.prop)
+                            .and_then(|path| frame.content.by_path::<PropDef>(path))
+                            .map(|id| &id.get(&frame.content).footprint)
+                    }),
+                    _ => None,
+                };
+                draw_shape(
+                    painter,
+                    canvas,
+                    module,
+                    bounds,
+                    footprint,
+                    EStroke::new(width, color),
+                );
+            } else {
                 dots.add(painter, at, color);
-                continue;
+                if !held.asked() {
+                    continue;
+                }
             }
-            let footprint = match module {
-                AreaModule::Prop(prop) => *footprints.entry(prop.prop).or_insert_with(|| {
-                    frame
-                        .reader
-                        .path_of(prop.prop)
-                        .and_then(|path| frame.content.by_path::<PropDef>(path))
-                        .map(|id| &id.get(&frame.content).footprint)
-                }),
-                _ => None,
-            };
-            draw_shape(
-                painter,
-                canvas,
-                module,
-                bounds,
-                footprint,
-                EStroke::new(width, color),
-            );
         }
         if held.hovered {
             let anchor = footing.screen_box(canvas).min + Vec2::new(0.0, -4.0);
@@ -678,28 +803,31 @@ pub(super) fn drawn_unasked(snapshot: &AreaSnapshot, module: &AreaModule) -> boo
 /// Whether a module shows on the map when nothing asks for it: a scatter or a blueprint placement,
 /// which can tile a whole area, only when selected or hovered.
 fn shown_unasked(module: &AreaModule) -> bool {
-    !matches!(module, AreaModule::Scatter(_) | AreaModule::Blueprint(_))
+    !matches!(module, AreaModule::Strewn(_) | AreaModule::Blueprint(_))
 }
 
 /// Whether a module is outlined on the ground by the rectangle it takes, as a line the viewport
 /// draws: every module shaped as its rectangle, rather than as a point, a circle or a footprint.
 fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
     match module {
-        AreaModule::Soundscape(_) => !shapes::is_ellipse(module),
         AreaModule::Object(_) => !shapes::is_point(module),
         AreaModule::Blueprint(_) => loads(snapshot, module),
-        AreaModule::SafeZone(_)
-        | AreaModule::Fog(_)
-        | AreaModule::Scatter(_)
-        | AreaModule::Spawner(_) => true,
-        AreaModule::Habitat(habitat) => habitat.within.is_some(),
+        AreaModule::Fog(_) | AreaModule::Strewn(_) | AreaModule::Spawner(_) => true,
+        AreaModule::Population(lives) => lives.anchor().is_some(),
         AreaModule::Prop(_)
         | AreaModule::Light(_)
         | AreaModule::Resident(_)
         | AreaModule::Script(_)
         | AreaModule::CharacterPlace(_)
         | AreaModule::Overlook(_)
-        | AreaModule::Region(_) => false,
+        | AreaModule::Region(_)
+        | AreaModule::Building(_)
+        | AreaModule::Liquid(_)
+        | AreaModule::Floor(_)
+        | AreaModule::Roof(_)
+        | AreaModule::Wall(_)
+        | AreaModule::Way(_)
+        | AreaModule::Climb(_) => false,
     }
 }
 
@@ -787,7 +915,7 @@ fn pick_outlines<'a>(
 fn stands_props(module: &AreaModule) -> bool {
     matches!(
         module,
-        AreaModule::Prop(_) | AreaModule::Scatter(_) | AreaModule::Blueprint(_)
+        AreaModule::Prop(_) | AreaModule::Strewn(_) | AreaModule::Blueprint(_)
     )
 }
 
@@ -801,9 +929,6 @@ fn draw_shape(
     stroke: EStroke,
 ) {
     match module {
-        AreaModule::Soundscape(_) => {
-            painter.add(egui::Shape::closed_line(canvas.ellipse(bounds), stroke));
-        }
         AreaModule::Prop(prop) => match footprint {
             Some(footprint) => shapes::draw_footprint(
                 painter, canvas, footprint, prop.at, prop.yaw, prop.scale, stroke,
@@ -868,18 +993,16 @@ pub(super) fn overlay_soundscape_reach(
 ) {
     let canvas = &frame.canvas;
     for part in selected_parts(editor, &frame.bundle) {
-        let Some(module @ AreaModule::Soundscape(soundscape)) = frame.module(&part) else {
+        let Some(AreaModule::Region(region)) = frame.module(&part) else {
             continue;
         };
-        let bounds = soundscape.shape.bounds();
-        let reach = soundscape.reach.0;
-        let outer = bounds.inflate(reach, reach);
+        if region.soundscape.is_none() || region.border.is_empty() {
+            continue;
+        }
+        let reach = region.reach.0;
+        let outer = Rect::from_points(region.border.iter().copied()).inflate(reach, reach);
         let color = Color32::from_rgba_unmultiplied(170, 110, 255, 120);
-        let line = if shapes::is_ellipse(module) {
-            canvas.ellipse(outer)
-        } else {
-            canvas.outline(outer)
-        };
+        let line = canvas.outline(outer);
         ui::paint::dashed_line(painter, &line, EStroke::new(1.0, color), 6.0, 6.0);
         frame.labels.chip(
             canvas.rect(outer).left_bottom() + Vec2::new(0.0, 22.0),

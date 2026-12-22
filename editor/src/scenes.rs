@@ -44,23 +44,10 @@ pub enum SceneStep {
     Area(String),
     Blueprint(String),
     Prop(String),
-    /// Takes a tool in the open area view, with a prop or blueprint in hand, a terrain to paint
-    /// or a water to lay when one is named.
-    Tool {
-        tool: area_view::AreaTool,
-        #[serde(default)]
-        prop: Option<String>,
-        #[serde(default)]
-        blueprint: Option<String>,
-        #[serde(default)]
-        terrain: Option<String>,
-        #[serde(default)]
-        water: Option<String>,
-    },
+    /// Arms a kind in the open area view, or goes back to Select without one.
+    Arm(#[serde(default)] Option<area_view::kinds::Armed>),
     Overlay(area_view::AreaOverlay),
-    /// Shows a page of the open area's view.
-    Page(area_view::AreaPage),
-    /// Picks the spell at `index` on the open area's climate page, showing the area under it.
+    /// Shows the open area under the spell at `index` of its climate.
     Spell {
         index: usize,
     },
@@ -356,29 +343,13 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             editor.select(RowSelection::row(PropDef::TABLE, key));
             editor.open_tab(EditorTab::Prop { key: key.clone() });
         }
-        SceneStep::Tool {
-            tool,
-            prop,
-            blueprint,
-            terrain,
-            water,
-        } => {
+        SceneStep::Arm(armed) => {
             if let Some(bundle) = last_opened_bundle(editor) {
                 let view = editor.views.area.ensure_view(&bundle);
-                view.set_tool(*tool);
-                if let Some(terrain) = terrain {
-                    view.paint_terrain = Some(terrain.clone());
+                match armed {
+                    Some(armed) => view.drawing.arm(armed.clone()),
+                    None => view.select_mode(),
                 }
-                if let Some(water) = water {
-                    view.water.file = Some(water.clone());
-                }
-                view.placeable = match (prop, blueprint) {
-                    (Some(prop), _) => Some(area_view::Placeable::Prop(prop.clone())),
-                    (_, Some(blueprint)) => {
-                        Some(area_view::Placeable::Blueprint(blueprint.clone()))
-                    }
-                    _ => None,
-                };
             }
         }
         SceneStep::Overlay(overlay) => {
@@ -386,16 +357,9 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                 editor.views.area.ensure_view(&bundle).toggle(*overlay);
             }
         }
-        SceneStep::Page(page) => {
-            if let Some(bundle) = last_opened_bundle(editor) {
-                editor.views.area.ensure_view(&bundle).page = *page;
-            }
-        }
         SceneStep::Spell { index } => {
             if let Some(bundle) = last_opened_bundle(editor) {
-                let view = editor.views.area.ensure_view(&bundle);
-                view.page = area_view::AreaPage::Climate;
-                view.climate.pick_spell(*index);
+                editor.views.area.ensure_view(&bundle).shown_spell = Some(*index);
             }
         }
         SceneStep::Hour(hour) => editor.views.area.day.show_at(*hour),

@@ -48,7 +48,7 @@ impl Fixture for AreaFixture {
                 AreaModule::CharacterPlace(place),
                 AreaModule::Overlook(overlook),
             ]
-            .map(|module| SceneNode::Module(ModuleNode::new(module))),
+            .map(|module| SceneNode::module(ModuleNode::new(module))),
         );
         Ok(area)
     }

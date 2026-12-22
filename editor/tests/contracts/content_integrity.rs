@@ -9,9 +9,9 @@ use engine::core::vfx::VfxDef;
 use engine::field;
 use engine::systems::actor::ModelDef;
 use engine::systems::area::stages::PROP;
+use engine::systems::liquid::stage::LIQUID;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
-use engine::systems::water::stage::WATER;
 use serde_json::{Value, json};
 use testkit::{Game, path, png};
 
@@ -45,9 +45,14 @@ fn camp() -> Game {
             "plank",
             json!({ "type": "box", "width": 1.0, "depth": 1.0 }),
         )
+        .prop_of(
+            "hatch",
+            testkit::glb(&[]),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+        )
         .item("cap", json!({ "kind": { "type": "resource" } }))
         .shader_on("bark", PROP)
-        .shader_on("ripple", WATER)
+        .shader_on("ripple", LIQUID)
         .script(
             "roll_call",
             "command",
@@ -101,6 +106,7 @@ fn a_new_file_of_any_type_names_the_content_nearest_it_and_holds_as_it_is() {
             )
         });
     let game = game
+        .file("wilds/wind.wav", testkit::wav())
         .babble("low")
         .skeleton_of(
             "wilds/built",
@@ -308,6 +314,42 @@ fn removing_or_renaming_what_another_file_names_holds_to_it_even_while_that_file
         orc_model(&mut editor),
         renamed,
         "renaming what an edit still loading names rewrites that edit too"
+    );
+}
+
+/// What an edit makes wrong with the world the files make is the designer's to mend there:
+/// the edit stays, and what is wrong is listed with the folder's problems until it is mended.
+#[test]
+fn an_edit_that_leaves_the_world_flawed_stays_and_is_listed_as_a_problem() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let scene = format!("{}/scene.json", support::area());
+    let orc =
+        json!({ "type": "resident", "npc": path("npc", "orc"), "at": { "x": 4.0, "y": 4.0 } });
+    let plank =
+        json!({ "type": "prop", "prop": path("prop", "plank"), "at": { "x": 4.0, "y": 4.0 } });
+    let written = |nodes: Value| FileBytes::from(serde_json::to_vec_pretty(&nodes).expect("json"));
+
+    let mut edit = ContentEdit::new("stand an orc in a plank");
+    edit.write(scene.clone(), written(json!([orc, plank])));
+    editor.try_apply(edit).expect("the scene alone reads");
+    let project = editor.project.as_mut().expect("a project");
+    project.settle();
+    assert!(project.take_refused().is_none() && project.loads());
+    assert_eq!(project.history.steps().len(), 1, "the edit stays");
+    let problems = editor::views::area::problems::all(&editor);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].text.contains("not walkable"), "{problems:?}");
+    assert_eq!(problems[0].node.as_deref(), Some("/0"));
+
+    let mut edit = ContentEdit::new("take the plank away");
+    edit.write(scene, written(json!([orc])));
+    editor.try_apply(edit).expect("applies");
+    editor.project.as_mut().expect("a project").settle();
+    assert_eq!(
+        editor::views::area::problems::all(&editor),
+        [],
+        "what is mended is listed no longer"
     );
 }
 

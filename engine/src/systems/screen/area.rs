@@ -13,7 +13,7 @@ use ui::ink::Ground;
 use super::ClientScreen;
 use super::cover::{self, ViewWait};
 use crate::core::audio::playback::Listener;
-use crate::core::audio::soundscape::{Soundscape, SoundscapeZone};
+use crate::core::audio::soundscape::Soundscape;
 use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::interpolate::{Jumps, RenderValueSystems};
@@ -27,10 +27,10 @@ use crate::core::time;
 use crate::core::timeline;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::Actor;
-use crate::systems::area::ground_sound::{self, GroundHeard};
 use crate::systems::area::rain::{self, FallHeard};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
+use crate::systems::area::soundscape::HeardAround;
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::identity::GlobalId;
 use crate::systems::input::map::InputAction;
@@ -260,15 +260,16 @@ fn leave_area(world: &mut World) {
     };
 }
 
-/// Sounds the area the player's character stands in: its soundscape's zones, its rain and its
-/// snow as hard as the listener hears them fall, and the ground round the listener.
+/// Sounds the area the player's character stands in: what its regions, its props, its liquids
+/// and its ground sound like round the listener, and its rain and its snow as hard as the
+/// listener hears them fall.
 fn play_area_soundscape(
     viewpoint: Res<MyCharacter>,
     areas: Query<&AreaTag>,
     content: Res<Content>,
     (heard, listener): (Option<Res<FallHeard>>, Res<Listener>),
     sky: Option<Res<SkyNow>>,
-    mut ground: Local<Option<GroundHeardAt>>,
+    mut around: Local<Option<HeardAt>>,
     mut soundscape: ResMut<Soundscape>,
 ) {
     let Some(area_id) = viewpoint
@@ -280,42 +281,39 @@ fn play_area_soundscape(
     };
     let area = area::load(&content, area_id);
     let share = |when: Option<&SkyCondition>| sky.as_ref().map_or(1.0, |now| now.share(when));
-    let mut zones: Vec<SoundscapeZone> = area
-        .soundscapes
-        .iter()
-        .map(|soundscape| soundscape.zone(share))
-        .collect();
+    if let Some(at) = listener.0 {
+        let cell = (at.x.floor(), at.y.floor());
+        let held = around
+            .as_ref()
+            .is_some_and(|held| held.area == area_id && held.cell == cell);
+        if !held {
+            *around = Some(HeardAt {
+                area: area_id,
+                cell,
+                heard: HeardAround::of(area, &content, at),
+            });
+        }
+    }
+    let nothing = HeardAround::default();
+    let heard_around = (around.as_ref())
+        .filter(|held| held.area == area_id)
+        .map_or(&nothing, |held| &held.heard);
+    let mut zones = area::soundscape::zones(area, &content, heard_around, share);
     zones.extend(rain::fall_zones(
         area,
         heard.map_or(FallHeard::default(), |heard| *heard),
     ));
-    if let Some(at) = listener.0 {
-        let cell = (at.x.floor(), at.y.floor());
-        let held = ground
-            .as_ref()
-            .is_some_and(|held| held.area == area_id && held.cell == cell);
-        if !held {
-            *ground = Some(GroundHeardAt {
-                area: area_id,
-                cell,
-                heard: ground_sound::ground_heard(area, &content, at),
-            });
-        }
-    }
-    if let Some(held) = ground.as_ref().filter(|held| held.area == area_id) {
-        zones.extend(ground_sound::ground_zones(area, &content, &held.heard));
-    }
     if soundscape.0 != zones {
         soundscape.0 = zones;
     }
 }
 
-/// The ground heard round the listener, worked out again as the listener steps into another of
-/// the ground's metre cells.
-struct GroundHeardAt {
+/// The ground and the liquids heard round the listener, worked out again as the listener steps
+/// into another of the ground's metre cells.
+struct HeardAt {
     area: AreaId,
     cell: (f64, f64),
-    heard: GroundHeard,
+    heard: HeardAround,
 }
 
 fn silence_soundscape(mut soundscape: ResMut<Soundscape>) {

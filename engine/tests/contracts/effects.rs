@@ -531,13 +531,15 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         (
             "a dash at no speed",
             "out of range",
-            Box::new(cast(way(json!({ "type": "dash", "speed": 0.0 })))),
+            Box::new(cast(way(
+                json!({ "travel": { "type": "ground", "speed": 0.0 } }),
+            ))),
         ),
         (
             "a leap that takes no time",
             "out of range",
             Box::new(cast(way(
-                json!({ "type": "leap", "seconds": 0.0, "height": 2.0 }),
+                json!({ "travel": { "type": "air", "seconds": 0.0, "arc": 2.0 } }),
             ))),
         ),
         (
@@ -1203,7 +1205,7 @@ fn cast_fireball(sim: &mut Sim, at: Pos<Meters>) {
         conn,
         UseSkillRequest {
             skill: fireball,
-            aim: CastAim::Point(at),
+            aim: CastAim::Point(at.into()),
         },
     );
 }

@@ -108,13 +108,7 @@ fn a_player_starts_a_copy_at_an_entrance_panel_alone_or_with_a_party() {
     let village = host.server.village.id::<AreaDef>("village");
     assert_eq!(
         (his.return_to, host.entrance(4)),
-        (
-            Place {
-                area: village,
-                at: BY_THE_DOOR
-            },
-            None
-        )
+        (Place::ground(village, BY_THE_DOOR), None)
     );
     assert!(
         host.at(4).distance(ENTRANCE) < Meters(1.5),
@@ -141,10 +135,7 @@ fn a_player_starts_a_copy_at_an_entrance_panel_alone_or_with_a_party() {
         ),
         "the plate says what the area asks of those inside, and who it opened for"
     );
-    let below = Place {
-        area: host.server.village.id::<AreaDef>("vault"),
-        at: ENTRANCE,
-    };
+    let below = Place::ground(host.server.village.id::<AreaDef>("vault"), ENTRANCE);
     let tamsin = host.sim(5).player(5);
     assert!(
         area::warp::warp(&mut host.sim(5).world, tamsin, below).is_err(),
@@ -624,10 +615,10 @@ fn a_copy_belongs_to_the_roster_it_opened_with() {
     let saved = host.saved(4);
     assert_eq!(
         saved.character.start,
-        CharacterStart::At(Place {
-            area: host.server.village.id::<AreaDef>("village"),
-            at: BY_THE_DOOR
-        }),
+        CharacterStart::At(Place::ground(
+            host.server.village.id::<AreaDef>("village"),
+            BY_THE_DOOR
+        )),
         "a character saved inside is saved where leaving leads"
     );
     host.come_back(4, "Isolde", &saved);
@@ -1204,10 +1195,7 @@ impl Host {
         let forest = self.server.village.id::<AreaDef>("forest");
         let sim = self.sim(client);
         let character = sim.player(client);
-        let to = Place {
-            area: forest,
-            at: Pos::new(6.0, 6.0),
-        };
+        let to = Place::ground(forest, Pos::new(6.0, 6.0));
         area::warp::cross(&mut sim.world, character, to, None);
         run(self, 0.5);
     }

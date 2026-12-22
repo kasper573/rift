@@ -1209,7 +1209,7 @@ fn use_skill(world: &mut World, skill: SkillId) -> bool {
         Targeting::MeleeArea {
             shape: Shape::Circle { .. },
             ..
-        } => match movement::position(world, me) {
+        } => match movement::standing(world, me) {
             Some(at) => {
                 world.write_message(UseSkillRequest {
                     skill,

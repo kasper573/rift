@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use engine::core::content::{Content, ContentId};
 use engine::core::math::{Offset, Pos, Size};
 use engine::core::render::transition::ScreenTransitionPhase;
-use engine::core::units::{Bytes, Degrees, MeterPos, Meters, Radians, Seconds, WindowPx};
+use engine::core::units::{
+    Bytes, Degrees, MeterPos, Meters, Radians, Seconds, Storey, StoreyPos, WindowPx,
+};
 use engine::systems::area::{self, Place};
 use engine::systems::input::camera::DRAG_TURN;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
@@ -27,6 +29,7 @@ use engine::systems::staging::Staging;
 
 use super::frames::Window;
 use super::hands::{self, BUDGET, Driven, Failure};
+use super::places::PUT_DOWN_WITHIN;
 use super::playtest::Playtest;
 use super::scenario::{Button, CameraOp, Cond, Scenario, Step};
 use crate::render::VideoPreset;
@@ -246,7 +249,10 @@ impl Driver {
 
     /// Stages a walk to `to` and waits for the player to set off.
     fn walk(&mut self, to: Pos<Meters>) -> Result<(), Failure> {
-        self.stage(&Staging::Walk { to })?;
+        self.stage(&Staging::Walk {
+            to,
+            storey: Storey::GROUND,
+        })?;
         let from = self.me_at()?;
         if from.distance(to) <= STILL_WITHIN {
             return Ok(());
@@ -367,7 +373,10 @@ impl Driver {
             Step::LeaveAll => self.step_out()?,
             Step::Camera(op) => self.camera(*op)?,
             Step::Stage(staging) => match staging {
-                Staging::Walk { to } => self.walk(*to)?,
+                Staging::Walk {
+                    to,
+                    storey: Storey::GROUND,
+                } => self.walk(*to)?,
                 Staging::Place { .. } => {
                     let now = self.snapshot()?.frame;
                     self.arriving(now);
@@ -392,7 +401,10 @@ impl Driver {
                     .cloned()
                     .ok_or_else(|| Failure::Harness("the client shows no warp".to_owned()))?;
                 let to = warp.to;
-                self.stage(&Staging::Walk { to: warp.at })?;
+                self.stage(&Staging::Walk {
+                    to: warp.at,
+                    storey: Storey::GROUND,
+                })?;
                 let taken =
                     hands::wait_for(self, "the warp to take the player", LONG, |snapshot| {
                         (snapshot.transition != ScreenTransitionPhase::Idle
@@ -961,11 +973,10 @@ impl Driver {
             .sight
             .me
             .as_ref()
-            .ok_or_else(|| Failure::Harness("the player is not in the world".to_owned()))?
-            .at;
+            .ok_or_else(|| Failure::Harness("the player is not in the world".to_owned()))?;
         let spots = OPEN_GROUND_OFFSETS
             .iter()
-            .map(|&(dx, dy)| Pos::new(me.x + dx, me.y + dy))
+            .map(|&(dx, dy)| StoreyPos::new(Pos::new(me.at.x + dx, me.at.y + dy), me.storey))
             .collect();
         let shown: Vec<Option<ProbeShown>> =
             match self.play.ask(&ProbeFrameQuestion::Show { spots }) {
@@ -1113,9 +1124,6 @@ impl Measuring {
 }
 
 const LONG: Duration = Duration::from_secs(180);
-/// How far from a staged place the player may stand and still count as put there: the server puts
-/// them beside it when someone else rests there.
-const PUT_DOWN_WITHIN: Meters = Meters(10.0);
 /// Snapshots the zoom must hold still over to have stopped stepping.
 const ZOOM_STILL: u32 = 4;
 /// Steps of the wheel that take the map from one end of its zoom to the other, the frames let

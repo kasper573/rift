@@ -13,7 +13,7 @@ use crate::core::geometry::Capsule;
 use crate::core::interpolate::Jumps;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema};
 use crate::core::time;
-use crate::core::units::{Meters, Percent, Radians, Seconds};
+use crate::core::units::{Meters, Percent, Radians, Seconds, Storey};
 use crate::systems::actor::held::{self, Held};
 use crate::systems::actor::skeleton::SkeletonId;
 use crate::systems::actor::stance::{HandIndex, StanceId};
@@ -75,6 +75,8 @@ pub fn sight(world: &mut World) -> ProbeSight {
 #[derive(MapEntities, Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeSight {
     pub area: Option<AreaId>,
+    /// Whether the character stands inside a building of the area.
+    pub indoors: bool,
     #[entities]
     pub me: Option<ProbeBody>,
     #[entities]
@@ -152,6 +154,8 @@ pub struct ProbeBody {
     pub away: bool,
     #[schemars(with = "PosSchema")]
     pub at: Pos<Meters>,
+    /// The storey of the area it stands on: the ground's, or a floor laid over it.
+    pub storey: Storey,
     pub capsule: Capsule,
     /// The way it faces.
     pub facing: Radians,
@@ -506,6 +510,9 @@ pub(super) fn sight_as_held(world: &mut World) -> ProbeSight {
         .map(|tag| tag.area);
     ProbeSight {
         area,
+        indoors: area
+            .zip(me)
+            .is_some_and(|(area, me)| indoors(world, area, me)),
         me: me.and_then(|me| body(world, me)),
         actors: actors(world, me, area),
         objects: objects(world, area),
@@ -577,6 +584,7 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
             .map(|account| account.0),
         away: entity.contains::<Away>(),
         at: position.pos,
+        storey: position.storey,
         capsule: entity.get::<Hitbox>()?.0,
         facing: actor.facing,
         action: actor.action,
@@ -584,7 +592,7 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
         statuses: statuses(world, entity.id()),
         displacement: entity.get::<Displacement>().map(|taken| ProbeDisplacement {
             from: Pos::new(taken.from.x, taken.from.z),
-            to: taken.landing(),
+            to: taken.landing().pos,
             lasts: taken.lasts,
             left: time::server_now(world).map(|now| taken.ends().since(now)),
             height: taken.height,
@@ -1053,6 +1061,14 @@ fn time_of_day(world: &World) -> Option<TimeOfDayName> {
     let course = world.resource::<time::DayClock>().0?;
     let hour = cycle.hour(course, time::server_now(world)?);
     cycle.time_at(hour).map(|time| time.name.clone())
+}
+
+fn indoors(world: &World, area: AreaId, me: Entity) -> bool {
+    world.get::<Position>(me).is_some_and(|position| {
+        area::load(world.resource::<Content>(), area)
+            .building_at(position.pos, position.storey)
+            .is_some()
+    })
 }
 
 fn weather(world: &mut World, area: AreaId, me: Entity) -> Option<String> {

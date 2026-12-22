@@ -13,7 +13,7 @@ use engine::core::render::{RenderOrigin, WorldRay};
 use engine::core::units::{Degrees, MeterPos, MeterSize, Meters, Radians};
 use engine::systems::area::Area;
 use serde::{Deserialize, Serialize};
-use ui::egui::{PointerButton, Pos2, Rect as ERect, Response, Ui};
+use ui::egui::{self, PointerButton, Pos2, Rect as ERect, Response, Ui};
 
 use crate::keymap::EditorKey;
 
@@ -187,7 +187,7 @@ pub(crate) fn navigate(
     farthest: Meters,
 ) -> bool {
     if response.dragged_by(PointerButton::Secondary) {
-        let delta = response.drag_delta();
+        let delta = dragged(ui, response);
         camera.orbit(Vec2::new(delta.x, delta.y));
         return true;
     }
@@ -195,7 +195,7 @@ pub(crate) fn navigate(
     let panning = response.dragged_by(PointerButton::Middle)
         || (space && response.dragged_by(PointerButton::Primary));
     if panning {
-        let delta = response.drag_delta();
+        let delta = dragged(ui, response);
         let per_pixel = camera.metres_per_pixel(height);
         camera.pan(DVec2::new(f64::from(-delta.x), f64::from(delta.y)) * per_pixel);
         return true;
@@ -273,6 +273,14 @@ impl AreaCanvas {
     /// Where a point of the ground shows on the screen.
     pub(crate) fn to_screen(&self, at: Pos<Meters>) -> Pos2 {
         self.lifted(at, Meters(0.0))
+    }
+
+    /// Where a point of the ground shows on the screen once the ground under it is read to its
+    /// finest, as a pick there finds it after: the ground read for it waits on nothing but its
+    /// own tiles, and the reads at hand after it find them.
+    pub(crate) fn to_screen_read(&self, at: Pos<Meters>) -> Pos2 {
+        let ground = self.area.heights.height_at(at);
+        self.point(self.world_point(at, ground))
     }
 
     /// Where a point `height` above the ground shows on the screen; a point behind the camera is
@@ -597,4 +605,15 @@ fn ray_box(ray: WorldRay, min: DVec3, max: DVec3) -> Option<f64> {
 struct ShownPoint {
     on_screen: Pos2,
     in_front: bool,
+}
+
+/// How far the pointer has moved the drag of `response` this frame: on the frame the drag is
+/// known, all the way from where the button went down, since a drag is known only once the
+/// pointer has moved some way.
+fn dragged(ui: &Ui, response: &Response) -> egui::Vec2 {
+    let from_press = ui.input(|i| Some(i.pointer.interact_pos()? - i.pointer.press_origin()?));
+    match from_press {
+        Some(moved) if response.drag_started() => moved,
+        _ => response.drag_delta(),
+    }
 }

@@ -27,11 +27,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::origin::{OriginMoved, RenderOrigin, WorldRay};
-use crate::core::ground::{GroundGrid, Heightfield, Level, WaterSurface};
+use crate::core::geometry::TurnedBox;
+use crate::core::ground::{GroundGrid, Heightfield, Level, LiquidSurface, StoodOn, UpperFloor};
 use crate::core::gui;
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::render::video::VideoPreferences;
-use crate::core::units::{Degrees, Meters, Radians, Seconds, Stops};
+use crate::core::render::world::gpu::arena::Housed;
+use crate::core::units::{Degrees, Meters, Radians, Seconds, Stops, Storey};
 
 /// How near the eye the camera draws anything.
 pub const NEAR_PLANE: Meters = Meters(0.5);
@@ -992,35 +994,146 @@ impl View {
 #[derive(Resource, Clone)]
 pub struct GroundHeights {
     pub heights: Heightfield,
-    pub water: WaterSurface,
+    pub liquid: LiquidSurface,
+    /// What stands over the ground for bodies to stand on.
+    pub stood: StoodOn,
     pub bounds: Rect<Meters>,
 }
 
+/// What of the storeys over the ground the picture shows: all that lies open to the sky, and of
+/// the building the viewer stands inside, the storeys up to the one the viewer is on. What lies
+/// over that in the building is lifted off, and no other building is seen into.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct ShownStoreys {
+    pub inside: Option<SeenInside>,
+}
+
+/// The building a viewer stands inside, as far as the picture shows it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SeenInside {
+    /// Its place among the buildings of its area.
+    pub building: u32,
+    /// The storey the viewer is on.
+    pub storey: Storey,
+    /// The box round its rooms.
+    pub rooms: TurnedBox,
+    /// How high the ceiling over the viewer lies: all of the building over it is lifted off.
+    pub ceiling: Meters,
+}
+
+impl ShownStoreys {
+    /// Whether the picture shows `floor`, a floor over the ground: one open to the sky unless
+    /// it lies over the viewer in the building they stand in, and one inside a building only in
+    /// that building, no higher than the viewer.
+    pub fn shows(&self, floor: &UpperFloor) -> bool {
+        match (floor.under, self.inside) {
+            (Some(building), Some(inside)) => {
+                building == inside.building && floor.storey <= inside.storey
+            }
+            (Some(_), None) => false,
+            (None, Some(inside)) => {
+                floor.storey <= inside.storey
+                    || !floor
+                        .outline
+                        .first()
+                        .is_some_and(|at| inside.rooms.holds(*at))
+            }
+            (None, None) => true,
+        }
+    }
+
+    /// Whether the picture shows what stands on `storey` at `at`, reaching `girth` round: all
+    /// that stands on the ground's storey, and on a storey over it what the floor it stands on
+    /// is shown with, or what reaches out over a floor that is, as a body in a doorway does over
+    /// the floor outside it.
+    pub fn shows_on(
+        &self,
+        stood: &StoodOn,
+        at: Pos<Meters>,
+        storey: Storey,
+        girth: Meters,
+    ) -> bool {
+        let shown = |at: Pos<Meters>| stood.floor_round(at, storey).map(|floor| self.shows(floor));
+        let reaching = [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)]
+            .map(|(east, south)| Pos::new(at.x + east * girth.0, at.y + south * girth.0));
+        storey.is_ground()
+            || shown(at) != Some(false)
+            || reaching.into_iter().any(|at| shown(at) == Some(true))
+    }
+
+    /// The part of a building the viewer stands in, none for one under the open sky.
+    pub fn housed(&self) -> Housed {
+        self.inside.map_or(Housed::NOWHERE, |inside| {
+            Housed::on(inside.building, inside.storey.0)
+        })
+    }
+}
+
 impl GroundHeights {
+    /// How high what stands at `at` stands: on the ground, on a deck laid over it, or on a
+    /// liquid walked on as ground is where one lies over it.
     pub fn height_at(&self, at: Pos<Meters>) -> Meters {
-        self.heights.height_at(at)
+        self.stood.stood_at(&self.heights, &self.liquid, at)
     }
 
-    /// How high what lies open to the sky at `at` stands: the water where it covers the ground.
+    /// How high what a body on `storey` stands on at `at` lies: the ground's storey as
+    /// [`GroundHeights::height_at`] tells it, a floor of a storey over it, or the rise of a
+    /// climb between two.
+    pub fn height_on(&self, at: Pos<Meters>, storey: Storey) -> Meters {
+        self.stood
+            .height_on(&self.heights, &self.liquid, at, storey)
+    }
+
+    /// How high what lies open to the sky at `at` stands: the liquid where it covers the ground.
     pub fn surface_at(&self, at: Pos<Meters>) -> Meters {
-        Meters(self.heights.height_at(at).0.max(self.water.height_at(at).0))
+        Meters(
+            self.heights
+                .height_at(at)
+                .0
+                .max(self.liquid.height_at(at).0),
+        )
     }
 
-    /// Where the ray, told from `origin`, meets the ground within `reach`, if it does there.
+    /// Where the ray, told from `origin`, meets what is stood on within `reach`, if it does
+    /// there, and the storey that is: the first floor over the ground it comes down onto that
+    /// `shown` tells is in the picture, else the ground.
     pub fn hit(
         &self,
         origin: &RenderOrigin,
         ray: Ray3d,
         reach: PointerReach,
-    ) -> Option<Pos<Meters>> {
+        shown: &ShownStoreys,
+    ) -> Option<(Pos<Meters>, Storey)> {
         let ray = origin.ray(ray);
         let span = reach.along(ray, over(self.bounds, ray));
-        let along = reach_along(&self.heights, ray, span, f64::INFINITY)?;
-        Some(ray.landing(along))
+        let ground = reach_along(&self.heights, ray, span, f64::INFINITY)?;
+        // A liquid walked on is ground to whoever points at it: the ray stops on it.
+        let walked = self.stood.walks_liquid().then_some(()).and_then(|()| {
+            let along = reach_along(&self.liquid, ray, span, f64::INFINITY)?;
+            let at = ray.landing(along);
+            let stood = self.stood.under_decks(&self.heights, &self.liquid, at);
+            (along < ground && stood > self.heights.height_at(at)).then_some(along)
+        });
+        let under = walked.unwrap_or(ground);
+        // And so is a deck, which the ray stops on before anything under it.
+        let deck = self
+            .stood
+            .deck_under(ray.origin, ray.direction, (span.0, under.min(span.1)));
+        let under = deck.unwrap_or(under);
+        let floor = self.stood.floor_under(
+            ray.origin,
+            ray.direction,
+            (span.0, under.min(span.1)),
+            |floor| shown.shows(floor),
+        );
+        Some(match floor {
+            Some((along, storey)) => (ray.landing(along), storey),
+            None => (ray.landing(under), Storey::GROUND),
+        })
     }
 
     /// Where the ray meets what lies open to the sky within `reach`, if it does there: the
-    /// water where it covers the ground it would have met.
+    /// liquid where it covers the ground it would have met.
     pub fn surface_hit(
         &self,
         origin: &RenderOrigin,
@@ -1030,8 +1143,8 @@ impl GroundHeights {
         let ray = origin.ray(ray);
         let span = reach.along(ray, over(self.bounds, ray));
         let ground = reach_along(&self.heights, ray, span, f64::INFINITY)?;
-        let along = reach_along(&self.water, ray, span, f64::INFINITY)
-            .map_or(ground, |water| water.min(ground));
+        let along = reach_along(&self.liquid, ray, span, f64::INFINITY)
+            .map_or(ground, |liquid| liquid.min(ground));
         Some(ray.landing(along))
     }
 }
@@ -1169,7 +1282,25 @@ pub fn ground_height(world: &World, at: Pos<Meters>) -> Meters {
         .map_or(Meters(0.0), |ground| ground.height_at(at))
 }
 
-/// How high what lies open to the sky at `at` stands: the ground, or the water over it.
+/// Whether the picture shows what stands on `storey` at `at`, reaching `girth` round.
+pub fn shows_on(world: &World, at: Pos<Meters>, storey: Storey, girth: Meters) -> bool {
+    let (Some(ground), Some(shown)) = (
+        world.get_resource::<GroundHeights>(),
+        world.get_resource::<ShownStoreys>(),
+    ) else {
+        return true;
+    };
+    shown.shows_on(&ground.stood, at, storey, girth)
+}
+
+/// How high what a body on `storey` stands on at `at` lies.
+pub fn stood_height(world: &World, at: Pos<Meters>, storey: Storey) -> Meters {
+    world
+        .get_resource::<GroundHeights>()
+        .map_or(Meters(0.0), |ground| ground.height_on(at, storey))
+}
+
+/// How high what lies open to the sky at `at` stands: the ground, or the liquid over it.
 pub fn surface_height(world: &World, at: Pos<Meters>) -> Meters {
     world
         .get_resource::<GroundHeights>()

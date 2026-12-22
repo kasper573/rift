@@ -1,9 +1,9 @@
-//! What floats keeps the water out of itself. A sheet of water lies level and is drawn over all
+//! What floats keeps the liquid out of itself. A sheet of liquid lies level and is drawn over all
 //! that is solid, so it would stand inside a hull that rides lower than its surface. Every mesh
-//! under something afloat is therefore drawn once more before the water, into the depth alone,
-//! with whatever of it lies under the water's level raised to that level: a lid over what the
-//! body displaces, which the water finds nearer than itself. Within the lid the eye meets the
-//! boat's own boards and whoever sits in it; outside it, the hull through the water.
+//! under something afloat is therefore drawn once more before the liquid, into the depth alone,
+//! with whatever of it lies under the liquid's level raised to that level: a lid over what the
+//! body displaces, which the liquid finds nearer than itself. Within the lid the eye meets the
+//! boat's own boards and whoever sits in it; outside it, the hull through the liquid.
 
 use bevy::light::NotShadowCaster;
 use bevy::mesh::skinning::SkinnedMesh;
@@ -20,28 +20,28 @@ use super::material::{WorldMaterial, embedded};
 use super::opacity::Opacity;
 use crate::core::units::Meters;
 
-/// Marks a body that floats on water whose surface lies at `level`: it and all that hangs under
-/// it keeps the water out.
+/// Marks a body that floats on liquid whose surface lies at `level`: it and all that hangs under
+/// it keeps the liquid out.
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Afloat {
     pub level: Meters,
 }
 
-/// Marks a body carried in something afloat: the hull round it is what breaks the water, so it
+/// Marks a body carried in something afloat: the hull round it is what breaks the liquid, so it
 /// raises no rings and trails no wake of its own, however low it sits.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Aboard;
 
 /// A mesh drawn again as its part of the lid, held by the mesh it repeats.
 #[derive(Component)]
-pub(super) struct WaterLid;
+pub(super) struct LiquidLid;
 
 /// Draws a mesh into the depth alone, all of it that lies under the level its tag tells raised
-/// to that level, once everything solid is drawn and before the water is.
+/// to that level, once everything solid is drawn and before the liquid is.
 #[derive(Asset, TypePath, AsBindGroup, Clone, Debug, Default)]
-pub struct WaterLidMaterial {}
+pub struct LiquidLidMaterial {}
 
-impl Material for WaterLidMaterial {
+impl Material for LiquidLidMaterial {
     fn vertex_shader() -> ShaderRef {
         embedded("afloat.wesl")
     }
@@ -82,14 +82,14 @@ impl Material for WaterLidMaterial {
 
 /// The one material every lid is drawn with.
 #[derive(Resource)]
-pub(super) struct LidMaterial(Handle<WaterLidMaterial>);
+pub(super) struct LidMaterial(Handle<LiquidLidMaterial>);
 
 impl FromWorld for LidMaterial {
     fn from_world(world: &mut World) -> LidMaterial {
         LidMaterial(
             world
-                .resource_mut::<Assets<WaterLidMaterial>>()
-                .add(WaterLidMaterial {}),
+                .resource_mut::<Assets<LiquidLidMaterial>>()
+                .add(LiquidLidMaterial {}),
         )
     }
 }
@@ -110,8 +110,8 @@ pub(super) fn lid_the_floating(
     afloat: Query<(Entity, &Afloat)>,
     children: Query<&Children>,
     (holders, opacities): (Query<&ChildOf>, Query<&Opacity>),
-    meshes: Query<Floating, (With<MeshMaterial3d<WorldMaterial>>, Without<WaterLid>)>,
-    lids: Query<Lid, With<WaterLid>>,
+    meshes: Query<Floating, (With<MeshMaterial3d<WorldMaterial>>, Without<LiquidLid>)>,
+    lids: Query<Lid, With<LiquidLid>>,
     lid: Res<LidMaterial>,
     mut commands: Commands,
 ) {
@@ -156,7 +156,7 @@ pub(super) fn lid_the_floating(
         };
         let mut part = commands.spawn((
             ChildOf(mesh),
-            WaterLid,
+            LiquidLid,
             drawn.clone(),
             MeshMaterial3d(lid.0.clone()),
             level,

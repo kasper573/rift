@@ -3538,6 +3538,7 @@ dependencies = [
  "clap",
  "dirs",
  "engine",
+ "geo",
  "gltf",
  "image",
  "imbl",
@@ -3799,6 +3800,7 @@ dependencies = [
  "polylabel",
  "postcard",
  "quick_cache",
+ "radix-heap",
  "rayon",
  "renet2",
  "renet2_netcode",
@@ -3810,6 +3812,7 @@ dependencies = [
  "serde_json",
  "serde_path_to_error",
  "service",
+ "similar",
  "slotmap",
  "smallvec",
  "sqlx",
@@ -8191,6 +8194,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "dc33ff2d4973d518d823d61aa239014831e521c75da58e3df4840d3f47749d09"
 
 [[package]]
+name = "radix-heap"
+version = "0.4.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "59ffec9df464013295b499298811e6a3de31bf8128092135826517db12dee601"
+
+[[package]]
 name = "radsort"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -9326,6 +9335,15 @@ name = "simdutf8"
 version = "0.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a9fe34e3e7a50316060351f37187a3f546bce95496156754b601a5fa71b76e"
+
+[[package]]
+name = "similar"
+version = "3.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2bfe70f49889649adf3570fc2c89c7c8a858f05539d5b5befe3707c66483f24e"
+dependencies = [
+ "bstr",
+]
 
 [[package]]
 name = "simple_asn1"

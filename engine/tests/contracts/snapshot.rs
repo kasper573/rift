@@ -45,10 +45,7 @@ fn a_character_joined_from_a_row_is_that_character_and_a_start_of_its_own_moves_
     let mut sim = returning_to("forest");
     let content = sim.world.resource::<Content>().clone();
     let forest = sim.id::<AreaDef>("forest");
-    let start = Place {
-        area: forest,
-        at: Pos::new(6.0, 4.0),
-    };
+    let start = Place::ground(forest, Pos::new(6.0, 4.0));
     let snapshot = tess(&content, start);
 
     let player = sim.join_as(
@@ -147,10 +144,7 @@ fn a_character_joined_from_a_row_is_that_character_and_a_start_of_its_own_moves_
         start: CharacterStart::InitialSpawn(AtInitialSpawn::InitialSpawn),
         ..tess(&content, spawn)
     };
-    let here = Place {
-        area: village,
-        at: Pos::new(spawn.at.x + 3.0, spawn.at.y),
-    };
+    let here = Place::ground(village, Pos::new(spawn.at.x + 3.0, spawn.at.y));
 
     let player = sim.join_as(
         1,
@@ -318,10 +312,7 @@ fn a_character_keeps_everything_across_a_warp_and_across_being_saved() {
 fn what_runs_on_the_clock_ran_while_a_saved_character_was_away_and_its_effects_waited() {
     let mut forest = returning_to("forest");
     let content = forest.world.resource::<Content>().clone();
-    let start = Place {
-        area: forest.id::<AreaDef>("forest"),
-        at: Pos::new(4.0, 4.0),
-    };
+    let start = Place::ground(forest.id::<AreaDef>("forest"), Pos::new(4.0, 4.0));
     let blessed = forest.id::<StatusEffectDef>("blessed");
     let guard = forest.id::<SkillDef>("guard");
     let snapshot = CharacterSnapshot {

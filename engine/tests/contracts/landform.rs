@@ -1,29 +1,29 @@
+use std::ops::ControlFlow;
 use std::sync::Arc;
 
-use engine::core::content::Content;
+use engine::core::content::{Content, FolderReader};
 use engine::core::ground::Air;
 use engine::core::ground::{
-    GroundSize, Heightfield, Level, PaintMap, TILE_PIXELS, TileKey, WaterLevel, WaterSurface,
+    GroundSize, Heightfield, Level, LiquidLevel, LiquidSurface, PaintMap, TILE_PIXELS, TileKey,
 };
 use engine::core::units::{Celsius, Meters};
-use engine::systems::area::{self, Area, AreaDef};
+use engine::systems::area::landform::{AreaLand, LandStage, NamedLand};
+use engine::systems::area::{self, Area, AreaDef, AreaModule};
+use engine::systems::population::Lives;
 use serde_json::{Value, json};
 use testkit::{Game, Map, POND, path};
 
-/// Raising a land file lays its sea, its ranges and its grounds as weather would: the sea covers
+/// Generating a land file lays its sea, its ranges and its grounds as weather would: the sea covers
 /// the share of the area the file gives it, small islands lie scattered over it, the ranges rise
 /// toward the peaks it gives them, snow lies on their tops and only where the climate is cold
-/// enough to hold it, the sea freezes over where it lies coldest and nowhere else, and the sea
-/// floor is sand or gravel. Its ground holds its waters: no sample without water lies under the
-/// surface of a river, a lake or the sea beside it, where the water would stand as a wall. And
-/// the same file raises the same land every time, whatever land was raised over the area before.
+/// enough to hold it, and the sea floor is sand or gravel. Its ground holds its liquids: no sample without liquid lies under the
+/// surface of a river, a lake or the sea beside it, where the liquid would stand as a wall. And
+/// the same file generates the same land every time, whatever land was generated over the area before.
 #[test]
-fn raising_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_time() {
+fn generating_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_time() {
     let content = isle().load();
-    let land = Raised::of(&content);
-    let below_sea = land.share(|sample| {
-        sample.ground < SEA_LEVEL || (sample.terrain == "ice" && sample.ground <= SEA_LEVEL)
-    });
+    let land = Generated::of(&content);
+    let below_sea = land.share(|sample| sample.ground < SEA_LEVEL);
     assert!(
         (below_sea - SEA_SHARE).abs() <= 0.05,
         "the sea covers {below_sea:.2} of the land, of the {SEA_SHARE} the file gives it"
@@ -43,15 +43,11 @@ fn raising_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_
                 "snow lies only where it is cold enough to hold it: {sample:?}"
             );
         }
-        if sample.terrain == "ice" {
-            assert!(
-                sample.warmth <= ICE_BELOW + FRAY_WARMTH && sample.water.is_none(),
-                "ice lies only where it is cold enough to freeze, and no water over it: {sample:?}"
-            );
-        }
         if sample.ground < SEA_LEVEL - 1.0 {
             assert!(
-                sample.water.is_some_and(|water| water >= SEA_LEVEL - 0.01),
+                sample
+                    .liquid
+                    .is_some_and(|liquid| liquid >= SEA_LEVEL - 0.01),
                 "the sea lies over every sample below its level: {sample:?}"
             );
             assert!(
@@ -62,14 +58,12 @@ fn raising_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_
     }
     let snow = land.share(|sample| sample.terrain == "snow");
     assert!(snow > 0.0, "snow lies on the highest ground");
-    let frozen_sea = land.share(|sample| sample.terrain == "ice" && sample.ground == SEA_LEVEL);
-    assert!(frozen_sea > 0.0, "the sea freezes where it lies coldest");
-    let wet = land.share(|sample| sample.water.is_some() && sample.ground >= SEA_LEVEL);
+    let wet = land.share(|sample| sample.liquid.is_some() && sample.ground >= SEA_LEVEL);
     assert!(wet > 0.0, "rivers and lakes lie on the land");
     let unheld = land.unheld();
     assert_eq!(
         unheld, 0,
-        "{unheld} samples hold water over the ground of a dry sample beside them"
+        "{unheld} samples hold liquid over the ground of a dry sample beside them"
     );
     let islands = land.islands();
     assert!(
@@ -77,13 +71,13 @@ fn raising_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_
         "{islands} small islands lie scattered over the sea, of at least {ISLANDS_LEAST}"
     );
     let again = isle().load();
-    let again = Raised::of(&again);
+    let again = Generated::of(&again);
     assert!(
         land.samples().eq(again.samples()),
-        "the same file raises the same land"
+        "the same file generates the same land"
     );
     let over_another = isle_over_another().load();
-    let over_another = Raised::of(&over_another);
+    let over_another = Generated::of(&over_another);
     let stale = land
         .samples()
         .zip(over_another.samples())
@@ -91,36 +85,34 @@ fn raising_land_lays_its_sea_ranges_and_grounds_as_weather_would_the_same_every_
         .count();
     assert_eq!(
         stale, 0,
-        "{stale} samples of a land raised over another's differ from the land raised alone"
+        "{stale} samples of a land generated over another's differ from the land generated alone"
     );
 }
 
-/// A raise lays shoals in the waters whose land file asks for them: the beds of a share of its
-/// lakes' and rivers' samples rise toward their water's surface, by no more than the shoals'
-/// rise, never over it and never lower than they lay, and the water stands where it stood. Where
-/// the water was shallow, banks then lie close under its surface, many more than without them,
-/// and still no water stands as a wall over dry ground beside it.
+/// A generation lays shoals in the liquids whose land file asks for them: the beds of a share of its
+/// lakes' and rivers' samples rise toward their liquid's surface, by no more than the shoals'
+/// rise, never over it and never lower than they lay, and the liquid stands where it stood. Where
+/// the liquid was shallow, banks then lie close under its surface, many more than without them,
+/// and still no liquid stands as a wall over dry ground beside it.
 #[test]
-fn raised_shoals_lay_shallow_banks_under_the_waters_surface() {
+fn generated_shoals_lay_shallow_banks_under_the_liquids_surface() {
     let plain = isle().load();
-    let shoaled = Game::new()
-        .landscape("isle", ISLE, isle_air(), shoaled_land())
-        .hero("isle", 2.0, 2.0)
-        .load();
-    let (plain, shoaled) = (Raised::of(&plain), Raised::of(&shoaled));
+    let shoaled =
+        frozen_round(Game::new().landscape("isle", ISLE, isle_air(), shoaled_land())).load();
+    let (plain, shoaled) = (Generated::of(&plain), Generated::of(&shoaled));
     let (mut lifted, mut inland) = (0usize, 0usize);
     for (before, after) in plain.samples().zip(shoaled.samples()) {
         assert_eq!(
-            before.water, after.water,
-            "shoals leave the water where it stood: {before:?} against {after:?}"
+            before.liquid, after.liquid,
+            "shoals leave the liquid where it stood: {before:?} against {after:?}"
         );
         assert!(
             after.ground >= before.ground && after.ground <= before.ground + SHOAL_RISE + 0.001,
             "a shoal rises over its bed by no more than its rise: {before:?} against {after:?}"
         );
         let on_land = before
-            .water
-            .is_some_and(|water| water > SEA_LEVEL + HELD_WITHIN);
+            .liquid
+            .is_some_and(|liquid| liquid > SEA_LEVEL + HELD_WITHIN);
         inland += usize::from(on_land);
         if after.ground > before.ground {
             assert!(
@@ -128,8 +120,8 @@ fn raised_shoals_lay_shallow_banks_under_the_waters_surface() {
                 "only a lake's or a river's bed is lifted: {before:?}"
             );
             assert!(
-                after.water.is_some_and(|water| water >= after.ground),
-                "a shoal stands under its water's surface: {after:?}"
+                after.liquid.is_some_and(|liquid| liquid >= after.ground),
+                "a shoal stands under its liquid's surface: {after:?}"
             );
             lifted += 1;
         }
@@ -139,13 +131,13 @@ fn raised_shoals_lay_shallow_banks_under_the_waters_surface() {
         lifted > 0 && lifted <= most,
         "{lifted} beds of {inland} lifted, of at most the {SHOAL_SHARE} share the file gives"
     );
-    let banks = |land: &Raised| {
+    let banks = |land: &Generated| {
         land.samples()
             .filter(|sample| {
-                sample.water.is_some_and(|water| {
-                    water > SEA_LEVEL + HELD_WITHIN
-                        && water > sample.ground
-                        && water - sample.ground < SHOAL_RISE / 2.0
+                sample.liquid.is_some_and(|liquid| {
+                    liquid > SEA_LEVEL + HELD_WITHIN
+                        && liquid > sample.ground
+                        && liquid - sample.ground < SHOAL_RISE / 2.0
                 })
             })
             .count()
@@ -159,20 +151,20 @@ fn raised_shoals_lay_shallow_banks_under_the_waters_surface() {
     let unheld = shoaled.unheld();
     assert_eq!(
         unheld, 0,
-        "{unheld} samples hold water over dry ground beside them"
+        "{unheld} samples hold liquid over dry ground beside them"
     );
 }
 
-/// Raising land over an area that holds ground of its own at a finer level keeps that ground as
+/// Generating land over an area that holds ground of its own at a finer level keeps that ground as
 /// it is, and blends the land into it: the land meets the kept ground at every edge without a
-/// step, stands on its own past the blend, and lays no lake where it dips toward water the area
-/// keeps, since what runs into that water drains there. Only the samples lying on the ground the
-/// area holds are kept, however the level the land is raised at lines up with its tiles; and the
+/// step, stands on its own past the blend, and lays no lake where it dips toward liquid the area
+/// keeps, since what runs into that liquid drains there. Only the samples lying on the ground the
+/// area holds are kept, however the level the land is generated at lines up with its tiles; and the
 /// land meets that ground at the height it has where it ends, however little of it the land's
 /// level samples, and under the terrain it is painted with there, which the land's own takes over
 /// from within the blend.
 #[test]
-fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
+fn generated_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
     let area = kept_isle(KEPT_LEVEL, 1024, 1, KeptTile::Channelled, BLEND);
     let spacing = TileKey::spacing(0).0;
     let (first, last) = (TILE_PIXELS, 2 * TILE_PIXELS);
@@ -206,7 +198,7 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
         })
         .filter(|&(column, row)| {
             let ground = area.heights.value_at(KEPT_LEVEL, column, row).meters().0;
-            area.water
+            area.liquid
                 .value_at(KEPT_LEVEL, column, row)
                 .height()
                 .is_some_and(|surface| surface.0 > ground)
@@ -214,7 +206,7 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
         .count();
     assert_eq!(
         pooled, 0,
-        "what runs into the kept water drains there: {pooled} samples round it lie under a lake"
+        "what runs into the kept liquid drains there: {pooled} samples round it lie under a lake"
     );
     let past_blend = (last + (2.0 * BLEND / spacing) as u32..1024 * 2)
         .map(|column| (height(column, middle) - KEPT_HEIGHT).abs())
@@ -247,15 +239,15 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
             if on_tile(column) && on_tile(row) {
                 continue;
             }
-            let raised = coarse
+            let generated = coarse
                 .heights
                 .value_at(COARSE_LEVEL, column, row)
                 .meters()
                 .0;
             assert!(
-                raised >= KEPT_HEIGHT - 0.5,
-                "the land is raised at ({column}, {row}) off the ground the area holds, not kept \
-                 at the {raised} m it says nothing of"
+                generated >= KEPT_HEIGHT - 0.5,
+                "the land is generated at ({column}, {row}) off the ground the area holds, not kept \
+                 at the {generated} m it says nothing of"
             );
         }
     }
@@ -305,12 +297,12 @@ fn raised_land_keeps_the_ground_an_area_holds_finer_and_blends_into_it() {
     );
 }
 
-/// Raising land floods ground an area keeps under the sea's level only where the sea reaches
+/// Generating land floods ground an area keeps under the sea's level only where the sea reaches
 /// it: a pit dug in the kept ground inland holds no sea and is no way out to the sea for the
-/// land's water, whether the land laid nothing over it before or a lake, as raising it again
+/// land's liquid, whether the land laid nothing over it before or a lake, as generating it again
 /// finds it; one dug on the coast the sea floods.
 #[test]
-fn raised_land_floods_ground_kept_under_the_seas_level_only_where_the_sea_reaches() {
+fn generated_land_floods_ground_kept_under_the_seas_level_only_where_the_sea_reaches() {
     for (tile, lies, kept, reached) in [
         (
             SUNK_TILE,
@@ -329,20 +321,20 @@ fn raised_land_floods_ground_kept_under_the_seas_level_only_where_the_sea_reache
         let area = kept_isle(KEPT_LEVEL, SUNK_SIDE, tile, lies, BLEND);
         let middle = (tile * TILE_PIXELS + TILE_PIXELS / 2) >> KEPT_LEVEL;
         let surface = area
-            .water
+            .liquid
             .value_at(KEPT_LEVEL, middle, middle)
             .height()
             .map(|surface| surface.0);
         let sea = surface.is_some_and(|surface| (surface - SEA_LEVEL).abs() <= HELD_WITHIN);
         assert_eq!(
             sea, reached,
-            "the pit the isle keeps {kept} under the sea's level holds water at {surface:?}"
+            "the pit the isle keeps {kept} under the sea's level holds liquid at {surface:?}"
         );
     }
 }
 
 /// How the tile an isle keeps lies, painted [`TURF`] all over: level at the kept height; level
-/// with a channel of water sunk under it from its middle out across its western edge; falling
+/// with a channel of liquid sunk under it from its middle out across its western edge; falling
 /// from the kept height along its eastern edge to [`TILT`] under it along its western; or sunk
 /// to [`SUNK_HEIGHT`], under the sea's level, on an isle whose sea lies round its edges, the
 /// land's level holding nothing over it yet or a lake [`FLOODED_OVER`] the sea's level.
@@ -355,7 +347,7 @@ enum KeptTile {
     SunkUnderLake,
 }
 
-/// An isle `side` metres wide, raised at `level` round the one finest tile it holds, the
+/// An isle `side` metres wide, generated at `level` round the one finest tile it holds, the
 /// `tile`th each way, lying as `lies` has it, the land blending into it over `blend` metres.
 fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc<Area> {
     let size = GroundSize {
@@ -366,16 +358,16 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
     let middle = (first + last) / 2;
     let channel = lies == KeptTile::Channelled;
     let mut kept = Heightfield::new(size, testkit::HEIGHTS);
-    let mut water = WaterSurface::dry(size, testkit::HEIGHTS);
+    let mut liquid = LiquidSurface::dry(size, testkit::HEIGHTS);
     for row in first..=last {
         for column in first..=last {
             if channel && column <= middle && row.abs_diff(middle) <= CHANNEL_HALF {
                 kept.set_sample(column, row, Meters(KEPT_HEIGHT - 2.0 * CHANNEL_DEPTH));
-                water.put_on(
+                liquid.put_on(
                     0,
                     column,
                     row,
-                    WaterLevel::of(Meters(KEPT_HEIGHT - CHANNEL_DEPTH)),
+                    LiquidLevel::of(Meters(KEPT_HEIGHT - CHANNEL_DEPTH)),
                 );
             } else if matches!(lies, KeptTile::Sunk | KeptTile::SunkUnderLake) {
                 kept.set_sample(column, row, Meters(SUNK_HEIGHT));
@@ -391,15 +383,15 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
         .area_of_size("isle", size, &Map::open(32, 32), json!([]))
         .ground("isle", &kept);
     if lies == KeptTile::SunkUnderLake {
-        let lake = WaterLevel::of(Meters(SEA_LEVEL + FLOODED_OVER));
+        let lake = LiquidLevel::of(Meters(SEA_LEVEL + FLOODED_OVER));
         for row in first >> level..=last >> level {
             for column in first >> level..=last >> level {
-                water.put_on(level, column, row, lake);
+                liquid.put_on(level, column, row, lake);
             }
         }
     }
     let game = if channel || lies == KeptTile::SunkUnderLake {
-        game.water("isle", &water)
+        game.liquid("isle", &liquid)
     } else {
         game
     };
@@ -410,7 +402,7 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
     let game = game.tiles("isle", area::PAINT, &paint);
     let sea = matches!(lies, KeptTile::Sunk | KeptTile::SunkUnderLake).then(|| {
         json!({
-            "water": path("water", POND), "share": SUNK_SEA_SHARE, "level": SEA_LEVEL,
+            "liquid": path("liquid", POND), "share": SUNK_SEA_SHARE, "level": SEA_LEVEL,
             "depth": 20.0, "lands": 2000.0, "edges": SUNK_SEA_EDGES,
         })
     });
@@ -418,12 +410,12 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
         .land("isle", design(json!({
             "level": level,
             "relief": { "lowlands": LAND_HEIGHT, "rolling": 0.0, "swells": 220.0, "ranges": 0.0, "apart": 640.0, "peaks": 0.0, "ridges": 200.0, "warp": 0.0 },
-            "lakes": { "water": path("water", POND), "deeper_than": 0.5 },
+            "lakes": { "liquid": path("liquid", POND), "deeper_than": 0.5 },
             "sea": sea,
             "wear": { "rain": 0.0, "rest": 38.0 },
             "blend": blend,
         })))
-        .raised("isle")
+        .generated("isle")
         .hero("isle", 2.0, 2.0)
         .load();
     let id = content
@@ -436,11 +428,11 @@ fn kept_isle(level: u8, side: u32, tile: u32, lies: KeptTile, blend: f64) -> Arc
 
 /// The sea's share of the isle, its level, how high its lowlands lie and its peaks rise; how warm
 /// it lies at the sea's level along its northern and southern edges, and how much colder each
-/// kilometre up; the warmth the testkit's grounds lay snow under, the warmth its water freezes
+/// kilometre up; the warmth the testkit's grounds lay snow under, the warmth its liquid freezes
 /// under, and how far the fray wanders the warmth either way.
 const SEA_SHARE: f64 = 0.3;
-/// The shoals a raise lays in the isle's lakes and rivers: how far across, their share of each
-/// water, and how far they rise over their beds and lie under the surface at the most.
+/// The shoals a generation lays in the isle's lakes and rivers: how far across, their share of each
+/// liquid, and how far they rise over their beds and lie under the surface at the most.
 const SHOAL_ACROSS: f64 = 400.0;
 const SHOAL_SHARE: f64 = 0.25;
 const SHOAL_RISE: f64 = 2.0;
@@ -451,7 +443,6 @@ const NORTH: f64 = -6.0;
 const SOUTH: f64 = 14.0;
 const LAPSE: f64 = 6.5;
 const SNOW_WARMTH: f64 = -2.0;
-const ICE_BELOW: f64 = -3.0;
 const FRAY_WARMTH: f64 = 1.5;
 /// How many small islands, each under a square kilometre, the isle's sea holds at the least.
 const ISLANDS_LEAST: usize = 3;
@@ -459,10 +450,10 @@ const ISLANDS_LEAST: usize = 3;
 /// kept to the millimetre.
 const HELD_WITHIN: f64 = 0.01;
 const ISLAND_MOST: f64 = 1.0e6;
-/// The level land is raised at round finer ground an area holds, the height it holds that ground
-/// at, how deep a channel of its water runs and how far it is sunk under the rest, how many
+/// The level land is generated at round finer ground an area holds, the height it holds that ground
+/// at, how deep a channel of its liquid runs and how far it is sunk under the rest, how many
 /// samples it reaches either side of its middle, how high the land lies round it, and how far out
-/// the land blends into it. And an area raised at a level coarser than its tiles, so wide, holding
+/// the land blends into it. And an area generated at a level coarser than its tiles, so wide, holding
 /// the tile so many tiles in each way, which its samples don't line up with; a blend wide enough
 /// to reach that level's samples, and how far a tilted tile's western edge lies under its
 /// eastern.
@@ -489,31 +480,149 @@ const SUNK_SEA_SHARE: f64 = 0.15;
 const SUNK_HEIGHT: f64 = SEA_LEVEL - 5.0;
 const FLOODED_OVER: f64 = 3.0;
 
-/// The level of its ground the isle is raised at.
-const LEVEL: u8 = 7;
+/// Generating a land tells each of its stages as it begins and can be stopped at any of them:
+/// stopped, it leaves the area just as it was, and let run, it lays the land. A recipe that can't
+/// be generated is refused before any of it begins, with the file to mend.
+#[test]
+fn generating_a_land_stopped_at_any_stage_leaves_the_area_as_it_was() {
+    let reader_of = |game: &Game| FolderReader::new(game.registry(), Arc::new(game.folder()));
+    let game = isle();
+    let reader = reader_of(&game);
+    let area_path = path("area", "isle");
+    let area: AreaDef = reader.read(&area_path).expect("the isle reads");
+    let named = NamedLand::of(&reader, &area).expect("the isle names a land");
+    let files = |area: &AreaDef| {
+        reader
+            .write(&area_path, area)
+            .expect("the isle writes")
+            .files
+    };
+    let before = files(&area);
+    let last = LandStage::ALL.len() - 1;
+    for stop in [0, last / 2, last] {
+        let mut stopped = area.clone();
+        let mut told = Vec::new();
+        let flow = named.generate(&mut stopped, &mut |stage| {
+            told.push(stage);
+            if stage == LandStage::ALL[stop] {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        });
+        assert!(flow.is_break() && told == LandStage::ALL[..=stop]);
+        assert!(
+            files(&stopped) == before,
+            "stopped as {:?} begins, the area is as it was",
+            LandStage::ALL[stop]
+        );
+    }
+    let mut again = area.clone();
+    again.land = again.land.map(|land| AreaLand {
+        seed: land.seed + 1,
+        ..land
+    });
+    let reseeded = NamedLand::of(&reader, &again).expect("the isle names a land");
+    assert!(
+        reseeded
+            .generate(&mut again, &mut |_| ControlFlow::Continue(()))
+            .is_continue()
+            && files(&again) != before,
+        "let run, it lays the land"
+    );
 
-/// An isle 40 km wide raised from a land file: ranges, the sea round them, rivers and lakes.
-fn isle() -> Game {
-    Game::new()
-        .landscape("isle", ISLE, isle_air(), isle_land(3, POND))
-        .hero("isle", 2.0, 2.0)
+    let unmade = isle().edit("land", "isle", |land| {
+        land["grounds"][0]["terrain"] = json!(path("terrain", "heath"));
+    });
+    let refused = NamedLand::of(&reader_of(&unmade), &area)
+        .err()
+        .expect("a recipe naming a terrain the game lacks is refused");
+    assert_eq!(refused.file, Some(path("land", "isle")), "{}", refused.why);
 }
 
-/// The isle raised over an area a land of another seed, laying another water, was raised over.
+/// The level of its ground the isle is generated at.
+const LEVEL: u8 = 7;
+
+/// An isle 40 km wide generated from a land file: ranges, the sea round them, rivers and lakes.
+fn isle() -> Game {
+    frozen_round(Game::new().landscape("isle", ISLE, isle_air(), isle_land(3, POND)))
+}
+
+/// `game` with its isle's liquid frozen over where the air lies cold, and its hero on that ice in
+/// the isle's cold corner.
+fn frozen_round(game: Game) -> Game {
+    game.row("liquid", "ice", {
+        let mut ice = testkit::still_liquid("Ice");
+        ice["footing"] = json!({ "type": "solid" });
+        ice
+    })
+    .edit("liquid", POND, |sea| {
+        sea["freezes"] = json!({ "below": ICE_BELOW, "into": path("liquid", "ice") });
+    })
+    .hero("isle", 2.0, 2.0)
+}
+
+/// A recipe lists what lives on its land, and generating lays each over the whole of the area: what
+/// the generation before laid goes with it, so a recipe changed and generated again leaves the area with
+/// what it lists now, each once.
+#[test]
+fn generating_lays_the_populations_a_recipe_lists_over_the_whole_area_in_place_of_those_before() {
+    let moor = GroundSize {
+        width: 2048,
+        height: 2048,
+    };
+    let land = |populations: &[&str]| {
+        let listed: Vec<String> = (populations.iter())
+            .map(|name| path("population", name))
+            .collect();
+        design(json!({
+            "level": 4,
+            "relief": { "lowlands": 20.0, "rolling": 0.0, "swells": 220.0, "ranges": 0.0, "apart": 640.0, "peaks": 0.0, "ridges": 200.0, "warp": 0.0 },
+            "wear": { "rain": 0.0, "rest": 38.0 },
+            "populations": listed,
+        }))
+    };
+    let lives = |npc: &str| json!({ "spawns": [{ "type": "npc", "npc": path("npc", npc) }], "per_square_km": 4.0 });
+    let content = Game::new()
+        .npc("gull", 5.0, json!([]))
+        .npc("crab", 5.0, json!([]))
+        .population("gulls", lives("gull"))
+        .population("crabs", lives("crab"))
+        .landscape("moor", moor, isle_air(), land(&["gulls"]))
+        .land("moor", land(&["crabs", "gulls"]))
+        .generated("moor")
+        .hero("moor", 2.0, 2.0)
+        .load();
+    let id = content
+        .by_path::<AreaDef>(&path("area", "moor"))
+        .expect("the moor loads");
+    let laid: Vec<&str> = area::placed(&content, id)
+        .iter()
+        .filter_map(|placed| match &placed.module {
+            AreaModule::Population(Lives::Everywhere { population }) => {
+                Some(population.path(&content))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        laid,
+        [path("population", "crabs"), path("population", "gulls")]
+    );
+}
+
+/// How cold the air lies where the isle's sea lies frozen over, which the isle's hero stands on.
+const ICE_BELOW: f64 = -3.0;
+
+/// The isle generated over an area a land of another seed, laying another liquid, was generated over.
 fn isle_over_another() -> Game {
-    Game::new()
-        .row(
-            "water",
-            TARN,
-            json!({
-                "name": "Tarn", "clarity": 4.0, "depths": [22, 74, 112], "murk": 0.2,
-                "surface": path("surface", POND), "shader": path("vfx_shader", POND),
-            }),
-        )
-        .landscape("isle", ISLE, isle_air(), isle_land(4, TARN))
-        .land("isle", isle_land(3, POND))
-        .raised("isle")
-        .hero("isle", 2.0, 2.0)
+    frozen_round(
+        Game::new()
+            .row("liquid", TARN, testkit::still_liquid("Tarn"))
+            .landscape("isle", ISLE, isle_air(), isle_land(4, TARN))
+            .land("isle", isle_land(3, POND))
+            .generated("isle"),
+    )
 }
 
 const ISLE: GroundSize = GroundSize {
@@ -529,8 +638,8 @@ fn isle_air() -> Air {
     }
 }
 
-/// The isle's land file of `seed`, its sea, rivers and lakes all the water `water`.
-fn isle_land(seed: u32, water: &str) -> Value {
+/// The isle's land file of `seed`, its sea, rivers and lakes all the liquid `liquid`.
+fn isle_land(seed: u32, liquid: &str) -> Value {
     design(json!({
         "seed": seed,
         "level": LEVEL,
@@ -538,11 +647,10 @@ fn isle_land(seed: u32, water: &str) -> Value {
             "lowlands": LOWLANDS, "rolling": 120.0, "ranges": 0.4, "peaks": PEAKS,
             "ridges": 9000.0, "apart": 28800.0, "swells": 9900.0, "warp": 3000.0,
         },
-        "sea": { "water": path("water", water), "share": SEA_SHARE, "level": SEA_LEVEL, "depth": 300.0, "lands": 30000.0, "islands": { "across": 1500.0, "scatter": 0.4 } },
-        "rivers": { "water": path("water", water), "gathers": 60.0, "depth": 1.5, "cuts": 12.0, "deepest": 200.0 },
-        "lakes": { "water": path("water", water), "deeper_than": 3.0 },
+        "sea": { "liquid": path("liquid", liquid), "share": SEA_SHARE, "level": SEA_LEVEL, "depth": 300.0, "lands": 30000.0, "islands": { "across": 1500.0, "scatter": 0.4 } },
+        "rivers": { "liquid": path("liquid", liquid), "gathers": 60.0, "depth": 1.5, "cuts": 12.0, "deepest": 200.0 },
+        "lakes": { "liquid": path("liquid", liquid), "deeper_than": 3.0 },
         "climate": { "warmth": { "north_west": NORTH, "north_east": NORTH, "south_west": SOUTH, "south_east": SOUTH }, "damp": 20000.0, "shadow": 1500.0, "soaks": 400.0 },
-        "ice": { "below": ICE_BELOW, "terrain": path("terrain", "ground_ice") },
     }))
 }
 
@@ -571,31 +679,31 @@ fn design(fields: Value) -> Value {
     design
 }
 
-/// The land of the isle at the level it was raised at.
-struct Raised<'a> {
+/// The land of the isle at the level it was generated at.
+struct Generated<'a> {
     content: &'a Content,
     area: Arc<Area>,
     level: u8,
 }
 
-/// A sample of raised land: its ground's height, its water's, the water the area's map names
+/// A sample of generated land: its ground's height, its liquid's, the liquid the area's map names
 /// there, the name of its terrain, and how warm the isle's climate has it where it lies, or the
-/// water over it.
+/// liquid over it.
 #[derive(Debug, PartialEq)]
 struct Sample {
     ground: f64,
-    water: Option<f64>,
+    liquid: Option<f64>,
     named: String,
     terrain: String,
     warmth: f64,
 }
 
-impl<'a> Raised<'a> {
-    fn of(content: &'a Content) -> Raised<'a> {
+impl<'a> Generated<'a> {
+    fn of(content: &'a Content) -> Generated<'a> {
         let id = content
             .by_path::<AreaDef>(&path("area", "isle"))
             .expect("the isle loads");
-        Raised {
+        Generated {
             content,
             area: area::picture(content, area::Pictured::Area(id), area::Kept::All)
                 .expect("the isle is pictured")
@@ -616,14 +724,14 @@ impl<'a> Raised<'a> {
                         .block_at(level, (i64::from(column), i64::from(row)), 1, 1)[0];
                 let terrain = self.area.terrains[usize::from(laid)].path(self.content);
                 let ground = self.area.heights.value_at(level, column, row).meters().0;
-                let water = self
+                let liquid = self
                     .area
-                    .water
+                    .liquid
                     .value_at(level, column, row)
                     .height()
                     .map(|height| height.0);
                 let pixel = |sample: u32, samples: u32| sample.min(at_level(samples) - 1);
-                let named = self.area.waters[usize::from(self.area.water_map.value_at(
+                let named = self.area.liquids[usize::from(self.area.liquid_map.value_at(
                     level,
                     pixel(column, columns),
                     pixel(row, rows),
@@ -636,10 +744,10 @@ impl<'a> Raised<'a> {
                     .value_at(level, column, row)
                     .celsius()
                     .expect("the land lays the air's warmth over every sample");
-                let surface = Meters(water.map_or(ground, |water| water.max(ground)));
+                let surface = Meters(liquid.map_or(ground, |liquid| liquid.max(ground)));
                 Sample {
                     ground,
-                    water,
+                    liquid,
                     named: named.to_owned(),
                     warmth: f64::from(air.warmth(Some(at_zero), surface).0),
                     terrain: terrain
@@ -691,14 +799,14 @@ impl<'a> Raised<'a> {
         islands
     }
 
-    /// How many samples hold water whose surface stands over the ground of a sample beside them
+    /// How many samples hold liquid whose surface stands over the ground of a sample beside them
     /// that holds none.
     fn unheld(&self) -> usize {
         let samples: Vec<Sample> = self.samples().collect();
         let side = (samples.len() as f64).sqrt() as i64;
         (0..samples.len())
             .filter(|&at| {
-                let Some(surface) = samples[at].water else {
+                let Some(surface) = samples[at].liquid else {
                     return false;
                 };
                 let (column, row) = (at as i64 % side, at as i64 / side);
@@ -706,7 +814,7 @@ impl<'a> Raised<'a> {
                     .flat_map(|dy| (-1..=1).map(move |dx| (column + dx, row + dy)))
                     .filter(|&(x, y)| x >= 0 && y >= 0 && x < side && y < side)
                     .map(|(x, y)| &samples[(y * side + x) as usize])
-                    .any(|beside| beside.water.is_none() && beside.ground < surface - HELD_WITHIN)
+                    .any(|beside| beside.liquid.is_none() && beside.ground < surface - HELD_WITHIN)
             })
             .count()
     }

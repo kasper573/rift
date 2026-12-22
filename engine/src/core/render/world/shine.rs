@@ -10,7 +10,7 @@ use bevy::prelude::*;
 use bevy::render::render_resource::ShaderType;
 use bevy::render::storage::ShaderBuffer;
 
-use super::afloat::WaterLid;
+use super::afloat::LiquidLid;
 use super::gpu::clearing::ClearedAway;
 use super::opacity::Opacity;
 
@@ -103,10 +103,12 @@ pub const SHINE_BUFFER: Handle<ShaderBuffer> = Handle::Uuid(
     std::marker::PhantomData,
 );
 
-/// How a mesh's tag is laid out: its low bits how many of 255 pixels it drops for fading, the bits
-/// over them how many it drops round the camera's subject for clearing out of its way, a bit
-/// for being left out of the camera's picture whole, and the bits over all those its look's slot.
-const CLEARED_SHIFT: u32 = 8;
+/// How a mesh's tag is laid out: its low bits how many of 255 pixels it drops for fading, the next
+/// how far of 255 it stands in the camera's subject's way, the share of it that clears where it
+/// hides them, a bit for being left out of the camera's picture whole, and the bits over all
+/// those its look's slot.
+const CLEARS_SHIFT: u32 = 8;
+pub(super) const CLEARS: u32 = 255 << CLEARS_SHIFT;
 const LEFT_OUT: u32 = 1 << 16;
 const LOOK_SHIFT: u32 = 17;
 
@@ -118,12 +120,12 @@ pub(super) fn install(app: &mut App) {
         .expect("a uuid asset id never goes stale");
 }
 
-/// Tags every mesh under a fading, clearing or shining thing with how much of it to drop, how
-/// much to drop round the camera's subject, whether it is left out of the camera's picture and the
-/// slot of the look it wears, those its scene spawns among them meanwhile, and lays the looks in
+/// Tags every mesh under a fading, clearing or shining thing with how much of it to drop, whether
+/// it clears where it hides the camera's subject, whether it is left out of the camera's picture
+/// and the slot of the look it wears, those its scene spawns among them meanwhile, and lays the looks in
 /// the buffer. A mesh takes each from the nearest thing it is drawn with that says it: its own
 /// tree's, or for a piece another thing holds, its holder's. A mesh under a thing that stopped
-/// shining loses its look. A lid over the water keeps its tag for the water's level.
+/// shining loses its look. A lid over the liquid keeps its tag for the liquid's level.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tag(
     fading: Query<(Entity, Ref<Opacity>)>,
@@ -133,7 +135,7 @@ pub(super) fn tag(
     said: Query<(Option<&Opacity>, Option<&ClearedAway>)>,
     holders: Query<&ChildOf>,
     children: Query<&Children>,
-    meshes: Query<Option<&MeshTag>, (With<Mesh3d>, Without<WaterLid>)>,
+    meshes: Query<Option<&MeshTag>, (With<Mesh3d>, Without<LiquidLid>)>,
     pieces: Query<&HeldPiece>,
     holding: Query<&Holds>,
     mut buffers: ResMut<Assets<ShaderBuffer>>,
@@ -206,7 +208,7 @@ pub(super) fn tag(
                 .find_map(|(at, held)| slots.get(&at).map(|&slot| slot + u32::from(held)))
                 .unwrap_or(0);
             let wanted = dropped(shown)
-                | dropped(cleared.shown) << CLEARED_SHIFT
+                | in_the_way(cleared.in_the_way) << CLEARS_SHIFT
                 | if cleared.holds_the_eye { LEFT_OUT } else { 0 }
                 | slot << LOOK_SHIFT;
             if tagged.map_or(0, |tag| tag.value) != wanted {
@@ -214,6 +216,11 @@ pub(super) fn tag(
             }
         }
     }
+}
+
+/// How far of 255 a mesh stands in the way of the camera's subject that stands `share` in it.
+fn in_the_way(share: f32) -> u32 {
+    (share.clamp(0.0, 1.0) * 255.0).round() as u32
 }
 
 /// How many of 255 pixels a mesh drops that shows `opacity` of itself.

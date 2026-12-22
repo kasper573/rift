@@ -8,7 +8,7 @@ use engine::core::script::EventKind;
 use engine::core::script::Instances;
 use engine::core::script::Value as Recalled;
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
-use engine::core::units::{MeterPos, Meters, Radians};
+use engine::core::units::{MeterPos, Meters, Radians, Storey};
 use engine::systems::actor::render::RenderActor;
 use engine::systems::actor::{self, Action, Actor};
 use engine::systems::attention::{self, Attention, AttentionId, AttentionMark};
@@ -190,6 +190,7 @@ fn talking_walks_into_reach_opens_the_greeting_and_locks_commands() {
         conn,
         MoveRequest {
             pos: at + Offset::new(0.0, 4.0),
+            storey: Storey::GROUND,
             seq: MoveSeq(1),
         },
     );

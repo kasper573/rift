@@ -14,8 +14,6 @@ use serde::{Deserialize, Serialize};
 use super::{Cooldowns, Rank, SkillId, SkillKind, SkillMessages, Targeting};
 use crate::core::content::Content;
 use crate::core::content::{SchemaMark, serial};
-use crate::core::math::Pos;
-use crate::core::math::PosSchema;
 use crate::core::par;
 use crate::core::script::{
     Arrow, Compiler, EffectDef, EffectStep, Eval, NEXT, REFUSED, ScriptFault, Value, ValueType,
@@ -24,19 +22,20 @@ use crate::core::script::{EffectCall, EventKind, Expr, Instances, Owner, OwnerRo
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
 use crate::core::time::{UnixMillis, WallClock};
-use crate::core::units::{MeterPos, Meters};
+use crate::core::units::{MeterPos, Meters, StoreyPos};
 use crate::core::vfx::{VfxPlay, VfxSite};
 use crate::systems::actor::{self, Motion, playing};
 use crate::systems::aim::{self as effects};
-use crate::systems::area::vfx;
+use crate::systems::area::vfx::{self, Delivery};
 use crate::systems::combat::{self, Relation};
 use crate::systems::item::Inventory;
 use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::mount;
-use crate::systems::movement::displace::{self, Displaces, Way};
+use crate::systems::movement::displace::{self, DisplaceWay, Displaces};
 use crate::systems::movement::{self, Berths};
 use crate::systems::notification::Audience;
+use crate::systems::npc;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{self, player_requests};
 use crate::systems::reach::{self, Pursuit, PursuitPlan, ReachAct, ReachIntent, ReachTarget};
@@ -61,7 +60,8 @@ pub enum CastAim {
         #[schemars(with = "u64")]
         Entity,
     ),
-    Point(#[schemars(with = "PosSchema")] Pos<Meters>),
+    /// A place on a storey: the ground's, or a floor over it.
+    Point(StoreyPos),
     None,
 }
 
@@ -182,7 +182,7 @@ pub fn cast(
         // nothing is spent, and no cooldown starts.
         if mount::rides_on(world, caster, mount) {
             let spot = match aim {
-                CastAim::Point(spot) => Some(spot),
+                CastAim::Point(spot) => Some(spot.pos),
                 CastAim::Actor(_) | CastAim::None => None,
             };
             return mount::step_off(world, caster, spot);
@@ -214,7 +214,7 @@ pub fn cast(
         }
         // An area is taken at a point, so an actor aimed at is taken where it stands now.
         (Targeting::RangedArea { .. } | Targeting::MeleeArea { .. }, CastAim::Actor(toward)) => {
-            match movement::position(world, toward) {
+            match movement::standing(world, toward) {
                 Some(point) => ReachTarget::Point(point),
                 None => return Err(said(&content, SkillMessages::needs_point, skill)),
             }
@@ -226,7 +226,7 @@ pub fn cast(
             if let Some(refusal) = spot_refused(world, caster, skill, spot) {
                 return Err(refusal);
             }
-            ReachTarget::Point(spot)
+            ReachTarget::Spot(spot)
         }
         (Targeting::Spot { .. }, _) => {
             return Err(said(&content, SkillMessages::needs_spot, skill));
@@ -310,16 +310,16 @@ pub fn spot_refused(
     world: &World,
     caster: Entity,
     skill: SkillId,
-    spot: Pos<Meters>,
+    spot: StoreyPos,
 ) -> Option<LineText> {
     let mount = mount::called_by(world, skill);
     if mount.is_some_and(|mount| mount::rides_on(world, caster, mount)) {
-        return mount::landing(world, caster, Some(spot)).err();
+        return mount::landing(world, caster, Some(spot.pos)).err();
     }
     let range = super::range_of(world, caster, skill, super::rank_of(world, caster, skill));
     let near = movement::position(world, caster)
         .zip(range)
-        .is_some_and(|(from, range)| from.distance(spot) <= range);
+        .is_some_and(|(from, range)| from.distance(spot.pos) <= range);
     if !near {
         return Some(
             messages::of(world.resource::<Content>())
@@ -342,7 +342,7 @@ pub fn spot_refused(
 }
 
 /// The way the skill's script takes its user to the point it is aimed at, when it does.
-pub fn displaces(content: &Content, skill: SkillId) -> Option<Way> {
+pub fn displaces(content: &Content, skill: SkillId) -> Option<DisplaceWay> {
     content
         .built::<Scripts>()
         .may_do(OwnerRow::of_row(skill))
@@ -610,8 +610,10 @@ fn apply(world: &mut World, caster: Entity, intent: ReachIntent, step: CastStep)
         CastStep::Forget { refused } => return give_up(world, caster, refused),
         CastStep::Wait => return,
         CastStep::Pursue { pursuit, then } => {
+            let sought = !matches!(pursuit, PursuitPlan::Lost);
             if pursuit.apply(world, caster) == Pursuit::Lost {
-                return reach::forget(world, caster);
+                let beyond = intent.target.actor().filter(|_| sought);
+                return out_of_reach(world, caster, beyond);
             }
             then
         }
@@ -658,6 +660,24 @@ fn give_up(world: &mut World, caster: Entity, refused: Option<LineText>) {
     reach::forget(world, caster);
 }
 
+/// Gives up a cast nothing leads into reach of. When it is `beyond` an actor still there to be
+/// struck, with no spot to strike them from that a way leads to, a player is told where
+/// something built stands in the line between the two, and an npc may give up the fight.
+fn out_of_reach(world: &mut World, caster: Entity, beyond: Option<Entity>) {
+    let shut_off = beyond.is_some_and(|target| !reach::clear(world, caster, target))
+        && world.get::<player::PlayedBy>(caster).is_some();
+    let refused = shut_off.then(|| {
+        messages::of(world.resource::<Content>())
+            .skill
+            .cant_see()
+            .into()
+    });
+    give_up(world, caster, refused);
+    if let Some(target) = beyond {
+        npc::body::unanswered(world, caster, target);
+    }
+}
+
 /// Begins the cast time of a skill: its caster turns to what it aims at and makes the cast's move,
 /// the skill sounds and the cast's vfx shows.
 fn begin(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target: ReachTarget) {
@@ -680,9 +700,13 @@ fn begin(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target: 
         }
         _ => VfxSite::Actor(caster),
     };
+    let dealt = Delivery {
+        on: Some(movement::storey(world, caster)),
+        ..Delivery::default()
+    };
     let shown = cast
         .vfx
-        .and_then(|shown| vfx::show_lasting(world, &VfxPlay::of(shown), site));
+        .and_then(|shown| vfx::spawn_lasting(world, &VfxPlay::of(shown), site, dealt));
     let mut entity = world.entity_mut(caster);
     entity.insert(Casting {
         skill,

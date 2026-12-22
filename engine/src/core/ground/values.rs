@@ -24,19 +24,19 @@ impl GroundHeight {
     }
 }
 
-/// The height of the water's surface, as a ground height is kept, or none where the ground is dry.
+/// The height of the liquid's surface, as a ground height is kept, or none where the ground is dry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct WaterLevel(pub(super) i32);
+pub struct LiquidLevel(pub(super) i32);
 
-impl WaterLevel {
-    pub const DRY: WaterLevel = WaterLevel(i32::MIN + 1);
+impl LiquidLevel {
+    pub const DRY: LiquidLevel = LiquidLevel(i32::MIN + 1);
 
-    pub fn of(height: Meters) -> WaterLevel {
-        WaterLevel(GroundHeight::of(height).0)
+    pub fn of(height: Meters) -> LiquidLevel {
+        LiquidLevel(GroundHeight::of(height).0)
     }
 
     pub fn is_dry(self) -> bool {
-        self == WaterLevel::DRY
+        self == LiquidLevel::DRY
     }
 }
 
@@ -103,13 +103,13 @@ impl Level for GroundHeight {
     }
 }
 
-impl Level for WaterLevel {
+impl Level for LiquidLevel {
     fn millimeters(self) -> i32 {
         self.0
     }
 
-    fn from_millimeters(millimeters: i32) -> WaterLevel {
-        WaterLevel(millimeters)
+    fn from_millimeters(millimeters: i32) -> LiquidLevel {
+        LiquidLevel(millimeters)
     }
 
     fn height(self) -> Option<Meters> {
@@ -135,7 +135,7 @@ pub trait Value: Copy + Eq + Ord + Send + Sync + std::fmt::Debug + 'static {
     fn names(_values: &[Self]) -> Option<super::PaintNames> {
         None
     }
-    /// Whether the value lies within `relief`, as every height and water level must.
+    /// Whether the value lies within `relief`, as every height and liquid level must.
     fn within(self, _relief: Relief) -> bool {
         true
     }
@@ -189,7 +189,7 @@ impl Value for GroundHeight {
     /// lies, by the level's drift there, so banks, shores and ridges wander and a river laid on
     /// the level above keeps meandering, and its own draw roughens it a little. The steeper the ground, the more the lift follows gullies running
     /// down the slope instead, so every level made finer carves the slopes of the level above it
-    /// as water would.
+    /// as liquid would.
     fn made(parents: &[[GroundHeight; 4]; 4], at: MadePoint, relief: Relief) -> GroundHeight {
         let height = |y: usize, x: usize| i64::from(parents[y][x].0);
         let row = |y: usize| along(height(y, 0), height(y, 1), height(y, 2), height(y, 3));
@@ -259,26 +259,26 @@ impl Value for GroundHeight {
     }
 }
 
-impl Value for WaterLevel {
+impl Value for LiquidLevel {
     const CHANNELS: Channels = Channels::Wide;
     const SAMPLED: bool = true;
-    const BLANK: WaterLevel = WaterLevel::DRY;
-    const UNSAID: WaterLevel = WaterLevel(i32::MIN);
+    const BLANK: LiquidLevel = LiquidLevel::DRY;
+    const UNSAID: LiquidLevel = LiquidLevel(i32::MIN);
 
-    fn decode(bytes: Vec<u8>) -> Vec<WaterLevel> {
-        wide_decode(&bytes).map(WaterLevel).collect()
+    fn decode(bytes: Vec<u8>) -> Vec<LiquidLevel> {
+        wide_decode(&bytes).map(LiquidLevel).collect()
     }
 
-    fn encode(values: &[WaterLevel]) -> Vec<u8> {
+    fn encode(values: &[LiquidLevel]) -> Vec<u8> {
         values
             .iter()
             .flat_map(|value| value.0.to_be_bytes())
             .collect()
     }
 
-    /// Between the wet points beside it, evenly; dry where none is wet. Water spreads no further
+    /// Between the wet points beside it, evenly; dry where none is wet. Liquid spreads no further
     /// than the ground lets it lie, so a surface carried on past its shore is never seen.
-    fn made(parents: &[[WaterLevel; 4]; 4], at: MadePoint, _relief: Relief) -> WaterLevel {
+    fn made(parents: &[[LiquidLevel; 4]; 4], at: MadePoint, _relief: Relief) -> LiquidLevel {
         let (last_x, last_y) = (if at.on_x() { 1 } else { 2 }, if at.on_y() { 1 } else { 2 });
         let (mut sum, mut wet) = (0i64, 0i64);
         for row in &parents[1..=last_y] {
@@ -290,21 +290,21 @@ impl Value for WaterLevel {
             }
         }
         if wet == 0 {
-            WaterLevel::DRY
+            LiquidLevel::DRY
         } else {
-            WaterLevel((sum / wet) as i32)
+            LiquidLevel((sum / wet) as i32)
         }
     }
 
-    fn over(children: [WaterLevel; 4]) -> WaterLevel {
+    fn over(children: [LiquidLevel; 4]) -> LiquidLevel {
         children[0]
     }
 
-    /// Dry: water a finer level says stays on the ground it is said on. A coarser level holds it
+    /// Dry: liquid a finer level says stays on the ground it is said on. A coarser level holds it
     /// only where its own points fall, a brook as readily as a lake, and ground made beside it
-    /// from that would lie under a sheet of that water as wide as those points lie apart.
-    fn lent(self) -> WaterLevel {
-        WaterLevel::DRY
+    /// from that would lie under a sheet of that liquid as wide as those points lie apart.
+    fn lent(self) -> LiquidLevel {
+        LiquidLevel::DRY
     }
 
     fn within(self, relief: Relief) -> bool {

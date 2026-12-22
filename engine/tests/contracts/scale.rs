@@ -321,7 +321,8 @@ fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_cam
         let field = area::shared(sim.content(), sim.id::<area::AreaDef>("field")).clone();
         sim.world.insert_resource(GroundHeights {
             heights: field.heights.clone(),
-            water: field.water.clone(),
+            liquid: field.liquid.clone(),
+            stood: field.stood_on.clone(),
             bounds: field.size.bounds(),
         });
         sim.add((held_ground::hold_ground_around_me, claims::reach_pointer));
@@ -349,13 +350,13 @@ fn pointing_asks_the_ground_only_where_the_character_may_act_however_far_the_cam
             )
         };
         let walk = match walk {
-            ClickClaim::Walk(spot) => Some(from_scene(spot)),
+            ClickClaim::Walk { at, .. } => Some(from_scene(at)),
             _ => None,
         };
         let found = (near.ground.map(from_scene), walk);
         let past = (
             beyond.ground,
-            matches!(nothing, ClickClaim::Walk(_)),
+            matches!(nothing, ClickClaim::Walk { .. }),
             unread,
             field.heights.held().blocks - asked,
         );

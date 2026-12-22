@@ -437,9 +437,18 @@ impl ShownProp {
     /// thins it by, how crowded it stands in the next 8 ([`lod::crowd_code`]), and bits drawn
     /// from where it stands in the lowest.
     pub fn seed(&self) -> u32 {
-        let share = ((self.share * SEED_SHARES) as u32).min(SEED_SHARES as u32 - 1);
-        share << 16 | lod::crowd_code(self.crowd) << 8 | seed_at(self.placed.at) & 0xff
+        seed_of(self.share, self.crowd, self.placed.at)
     }
+}
+
+/// The seed of a thing standing at `at` by itself, as the GPU holds a prop's.
+pub fn seed_standing_at(at: Pos<Meters>) -> u32 {
+    seed_of(share_at(at), 0.0, at)
+}
+
+fn seed_of(share: f64, crowd: f64, at: Pos<Meters>) -> u32 {
+    let share = ((share * SEED_SHARES) as u32).min(SEED_SHARES as u32 - 1);
+    share << 16 | lod::crowd_code(crowd) << 8 | seed_at(at) & 0xff
 }
 
 /// How an area's props stand as nodes hold them, their models as large as `extents` says.
@@ -484,14 +493,15 @@ impl<'a> Crowds<'a> {
     pub fn sourced(&self, source: u32, placed: PropPlacement) -> ShownProp {
         let share = share_at(placed.at);
         let crowd = match self.filed.module(source) {
-            AreaModule::Scatter(scatter) => {
+            AreaModule::Strewn(strewn) => {
+                let mix = &strewn.mix;
                 let extents = self.strewn[source as usize].get_or_init(|| {
-                    (scatter.props.iter())
+                    (mix.props.iter())
                         .map(|&prop| self.extent_of(prop))
                         .collect()
                 });
                 let shows = shown_as(&placed, share, self.extent_of(placed.prop));
-                f64::from(scatter.per_square_meter) * strewn_shown(extents, scatter.scale, shows)
+                f64::from(mix.per_square_meter) * strewn_shown(extents, mix.scale, shows)
             }
             _ => 0.0,
         };
@@ -596,10 +606,10 @@ pub fn node_props(
             spacing,
             |module| match module {
                 AreaModule::Prop(_) => Some(thinning.least_placed()),
-                AreaModule::Scatter(scatter) => thinning.least(
-                    f64::from(scatter.per_square_meter),
-                    &extents_of(&scatter.props),
-                    scatter.scale,
+                AreaModule::Strewn(strewn) => thinning.least(
+                    f64::from(strewn.mix.per_square_meter),
+                    &extents_of(&strewn.mix.props),
+                    strewn.mix.scale,
                 ),
                 _ => None,
             },
@@ -634,7 +644,7 @@ pub fn node_props(
             area.stands
                 .props_shown_in(
                     &paint,
-                    &area.scatter_clearing,
+                    &area.strew_clearing,
                     (ground, node.bounds(ground)),
                     spacing,
                     &stands,

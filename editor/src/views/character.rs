@@ -165,7 +165,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         reader: &reader,
         key,
     };
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(CharacterSnapshot::TABLE);
     let section = editor.views.character.section;
     let characters = reader.paths_of::<CharacterSnapshot>().to_vec();
@@ -903,7 +903,7 @@ fn start(
         ui.horizontal(|ui| {
             if controls::marked(ui, Mark::Pin, "Pick on the map").clicked() {
                 if at_spawn && let Some(area) = sheet.reader.id_of::<AreaDef>(&area_key) {
-                    character.start = CharacterStart::At(Place { area, at });
+                    character.start = CharacterStart::At(Place::ground(area, at));
                     changed = FormChange::at(path);
                 }
                 *pick = Some(PlacePick {
@@ -1400,10 +1400,7 @@ fn apply_moment(
         let beside = there
             .walk()
             .nearest_where(home.at, spacing, |at| at.distance(home.at) >= spacing)?;
-        Some(Place {
-            area: sheet.now(content, home.area)?,
-            at: beside,
-        })
+        Some(Place::ground(sheet.now(content, home.area)?, beside))
     });
     match &moment {
         Moment::JustOffered => set_standing(character, quest, QuestStanding::NotTaken),

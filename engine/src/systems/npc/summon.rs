@@ -14,6 +14,7 @@ use crate::core::script::{EffectCall, EffectLook, Expr, Reach, ReachDef, RunnerK
 use crate::core::script::{Fill, VariableType};
 use crate::core::text::LineText;
 use crate::core::units::Meters;
+use crate::core::units::StoreyPos;
 use crate::systems::WorldArea;
 use crate::systems::aim as effects;
 use crate::systems::area::spawnable::SpawnedObject;
@@ -21,7 +22,7 @@ use crate::systems::area::{self, AreaTag, object};
 use crate::systems::area::{AreaId, Place};
 use crate::systems::combat::Attitude;
 use crate::systems::messages;
-use crate::systems::movement::{self, position};
+use crate::systems::movement::{self, standing};
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::{ClientId, PlayedBy};
@@ -161,9 +162,9 @@ impl EffectDef for SpawnNpcs {
                 Around::Place(_) => None,
             };
             let around = match (near, beside) {
-                (Around::Place(place), _) => Some((place.at, place.area)),
+                (Around::Place(place), _) => Some((place.stands(), place.area)),
                 (_, Some(beside)) => {
-                    position(world, beside).zip(world.get::<AreaTag>(beside).map(|tag| tag.area))
+                    standing(world, beside).zip(world.get::<AreaTag>(beside).map(|tag| tag.area))
                 }
                 _ => None,
             };
@@ -229,7 +230,7 @@ pub fn summon(
     with: Option<Entity>,
 ) -> Vec<Entity> {
     let (Some(at), Some(tag)) = (
-        position(world, beside),
+        standing(world, beside),
         world.get::<AreaTag>(beside).cloned(),
     ) else {
         return Vec::new();
@@ -245,7 +246,7 @@ fn summon_around(
     npc: NpcId,
     count: u32,
     spread: Meters,
-    at: Pos<Meters>,
+    at: StoreyPos,
     area: AreaId,
     only_for: Option<ClientId>,
     with: Option<Entity>,
@@ -257,13 +258,10 @@ fn summon_around(
     let region = area::load(&content, area);
     let pack = super::next_pack(world);
     let mut spawned = Vec::with_capacity(count as usize);
+    let field = region.walk_on(at.storey, false);
     for index in 0..count {
-        let spot = movement::place_beside(
-            world,
-            area,
-            &region.walk(),
-            ring(region, at, spread, index, count),
-        );
+        let near = StoreyPos::new(ring(&field, at.pos, spread, index, count), at.storey);
+        let spot = StoreyPos::new(movement::place_beside(world, area, &field, near), at.storey);
         let summon = super::spawn(world, npc, spot, area, Some(pack));
         world
             .entity_mut(summon)
@@ -293,7 +291,7 @@ pub fn dismiss(world: &mut World, summons: &mut QueryState<(Entity, &'static Sum
 }
 
 fn ring(
-    region: &area::Area,
+    field: &area::AreaWalk,
     at: Pos<Meters>,
     spread: Meters,
     index: u32,
@@ -301,7 +299,7 @@ fn ring(
 ) -> Pos<Meters> {
     let angle = std::f64::consts::TAU * f64::from(index) / f64::from(count);
     let spot = at + Offset::new(angle.cos() * spread.0, angle.sin() * spread.0);
-    region.walk().nearest(spot).unwrap_or(at)
+    field.nearest(spot).unwrap_or(at)
 }
 
 /// Where spawned npcs appear around, as the script names it.

@@ -13,9 +13,12 @@ const WOOD_FROM: f64 = 256.0;
 const PER_SQUARE_METER: f64 = 0.01;
 const ROCK: Pos<Meters> = Pos::new(380.0, 120.0);
 const ROCK_RADIUS: f64 = 6.0;
+/// A track through the wood, laid in the wood's own terrain.
+const TRACK: (Pos<Meters>, Pos<Meters>) = (Pos::new(300.0, 200.0), Pos::new(480.0, 200.0));
+const TRACK_WIDTH: f64 = 4.0;
 
 #[test]
-fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_it_says_alike_every_time_clear_of_placed_props_and_the_walk_goes_round_them()
+fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_it_says_alike_every_time_clear_of_placed_props_ways_and_skips_and_the_walk_goes_round_them()
  {
     let content = woodland().load_to_play();
     let id = content
@@ -25,7 +28,7 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
     let bounds = wood.size.bounds();
     let grown = |area: &area::Area| -> Vec<PropPlacement> {
         area.stands
-            .props_within(area.laid(), &area.scatter_clearing, bounds, bounds)
+            .props_within(area.laid(), &area.strew_clearing, bounds, bounds)
     };
     let trees = grown(wood);
 
@@ -47,6 +50,13 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
             .all(|tree| tree.at.distance_to(ROCK) > ROCK_RADIUS),
         "none where a placed prop stands"
     );
+    assert!(
+        trees.iter().all(|tree| {
+            !(TRACK.0.x..=TRACK.1.x).contains(&tree.at.x)
+                || (tree.at.y - TRACK.0.y).abs() > TRACK_WIDTH / 2.0
+        }),
+        "none on a way, whatever terrain it lays"
+    );
 
     let again = woodland().load_to_play();
     let id_again = again
@@ -65,6 +75,28 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
     assert!(
         !wood.walk().walkable(tree.at),
         "nobody walks through a tree it grows"
+    );
+
+    let skipped = woodland()
+        .edit("area", "wood", |wood| {
+            wood["skips"] = json!([{
+                "at": { "x": tree.at.x + 0.5, "y": tree.at.y },
+                "piece": "stand",
+            }]);
+        })
+        .load_to_play();
+    let id_skipped = skipped
+        .by_path::<AreaDef>(&path("area", "wood"))
+        .expect("the wood");
+    let thinned = area::load(&skipped, id_skipped);
+    let left = grown(thinned);
+    assert!(
+        !left.contains(tree) && left.len() == trees.len() - 1,
+        "a skip of the area's leaves out the one tree nearest it, and no other"
+    );
+    assert!(
+        thinned.walk().walkable(tree.at),
+        "and nobody bumps into the tree left out"
     );
 }
 
@@ -85,7 +117,7 @@ fn a_wood_sown_thick_grows_spaced_apart_in_groves_with_bushes_in_its_glades_and_
     let bounds = copse.size.bounds();
     let grown = copse
         .stands
-        .props_within(copse.laid(), &copse.scatter_clearing, bounds, bounds);
+        .props_within(copse.laid(), &copse.strew_clearing, bounds, bounds);
     let of = |prop: &str| -> Vec<&PropPlacement> {
         grown
             .iter()
@@ -227,7 +259,7 @@ fn a_stand_grows_in_clumps_of_its_own_and_one_of_the_same_clumps_lies_round_it()
     let bounds = copse.size.bounds();
     let grown = copse
         .stands
-        .props_within(copse.laid(), &copse.scatter_clearing, bounds, bounds);
+        .props_within(copse.laid(), &copse.strew_clearing, bounds, bounds);
     let of = |prop: &str| -> Vec<&PropPlacement> {
         grown
             .iter()
@@ -425,14 +457,35 @@ fn woodland() -> Game {
                 }],
             }),
         )
+        .row(
+            "way",
+            "track",
+            json!({
+                "name": "Track",
+                "width": TRACK_WIDTH,
+                "terrain": path("terrain", "woodland"),
+                "steepest": 8.0,
+                "shoulder": 1.0,
+            }),
+        )
         .area(
             "wood",
             &Map::open(WIDE as usize, DEEP as usize),
-            json!([{
-                "type": "prop",
-                "prop": path("prop", "rock"),
-                "at": { "x": ROCK.x, "y": ROCK.y },
-            }]),
+            json!([
+                {
+                    "type": "prop",
+                    "prop": path("prop", "rock"),
+                    "at": { "x": ROCK.x, "y": ROCK.y },
+                },
+                {
+                    "type": "way",
+                    "way": path("way", "track"),
+                    "points": [
+                        { "x": TRACK.0.x, "y": TRACK.0.y },
+                        { "x": TRACK.1.x, "y": TRACK.1.y },
+                    ],
+                },
+            ]),
         )
         .edit("area", "wood", |row| {
             row["terrains"] = json!([

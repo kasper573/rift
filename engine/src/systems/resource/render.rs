@@ -113,8 +113,8 @@ fn dress(
     ));
 }
 
-/// Stands every resource where it is: on the ground, or on the water's surface for one that
-/// lies on water, which is where its plate and the pointer find it too.
+/// Stands every resource where it is: on the ground, or on the liquid's surface for one that
+/// lies on liquid, which is where its plate and the pointer find it too.
 fn stand(world: &mut World) {
     let origin = *world.resource::<RenderOrigin>();
     let standing: Vec<(Entity, Pos<Meters>, bool)> = world

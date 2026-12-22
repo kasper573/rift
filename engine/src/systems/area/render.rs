@@ -4,11 +4,14 @@
 use std::sync::Arc;
 
 use bevy::camera::visibility::RenderLayers;
+use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
-use super::scenery::{self, Eyes, Scenery, SceneryPlugin, ShowsProp, Sight, SkyEffects};
+use super::scenery::{
+    self, Eyes, IndoorLight, Scenery, SceneryPlugin, ShowsProp, Sight, SkyEffects,
+};
 use super::shown_weather::ShownWeather;
 use super::{AreaId, AreaObject, AreaTag, PropDef, PropId, character_select};
 use crate::core::content::Content;
@@ -20,21 +23,23 @@ use crate::core::render::video::VideoPreferences;
 use crate::core::render::world::clouds::{CloudCover, shadow_span};
 use crate::core::render::world::sky::{Daylight, SkyAir, SkyLights};
 use crate::core::render::{CameraFraming, CameraRig, Look, camera};
-use crate::core::render::{GroundHeights, RenderOrigin, WorldCamera, ground_height};
+use crate::core::render::{GroundHeights, RenderOrigin, ShownStoreys, WorldCamera, ground_height};
 use crate::core::stage::{SkyLampLight, StageSkyLight};
 use crate::core::timeline;
+use crate::core::units::StoreyPos;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::render::SiteExtent;
 use crate::core::vfx::standing::StandingVfx;
 use crate::core::work::{Work, WorkKind, WorkStep};
-use crate::systems::actor::Hitbox;
 use crate::systems::actor::plate::{self, PlateLabel};
+use crate::systems::actor::{Actor, Hitbox};
 use crate::systems::area::rain::FallHeard;
 use crate::systems::area::sky::{self, Sky};
+use crate::systems::liquid::ripples::RippleSpot;
+use crate::systems::liquid::shown::ShownLiquids;
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session::MyCharacter;
 use crate::systems::screen::{self, ClientScreen};
-use crate::systems::water::ripples::RippleSpot;
 
 /// The top tiles of an area's grounds read before it is shown.
 pub static READING_TOPS: WorkKind = WorkKind::new("Reading the area", WorkStep::Loading);
@@ -56,6 +61,7 @@ impl Plugin for AreaRenderPlugin {
                     super::weather::tell_time.run_if(resource_exists::<Content>),
                     show_area,
                     follow_view,
+                    swing_doors,
                     follow_daylight,
                     place_objects,
                     play_prop_effects,
@@ -69,7 +75,8 @@ impl Plugin for AreaRenderPlugin {
     }
 }
 
-/// The area the view is set up for, its scenery and the hour its sun was last turned to.
+/// The area the view is set up for, its scenery, the hour its sun was last turned to and the
+/// frame it was set up on.
 #[derive(Resource, Default)]
 struct ShownArea(Option<Standing>);
 
@@ -77,6 +84,7 @@ struct Standing {
     area: AreaId,
     scenery: Scenery,
     shone: Option<Daylight>,
+    since: u32,
 }
 
 /// The area whose scenery stands in the view.
@@ -85,6 +93,19 @@ pub fn shown(world: &World) -> Option<AreaId> {
         .resource::<ShownArea>()
         .0
         .as_ref()
+        .map(|standing| standing.area)
+}
+
+/// The area whose scenery stands in the view once a frame that showed it has ended: the work
+/// under way is tallied as a frame ends, so only from then does the tally hold what showing the
+/// area set going, and a view waiting on that work can tell it is done.
+pub fn shown_and_tallied(world: &World) -> Option<AreaId> {
+    let frame = world.resource::<FrameCount>().0;
+    world
+        .resource::<ShownArea>()
+        .0
+        .as_ref()
+        .filter(|standing| frame > standing.since)
         .map(|standing| standing.area)
 }
 
@@ -146,19 +167,23 @@ fn show_area(world: &mut World) {
     let area = super::shared(&content, area_id).clone();
     world.insert_resource(GroundHeights {
         heights: area.heights.clone(),
-        water: area.water.clone(),
+        liquid: area.liquid.clone(),
+        stood: area.stood_on.clone(),
         bounds: area.size.bounds(),
     });
+    world.insert_resource(ShownLiquids::of(&content, &area));
     world.insert_resource(scenery::grade(&area.lighting));
     let (weather, _, cover) = weather(world, area_id, &area);
     world.insert_resource(scenery::shown_weather(&area.climate, &weather, 0.0));
     let stood = timeline::time("area: scenery spawned", || {
         scenery::spawn(world, &content, &area, RenderLayers::default())
     });
+    let since = world.resource::<FrameCount>().0;
     world.resource_mut::<ShownArea>().0 = Some(Standing {
         area: area_id,
         scenery: stood,
         shone: None,
+        since,
     });
     light_area(world, area_id, &area, (&weather, &cover), weather.wind);
 }
@@ -232,6 +257,20 @@ fn follow_view(world: &mut World) {
     scenery::view_from(world, stood, sight);
 }
 
+/// Tells the shown scenery where every body stands, so its doors swing out of their way.
+fn swing_doors(world: &mut World, bodies: &mut QueryState<&RenderPosition, With<Actor>>) {
+    let Some(stood) = world
+        .resource::<ShownArea>()
+        .0
+        .as_ref()
+        .map(|standing| standing.scenery)
+    else {
+        return;
+    };
+    let bodies: Vec<StoreyPos> = bodies.iter(world).map(RenderPosition::stands).collect();
+    scenery::bodies_stand(world, stood, &bodies);
+}
+
 /// How much wider and higher than the camera's view the scenery takes its view to be: a camera
 /// easing into place, or nudged, shows nothing of the far field its view left out.
 const VIEW_SPARE: f32 = 1.25;
@@ -268,6 +307,7 @@ fn follow_daylight(world: &mut World) {
         },
     );
     sky::answer(world);
+    come_indoors(world, &area);
     let flash = light_area(world, area_id, &area, (&weather, &cover), prevailing);
     let shown = scenery::shown_weather(&area.climate, &weather, flash);
     match world.get_resource_mut::<ShownWeather>() {
@@ -276,6 +316,29 @@ fn follow_daylight(world: &mut World) {
         }
         None => world.insert_resource(shown),
     }
+}
+
+/// Brings the view a step nearer the light inside the building its viewer stands in, where its
+/// style names one, or back to `area`'s own under the open sky, as fast as the building's top
+/// lifts off.
+fn come_indoors(world: &mut World, area: &super::Area) {
+    let content = world.resource::<Content>();
+    let inside = world
+        .resource::<ShownStoreys>()
+        .inside
+        .and_then(|inside| area.building(inside.building))
+        .and_then(|building| building.style.get(content).indoors.lighting)
+        .map(|lighting| lighting.get(content));
+    let fades = world.resource::<Look>().clearing.fades;
+    let step = world.resource::<Time>().delta_secs() / fades.0.max(f32::EPSILON);
+    let light = world
+        .get_resource::<IndoorLight>()
+        .copied()
+        .unwrap_or_default()
+        .nearer(inside, step);
+    let (_, grade) = light.over(&area.lighting);
+    world.insert_resource(light);
+    world.insert_resource(scenery::tint(grade));
 }
 
 /// Lights the shown scenery of `area` under `weather`, its clouds covering the ground as `cover`
@@ -432,7 +495,7 @@ fn place_objects(world: &mut World) {
 struct EffectsSought;
 
 /// Has every model newly shown play the vfx of the prop it is the model of, and send its
-/// ripples over the water, wherever it is shown: as an object's look, lying on the ground or
+/// ripples over the liquid, wherever it is shown: as an object's look, lying on the ground or
 /// held in a hand. A model no one gave an extent takes that of its mesh.
 fn play_prop_effects(world: &mut World) {
     let content = world.resource::<Content>().clone();
@@ -467,6 +530,7 @@ fn leave_area(world: &mut World) {
 }
 
 fn tear_down(world: &mut World) {
+    world.remove_resource::<IndoorLight>();
     if let Some(standing) = world.resource_mut::<ShownArea>().0.take() {
         scenery::despawn(world, standing.scenery);
     }

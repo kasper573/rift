@@ -4,7 +4,7 @@ use std::io::{BufWriter, Write};
 use std::mem;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 use ui::egui;
 use ui::words;
@@ -72,6 +72,29 @@ pub struct EditorLaunch {
     pub probe: Option<SocketAddr>,
 }
 
+impl EditorLaunch {
+    /// The editor as launched, counting its work into `work` and already opening the folder it
+    /// was launched on. Made before the app that draws it is built, the folder loads while the
+    /// window comes up.
+    pub fn editor(&self, work: Work) -> Editor {
+        let user = match &self.user {
+            Some(root) => UserFolder::at(root.clone()),
+            None => UserFolder::locate(),
+        };
+        let settings = user.load_settings();
+        user.profile()
+            .install_derived(engine::systems::launch::LOCAL_DERIVED_MOST);
+        let mut editor = Editor::new(user, settings, work);
+        editor.scene = self.scene.clone();
+        if let Some(folder) = &self.folder {
+            editor.open_folder(folder);
+        }
+        editor
+    }
+}
+
+/// Draws the [`Editor`] the app holds, which counts its work into the app's [`Work`]: both are
+/// in the app before the plugin is added, as [`EditorLaunch::editor`] makes the editor.
 pub struct EditorPlugin {
     pub launch: EditorLaunch,
 }
@@ -79,20 +102,8 @@ pub struct EditorPlugin {
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
         WorkPlugin::ensure(app);
-        let user = match &self.launch.user {
-            Some(root) => UserFolder::at(root.clone()),
-            None => UserFolder::locate(),
-        };
-        let settings = user.load_settings();
-        user.profile()
-            .install_derived(engine::systems::launch::LOCAL_DERIVED_MOST);
-        app.insert_resource(user.profile());
-        let work = app.world().resource::<Work>().clone();
-        let mut editor = Editor::new(user, settings, work);
-        editor.scene = self.launch.scene.clone();
-        if let Some(folder) = &self.launch.folder {
-            editor.open_folder(folder);
-        }
+        let profile = app.world().resource::<Editor>().user.profile();
+        app.insert_resource(profile);
         if let Some(log) = self
             .launch
             .frame_log
@@ -118,7 +129,6 @@ impl Plugin for EditorPlugin {
             .resource_mut::<MainScheduleOrder>()
             .insert_after(Update, Background);
         app.add_plugins((EguiPlugin::default(), FrameCountPlugin))
-            .insert_resource(editor)
             .init_resource::<crate::thumbs::ReadThumbnails>()
             .add_observer(crate::thumbs::took)
             .add_systems(Startup, setup_camera)
@@ -264,11 +274,18 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
 /// The extension a scene's picture is written under before it is moved into place.
 const WRITING: &str = "writing";
 
-/// How the scenery of the views stands: stood once no work a view waits on is under way.
+/// How the scenery of the views stands: stood once every view drawn shows all its sight does and
+/// no work a view waits on is under way. A view just opened has set no work going yet.
 pub fn scenery_of(world: &World) -> EditorScenery {
+    let shown_whole = world
+        .resource::<Editor>()
+        .views
+        .area
+        .viewports
+        .show_whole(world);
     if scenery::sceneries(world) == 0 {
         EditorScenery::None
-    } else if world.resource::<WorkUnderWay>().awaited() {
+    } else if !shown_whole || world.resource::<WorkUnderWay>().awaited() {
         EditorScenery::Standing
     } else {
         EditorScenery::Stood
@@ -348,13 +365,14 @@ fn theme_context(mut contexts: Query<&mut EguiContext, Added<PrimaryEguiContext>
 pub struct Editor {
     pub user: UserFolder,
     pub settings: EditorSettings,
-    pub shapes: Arc<SchemaShapes>,
+    pub shapes: &'static LazyLock<SchemaShapes>,
     pub project: Option<Project>,
     pub lock: Option<ProjectLock>,
     pub watcher: Option<FolderWatcher>,
     pub journal: Option<RecoveryJournal>,
     pub dock: DockState<EditorTab>,
     pub bottom_tab: BottomTab,
+    pub left_tab: LeftTab,
     pub content_tree: crate::content_tree::ContentTree,
     pub status: StatusBar,
     pub last_refusal: Option<EditRefusal>,
@@ -391,8 +409,7 @@ pub enum BottomTab {
     #[default]
     History,
     Output,
-    Palette,
-    Blueprints,
+    Catalogue,
     #[strum(serialize = "May do")]
     MayDo,
     #[strum(serialize = "Used by")]
@@ -405,6 +422,21 @@ pub enum BottomTab {
 }
 
 impl BottomTab {
+    pub fn title(self) -> &'static str {
+        self.into()
+    }
+}
+
+/// What the left panel shows: the game's content, or the scene of the area or blueprint in
+/// front.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, IntoStaticStr)]
+pub enum LeftTab {
+    #[default]
+    Content,
+    Scene,
+}
+
+impl LeftTab {
     pub fn title(self) -> &'static str {
         self.into()
     }
@@ -450,6 +482,7 @@ impl Editor {
             journal: None,
             dock: DockState::new(Vec::new()),
             bottom_tab: BottomTab::default(),
+            left_tab: LeftTab::default(),
             content_tree: Default::default(),
             status: StatusBar::default(),
             last_refusal: None,
@@ -521,7 +554,7 @@ impl Editor {
     /// journal, the editor waiting for it.
     pub fn open_now(&mut self, folder: &Path, recovered: Vec<RecoveryJournalFile>) {
         self.close_project();
-        let (root, shapes, work) = (folder.to_path_buf(), self.shapes.clone(), self.work.clone());
+        let (root, shapes, work) = (folder.to_path_buf(), self.shapes, self.work.clone());
         let folder = folder.to_path_buf();
         self.start.opening = Some(folder.clone());
         self.run_busy(
@@ -907,6 +940,10 @@ impl Editor {
     /// Puts the tabs asked for since the dock was last drawn in it, in the order they were asked.
     pub fn place_tabs(&mut self) {
         for (tab, opening) in mem::take(&mut self.open_tabs) {
+            if matches!(tab, EditorTab::Area { .. } | EditorTab::Blueprint { .. }) {
+                self.bottom_tab = BottomTab::Catalogue;
+                self.left_tab = LeftTab::Scene;
+            }
             tabs::place(&mut self.dock, &mut self.preview, tab, opening);
         }
     }
@@ -1053,6 +1090,20 @@ impl Editor {
     pub fn thumb(&mut self, ctx: &egui::Context, path: &str) -> Option<Thumbnail> {
         let project = self.project.as_ref()?;
         self.form.thumbnails.image(ctx, &project.files, path)
+    }
+
+    /// The picture at `path`, decoded while one of the frame's `decodes` is left: none until
+    /// then, with a frame asked for to decode it in.
+    pub(crate) fn thumb_within(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        decodes: &mut u32,
+    ) -> Option<Thumbnail> {
+        let project = self.project.as_ref()?;
+        self.form
+            .thumbnails
+            .image_within(ctx, &project.files, path, decodes)
     }
 
     pub(crate) fn thumb_icon(&mut self, ctx: &egui::Context, path: &str) -> Option<Thumbnail> {
@@ -1240,10 +1291,11 @@ fn editor_ui(world: &mut World) {
     let Some(ctx) = primary_context(world) else {
         return;
     };
-    let stage_asked = world
+    let (stage_asked, spots) = world
         .get_resource::<crate::probe::Probed>()
-        .is_some_and(|probed| probed.stage_asked);
-    shown::begin(&ctx, stage_asked);
+        .map(|probed| (probed.stage_asked, probed.spots.clone()))
+        .unwrap_or_default();
+    shown::begin(&ctx, stage_asked, spots);
     let (ui_ms, tab, camera) = world.resource_scope(|world, mut editor: Mut<Editor>| {
         let started = Instant::now();
         editor.under_way = world.resource::<WorkUnderWay>().clone();
@@ -1311,6 +1363,7 @@ fn background(world: &mut World) {
             editor.tick_journal();
         }
         play::poll(&mut editor);
+        views::area::land::poll(&mut editor);
         views::sync(&mut editor, world);
     });
 }

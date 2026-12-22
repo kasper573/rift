@@ -23,6 +23,7 @@ use crate::core::render::world::gpu::impostor::{ImpostorStore, PlanAsked};
 use crate::core::render::world::gpu::kind::KindSeenFromAbove;
 use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::area::prop::PropId;
+use crate::systems::build;
 
 /// What props look like from above, read back from an earlier run.
 pub static READING: WorkKind = WorkKind::new("Reading prop kinds", WorkStep::Loading);
@@ -144,7 +145,11 @@ impl PropKinds {
                 def.model.path(),
             );
             if let Some(mut models) = world.get_resource_mut::<PropModels>() {
-                models.want(&model, def.carvable);
+                models.want(
+                    &model,
+                    build::cut_ever(&asked.content, asked.prop),
+                    instances::leaf_of(def),
+                );
             }
             self.working.push((asked, model));
         }

@@ -18,10 +18,11 @@ use crate::core::render::world::gpu::draw::{GROUND_LIT_SHADER, ground_lit_shader
 use crate::core::render::world::sky::Daylight;
 use crate::core::render::{CameraRig, GroundHeights, RenderOrigin};
 use crate::core::vfx::board::{BOARD_WIDTH, ShaderBoardPlugin, ShaderBoardWrites};
+use crate::systems::liquid;
+use crate::systems::liquid::ripples::{RippleField, RippleSource, RipplesPlugin};
 use crate::systems::mount::render::{Stalled, Steed};
 use crate::systems::movement::Position;
 use crate::systems::visibility::Concealed;
-use crate::systems::water::ripples::{RippleField, RippleSource, RipplesPlugin};
 
 /// Lays the weather the world's shaders read on the board they read it from, and the materials
 /// the sky and the rain are drawn with.
@@ -46,7 +47,7 @@ impl Plugin for ShownWeatherPlugin {
                 .chain()
                 .after(bevy::transform::TransformSystems::Propagate),
         )
-        .add_plugins(RipplesPlugin);
+        .add_plugins((RipplesPlugin, liquid::hiss::plugin));
         let _ = app.world_mut().resource_mut::<Assets<Shader>>().insert(
             GROUND_LIT_SHADER.id(),
             ground_lit_shader(&stages::weather_helpers()),
@@ -67,7 +68,7 @@ pub struct ShownWeather {
     pub rain: f32,
     pub flash: f32,
     pub snow_cover: Vec3,
-    /// How its rain breaks the water it strikes, none where it leaves the water as it is.
+    /// How its rain breaks the liquid it strikes, none where it leaves the liquid as it is.
     pub ripples: Option<RippleSource>,
 }
 
@@ -87,7 +88,7 @@ pub struct Treading(pub Vec<TreadingBody>);
 
 /// A body as it treads: the ground point it stands on (x east, y south), how far from it its
 /// limbs reach over the ground, its lowest limbs where its joints hold them, at most
-/// [`LIMBS_PER_TREAD`], the level of the water it stands or floats in, none on dry ground, and
+/// [`LIMBS_PER_TREAD`], the level of the liquid it stands or floats in, none on dry ground, and
 /// the count of the times it was put where it is rather than moved there.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TreadingBody {
@@ -95,7 +96,7 @@ pub struct TreadingBody {
     pub ground: Vec2,
     pub reach: f32,
     pub limbs: Vec<TreadingLimb>,
-    pub water: Option<f32>,
+    pub liquid: Option<f32>,
     pub put: Option<Jumps>,
 }
 
@@ -109,7 +110,7 @@ pub struct TreadingLimb {
     pub tail_girth: f32,
 }
 
-/// A body that may tread the ground: where it stands, its skeleton, and the water it floats on.
+/// A body that may tread the ground: where it stands, its skeleton, and the liquid it floats on.
 type Treader = (
     Entity,
     &'static GlobalTransform,
@@ -132,7 +133,7 @@ pub(crate) struct TreadSources<'w, 's> {
 
 /// Every frame, tells which bodies tread nearest the camera's subject, each as its skeleton
 /// holds its limbs: as they stand this frame, once every body is placed and posed, so a body
-/// taken away or put elsewhere this frame breaks the water no longer where it stood.
+/// taken away or put elsewhere this frame breaks the liquid no longer where it stood.
 pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
     let TreadSources {
         rig,
@@ -172,10 +173,10 @@ pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
                 ground: stands.xz(),
                 reach: reach(stands.xz(), &limbs),
                 limbs,
-                water: afloat.map(|afloat| afloat.level.0 as f32).or_else(|| {
+                liquid: afloat.map(|afloat| afloat.level.0 as f32).or_else(|| {
                     let ground = ground.as_ref()?;
                     let surface = ground
-                        .water
+                        .liquid
                         .surface_over(&ground.heights, origin.ground_pos(stands));
                     surface.map(|surface| surface.0 as f32)
                 }),
@@ -186,7 +187,7 @@ pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
 }
 
 /// What the weather is made of: the moment, the shown area's weather, its rain and daylight, who
-/// treads the ground and what lies on it, and where the field of the water's ripples lies.
+/// treads the ground and what lies on it, and where the field of the liquid's ripples lies.
 #[derive(SystemParam)]
 pub(crate) struct WeatherSources<'w, 's> {
     time: Res<'w, Time>,
@@ -347,7 +348,7 @@ pub const LIMBS_PER_TREAD: usize = 32;
 /// strength, how far its gusts have travelled over the ground on it, how far through its day the
 /// game is, how clouded the sky, how much water the cloud holds, how hard it rains under the
 /// wettest and how brightly lightning lights the world, the bodies treading through, and the
-/// ground point of the north-west corner of the field of the water's ripples.
+/// ground point of the north-west corner of the field of the liquid's ripples.
 #[derive(Clone, Debug, PartialEq)]
 struct WeatherBoard {
     wind: Vec2,
@@ -389,7 +390,7 @@ impl Default for WeatherBoard {
     }
 }
 
-/// The texel that tells where the field of the water's ripples lies.
+/// The texel that tells where the field of the liquid's ripples lies.
 pub const RIPPLE_WINDOW: usize = 7;
 /// The texel that tells the color snow lying on the ground covers it in.
 const SNOW_COVER: usize = RIPPLE_WINDOW + 1;
@@ -426,7 +427,7 @@ impl WeatherBoard {
     /// not held; the wettest ground and the hardest rain over the field in the sixth, so a shader
     /// skips reading the field where it lies dry, and how far the rain leans as it falls; how far
     /// the gusts have travelled in the seventh, and the most snow lying and the hardest snowfall
-    /// over the field; where the field of the water's ripples lies in the eighth, as the rain
+    /// over the field; where the field of the liquid's ripples lies in the eighth, as the rain
     /// field's is told; the color of the snow lying in the ninth; then a texel a tread, its ground
     /// point, its reach and its count of limbs, and after every tread's, [`LIMBS_PER_TREAD`]
     /// places of two texels for each tread's limbs, a bone's start and girth, then its end and

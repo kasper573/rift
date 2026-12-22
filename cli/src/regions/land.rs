@@ -1,9 +1,10 @@
 //! What the ground of a drawn region is like, told beside it so a designer or an agent names it
-//! by its land: how much of it is water, how high and how broken its ground lies, and how warm
+//! by its land: how much of it is liquid, how high and how broken its ground lies, and how warm
 //! and wet its air is.
 
 use std::fmt;
 
+use engine::core::ground::Air;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
@@ -12,7 +13,7 @@ use geo::{Area as _, Contains, Coord, LineString, Point, Polygon};
 /// The ground of a region, as samples laid evenly over it find it.
 pub struct Ground {
     square_km: f64,
-    water: f64,
+    liquid: f64,
     /// The dry ground's heights at its tenth, half and ninetieth share from the lowest.
     heights: Option<[f64; 3]>,
     warmth: Option<f64>,
@@ -20,7 +21,7 @@ pub struct Ground {
 }
 
 impl Ground {
-    pub fn of(area: &AreaDef, border: &[Pos<Meters>]) -> Ground {
+    pub fn of(area: &AreaDef, air: Option<Air>, border: &[Pos<Meters>]) -> Ground {
         let ring: Vec<Coord<f64>> = border.iter().map(|at| Coord { x: at.x, y: at.y }).collect();
         let polygon = Polygon::new(LineString::new(ring), Vec::new());
         let (mut min, mut max): (Pos<Meters>, Pos<Meters>) =
@@ -42,12 +43,12 @@ impl Ground {
                     all += 1;
                     rain += area.rain.share_at(at, spacing);
                     let ground = area.heights.height_at_spacing(at, spacing).0;
-                    let water = area.water.height_at_spacing(at, spacing).0;
-                    if water - ground > WET {
+                    let liquid = area.liquid.height_at_spacing(at, spacing).0;
+                    if liquid - ground > WET {
                         wet += 1;
                     } else {
                         heights.push(ground);
-                        if let Some(air) = &area.climate.air {
+                        if let Some(air) = &air {
                             let near_sea = area.warmth.warmth_at(at, spacing);
                             warmths.push(f64::from(air.warmth(near_sea, Meters(ground)).0));
                         }
@@ -61,7 +62,7 @@ impl Ground {
         let share = |part: f64| heights[((heights.len() - 1) as f64 * part) as usize];
         Ground {
             square_km: polygon.unsigned_area() / 1e6,
-            water: wet as f64 / all.max(1) as f64,
+            liquid: wet as f64 / all.max(1) as f64,
             heights: (!heights.is_empty()).then(|| [share(0.1), share(0.5), share(0.9)]),
             warmth: (!warmths.is_empty())
                 .then(|| warmths.iter().sum::<f64>() / warmths.len() as f64),
@@ -77,7 +78,7 @@ impl fmt::Display for Ground {
         } else {
             write!(out, "{:.1} ha", self.square_km * 100.0)?;
         }
-        write!(out, ", {:.0}% water", self.water * 100.0)?;
+        write!(out, ", {:.0}% liquid", self.liquid * 100.0)?;
         if let Some([low, middle, high]) = self.heights {
             write!(
                 out,
@@ -94,5 +95,5 @@ impl fmt::Display for Ground {
 
 /// How many samples are laid across a region's widest span.
 const SAMPLES_ACROSS: f64 = 120.0;
-/// How deep water must stand over the ground for a sample to count as water.
+/// How deep liquid must stand over the ground for a sample to count as liquid.
 const WET: f64 = 0.05;

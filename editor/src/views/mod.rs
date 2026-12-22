@@ -42,7 +42,7 @@ use engine::systems::area::{AreaDef, sixteenth};
 use ui::egui::Ui;
 use ui::sheet::Tab;
 
-use crate::app::{BottomTab, Editor};
+use crate::app::{BottomTab, Editor, LeftTab};
 use crate::play;
 use crate::project::AreaCameraState;
 use crate::row_form::preview::RowPreviewState;
@@ -225,10 +225,34 @@ fn insert_if_changed<R: Resource + Clone + PartialEq>(world: &mut World, value: 
     }
 }
 
+/// The tabs of the left panel: the game's content, and the scene of the area or blueprint in
+/// front, which is listed first as what a designer at a stage works in.
+pub(crate) fn left_tabs(editor: &Editor) -> Vec<Tab<LeftTab>> {
+    let scene = matches!(
+        crate::tabs::active_tab(editor),
+        Some(EditorTab::Area { .. } | EditorTab::Blueprint { .. })
+    );
+    scene
+        .then_some(LeftTab::Scene)
+        .into_iter()
+        .chain([LeftTab::Content])
+        .map(|tab| Tab::new(tab, tab.title()))
+        .collect()
+}
+
+/// The scene of the area or blueprint in front, in the left panel.
+pub(crate) fn left_show(editor: &mut Editor, ui: &mut Ui) {
+    if let Some(EditorTab::Area { key } | EditorTab::Blueprint { key }) =
+        crate::tabs::active_tab(editor)
+    {
+        area::left(editor, ui, &key);
+    }
+}
+
 pub(crate) fn bottom_tabs(editor: &Editor) -> Vec<Tab<BottomTab>> {
     let mut tabs: Vec<BottomTab> = match crate::tabs::active_tab(editor) {
         Some(EditorTab::Area { .. }) | Some(EditorTab::Blueprint { .. }) => {
-            let mut tabs = vec![BottomTab::Palette, BottomTab::Blueprints];
+            let mut tabs = vec![BottomTab::Catalogue];
             if editor.views.sound.listening.is_some() {
                 tabs.push(BottomTab::Listen);
             }
@@ -266,7 +290,7 @@ pub(crate) fn bottom_show(editor: &mut Editor, ui: &mut Ui, tab: BottomTab) {
     match (crate::tabs::active_tab(editor), tab) {
         (
             Some(EditorTab::Area { key } | EditorTab::Blueprint { key }),
-            BottomTab::Blueprints | BottomTab::Palette | BottomTab::Listen,
+            BottomTab::Catalogue | BottomTab::Listen,
         ) => area::bottom(editor, ui, &area::view_key(&key), tab),
         (Some(EditorTab::Script(owner)), BottomTab::MayDo | BottomTab::UsedBy | BottomTab::Run) => {
             script::bottom(editor, ui, &owner, tab)
@@ -327,11 +351,5 @@ pub(crate) fn play_here(editor: &mut Editor) {
     let Some(area) = content.by_path::<AreaDef>(&hover.area) else {
         return;
     };
-    play::start(
-        editor,
-        Some(Place {
-            area,
-            at: snap(hover.ground, false),
-        }),
-    );
+    play::start(editor, Some(Place::ground(area, snap(hover.ground, false))));
 }

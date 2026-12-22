@@ -39,32 +39,31 @@ pub fn ground_heard(area: &Area, content: &Content, at: Pos<Meters>) -> GroundHe
     GroundHeard(heard)
 }
 
-/// The zones the ground `heard` in `area` sounds in, everywhere over it, each terrain's sounds
-/// taking the share of their channels' power that the terrain covers.
-pub fn ground_zones(area: &Area, content: &Content, heard: &GroundHeard) -> Vec<SoundscapeZone> {
-    heard
-        .0
-        .iter()
-        .filter_map(|(index, share)| {
-            let sounds = area.terrains.get(*index)?.get(content).sounds.as_ref()?;
-            Some(SoundscapeZone {
-                shape: SoundscapeShape::Rect(Rect::from_size(area.size)),
-                reach: Meters(1.0),
-                layers: sounds
-                    .channels
-                    .iter()
-                    .map(|sound| SoundscapeLayer {
-                        channel: SoundscapeChannel(sound.channel),
-                        share: *share,
-                        src: sound.file.clone(),
-                        volume: sound.volume,
-                        pan: 0.0,
-                        category: AudioCategory::Ambience,
-                    })
-                    .collect(),
+/// The zone the `index`th terrain of `area` sounds in, everywhere over it, its sounds taking
+/// `share` of their channels' power, the share of the ground round the listener it covers.
+pub fn ground_zone(
+    area: &Area,
+    content: &Content,
+    index: usize,
+    share: f32,
+) -> Option<SoundscapeZone> {
+    let sounds = area.terrains.get(index)?.get(content).sounds.as_ref()?;
+    Some(SoundscapeZone {
+        shape: SoundscapeShape::Rect(Rect::from_size(area.size)),
+        reach: Meters(1.0),
+        layers: sounds
+            .channels
+            .iter()
+            .map(|sound| SoundscapeLayer {
+                channel: SoundscapeChannel(sound.channel),
+                share,
+                src: sound.file.clone(),
+                volume: sound.volume,
+                pan: 0.0,
+                category: AudioCategory::Ambience,
             })
-        })
-        .collect()
+            .collect(),
+    })
 }
 
 const SHARE_STEPS: f32 = 16.0;

@@ -19,12 +19,12 @@ use crate::core::par::{self, BesideJob};
 use crate::core::units::Meters;
 use crate::systems::area::spawnable::SpawnedObject;
 use crate::systems::area::{Area, AreaModule};
-use crate::systems::habitat::{HabitatGround, Inhabits};
 use crate::systems::movement::WalkLimits;
 use crate::systems::npc::{self, Npc};
+use crate::systems::population::{Inhabits, LivedOnChunk};
 use crate::systems::sleep::Sleep;
 use crate::systems::spawner::{Spawned, SpawnerAt};
-use crate::systems::{WorldArea, area, habitat, sleep, spawner, visibility};
+use crate::systems::{WorldArea, area, population, sleep, spawner, visibility};
 
 mod client;
 
@@ -52,8 +52,8 @@ pub struct HeldGround {
     /// The chunks held, each with its ground: where bodies walk on it and how it lies stay at
     /// hand for as long as the chunk is held, however long nobody asks.
     held: HashMap<Chunk, AgedHold>,
-    /// What the ground of each chunk held offers the habitats, until they come to live on it.
-    offered: HashMap<Chunk, HabitatGround>,
+    /// What the ground of each chunk held offers the populations, until they come to live on it.
+    offered: HashMap<Chunk, LivedOnChunk>,
     /// How many of the things each chunk brings to life have come to life.
     alive: HashMap<Chunk, u32>,
     /// The chunks held that not all of their things have come to life on.
@@ -117,7 +117,7 @@ pub fn settled(world: &World) -> bool {
         && held_ground.fresh.is_empty()
         && held_ground.unwoken.is_empty()
         && !spawner::owes(world)
-        && !habitat::owes(world)
+        && !population::owes(world)
 }
 
 /// Whether the ground within reach of `at` is held and alive, for something to arrive there.
@@ -136,7 +136,7 @@ pub fn ground_held(world: &mut World, at: Pos<Meters>) -> bool {
     let sight = visibility::sight(world);
     alive
         && !Chunk::around(at, sight)
-            .any(|chunk| spawner::owes_on(world, chunk) || habitat::owes_on(world, chunk))
+            .any(|chunk| spawner::owes_on(world, chunk) || population::owes_on(world, chunk))
 }
 
 /// Whether the world holds all the ground of `bounds`, alive.
@@ -202,7 +202,7 @@ enum Thing {
     Object(u32),
     /// A spawner whose ground it holds some of, or a resident whose home it holds.
     Spawner(SpawnerAt),
-    /// What the area's habitats have live on it.
+    /// What the area's populations have live on it.
     Wildlife,
 }
 
@@ -342,7 +342,7 @@ fn take_up(world: &mut World, waiting: bool) {
             .map(|&chunk| Hold {
                 chunk,
                 ground: area.hold_ground(chunk.rect()),
-                offered: habitat::ground_of(&content, area_id, chunk),
+                offered: population::ground_of(&content, area_id, chunk),
             })
             .collect();
         held.sort_by_key(|hold| anchors.iter().map(|anchor| anchor.apart(hold.chunk)).min());
@@ -350,11 +350,11 @@ fn take_up(world: &mut World, waiting: bool) {
     }));
 }
 
-/// A chunk a hold worked out: its ground held at hand, and what that ground offers the habitats.
+/// A chunk a hold worked out: its ground held at hand, and what that ground offers the populations.
 struct Hold {
     chunk: Chunk,
     ground: AgedHold,
-    offered: HabitatGround,
+    offered: LivedOnChunk,
 }
 
 /// Brings to life what stands on the chunks held, nearest a character first, and then takes
@@ -420,7 +420,7 @@ fn work(world: &mut World, mut left: u32) {
             if world.get::<Spawned>(body).is_some() {
                 spawner::release(world, body);
             } else if world.get::<Inhabits>(body).is_some() {
-                habitat::release(world, body);
+                population::release(world, body);
             } else if world.get::<Npc>(body).is_some() {
                 npc::despawn(world, body);
             } else if world.get::<SpawnedObject>(body).is_some() {
@@ -447,7 +447,7 @@ fn hold_at_once(world: &mut World) {
     }
     work(world, u32::MAX);
     spawner::fill_owed(world);
-    habitat::fill_owed(world);
+    population::fill_owed(world);
 }
 
 /// What `chunk` brings to life, in the order it comes to life in: its placements' scripts, its
@@ -463,7 +463,7 @@ fn things(area: &Area, chunk: Chunk) -> Vec<Thing> {
     scripts
         .chain(modules.map(Thing::Object))
         .chain(spawners.map(|spawner| Thing::Spawner(SpawnerAt(spawner))))
-        .chain(area.habitats().next().map(|_| Thing::Wildlife))
+        .chain(area.thick_populations().next().map(|_| Thing::Wildlife))
         .collect()
 }
 
@@ -480,8 +480,8 @@ fn wake(world: &mut World, content: &Content, chunk: Chunk, thing: Thing) {
                 .resource_mut::<HeldGround>()
                 .offered
                 .remove(&chunk)
-                .expect("a chunk held keeps what it offers the habitats until they live on it");
-            habitat::hold(world, chunk, offered);
+                .expect("a chunk held keeps what it offers the populations until they live on it");
+            population::hold(world, chunk, offered);
         }
     }
 }
@@ -495,7 +495,7 @@ fn take_away(world: &mut World, chunk: Chunk, thing: Thing) {
             _ => area::object::remove_placed(world, index),
         },
         Thing::Spawner(at) => spawner::let_go(world, at, chunk),
-        Thing::Wildlife => habitat::let_go(world, chunk),
+        Thing::Wildlife => population::let_go(world, chunk),
     }
 }
 

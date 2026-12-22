@@ -8,7 +8,8 @@ use serde::{Deserialize, Serialize};
 use crate::core::content::Content;
 use crate::core::math::{Pos, PosSchema};
 use crate::core::time::{TimeCourse, WallClock, WeatherClock};
-use crate::core::units::{HourOfDay, MeterPos, Meters};
+use crate::core::units::StoreyPos;
+use crate::core::units::{HourOfDay, MeterPos, Meters, Storey};
 use crate::systems::area;
 use crate::systems::area::Place;
 use crate::systems::combat::{self, AttackRequest, Relation};
@@ -35,6 +36,9 @@ pub enum Staging {
     Walk {
         #[schemars(with = "PosSchema")]
         to: Pos<Meters>,
+        /// The storey the spot is on.
+        #[serde(default)]
+        storey: Storey,
     },
     /// Attacks the nearest foe.
     Fight,
@@ -65,18 +69,20 @@ pub enum Staging {
 pub fn stage(world: &mut World, conn: Entity, staging: Staging) -> Result<(), String> {
     let player = conn_player(world, conn).ok_or("the connection plays no character")?;
     match staging {
-        Staging::Walk { to } => {
+        Staging::Walk { to, storey } => {
             if !may_command(world, player) {
                 return Err("the character may not be commanded".to_owned());
             }
-            if !movement::reaches(world, player, to) {
-                return Err(format!("the character has no way to {to:?}"));
+            let goal = StoreyPos::new(to, storey);
+            if !movement::reaches(world, player, goal) {
+                return Err(format!("the character has no way to {goal:?}"));
             }
             from_client(
                 world,
                 conn,
                 MoveRequest {
                     pos: to,
+                    storey,
                     seq: MoveSeq::default(),
                 },
             );

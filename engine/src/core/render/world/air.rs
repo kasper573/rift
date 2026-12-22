@@ -107,7 +107,7 @@ impl Plugin for FlatAirPlugin {
                     keep_air
                         .after(Core3dSystems::Prepass)
                         .in_set(Core3dSystems::MainPass),
-                    // After the waters, which write the depth of their surface for the air to
+                    // After the liquids, which write the depth of their surface for the air to
                     // lie on it.
                     draw_air
                         .after(main_transmissive_pass_3d)

@@ -8,15 +8,14 @@ use crate::core::geometry::Capsule;
 use crate::core::render::world::body::Body as DrawnBody;
 use crate::core::render::world::gpu::clearing::{BodySpan, FramedWhole};
 use crate::core::render::{
-    CameraRig, CameraRigSystems, GroundHeights, RenderOrigin, Shot, View, free_room, ground_height,
-    window_size,
+    CameraRig, CameraRigSystems, GroundHeights, RenderOrigin, Shot, View, free_room, window_size,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::GameSettings;
 use crate::systems::actor::look_change::LookTrial;
 use crate::systems::actor::look_shot::{LookSubject, look_shot};
-use crate::systems::actor::{Actor, Hitbox};
+use crate::systems::actor::{self, Actor, Hitbox};
 use crate::systems::movement::{Position, RenderPosition};
 use crate::systems::player::session;
 use crate::systems::screen::ClientScreen;
@@ -254,10 +253,11 @@ fn trying_on(world: &World) -> Option<BodySpan> {
     let me = session::me(world)?;
     world.get::<LookTrial>(me)?;
     let body = Body::of(world, me)?;
-    let tall = body.capsule?.height;
+    let capsule = body.capsule?;
     Some(BodySpan {
         foot: body.foot,
-        top: body.foot + Vec3::Y * tall.0 as f32,
+        top: body.foot + Vec3::Y * capsule.height.0 as f32,
+        girth: capsule.radius.0 as f32,
     })
 }
 
@@ -276,7 +276,7 @@ impl Body {
         Some(Body {
             foot: world
                 .resource::<RenderOrigin>()
-                .world_point(at, ground_height(world, at)),
+                .world_point(at, actor::foot_height(world, body, at)),
             capsule: world.get::<Hitbox>(body).map(|hitbox| hitbox.0),
         })
     }

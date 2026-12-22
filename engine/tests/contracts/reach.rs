@@ -1,7 +1,7 @@
 use bevy_ecs::prelude::*;
 use engine::core::math::{Offset, Pos};
 use engine::core::time::{UnixMillis, WallClock};
-use engine::core::units::{Meters, Seconds};
+use engine::core::units::{Meters, Seconds, Storey};
 use engine::systems::area::{AreaDef, AreaTag};
 use engine::systems::combat::{self, AttackRequest, Attitude};
 use engine::systems::item::{self, DroppedItem, Inventory, ItemDef, PickupRequest, Reservation};
@@ -37,6 +37,7 @@ fn an_order_walks_into_reach_and_acts_unless_a_new_order_replaces_it() {
         conn,
         MoveRequest {
             pos: start,
+            storey: Storey::GROUND,
             seq: MoveSeq(1),
         },
     );
@@ -70,7 +71,7 @@ fn an_order_walks_into_reach_and_acts_unless_a_new_order_replaces_it() {
 fn a_dropped_item_tells_when_it_will_be_gone_and_is_gone_then() {
     let mut sim = yard();
     let player = sim.join(1);
-    let at = position(&sim.world, player).expect("position");
+    let at = movement::standing(&sim.world, player).expect("position");
     let area = sim.id::<AreaDef>("yard");
     let bone = sim.id::<ItemDef>("bone");
     let now = sim.world.resource::<WallClock>().now;

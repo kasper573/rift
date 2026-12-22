@@ -1,47 +1,50 @@
-//! Land raised over an area where its own ground says nothing finer. A land file says how the
-//! area's seas, ranges, rivers, lakes and climate lie and which terrain lies where, and raising it
-//! writes the area's ground at one level of its pyramid, every level above and below following
+//! Land generated over an area where its own ground says nothing finer. A land file says how the
+//! area's seas, ranges, rivers, lakes and climate lie and which terrain lies where, and generating
+//! it writes the area's ground at one level of its pyramid, every level above and below following
 //! from that one. Noise draws the ranges, rain and frost wear them down, rivers cut down the
 //! valleys they leave and lakes fill the hollows, and every sample's terrain follows from its
-//! height, slope, water and climate, as on land shaped by weather. Ground the area holds at finer
-//! levels stands, and the raised land blends into it.
+//! height, slope, liquid and climate, as on land shaped by weather. Ground the area holds at finer
+//! levels stands, and the generated land blends into it.
 
 mod ground;
+mod liquid;
 mod raise;
-mod water;
 mod wear;
 mod wonder;
 
 pub use wonder::{Aura, Sizes, Wonder, WonderShape};
 
+use std::ops::ControlFlow;
+use std::sync::Arc;
+
 use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{ContentFile, ContentId, Nearby, RowCheck};
+use crate::core::content::{ContentFile, ContentId, FolderReader, Nearby, RowCheck};
 use crate::core::ground::{
-    AirWarmth, GroundHeight, GroundSize, Level, MAX_SIDE, RainShare, TILE_PIXELS, TileKey,
-    WaterLevel,
+    Air, AirWarmth, GroundHeight, GroundSize, Level, LiquidLevel, MAX_SIDE, RainShare, TILE_PIXELS,
+    TileKey,
 };
 use crate::core::math::{Within, smoothstep};
 use crate::core::units::{Celsius, Degrees, Meters, SquareKm};
+use crate::systems::area::scene::{ModuleNode, SceneFolder, SceneNode};
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::area::{AreaDef, AreaId};
-use crate::systems::water::WaterId;
+use crate::systems::area::{AreaDef, AreaModule, ClimateDef};
+use crate::systems::liquid::LiquidId;
+use crate::systems::population::{Lives, PopulationId};
 
 pub type LandId = ContentId<LandDef>;
 
-/// How an area's land lies where its own ground says nothing finer: what raising it writes at
-/// `level` of the area's ground, the same every time for the same file.
+/// A recipe for the land of the areas that name it, each with a seed of its own: how the land
+/// lies where an area's own ground says nothing finer, what generating it writes at `level` of
+/// the area's ground, the same every time for the same recipe and seed.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LandDef {
-    /// The area the land is raised over.
-    pub area: AreaId,
-    /// The level of the area's ground the land is written at: its samples lie 2^level half metres
+    /// The level of an area's ground the land is written at: its samples lie 2^level half metres
     /// apart, and the levels below it are made from it.
     pub level: u8,
-    pub seed: u32,
     pub relief: LandRelief,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sea: Option<Sea>,
@@ -59,21 +62,18 @@ pub struct LandDef {
     /// The wonders past what weather makes that the land holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wonders: Vec<Wonder>,
-    /// Where the land's waters freeze, none where they never do.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ice: Option<Ice>,
-    /// How far out from the ground the area holds at finer levels the raised land blends into it.
+    /// How far out from the ground the area holds at finer levels the generated land blends into
+    /// it.
     pub blend: Meters,
+    /// What lives on the land: generating it lays each over the whole area, wherever the ground it
+    /// lives on lies.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub populations: Vec<PopulationId>,
 }
 
-/// Waters frozen over: wherever a sea, river or lake lies colder than `below`, its water is ice, a
-/// ground of `terrain` risen to where its surface would lie, walked on as any ground is.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Ice {
-    pub below: Celsius,
-    pub terrain: TerrainId,
-}
+/// The folder of an area's scene that holds what generating its land lays there, replaced each
+/// time it is generated.
+pub const LAND_FOLDER: &str = "Of the land";
 
 /// How the land rises: its lowlands, and the ranges standing over them.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -103,7 +103,7 @@ pub struct LandRelief {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sea {
-    pub water: WaterId,
+    pub liquid: LiquidId,
     /// The share of the area the sea covers, 0 to 1.
     pub share: f32,
     /// The height of the sea's surface.
@@ -115,7 +115,7 @@ pub struct Sea {
     /// The small islands scattered over the sea, none where it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub islands: Option<Islands>,
-    /// How far in from the area's edges the sea holds every edge, so the land ends on open water
+    /// How far in from the area's edges the sea holds every edge, so the land ends on open liquid
     /// all round, its coast as ragged as any other: none leaves the edges to the land's shapes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub edges: Option<Meters>,
@@ -141,16 +141,16 @@ pub struct Wear {
     pub rest: Degrees,
 }
 
-/// The rivers the rain gathers into. A river's water runs deeper, and its valley cuts deeper, by
+/// The rivers the rain gathers into. A river's liquid runs deeper, and its valley cuts deeper, by
 /// its depth and its cut where it starts for every power of e by which the land it drains passes
 /// the land it starts from.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rivers {
-    pub water: WaterId,
+    pub liquid: LiquidId,
     /// How much land a river drains where it starts.
     pub gathers: SquareKm,
-    /// How deep its water runs where it starts.
+    /// How deep its liquid runs where it starts.
     pub depth: Meters,
     /// How deep it cuts into the land where it starts.
     pub cuts: Meters,
@@ -165,7 +165,7 @@ pub struct Rivers {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Lakes {
-    pub water: WaterId,
+    pub liquid: LiquidId,
     /// How deep a hollow must be to hold a lake.
     pub deeper_than: Meters,
     /// The shoals in their beds, none where they have none.
@@ -173,16 +173,16 @@ pub struct Lakes {
     pub shoals: Option<Shoals>,
 }
 
-/// Banks a water's bed rises to under its surface, here and there: made finer, each breaks up
+/// Banks a liquid's bed rises to under its surface, here and there: made finer, each breaks up
 /// into islets and the shallows and straits between them.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Shoals {
     /// How far across the stretches they gather in run.
     pub across: Meters,
-    /// The share of the water's samples they lie on.
+    /// The share of the liquid's samples they lie on.
     pub share: f32,
-    /// How far over its bed a shoal rises at the most, and how far under the water's surface its
+    /// How far over its bed a shoal rises at the most, and how far under the liquid's surface its
     /// top lies at the most.
     pub rise: Meters,
 }
@@ -195,7 +195,7 @@ impl Shoals {
             self.share,
             0.0,
             1.0,
-            "of the water",
+            "of the liquid",
         );
         cx.at_least(format!("{pointer}/rise"), self.rise.0, 0.0, "m");
     }
@@ -289,9 +289,9 @@ pub struct GroundRule {
     pub height: Option<Within<Meters>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub slope: Option<Within<Degrees>>,
-    /// Whether it lies only under water, or only out of it; anywhere without.
+    /// Whether it lies only under liquid, or only out of it; anywhere without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub under_water: Option<bool>,
+    pub under_liquid: Option<bool>,
 }
 
 /// How far the borders between terrains wander from where the rules draw them, as weather and soil
@@ -315,9 +315,7 @@ impl ContentFile for LandDef {
 
     fn fresh(near: &Nearby) -> Result<LandDef, String> {
         Ok(LandDef {
-            area: near.file()?,
             level: 6,
-            seed: 1,
             relief: LandRelief {
                 lowlands: Meters(200.0),
                 rolling: Meters(150.0),
@@ -354,12 +352,12 @@ impl ContentFile for LandDef {
                 wetness: None,
                 height: None,
                 slope: None,
-                under_water: None,
+                under_liquid: None,
             }],
             fray: Fray::default(),
             wonders: Vec::new(),
-            ice: None,
             blend: Meters(500.0),
+            populations: Vec::new(),
         })
     }
 
@@ -397,6 +395,16 @@ impl ContentFile for LandDef {
                     0.0,
                     1.0,
                     "of the land's",
+                );
+            }
+        }
+        for (index, population) in self.populations.iter().enumerate() {
+            if self.populations[..index].contains(population) {
+                cx.error(
+                    format!("/populations/{index}"),
+                    "listed twice",
+                    "the same population on two lines",
+                    "each population once",
                 );
             }
         }
@@ -468,76 +476,200 @@ impl ContentFile for LandDef {
     }
 }
 
-/// Raises `land` over `area`, the area it names: writes the land's heights, terrains, waters and
-/// which water lies where at the land's level wherever no finer level of the area's ground says
-/// what lies there, blends it into what the finer levels say over the land's `blend`, and names
-/// every terrain and water it lays in the area, how much of a downpour falls where and how warm the
-/// air lies there at height zero, colder up high by the lapse of the area's air, if it tells one.
-/// Its heights are held within the area's relief.
-/// Where its waters freeze, the ice it lays stands in their place, as high as any open water
-/// beside it stands, so a river that freezes on its way down meets its ice level with it.
-pub fn raise(land: &LandDef, area: &mut AreaDef) {
+/// The recipe an area's land is generated from, and the seed that makes this land of it.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AreaLand {
+    pub recipe: LandId,
+    pub seed: u32,
+}
+
+/// A recipe as generated from one seed.
+#[derive(Clone, Copy)]
+struct SeededLand<'a> {
+    recipe: &'a LandDef,
+    seed: u32,
+}
+
+impl std::ops::Deref for SeededLand<'_> {
+    type Target = LandDef;
+
+    fn deref(&self) -> &LandDef {
+        self.recipe
+    }
+}
+
+/// The land an area names, read and ready to generate: its recipe, the seed that makes this land
+/// of it, and the air of the area's climate.
+pub struct NamedLand {
+    pub recipe: LandDef,
+    pub seed: u32,
+    pub air: Option<Air>,
+}
+
+/// Why the land an area names can't be generated, and the file to open to mend it, where one is
+/// at fault.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LandRefused {
+    pub why: String,
+    pub file: Option<String>,
+}
+
+/// The stages generating a land goes through, in order: one may stop it before the next begins.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LandStage {
+    /// Raising the ground's shape from the recipe's noise.
+    Ground,
+    /// Raising its wonders: its peaks, its cliffs, its oddities.
+    Wonders,
+    /// Wearing it by rain and frost.
+    Wear,
+    /// Blending it into the ground the area keeps.
+    Blend,
+    /// Laying its liquids: its seas, lakes and rivers, and their shoals.
+    Liquids,
+    /// Laying its terrains, its rain and its warmth.
+    Grounds,
+    /// Writing all of it into the area, with what lives on it.
+    Lay,
+}
+
+impl LandStage {
+    pub const ALL: [LandStage; 7] = [
+        LandStage::Ground,
+        LandStage::Wonders,
+        LandStage::Wear,
+        LandStage::Blend,
+        LandStage::Liquids,
+        LandStage::Grounds,
+        LandStage::Lay,
+    ];
+}
+
+impl NamedLand {
+    /// The land `area` names, as `reader` reads its recipe and its climate: refused, with the file
+    /// at fault, for an area that names none or a recipe or climate that doesn't read.
+    pub fn of(reader: &FolderReader, area: &AreaDef) -> Result<NamedLand, LandRefused> {
+        let land = area.land.ok_or_else(|| LandRefused {
+            why: "the area names no land to generate".to_owned(),
+            file: None,
+        })?;
+        let read = |id_path: Option<&str>, what: &str| {
+            id_path.map(str::to_owned).ok_or_else(|| LandRefused {
+                why: format!("the area's {what} is no file"),
+                file: None,
+            })
+        };
+        let recipe_path = read(reader.path_of(land.recipe), "land recipe")?;
+        let recipe: LandDef = reader.read(&recipe_path).map_err(|errors| LandRefused {
+            why: format!("{recipe_path} does not read as a land: {errors:?}"),
+            file: Some(recipe_path.clone()),
+        })?;
+        let climate_path = read(reader.path_of(area.climate), "climate")?;
+        let climate: ClimateDef = reader.read(&climate_path).map_err(|errors| LandRefused {
+            why: format!("{climate_path} does not read as a climate: {errors:?}"),
+            file: Some(climate_path.clone()),
+        })?;
+        Ok(NamedLand {
+            recipe,
+            seed: land.seed,
+            air: climate.air,
+        })
+    }
+
+    /// Generates the land over `area`, telling `stage` each stage as it begins: one it breaks at
+    /// stops the land there, `area` as it was.
+    pub fn generate(
+        &self,
+        area: &mut AreaDef,
+        stage: &mut dyn FnMut(LandStage) -> ControlFlow<()>,
+    ) -> ControlFlow<()> {
+        generate(&self.recipe, self.seed, self.air, area, stage)
+    }
+}
+
+/// The tiles of `area`'s heights that generating `recipe` over it keeps as they are: those finer
+/// than the level the recipe raises at.
+pub fn kept_tiles(area: &AreaDef, recipe: &LandDef) -> Vec<TileKey> {
+    let level = recipe.level.min(area.heights.top());
+    area.heights
+        .sources()
+        .into_iter()
+        .filter(|key| key.level < level)
+        .collect()
+}
+
+/// Generates over `area` the land it names, as `reader` reads the recipe and the area's climate:
+/// none for an area that names no land.
+pub fn generate_named(reader: &FolderReader, area: &mut AreaDef) -> Result<(), LandRefused> {
+    let named = NamedLand::of(reader, area)?;
+    let _ = named.generate(area, &mut |_| ControlFlow::Continue(()));
+    Ok(())
+}
+
+/// Generates the land `recipe` makes of `seed` over `area`: writes the land's heights, terrains,
+/// liquids and which liquid lies where at the land's level wherever no finer level of the area's
+/// ground says what lies there, blends it into what the finer levels say over the land's `blend`,
+/// and names every terrain and liquid it lays in the area, how much of a downpour falls where and
+/// how warm the air lies there at height zero, colder up high by the lapse of `air`, the area's,
+/// if it tells one. Its heights are held within the area's relief.
+pub fn generate(
+    recipe: &LandDef,
+    seed: u32,
+    air: Option<Air>,
+    area: &mut AreaDef,
+    stage: &mut dyn FnMut(LandStage) -> ControlFlow<()>,
+) -> ControlFlow<()> {
+    let land = &SeededLand { recipe, seed };
     let level = land.level.min(area.heights.top());
     let spacing = TileKey::spacing(level).0;
     let (samples_x, samples_y) = area.heights.samples();
     let at_level = |samples: u32| ((samples - 1 + (1 << level) - 1) >> level) as usize + 1;
     let (columns, rows) = (at_level(samples_x), at_level(samples_y));
 
+    stage(LandStage::Ground)?;
     let kept = Kept::of(area, level, columns, rows, land.blend.0);
     let mut heights = raise::raised(land, columns, rows, spacing);
+    stage(LandStage::Wonders)?;
     let wonders = wonder::raise(&mut heights, land, land.sea.map_or(0.0, |sea| sea.level.0));
+    stage(LandStage::Wear)?;
     wear::by_rain(&mut heights, land);
     wear::by_frost(&mut heights, land.wear.rest, &wonders.held);
+    stage(LandStage::Blend)?;
     kept.blend(&mut heights, land.blend.0);
     let relief = area.relief;
     for height in &mut heights.values {
         *height = relief.clamp(Meters(*height)).0;
     }
+    stage(LandStage::Liquids)?;
     let roughened = f64::from(relief.detail) / 1000.0;
-    let waters = water::lay(&mut heights, land, &kept, roughened);
-    let lapse = area.climate.air.map_or(0.0, |air| f64::from(air.lapse.0));
-    water::shoal(&mut heights, &waters, land, &kept);
-    let grounds = ground::lay(&heights, &waters, land, &wonders, lapse, &kept);
+    let liquids = liquid::lay(&mut heights, land, &kept, roughened);
+    let lapse = air.map_or(0.0, |air| f64::from(air.lapse.0));
+    liquid::shoal(&mut heights, &liquids, land, &kept);
+    stage(LandStage::Grounds)?;
+    let grounds = ground::lay(&heights, &liquids, land, &wonders, lapse, &kept);
+    stage(LandStage::Lay)?;
 
     let terrains: Vec<u8> = land
         .grounds
         .iter()
         .map(|rule| index_in(&mut area.terrains, rule.terrain))
         .collect();
-    let ice = land
-        .ice
-        .map(|ice| index_in(&mut area.terrains, ice.terrain));
-    let named = water::Which::ALL
-        .map(|which| water::id_of(land, which).map(|water| index_in(&mut area.waters, water)));
-    let wets = named.iter().any(Option::is_some) || !area.water.is_dry();
+    let named = liquid::Which::ALL
+        .map(|which| liquid::id_of(land, which).map(|liquid| index_in(&mut area.liquids, liquid)));
+    let wets = named.iter().any(Option::is_some) || !area.liquid.is_dry();
     let laid: Vec<Sample> = (0..columns * rows)
         .into_par_iter()
-        .map(|at| match (grounds[at].laid, waters.at(at)) {
-            (ground::Laid::Ice, Some((surface, _))) => Sample {
-                ground: Meters(
-                    heights
-                        .neighbours(at)
-                        .filter(|&beside| grounds[beside].laid != ground::Laid::Ice)
-                        .filter_map(|beside| waters.at(beside))
-                        .fold(surface, |ice, (open, _)| ice.max(open)),
-                ),
-                terrain: ice,
-                water: None,
-            },
-            (ground::Laid::Ice, None) => Sample {
-                ground: Meters(heights.values[at]),
-                terrain: ice,
-                water: None,
-            },
-            (ground::Laid::Rule(rule), water) => Sample {
+        .map(|at| match (grounds[at].laid, liquids.at(at)) {
+            (ground::Laid::Rule(rule), liquid) => Sample {
                 ground: Meters(heights.values[at]),
                 terrain: Some(terrains[rule]),
-                water,
+                liquid,
             },
-            (ground::Laid::Kept(terrain), water) => Sample {
+            (ground::Laid::Kept(terrain), liquid) => Sample {
                 ground: Meters(heights.values[at]),
                 terrain: Some(terrain),
-                water,
+                liquid,
             },
         })
         .collect();
@@ -553,16 +685,20 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
     area.warmth.put_level(level, |x, y| {
         Some(AirWarmth::of(grounds[index(x, y)].warmth))
     });
-    area.water
-        .put_level(level, |x, y| match laid[index(x, y)].water {
-            Some((surface, _)) => Some(WaterLevel::of(relief.clamp(Meters(surface)))),
-            None => wets.then_some(WaterLevel::DRY),
+    lay_life(recipe, area);
+    if !wets {
+        return ControlFlow::Continue(());
+    }
+    area.liquid
+        .put_level(level, |x, y| match laid[index(x, y)].liquid {
+            Some((surface, _)) => Some(LiquidLevel::of(relief.clamp(Meters(surface)))),
+            None => Some(LiquidLevel::DRY),
         });
-    // A sample's water lies over the four pixels it is a corner of, so a pixel takes the water
-    // of its corners: the one standing highest, which runs onto the others. A pixel no water
-    // lies on names the water nearest it: the grid keeps what a pixel said where nothing is
-    // said of it, an earlier raise's water too, and a name's edge frays as it is made finer, so
-    // it is laid as far from either water as it can lie.
+    // A sample's liquid lies over the four pixels it is a corner of, so a pixel takes the liquid
+    // of its corners: the one standing highest, which runs onto the others. A pixel no liquid
+    // lies on names the liquid nearest it: the grid keeps what a pixel said where nothing is
+    // said of it, an earlier generation's liquid too, and a name's edge frays as it is made finer, so
+    // it is laid as far from either liquid as it can lie.
     let over_pixels = (0..columns * rows)
         .into_par_iter()
         .map(|at| {
@@ -570,21 +706,47 @@ pub fn raise(land: &LandDef, area: &mut AreaDef) {
             let (right, down) = ((x + 1).min(columns - 1), (y + 1).min(rows - 1));
             [(x, y), (right, y), (x, down), (right, down)]
                 .into_iter()
-                .filter_map(|(x, y)| laid[y * columns + x].water)
+                .filter_map(|(x, y)| laid[y * columns + x].liquid)
                 .max_by(|a, b| a.0.total_cmp(&b.0))
                 .and_then(|(_, which)| named[which as usize])
         })
         .collect();
     let nearest = nearest(columns, rows, over_pixels);
-    area.water_map.put_level(level, |x, y| nearest[index(x, y)]);
+    area.liquid_map
+        .put_level(level, |x, y| nearest[index(x, y)]);
+    ControlFlow::Continue(())
+}
+
+/// Lays what lives on the land over the whole of `area`, in the folder of its scene generating
+/// keeps for it, in place of what the generation before laid there.
+fn lay_life(recipe: &LandDef, area: &mut AreaDef) {
+    let scene = Arc::make_mut(&mut area.scene);
+    scene.retain(|node| !matches!(node, SceneNode::Folder(folder) if folder.label == LAND_FOLDER));
+    if recipe.populations.is_empty() {
+        return;
+    }
+    scene.push(SceneNode::Folder(SceneFolder {
+        label: LAND_FOLDER.to_owned(),
+        hidden: false,
+        locked: false,
+        children: recipe
+            .populations
+            .iter()
+            .map(|&population| {
+                SceneNode::module(ModuleNode::new(AreaModule::Population(Lives::Everywhere {
+                    population,
+                })))
+            })
+            .collect(),
+    }));
 }
 
 /// What the land lays on one sample of its level: the ground's height, its terrain where it lays
-/// one, and the water over it with which water that is.
+/// one, and the liquid over it with which liquid that is.
 struct Sample {
     ground: Meters,
     terrain: Option<u8>,
-    water: Option<(f64, water::Which)>,
+    liquid: Option<(f64, liquid::Which)>,
 }
 
 /// A round stretch of the land lying warmer by `warmth` and wetter by `wetness` than its climate
@@ -669,19 +831,19 @@ impl Field {
 }
 
 /// The ground of the area that levels finer than the land's say: for the samples of the land's
-/// level lying on it, the height it says there and the surface of the water it keeps over it;
+/// level lying on it, the height it says there and the surface of the liquid it keeps over it;
 /// and for the samples the land blends into it over, where it ends nearest each. That point is of
 /// the kept ground itself, not of the land's level, which may sample the floor of ground whose
-/// edges stand high, or none of it; and where water stands there the land meets its surface, so
-/// it holds that water where the kept ground ends.
+/// edges stand high, or none of it; and where liquid stands there the land meets its surface, so
+/// it holds that liquid where the kept ground ends.
 struct Kept {
     heights: Vec<Option<f64>>,
-    water: Vec<Option<f64>>,
+    liquid: Vec<Option<f64>>,
     nearest: Vec<Option<KeptEdge>>,
 }
 
 /// Where the ground an area keeps ends nearest a sample of the land: how far `away`, how high it
-/// `stands` there, its water's surface where water stands on it, and the `terrain` it is painted
+/// `stands` there, its liquid's surface where liquid stands on it, and the `terrain` it is painted
 /// with there, where it is painted.
 #[derive(Clone, Copy)]
 struct KeptEdge {
@@ -695,7 +857,7 @@ impl Kept {
     /// `reach` metres of what it keeps.
     fn of(area: &AreaDef, level: u8, columns: usize, rows: usize, reach: f64) -> Kept {
         let mut heights = vec![None; columns * rows];
-        let mut water = vec![None; columns * rows];
+        let mut liquid = vec![None; columns * rows];
         let mut nearest: Vec<Option<KeptEdge>> = vec![None; columns * rows];
         for key in area.heights.sources() {
             if key.level >= level {
@@ -712,10 +874,10 @@ impl Kept {
                     };
                     let said = said.meters().0;
                     heights[row * columns + column] = Some(said);
-                    water[row * columns + column] = area
-                        .water
+                    liquid[row * columns + column] = area
+                        .liquid
                         .said_finer(level, x, y)
-                        .and_then(WaterLevel::height)
+                        .and_then(LiquidLevel::height)
                         .map(|surface| surface.0)
                         .filter(|surface| *surface > said);
                 }
@@ -739,8 +901,8 @@ impl Kept {
                         continue;
                     }
                     if let Some(said) = area.heights.said_at(key.level, on.0, on.1) {
-                        let surface = area.water.said_at(key.level, on.0, on.1);
-                        let surface = surface.and_then(WaterLevel::height);
+                        let surface = area.liquid.said_at(key.level, on.0, on.1);
+                        let surface = surface.and_then(LiquidLevel::height);
                         let stands = surface
                             .map_or(said.meters().0, |surface| surface.0.max(said.meters().0));
                         let pixel = (on.0.min(high.0 - 1), on.1.min(high.1 - 1));
@@ -755,7 +917,7 @@ impl Kept {
         }
         Kept {
             heights,
-            water,
+            liquid,
             nearest,
         }
     }
@@ -770,14 +932,14 @@ impl Kept {
         self.holds(at) || self.nearest[at].is_some()
     }
 
-    /// Whether the area keeps water over the sample, which takes in whatever runs into it.
+    /// Whether the area keeps liquid over the sample, which takes in whatever runs into it.
     fn wet(&self, at: usize) -> bool {
-        self.water[at].is_some()
+        self.liquid[at].is_some()
     }
 
-    /// The surface of the water the area keeps over the sample, none where it keeps none.
-    fn water(&self, at: usize) -> Option<f64> {
-        self.water[at]
+    /// The surface of the liquid the area keeps over the sample, none where it keeps none.
+    fn liquid(&self, at: usize) -> Option<f64> {
+        self.liquid[at]
     }
 
     /// The terrain the kept ground is painted with where it ends nearest the sample, and how far
@@ -899,5 +1061,5 @@ fn index_in<T: PartialEq + Copy>(list: &mut Vec<T>, id: T) -> u8 {
             list.push(id);
             list.len() - 1
         });
-    u8::try_from(place).expect("an area names at most 255 terrains and 255 waters")
+    u8::try_from(place).expect("an area names at most 255 terrains and 255 liquids")
 }

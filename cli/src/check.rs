@@ -83,7 +83,7 @@ fn tell(timings: Option<&Path>) {
 fn problems(game: &Path) -> (Vec<String>, Vec<String>) {
     let mut out = Vec::new();
     let loaded = timeline::time("check: game loaded", || {
-        folder::load(game, "check", LoadPurpose::Check)
+        folder::load(game, "check", LoadPurpose::Check).and_then(Content::held)
     });
     let content = match loaded {
         Ok(content) => content,

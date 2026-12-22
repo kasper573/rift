@@ -4,7 +4,7 @@
 //! under it draws, and each view draws the pieces of it that lie in its frustum, among the
 //! terrains its layers show. Over the ground, sheets are drawn from the same pieces, each with a
 //! material of its own: a cover's a hair over the ground its terrain paints, blended in the
-//! view's transparent pass, and a water's on the water wherever it lies, drawn solid after
+//! view's transparent pass, and a liquid's on the liquid wherever it lies, drawn solid after
 //! everything solid, over a copy of the picture behind it.
 
 use std::any::TypeId;
@@ -83,11 +83,11 @@ use crate::core::ground::{PaintNames, SAMPLES_PER_METER, TILE_PIXELS};
 use crate::core::math::Pos;
 use crate::core::render::origin::RenderOrigin;
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
-use crate::core::render::video::{VideoPreferences, ViewDistance, WaterMirrors};
+use crate::core::render::video::{LiquidMirrors, VideoPreferences, ViewDistance};
 use crate::core::render::world::RenderProgress;
+use crate::core::render::world::liquid::{OPEN_REACH, SHORE_BACK, SHORE_REACH};
 use crate::core::render::world::lod::{GRAIN_PIXELS, SPLIT_SHARE, horizon_band};
 use crate::core::render::world::sky_picture;
-use crate::core::render::world::water::{OPEN_REACH, SHORE_BACK, SHORE_REACH};
 use crate::core::units::{GROUND_ORIGIN, Meters};
 use crate::core::vfx::shader::hash_helpers;
 use crate::core::work::Work;
@@ -111,14 +111,14 @@ pub struct GroundSheet {
 }
 
 /// What a sheet lies over: a hair over the ground wherever the terrain at this place among the
-/// area's paints it, blended over it; or on the water wherever the water at this place among the
+/// area's paints it, blended over it; or on the liquid wherever the liquid at this place among the
 /// area's lies, drawn solid over a copy of the picture behind it, with the sky's picture, if the
 /// area has one, to mirror.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SheetOver {
     Terrain(u8),
-    Water {
-        water: u8,
+    Liquid {
+        liquid: u8,
         sky: Option<Handle<Image>>,
     },
 }
@@ -126,26 +126,26 @@ pub enum SheetOver {
 impl SheetOver {
     fn index(&self) -> u8 {
         match self {
-            SheetOver::Terrain(index) | SheetOver::Water { water: index, .. } => *index,
+            SheetOver::Terrain(index) | SheetOver::Liquid { liquid: index, .. } => *index,
         }
     }
 
-    fn is_water(&self) -> bool {
-        matches!(self, SheetOver::Water { .. })
+    fn is_liquid(&self) -> bool {
+        matches!(self, SheetOver::Liquid { .. })
     }
 }
 
 /// What a terrain's ground is painted with: the terrains' pictures as one stack, white at the
 /// bottom for a terrain that has none; for each terrain its colour and tile in the first row of
 /// `layers`, its picture's place in the stack and its silt in the second and how it looks soaked
-/// in the third; for each water how fast it fades each colour and its murk in the first row of
-/// `waters`, and the colour of its depths in the second; the shader board its lit shader reads;
+/// in the third; for each liquid how fast it fades each colour and its murk in the first row of
+/// `liquids`, and the colour of its depths in the second; the shader board its lit shader reads;
 /// and how rough and how reflective it lies dry.
 #[derive(Clone, Debug)]
 pub struct GroundPaint {
     pub pictures: Handle<Image>,
     pub layers: Handle<Image>,
-    pub waters: Handle<Image>,
+    pub liquids: Handle<Image>,
     pub board: Handle<Image>,
     pub roughness: f32,
     pub reflectance: f32,
@@ -303,8 +303,8 @@ struct TerrainGround {
     /// and 0 where they stand as far as the ground goes.
     horizon_start: f32,
     horizon: f32,
-    /// How far the surface's texels tell a point lies from the waterline at their most, in
-    /// metres, out on the water and back over dry ground.
+    /// How far the surface's texels tell a point lies from the shoreline at their most, in
+    /// metres, out on the liquid and back over dry ground.
     shore_reach: f32,
     shore_back: f32,
 }
@@ -357,7 +357,7 @@ struct LaidPiece {
     parts: Vec<GroundPiece>,
     triangles: u64,
     terrains: PaintNames,
-    waters: PaintNames,
+    liquids: PaintNames,
 }
 
 /// A terrain's levels and pieces on the GPU, and which pieces each view draws.
@@ -383,12 +383,12 @@ struct GroundBuffers {
 }
 
 /// What a sheet tells its shader of itself: its colour, which of the area's terrains it lies
-/// over, or which of its waters when it lies on water, and how the surface's texels are read.
+/// over, or which of its liquids when it lies on liquid, and how the surface's texels are read.
 #[derive(ShaderType, Clone, Copy, Debug, Default, PartialEq)]
 struct SheetUniform {
     color: Vec4,
     index: u32,
-    on_water: u32,
+    on_liquid: u32,
     open_samples: u32,
     fall_most: f32,
     under_sky: u32,
@@ -932,7 +932,7 @@ fn prepare_grounds(
                 let first = buffers.pieces.len() as u32;
                 let under = seen.iter().filter(|piece| match sheet.over {
                     SheetOver::Terrain(terrain) => piece.terrains.contains(terrain),
-                    SheetOver::Water { water, .. } => piece.waters.contains(water),
+                    SheetOver::Liquid { liquid, .. } => piece.liquids.contains(liquid),
                 });
                 for piece in under {
                     buffers.pieces.extend(piece.parts.iter().copied());
@@ -1136,7 +1136,7 @@ impl GroundBuffers {
                         })
                         .collect(),
                     terrains: told.terrains,
-                    waters: told.waters,
+                    liquids: told.liquids,
                 });
             }
         }
@@ -1227,10 +1227,10 @@ fn bind_grounds(
             images.get(&paint.pictures),
             images.get(&paint.board),
             images.get(&paint.layers),
-            images.get(&paint.waters),
+            images.get(&paint.liquids),
             bindings.finish.binding(),
         ) {
-            (Some(pictures), Some(board), Some(layers), Some(waters), Some(finish)) => {
+            (Some(pictures), Some(board), Some(layers), Some(liquids), Some(finish)) => {
                 Some(KeptBindGroup::kept_or_made(
                     bindings.paint.take(),
                     &device,
@@ -1245,7 +1245,7 @@ fn bind_grounds(
                         (105, clipmap.view(ClipmapTexture::Canopy)),
                         (106, clipmap.view(ClipmapTexture::CanopyProps)),
                         (107, &pipeline.canopy_sampler),
-                        (108, &waters.texture_view),
+                        (108, &liquids.texture_view),
                     )),
                 ))
             }
@@ -1452,8 +1452,8 @@ fn queue_shadows(
 }
 
 /// Binds each terrain's sheets for their draws: the ground's pieces and clipmap with what each
-/// sheet tells its shader of itself, the terrains' and the waters' looks, the sky's picture a
-/// sheet on water mirrors, and its material once that is on the GPU.
+/// sheet tells its shader of itself, the terrains' and the liquids' looks, the sky's picture a
+/// sheet on liquid mirrors, and its material once that is on the GPU.
 #[allow(clippy::too_many_arguments)]
 fn bind_sheets(
     mut commands: Commands,
@@ -1488,7 +1488,7 @@ fn bind_sheets(
         };
         let looks = (
             images.get(&ground.paint.layers),
-            images.get(&ground.paint.waters),
+            images.get(&ground.paint.liquids),
         );
         let mut made = None;
         let bindings = match kept {
@@ -1502,22 +1502,22 @@ fn bind_sheets(
             let uniform = SheetUniform {
                 color: sheet.color.to_vec4(),
                 index: u32::from(sheet.over.index()),
-                on_water: u32::from(sheet.over.is_water()),
+                on_liquid: u32::from(sheet.over.is_liquid()),
                 open_samples: (OPEN_REACH.0 * f64::from(SAMPLES_PER_METER)) as u32,
                 fall_most: SURFACE_FALL_MOST,
-                under_sky: u32::from(matches!(sheet.over, SheetOver::Water { sky: Some(_), .. })),
-                mirrors_land: u32::from(video.water_mirrors == WaterMirrors::LandAndSky),
-                bends: f32::from(u8::from(video.water_bends)),
+                under_sky: u32::from(matches!(sheet.over, SheetOver::Liquid { sky: Some(_), .. })),
+                mirrors_land: u32::from(video.liquid_mirrors == LiquidMirrors::LandAndSky),
+                bends: f32::from(u8::from(video.liquid_bends)),
             };
             kept::hold_uniform(&mut binding.uniform, uniform, &device, &queue);
             binding.bound = None;
-            let (Some(layers), Some(waters), Some(uniform)) =
+            let (Some(layers), Some(liquids), Some(uniform)) =
                 (looks.0, looks.1, binding.uniform.binding())
             else {
                 continue;
             };
             let sky = match &sheet.over {
-                SheetOver::Water { sky: Some(sky), .. } => images.get(sky),
+                SheetOver::Liquid { sky: Some(sky), .. } => images.get(sky),
                 _ => None,
             };
             let (sky_view, sky_sampler) = match sky {
@@ -1537,7 +1537,7 @@ fn bind_sheets(
                     (108, clipmap.view(ClipmapTexture::Surface)),
                     (110, uniform),
                     (111, &layers.texture_view),
-                    (112, &waters.texture_view),
+                    (112, &liquids.texture_view),
                     (113, sky_view),
                     (114, sky_sampler),
                 )),
@@ -1552,7 +1552,7 @@ fn bind_sheets(
                         .clone(),
                     properties: prepared.properties.clone(),
                     kind,
-                    through: sheet.over.is_water(),
+                    through: sheet.over.is_liquid(),
                 })
             });
         }
@@ -1565,8 +1565,8 @@ fn bind_sheets(
 /// Queues each terrain's sheets into the passes of every view that shows any of them, each on
 /// its material's pipeline for the view: those blended into the transparent pass, where a sheet
 /// lies under whatever blended stands on it, so they are drawn before everything else the pass
-/// blends; and the waters into the pass that draws over a copy of everything solid, after
-/// everything else in it, so whatever keeps the water out has written its depth by then.
+/// blends; and the liquids into the pass that draws over a copy of everything solid, after
+/// everything else in it, so whatever keeps the liquid out has written its depth by then.
 #[allow(clippy::too_many_arguments)]
 fn queue_sheets(
     cache: Res<PipelineCache>,

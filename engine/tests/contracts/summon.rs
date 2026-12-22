@@ -3,7 +3,7 @@ use bevy_replication::ToClient;
 use bevy_terminal::{TerminalInput, TerminalLine};
 use engine::core::math::Pos;
 use engine::core::units::MeterPos;
-use engine::core::units::Meters;
+use engine::core::units::{Meters, Storey};
 use engine::systems::chat::{self, ChatChannel};
 use engine::systems::combat::{self, AttackRequest};
 use engine::systems::command;
@@ -11,6 +11,7 @@ use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::held_ground;
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::memory::{self, MemoryDef};
+use engine::systems::movement::standing;
 use engine::systems::npc::{self, NpcDef, summon};
 use engine::systems::player::ClientId;
 use engine::systems::spawner;
@@ -372,7 +373,7 @@ fn a_command_spawns_npcs_where_it_names_carrying_the_status_it_names_if_any_and_
     sim.join(1);
     let snared = sim.id::<StatusEffectDef>("snared");
 
-    command(&mut sim, "/spawn hunter, 2, yard, 4, 4, snared");
+    command(&mut sim, "/spawn hunter, 2, yard, 4, 4, , snared");
     sim.tick();
     let spawned = sim.npcs("hunter");
     assert_eq!(spawned.len(), 2, "as many as the command names");
@@ -387,6 +388,18 @@ fn a_command_spawns_npcs_where_it_names_carrying_the_status_it_names_if_any_and_
             "spawned carrying the status named"
         );
     }
+
+    command(&mut sim, "/spawn hunter, 1, yard, 13.5, 6.5, 1, snared");
+    sim.tick();
+    let raised = sim
+        .npcs("hunter")
+        .into_iter()
+        .find(|hunter| standing(&sim.world, *hunter).is_some_and(|at| at.storey == Storey(1)))
+        .expect("a hunter spawned on the platform");
+    assert!(
+        status::has(&sim.world, raised, snared),
+        "one spawned on a floor over the ground carries the status named as well"
+    );
 
     command(&mut sim, "/spawn hunter, 1, yard, 16, 4");
     sim.tick();
@@ -403,10 +416,10 @@ fn a_command_spawns_npcs_where_it_names_carrying_the_status_it_names_if_any_and_
         "the status left out, none is put on it"
     );
 
-    command(&mut sim, "/spawn hunter, 1, wood, 4, 4, snared");
+    command(&mut sim, "/spawn hunter, 1, wood, 4, 4, , snared");
     assert_eq!(
         sim.npcs("hunter").len(),
-        3,
+        4,
         "a place in another area spawns nobody here"
     );
 }
@@ -414,8 +427,30 @@ fn a_command_spawns_npcs_where_it_names_carrying_the_status_it_names_if_any_and_
 /// An open yard, a wood, and a command to spawn npcs at a place carrying a status: the status put
 /// on every npc around the place once they stand there.
 fn yard() -> Sim {
+    let stone = path("prop_material", "stone");
+    let platform = [(12.0, 1.0), (19.0, 1.0), (19.0, 8.0), (12.0, 8.0)]
+        .map(|(x, y)| json!({ "x": x, "y": y }));
+    let scene = json!([{
+        "type": "floor", "floor": path("floor", "slab"), "outline": platform,
+        "height": 3.0, "storey": 1,
+    }]);
     let content = Game::new()
-        .area("yard", &Map::open(20, 9), json!([]))
+        .area("yard", &Map::open(20, 9), scene)
+        .sfx("creak")
+        .row("surface", "boards", json!({ "name": "Boards", "footstep": path("sfx", "creak") }))
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .row("prop_material", "stone", json!({ "shader": path("vfx_shader", "stone") }))
+        .row(
+            "floor",
+            "slab",
+            json!({
+                "name": "Slab",
+                "look": {
+                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                    "surface": path("surface", "boards"),
+                },
+            }),
+        )
         .area("wood", &Map::open(6, 6), json!([]))
         .hero("yard", 10.0, 4.0)
         .npc("hunter", 100.0, json!([]))

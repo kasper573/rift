@@ -6,11 +6,11 @@
 // fading into the other; and a box of its bounds where what it wants is not on the GPU. `place`
 // lays the commands' regions of the drawn instances out one after another, each as large as its
 // count, and starts the counts over. `list` then lists each seen instance in its commands'
-// regions. The view that clears what hides the camera's subject moves each fading instance it
-// sees a step toward cleared while the way from its eye to the subject passes through the
-// instance's box, and back toward whole once it doesn't, and lists it with how far it shows. An
-// instance drawn coarser than its size asks, for want of its model or its impostor, is counted
-// missing.
+// regions, each with whether it clears where it hides the camera's subject. The view that lifts
+// off the top of the building its subject stands in moves each instance of it a step toward gone
+// while it lies over the subject's storey, and back toward whole once it doesn't, and draws it as
+// far as it shows. An instance drawn coarser than its size asks, for want of its model or its
+// impostor, is counted missing.
 
 struct CullView {
     // The frustum's half-spaces, each facing in: left, right, bottom, top, near and far.
@@ -66,17 +66,25 @@ struct CullView {
     split_share: f32,
     crowd_least: f32,
     crowd_steps: f32,
-    // Whom the view's camera follows, and how far a fade moves this frame: none for a view that
-    // draws every prop whole.
+    // Whom the view's camera follows, and how far a lift moves this frame: none for a view that
+    // lifts nothing off.
     subject: vec3<f32>,
-    fade_step: f32,
+    lift_step: f32,
     // How far the subject reaches up and down from where it is followed, and whether everything
-    // in the way of it clears, whether it fades or not, as for a subject framed whole.
+    // clears where it hides the subject, whether it fades or not, as for a subject framed whole.
     subject_span: vec3<f32>,
     clears_all: u32,
+    // The part of a building the subject stands in, as an instance tells its own: what of that
+    // building lies over the subject's storey is lifted off. None for a subject under the sky.
+    lifted: u32,
     // How many of `chunks` the view sees this frame: the buffer keeps the larger size it was
     // written at for a frame that saw more, so its length doesn't tell.
     chunks_seen: u32,
+    // Whether what fades clears where it hides the subject: none for a view that draws every
+    // prop whole.
+    clears: u32,
+    // How far the subject reaches out from its middle line.
+    subject_girth: f32,
 }
 
 
@@ -92,6 +100,9 @@ struct Instance {
     anchor: u32,
     // How far its up axis leans east and south once turned, as two signed normalized halves.
     lean: u32,
+    // The part of a building it is or stands in: the building's place among its area's and one
+    // in the upper bits, none for no building, and the storey in the lowest eight.
+    housed: u32,
 }
 
 // A prop as the view draws it: the middle of its model's box and the radius round it holding the
@@ -154,10 +165,10 @@ struct Commands {
 @group(0) @binding(4) var<storage, read> parts: array<Part>;
 @group(0) @binding(5) var<storage, read> levels: array<Level>;
 @group(0) @binding(6) var<storage, read_write> commands: Commands;
-// Each drawn instance by its place among `instances`, the scale it is drawn at, how far it shows,
-// and how far it fades into its other representation.
+// Each drawn instance by its place among `instances`, the scale it is drawn at, whether it clears
+// where it hides the camera's subject, and how far it fades in.
 @group(0) @binding(7) var<storage, read_write> drawn: array<vec4<u32>>;
-// How far each instance shows, by its place among `instances`: 1 whole, 0 cleared away.
+// How far each instance shows, by its place among `instances`: 1 whole, 0 lifted off.
 @group(0) @binding(8) var<storage, read_write> shown: array<f32>;
 // Each prop's layer of the impostor atlas, one more than it is: 0 for none.
 @group(0) @binding(9) var<storage, read> impostors: array<u32>;
@@ -360,11 +371,13 @@ fn farthest_under(low: vec2<f32>, high: vec2<f32>) -> f32 {
     );
 }
 
-// An instance as the view sees it: whether it does at all, the scale it is drawn at, how far a
-// level may stray from the full mesh in the model's own units, and how far it fades into each of
-// its representations: its model, its impostor and its box, 0 for one not drawn.
+// An instance as the view sees it: whether it does at all, how far it shows for being lifted
+// off, the scale it is drawn at, how far a level may stray from the full mesh in the model's own
+// units, and how far it fades into each of its representations: its model, its impostor and its
+// box, 0 for one not drawn.
 struct Sighted {
     seen: bool,
+    shown: f32,
     scale: f32,
     allowed: f32,
     prop: Prop,
@@ -377,7 +390,7 @@ struct Sighted {
 
 fn count_instance(index: u32) {
     let instance = instance_at(index);
-    let sighted = sight(instance);
+    let sighted = sight(index, instance);
     if !sighted.seen {
         return;
     }
@@ -402,24 +415,28 @@ fn count_instance(index: u32) {
 
 fn list_instance(index: u32) {
     let instance = instance_at(index);
-    let sighted = sight(instance);
+    let sighted = sight(index, instance);
+    if view.lift_step > 0.0 && sighted.seen {
+        shown[index] = sighted.shown;
+    }
     if !sighted.seen {
         return;
     }
     let prop = sighted.prop;
-    let fade = faded(index, instance, prop, sighted.turn);
+    let clearing = clears(instance, prop, sighted.turn);
+    let shown = sighted.shown;
     if sighted.model > 0.0 {
-        let listed = listing(index, sighted.scale, fade, sighted.model);
+        let listed = listing(index, sighted.scale, clearing, sighted.model * shown);
         for (var part = prop.first_part; part < prop.first_part + prop.parts; part++) {
             let level = levels[coarsest_within(parts[part], sighted.allowed)];
             list_in(level.command, listed);
         }
     }
     if sighted.impostor > 0.0 {
-        list_in(prop.impostor_command, listing(index, sighted.scale, fade, sighted.impostor));
+        list_in(prop.impostor_command, listing(index, sighted.scale, clearing, sighted.impostor * shown));
     }
     if sighted.proxy > 0.0 {
-        list_in(prop.proxy_command, listing(index, sighted.scale, fade, sighted.proxy));
+        list_in(prop.proxy_command, listing(index, sighted.scale, clearing, sighted.proxy * shown));
     }
 }
 
@@ -428,11 +445,11 @@ fn list_in(command: u32, listed: vec4<u32>) {
     drawn[commands.commands[command].first_instance + slot] = listed;
 }
 
-// A drawn instance as the stages read it: its place, its scale, how far it shows, and how far it
+// A drawn instance as the stages read it: its place, its scale, whether it clears, and how far it
 // fades in, packed as `instance.wesl` unpacks them.
-fn listing(index: u32, scale: f32, fade: f32, faded_in: f32) -> vec4<u32> {
+fn listing(index: u32, scale: f32, clearing: f32, faded_in: f32) -> vec4<u32> {
     let packed = u32(clamp(faded_in, 0.0, 1.0) * 65535.0);
-    return vec4<u32>(index, bitcast<u32>(scale), bitcast<u32>(fade), packed);
+    return vec4<u32>(index, bitcast<u32>(scale), bitcast<u32>(clearing), packed);
 }
 
 // The instance at `index` among `instances`, where it stands from the views' origin.
@@ -444,7 +461,7 @@ fn instance_at(index: u32) -> Instance {
     return instance;
 }
 
-fn sight(instance: Instance) -> Sighted {
+fn sight(index: u32, instance: Instance) -> Sighted {
     var sighted: Sighted;
     sighted.seen = false;
     if instance.prop >= arrayLength(&props) {
@@ -452,6 +469,10 @@ fn sight(instance: Instance) -> Sighted {
     }
     let prop = props[instance.prop];
     if prop.radius <= 0.0 {
+        return sighted;
+    }
+    sighted.shown = lifted_share(index, instance);
+    if sighted.shown <= 0.0 {
         return sighted;
     }
     let turn = turn_of(instance);
@@ -532,15 +553,13 @@ fn handing_over_at(off: f32) -> f32 {
 
 const EASED_PAST: f32 = 2.0;
 
-// How far the instance at `index` shows this frame, moved a step toward cleared while the way
-// from the eye to the subject passes through its box, and toward whole once it doesn't: whole for
-// a view that clears nothing. A view that clears everything tests the way to the subject's foot,
-// middle and top, and clears a prop that doesn't fade too, unless its box holds the eye or the
-// subject, as a room's or the floor's does.
-fn faded(index: u32, instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
-    let everything = view.clears_all != 0u;
-    if view.fade_step <= 0.0 || (prop.fades == 0u && !everything) {
-        return 1.0;
+// How far the instance stands in the way of the view's subject, the share of it that clears
+// where it hides them: one whose prop fades, in a view that clears; and in a view that clears
+// everything, any but one whose box holds the eye or the subject, as a room's or the floor's
+// does. How far is `in_the_way`'s rule, of `clearing.rs`.
+fn clears(instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
+    if view.clears == 0u || (prop.fades == 0u && view.clears_all == 0u) {
+        return 0.0;
     }
     let low = vec3<f32>(prop.x - prop.half_x, prop.y - prop.half_y, prop.z - prop.half_z);
     let high = vec3<f32>(prop.x + prop.half_x, prop.y + prop.half_y, prop.z + prop.half_z);
@@ -549,16 +568,113 @@ fn faded(index: u32, instance: Instance, prop: Prop, turn: vec4<f32>) -> f32 {
     let foot = local_of(view.subject - view.subject_span, at, turn, instance.scale);
     let middle = local_of(view.subject, at, turn, instance.scale);
     let top = local_of(view.subject + view.subject_span, at, turn, instance.scale);
-    let in_the_way = crosses(eye, foot, low, high) || crosses(eye, middle, low, high)
-        || crosses(eye, top, low, high);
-    let holds = within(eye, low, high) || within(foot, low, high) || within(middle, low, high)
-        || within(top, low, high);
-    let clears = in_the_way && (prop.fades != 0u || !holds);
-    let wanted = select(1.0, 0.0, clears);
+    if prop.fades == 0u && (within(eye, low, high) || within(foot, low, high)
+        || within(middle, low, high) || within(top, low, high)) {
+        return 0.0;
+    }
+    return in_the_way(low, high, eye, foot, top, view.subject_girth / instance.scale);
+}
+
+// How far the box from `low` to `high` stands in the way of the sight from `eye` of a body from
+// `foot` to `top`, `girth` thick, as `in_the_way` of `clearing.rs` judges it.
+fn in_the_way(low: vec3<f32>, high: vec3<f32>, eye: vec3<f32>, foot: vec3<f32>, top: vec3<f32>, girth: f32) -> f32 {
+    let missed = missed_by(low, high, eye, foot, top, girth);
+    if girth <= 0.0 {
+        return select(0.0, 1.0, missed <= 0.0);
+    }
+    return 1.0 - smoothstep(0.0, 1.0, (missed - girth) / girth);
+}
+
+// How far a sight line from `eye` to the middle line from `foot` to `top` passes outside the box
+// from `low` to `high` at the nearest, as `missed_by` of `clearing.rs` finds it.
+fn missed_by(low: vec3<f32>, high: vec3<f32>, eye: vec3<f32>, foot: vec3<f32>, top: vec3<f32>, girth: f32) -> f32 {
+    let reach = vec3<f32>(2.0 * max(girth, 0.0));
+    let lowest = min(eye, min(foot, top));
+    let highest = max(eye, max(foot, top));
+    if any(lowest - reach > high) || any(highest + reach < low) {
+        return FAR;
+    }
+    let golden = (sqrt(5.0) - 1.0) / 2.0;
+    var least = 0.0;
+    var most = 1.0;
+    var left = most - golden * (most - least);
+    var right = least + golden * (most - least);
+    var at_left = nearest_across(left, low, high, eye, foot, top);
+    var at_right = nearest_across(right, low, high, eye, foot, top);
+    for (var narrowed = 0u; narrowed < NARROWINGS; narrowed++) {
+        if at_left <= at_right {
+            most = right;
+            right = left;
+            at_right = at_left;
+            left = most - golden * (most - least);
+            at_left = nearest_across(left, low, high, eye, foot, top);
+        } else {
+            least = left;
+            left = right;
+            at_left = at_right;
+            right = least + golden * (most - least);
+            at_right = nearest_across(right, low, high, eye, foot, top);
+        }
+    }
+    return min(min(at_left, at_right), min(nearest_across(0.0, low, high, eye, foot, top),
+        nearest_across(1.0, low, high, eye, foot, top)));
+}
+
+// How near the slice of the sight lines `share` of the way from the eye to the body passes the
+// box, at its nearest point.
+fn nearest_across(share: f32, low: vec3<f32>, high: vec3<f32>, eye: vec3<f32>, foot: vec3<f32>, top: vec3<f32>) -> f32 {
+    let golden = (sqrt(5.0) - 1.0) / 2.0;
+    var least = 0.0;
+    var most = 1.0;
+    var left = most - golden * (most - least);
+    var right = least + golden * (most - least);
+    var at_left = outside_at(share, left, low, high, eye, foot, top);
+    var at_right = outside_at(share, right, low, high, eye, foot, top);
+    for (var narrowed = 0u; narrowed < NARROWINGS; narrowed++) {
+        if at_left <= at_right {
+            most = right;
+            right = left;
+            at_right = at_left;
+            left = most - golden * (most - least);
+            at_left = outside_at(share, left, low, high, eye, foot, top);
+        } else {
+            least = left;
+            left = right;
+            at_left = at_right;
+            right = least + golden * (most - least);
+            at_right = outside_at(share, right, low, high, eye, foot, top);
+        }
+    }
+    return min(min(at_left, at_right), min(outside_at(share, 0.0, low, high, eye, foot, top),
+        outside_at(share, 1.0, low, high, eye, foot, top)));
+}
+
+// How far the point `share` of the way from the eye toward the body's middle line, `toward` of
+// the way up it, lies outside the box, the farthest each way along its axes.
+fn outside_at(share: f32, toward: f32, low: vec3<f32>, high: vec3<f32>, eye: vec3<f32>, foot: vec3<f32>, top: vec3<f32>) -> f32 {
+    let to = foot + (top - foot) * toward;
+    let point = eye + (to - eye) * share;
+    let off = abs(point - 0.5 * (low + high)) - 0.5 * (high - low);
+    return max(off.x, max(off.y, off.z));
+}
+
+// How many times the search for the sight line nearest a box narrows its span, each time to the
+// golden ratio's share of it, as `clearing.rs` does.
+const NARROWINGS: u32 = 24u;
+
+// How far a box lies off sight lines that pass nowhere near it.
+const FAR: f32 = 3.0e38;
+
+// How far the instance at `index` shows this frame for being lifted off: a step toward gone
+// from how far it showed while it lies over the storey of the building the subject stands in,
+// and toward whole once it doesn't; for a view that moves no lift, gone or whole at once.
+fn lifted_share(index: u32, instance: Instance) -> f32 {
+    let wanted = select(1.0, 0.0, lifted_off(instance));
+    if view.lift_step <= 0.0 {
+        return wanted;
+    }
     let was = shown[index];
-    let now = was + clamp(wanted - was, -view.fade_step, view.fade_step);
-    shown[index] = now;
-    return now;
+    return was + clamp(wanted - was, -view.lift_step, view.lift_step);
 }
 
 // Whether `point` lies in the box from `low` to `high`.
@@ -566,10 +682,18 @@ fn within(point: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> bool {
     return all(point >= low) && all(point <= high);
 }
 
+// Whether the instance is of the building the view's subject stands in, over the storey the
+// subject is on: its roof, a storey above or what stands on one, which the view leaves out.
+fn lifted_off(instance: Instance) -> bool {
+    return view.lifted != 0u && instance.housed >> 8u == view.lifted >> 8u
+        && (instance.housed & 0xffu) > (view.lifted & 0xffu);
+}
+
 // Whether the instance is one that clears in a view that clears, and the eye stands inside its
-// box: then it hides the whole picture, not only the subject, and the view leaves it out.
+// box: then it hides the whole picture, not only the subject, and the view leaves it out. Not a
+// part of a building, which an eye inside it is in a room of: its walls still stand round it.
 fn holds_the_eye(instance: Instance, prop: Prop, turn: vec4<f32>) -> bool {
-    if view.fade_step <= 0.0 || prop.fades == 0u {
+    if view.clears == 0u || prop.fades == 0u || instance.housed != 0u {
         return false;
     }
     let low = vec3<f32>(prop.x - prop.half_x, prop.y - prop.half_y, prop.z - prop.half_z);
@@ -583,29 +707,6 @@ fn holds_the_eye(instance: Instance, prop: Prop, turn: vec4<f32>) -> bool {
 // `turn` and grown `scale` times.
 fn local_of(world: vec3<f32>, at: vec3<f32>, turn: vec4<f32>, scale: f32) -> vec3<f32> {
     return turned(vec4<f32>(-turn.xyz, turn.w), world - at) / scale;
-}
-
-// Whether the segment from `a` to `b` passes through the box from `low` to `high`.
-fn crosses(a: vec3<f32>, b: vec3<f32>, low: vec3<f32>, high: vec3<f32>) -> bool {
-    let way = b - a;
-    var enter = 0.0;
-    var exit = 1.0;
-    for (var axis = 0u; axis < 3u; axis++) {
-        if abs(way[axis]) < 1e-6 {
-            if a[axis] < low[axis] || a[axis] > high[axis] {
-                return false;
-            }
-            continue;
-        }
-        let t1 = (low[axis] - a[axis]) / way[axis];
-        let t2 = (high[axis] - a[axis]) / way[axis];
-        enter = max(enter, min(t1, t2));
-        exit = min(exit, max(t1, t2));
-        if enter > exit {
-            return false;
-        }
-    }
-    return true;
 }
 
 // The middle of `prop`'s sphere for `instance`, turned by `turn` and drawn `scale` times its

@@ -7,6 +7,7 @@ pub mod area_map;
 pub mod attention;
 pub mod belongings;
 pub mod budgets;
+pub mod build;
 pub mod chat;
 pub mod class;
 pub mod combat;
@@ -18,7 +19,6 @@ pub mod emote;
 pub mod equipment;
 pub mod frame_rate;
 pub mod friend;
-pub mod habitat;
 pub mod held_ground;
 pub mod history;
 pub mod hud;
@@ -28,6 +28,7 @@ pub mod interact;
 pub mod interface;
 pub mod item;
 pub mod launch;
+pub mod liquid;
 pub mod mail;
 pub mod market;
 pub mod memory;
@@ -39,6 +40,7 @@ pub mod notification;
 pub mod npc;
 pub mod party;
 pub mod player;
+pub mod population;
 pub mod probe;
 pub mod prompt;
 pub mod quest;
@@ -65,7 +67,7 @@ pub mod terminal;
 pub mod trade;
 pub mod view;
 pub mod visibility;
-pub mod water;
+pub mod way;
 pub mod window;
 pub mod worlds;
 
@@ -211,7 +213,7 @@ pub fn area_state(world: &mut World, content: &Content) {
     world.init_resource::<npc::Packs>();
     world.init_resource::<spawner::SpawnerEntries>();
     world.init_resource::<area::object::PlacedObjects>();
-    world.init_resource::<habitat::Inhabitants>();
+    world.init_resource::<population::Inhabitants>();
     world.init_resource::<area::weather::ServerSky>();
     world.init_resource::<area::sky::Sky>();
     world.init_resource::<area::sky::DayWatch>();
@@ -280,13 +282,6 @@ pub struct GameSettings {
     /// no detail of its own: sharper maps take longer for a player's machine to draw, and more room
     /// to keep.
     pub map_detail: area_map::pictures::MapDetail,
-    /// Without it, water slows no one who wades through it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub wading: Option<movement::Wading>,
-    /// How ripples travel over water from where its surface is broken. Without them, water
-    /// shows nothing of what breaks it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ripples: Option<water::ripples::Ripples>,
     /// How long a fallen npc that never comes back lies before it is gone.
     pub corpses_linger: Seconds,
     /// How long a character's claim on a foe holds after their last hit: whoever holds it when the
@@ -608,7 +603,7 @@ pub fn server_app(
                     (
                         npc::clear_fallen,
                         spawner::tend,
-                        habitat::tend,
+                        population::tend,
                         npc::dismiss,
                     )
                         .chain(),
@@ -651,7 +646,8 @@ fn tick_planners() -> Tick {
         movement::AdvanceWalks::default(),
     ));
     tick.add((
-        mount::UnseatFallen::default(),
+        liquid::immerse::Immerse::default(),
+        mount::UnseatRiders::default(),
         stat::SettleVitals::default(),
         shield::SettleShields::default(),
         actor::SettleActions::default(),
@@ -981,6 +977,7 @@ pub fn tables() -> ContentRegistry {
         .named::<quest::QuestDef>()
         .modules::<quest::QuestDef>()
         .file::<resource::ResourceDef>()
+        .file::<population::PopulationDef>()
         .named::<resource::ResourceDef>()
         .modules::<resource::ResourceDef>()
         .file::<crate::core::script::ScriptDef>()
@@ -1007,7 +1004,9 @@ pub fn tables() -> ContentRegistry {
     messages::content(&mut registry);
     actor::content(&mut registry);
     area::content(&mut registry);
-    water::content(&mut registry);
+    build::content(&mut registry);
+    liquid::content(&mut registry);
+    way::content(&mut registry);
     crate::core::vfx::content(&mut registry);
     crate::core::script::bind::content(&mut registry);
     registry
@@ -1077,12 +1076,6 @@ fn check_settings(loading: &mut Loading) {
         f32::EPSILON,
         "pixels a meter",
     );
-    if let Some(wading) = &settings.wading {
-        wading.check("/wading", &mut check);
-    }
-    if let Some(ripples) = &settings.ripples {
-        ripples.check("/ripples", &mut check);
-    }
     check.at_least("/corpses_linger", settings.corpses_linger.0, 0.0, "seconds");
     check.at_least("/claims_last", settings.claims_last.0, 0.0, "seconds");
     settings.resistance.check(&mut check);
@@ -1445,7 +1438,7 @@ fn install_spans() {
 fn install_stages() {
     Stages::install(|stages| {
         area::stages::register(stages);
-        water::stage::register(stages);
+        liquid::stage::register(stages);
     });
 }
 

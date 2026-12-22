@@ -59,11 +59,19 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
     let mut game = area(
         Game::new(),
         json!([
-            { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "raider") }], "max_spawned_at_once": RAIDERS }] },
-            { "type": "spawner", "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "townsfolk") }], "max_spawned_at_once": TOWNSFOLK }] },
+            { "type": "spawner", "populations": [{ "population": path("population", "raider"), "max_spawned_at_once": RAIDERS }] },
+            { "type": "spawner", "populations": [{ "population": path("population", "townsfolk"), "max_spawned_at_once": TOWNSFOLK }] },
         ]),
     )
         .hero(CROWD_AREA, middle, middle)
+        .population(
+            "raider",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "raider") }] }),
+        )
+        .population(
+            "townsfolk",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "townsfolk") }] }),
+        )
         .sword()
         .npc(
             "raider",
@@ -183,7 +191,7 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
             "skill",
             json!({
                 "used": { "type": "on", "event": "used", "next": "go" },
-                "go": { "type": "displace", "to": { "type": "aimed_point" }, "by": { "type": "dash", "speed": 12.0 } },
+                "go": { "type": "displace", "to": { "type": "aimed_point" }, "by": { "travel": { "type": "ground", "speed": 12.0 } } },
             }),
         )
         .item(

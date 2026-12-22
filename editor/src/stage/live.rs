@@ -11,7 +11,7 @@ use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::script::Expr;
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
-use engine::core::units::{MeterPos, Meters, Seconds};
+use engine::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use engine::core::vfx::VfxInstance;
 use engine::systems::actor::plate;
 use engine::systems::actor::{Action, Actor, Appearance, ModelId};
@@ -366,7 +366,10 @@ fn skill_setup(
     let beside = Pos::new(spawn.at.x + TARGET_REACH, spawn.at.y);
     let (targets, aim) = match def.target {
         Targeting::Caster => (Vec::new(), CastAim::None),
-        Targeting::Spot { .. } => (Vec::new(), CastAim::Point(beside)),
+        Targeting::Spot { .. } => (
+            Vec::new(),
+            CastAim::Point(StoreyPos::new(beside, spawn.storey)),
+        ),
         Targeting::Single {
             affects: Affects::Enemy,
             ..
@@ -427,7 +430,7 @@ fn skill_setup(
                     .actor
                 });
             }
-            (targets, CastAim::Point(point))
+            (targets, CastAim::Point(StoreyPos::new(point, spawn.storey)))
         }
     };
     Ok(Setup::Skill {
@@ -462,6 +465,7 @@ fn spawn_sturdy(
         held: Vec::new(),
         modules: Vec::new(),
         leash: Meters(0.0),
+        climbs: false,
         attitude: Attitude::Friendly,
     };
     npc::spawn_actor(world, &def, at, area)
@@ -525,7 +529,7 @@ fn enemy_model(content: &Content, zone: AreaId) -> ModelId {
     area::modules(content, zone)
         .find_map(|module| match module {
             AreaModule::Spawner(spawner) => spawner
-                .npcs()
+                .npcs(content)
                 .next()
                 .map(|npc| npc.get(content).look(content).model),
             _ => None,

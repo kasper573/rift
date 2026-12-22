@@ -12,7 +12,6 @@ use engine::core::content::{ContentFile, name_of};
 use engine::core::script::Variable;
 use engine::field;
 use engine::systems::area::blueprint::{BlueprintDef, Placement};
-use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{AreaModule, AreaModuleKind, Pictured};
 use strum::VariantArray;
 use ui::controls;
@@ -30,7 +29,7 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::project::files::content_of;
 use crate::row_form;
 use crate::tabs::file_title;
-use crate::tree::{self, DropAt, TreeSource, TreeState};
+use crate::tree::{self, DropAt, TreeState};
 use crate::views;
 use crate::widgets::{self, KindMark};
 use ui::draft;
@@ -59,7 +58,17 @@ pub struct ScenePanel {
     typed_at: f64,
 }
 
-/// The view's left panel: where the bundle is, its boxes, then its scene graph.
+/// What the scene graph does while the left panel shows something else: what another part of
+/// the view asked of it.
+pub fn unshown(editor: &mut Editor, view_key: &str) {
+    if let Some(action) = editor.views.area.view_mut(view_key).scene.queued.take()
+        && let Some(snapshot) = AreaSnapshot::for_view(editor, view_key)
+    {
+        act(editor, view_key, &snapshot, action);
+    }
+}
+
+/// The scene of a view, in the left panel: where the bundle is, its boxes, then its scene graph.
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let bundle = editor.views.area.view(view_key).bundle.clone();
     if let Some(folder) = ui::panel::breadcrumb(ui, &bundle, file_title(&bundle)) {
@@ -212,7 +221,7 @@ fn variables(
     actions: &mut Vec<crate::forms::FormAction>,
 ) -> Option<BTreeMap<String, Variable>> {
     let placements = set_by(editor, bundle);
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(BlueprintDef::TABLE);
     let Editor {
         project,
@@ -262,10 +271,7 @@ fn set_by(editor: &Editor, bundle: &str) -> HashMap<String, (usize, usize)> {
             continue;
         };
         nodes::walk(scene.nodes(), &mut |_, node| {
-            if let SceneNode::Module(ModuleNode {
-                module: AreaModule::Blueprint(placement),
-                ..
-            }) = node
+            if let Some(AreaModule::Blueprint(placement)) = node.as_module()
                 && reader.path_of(placement.blueprint) == Some(bundle)
             {
                 placed.push(placement.clone());
@@ -342,7 +348,7 @@ fn header(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnaps
                 .on_hover_text("Add into the insertion folder");
             egui::Popup::menu(&plus).show(|ui| {
                 let folder = insertion_row(editor, snapshot);
-                add = scene_tree::add_menu(ui, &folder, snapshot);
+                add = scene_tree::add_menu(ui, &folder);
             });
         });
     });
@@ -451,7 +457,6 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
     let lit = lit_row(editor, snapshot);
     let by_sky = super::sky_marks(editor, snapshot);
     let selected = scene_tree::selected_ids(snapshot, &editor.selection);
-    let placing = editor.views.area.view(view_key).placing;
     let Editor {
         project,
         settings,
@@ -485,7 +490,6 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
     );
     source.lit = lit;
     source.by_sky = by_sky;
-    source.placing = placing.map(|kind| (insertion_of(&selected, &source, snapshot), kind));
     if let Some((hits, total)) = source.hit_count() {
         ui.label(theme::faint(format!("{hits} of {total}")).size(12.0));
     }
@@ -580,34 +584,15 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
     }
 }
 
-fn insertion_of(selected: &[String], source: &SceneSource, snapshot: &AreaSnapshot) -> String {
-    match selected {
-        [one] if source.is_folder(one) => one.clone(),
-        [one] => {
-            let parent = scene_tree::parent_id(one);
-            if parent.is_empty() {
-                scene_tree::place_row(snapshot)
-            } else {
-                parent
-            }
-        }
-        _ => scene_tree::place_row(snapshot),
-    }
-}
-
 /// Below a scene of nothing but its ground: what goes here, and the two ways to start.
 fn empty_state(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     let mut action = None;
     ui.add_space(8.0);
     ui.vertical_centered(|ui| {
         ui.label(
-            theme::muted("Nothing placed yet. Modules, placements and folders go here.").size(12.5),
+            theme::muted("Nothing here yet. What you draw on the stage is listed here.").size(12.5),
         );
         ui.horizontal(|ui| {
-            let add = controls::dropdown(ui, "+ Add");
-            egui::Popup::menu(&add).show(|ui| {
-                action = scene_tree::add_menu(ui, "", snapshot);
-            });
             if ui
                 .add(widgets::shortcut_button("New folder", EditorKey::NewFolder))
                 .clicked()
@@ -682,7 +667,6 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
             .begin_rename(id, &label);
     };
     match action {
-        SceneAction::Add { folder, kind } => scene_tree::add(editor, snapshot, &folder, kind),
         SceneAction::Select(ids) => select_rows(editor, view_key, snapshot, &ids),
         SceneAction::NewFolder(folder) => {
             if let Some(id) = scene_tree::new_folder(editor, snapshot, &folder) {
@@ -828,7 +812,7 @@ fn edit_in_place(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, i
     let view = editor.views.area.view_mut(view_key);
     view.in_place.truncate(level);
     view.in_place.push(scene_tree::local(id).to_owned());
-    view.set_tool(super::AreaTool::Select);
+    view.select_mode();
     let mut open: Vec<String> = vec![id.to_owned()];
     let mut parent = scene_tree::parent_id(id);
     while !parent.is_empty() {

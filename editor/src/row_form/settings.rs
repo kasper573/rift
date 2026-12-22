@@ -18,7 +18,7 @@ pub(crate) fn show_game(editor: &mut Editor, ui: &mut Ui) {
     };
     ui.label(theme::muted(SETTINGS_FILE).monospace().size(13.0));
     ui.add_space(4.0);
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let mut actions = Vec::new();
     let changed = {
         let Editor {

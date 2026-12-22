@@ -397,17 +397,6 @@ pub fn left_scrolled(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui)) {
     });
 }
 
-/// The left column of a view whose body scrolls what it must itself, such as a tree under a few
-/// fixed boxes.
-pub fn left_framed(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui)) {
-    column(ui, ("left framed", id), Side::Left, |ui| {
-        egui::Frame::new().inner_margin(PADDING).show(ui, |ui| {
-            ui.set_min_height(ui.available_height());
-            body(ui)
-        });
-    });
-}
-
 /// The folders above the last segment of `path`, each clickable, then `name`. Answers the path of
 /// the folder clicked.
 pub fn breadcrumb(ui: &mut Ui, path: &str, name: &str) -> Option<String> {

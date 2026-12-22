@@ -21,7 +21,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::core::content::ErrorPlace::WholeFile;
@@ -33,9 +33,11 @@ use engine::core::content::{
     FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent,
     ReadRow, SETTINGS_FILE, Unreadable, parent_of, table_of,
 };
+use engine::core::par;
 use engine::core::script::Expr;
 use engine::core::text::LineText;
 use engine::core::timeline;
+use engine::core::vfx::CompiledVfxShaders;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
@@ -345,10 +347,13 @@ pub struct Project {
     unsaved: Mutex<Option<UnsavedFiles>>,
     pub content: Option<Content>,
     pub report: Option<Arc<LoadReport>>,
+    /// What is wrong with the game as the last load that held it to every rule found it,
+    /// which it loads with.
+    pub flaws: Arc<[LoadError]>,
     pub history: EditHistory,
     pub usages: Arc<ContentUsages>,
     pub unused: Arc<UnusedContent>,
-    pub shapes: Arc<SchemaShapes>,
+    pub shapes: &'static LazyLock<SchemaShapes>,
     pub read_only: Option<String>,
     pub last_load: Option<Duration>,
     pub last_usages: Option<Duration>,
@@ -360,6 +365,8 @@ pub struct Project {
     pub moved_outside: Vec<MovedOutside>,
     pub catalogue: NodeCatalogue,
     typed: typed::TypedFiles,
+    /// The files the content was loaded from.
+    loaded_from: Option<ProjectFiles>,
     loading: Option<ChannelInbox<Result<Loaded, LoadReport>>>,
     stale: bool,
     unverified: Option<Unverified>,
@@ -404,12 +411,16 @@ struct Loaded {
     content: Content,
     /// The revision of the files the content was loaded from.
     revision: u64,
+    /// The files the content was loaded from.
+    files: ProjectFiles,
     usages: ContentUsages,
     unused: Arc<UnusedContent>,
     took: Duration,
     usages_took: Duration,
-    /// The files it loaded from, when it held them to every rule.
+    /// The files it loaded from, when it held them to every rule and found nothing wrong.
     vouched: Option<Arc<Vouched>>,
+    /// What it found wrong that the game loads with, when it held the files to every rule.
+    flaws: Option<Arc<[LoadError]>>,
     asset_copies: Arc<AssetCopies>,
 }
 
@@ -429,12 +440,35 @@ impl Project {
     /// `progress`.
     pub fn open(
         root: &Path,
-        (shapes, work): (Arc<SchemaShapes>, Work),
+        (shapes, work): (&'static LazyLock<SchemaShapes>, Work),
         progress: &Progress,
     ) -> Result<Project, String> {
         if !root.join(SETTINGS_FILE).is_file() {
             return Err(format!("No {SETTINGS_FILE} in this folder"));
         }
+        // Every form drawn of the folder reads the shapes, and its journal names the content's
+        // version: worked out beside the load, each on a thread of its own, so that no frame
+        // waits on them and the load keeps its workers.
+        let shapes_made = work.thread(&READYING_FORMS, move || {
+            LazyLock::force(shapes);
+        });
+        let version_made = work.thread(&READYING_FORMS, || {
+            crate::app::content_version();
+        });
+        let opened = Project::load_folder(root, (shapes, work), progress);
+        for made in [shapes_made, version_made] {
+            if let Err(panic) = made.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        opened
+    }
+
+    fn load_folder(
+        root: &Path,
+        (shapes, work): (&'static LazyLock<SchemaShapes>, Work),
+        progress: &Progress,
+    ) -> Result<Project, String> {
         save::clean_leftovers(root);
         progress.doing("Listing the folder's files", None);
         let files = timeline::time("editor: files listed", || {
@@ -446,12 +480,14 @@ impl Project {
         let mut project = Project {
             work,
             root: root.to_path_buf(),
+            loaded_from: None,
             loading: None,
             stale: false,
             files,
             unsaved: Mutex::new(None),
             content: None,
             report: None,
+            flaws: Arc::default(),
             history: EditHistory::default(),
             usages: Arc::default(),
             unused: Arc::default(),
@@ -576,7 +612,8 @@ impl Project {
         self.loading = None;
         self.stale = false;
         self.unverified = None;
-        match Loaded::of(&self.files, LoadPurpose::Play, None, self.content.as_ref()) {
+        let opening = (LoadPurpose::Play, Beside::NoView);
+        match Loaded::of(&self.files, opening, None, self.content.as_ref()) {
             Ok(loaded) => {
                 self.report = None;
                 self.install(loaded);
@@ -600,6 +637,14 @@ impl Project {
     /// Whether an adopted edit's content is still loading.
     pub fn loading(&self) -> bool {
         self.loading.is_some()
+    }
+
+    /// Every file that differs from what the content was loaded from: what the game as loaded
+    /// doesn't show yet.
+    pub fn changed_since_loaded(&self) -> Vec<String> {
+        self.loaded_from
+            .as_ref()
+            .map_or_else(Vec::new, |loaded| self.files.changed_since(loaded))
     }
 
     /// Takes in a load that finished, saying whether one did. Content that loaded is swapped in;
@@ -644,8 +689,13 @@ impl Project {
         match outcome {
             Ok(loaded) if verified => {
                 self.report = None;
+                if let Some(flaws) = &loaded.flaws {
+                    self.flaws = flaws.clone();
+                }
                 self.keep_rows(&loaded);
-                self.content = self.content.as_ref().map(Content::passed_thorough);
+                if self.flaws.is_empty() {
+                    self.content = self.content.as_ref().map(Content::passed_thorough);
+                }
                 drop_in_background(loaded);
             }
             Ok(loaded) => {
@@ -653,6 +703,9 @@ impl Project {
                     self.unverified = None;
                 }
                 self.report = None;
+                if let Some(flaws) = &loaded.flaws {
+                    self.flaws = flaws.clone();
+                }
                 self.install(loaded);
             }
             Err(_) if self.stale => {}
@@ -1087,7 +1140,7 @@ impl Project {
             let outcome = background().install(|| {
                 Loaded::of(
                     &files,
-                    LoadPurpose::Check,
+                    (LoadPurpose::Check, Beside::Views),
                     Some((&last, &unused)),
                     earlier.as_ref(),
                 )
@@ -1105,6 +1158,7 @@ impl Project {
             std::mem::replace(&mut self.usages, Arc::new(loaded.usages)),
             std::mem::replace(&mut self.unused, loaded.unused),
             self.content.replace(loaded.content),
+            self.loaded_from.replace(loaded.files),
         );
         drop_in_background(replaced);
         self.asset_copies = loaded.asset_copies;
@@ -1329,6 +1383,13 @@ impl ContentNames for Project {
     }
 }
 
+/// What a load runs beside: the views of the game drawn meanwhile, or none yet, as a folder opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    NoView,
+    Views,
+}
+
 impl Loaded {
     /// The files loaded for `purpose`, and the usages they hold, worked out side by side: anew
     /// only in the files `last` didn't read as they stand, and taking in what the `earlier`
@@ -1336,7 +1397,7 @@ impl Loaded {
     /// name what they named.
     fn of(
         files: &ProjectFiles,
-        purpose: LoadPurpose,
+        (purpose, beside): (LoadPurpose, Beside),
         last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
         earlier: Option<&Content>,
     ) -> Result<Loaded, LoadReport> {
@@ -1359,14 +1420,13 @@ impl Loaded {
             took,
         );
         timeline::note("editor: usages built".to_owned(), began, usages_took);
-        timeline::time("editor: area tops read", || read_area_tops(&content));
         let unused = match last {
             Some((before, unused)) if usages.name_as(before) => unused.clone(),
             _ => Arc::new(timeline::time("editor: unused content found", || {
                 UnusedContent::find(files, &usages)
             })),
         };
-        let vouched = (purpose == LoadPurpose::Check).then(|| {
+        let vouched = (purpose == LoadPurpose::Check && content.flaws().is_empty()).then(|| {
             timeline::time("editor: files vouched", || {
                 Arc::new(Vouched::of(
                     files,
@@ -1378,11 +1438,24 @@ impl Loaded {
         let asset_copies = timeline::time("editor: copies found", || {
             Arc::new(AssetCopies::in_folder(files, content.built::<FileHashes>()))
         });
+        let read_for_views = || {
+            rayon::join(
+                || timeline::time("editor: area tops read", || read_area_tops(&content)),
+                || content.built::<CompiledVfxShaders>().read(),
+            );
+        };
+        match beside {
+            // With no view of the game to draw yet, there are no frames for the workers to slow.
+            Beside::NoView => par::on_every_thread(read_for_views),
+            Beside::Views => read_for_views(),
+        }
         Ok(Loaded {
+            flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
             vouched,
             asset_copies,
             content,
             revision: files.revision(),
+            files: files.clone(),
             usages,
             unused,
             took,
@@ -1807,6 +1880,7 @@ fn read_entry(root: &Path, entry: &str) -> Option<FileBytes> {
 }
 
 static CHECKING: WorkKind = WorkKind::new("Checking the game", WorkStep::Loading);
+static READYING_FORMS: WorkKind = WorkKind::new("Readying the forms", WorkStep::Loading);
 
 /// The pool the editor works off the frame with, such as loading the folder, holding an area's
 /// ground or what the editor waits on, and what that work runs in parallel: at the lowest

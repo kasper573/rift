@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
 use crate::views::area::camera::OrbitCamera;
+use crate::views::area::catalogue::Hotbar;
 
 // Per-user state stays outside content folders, so it never ships with a game.
 #[derive(Clone, Debug)]
@@ -109,7 +110,10 @@ pub struct EditorSettings {
     pub recent: Vec<PathBuf>,
     pub recent_at: BTreeMap<String, UnixMillis>,
     pub binaries: Option<PathBuf>,
-    pub stamps: BTreeMap<String, StampSettings>,
+    /// By project folder, the kinds its hotbar holds.
+    pub hotbars: BTreeMap<String, Hotbar>,
+    /// By area, how many seconds its land last took to generate.
+    pub generating_took: BTreeMap<String, f32>,
     pub cameras: BTreeMap<String, OrbitCamera>,
     pub listeners: BTreeMap<String, [f32; 2]>,
     pub views: BTreeMap<String, SpreadsheetView>,
@@ -143,17 +147,6 @@ impl TreeView {
             .map(|path| moved(&path).unwrap_or(path))
             .collect();
     }
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct StampSettings {
-    /// How many quarter turns clockwise each placement is turned.
-    pub quarter_turns: u8,
-    pub spacing: Option<u32>,
-    /// The blueprint's variables as last set, as their files write them: they name files, so they
-    /// read only against the game as it stands when the stamp places, not as settings load.
-    pub values: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

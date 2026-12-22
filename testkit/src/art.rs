@@ -116,22 +116,93 @@ fn box_quads(spot: Vec3, size: Vec3) -> [(Vec3, [Vec3; 4]); 6] {
         };
         let quad = [
             corner(-1.0, -1.0),
-            corner(1.0, -1.0),
-            corner(1.0, 1.0),
             corner(-1.0, 1.0),
+            corner(1.0, 1.0),
+            corner(1.0, -1.0),
         ];
         (normal, quad)
     })
 }
 
+/// A node of a model of boxes: its name, its boxes, each standing on its spot off the origin and
+/// as large as given, and the plain colour of the material it is drawn in, named as the node.
+pub struct BoxedNode<'a> {
+    pub name: &'a str,
+    pub boxes: &'a [(Vec3, Vec3)],
+    pub color: [f32; 4],
+}
+
+/// A glTF binary of `nodes`, each a node of the scene: a model of named parts, as a door's leaf
+/// apart from its frame.
+pub fn named_boxes_glb(nodes: &[BoxedNode]) -> Vec<u8> {
+    let parts: Vec<Part> = nodes
+        .iter()
+        .map(|node| Part {
+            node: Some(node.name),
+            quads: node
+                .boxes
+                .iter()
+                .flat_map(|&(spot, size)| box_quads(spot, size))
+                .collect(),
+            material: node.name,
+            color: node.color,
+        })
+        .collect();
+    parts_glb(&parts)
+}
+
 /// A glTF binary of the quads `quads`, each its normal and its corners wound about it, in one
 /// material named `material` of the plain colour `color`.
 fn quads_glb(quads: &[(Vec3, [Vec3; 4])], material: &str, color: [f32; 4]) -> Vec<u8> {
+    parts_glb(&[Part {
+        node: None,
+        quads: quads.to_vec(),
+        material,
+        color,
+    }])
+}
+
+/// A node of a model: its name, if it has one, and its quads, each its normal and its corners
+/// wound about it, in one material named `material` of the plain colour `color`.
+struct Part<'a> {
+    node: Option<&'a str>,
+    quads: Vec<(Vec3, [Vec3; 4])>,
+    material: &'a str,
+    color: [f32; 4],
+}
+
+/// A glTF binary of `parts`, each a node of the scene.
+fn parts_glb(parts: &[Part]) -> Vec<u8> {
+    let mut root = json::Root::default();
+    let mut bin = Vec::new();
+    let nodes: Vec<json::Index<json::Node>> = parts
+        .iter()
+        .map(|part| push_part(&mut root, &mut bin, part))
+        .collect();
+    let scene = root.push(json::Scene {
+        extensions: None,
+        extras: Default::default(),
+        name: None,
+        nodes,
+    });
+    root.scene = Some(scene);
+    root.push(json::Buffer {
+        byte_length: USize64::from(bin.len()),
+        extensions: None,
+        extras: Default::default(),
+        name: None,
+        uri: None,
+    });
+    write_glb(&root, bin)
+}
+
+/// Pushes `part` into `root` and its bytes onto `bin`: its node.
+fn push_part(root: &mut json::Root, bin: &mut Vec<u8>, part: &Part) -> json::Index<json::Node> {
     let mut positions = Vec::new();
     let mut normals = Vec::new();
     let mut uvs = Vec::new();
     let mut colors = Vec::new();
-    for (normal, quad) in quads {
+    for (normal, quad) in &part.quads {
         for index in [0, 1, 2, 0, 2, 3] {
             positions.extend_from_slice(&quad[index].to_array());
             normals.extend_from_slice(&normal.to_array());
@@ -139,11 +210,13 @@ fn quads_glb(quads: &[(Vec3, [Vec3; 4])], material: &str, color: [f32; 4]) -> Ve
             colors.extend_from_slice(&[1.0, 1.0, 1.0, 1.0]);
         }
     }
-    let low = quads
+    let low = part
+        .quads
         .iter()
         .flat_map(|(_, quad)| quad.iter().copied())
         .fold(Vec3::INFINITY, Vec3::min);
-    let high = quads
+    let high = part
+        .quads
         .iter()
         .flat_map(|(_, quad)| quad.iter().copied())
         .fold(Vec3::NEG_INFINITY, Vec3::max);
@@ -153,45 +226,43 @@ fn quads_glb(quads: &[(Vec3, [Vec3; 4])], material: &str, color: [f32; 4]) -> Ve
             .flat_map(|value| value.to_le_bytes())
             .collect()
     };
-    let mut root = json::Root::default();
-    let mut bin = Vec::new();
     let corners = positions.len() / 3;
     let position = push_accessor(
-        &mut root,
-        &mut bin,
+        root,
+        bin,
         &floats(&positions),
         corners,
         json::accessor::Type::Vec3,
         Some((&low.to_array(), &high.to_array())),
     );
     let normal = push_accessor(
-        &mut root,
-        &mut bin,
+        root,
+        bin,
         &floats(&normals),
         corners,
         json::accessor::Type::Vec3,
         None,
     );
     let uv = push_accessor(
-        &mut root,
-        &mut bin,
+        root,
+        bin,
         &floats(&uvs),
         corners,
         json::accessor::Type::Vec2,
         None,
     );
     let tint = push_accessor(
-        &mut root,
-        &mut bin,
+        root,
+        bin,
         &floats(&colors),
         corners,
         json::accessor::Type::Vec4,
         None,
     );
     let material = root.push(json::Material {
-        name: Some(material.to_owned()),
+        name: Some(part.material.to_owned()),
         pbr_metallic_roughness: json::material::PbrMetallicRoughness {
-            base_color_factor: json::material::PbrBaseColorFactor(color),
+            base_color_factor: json::material::PbrBaseColorFactor(part.color),
             metallic_factor: json::material::StrengthFactor(0.0),
             roughness_factor: json::material::StrengthFactor(1.0),
             ..Default::default()
@@ -218,25 +289,11 @@ fn quads_glb(quads: &[(Vec3, [Vec3; 4])], material: &str, color: [f32; 4]) -> Ve
         }],
         weights: None,
     });
-    let node = root.push(json::Node {
+    root.push(json::Node {
         mesh: Some(mesh),
+        name: part.node.map(str::to_owned),
         ..Default::default()
-    });
-    let scene = root.push(json::Scene {
-        extensions: None,
-        extras: Default::default(),
-        name: None,
-        nodes: vec![node],
-    });
-    root.scene = Some(scene);
-    root.push(json::Buffer {
-        byte_length: USize64::from(bin.len()),
-        extensions: None,
-        extras: Default::default(),
-        name: None,
-        uri: None,
-    });
-    write_glb(&root, bin)
+    })
 }
 
 /// A glTF binary of nothing to look at, keeping the PNG `png` inside it as its image `name`.

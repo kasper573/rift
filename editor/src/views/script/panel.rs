@@ -37,7 +37,7 @@ use engine::systems::item::effects::PaysItems;
 use engine::systems::market::effect::OpensMarket;
 use engine::systems::memory::Remembers;
 use engine::systems::mount::Mounts;
-use engine::systems::movement::displace::{Displaces, Way};
+use engine::systems::movement::displace::{DisplaceTravel, Displaces};
 use engine::systems::notification::{Notifies, Plays};
 use engine::systems::npc::body::{Targets, Walks};
 use engine::systems::npc::summon::{Despawns, Spawns, TurnsFriendly, TurnsHostile};
@@ -790,10 +790,10 @@ fn also_line(content: &Content, reach: &Reach) -> Option<String> {
         return Some("sees the concealed".to_owned());
     }
     if let Some(Displaces(way)) = reach.downcast_ref() {
-        let way = match way {
-            Way::Blink { .. } => "a blink",
-            Way::Dash { .. } => "a dash",
-            Way::Leap { .. } => "a leap",
+        let way = match way.travel {
+            DisplaceTravel::Vanish { .. } => "vanishing",
+            DisplaceTravel::Ground { .. } => "running over the ground",
+            DisplaceTravel::Air { .. } => "going through the air",
         };
         return Some(format!("takes its user to the aimed point by {way}"));
     }

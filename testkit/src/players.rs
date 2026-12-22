@@ -6,7 +6,7 @@ use bevy_replication::FromClient;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::time::WallClock;
-use engine::core::units::Meters;
+use engine::core::units::{Meters, Storey};
 use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::area::CharacterPlaceIndex;
 use engine::systems::area::transition::{self, Crossing, Traveler};
@@ -163,6 +163,7 @@ impl Sim {
         self.world.entity_mut(player).insert(Crossing {
             dest_area,
             dest: at,
+            storey: Storey::GROUND,
             instance: None,
         });
         self.hand_over(to)

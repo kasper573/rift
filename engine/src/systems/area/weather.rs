@@ -8,7 +8,8 @@ use bevy::prelude::*;
 
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    AudioRef, Content, ContentProblem, ImageRef, RowCheck, SchemaMark, nearest, serial,
+    AudioRef, Content, ContentFile, ContentId, ContentProblem, ImageRef, Nearby, RowCheck,
+    SchemaMark, nearest, serial,
 };
 use crate::core::ground::{Air, AirWarmth};
 use crate::core::math::{Pos, Rect, Rgb, Rng, Within};
@@ -25,8 +26,10 @@ use crate::systems::area::heavens::NEAREST_SHELL;
 use crate::systems::area::sky::{self, Sky};
 use crate::systems::area::{Area, AreaId};
 use crate::systems::launch::{ServerDay, ServerDaylight};
-use crate::systems::water::ripples::{RIPPLE_CELL, RippleSource};
+use crate::systems::liquid::ripples::{RIPPLE_CELL, RippleSource};
 use crate::systems::{GameSettings, WorldArea};
+
+pub type ClimateId = ContentId<ClimateDef>;
 
 /// How many shells rain is drawn on round the eye at most, each over the whole picture.
 pub const MAX_RAIN_SHELLS: usize = 6;
@@ -67,7 +70,8 @@ pub struct Weather {
 /// and no lightning.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Climate {
+pub struct ClimateDef {
+    pub name: String,
     pub spells: Vec<Spell>,
     pub turns: Seconds,
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
@@ -122,8 +126,8 @@ impl Snowfall {
 /// every metre it falls in a full wind, so it lands downwind of the cloud it falls from; drawn
 /// round the eye by a shader of the rain stage, filled with `params`, on a shell at each distance
 /// of `shells`; the ground soaking through over `wets` of a cloudburst and drying over `dries` once
-/// the rain stops; breaking the water it strikes as `ripples` tell, a drop `every` so often on
-/// each patch of water `scatter` wide in a cloudburst and fewer in lighter rain, or leaving it
+/// the rain stops; breaking the liquid it strikes as `ripples` tell, a drop `every` so often on
+/// each patch of liquid `scatter` wide in a cloudburst and fewer in lighter rain, or leaving it
 /// as it is without them; and sounding as `sounds` say.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -979,16 +983,136 @@ impl Weather {
     }
 }
 
-impl Default for Climate {
-    fn default() -> Climate {
-        Climate::always(Weather::default())
+impl ContentFile for ClimateDef {
+    const TABLE: &'static str = "climate";
+
+    fn fresh(near: &Nearby) -> Result<ClimateDef, String> {
+        Ok(ClimateDef {
+            name: near.name(),
+            ..ClimateDef::always(Weather::breezy())
+        })
+    }
+
+    fn check(&self, cx: &mut RowCheck) {
+        cx.text("/name", &self.name, 1, 60);
+        cx.range("/spells", self.spells.len(), 1, 64, "spells");
+        cx.at_least("/turns", self.turns.0, 0.0, "seconds");
+        for (index, spell) in self.spells.iter().enumerate() {
+            let at = format!("/spells/{index}");
+            cx.text(format!("{at}/name"), &spell.name, 1, 60);
+            spell.weather.check(&format!("{at}/weather"), cx);
+            cx.range(
+                format!("{at}/lasts/shortest"),
+                spell.lasts.shortest.0,
+                1.0,
+                spell.lasts.longest.0,
+                "seconds, at most the longest",
+            );
+            for (follows, next) in spell.next.iter().enumerate() {
+                if !self.spells.iter().any(|other| other.name == next.spell) {
+                    cx.error(
+                        format!("{at}/next/{follows}/spell"),
+                        "unknown spell",
+                        &next.spell,
+                        "the name of one of the climate's spells",
+                    );
+                }
+                cx.at_least(
+                    format!("{at}/next/{follows}/weight"),
+                    next.weight,
+                    0.0,
+                    "weight",
+                );
+            }
+            if !spell.next.is_empty() && spell.next.iter().all(|next| next.weight <= 0.0) {
+                cx.error(
+                    format!("{at}/next"),
+                    "no spell follows",
+                    "every weight 0",
+                    "a weight over 0 for some spell to follow",
+                );
+            }
+        }
+        if let Some(wide) = self.regions {
+            cx.at_least("/regions", wide.0, 1.0, "metres a region is wide");
+        }
+        if let Some(air) = self.air {
+            cx.range(
+                "/air/warmth",
+                air.warmth.0,
+                AirWarmth::COLDEST.0,
+                -AirWarmth::COLDEST.0,
+                "°C at the sea's level",
+            );
+            cx.range(
+                "/air/lapse",
+                air.lapse.0,
+                0.0,
+                20.0,
+                "°C colder a kilometre up",
+            );
+        }
+        if let Some(rain) = &self.rain {
+            rain.check("/rain", cx);
+        }
+        if let Some(snow) = &self.snow {
+            snow.check("/snow", cx);
+            if self.air.is_none() {
+                cx.error(
+                    "/snow",
+                    "no air",
+                    "snow without the air's warmth",
+                    "an air for the snow to fall where it is cold",
+                );
+            }
+            if self.rain.is_none() {
+                cx.error(
+                    "/snow",
+                    "no rain",
+                    "snow without rain",
+                    "a rainfall for the snow to fall where it would",
+                );
+            }
+        }
+        if let Some(lightning) = &self.lightning {
+            cx.range(
+                "/lightning/flash",
+                lightning.flash,
+                0.0,
+                16.0,
+                "times the open sky's light by day",
+            );
+            let thunder = lightning.thunder;
+            cx.range(
+                "/lightning/thunder/near",
+                thunder.near.0,
+                1.0,
+                f64::MAX,
+                "metres",
+            );
+            if thunder.reach <= thunder.near {
+                cx.error(
+                    "/lightning/thunder/reach",
+                    "out of range",
+                    format!("{} m", thunder.reach.0),
+                    format!("further than its near of {} m", thunder.near.0),
+                );
+            }
+        }
     }
 }
 
-impl Climate {
+impl Default for ClimateDef {
+    fn default() -> ClimateDef {
+        ClimateDef::always(Weather::default())
+    }
+}
+
+impl ClimateDef {
     /// A climate of one spell that never changes: `weather`, for good.
-    pub fn always(weather: Weather) -> Climate {
-        Climate {
+    pub fn always(weather: Weather) -> ClimateDef {
+        ClimateDef {
+            name: String::new(),
             spells: vec![Spell {
                 name: "Always".to_owned(),
                 weather,
@@ -1007,11 +1131,6 @@ impl Climate {
             snow: None,
             lightning: None,
         }
-    }
-
-    /// Whether the climate is still air under a clear sky for good, as indoors.
-    pub fn is_still(&self) -> bool {
-        *self == Climate::always(Weather::default())
     }
 
     /// The spell the course starts at.
@@ -1154,124 +1273,6 @@ impl Climate {
         )
     }
 
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.range(
-            format!("{pointer}/spells"),
-            self.spells.len(),
-            1,
-            64,
-            "spells",
-        );
-        cx.at_least(format!("{pointer}/turns"), self.turns.0, 0.0, "seconds");
-        for (index, spell) in self.spells.iter().enumerate() {
-            let at = format!("{pointer}/spells/{index}");
-            cx.text(format!("{at}/name"), &spell.name, 1, 60);
-            spell.weather.check(&format!("{at}/weather"), cx);
-            cx.range(
-                format!("{at}/lasts/shortest"),
-                spell.lasts.shortest.0,
-                1.0,
-                spell.lasts.longest.0,
-                "seconds, at most the longest",
-            );
-            for (follows, next) in spell.next.iter().enumerate() {
-                if !self.spells.iter().any(|other| other.name == next.spell) {
-                    cx.error(
-                        format!("{at}/next/{follows}/spell"),
-                        "unknown spell",
-                        &next.spell,
-                        "the name of one of the climate's spells",
-                    );
-                }
-                cx.at_least(
-                    format!("{at}/next/{follows}/weight"),
-                    next.weight,
-                    0.0,
-                    "weight",
-                );
-            }
-            if !spell.next.is_empty() && spell.next.iter().all(|next| next.weight <= 0.0) {
-                cx.error(
-                    format!("{at}/next"),
-                    "no spell follows",
-                    "every weight 0",
-                    "a weight over 0 for some spell to follow",
-                );
-            }
-        }
-        if let Some(wide) = self.regions {
-            cx.at_least(
-                format!("{pointer}/regions"),
-                wide.0,
-                1.0,
-                "metres a region is wide",
-            );
-        }
-        if let Some(air) = self.air {
-            cx.range(
-                format!("{pointer}/air/warmth"),
-                air.warmth.0,
-                AirWarmth::COLDEST.0,
-                -AirWarmth::COLDEST.0,
-                "°C at the sea's level",
-            );
-            cx.range(
-                format!("{pointer}/air/lapse"),
-                air.lapse.0,
-                0.0,
-                20.0,
-                "°C colder a kilometre up",
-            );
-        }
-        if let Some(rain) = &self.rain {
-            rain.check(&format!("{pointer}/rain"), cx);
-        }
-        if let Some(snow) = &self.snow {
-            snow.check(&format!("{pointer}/snow"), cx);
-            if self.air.is_none() {
-                cx.error(
-                    format!("{pointer}/snow"),
-                    "no air",
-                    "snow without the air's warmth",
-                    "an air for the snow to fall where it is cold",
-                );
-            }
-            if self.rain.is_none() {
-                cx.error(
-                    format!("{pointer}/snow"),
-                    "no rain",
-                    "snow without rain",
-                    "a rainfall for the snow to fall where it would",
-                );
-            }
-        }
-        if let Some(lightning) = &self.lightning {
-            cx.range(
-                format!("{pointer}/lightning/flash"),
-                lightning.flash,
-                0.0,
-                16.0,
-                "times the open sky's light by day",
-            );
-            let thunder = lightning.thunder;
-            cx.range(
-                format!("{pointer}/lightning/thunder/near"),
-                thunder.near.0,
-                1.0,
-                f64::MAX,
-                "metres",
-            );
-            if thunder.reach <= thunder.near {
-                cx.error(
-                    format!("{pointer}/lightning/thunder/reach"),
-                    "out of range",
-                    format!("{} m", thunder.reach.0),
-                    format!("further than its near of {} m", thunder.near.0),
-                );
-            }
-        }
-    }
-
     /// The `step`th spell of `region`'s course, `spell`, beginning at `began`: how long it lasts
     /// and which of the spells that may come over the region follows it, drawn from the course's
     /// seed, the region and the step alone. Where none of those that may follow it may come over
@@ -1369,7 +1370,7 @@ impl Rainfall {
                 format!("{pointer}/ripples/scatter"),
                 ripples.scatter.0,
                 RIPPLE_CELL.0,
-                "meters, the width of a patch of water a drop strikes, no narrower than the \
+                "meters, the width of a patch of liquid a drop strikes, no narrower than the \
                  ripples are followed at",
             );
         }

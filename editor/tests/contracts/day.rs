@@ -1,8 +1,9 @@
 use editor::app::Editor;
 use editor::project::ContentEdit;
 use engine::systems::area::sky;
-use engine::systems::area::{AreaDef, AreaModule, TimeOfDay, TimeOfDayName};
+use engine::systems::area::{TimeOfDay, TimeOfDayName};
 use engine::systems::npc::NpcDef;
+use engine::systems::population::PopulationDef;
 use serde_json::json;
 use testkit::{Game, Map, path};
 
@@ -58,29 +59,15 @@ fn named(editor: &Editor) -> [String; 2] {
         .time
         .0
         .clone();
-    let area = project
-        .read::<AreaDef>(&support::area())
-        .expect("the area reads");
-    let wolves = nodes_of(&area)
-        .find_map(|module| match module {
-            AreaModule::Spawner(spawner) => {
-                spawner.shares().next().and_then(|share| share.when.clone())
-            }
-            _ => None,
-        })
+    let wolves = project
+        .read::<PopulationDef>(&path("population", "wolves"))
+        .expect("the wolves read");
+    let when = wolves.spawns[0]
+        .when
+        .as_ref()
         .expect("the wolves follow the sky");
-    let out = sky::times(wolves.condition())[0].0.clone();
+    let out = sky::times(when.condition())[0].0.clone();
     [away, out]
-}
-
-fn nodes_of(area: &AreaDef) -> impl Iterator<Item = &AreaModule> {
-    let mut modules = Vec::new();
-    engine::systems::area::scene::walk(&area.scene, &mut |_, node, _| {
-        if let engine::systems::area::scene::SceneNode::Module(node) = node {
-            modules.push(&node.module);
-        }
-    });
-    modules.into_iter()
 }
 
 fn game_with_a_day() -> Game {
@@ -91,16 +78,19 @@ fn game_with_a_day() -> Game {
             &Map::open(30, 30),
             json!([{
                 "type": "spawner",
-                "populations": [{
-                    "spawns": [{
-                        "type": "npc",
-                        "npc": path("npc", "wolf"),
-                        "when": { "type": "during", "time": "Night" },
-                    }],
-                    "max_spawned_at_once": 2,
-                    "respawn": 30.0,
-                }],
+                "populations": [{ "population": path("population", "wolves"), "max_spawned_at_once": 2 }],
             }]),
+        )
+        .population(
+            "wolves",
+            json!({
+                "spawns": [{
+                    "type": "npc",
+                    "npc": path("npc", "wolf"),
+                    "when": { "type": "during", "time": "Night" },
+                }],
+                "respawn": 30.0,
+            }),
         )
         .hero(support::AREA, 1.0, 1.0)
         .asset("icons/time.png", testkit::png(1, 1))

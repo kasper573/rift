@@ -10,8 +10,8 @@ use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
 use engine::core::math::{Pos, Rng};
 use engine::core::render::world::gpu::arena::{
-    INDEX_BYTES, InstanceArena, InstanceChange, InstanceRecord, ModelKey, ModelSlabs, ModelVertex,
-    NoRoom, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
+    Housed, INDEX_BYTES, InstanceArena, InstanceChange, InstanceRecord, ModelKey, ModelSlabs,
+    ModelVertex, NoRoom, PartMaterial, PartRanges, PreparedLevel, PreparedModel, PreparedPart,
 };
 use engine::core::render::world::gpu::residency::{Admitted, Residency};
 use engine::core::render::world::gpu::slab::{SlabBlock, SlabSpace};
@@ -162,6 +162,7 @@ fn lot(records: u32) -> Vec<InstanceRecord> {
             prop: 0,
             seed,
             lean: [0.0, 0.0],
+            housed: Housed::NOWHERE,
         })
         .collect()
 }
@@ -353,11 +354,13 @@ fn a_models_parts_and_levels_lie_where_their_bytes_are_written_and_keep_their_pl
             mesh: field.clone(),
             transform: at,
             material: None,
+            leaf: false,
         },
         Piece {
             mesh: field,
             transform: Transform::IDENTITY,
             material: Some(Handle::default()),
+            leaf: false,
         },
     ];
     let prepared = PreparedModel::of(&pieces).expect("a field's model");
@@ -398,7 +401,7 @@ fn model(rng: &mut Rng) -> PreparedModel {
         .map(|_| {
             let vertices = rng.rand_range(3..300);
             PreparedPart {
-                material: None,
+                material: PartMaterial::Gltf(None),
                 vertices: (0..vertices)
                     .map(|vertex| ModelVertex {
                         position: [vertex as f32, 0.0, 0.0],
@@ -416,6 +419,7 @@ fn model(rng: &mut Rng) -> PreparedModel {
                         strays: level as f32,
                     })
                     .collect(),
+                leaf: false,
             }
         })
         .collect();

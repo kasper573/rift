@@ -595,12 +595,11 @@ impl WorldAtlas {
         let stood = placed.iter().flat_map(|flattened| match &flattened.module {
             AreaModule::Resident(resident) => vec![(resident.npc, Some(resident.at))],
             AreaModule::Spawner(spawner) => spawner
-                .npcs()
+                .npcs(content)
                 .map(|npc| (npc, spawner.within.map(|within| within.center())))
                 .collect(),
-            AreaModule::Habitat(habitat) => habitat
-                .npcs()
-                .map(|npc| (npc, habitat.within.map(|within| within.center())))
+            AreaModule::Population(lives) => (lives.population().get(content).npcs())
+                .map(|npc| (npc, lives.anchor()))
                 .collect(),
             _ => Vec::new(),
         });
@@ -1090,7 +1089,7 @@ fn area_info(content: &Content, files: &ProjectFiles, id: AreaId) -> AtlasArea {
                 at: resident.at,
                 count: 1,
             }),
-            AreaModule::Spawner(spawner) => spawned.extend(spawner.npcs().map(|npc| {
+            AreaModule::Spawner(spawner) => spawned.extend(spawner.npcs(content).map(|npc| {
                 PlacedNpc {
                     npc,
                     key: npc.path(content).to_owned(),

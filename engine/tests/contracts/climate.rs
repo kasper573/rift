@@ -11,13 +11,14 @@ use engine::systems::area::rain::{rain_at, snow_share};
 use engine::systems::area::stages;
 use engine::systems::area::weather::Thunder;
 use engine::systems::area::{
-    self, AreaDef, Climate, ClimateRegion, RAIN, RegionClimate, WARMTH, Weather, WeatherRegion,
+    self, AreaDef, ClimateDef, ClimateRegion, RAIN, RegionClimate, WARMTH, Weather, WeatherRegion,
 };
 use serde_json::json;
 use testkit::{Declared, Game, Map, path};
 
-fn climate() -> Climate {
+fn climate() -> ClimateDef {
     serde_json::from_value(json!({
+        "name": "Fells",
         "seed": 7,
         "turns": 30.0,
         "spells": [
@@ -120,7 +121,8 @@ fn a_climate_turns_through_its_spells_alike_for_everyone_and_only_as_each_may_fo
 /// area tells neither. Regions alike in climate still turn courses of their own.
 #[test]
 fn each_region_turns_a_course_of_its_own_and_a_spell_comes_only_where_its_bounds_hold() {
-    let climate: Climate = serde_json::from_value(json!({
+    let climate: ClimateDef = serde_json::from_value(json!({
+        "name": "Wastes",
         "seed": 11,
         "turns": 30.0,
         "regions": 1000.0,
@@ -208,16 +210,14 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
     };
     let content = Game::new()
         .area("fells", &Map::open(SIDE as usize, SIDE as usize), json!([]))
-        .edit("area", "fells", |area| {
-            area["climate"] = json!({
+        .climate("fells", json!({
                 "turns": 30.0,
                 "regions": 256.0,
                 "spells": [{ "name": "snowing", "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0 }, "lasts": { "shortest": 60.0, "longest": 60.0 } }],
                 "air": { "warmth": 20.0, "lapse": 6.0 },
                 "rain": { "shader": path("vfx_shader", "falling"), "shells": [4.0], "slant": 0.0, "wets": 10.0, "dries": 10.0 },
                 "snow": { "shader": path("vfx_shader", "falling"), "shells": [4.0], "below": 0.0, "mixes": 2.0, "settles": 60.0, "melts": 60.0, "cover": [240, 240, 250] },
-            });
-        })
+            }))
         .shader_on("falling", stages::RAIN)
         .hero("fells", 8.0, 8.0)
         .tiles(

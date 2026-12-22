@@ -19,7 +19,7 @@ use super::browser::{self, BrowserAction, RowMenu};
 
 use super::tree::{self, Narrowing, TreeDrop, TreeRow, TreeSource, TreeState};
 use super::widgets::{self, KindMark};
-use crate::app::{BottomTab, Editor};
+use crate::app::{BottomTab, Editor, LeftTab};
 use crate::icons::{self, IconTone, PictureTexture};
 use crate::import;
 use crate::keymap::EditorKey;
@@ -91,11 +91,13 @@ pub(crate) fn current_folder(editor: &Editor) -> String {
 }
 
 pub(crate) fn focus_search(editor: &mut Editor) {
+    editor.left_tab = LeftTab::Content;
     editor.content_tree.focus_search = true;
 }
 
 /// Opens the folders above `path`, selects it and scrolls it into view.
 pub fn reveal(editor: &mut Editor, path: &str) {
+    editor.left_tab = LeftTab::Content;
     editor.content_tree.tree.reveal(path);
 }
 

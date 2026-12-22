@@ -1,6 +1,6 @@
 use bevy_ecs::schedule::IntoScheduleConfigs;
 use engine::core::math::Offset;
-use engine::core::units::{Millis, Seconds};
+use engine::core::units::{Millis, Seconds, Storey};
 use engine::systems::actor::held::Held;
 use engine::systems::actor::playing::Playing;
 use engine::systems::actor::skeleton::GestureName;
@@ -169,6 +169,7 @@ fn a_player_picks_an_emote_and_their_character_makes_the_gesture_or_holds_the_po
         conn,
         MoveRequest {
             pos: ahead,
+            storey: Storey::GROUND,
             seq: MoveSeq(1),
         },
     );

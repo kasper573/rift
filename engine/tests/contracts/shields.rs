@@ -525,10 +525,7 @@ fn rejoin(sim: &mut Sim, snapshot: CharacterSnapshot) -> Entity {
         1,
         JoinAs {
             snapshot,
-            start: Place {
-                area,
-                at: Pos::new(4.0, 4.0),
-            },
+            start: Place::ground(area, Pos::new(4.0, 4.0)),
             origin: JoinOrigin::Saved {
                 saved: testkit::saved_as(),
                 at: now,

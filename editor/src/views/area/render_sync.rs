@@ -25,14 +25,17 @@ pub struct StagePick {
 }
 
 /// The scene standing in the world as the picture of it shows. A new picture stands in place of
-/// the last, standing anew only what it changed. Props are outlined and picked by what the GPU
-/// shows of them through the viewport's camera, the rest of the outlines laid as lines over the
-/// ground.
+/// the last, standing anew only what it changed; one only standing anew takes in stands unseen
+/// beside the last until it shows all the view does, so the view never shows a scene half stood.
+/// Props are outlined and picked by what the GPU shows of them through the viewport's camera, the
+/// rest of the outlines laid as lines over the ground.
 pub struct StandingScene {
     root: Entity,
     layer: usize,
     camera: Entity,
     stood: Option<Stood>,
+    /// What stands anew, unseen, in place of what stood until it shows what the view does.
+    coming: Option<Stood>,
     /// For each set of outlines, the revision laid, and the thin and the bold lines' gizmos.
     lines: [Option<(u64, [Entity; 2])>; 2],
     /// For each set of outlines, the revision outlined on the GPU and that of the props standing
@@ -53,6 +56,7 @@ impl StandingScene {
             layer,
             camera,
             stood: None,
+            coming: None,
             lines: [None, None],
             outlined: [None, None],
         }
@@ -64,9 +68,26 @@ impl StandingScene {
     }
 
     /// Stands `area` as the scene now pictures it, in place of what stood for an earlier picture;
-    /// whether it stands, which waits on its shaders when it stands anew, and on what the two
-    /// stand alike being worked out when what stood is kept.
+    /// whether it stands, which waits on what the two stand alike being worked out when what stood
+    /// is kept, and when it stands anew on its shaders and on its showing what the view does.
     pub fn stand(&mut self, world: &mut World, area: &Arc<Area>, content: &Content) -> bool {
+        if let Some(coming) = self.coming.take() {
+            if !Arc::ptr_eq(&coming.area, area) {
+                scenery::despawn(world, coming.scenery);
+            } else if scenery::shows_view(world, coming.scenery) {
+                world
+                    .entity_mut(coming.scenery.root)
+                    .insert(Visibility::Inherited);
+                if let Some(old) = self.stood.replace(coming) {
+                    scenery::despawn(world, old.scenery);
+                }
+                self.outlined = [None, None];
+                return true;
+            } else {
+                self.coming = Some(coming);
+                return false;
+            }
+        }
         if self
             .stood
             .as_ref()
@@ -88,59 +109,73 @@ impl StandingScene {
         if !scenery::shaders_ready(world, content, area) {
             return false;
         }
-        self.outlined = [None, None];
         let scenery = scenery::spawn(
             world,
             content,
             area,
             RenderLayers::from_layers(&[self.layer]),
         );
-        if let Some(old) = self.stood.take() {
-            scenery::despawn(world, old.scenery);
-        }
         world.entity_mut(scenery.root).insert(ChildOf(self.root));
-        self.stood = Some(Stood {
+        let anew = Stood {
             scenery,
             area: area.clone(),
-        });
+        };
+        if self.stood.is_some() {
+            world.entity_mut(scenery.root).insert(Visibility::Hidden);
+            self.coming = Some(anew);
+            return false;
+        }
+        self.outlined = [None, None];
+        self.stood = Some(anew);
         true
+    }
+
+    /// What stands, shown or coming.
+    fn standing(&self) -> impl Iterator<Item = &Stood> {
+        self.stood.iter().chain(&self.coming)
     }
 
     /// Lights what stands under `weather` in `daylight`, as seen by `camera` where it stands
     /// this frame, as the game lights what its camera sees every frame: the air, the fog and the
     /// light round the eye follow the eye wherever the camera goes.
     pub fn light(&self, world: &mut World, weather: &Weather, daylight: Daylight, camera: Entity) {
-        let Some(stood) = self.stood.as_ref() else {
-            return;
-        };
-        scenery::light(
-            world,
-            &stood.area,
-            (weather, &weather.cloud_cover()),
-            weather.wind,
-            daylight,
-            stood.scenery,
-            camera,
-        );
+        for stood in self.standing() {
+            scenery::light(
+                world,
+                &stood.area,
+                (weather, &weather.cloud_cover()),
+                weather.wind,
+                daylight,
+                stood.scenery,
+                camera,
+            );
+        }
     }
 
     /// Reaches the sun's shadows as far as `camera` sees the ground.
     pub fn shade(&self, world: &mut World, camera: Entity) {
-        if let Some(stood) = &self.stood {
+        for stood in self.standing() {
             scenery::reach_shadows(world, stood.scenery, camera);
         }
     }
 
+    /// Whether what stands shows all the view it is seen through does, drawn since.
+    pub fn shows(&self, world: &World) -> bool {
+        self.stood
+            .as_ref()
+            .is_some_and(|stood| scenery::shows_view(world, stood.scenery))
+    }
+
     /// Stands what stands for `sight`.
     pub fn see(&mut self, world: &mut World, sight: Sight) {
-        if let Some(stood) = &self.stood {
+        for stood in self.standing() {
             scenery::view_from(world, stood.scenery, sight);
         }
     }
 
     /// Keeps what stands while no view shows it.
     pub fn unsee(&self, world: &mut World) {
-        if let Some(stood) = &self.stood {
+        for stood in self.standing() {
             scenery::unseen(world, stood.scenery);
         }
     }
@@ -199,14 +234,14 @@ impl StandingScene {
     /// Lays the ground anew as `ground` shapes it, standing anew only what stands where it
     /// changed.
     pub fn lay_ground(&mut self, world: &mut World, ground: ShapedGround) {
-        if let Some(stood) = &self.stood {
+        for stood in self.standing() {
             scenery::lay_ground(world, stood.scenery, ground);
         }
     }
 
     /// Takes everything it stood out of the world.
     pub fn despawn(&mut self, world: &mut World) {
-        if let Some(stood) = self.stood.take() {
+        for stood in self.stood.take().into_iter().chain(self.coming.take()) {
             scenery::despawn(world, stood.scenery);
         }
         self.outlined = [None, None];

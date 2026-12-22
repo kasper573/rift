@@ -5,6 +5,7 @@ use bevy::prelude::*;
 
 use super::{VfxInstance, VfxPlay, VfxSite};
 use crate::core::time::shown_now;
+use crate::core::units::Storey;
 
 /// The vfx a thing plays over and over for as long as it is drawn: the flame of a lantern, the
 /// glow of a crystal. Whoever draws the thing says which, and stands the thing by its transform
@@ -69,6 +70,7 @@ pub(super) fn play(world: &mut World) {
                     heading: None,
                     started: now,
                     until: None,
+                    storey: Storey::GROUND,
                 },
                 StandsOn(thing),
             ));

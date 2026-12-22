@@ -1,17 +1,27 @@
 use engine::systems::area::OBJECT_RUNNER;
 use ui::egui;
 
+use bevy::ecs::world::World;
+use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::project::RowSelection;
+use editor::views::area::automatic::{self, TakeOver, Worked};
+use editor::views::area::draw::{self, DrawShape, Gesture};
+use editor::views::area::kinds::{Armed, Kind};
 use editor::views::area::nodes::SceneTree;
 use editor::views::area::scene_tree;
+use editor::views::area::view_key;
 use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action};
 use engine::core::content::ContentFile;
-use engine::core::math::{Pos, Rect, Size};
-use engine::core::units::{MeterPos, Meters};
+use engine::core::math::{Offset, Pos, Rect, Size};
+use engine::core::units::{MeterPos, Meters, Storey, StoreyPos};
+use engine::systems::area::automatic::AutomaticPiece;
+use engine::systems::area::climbs::Goer;
 use engine::systems::area::object::ObjectShape;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::sky::SkyOver;
 use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::build::Lattice;
 use serde_json::{Value, json};
 
 use crate::support::{self, Frames, area, key};
@@ -31,7 +41,7 @@ fn editor_with_a_door(scratch: &tempfile::TempDir) -> Editor {
     let reader = editor.reader().expect("a reader");
     let door: AreaModule = reader.from_json(&barn_door()).expect("a door");
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-        SceneTree::new(scene).append("", vec![SceneNode::Module(ModuleNode::new(door))]);
+        SceneTree::new(scene).append("", vec![SceneNode::module(ModuleNode::new(door))]);
         Some("Add a door".to_owned())
     }));
     editor
@@ -85,14 +95,14 @@ fn duplicating_a_module_places_its_copy_a_metre_on_under_a_fresh_name_in_one_und
 }
 
 #[test]
-fn copied_rows_paste_in_the_order_the_scene_lists_them() {
+fn copied_rows_paste_in_the_order_the_scene_lists_them_each_under_a_label_free_there() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = editor_with_a_door(&scratch);
     let reader = editor.reader().expect("a reader");
     let named = |name: &str| {
         let mut door = barn_door();
         door["name"] = json!(name);
-        SceneNode::Module(ModuleNode::new(reader.from_json(&door).expect("a door")))
+        SceneNode::module(ModuleNode::new(reader.from_json(&door).expect("a door")))
     };
     let more: Vec<SceneNode> = (2..=10).map(|n| named(&format!("door-{n}"))).collect();
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
@@ -107,6 +117,24 @@ fn copied_rows_paste_in_the_order_the_scene_lists_them() {
 
     let names = support::names(&support::scene(&editor, &area()));
     assert_eq!(names[names.len() - 2..], ["door-2", "door-10"]);
+
+    let SceneNode::Module(mut stable) = named("stable-door") else {
+        unreachable!("a door is a module");
+    };
+    stable.label = Some("Stable".to_owned());
+    assert!(nodes::change_scene(&mut editor, &area(), |scene| {
+        SceneTree::new(scene).append("", vec![SceneNode::Module(stable)]);
+        Some("Add a labelled door".to_owned())
+    }));
+    let last = format!("/{}", support::scene(&editor, &area()).len() - 1);
+    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    scene_tree::copy_rows(&mut editor, &snapshot, &[last]);
+    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    scene_tree::paste_rows(&mut editor, &snapshot, "");
+
+    let scene = support::scene(&editor, &area());
+    let labels: Vec<&str> = scene.iter().filter_map(SceneNode::label).collect();
+    assert_eq!(labels, ["Stable", "Stable (1)"]);
 }
 
 #[test]
@@ -136,16 +164,12 @@ fn ctrl_g_over_the_scene_graph_groups_the_selection_into_a_new_folder() {
 fn an_optional_field_set_to_what_the_game_reads_without_it_stays_shown_to_edit_in_that_file_alone()
 {
     let scratch = tempfile::tempdir().expect("scratch");
-    let wind = json!({
-        "type": "soundscape",
-        "shape": { "type": "rect", "x": -0.5, "y": -0.5, "w": 8.0, "h": 8.0 },
-        "reach": 4.0,
-        "channels": [{ "channel": 1, "file": "audio/wind.wav" }],
-    });
+    let tuft =
+        json!({ "type": "prop", "prop": path("prop", "tuft"), "at": { "x": 4.0, "y": 4.0 } });
     let game = Game::new()
-        .file("audio/wind.wav", testkit::wav())
-        .area(support::AREA, &Map::open(8, 8), json!([wind.clone()]))
-        .area("cellar", &Map::open(8, 8), json!([wind]))
+        .prop("tuft", json!({ "type": "none" }))
+        .area(support::AREA, &Map::open(8, 8), json!([tuft.clone()]))
+        .area("cellar", &Map::open(8, 8), json!([tuft]))
         .hero(support::AREA, 1.0, 1.0)
         .engine_rows()
         .whole();
@@ -156,19 +180,19 @@ fn an_optional_field_set_to_what_the_game_reads_without_it_stays_shown_to_edit_i
         support::area_frames(&mut frames, editor, area, events)
     };
     show(&mut editor, &area(), Vec::new());
-    let set_volume = show(&mut editor, &area(), Vec::new()).at("+ volume");
+    let set_scale = show(&mut editor, &area(), Vec::new()).at("+ scale");
 
-    for events in support::click(set_volume) {
+    for events in support::click(set_scale) {
         show(&mut editor, &area(), events);
     }
 
     let drawn = show(&mut editor, &area(), Vec::new());
-    assert!(!drawn.any(|text| text == "+ volume"), "{drawn:?}");
-    assert!(drawn.any(|text| text == "volume"), "{drawn:?}");
+    assert!(!drawn.any(|text| text == "+ scale"), "{drawn:?}");
+    assert!(drawn.any(|text| text == "scale"), "{drawn:?}");
     let cellar = path("area", "cellar");
     show(&mut editor, &cellar, Vec::new());
     let drawn = show(&mut editor, &cellar, Vec::new());
-    assert!(drawn.any(|text| text == "+ volume"), "{drawn:?}");
+    assert!(drawn.any(|text| text == "+ scale"), "{drawn:?}");
 }
 
 #[test]
@@ -200,7 +224,7 @@ fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() 
         let reader = editor.reader().expect("a reader");
         let door: AreaModule = reader.from_json(&barn_door()).expect("a door");
         assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-            SceneTree::new(scene).append("", vec![SceneNode::Module(ModuleNode::new(door))]);
+            SceneTree::new(scene).append("", vec![SceneNode::module(ModuleNode::new(door))]);
             Some("Add a door".to_owned())
         }));
         editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![DOOR.to_owned()]);
@@ -249,10 +273,14 @@ fn a_spawner_given_a_rect_first_spawns_over_the_whole_area_it_spawned_over_witho
     let scratch = tempfile::tempdir().expect("scratch");
     let wolves = json!({
         "type": "spawner",
-        "populations": [{ "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }], "max_spawned_at_once": 2 }],
+        "populations": [{ "population": path("population", "wolves"), "max_spawned_at_once": 2 }],
     });
     let game = Game::new()
         .npc("wolf", 20.0, json!([]))
+        .population(
+            "wolves",
+            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }] }),
+        )
         .area(support::AREA, &Map::open(10, 8), json!([wolves]))
         .hero(support::AREA, 1.0, 1.0)
         .engine_rows()
@@ -385,4 +413,243 @@ fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
         at.x < 3.0,
         "the hermit stands where the hero can walk: {at:?}"
     );
+}
+
+/// What the engine works out (here the lamps a lane's kind stands along it) is taken over one
+/// piece at a time: detached, it becomes an ordinary node where it stood and the lane stops
+/// standing it there; removed here, it is gone and nothing takes its place; each one step to
+/// undo, and every other lamp left standing.
+#[test]
+fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let lane = json!({
+        "type": "way",
+        "way": path("way", "lane"),
+        "points": [{ "x": 2.0, "y": 4.0 }, { "x": 14.0, "y": 4.0 }],
+    });
+    let game = Game::new()
+        .area(support::AREA, &Map::open(16, 8), json!([lane]))
+        .hero(support::AREA, 1.0, 1.0)
+        .prop("lamp", json!({ "type": "none" }))
+        .row(
+            "way",
+            "lane",
+            json!({
+                "name": "Lane",
+                "width": 2.0,
+                "terrain": path("terrain", testkit::TURF),
+                "steepest": 8.0,
+                "shoulder": 1.0,
+                "edges": [{ "type": "props", "prop": path("prop", "lamp"), "every": 4.0 }],
+            }),
+        )
+        .engine_rows()
+        .whole();
+    let mut editor = support::open(game, &scratch);
+    let whole = Rect::new(Pos::new(0.0, 0.0), Size::new(16.0, 8.0));
+    let lamps = |editor: &mut Editor| -> Vec<(Pos<Meters>, Worked)> {
+        support::settled(editor);
+        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area is open");
+        automatic::worked_within(&snapshot, whole)
+            .into_iter()
+            .filter_map(|worked| match &worked {
+                Worked::Piece { laid, .. } if laid.piece == AutomaticPiece::Prop => {
+                    Some((laid.middle(), worked.clone()))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let take = |editor: &mut Editor, worked: &Worked, how: TakeOver| {
+        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area is open");
+        assert!(automatic::take_over(editor, &snapshot, worked, how));
+    };
+    let placed = |editor: &Editor| -> Vec<Pos<Meters>> {
+        nodes::modules(&support::scene(editor, &area()))
+            .iter()
+            .filter_map(|module| match module.module() {
+                AreaModule::Prop(placed) => Some(placed.at),
+                _ => None,
+            })
+            .collect()
+    };
+    let standing = lamps(&mut editor);
+    assert_eq!(
+        standing.len(),
+        6,
+        "a lamp every 4 m along both sides of the lane"
+    );
+
+    let (detached, worked) = standing[0].clone();
+    take(&mut editor, &worked, TakeOver::Detach);
+    assert_eq!(
+        placed(&editor),
+        [detached],
+        "detached, the lamp is a node where it stood"
+    );
+    let left: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
+    assert!(
+        !left.contains(&detached) && left.len() == 5,
+        "and the lane no longer stands it there, nor anything more"
+    );
+
+    let (removed, worked) = lamps(&mut editor)[0].clone();
+    take(&mut editor, &worked, TakeOver::RemoveHere);
+    let left: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
+    assert!(
+        !left.contains(&removed) && left.len() == 4 && placed(&editor) == [detached],
+        "removed here, the lamp is gone and nothing takes its place"
+    );
+
+    editor.undo();
+    assert_eq!(lamps(&mut editor).len(), 5, "each is one step to undo");
+}
+
+/// The smallest house of three storeys the editor lays comes with flights a player walks up,
+/// from its ground storey up both flights to its top storey.
+#[test]
+fn the_smallest_house_the_editor_lays_is_walked_up_to_its_top_storey() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let mut editor = support::open(housing(), &scratch);
+    let armed = Armed::File(path("building_style", "house"));
+    let corner = Pos::new(4.0, 4.0);
+    let lay = |editor: &mut Editor, long: f64| {
+        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
+        let kind = Kind::of(&armed, &snapshot.reader).expect("the style is a kind");
+        let gesture = Gesture {
+            shape: DrawShape::Patch,
+            points: vec![corner, corner + Offset::new(long, HOUSE_DEEP)],
+            storey: Storey::GROUND,
+            whole: false,
+            take_away: false,
+            unsnapped: true,
+            amount: 1,
+            height: None,
+        };
+        draw::lay(
+            editor,
+            &view_key(&area()),
+            &snapshot,
+            &armed,
+            &kind,
+            &gesture,
+        );
+        support::settled(editor);
+        !nodes::modules(&support::scene(editor, &area())).is_empty()
+    };
+    let long = (4..64)
+        .map(|steps| f64::from(steps) * Lattice::STEP.0)
+        .find(|long| lay(&mut editor, *long))
+        .expect("a house laid at some length");
+    let content = support::content(&mut editor).clone();
+    let snapshot = support::shown(&mut editor, &area());
+    let area = snapshot.area();
+    let mut world = World::new();
+    world.insert_resource(content);
+    let goer = Goer {
+        wild: false,
+        climbs: true,
+        sky: SkyOver::of(&world),
+    };
+    let middle = corner + Offset::new(long / 2.0, HOUSE_DEEP / 2.0);
+    let stood = |storey: u8| {
+        let at = area.walk_on(Storey(storey), false).nearest(middle);
+        StoreyPos::new(
+            at.expect("somewhere to stand on every storey"),
+            Storey(storey),
+        )
+    };
+    assert!(
+        area.way(goer, stood(0), stood(2)).is_some(),
+        "a walk from the ground storey of a house {long} m long leads up to its top storey"
+    );
+}
+
+/// How far a house the test lays reaches south.
+const HOUSE_DEEP: f64 = 4.0;
+
+/// A game whose field is wide enough for a house, and a style of plain walls with a flight of
+/// stairs to lay houses of.
+fn housing() -> Game {
+    let grey = [0.5, 0.5, 0.5, 1.0];
+    let stone = path("prop_material", "stone");
+    Game::new()
+        .area(support::AREA, &Map::open(32, 32), json!([]))
+        .hero(support::AREA, 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .shader_on("stone", engine::systems::area::stages::PROP)
+        .row(
+            "prop_material",
+            "stone",
+            json!({ "shader": path("vfx_shader", "stone") }),
+        )
+        .row(
+            "wall",
+            "plain",
+            json!({
+                "name": "Plain wall",
+                "height": 3.0,
+                "thick": 0.3,
+                "look": { "type": "faced", "material": stone, "tile": 2.0 },
+            }),
+        )
+        .row(
+            "floor",
+            "slab",
+            json!({
+                "name": "Slab",
+                "look": {
+                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
+                    "surface": path("surface", "boards"),
+                },
+            }),
+        )
+        .sfx("creak")
+        .row(
+            "surface",
+            "boards",
+            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
+        )
+        .row(
+            "roof",
+            "flat",
+            json!({
+                "name": "Flat",
+                "shape": { "type": "flat" },
+                "eaves": 0.2,
+                "verge": 0.2,
+                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
+            }),
+        )
+        .row(
+            "climb",
+            "stairs",
+            json!({
+                "name": "Stairs",
+                "gait": { "type": "walked" },
+                "look": {
+                    "type": "steps", "material": stone, "tile": 2.0,
+                    "rise": 0.2, "going": 0.25, "width": 1.0,
+                },
+            }),
+        )
+        .row(
+            "building_style",
+            "house",
+            json!({
+                "name": "House",
+                "walls": [path("wall", "plain")],
+                "inner": path("wall", "plain"),
+                "floor": path("floor", "slab"),
+                "roof": path("roof", "flat"),
+                "door": path("prop", "door"),
+                "flight": path("climb", "stairs"),
+            }),
+        )
+        .prop_of(
+            "door",
+            testkit::box_glb(Vec3::new(1.0, 2.0, 0.4), "wood", grey),
+            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+        )
 }

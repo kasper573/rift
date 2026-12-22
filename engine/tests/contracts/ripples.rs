@@ -1,8 +1,8 @@
 use bevy::prelude::*;
 use engine::core::units::{Meters, MetersPerSec, Seconds};
 use engine::systems::area::shown_weather::TreadingLimb;
-use engine::systems::water::ripples::{
-    LimbsInWater, RIPPLE_CELL, RIPPLE_SIDE, RippleField, Ripples,
+use engine::systems::liquid::ripples::{
+    LimbsInLiquid, RIPPLE_CELL, RIPPLE_SIDE, RippleField, Ripples,
 };
 
 const RIPPLES: Ripples = Ripples {
@@ -19,11 +19,11 @@ const LEVEL: f32 = 2.0;
 
 fn pass(field: &mut RippleField, seconds: f32, wind: f32) {
     for _ in 0..(seconds / FRAME.0).round() as usize {
-        field.pass(FRAME, &RIPPLES, wind);
+        field.pass(FRAME, &[Some(RIPPLES)], wind);
     }
 }
 
-/// How far from `middle` the water stands highest along `way`, and how high.
+/// How far from `middle` the liquid stands highest along `way`, and how high.
 fn crest(field: &RippleField, middle: Vec2, way: Vec2) -> (f32, f32) {
     (0..200)
         .map(|step| step as f32 * 0.04)
@@ -42,15 +42,15 @@ fn leg(at: Vec2) -> TreadingLimb {
     }
 }
 
-fn wading(limbs: &[TreadingLimb]) -> Option<LimbsInWater<'_>> {
-    Some(LimbsInWater {
+fn wading(limbs: &[TreadingLimb]) -> Option<LimbsInLiquid<'_>> {
+    Some(LimbsInLiquid {
         limbs,
         level: LEVEL,
     })
 }
 
 #[test]
-fn water_broken_at_a_place_sends_a_ring_outward_at_the_ripples_speed_that_fades_and_stays_there() {
+fn liquid_broken_at_a_place_sends_a_ring_outward_at_the_ripples_speed_that_fades_and_stays_there() {
     let mut still = RippleField::default();
     pass(&mut still, 1.0, CALM);
     assert_eq!(crest(&still, Vec2::ZERO, Vec2::X).1, 0.0);
@@ -74,7 +74,7 @@ fn water_broken_at_a_place_sends_a_ring_outward_at_the_ripples_speed_that_fades_
     }
     let (calm, gale) = (after(1.0, CALM)[0].1, after(1.0, GALE)[0].1);
     assert!(gale < calm * 0.2, "a gale leaves {gale} of a calm's {calm}");
-    assert_eq!(after(4.5, GALE)[0].1, 0.0, "spent, the water lies still");
+    assert_eq!(after(4.5, GALE)[0].1, 0.0, "spent, the liquid lies still");
 
     let struck = Vec2::new(2.0, 1.0);
     let mut field = RippleField::default();
@@ -92,10 +92,10 @@ fn water_broken_at_a_place_sends_a_ring_outward_at_the_ripples_speed_that_fades_
 }
 
 #[test]
-fn the_picture_is_told_the_rows_of_broken_water_and_their_levelling_once_it_is_spent() {
+fn the_picture_is_told_the_rows_of_broken_liquid_and_their_levelling_once_it_is_spent() {
     let side = RIPPLE_SIDE;
     let mut field = RippleField::default();
-    assert!(field.unpublished().is_none(), "still water tells nothing");
+    assert!(field.unpublished().is_none(), "still liquid tells nothing");
 
     let struck = field.corner() + Vec2::splat(side as f32 * 0.5 * RIPPLE_CELL.0 as f32);
     field.strike(struck, Meters(0.5), 1.0);
@@ -114,7 +114,7 @@ fn the_picture_is_told_the_rows_of_broken_water_and_their_levelling_once_it_is_s
         from < side / 2 && side / 2 < from + rows && rows < side / 4,
         "the rows round the strike alone: {rows} from {from}"
     );
-    assert!(told >= highest && highest > 0.0, "holding the water there");
+    assert!(told >= highest && highest > 0.0, "holding the liquid there");
     assert!(field.unpublished().is_none(), "told once");
 
     pass(&mut field, 30.0, CALM);
@@ -136,7 +136,7 @@ fn the_picture_is_told_the_rows_of_broken_water_and_their_levelling_once_it_is_s
 }
 
 #[test]
-fn flesh_stirs_the_water_only_where_it_moves_through_the_surface() {
+fn flesh_stirs_the_liquid_only_where_it_moves_through_the_surface() {
     let (stood, stepped) = (Vec2::new(3.0, 3.0), Vec2::new(3.1, 3.0));
     let mut field = RippleField::default();
     field.part(
@@ -193,8 +193,8 @@ fn flesh_stirs_the_water_only_where_it_moves_through_the_surface() {
         FRAME,
         &RIPPLES,
     );
-    assert_eq!(crest(&field, stood, Vec2::X).1, 0.0, "a leg under water");
+    assert_eq!(crest(&field, stood, Vec2::X).1, 0.0, "a leg under liquid");
 
     field.part(None, wading(&[leg(stood)]), FRAME, &RIPPLES);
-    assert!(field.height_at(stood) > 0.0, "a leg come into the water");
+    assert!(field.height_at(stood) > 0.0, "a leg come into the liquid");
 }

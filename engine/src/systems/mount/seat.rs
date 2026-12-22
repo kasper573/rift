@@ -55,7 +55,10 @@ pub fn barred(world: &World, actor: Entity, attempt: Attempt) -> Option<LineText
             let def = mount.get(world.resource::<Content>());
             def.barred == BarredAct::StepOff && matches!(def.travels, Travels::Riding)
         }
-        AspectSource::Status(_) | AspectSource::Item(_) | AspectSource::Skill(_) => false,
+        AspectSource::Status(_)
+        | AspectSource::Item(_)
+        | AspectSource::Skill(_)
+        | AspectSource::Climb(_) => false,
     };
     if steps_off {
         return None;

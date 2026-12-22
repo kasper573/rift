@@ -21,7 +21,8 @@ use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, FileShape, FileWriter, Nearby, PartSpec, Parts,
 };
-use crate::core::math::{Pos, Rng, Size};
+use crate::core::geometry::TurnedBox;
+use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::units::{Meters, PlaybackRate, Seconds};
 use crate::core::work::Work;
 
@@ -36,6 +37,7 @@ impl Plugin for SfxPlugin {
             .register_asset_loader(ClipLoader)
             .register_asset_loader(TrackLoader)
             .init_resource::<Listener>()
+            .init_resource::<Hush>()
             .init_resource::<AudioMix>()
             .init_resource::<Catalog>()
             .init_resource::<Played>()
@@ -117,6 +119,41 @@ pub enum SfxScalar {
 
 #[derive(Resource, Default)]
 pub struct Listener(pub Option<Pos<Meters>>);
+
+/// What the listener hears hushed: none while they stand under the open sky.
+#[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
+pub struct Hush(pub Option<HushedRooms>);
+
+/// The rooms a listener stands in, which hush all that sounds from outside them: it is heard
+/// `heard` as loud as it sounds, 0 not at all to 1 as under the open sky. What sounds inside
+/// them is heard as it sounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HushedRooms {
+    pub rooms: TurnedBox,
+    pub heard: f32,
+}
+
+impl Hush {
+    /// How loud what sounds from `at` is heard, as a share of how loud it sounds.
+    pub fn heard_from(&self, at: Pos<Meters>) -> f32 {
+        self.0
+            .filter(|hushed| !hushed.rooms.holds(at))
+            .map_or(1.0, |hushed| hushed.heard)
+    }
+
+    /// How loud what sounds all over `over` is heard, as a share of how loud it sounds: hushed
+    /// unless all of it lies in the listener's rooms.
+    pub fn heard_over(&self, over: Rect<Meters>) -> f32 {
+        self.0
+            .filter(|hushed| !hushed.rooms.holds_all(over))
+            .map_or(1.0, |hushed| hushed.heard)
+    }
+
+    /// How loud what sounds from far off is heard, as a share of how loud it sounds.
+    pub fn heard_afar(&self) -> f32 {
+        self.0.map_or(1.0, |hushed| hushed.heard)
+    }
+}
 
 #[derive(Message)]
 pub struct PlaySfx {
@@ -201,6 +238,14 @@ impl PositionalAudio {
 
     pub fn audible(self) -> bool {
         self.proximity > 0.0
+    }
+
+    /// The same sound heard `heard` as loud.
+    pub fn hushed(self, heard: f32) -> PositionalAudio {
+        PositionalAudio {
+            proximity: self.proximity * heard,
+            ..self
+        }
     }
 }
 
@@ -427,7 +472,7 @@ fn play_waiting(mut speakers: Speakers) {
 
 fn mix(
     mut requests: MessageReader<PlaySfx>,
-    listener: Res<Listener>,
+    (listener, hush): (Res<Listener>, Res<Hush>),
     hearing: Res<Hearing>,
     mut speakers: Speakers,
     catalog: Res<Catalog>,
@@ -440,7 +485,8 @@ fn mix(
         let Some(sound) = catalog.0.get(req.id.index()) else {
             continue;
         };
-        let Some(PositionalAudio { proximity, pan }) = heard_at(req.place, listener.0, &hearing)
+        let Some(PositionalAudio { proximity, pan }) =
+            heard_at(req.place, (listener.0, &hush), &hearing)
         else {
             continue;
         };
@@ -494,12 +540,13 @@ fn hush(
 
 fn play_clips(
     mut clips: MessageReader<PlayClip>,
-    listener: Res<Listener>,
+    (listener, hush): (Res<Listener>, Res<Hush>),
     hearing: Res<Hearing>,
     mut speakers: Speakers,
 ) {
     for clip in clips.read() {
-        let Some(PositionalAudio { proximity, pan }) = heard_at(clip.place, listener.0, &hearing)
+        let Some(PositionalAudio { proximity, pan }) =
+            heard_at(clip.place, (listener.0, &hush), &hearing)
         else {
             continue;
         };
@@ -594,7 +641,7 @@ impl Speakers<'_> {
 
 fn heard_at(
     place: SfxPlace,
-    listener: Option<Pos<Meters>>,
+    (listener, hush): (Option<Pos<Meters>>, &Hush),
     hearing: &Hearing,
 ) -> Option<PositionalAudio> {
     let heard = match (place, listener) {
@@ -604,7 +651,8 @@ fn heard_at(
             at,
             Size::new(hearing.wide.0, hearing.deep.0),
             hearing.wide,
-        ),
+        )
+        .hushed(hush.heard_from(at)),
         (SfxPlace::Afar { toward, loudness }, listener) => {
             let offset = listener.map_or(DVec2::ZERO, |listener| {
                 DVec2::new(toward.x - listener.x, toward.y - listener.y)
@@ -613,6 +661,7 @@ fn heard_at(
                 proximity: loudness.clamp(0.0, 1.0),
                 pan: offset.normalize_or_zero().x as f32,
             }
+            .hushed(hush.heard_afar())
         }
         (SfxPlace::World(_), None) => return None,
     };

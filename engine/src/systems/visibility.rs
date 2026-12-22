@@ -12,14 +12,15 @@ use serde::{Deserialize, Serialize};
 use crate::core::chunk::{CHUNK_SIDE, Chunk, ChunkIndex};
 use crate::core::interpolate::RenderValueSystems;
 use crate::core::math::Pos;
-use crate::core::render::Look;
 use crate::core::render::transition::{ActiveTransition, ScreenTransitionPhase};
 use crate::core::render::world::opacity::Opacity;
+use crate::core::render::{GroundHeights, Look, ShownStoreys};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::tick::Planner;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::core::vfx::{VfxInstance, VfxSite};
 use crate::systems::GameSettings;
+use crate::systems::actor::Hitbox;
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::identity::{self, Unnamed};
 use crate::systems::movement::{Position, RenderPosition, position};
@@ -52,12 +53,13 @@ const FADES_FROM: f64 = 0.8;
 const FADED_BY: f64 = 0.95;
 
 /// Fades what a client's character sees at the edge of its sight, so a thing coming into sight
-/// or leaving it thins in or out, with all it sheds, rather than appearing or vanishing at once.
+/// or leaving it thins in or out, with all it sheds, rather than appearing or vanishing at once,
+/// and fades out what stands on a storey its picture doesn't show.
 pub struct SightEdgePlugin;
 
 impl Plugin for SightEdgePlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(
+        app.init_resource::<ShownStoreys>().add_systems(
             Update,
             (fade_arrivals, fade_at_the_edge)
                 .chain()
@@ -99,6 +101,13 @@ impl PresenceFade {
 #[derive(Component, Clone, Copy, Debug, PartialEq)]
 pub struct Faint(pub f32);
 
+/// How much of a thing shows by the storey it stands on, from 1 whole to 0 nothing: stepping
+/// toward whole while the picture shows it there and toward nothing while it doesn't, as fast as
+/// the picture lifts the top off a building, so whoever steps over the edge of a storey the
+/// picture doesn't show fades rather than pops in or out.
+#[derive(Component, Clone, Copy, Debug, PartialEq)]
+struct StoreyShown(f32);
+
 /// What the server has just begun to show a client.
 type Arrived = (Added<Position>, With<Remote>, Without<PresenceFade>);
 
@@ -110,6 +119,8 @@ type Placed = (
     Option<&'static Opacity>,
     Option<&'static PresenceFade>,
     Option<&'static Faint>,
+    Option<&'static Hitbox>,
+    Option<&'static StoreyShown>,
 );
 
 /// Starts fading in whatever the server begins to show a client whose character already stands
@@ -136,34 +147,51 @@ fn fade_arrivals(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fade_at_the_edge(
     viewpoint: Res<MyCharacter>,
     settings: Res<GameSettings>,
     look: Res<Look>,
     time: Res<Time>,
+    ground: Option<Res<GroundHeights>>,
+    storeys: Res<ShownStoreys>,
     placed: Query<Placed>,
     mut commands: Commands,
 ) {
     let Some(mine) = viewpoint.0 else {
         return;
     };
-    let stands =
-        |at: &Position, shown: Option<&RenderPosition>| shown.map_or(at.pos, |shown| shown.0);
+    let stands = |at: &Position, shown: Option<&RenderPosition>| {
+        shown.map_or(at.stands(), |shown| shown.stands())
+    };
     let Ok(eye) = placed.get(mine).map(|(_, at, shown, ..)| stands(at, shown)) else {
         return;
     };
     let now = Seconds(time.elapsed_secs());
-    for (entity, at, shown, opacity, fade, faint) in &placed {
+    let step = time.delta_secs() / look.clearing.fades.0.max(f32::EPSILON);
+    for (entity, at, shown, opacity, fade, faint, hitbox, storey_shown) in &placed {
         let present = fade.map_or(1.0, |fade| fade.shown(now, look.presence_fades));
         if matches!(fade, Some(PresenceFade::In(_))) && present >= 1.0 {
             commands.entity(entity).try_remove::<PresenceFade>();
         }
+        let stood = stands(at, shown);
+        let girth = hitbox.map_or(Meters(0.0), |hitbox| hitbox.0.radius);
+        let in_the_picture = ground
+            .as_ref()
+            .is_none_or(|ground| storeys.shows_on(&ground.stood, stood.pos, stood.storey, girth));
+        let whole = if in_the_picture { 1.0 } else { 0.0 };
+        let by_storey =
+            storey_shown.map_or(whole, |was| was.0 + (whole - was.0).clamp(-step, step));
+        if storey_shown.map(|was| was.0) != Some(by_storey) {
+            commands.entity(entity).try_insert(StoreyShown(by_storey));
+        }
         let wanted = if entity == mine {
             1.0
         } else {
-            shown_at(eye.distance(stands(at, shown)), settings.sight)
+            shown_at(eye.pos.distance(stood.pos), settings.sight)
                 * present
                 * faint.map_or(1.0, |faint| faint.0)
+                * by_storey
         };
         if opacity.map_or(1.0, |opacity| opacity.0) != wanted {
             commands.entity(entity).try_insert(Opacity(wanted));
@@ -298,7 +326,10 @@ pub fn reveal(world: &mut World, actor: Entity) {
             AspectSource::Status(effect) => {
                 status::remove(world, actor, effect);
             }
-            AspectSource::Item(_) | AspectSource::Skill(_) | AspectSource::Mount(_) => {
+            AspectSource::Item(_)
+            | AspectSource::Skill(_)
+            | AspectSource::Mount(_)
+            | AspectSource::Climb(_) => {
                 traits::release(world, actor, source, &Trait::Concealment);
             }
         }

@@ -5,7 +5,7 @@ use strum::IntoStaticStr;
 
 use crate::core::geometry::PlacedShape;
 use crate::core::math::Pos;
-use crate::core::units::Meters;
+use crate::core::units::{Meters, StoreyPos};
 
 /// Someone playing on the server, in whichever of its worlds, by the number their vocabulary
 /// knows them by.
@@ -21,7 +21,8 @@ pub enum Value {
     Actor(Option<Entity>),
     Actors(Vec<Entity>),
     GlobalPlayer(Option<GlobalPlayerId>),
-    Point(Option<Pos<Meters>>),
+    /// A place in the world's area, on the storey it lies on.
+    Point(Option<StoreyPos>),
     Area(Option<PlacedShape>),
 }
 
@@ -151,9 +152,14 @@ impl Value {
     }
 
     pub fn as_point(&self) -> Option<Pos<Meters>> {
+        self.as_place().map(|place| place.pos)
+    }
+
+    /// The point with the storey it lies on: an area's middle lies on the ground's.
+    pub fn as_place(&self) -> Option<StoreyPos> {
         match self {
             Value::Point(point) => *point,
-            Value::Area(area) => area.map(|area| area.at),
+            Value::Area(area) => area.map(|area| StoreyPos::ground(area.at)),
             _ => None,
         }
     }
@@ -182,7 +188,9 @@ impl Value {
             Value::Actor(a) => a.map(|a| format!("{a:?}")).unwrap_or_default(),
             Value::Actors(all) => all.len().to_string(),
             Value::GlobalPlayer(_) => String::new(),
-            Value::Point(p) => p.map(|p| format!("{}, {}", p.x, p.y)).unwrap_or_default(),
+            Value::Point(p) => p
+                .map(|p| format!("{}, {}", p.pos.x, p.pos.y))
+                .unwrap_or_default(),
             Value::Area(a) => a.map(|a| a.shape.describe()).unwrap_or_default(),
         }
     }

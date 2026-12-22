@@ -24,7 +24,7 @@ pub const MAX_FOLDER_DEPTH: usize = 16;
 #[derive(Clone)]
 pub enum SceneNode {
     Folder(SceneFolder),
-    Module(ModuleNode),
+    Module(Box<ModuleNode>),
 }
 
 #[derive(Clone)]
@@ -53,6 +53,25 @@ pub struct ModuleNode {
 pub struct Holes(pub BTreeMap<String, String>);
 
 impl SceneNode {
+    pub fn module(node: ModuleNode) -> SceneNode {
+        SceneNode::Module(Box::new(node))
+    }
+
+    /// The module the node is: none for a folder.
+    pub fn as_module(&self) -> Option<&AreaModule> {
+        match self {
+            SceneNode::Module(node) => Some(&node.module),
+            SceneNode::Folder(_) => None,
+        }
+    }
+
+    pub fn as_module_mut(&mut self) -> Option<&mut AreaModule> {
+        match self {
+            SceneNode::Module(node) => Some(&mut node.module),
+            SceneNode::Folder(_) => None,
+        }
+    }
+
     pub fn label(&self) -> Option<&str> {
         match self {
             SceneNode::Folder(folder) => Some(&folder.label),
@@ -339,7 +358,7 @@ fn read_node(
                 return;
             }
             match blueprint::read_module(json, variables) {
-                Ok((module, holes)) => read.nodes.push(SceneNode::Module(ModuleNode {
+                Ok((module, holes)) => read.nodes.push(SceneNode::module(ModuleNode {
                     label: file.label.as_ref().map(|label| label.0.clone()),
                     hidden: file.hidden,
                     locked: file.locked,

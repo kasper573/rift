@@ -2,10 +2,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
-use engine::core::math::Pos;
-use engine::core::units::Meters;
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::AreaModuleKind;
 use serde_json::Value;
 
 use crate::project::FileConflict;
@@ -45,12 +42,6 @@ pub struct PickRowDialog {
 }
 
 pub enum PickRowThen {
-    /// Adds a module of `kind` at `at` to `area`, naming the picked file.
-    AddModule {
-        area: String,
-        kind: AreaModuleKind,
-        at: Option<Pos<Meters>>,
-    },
     ReplaceBlueprint {
         area: String,
         node: String,
@@ -73,9 +64,7 @@ impl PickRowThen {
     /// The file the picked row is written into, when it is one.
     pub(crate) fn editing(&self) -> Option<&str> {
         match self {
-            PickRowThen::AddModule { area, .. } | PickRowThen::ReplaceBlueprint { area, .. } => {
-                Some(area)
-            }
+            PickRowThen::ReplaceBlueprint { area, .. } => Some(area),
             _ => None,
         }
     }

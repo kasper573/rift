@@ -50,7 +50,7 @@ use crate::core::script::{
 };
 use crate::core::text::LineText;
 use crate::core::time::{self, UnixMillis, WallClock};
-use crate::core::units::{Hertz, MeterPos, Meters, Percent, Seconds};
+use crate::core::units::{Hertz, MeterPos, Meters, Percent, Seconds, StoreyPos};
 use crate::systems::GameSettings;
 use crate::systems::actor::part::ModelPartId;
 use crate::systems::actor::skeleton::{
@@ -65,7 +65,7 @@ use crate::systems::item::rarity::ItemRarityId;
 use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
 use crate::systems::mount;
-use crate::systems::movement::{Position, position};
+use crate::systems::movement::{Position, standing};
 use crate::systems::npc::Npc;
 use crate::systems::party;
 use crate::systems::player::RequestNeeds;
@@ -908,7 +908,7 @@ pub struct ItemConsumed {
 pub struct ItemsDropped {
     #[entities]
     pub items: Vec<Entity>,
-    pub from: Pos<Meters>,
+    pub from: StoreyPos,
 }
 
 pub type ItemId = ContentId<ItemDef>;
@@ -1766,7 +1766,7 @@ pub fn scatter_drop(
     reserved_by: Option<ClientId>,
     presence: Option<Presence>,
 ) {
-    let Some(from) = position(world, source) else {
+    let Some(from) = standing(world, source) else {
         return;
     };
     let Some(area_id) = world.get::<AreaTag>(source).map(|tag| tag.area) else {
@@ -1775,9 +1775,10 @@ pub fn scatter_drop(
     scatter_at(world, from, area_id, drops, reserved_by, presence, None);
 }
 
+/// Scatters `drops` round `from`, on the storey it is on.
 pub fn scatter_at(
     world: &mut World,
-    from: Pos<Meters>,
+    from: StoreyPos,
     area_id: AreaId,
     drops: &[(ItemId, u32)],
     reserved_by: Option<ClientId>,
@@ -1804,7 +1805,7 @@ pub fn scatter_at(
         let entity = world
             .spawn((
                 Replicated,
-                Position::at(pos),
+                Position::on(StoreyPos::new(pos, from.storey)),
                 AreaTag { area: area_id },
                 DroppedItem {
                     item,
@@ -1863,9 +1864,9 @@ fn collect(world: &mut World, player: Entity, item: Entity) {
 }
 
 /// Where the drop `index` of `count` lands: each as far from `from` as drops scatter, evenly
-/// around it from the angle `turn`, on the ground nearest that.
+/// around it from the angle `turn`, where a body stands nearest that on the storey of `from`.
 fn scatter_pos(
-    from: Pos<Meters>,
+    from: StoreyPos,
     scatter: Meters,
     turn: f32,
     index: usize,
@@ -1873,12 +1874,14 @@ fn scatter_pos(
     area: &area::Area,
 ) -> Pos<Meters> {
     let angle = turn + std::f32::consts::TAU * index as f32 / count as f32;
-    let spread = from
+    let spread = from.pos
         + Offset::new(
             f64::from(angle.cos()) * scatter.0,
             f64::from(angle.sin()) * scatter.0,
         );
-    area.walk().nearest(spread).unwrap_or(from)
+    area.walk_on(from.storey, false)
+        .nearest(spread)
+        .unwrap_or(from.pos)
 }
 
 /// `items` one after another, with a plus between each two.
@@ -1906,7 +1909,7 @@ const USED_FIELDS: &[(&str, ValueType)] = &[
 /// concealed, in the order the event hands them to its script.
 pub fn used_payload(
     target: Option<Entity>,
-    point: Option<Pos<Meters>>,
+    point: Option<StoreyPos>,
     rank: i64,
     concealed: bool,
 ) -> Vec<Value> {

@@ -14,14 +14,15 @@ use bevy::window::PrimaryWindow;
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
 use engine::core::content::gltf::PLACEHOLDER_LIFT;
+use engine::core::geometry::Capsule;
 use engine::core::ground::{
-    GroundHeight, GroundSize, Heightfield, Relief, SAMPLES_PER_METER, WaterSurface,
+    GroundHeight, GroundSize, Heightfield, LiquidSurface, Relief, SAMPLES_PER_METER,
 };
 use engine::core::math::{Pos, Rect};
 use engine::core::render::camera::{WorldCamera, ground_hit};
 use engine::core::render::transition::WorldViewSystems;
 use engine::core::render::world::body::{Body, BodyPlugin};
-use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FramedWhole};
+use engine::core::render::world::gpu::clearing::{BodySpan, Clearing, FollowedBody, FramedWhole};
 use engine::core::render::world::gpu::cull::PropCullPlugin;
 use engine::core::render::world::layers::JointLayersPlugin;
 use engine::core::render::world::material::WorldMaterial;
@@ -33,8 +34,9 @@ use engine::core::render::{
 use engine::core::text::Typewriter;
 use engine::core::time::UnixMillis;
 use engine::core::units::{
-    Degrees, MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds,
+    Degrees, MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey,
 };
+use engine::systems::actor::Hitbox;
 use engine::systems::actor::held::{HandsAtWork, Held, ToolInHand};
 use engine::systems::actor::render::{self, Puppet, RenderActor};
 use engine::systems::actor::skeleton::GestureName;
@@ -158,9 +160,10 @@ fn the_camera_eases_toward_a_turn_and_comes_to_rest_on_it_at_any_frame_rate() {
 
 /// A player put close by, as off a boat onto a pier, shows there at once, and the camera glides
 /// after them from the first frame: on its way it looks no lower than where they floated and no
-/// higher than where they stand, whatever ground lies under the water between.
+/// higher than where they stand, whatever ground lies under the liquid between. What clears out
+/// of the camera's way clears round the player where they stand, not where the camera looks yet.
 #[test]
-fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_water() {
+fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_liquid() {
     let size = GroundSize {
         width: 32,
         height: 32,
@@ -172,6 +175,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
     });
     let content = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
+        .hero("field", 2.0, 2.0)
         .load();
     let field = testkit::Declared::declared::<AreaDef>(&content, "field").expect("a field");
     let mut app = App::new();
@@ -182,10 +186,12 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
         )))
         .insert_resource(GroundHeights {
             heights,
-            water: WaterSurface::dry(size, HEIGHTS),
+            liquid: LiquidSurface::dry(size, HEIGHTS),
+            stood: Default::default(),
             bounds: size.bounds(),
         })
         .insert_resource(CameraRig::new(testkit::look().camera))
+        .insert_resource(content.clone())
         .init_resource::<CameraPreferences>()
         .init_resource::<Listener>();
     let afloat = Pos::new(22.0, 16.0);
@@ -194,9 +200,13 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
         .world_mut()
         .spawn((
             Position::at(afloat),
-            RenderPosition(afloat),
+            RenderPosition(afloat, Storey::GROUND),
             AreaTag { area: field },
             Aloft(Meters(0.0)),
+            Hitbox(Capsule {
+                radius: Meters(0.35),
+                height: Meters(1.8),
+            }),
         ))
         .id();
     app.insert_resource(MyCharacter(Some(player)));
@@ -210,7 +220,21 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
     let mut position = put.get_mut::<Position>().expect("a position");
     position.pos = pier;
     position.hops = position.hops.next();
-    put.insert(RenderPosition(pier)).remove::<Aloft>();
+    put.insert(RenderPosition(pier, Storey::GROUND))
+        .remove::<Aloft>();
+    app.update();
+    let first = app
+        .world()
+        .resource::<FollowedBody>()
+        .0
+        .expect("the body the camera follows");
+    assert!(
+        (f64::from(first.foot.x) - pier.x).abs() < 1e-2
+            && (f64::from(looked_at(&app).x) - pier.x).abs() > 1.0,
+        "while the camera glides after them, what clears is round the player where they stand \
+         already, not where the camera looks: {first:?}, looking at {}",
+        looked_at(&app)
+    );
     let glide: Vec<Vec3> = (0..120)
         .map(|_| {
             app.update();
@@ -218,6 +242,16 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
         })
         .collect();
     let stands = *glide.last().expect("frames");
+    let followed = app
+        .world()
+        .resource::<FollowedBody>()
+        .0
+        .expect("the body the camera follows");
+    assert!(
+        (f64::from(followed.foot.x) - pier.x).abs() < 1e-2
+            && (followed.top - followed.foot).y > 1.7,
+        "what clears is round the player where they stand on the pier: {followed:?}"
+    );
 
     assert!(
         glide[0].x < floated.x && glide[0].x > stands.x,
@@ -247,7 +281,7 @@ fn the_camera_glides_after_a_player_put_ashore_without_looking_down_into_the_wat
     let mut position = put.get_mut::<Position>().expect("a position");
     position.pos = afloat;
     position.hops = position.hops.next();
-    put.insert((RenderPosition(afloat), Aloft(Meters(0.0))));
+    put.insert((RenderPosition(afloat, Storey::GROUND), Aloft(Meters(0.0))));
     app.update();
     assert!(
         (f64::from(looked_at(&app).x) - afloat.x).abs() < 1e-2,
@@ -319,8 +353,9 @@ fn glides_onto_a_shot_and_back(at: Pos<Meters>) {
 
 /// What stands between the camera and the one it follows clears away round them, whether the
 /// player keeps the camera or it is staged on a shot that frames them off its middle, such as one
-/// that shows them beside someone they talk to. A body the camera frames whole, as while its look
-/// is chosen, is cleared all of it, foot to top, of everything in its way.
+/// that shows them beside someone they talk to. The body followed is cleared of what fades before
+/// any of it, foot to top, past as far as it reaches out; a body the camera frames whole, as
+/// while its look is chosen, of everything before it.
 #[test]
 fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
     let at = Pos::new(20.0, 30.0);
@@ -357,12 +392,28 @@ fn the_view_clears_round_the_one_the_camera_follows_on_a_shot_as_in_play() {
         target: followed,
     });
     let in_play = aimed(&mut app);
-    app.world_mut()
-        .insert_resource(FramedWhole(Some(BodySpan { foot, top })));
+    let body = BodySpan {
+        foot,
+        top,
+        girth: 0.35,
+    };
+    app.world_mut().insert_resource(FollowedBody(Some(body)));
+    let body_followed = aimed(&mut app);
+    assert_eq!(
+        (
+            body_followed.target - body_followed.span,
+            body_followed.target + body_followed.span,
+            body_followed.girth,
+            body_followed.everything,
+        ),
+        (foot, top, 0.35, false),
+        "the body followed is cleared of what fades before any of it, foot to top, past its girth"
+    );
+    app.world_mut().insert_resource(FramedWhole(Some(body)));
     let framed = aimed(&mut app);
     assert!(
         framed.everything && !in_play.everything,
-        "everything in the way clears only while a body is framed whole"
+        "everything before the subject clears only while a body is framed whole"
     );
     assert_eq!(
         (framed.target - framed.span, framed.target + framed.span),
@@ -1383,14 +1434,14 @@ fn spawn_hero(app: &mut App, content: &engine::core::content::Content, action: A
                 facing: Radians(0.0),
                 action,
             },
-            RenderPosition(Pos::new(2.0, 2.0)),
+            RenderPosition(Pos::new(2.0, 2.0), Storey::GROUND),
         ))
         .id()
 }
 
 #[test]
-fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_water_under_it() {
-    let pond = WaterSurface::from_fn(
+fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liquid_under_it() {
+    let pond = LiquidSurface::from_fn(
         GroundSize {
             width: 8,
             height: 8,
@@ -1400,7 +1451,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
     );
     let game = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
-        .water("field", &pond)
+        .liquid("field", &pond)
         .sfx("whoosh")
         .sfx("thud")
         .sfx("crash")
@@ -1473,7 +1524,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
                 facing: Radians(0.0),
                 action,
             },
-            RenderPosition(at),
+            RenderPosition(at, Storey::GROUND),
             AreaTag { area: field },
         ));
         if let Some(stroke) = stroke {
@@ -1544,7 +1595,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_wat
     );
     assert!(
         of(wader).len() >= 2 && of(wader).iter().all(|id| *id == sfx(testkit::POND)),
-        "a wader's feet sound the water they come down in, whatever lies under it: {heard:?}"
+        "a wader's feet sound the liquid they come down in, whatever lies under it: {heard:?}"
     );
     assert_eq!(
         of(sneaker),
@@ -1655,7 +1706,7 @@ fn a_looping_cells_clips_take_turns_each_for_its_plays_by_way_of_the_transition_
                 facing: Radians(0.0),
                 action: Action::Idle,
             },
-            RenderPosition(Pos::new(2.0, 2.0)),
+            RenderPosition(Pos::new(2.0, 2.0), Storey::GROUND),
             AreaTag { area: field },
         ));
 
@@ -1812,7 +1863,7 @@ fn a_standing_body_flinches_once_at_each_new_blow() {
                     facing: Radians(0.0),
                     action: Action::Idle,
                 },
-                RenderPosition(at),
+                RenderPosition(at, Storey::GROUND),
                 AreaTag { area: field },
                 Hurt(blows),
             ))

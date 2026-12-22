@@ -18,8 +18,8 @@ use crate::core::math::{Pos, Size};
 use crate::core::os::{Profile, StartParams};
 use crate::core::render::transition::{ScreenTransition, ScreenTransitionPreference};
 use crate::core::render::video::{
-    AmbientOcclusionQuality, AntiAliasingQuality, GrassQuality, PropDetail, Quality, ShadowQuality,
-    VideoPreferences, ViewDistance, WaterMirrors,
+    AmbientOcclusionQuality, AntiAliasingQuality, GrassQuality, LiquidMirrors, PropDetail, Quality,
+    ShadowQuality, VideoPreferences, ViewDistance,
 };
 use crate::core::render::{CameraPreferences, CameraRig};
 use crate::core::text::{CharactersPerSecond, Typing};
@@ -604,13 +604,13 @@ fn show_video(ui: &mut Ui, settings: &mut Mut<UserSettings>, words: &SettingsMes
         controls::toggle(ui, words.twinkling(), &mut video.twinkling)
             .hinted(words.twinkling_hint());
         ui.end_row();
-        controls::toggle(ui, words.water_bends(), &mut video.water_bends)
-            .hinted(words.water_bends_hint());
+        controls::toggle(ui, words.liquid_bends(), &mut video.liquid_bends)
+            .hinted(words.liquid_bends_hint());
         ui.end_row();
-        let label = ui.label(words.water_mirrors());
+        let label = ui.label(words.liquid_mirrors());
         let name = |mirrors| mirrors_name(mirrors, words);
-        if let Some(mirrors) = picker(ui, "water mirrors", video.water_mirrors, name, label.id) {
-            video.water_mirrors = mirrors;
+        if let Some(mirrors) = picker(ui, "liquid mirrors", video.liquid_mirrors, name, label.id) {
+            video.liquid_mirrors = mirrors;
         }
         ui.end_row();
         let label = ui.label(words.shadows());
@@ -925,10 +925,10 @@ fn distance_name(distance: ViewDistance, words: &SettingsMessages) -> &str {
     }
 }
 
-fn mirrors_name(mirrors: WaterMirrors, words: &SettingsMessages) -> &str {
+fn mirrors_name(mirrors: LiquidMirrors, words: &SettingsMessages) -> &str {
     match mirrors {
-        WaterMirrors::SkyOnly => words.water_mirrors_sky(),
-        WaterMirrors::LandAndSky => words.water_mirrors_land(),
+        LiquidMirrors::SkyOnly => words.liquid_mirrors_sky(),
+        LiquidMirrors::LandAndSky => words.liquid_mirrors_land(),
     }
 }
 
@@ -1589,16 +1589,16 @@ messages! {
         twinkling,
         /// What the tooltip of the settings row for twinkling stars says.
         twinkling_hint,
-        /// The label of the settings row for the bending of what lies under water.
-        water_bends,
-        /// What the tooltip of the settings row for the bending of what lies under water says.
-        water_bends_hint,
-        /// The label of the settings row for what water's mirror shows.
-        water_mirrors,
-        /// The name of water's mirror showing the land as well as the sky.
-        water_mirrors_land,
-        /// The name of water's mirror showing the sky alone.
-        water_mirrors_sky,
+        /// The label of the settings row for the bending of what lies under liquid.
+        liquid_bends,
+        /// What the tooltip of the settings row for the bending of what lies under liquid says.
+        liquid_bends_hint,
+        /// The label of the settings row for what liquid's mirror shows.
+        liquid_mirrors,
+        /// The name of liquid's mirror showing the land as well as the sky.
+        liquid_mirrors_land,
+        /// The name of liquid's mirror showing the sky alone.
+        liquid_mirrors_sky,
         /// The label of the settings row for the quality of shadows.
         shadows,
         /// The label of the settings row for the quality of ambient occlusion.
