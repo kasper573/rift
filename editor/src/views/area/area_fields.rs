@@ -26,7 +26,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         return;
     }
     let Some(Ok(area)) = editor.read::<AreaDef>(&bundle) else {
-        ui.label(theme::muted("This area doesn't load; Output says why.").size(12.5));
+        ui.label(theme::muted("This area doesn't load; Problems says why.").size(12.5));
         return;
     };
     let mut edited = (*area).clone();

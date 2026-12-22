@@ -9,6 +9,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 
+use crate::lists::EditorSection;
+use crate::tabs::OpenPages;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::area::catalogue::Hotbar;
 
@@ -116,8 +118,14 @@ pub struct EditorSettings {
     pub listeners: BTreeMap<String, [f32; 2]>,
     pub views: BTreeMap<String, SpreadsheetView>,
     pub last_play: Option<String>,
-    /// By project folder, how its content tree is shown.
-    pub content_trees: BTreeMap<String, TreeView>,
+    /// By project folder, the pages left open in it.
+    pub open_pages: BTreeMap<String, OpenPages>,
+    /// The list last open in each section, by its title.
+    pub last_lists: BTreeMap<EditorSection, String>,
+    pub list_panel_width: PanelWidth,
+    pub text_size: TextSize,
+    /// Whether nothing on screen flashes, slides or fades.
+    pub less_motion: bool,
     /// By project folder and bundle, how a scene graph is shown.
     pub scene_trees: BTreeMap<String, TreeView>,
     /// Whether the area and blueprint boxes above a scene graph are folded to one line.
@@ -126,6 +134,44 @@ pub struct EditorSettings {
     pub frame_rate: bool,
     /// How the editor's window and its views of the world are shown, as the game's are.
     pub video: VideoPreferences,
+}
+
+/// How wide a panel its user drags the edge of is, in points.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(transparent)]
+pub struct PanelWidth(pub f32);
+
+impl Default for PanelWidth {
+    fn default() -> PanelWidth {
+        PanelWidth(264.0)
+    }
+}
+
+/// How large everything in the window is drawn, as a share of its usual size.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, PartialOrd)]
+#[serde(transparent)]
+pub struct TextSize(pub f32);
+
+impl Default for TextSize {
+    fn default() -> TextSize {
+        TextSize(1.0)
+    }
+}
+
+impl TextSize {
+    pub const SMALLEST: TextSize = TextSize(0.8);
+    pub const LARGEST: TextSize = TextSize(2.0);
+    const STEP: f32 = 0.1;
+
+    /// The size `steps` steps larger, or smaller below zero, within what the window can be read at.
+    pub fn stepped(self, steps: i32) -> TextSize {
+        let share = ((self.0 / TextSize::STEP).round() + steps as f32) * TextSize::STEP;
+        TextSize(share).within()
+    }
+
+    pub fn within(self) -> TextSize {
+        TextSize(self.0.clamp(TextSize::SMALLEST.0, TextSize::LARGEST.0))
+    }
 }
 
 /// How a tree is shown: the folders open, by path, and the kinds of rows left out.

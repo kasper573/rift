@@ -5,6 +5,7 @@
 use bevy::math::{Mat4, Vec3};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use strum::VariantArray;
 
 use super::{ProbeInput, ProbeUiElement};
 use crate::core::math::{MatrixSchema, Offset, Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
@@ -59,10 +60,24 @@ pub struct EditorSnapshot {
     pub covered: Vec<Rect<WindowPx>>,
     /// Whether a menu is open over the interface.
     pub menu_open: bool,
-    /// The panels the window is parted into, each resized by dragging its inner edge.
-    pub panels: Vec<EditorPanel>,
-    /// The title of the tab in front.
-    pub tab: Option<String>,
+    /// The regions the window is parted into that show, in the order the keys walk them.
+    pub regions: Vec<EditorRegionShown>,
+    /// The tabs of the open pages, in their order.
+    pub tabs: Vec<EditorTab>,
+    /// The sections of the rail, in their order.
+    pub sections: Vec<EditorSectionShown>,
+    /// The list the list panel shows, when it shows one rather than an area's scene.
+    pub list: Option<EditorListShown>,
+    /// What the top bar says of the game open.
+    pub top_bar: Option<EditorTopBar>,
+    /// The line under the top bar, while it tells something.
+    pub line: Option<EditorLine>,
+    /// The menu or the list to choose from that is open, the last opened of several.
+    pub menu: Option<EditorMenu>,
+    /// What answers the search box, while its answers show.
+    pub search: Option<EditorSearch>,
+    /// What has the keyboard.
+    pub keyboard: EditorKeyboard,
     /// The stage of the area or blueprint view in front, when one shows.
     pub stage: Option<EditorStage>,
     /// The catalogue of the view in front, when it shows.
@@ -82,11 +97,12 @@ pub struct EditorSnapshot {
     /// Whether an edit made on a stage is still on its way into the files: a stroke of the brush
     /// whose ground is still being read, or a flood still spreading.
     pub laying: bool,
-    /// What the editor tells its designer in passing, such as why an edit was refused, while it
-    /// shows it.
-    pub told: Option<String>,
     /// The rows selected, as the scene tree names them.
     pub selected: Vec<String>,
+    /// Every edit undo and redo step through, in words, the first made first: the first
+    /// `undoable` of them stand, so the last of those is what undo takes back next, and the one
+    /// after it what redo makes again.
+    pub steps: Vec<String>,
     /// How many edits undo and redo would step through.
     pub undoable: usize,
     pub redoable: usize,
@@ -96,11 +112,160 @@ pub struct EditorSnapshot {
     pub gpu_memory: Bytes,
 }
 
+/// A region of the window, which the keys walk between.
+#[derive(
+    Serialize, Deserialize, JsonSchema, VariantArray, Clone, Copy, Debug, PartialEq, Eq, Hash,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorRegion {
+    TopBar,
+    /// The message under the top bar.
+    Line,
+    /// The sections.
+    Rail,
+    List,
+    Page,
+    /// What stands beside a page and shows the thing it is about.
+    Preview,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorPanel {
-    pub name: String,
+pub struct EditorRegionShown {
+    pub region: EditorRegion,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTab {
+    pub title: String,
+    /// The file of the game folder its page is about, when it is about one.
+    pub file: Option<String>,
+    pub front: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSectionShown {
+    pub title: String,
+    pub lit: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// The list open in the list panel. Its rows are the tree of its name among the [`EditorTrees`].
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorListShown {
+    /// The kind it holds, which its tree goes by.
+    pub name: String,
+    pub title: String,
+    /// How many things it holds, whatever the filter leaves in sight.
+    pub count: usize,
+    pub filter: String,
+    /// Whether it shows only what nothing in the game leads to.
+    pub only_unused: bool,
+    /// The folders its rows stand in groups by.
+    pub groups: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTopBar {
+    pub saved: EditorSaved,
+    /// How many things of the game have something wrong with them.
+    pub to_look_at: usize,
+    /// Whether what is wrong keeps the game from being played.
+    pub stops: bool,
+    pub play: EditorPlay,
+    /// How many edits the running game was started without.
+    pub edits_not_played: usize,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorSaved {
+    #[default]
+    Saved,
+    NotSaved,
+    /// Another editor holds the game, so nothing is written to it.
+    ReadOnly,
+}
+
+/// How playing the game from the editor stands.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorPlay {
+    #[default]
+    Stopped,
+    Starting,
+    Playing,
+    Stopping,
+}
+
+/// What the editor tells its designer: the newest message, with what can be done about it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorLine {
+    pub text: String,
+    /// Whether it tells of something refused or gone wrong.
+    pub alarming: bool,
+    /// Its buttons, the cross that closes it last.
+    pub buttons: Vec<EditorLineButton>,
+    /// How many messages wait behind it.
+    pub waiting: usize,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorLineButton {
+    pub label: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// An open menu or list to choose from, with the rows in sight.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorMenu {
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub rows: Vec<EditorMenuRow>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorMenuRow {
+    pub text: String,
+    /// Whether it is the one chosen, or the one the pointer or the keyboard is on.
+    pub lit: bool,
+    /// For a row that can't be chosen, why, as far as the menu says.
+    pub refused: Option<String>,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSearch {
+    pub text: String,
+    /// The answers in sight, in reading order.
+    pub answers: Vec<EditorSearchAnswer>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSearchAnswer {
+    /// The heading it stands under.
+    pub group: String,
+    pub name: String,
+    /// What tells it from others of its name.
+    pub detail: String,
+    /// Whether confirming opens it.
+    pub lit: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorKeyboard {
+    /// The region of the window what has the keys stands in.
+    pub region: Option<EditorRegion>,
+    /// What the control that has them is called.
+    pub control: Option<String>,
 }
 
 /// The stage in front and how its scenery stands, at one frame of the editor.
@@ -252,7 +417,8 @@ pub struct EditorTrees {
     pub trees: Vec<EditorTree>,
 }
 
-/// A tree as drawn: the game's files or an area's scene, by `name`.
+/// A tree as drawn: a list of the game's things, named after the kind it holds with its groups as
+/// folders, or an area's scene.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorTree {
     pub name: String,
@@ -267,6 +433,10 @@ pub struct EditorTree {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorTreeRow {
     pub id: String,
+    /// The name it shows.
+    pub name: String,
+    /// The signs it bears, each by the word it stands for, such as `hidden` or `clock`.
+    pub marks: Vec<String>,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
     pub folder: bool,

@@ -1026,7 +1026,7 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
             let (area, written, fields) = match written {
                 Ok(written) => written,
                 Err(error) => {
-                    editor.toast(format!("{shown} does not write: {error}"));
+                    editor.warn(format!("{shown} does not write: {error}"));
                     return;
                 }
             };

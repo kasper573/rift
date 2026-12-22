@@ -24,8 +24,6 @@ pub mod vfx;
 
 use std::sync::Arc;
 use std::time::Duration;
-use ui::egui;
-use ui::theme;
 
 use bevy::prelude::*;
 use bevy::winit::{UpdateMode, WinitSettings};
@@ -39,16 +37,13 @@ use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::area::{AreaDef, sixteenth};
 use ui::egui::Ui;
-use ui::sheet::Tab;
 
-use crate::app::{BottomTab, Editor, LeftTab};
+use crate::app::Editor;
 use crate::play;
 use crate::project::AreaCameraState;
 use crate::row_form::preview::RowPreviewState;
-use crate::row_form::usages;
 
 use crate::stage::Stages;
-use crate::tabs::EditorTab;
 
 /// Snaps a ground point to the half metre, or the sixteenth when `fine`.
 pub(crate) fn snap(at: Pos<Meters>, fine: bool) -> Pos<Meters> {
@@ -223,124 +218,9 @@ fn insert_if_changed<R: Resource + Clone + PartialEq>(world: &mut World, value: 
     }
 }
 
-/// The tabs of the left panel: the game's content, and the scene of the area or blueprint in
-/// front, which is listed first as what a designer at a stage works in.
-pub(crate) fn left_tabs(editor: &Editor) -> Vec<Tab<LeftTab>> {
-    let scene = matches!(
-        crate::tabs::active_tab(editor),
-        Some(EditorTab::Area { .. } | EditorTab::Blueprint { .. })
-    );
-    scene
-        .then_some(LeftTab::Scene)
-        .into_iter()
-        .chain([LeftTab::Content])
-        .map(|tab| Tab::new(tab, tab.title()))
-        .collect()
-}
-
-/// The scene of the area or blueprint in front, in the left panel.
-pub(crate) fn left_show(editor: &mut Editor, ui: &mut Ui) {
-    if let Some(EditorTab::Area { key } | EditorTab::Blueprint { key }) =
-        crate::tabs::active_tab(editor)
-    {
-        area::left(editor, ui, &key);
-    }
-}
-
-pub(crate) fn bottom_tabs(editor: &Editor) -> Vec<Tab<BottomTab>> {
-    let mut tabs: Vec<BottomTab> = match crate::tabs::active_tab(editor) {
-        Some(EditorTab::Area { .. }) | Some(EditorTab::Blueprint { .. }) => {
-            let mut tabs = vec![BottomTab::Catalogue];
-            if editor.views.sound.listening.is_some() {
-                tabs.push(BottomTab::Listen);
-            }
-            tabs
-        }
-        Some(EditorTab::Script(_)) => vec![BottomTab::MayDo, BottomTab::UsedBy, BottomTab::Run],
-        _ => Vec::new(),
-    };
-    if used_by_subject(editor).is_some() && !tabs.contains(&BottomTab::UsedBy) {
-        tabs.push(BottomTab::UsedBy);
-    }
-    tabs.push(BottomTab::History);
-    tabs.push(BottomTab::Output);
-    tabs.into_iter()
-        .map(|tab| {
-            let title = match (tab, crate::tabs::active_tab(editor)) {
-                (BottomTab::UsedBy, Some(EditorTab::Script(owner))) => format!(
-                    "{}   {}",
-                    tab.title(),
-                    script::panel::used_by_count(editor, &owner)
-                ),
-                (BottomTab::UsedBy, _) => format!(
-                    "{}   {}",
-                    tab.title(),
-                    used_by_subject(editor).map_or(0, |subject| subject.count(editor))
-                ),
-                _ => tab.title().to_owned(),
-            };
-            Tab::new(tab, title)
-        })
-        .collect()
-}
-
-pub(crate) fn bottom_show(editor: &mut Editor, ui: &mut Ui, tab: BottomTab) {
-    match (crate::tabs::active_tab(editor), tab) {
-        (
-            Some(EditorTab::Area { key } | EditorTab::Blueprint { key }),
-            BottomTab::Catalogue | BottomTab::Listen,
-        ) => area::bottom(editor, ui, &area::view_key(&key), tab),
-        (Some(EditorTab::Script(owner)), BottomTab::MayDo | BottomTab::UsedBy | BottomTab::Run) => {
-            script::bottom(editor, ui, &owner, tab)
-        }
-        (_, BottomTab::UsedBy) => {
-            let Some(subject) = used_by_subject(editor) else {
-                return;
-            };
-            egui::ScrollArea::vertical()
-                .id_salt("used-by")
-                .show(ui, |ui| match subject {
-                    UsedBySubject::Row { key } => {
-                        usages::show_usages_grouped(editor, ui, &key, false);
-                    }
-                    UsedBySubject::Asset { path } => usages::show_asset_usages(editor, ui, &path),
-                });
-        }
-        _ => {
-            ui.label(theme::muted("nothing to show here"));
-        }
-    }
-}
-
-/// What the active window's Used by panel lists the users of: the row or file it shows.
-enum UsedBySubject {
-    Row { key: String },
-    Asset { path: String },
-}
-
-impl UsedBySubject {
-    fn count(&self, editor: &Editor) -> usize {
-        let Some(project) = &editor.project else {
-            return 0;
-        };
-        match self {
-            UsedBySubject::Row { key } => project.usages.of_content(key).len(),
-            UsedBySubject::Asset { path } => project.usages.of_media(path).len(),
-        }
-    }
-}
-
-fn used_by_subject(editor: &Editor) -> Option<UsedBySubject> {
-    match crate::tabs::active_tab(editor)? {
-        EditorTab::Rows { .. } | EditorTab::Spreadsheet { .. } => None,
-        EditorTab::Asset { path } => Some(UsedBySubject::Asset { path }),
-        tab => tab.row().map(|(_, key)| UsedBySubject::Row { key }),
-    }
-}
-
 pub(crate) fn play_here(editor: &mut Editor) {
     let Some(hover) = editor.views.area.hover.clone() else {
-        editor.toast("Play here needs an area view under the pointer");
+        editor.warn("Play here needs an area view under the pointer");
         return;
     };
     let Some(content) = editor.project.as_ref().and_then(|p| p.content.clone()) else {

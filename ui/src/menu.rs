@@ -2,12 +2,12 @@
 
 use egui::containers::menu::menu_style;
 use egui::{
-    Align, Context, Id, InnerResponse, LayerId, Layout, PopupCloseBehavior, PopupKind, Pos2, Rect,
-    Response, RichText, Ui, Vec2, WidgetText,
+    Align, Context, FocusDirection, Id, InnerResponse, Key, LayerId, Layout, Order,
+    PopupCloseBehavior, PopupKind, Pos2, Rect, Response, RichText, Ui, Vec2, WidgetText,
 };
 
 use crate::glyph::Mark;
-use crate::theme;
+use crate::{keys, theme};
 
 /// A plain button that opens a menu, its caret on the right.
 pub fn button<R>(
@@ -58,6 +58,18 @@ pub fn at_pointer<R>(response: &Response, open: bool, add: impl FnOnce(&mut Ui) 
 /// An entry of an open menu, which picking closes.
 pub fn entry(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     ui.button(text)
+}
+
+/// Tells why the entry `response` can't be picked, when there is a `reason`: to assistive tech, and
+/// under the pointer.
+pub fn refused(response: Response, reason: Option<&str>) -> Response {
+    let Some(reason) = reason else {
+        return response;
+    };
+    response
+        .ctx
+        .accesskit_node_builder(response.id, |node| node.set_description(reason));
+    response.on_disabled_hover_text(reason)
 }
 
 /// An entry of an open menu that may be picked only while `enabled`.
@@ -111,4 +123,46 @@ pub fn opened_afresh(ui: &Ui, id: egui::Id) -> bool {
     let last = ui.ctx().data(|d| d.get_temp::<u64>(shown_id));
     ui.ctx().data_mut(|d| d.insert_temp(shown_id, pass));
     last.is_none_or(|last| last + 1 < pass)
+}
+
+/// Moves the keys up and down the entries of the open menu they are in, or into the one open at the
+/// button they are on, as the arrows were pressed this pass. To be called once the menus are drawn.
+pub fn walk(gui: &Context) {
+    let Some(at) = keys::focused(gui) else {
+        return;
+    };
+    let steps = gui.input(|input| {
+        input.num_presses(Key::ArrowDown) as isize - input.num_presses(Key::ArrowUp) as isize
+    });
+    if steps == 0 || !egui::Popup::is_any_open(gui) || gui.text_edit_focused() {
+        return;
+    }
+    let opened = LayerId::new(Order::Foreground, at.id.with("popup"));
+    let menu = if egui::Popup::is_id_open(gui, opened.id) {
+        opened
+    } else if at.layer_id.order == Order::Foreground {
+        at.layer_id
+    } else {
+        return;
+    };
+    let entries: Vec<Id> = gui.viewport(|viewport| {
+        let drawn = viewport.this_pass.widgets.get_layer(menu);
+        drawn
+            .filter(|widget| widget.enabled && widget.sense.is_focusable())
+            .map(|widget| widget.id)
+            .filter(|id| *id != menu.id)
+            .collect()
+    });
+    let to = match entries.iter().position(|id| *id == at.id) {
+        Some(from) => from.saturating_add_signed(steps),
+        None => 0,
+    };
+    let Some(to) = entries.get(to.min(entries.len().saturating_sub(1))) else {
+        return;
+    };
+    gui.memory_mut(|memory| {
+        // egui looks for what is nearest in every layer, and would go on to what lies under.
+        memory.move_focus(FocusDirection::None);
+        memory.request_focus(*to);
+    });
 }

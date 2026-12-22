@@ -30,7 +30,7 @@ pub(crate) fn make_blueprint_from_selection(editor: &mut Editor, frame: &AreaSna
     let scene = own.nodes();
     let selected = selected_nodes(editor, &bundle, scene);
     let Some(first) = selected.first().cloned() else {
-        editor.toast("Select modules or a folder to make a blueprint of");
+        editor.tell("Select modules or a folder to make a blueprint of");
         return;
     };
     let node = |pointer: &str| nodes::node(scene, pointer).cloned();
@@ -49,7 +49,7 @@ pub(crate) fn make_blueprint_from_selection(editor: &mut Editor, frame: &AreaSna
         _ => "blueprint".to_owned(),
     };
     let Some(bounds) = covered(&frame.content, &reader, &held) else {
-        editor.toast("The selection has no place on the map");
+        editor.warn("The selection has no place on the map");
         return;
     };
     let Some(project) = editor.project.as_ref() else {
@@ -90,7 +90,7 @@ pub(crate) fn make_blueprint_from_selection(editor: &mut Editor, frame: &AreaSna
     let count = nodes::modules(&made.scene).len();
     let mut edit = ContentEdit::new(format!("Make blueprint {}", name_of(&path)));
     if let Err(error) = edit.write_content(project, &path, &made) {
-        editor.toast(error);
+        editor.warn(error);
         return;
     }
     let after = project.reader_after(&edit);
@@ -105,7 +105,7 @@ pub(crate) fn make_blueprint_from_selection(editor: &mut Editor, frame: &AreaSna
             Some((made, variables, own.with_nodes(nodes)))
         })
     else {
-        editor.toast("The new blueprint doesn't read where it was made");
+        editor.warn("The new blueprint doesn't read where it was made");
         return;
     };
     let placement = SceneNode::module(ModuleNode {
@@ -129,11 +129,11 @@ pub(crate) fn make_blueprint_from_selection(editor: &mut Editor, frame: &AreaSna
         nodes::SceneTree::new(scene).remove(&selected[1..]);
     });
     if let Err(error) = wrote.and_then(|()| editor.try_apply(edit)) {
-        editor.toast(error);
+        editor.warn(error);
         return;
     }
     nodes::select(editor, &bundle, vec![first]);
-    editor.toast(format!(
+    editor.tell(format!(
         "Made {} holding {count} module{}; Ctrl Z takes it back",
         file_title(&path),
         words::plural(count)

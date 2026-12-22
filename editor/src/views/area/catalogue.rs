@@ -1,4 +1,4 @@
-//! The catalogue: the game's kinds as cards on eight shelves, docked under the stage, with the
+//! The catalogue: the game's kinds as cards on eight shelves, under the stage, with the
 //! hotbar of the kinds a designer uses most. A click on a card arms its kind; the search looks
 //! across every shelf; every shelf ends with a card that makes a new kind of it.
 
@@ -28,6 +28,7 @@ use crate::keymap::EditorKey;
 use crate::shown::{self, ShownCard, ShownSlot};
 use crate::tabs::file_title;
 use crate::user::UserFolder;
+use crate::views::area::StagePart;
 use ui::glyph::Mark;
 
 const CARD: Vec2 = Vec2::new(96.0, 104.0);
@@ -364,7 +365,7 @@ fn listed(
         files.sort();
         cards.extend(files.into_iter().map(|(_, path)| {
             let refused = (!loads(snapshot, &path))
-                .then(|| format!("{} doesn't load; Output says why", file_title(&path)));
+                .then(|| format!("{} doesn't load; Problems says why", file_title(&path)));
             Card {
                 armed: Armed::File(path),
                 refused,
@@ -604,7 +605,7 @@ fn make(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, table: &st
             editor.open_path(&path);
             arm(editor, view_key, Armed::File(path));
         }
-        Err(why) => editor.toast(why),
+        Err(why) => editor.warn(why),
     }
 }
 
@@ -659,7 +660,7 @@ fn show_hotbar(editor: &mut Editor, ui: &mut Ui, armed: Option<&Armed>) -> Optio
 /// it pins the armed kind there, and the search key puts the cursor in the search.
 pub fn keys(editor: &mut Editor, input: &egui::InputState, view_key: &str) {
     if EditorKey::SearchCatalogue.pressed(input) {
-        editor.bottom_tab = crate::app::BottomTab::Catalogue;
+        editor.views.area.under = StagePart::Catalogue;
         editor.views.area.view_mut(view_key).catalogue.focus_search = true;
     }
     let Some(slot) = EditorKey::Pick.digit(input) else {

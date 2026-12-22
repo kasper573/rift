@@ -5,6 +5,7 @@ use ui::form;
 use ui::panel;
 use ui::sheet;
 use ui::theme;
+use ui::words;
 
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{MODULES, ModuleRule};
@@ -241,14 +242,10 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
             modules_part(ui, &mut cx, &mut module_edits, &mut add_to_all, &mut status);
         }
     }
-    editor
-        .status
-        .left
-        .push(format!("{} rows selected", values.len()));
-    editor
-        .status
-        .left
-        .push("an edit applies to every selected row".to_owned());
+    editor.foot.left.push(format!(
+        "an edit applies to all {}",
+        words::thousands(values.len())
+    ));
     if let Some(template) = add_to_all {
         let registry = registry();
         let tag = TypeTag::of_json(&template).unwrap_or_default();
@@ -263,7 +260,7 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
             module_edits.push((key.clone(), next));
         }
         if !skipped.is_empty() {
-            editor.toast(format!(
+            editor.tell(format!(
                 "{tag} skipped on {}: already there, at most one",
                 skipped.join(", ")
             ));
@@ -271,7 +268,7 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
     }
     if !module_edits.is_empty() && !unread.is_empty() {
         let left_out: Vec<&str> = unread.iter().map(|(key, _)| key.as_str()).collect();
-        editor.toast(format!(
+        editor.tell(format!(
             "Left out of the edit, their modules don't read: {}",
             left_out.join(", ")
         ));
@@ -282,7 +279,7 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
         };
         match reader.with_modules_in(&table, value, &list) {
             Ok(next) => edits.push((key, next)),
-            Err(error) => editor.toast(format!("{key}: {error}")),
+            Err(error) => editor.warn(format!("{key}: {error}")),
         }
     }
     if !edits.is_empty() {

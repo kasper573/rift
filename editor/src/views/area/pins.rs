@@ -128,7 +128,7 @@ impl PickedPlace {
     pub fn commit(self, editor: &mut Editor, area_key: &str) {
         match self.verdict {
             Ok(()) => commit_pick(editor, area_key, self.at),
-            Err(problem) => editor.toast(format!("{}: {}", problem.rule, problem.expected)),
+            Err(problem) => editor.warn(format!("{}: {}", problem.rule, problem.expected)),
         }
     }
 }
@@ -151,13 +151,13 @@ fn commit_pick(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
     if let Err(error) = edit.update_at(project, &file, &pointer, |place: &mut Option<Place>| {
         *place = Some(Place::ground(area, at));
     }) {
-        editor.toast(error);
+        editor.warn(error);
         editor.pick = None;
         return;
     }
     if editor.apply(edit) {
         editor.pick = None;
-        editor.toast(format!("Picked {} {}, {}", name_of(area_key), at.x, at.y));
+        editor.tell(format!("Picked {} {}, {}", name_of(area_key), at.x, at.y));
     }
 }
 
@@ -227,14 +227,14 @@ pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect,
 
 pub(crate) fn open_pin(editor: &mut Editor, pin: PinHit) {
     match pin {
-        PinHit::InitialSpawn => editor.toast(format!(
+        PinHit::InitialSpawn => editor.tell(format!(
             "The game's spawn: set in {SETTINGS_FILE}; drag the pin to move it"
         )),
         PinHit::Place { file, pointer } => {
             if let Some((table, key)) = content_of(&file) {
                 let (table, key) = (table.to_owned(), key.to_owned());
                 editor.open_row(&table, &key);
-                editor.toast(format!("{} {pointer}", shown_path(&key)));
+                editor.tell(format!("{} {pointer}", shown_path(&key)));
             }
         }
     }
@@ -255,7 +255,7 @@ pub(crate) fn move_pin(
         frame.bundle, at.x, at.y
     ));
     if let Err(error) = edit.update_at(project, file, pointer, |place: &mut Place| place.at = at) {
-        editor.toast(error);
+        editor.warn(error);
         return;
     }
     editor.apply(edit);
@@ -278,7 +278,7 @@ pub(crate) fn set_spawn(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
         at.x, at.y
     ));
     if let Err(error) = edit.write_settings(project, &settings) {
-        editor.toast(error);
+        editor.warn(error);
         return;
     }
     editor.apply(edit);

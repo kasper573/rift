@@ -13,8 +13,9 @@ use ui::egui::{
     Align, Align2, Color32, FontId, Id, Layout, Pos2, Rangef, Rect, Stroke, StrokeKind, Ui,
     UiBuilder, Vec2,
 };
+use ui::face::TextRole;
 use ui::glyph::Mark;
-use ui::tree::{self as rows, DropSpot, TreeLine, TreeList, VirtualTree};
+use ui::tree::{self as rows, DropSpot, ListCards, ListLook, TreeLine, TreeList, VirtualTree};
 
 use super::widgets::{self, KindMark};
 use crate::icons::{self, IconTone, KindIcon, PictureTexture};
@@ -27,6 +28,9 @@ use crate::widgets::Badge;
 /// it; the tree brings the behaviour, the keys and the looks once.
 pub trait TreeSource {
     type Action;
+    fn look(&self) -> TreeLook {
+        TreeLook::Rows
+    }
     /// What the rows listed are found from: while it stays the same, `children` and `is_folder`
     /// answer the same, so the tree keeps its rows rather than walk the source again.
     fn listing(&self) -> u64;
@@ -48,6 +52,15 @@ pub trait TreeSource {
     fn carried(&self, ids: &[String]) -> Option<Dragged>;
     /// What renaming `id` touches beyond itself, said under its edit box.
     fn rename_tip(&self, id: &str) -> Option<String>;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TreeLook {
+    /// Folders in folders, a small icon before each row.
+    Rows,
+    /// Groups of things under headings, each thing with its picture: a row each, or as cards in
+    /// `columns` where given.
+    List { columns: Option<usize> },
 }
 
 /// How one row reads.
@@ -86,6 +99,23 @@ pub struct TreeRow {
     pub matched: Option<Range<usize>>,
     /// Said when the pointer rests on the row, after its problem.
     pub tip: Option<String>,
+}
+
+impl TreeRow {
+    /// The words for the signs the row bears.
+    fn signs(&self) -> Vec<&'static str> {
+        let toggles = self.toggles.unwrap_or_default();
+        [
+            (toggles.hidden != ToggleState::Off).then_some("hidden"),
+            (toggles.locked != ToggleState::Off).then_some("locked"),
+            self.mark.map(|(mark, _)| mark.word()),
+            self.problem.is_some().then_some("problem"),
+            self.unsaved.then_some("not saved"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
 }
 
 /// A row's hide and lock, each off, set on the row, or set by a folder above it.
@@ -156,6 +186,7 @@ pub struct TreeState {
 /// for through the next change of what the source lists, and forgotten if it isn't there then.
 struct Reveal {
     id: String,
+    flash: bool,
     missing_from: Option<u64>,
 }
 
@@ -187,6 +218,16 @@ impl TreeState {
     pub fn reveal(&mut self, id: &str) {
         self.reveal = Some(Reveal {
             id: id.to_owned(),
+            flash: true,
+            missing_from: None,
+        });
+    }
+
+    /// Reveals `id` without a flash, as what the page in front is about.
+    pub fn show(&mut self, id: &str) {
+        self.reveal = Some(Reveal {
+            id: id.to_owned(),
+            flash: false,
             missing_from: None,
         });
     }
@@ -223,8 +264,12 @@ impl TreeState {
 pub struct TreeResponse<A> {
     /// The selection, when the user changed it.
     pub selected: Option<Vec<String>>,
+    /// The row clicked with no key held, when it isn't a folder.
+    pub clicked: Option<String>,
     /// Rows opened with Enter or a double click.
     pub activated: Vec<String>,
+    /// Rows asked to open beside what is open.
+    pub apart: Vec<String>,
     pub action: Option<A>,
     pub dropped: Option<(Vec<String>, TreeDrop)>,
     /// A row renamed in place, with the name typed.
@@ -299,7 +344,9 @@ pub fn show<S: TreeSource>(
         if list.index_of(&target.id).is_some() {
             rows.select(vec![target.id.clone()]);
             rows.scroll_to(&target.id);
-            *flash = Some((target.id, now));
+            if target.flash && ui.style().animation_time > 0.0 {
+                *flash = Some((target.id, now));
+            }
         } else if target.missing_from.is_none_or(|missing| missing == listing) {
             *reveal = Some(Reveal {
                 missing_from: Some(listing),
@@ -318,14 +365,22 @@ pub fn show<S: TreeSource>(
         rename_tip: rename_tip.as_deref(),
     };
     let mut picked = None;
-    let tree = VirtualTree::new(id, list)
-        .row_height(ROW)
-        .indent(INDENT)
-        .empty_room(EMPTY_ROWS);
+    let look = source.look();
+    let tree = VirtualTree::new(id, list).indent(INDENT);
+    let tree = match look {
+        TreeLook::Rows => tree.row_height(ROW).empty_room(EMPTY_ROWS),
+        TreeLook::List { columns } => tree.row_height(LIST_ROW).empty_room(1).as_list(ListLook {
+            inset: LIST_INSET,
+            cards: columns.map(|columns| ListCards {
+                columns,
+                height: CARD_HEIGHT,
+            }),
+        }),
+    };
     let said = tree.show(
         ui,
         rows,
-        |ui, line| row_ui(ui, &mut cx, source, line),
+        |ui, line| row_ui(ui, &mut cx, source, line, look),
         |ui, ids| {
             if let Some(action) = source.menu(ui, ids) {
                 picked = Some(action);
@@ -345,13 +400,15 @@ pub fn show<S: TreeSource>(
                 folder: line.folder,
                 open: line.open,
                 y: rect.y_range(),
-                left: rect.left() + tree.content_left(line.depth) + ICON + ICON_GAP,
+                left: rect.left() + tree.content_left(line) + ICON + ICON_GAP,
             })
         })
         .collect();
     let mut out = TreeResponse {
         selected: said.selected,
+        clicked: said.clicked,
         activated: said.activated,
+        apart: said.apart,
         action: picked,
         dropped: None,
         renamed: None,
@@ -419,13 +476,23 @@ pub fn show<S: TreeSource>(
             out.dropped = Some((dragged, drop));
         }
     }
+    let probed = shown::probed(ui.ctx());
     let rows_shown = drawn
         .iter()
-        .map(|row| ShownRow {
-            id: row.id.clone(),
-            rect: row.rect(&said.rect),
-            folder: row.folder,
-            open: row.open,
+        .map(|row| {
+            let read = if probed {
+                source.row(&row.id)
+            } else {
+                TreeRow::default()
+            };
+            ShownRow {
+                id: row.id.clone(),
+                marks: read.signs(),
+                name: read.name,
+                rect: row.rect(&said.rect),
+                folder: row.folder,
+                open: row.open,
+            }
         })
         .collect();
     shown::tree(
@@ -446,6 +513,12 @@ const ROW: f32 = 22.0;
 /// top-level files are made, stays in reach however long the tree grows.
 const EMPTY_ROWS: usize = 3;
 const INDENT: f32 = 14.0;
+const LIST_ROW: f32 = 30.0;
+const LIST_INSET: f32 = 8.0;
+const LIST_PICTURE: f32 = 24.0;
+/// How tall a card of a list is: its picture, and its name under it.
+const CARD_HEIGHT: f32 = 118.0;
+const CARD_PICTURE: f32 = 88.0;
 const FLASH: f64 = 0.9;
 const MARK: f32 = 14.0;
 const ICON: f32 = 15.0;
@@ -535,8 +608,27 @@ struct RowsCx<'a> {
 }
 
 /// Draws `line`'s row as `source` says it reads: its icon, then its name and marks.
-fn row_ui<S: TreeSource>(ui: &mut Ui, cx: &mut RowsCx, source: &S, line: &TreeLine) {
+fn row_ui<S: TreeSource>(
+    ui: &mut Ui,
+    cx: &mut RowsCx,
+    source: &S,
+    line: &TreeLine,
+    look: TreeLook,
+) {
     let row = source.row(&line.id);
+    match look {
+        TreeLook::Rows => {}
+        TreeLook::List { .. } if line.folder => return heading_ui(ui, cx, line, &row),
+        TreeLook::List { columns: Some(_) } => return card_ui(ui, cx, line, &row),
+        TreeLook::List { columns: None } => {
+            let size = Vec2::new(LIST_PICTURE, ui.available_height());
+            let (picture, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            paint_picture(ui, picture, LIST_PICTURE, &row);
+            ui.add_space(4.0);
+            row_label(ui, cx, &line.id, &row, NameInk::list(&row));
+            return;
+        }
+    }
     let (icon, _) =
         ui.allocate_exact_size(Vec2::new(ICON, ui.available_height()), egui::Sense::hover());
     row_icon(ui, icon, &row, line.open);
@@ -548,8 +640,83 @@ fn row_ui<S: TreeSource>(ui: &mut Ui, cx: &mut RowsCx, source: &S, line: &TreeLi
         UiBuilder::new()
             .max_rect(rest)
             .layout(Layout::left_to_right(Align::Center)),
-        |ui| row_label(ui, cx, &line.id, &row, line.open),
+        |ui| row_label(ui, cx, &line.id, &row, NameInk::tree(&row, line.open)),
     );
+}
+
+/// A group's heading in a list: its name in small capitals, and at the right how many it holds.
+fn heading_ui(ui: &mut Ui, cx: &mut RowsCx, line: &TreeLine, row: &TreeRow) {
+    let ink = NameInk {
+        role: TextRole::Section,
+        color: ink::RUBRIC,
+        inside: !line.open,
+    };
+    row_label(ui, cx, &line.id, row, ink);
+}
+
+/// A thing of a list as a card: its picture over its name.
+fn card_ui(ui: &mut Ui, cx: &mut RowsCx, line: &TreeLine, row: &TreeRow) {
+    let room = ui.max_rect();
+    let left = room.left() - LIST_INSET;
+    let picture = Rect::from_min_max(
+        Pos2::new(left, room.top() + 4.0),
+        Pos2::new(room.right(), room.top() + CARD_PICTURE),
+    );
+    paint_picture(ui, picture, CARD_PICTURE - 12.0, row);
+    let name = Rect::from_min_max(
+        Pos2::new(left + 6.0, picture.bottom()),
+        Pos2::new(room.right() - 2.0, room.bottom()),
+    );
+    ui.scope_builder(
+        UiBuilder::new()
+            .max_rect(name)
+            .layout(Layout::left_to_right(Align::Center)),
+        |ui| row_label(ui, cx, &line.id, row, NameInk::list(row)),
+    );
+}
+
+fn paint_picture(ui: &Ui, room: Rect, side: f32, row: &TreeRow) {
+    let tone = if row.dim {
+        IconTone::Dim
+    } else {
+        IconTone::Normal
+    };
+    let rect = Rect::from_center_size(room.center(), Vec2::splat(side.min(room.width())));
+    match (row.preview, row.icon) {
+        (Some(preview), _) => preview.paint(ui.painter(), rect),
+        (None, Some(icon)) => {
+            let side = rect.width().min(LIST_PICTURE.max(side / 2.0)) * 0.75;
+            let within = Rect::from_center_size(rect.center(), Vec2::splat(side));
+            icon.paint(ui.painter(), within, tone);
+        }
+        (None, None) => {}
+    }
+}
+
+/// How a row's name is lettered, and whether what is inside the row speaks through it.
+#[derive(Clone, Copy)]
+struct NameInk {
+    role: TextRole,
+    color: Color32,
+    inside: bool,
+}
+
+impl NameInk {
+    fn tree(row: &TreeRow, open: bool) -> NameInk {
+        NameInk {
+            role: TextRole::Mono,
+            inside: !row.folder || !open,
+            ..NameInk::list(row)
+        }
+    }
+
+    fn list(row: &TreeRow) -> NameInk {
+        NameInk {
+            role: TextRole::Body,
+            color: if row.dim { theme::FAINT } else { theme::TEXT },
+            inside: true,
+        }
+    }
 }
 
 fn row_icon(ui: &Ui, room: Rect, row: &TreeRow, open: bool) {
@@ -588,7 +755,7 @@ fn row_icon(ui: &Ui, room: Rect, row: &TreeRow, open: bool) {
     }
 }
 
-fn row_label(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow, open: bool) {
+fn row_label(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow, ink: NameInk) {
     let rect = ui.max_rect();
     ui.add_space(ICON_GAP);
     if row.lit {
@@ -598,7 +765,7 @@ fn row_label(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow, open: bool) 
     if let Some(toggles) = row.toggles {
         right = row_toggles(ui, cx, id, row, toggles, right);
     }
-    let marks = row_marks(row, !row.folder || !open);
+    let marks = row_marks(row, ink.inside);
     let mut reserved = rect.right() - right + MARK * (marks.len() as f32 + 1.0) + 6.0;
     let detail = (!row.detail.is_empty()).then(|| {
         ui.painter()
@@ -640,14 +807,13 @@ fn row_label(ui: &mut Ui, cx: &mut RowsCx, id: &str, row: &TreeRow, open: bool) 
                 cx.renamed = Some(end);
             }
         }
-        None => name_label(ui, row, width),
+        None => name_label(ui, row, width, ink),
     }
 }
 
-fn name_label(ui: &mut Ui, row: &TreeRow, width: f32) {
-    let ink = if row.dim { theme::FAINT } else { theme::TEXT };
+fn name_label(ui: &mut Ui, row: &TreeRow, width: f32, ink: NameInk) {
     let mut job = egui::text::LayoutJob::default();
-    let plain = egui::TextFormat::simple(FontId::monospace(13.0), ink);
+    let plain = ink.role.format(ink.color);
     match row
         .matched
         .clone()
@@ -900,22 +1066,13 @@ pub(crate) fn filter_row<R>(
     .inner
 }
 
-/// A narrowing of what a tree lists that lives as long as the editor runs, shown in Show ▾ as a
-/// checkbox above the kinds.
-pub(crate) struct Narrowing<'a> {
-    pub label: &'a str,
-    pub on: &'a mut bool,
-}
-
-/// Show ▾: which kinds of row a tree lists, whether folders with nothing shown stay, and the
-/// tree's narrowings, each kind after its mark. Answers whether what the user's settings keep
-/// changed.
+/// Show ▾: which kinds of row a tree lists, each after its mark, and whether folders with nothing
+/// shown stay. Answers whether what the user's settings keep changed.
 pub(crate) fn show_menu(
     ui: &mut Ui,
     view: &mut crate::user::TreeView,
     kinds: &[String],
     mark_of: &dyn Fn(&str) -> KindMark,
-    narrowings: &mut [Narrowing],
 ) -> bool {
     let shown = kinds
         .iter()
@@ -927,12 +1084,6 @@ pub(crate) fn show_menu(
         .width(SHOW_MENU_WIDTH)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
     menu.show(|ui| {
-        for narrowing in narrowings.iter_mut() {
-            controls::check(ui, narrowing.on, narrowing.label);
-        }
-        if !narrowings.is_empty() {
-            ui.separator();
-        }
         let mut all = shown == kinds.len();
         if controls::check(ui, &mut all, "All").changed() {
             view.hidden_kinds = if all {

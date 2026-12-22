@@ -1,0 +1,771 @@
+//! The rows of a list: what it holds under the groups its folders make, narrowed by the filter.
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::hash::{Hash, Hasher};
+use std::sync::{Arc, Mutex, PoisonError};
+
+use engine::core::content::{AssetKind, ContentFile, name_of, parent_of, table_of};
+use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::prop::PropDef;
+use engine::systems::registry;
+use ui::egui::{self, Ui, Vec2};
+use ui::menu;
+use ui::theme;
+use ui::words;
+
+use super::{EditorList, ListPanel, ListedThings, PAGES, folder_title};
+use crate::icons::{self, PictureTexture};
+use crate::keymap::EditorKey;
+use crate::moves::{file_name, fixed_place};
+use crate::names::title_of_file;
+use crate::picker::Dragged;
+use crate::project::Project;
+use crate::project::files::{FolderIndex, content_holding};
+use crate::tabs::file_title;
+use crate::thing_menu::{MenuOn, ThingAction, ThingMenu};
+use crate::thumbs::{self, Thumbnails, props::PropThumbnails};
+use crate::tree::{self, TreeDrop, TreeLook, TreeRow, TreeSource};
+use crate::widgets;
+
+#[derive(Clone, Debug)]
+pub(super) enum ListAction {
+    New { folder: String },
+    NewGroup,
+    ImportFiles { folder: String },
+    ImportFolder { folder: String },
+    Thing(String, ThingAction),
+    MoveTo(Vec<String>),
+    Delete(Vec<String>),
+    Rename(String),
+    ShowFolder(String),
+    Copy(Vec<String>),
+    Paste { folder: String },
+    FoldAll(bool),
+    MakeFixture(String),
+}
+
+/// Where the groups themselves stand, as every tree's outermost rows do.
+const TOP: &str = "";
+
+/// What a list shows, kept until what it was found from changes.
+pub(super) struct Listing {
+    from: u64,
+    /// What stands in each group, in order; the groups themselves, and what stands in none, under
+    /// [`TOP`].
+    rows: HashMap<String, Vec<String>>,
+    /// How many things each group holds, whatever the filter leaves.
+    held: HashMap<String, usize>,
+    titles: HashMap<String, String>,
+    above: String,
+}
+
+/// The things of one list as its rows.
+pub(super) struct ListRows<'a> {
+    project: &'a Project,
+    list: &'static EditorList,
+    index: Arc<FolderIndex>,
+    names: Arc<HashMap<String, String>>,
+    listing: Arc<Mutex<Option<Listing>>>,
+    listed: u64,
+    needle: String,
+    only_unused: bool,
+    made_groups: BTreeSet<String>,
+    /// Fixtures of the list's kind that aren't there.
+    missing: BTreeSet<String>,
+    unsaved: HashSet<String>,
+    problems: HashMap<String, String>,
+    copied: usize,
+    pub(super) look: TreeLook,
+    pictures: Option<RefCell<Pictures<'a>>>,
+}
+
+/// What the rows' pictures are drawn from, a few decoded each frame.
+struct Pictures<'a> {
+    ctx: egui::Context,
+    thumbnails: &'a mut Thumbnails,
+    props: &'a mut PropThumbnails,
+    budget: u32,
+}
+
+impl<'a> ListRows<'a> {
+    pub(super) fn new(
+        project: &'a Project,
+        panel: &ListPanel,
+        list: &'static EditorList,
+        names: Arc<HashMap<String, String>>,
+    ) -> ListRows<'a> {
+        let index = project.files.index();
+        let missing = match list.holds {
+            ListedThings::Kind(table) => registry()
+                .fixture_paths()
+                .filter(|path| table_of(path) == Some(table) && !index.is_content(path))
+                .map(str::to_owned)
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        let mut problems: HashMap<String, String> = HashMap::new();
+        for error in project.report.iter().flat_map(|report| &report.errors) {
+            problems
+                .entry(file_shown(&error.file))
+                .or_insert_with(|| error.problem.to_string());
+        }
+        for unknown in &index.unknown {
+            problems
+                .entry(unknown.clone())
+                .or_insert_with(|| "the game holds no kind of file by this name".to_owned());
+        }
+        let state = panel.lists.get(list.title);
+        let mut rows = ListRows {
+            project,
+            list,
+            names,
+            listing: state.map(|state| state.listing.clone()).unwrap_or_default(),
+            listed: 0,
+            needle: panel.filter.trim().to_lowercase(),
+            only_unused: panel.only_unused,
+            made_groups: state
+                .map(|state| {
+                    (state.made_groups.iter())
+                        .filter(|group| index.folders.contains(*group))
+                        .cloned()
+                        .collect()
+                })
+                .unwrap_or_default(),
+            index,
+            missing,
+            unsaved: project
+                .unsaved()
+                .iter()
+                .map(|file| file_shown(file))
+                .collect(),
+            problems,
+            copied: panel.copied.len(),
+            look: TreeLook::List { columns: None },
+            pictures: None,
+        };
+        rows.listed = rows.found_from();
+        rows
+    }
+
+    /// Draws the pictures of the things the rows stand for.
+    pub(super) fn with_pictures(
+        mut self,
+        ctx: &egui::Context,
+        thumbnails: &'a mut Thumbnails,
+        props: &'a mut PropThumbnails,
+    ) -> Self {
+        self.pictures = Some(RefCell::new(Pictures {
+            ctx: ctx.clone(),
+            thumbnails,
+            props,
+            budget: icons::DECODES_PER_FRAME,
+        }));
+        self
+    }
+
+    /// The rows are the same while this is.
+    fn found_from(&self) -> u64 {
+        let mut hasher = std::hash::DefaultHasher::new();
+        (
+            self.project.files.revision(),
+            self.project.generation,
+            &self.needle,
+            self.only_unused,
+            &self.made_groups,
+        )
+            .hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub(super) fn holds_none(&self) -> bool {
+        self.list.count(&self.index) == 0 && self.missing.is_empty() && self.made_groups.is_empty()
+    }
+
+    pub(super) fn finds_none(&self) -> bool {
+        self.with_listing(|listing| listing.rows.get(TOP).is_none_or(Vec::is_empty))
+    }
+
+    pub(super) fn groups(&self) -> BTreeSet<String> {
+        self.with_listing(|listing| listing.held.keys().cloned().collect())
+    }
+
+    /// The first thing listed, which confirming the filter opens.
+    pub(super) fn first(&self) -> Option<String> {
+        self.with_listing(|listing| {
+            let top = listing.rows.get(TOP)?;
+            top.iter().find_map(|id| match listing.rows.get(id) {
+                Some(held) => held.first().cloned(),
+                None => Some(id.clone()),
+            })
+        })
+    }
+
+    pub(super) fn things(&self) -> Vec<String> {
+        self.with_listing(|listing| {
+            let top = listing.rows.get(TOP).cloned().unwrap_or_default();
+            top.into_iter()
+                .flat_map(|id| match listing.rows.get(&id) {
+                    Some(held) => held.clone(),
+                    None => vec![id],
+                })
+                .collect()
+        })
+    }
+
+    pub(super) fn folder_above_groups(&self) -> String {
+        self.with_listing(|listing| listing.above.clone())
+    }
+
+    fn with_listing<R>(&self, read: impl FnOnce(&Listing) -> R) -> R {
+        let mut kept = self.listing.lock().unwrap_or_else(PoisonError::into_inner);
+        if kept.as_ref().is_none_or(|kept| kept.from != self.listed) {
+            *kept = None;
+        }
+        read(kept.get_or_insert_with(|| self.find()))
+    }
+
+    /// Sorts everything the list holds into its groups, one a folder, or into none when all of it
+    /// lies in one folder.
+    fn find(&self) -> Listing {
+        let mut paths = self.list.rows(&self.index);
+        paths.extend(self.missing.iter().cloned());
+        let mut held: HashMap<String, usize> = HashMap::new();
+        for path in &paths {
+            *held.entry(parent_of(path).to_owned()).or_default() += 1;
+        }
+        let standing = |made: &&String| self.index.folders.contains(*made);
+        for made in self.made_groups.iter().filter(standing) {
+            held.entry(made.clone()).or_default();
+        }
+        let above = common_folder(held.keys());
+        if held.len() <= 1 {
+            held.clear();
+        }
+        held.remove(TOP);
+        let mut kept: Vec<(String, String)> = paths
+            .into_iter()
+            .map(|path| (self.name(&path).to_lowercase(), path))
+            .filter(|(name, path)| self.passes(name, path))
+            .collect();
+        if self.list.holds != ListedThings::Pages {
+            kept.sort_by(|(a, first), (b, second)| (a, first).cmp(&(b, second)));
+        }
+        let mut rows: HashMap<String, Vec<String>> = HashMap::new();
+        for (_, path) in kept {
+            let folder = Some(parent_of(&path)).filter(|folder| held.contains_key(*folder));
+            rows.entry(folder.unwrap_or_default().to_owned())
+                .or_default()
+                .push(path);
+        }
+        let titles = group_titles(held.keys());
+        let mut groups: Vec<String> = held
+            .keys()
+            .filter(|group| !self.narrowed() || rows.contains_key(*group))
+            .cloned()
+            .collect();
+        groups.sort_by_cached_key(|group| titles[group].to_lowercase());
+        for group in &groups {
+            rows.entry(group.clone()).or_default();
+        }
+        rows.entry(TOP.to_owned()).or_default().append(&mut groups);
+        Listing {
+            from: self.listed,
+            rows,
+            held,
+            titles,
+            above,
+        }
+    }
+
+    fn passes(&self, name: &str, path: &str) -> bool {
+        let unused = &self.project.unused;
+        (self.needle.is_empty()
+            || name.contains(&self.needle)
+            || file_name(path).to_lowercase().contains(&self.needle))
+            && (!self.only_unused || unused.row(path).is_some() || unused.has_asset(path))
+    }
+
+    /// What the row of `id` is called: the name players read, or its file's.
+    fn name(&self, id: &str) -> String {
+        if let Some((_, title)) = PAGES
+            .iter()
+            .find(|(page, _)| *page == id && self.list.holds == ListedThings::Pages)
+        {
+            return (*title).to_owned();
+        }
+        if let Some(name) = self.names.get(id) {
+            return name.clone();
+        }
+        match self.list.holds {
+            ListedThings::Notes => file_name(id).to_owned(),
+            _ => title_of_file(id),
+        }
+    }
+
+    fn picture(&self, id: &str) -> Option<PictureTexture> {
+        let mut pictures = self.pictures.as_ref()?.borrow_mut();
+        let Pictures {
+            ctx,
+            thumbnails,
+            props,
+            budget,
+        } = &mut *pictures;
+        if table_of(id) == Some(PropDef::TABLE) {
+            return props.thumbnail(id).map(|texture| PictureTexture {
+                texture,
+                uv: thumbs::FULL_UV,
+                size: Vec2::splat(1.0),
+            });
+        }
+        let large = matches!(self.look, TreeLook::List { columns: Some(_) });
+        icons::listed(ctx, thumbnails, self.project, id, large, budget)
+    }
+
+    fn group_menu(&self, ui: &mut Ui, group: &str) -> Option<ListAction> {
+        let fixed = fixed_place(group);
+        let mut picked = self.new_entry(ui, group);
+        if menu::entry(ui, "Import files here…").clicked() {
+            picked = Some(ListAction::ImportFiles {
+                folder: group.to_owned(),
+            });
+        }
+        if self.copied > 0
+            && ui
+                .add(widgets::shortcut_button("Paste", EditorKey::Paste))
+                .clicked()
+        {
+            picked = Some(ListAction::Paste {
+                folder: group.to_owned(),
+            });
+        }
+        ui.separator();
+        let rename = ui.add_enabled(
+            fixed.is_none(),
+            widgets::shortcut_button("Rename", EditorKey::Rename),
+        );
+        let rename = menu::refused(rename, fixed);
+        if rename.clicked() {
+            picked = Some(ListAction::Rename(group.to_owned()));
+        }
+        let move_to = menu::entry_if(ui, fixed.is_none(), "Move to a group…");
+        let move_to = menu::refused(move_to, fixed);
+        if move_to.clicked() {
+            picked = Some(ListAction::MoveTo(vec![group.to_owned()]));
+        }
+        if menu::entry(ui, "Show folder").clicked() {
+            picked = Some(ListAction::ShowFolder(group.to_owned()));
+        }
+        ui.separator();
+        let count = self.index.count_of(group);
+        let said = match count {
+            0 => "Delete the empty group".to_owned(),
+            count => format!(
+                "Delete the group and its {}…",
+                words::counted(count, "file")
+            ),
+        };
+        let delete = ui.add_enabled(
+            fixed.is_none(),
+            widgets::shortcut_button(said, EditorKey::Delete),
+        );
+        let delete = menu::refused(delete, fixed);
+        if delete.clicked() {
+            picked = Some(ListAction::Delete(vec![group.to_owned()]));
+        }
+        picked
+    }
+
+    fn new_entry(&self, ui: &mut Ui, folder: &str) -> Option<ListAction> {
+        self.list
+            .makes_new()
+            .then(|| {
+                ui.add(widgets::shortcut_button(
+                    new_label(self.list),
+                    EditorKey::New,
+                ))
+                .clicked()
+                .then(|| ListAction::New {
+                    folder: folder.to_owned(),
+                })
+            })
+            .flatten()
+    }
+
+    fn list_menu(&self, ui: &mut Ui) -> Option<ListAction> {
+        let folder = self.folder_above_groups();
+        let mut picked = self.new_entry(ui, &folder);
+        if self.list.holds != ListedThings::Pages {
+            if menu::entry(ui, "New group").clicked() {
+                picked = Some(ListAction::NewGroup);
+            }
+            if menu::entry(ui, "Import files…").clicked() {
+                picked = Some(ListAction::ImportFiles {
+                    folder: folder.clone(),
+                });
+            }
+            if menu::entry(ui, "Import a folder…").clicked() {
+                picked = Some(ListAction::ImportFolder {
+                    folder: folder.clone(),
+                });
+            }
+            let paste = ui.add_enabled(
+                self.copied > 0,
+                widgets::shortcut_button("Paste", EditorKey::Paste),
+            );
+            if paste.clicked() {
+                picked = Some(ListAction::Paste { folder });
+            }
+        }
+        ui.separator();
+        for (label, fold) in [("Fold every group", true), ("Unfold every group", false)] {
+            if menu::entry_if(ui, !self.groups().is_empty(), label).clicked() {
+                picked = Some(ListAction::FoldAll(fold));
+            }
+        }
+        if menu::entry(ui, "Show the game's folder").clicked() {
+            picked = Some(ListAction::ShowFolder(String::new()));
+        }
+        picked
+    }
+
+    fn many_menu(&self, ui: &mut Ui, paths: &[String]) -> Option<ListAction> {
+        let fixed = paths.iter().find_map(|path| fixed_place(path));
+        let mut picked = None;
+        if ui
+            .add(widgets::shortcut_button("Copy", EditorKey::Copy))
+            .clicked()
+        {
+            picked = Some(ListAction::Copy(paths.to_vec()));
+        }
+        let move_to = menu::entry_if(ui, fixed.is_none(), "Move to a group…");
+        let move_to = menu::refused(move_to, fixed);
+        if move_to.clicked() {
+            picked = Some(ListAction::MoveTo(paths.to_vec()));
+        }
+        ui.separator();
+        let delete = ui.add_enabled(
+            fixed.is_none(),
+            widgets::shortcut_button(
+                format!("Delete {}…", words::counted(paths.len(), "file")),
+                EditorKey::Delete,
+            ),
+        );
+        let delete = menu::refused(delete, fixed);
+        if delete.clicked() {
+            picked = Some(ListAction::Delete(paths.to_vec()));
+        }
+        picked
+    }
+
+    /// How many references to what is at `paths`, or inside it, a move rewrites.
+    fn references_to(&self, paths: &[String]) -> usize {
+        let usages = &self.project.usages;
+        usages
+            .content()
+            .chain(usages.media())
+            .filter(|(path, _)| {
+                paths
+                    .iter()
+                    .any(|moved| path == moved || path.starts_with(&format!("{moved}/")))
+            })
+            .map(|(_, uses)| uses.len())
+            .sum()
+    }
+}
+
+pub(super) fn new_label(list: &EditorList) -> String {
+    match list.holds {
+        ListedThings::Media(_) => format!("+ Import {}…", with_article(list.one)),
+        _ => format!("+ New {}", list.one),
+    }
+}
+
+fn with_article(one: &str) -> String {
+    format!("{} {one}", words::article(one))
+}
+
+impl TreeSource for ListRows<'_> {
+    type Action = ListAction;
+
+    fn look(&self) -> TreeLook {
+        self.look
+    }
+
+    fn listing(&self) -> u64 {
+        self.listed
+    }
+
+    fn children(&self, id: &str) -> Vec<String> {
+        self.with_listing(|listing| listing.rows.get(id).cloned().unwrap_or_default())
+    }
+
+    fn parent(&self, id: &str) -> String {
+        if self.is_folder(id) {
+            return String::new();
+        }
+        let folder = parent_of(id);
+        if self.is_folder(folder) {
+            folder.to_owned()
+        } else {
+            String::new()
+        }
+    }
+
+    fn is_folder(&self, id: &str) -> bool {
+        self.with_listing(|listing| listing.held.contains_key(id))
+    }
+
+    fn row(&self, id: &str) -> TreeRow {
+        let group = self.with_listing(|listing| {
+            listing
+                .held
+                .get(id)
+                .map(|held| (*held, listing.titles[id].clone()))
+        });
+        if let Some((held, title)) = group {
+            return TreeRow {
+                folder: true,
+                spoken: Some(format!("{title}, a group of {held}")),
+                name: title,
+                detail: words::thousands(held),
+                locked: fixed_place(id).map(str::to_owned),
+                tip: Some(id.to_owned()),
+                ..TreeRow::default()
+            };
+        }
+        let name = self.name(id);
+        let mut row = TreeRow {
+            icon: Some(self.list.icon()),
+            preview: self.picture(id),
+            matched: tree::matched(&name, &self.needle),
+            spoken: Some(format!("{name}, {}", self.list.one)),
+            problem: self.problems.get(id).cloned(),
+            unsaved: self.unsaved.contains(id),
+            tip: Some(id.to_owned()),
+            name,
+            ..TreeRow::default()
+        };
+        if self.missing.contains(id) {
+            row.dim = true;
+            row.problem = Some(format!(
+                "the engine looks for this {} here: Make it writes its default",
+                self.list.one
+            ));
+        } else if self.index.other.contains(id) {
+            row.dim = true;
+            row.icon = Some(icons::FILE);
+            row.tip = Some("a file the game never reads".to_owned());
+        }
+        if self.list.holds == ListedThings::Pages {
+            row.tip = None;
+        }
+        row
+    }
+
+    fn menu(&self, ui: &mut Ui, ids: &[String]) -> Option<ListAction> {
+        let picked = match ids {
+            [] => self.list_menu(ui),
+            [one] if self.missing.contains(one) => menu::entry(ui, "Make it")
+                .clicked()
+                .then(|| ListAction::MakeFixture(one.clone())),
+            [one] if self.is_folder(one) => self.group_menu(ui, one),
+            [one] if self.list.holds == ListedThings::Pages => [
+                ("Open", EditorKey::Confirm, ThingAction::Open),
+                (
+                    "Open in a new tab",
+                    EditorKey::OpenInNewTab,
+                    ThingAction::OpenApart,
+                ),
+            ]
+            .into_iter()
+            .filter(|(label, key, _)| ui.add(widgets::shortcut_button(*label, *key)).clicked())
+            .map(|(_, _, action)| ListAction::Thing(one.clone(), action))
+            .last(),
+            [one] => ThingMenu::of(&self.index, one)
+                .show(ui, MenuOn::List)
+                .map(|action| ListAction::Thing(one.clone(), action)),
+            many => self.many_menu(ui, many),
+        };
+        if picked.is_some() {
+            ui.close();
+        }
+        picked
+    }
+
+    fn drop_tip(&self, dragged: &[String], drop: &TreeDrop) -> Result<String, String> {
+        if self.list.holds == ListedThings::Pages {
+            return Err("the pages of the game stay where they are".to_owned());
+        }
+        for path in dragged {
+            if let Some(reason) = fixed_place(path) {
+                return Err(format!("{} stays: {reason}", self.name(path)));
+            }
+            if drop.folder == *path || drop.folder.starts_with(&format!("{path}/")) {
+                return Err("a group can't go inside itself".to_owned());
+            }
+        }
+        let loose = self.with_listing(|listing| {
+            (listing.rows.get(TOP).into_iter().flatten())
+                .any(|id| !listing.held.contains_key(id) && parent_of(id).is_empty())
+        });
+        if drop.folder.is_empty() && !loose {
+            return Err("drop it on a group".to_owned());
+        }
+        let into = folder_title(&drop.folder);
+        let moving: Vec<String> = dragged
+            .iter()
+            .filter(|path| parent_of(path) != drop.folder)
+            .cloned()
+            .collect();
+        let what = match moving.as_slice() {
+            [] => return Err(format!("already in {into}")),
+            [one] if self.is_folder(one) => file_name(one).to_owned(),
+            [one] => self.name(one),
+            many => format!("{} things", many.len()),
+        };
+        Ok(match self.references_to(&moving) {
+            0 => format!("Move {what} into {into}"),
+            count => format!(
+                "Move {what} into {into}; the {count} reference{} to {} follow",
+                words::plural(count),
+                if moving.len() == 1 { "it" } else { "them" }
+            ),
+        })
+    }
+
+    fn ordered(&self) -> bool {
+        false
+    }
+
+    fn narrowed(&self) -> bool {
+        !self.needle.is_empty() || self.only_unused
+    }
+
+    fn carried(&self, ids: &[String]) -> Option<Dragged> {
+        let [one] = ids else {
+            return None;
+        };
+        if self.index.is_content(one) {
+            Some(Dragged::Row {
+                table: table_of(one)?.to_owned(),
+                key: one.clone(),
+            })
+        } else if self.index.media.contains(one) {
+            Some(Dragged::Asset(one.clone()))
+        } else {
+            None
+        }
+    }
+
+    fn rename_tip(&self, id: &str) -> Option<String> {
+        let usages = &self.project.usages;
+        let inside = format!("{id}/");
+        let naming: Vec<&str> = usages
+            .content()
+            .chain(usages.media())
+            .filter(|(path, _)| *path == id || path.starts_with(&inside))
+            .flat_map(|(_, uses)| uses.iter())
+            .map(|usage| content_holding(&usage.file).unwrap_or(&usage.file))
+            .collect();
+        let holders: BTreeSet<&str> = naming.iter().copied().collect();
+        let place = match holders.iter().next() {
+            Some(one) if holders.len() == 1 => file_title(one).to_owned(),
+            _ => format!("{} files", holders.len()),
+        };
+        let what = if self.is_folder(id) {
+            "what is inside"
+        } else {
+            "this file"
+        };
+        let keeping = if table_of(id) == Some(BlueprintDef::TABLE) {
+            ", keeping their labels"
+        } else {
+            ""
+        };
+        (!naming.is_empty()).then(|| {
+            format!(
+                "{} reference{} in {place} name{} {what} and will follow{keeping}",
+                naming.len(),
+                words::plural(naming.len()),
+                if naming.len() == 1 { "s" } else { "" },
+            )
+        })
+    }
+}
+
+/// How the group of each folder reads: the folder's name, after as many of those it lies in as
+/// tell it from the other groups.
+fn group_titles<'f>(folders: impl Iterator<Item = &'f String>) -> HashMap<String, String> {
+    let folders: Vec<&String> = folders.collect();
+    folders
+        .iter()
+        .map(|folder| {
+            let shared = |tail: &str| {
+                let ends = |other: &&&String| {
+                    other
+                        .strip_suffix(tail)
+                        .is_some_and(|above| above.is_empty() || above.ends_with('/'))
+                };
+                folders.iter().filter(ends).count() > 1
+            };
+            let starts = folder.rmatch_indices('/').map(|(at, _)| at + 1).chain([0]);
+            let mut tails = starts.map(|start| &folder[start..]);
+            let tail = tails.find(|tail| !shared(tail)).unwrap_or(folder);
+            ((*folder).clone(), folder_words(tail))
+        })
+        .collect()
+}
+
+fn folder_words(folder: &str) -> String {
+    let words = folder.replace(['_', '-'], " ").replace('/', " / ");
+    let mut letters = words.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+/// The deepest folder every one of `folders` lies in or is.
+fn common_folder<'f>(folders: impl IntoIterator<Item = &'f String>) -> String {
+    folders
+        .into_iter()
+        .map(|folder| folder.split('/').collect::<Vec<_>>())
+        .reduce(|shared, folder| {
+            let same = shared.iter().zip(&folder).take_while(|(a, b)| a == b);
+            let count = same.count();
+            shared[..count].to_vec()
+        })
+        .unwrap_or_default()
+        .join("/")
+}
+
+/// The path a list shows a file of the game folder under: the bundle a part is of, or the file.
+fn file_shown(file: &str) -> String {
+    match content_holding(file) {
+        Some(path) => path.to_owned(),
+        None => file.trim_end_matches('/').to_owned(),
+    }
+}
+
+pub(super) fn typed_name(id: &str) -> &str {
+    name_of(id)
+}
+
+/// Whether the things of `list` have pictures worth showing larger, side by side.
+pub(super) fn pictured(list: &EditorList) -> bool {
+    match list.holds {
+        ListedThings::Kind(table) => table == PropDef::TABLE || icons::has_pictures(table),
+        ListedThings::Media(kind) => kind == AssetKind::Image,
+        _ => false,
+    }
+}
+
+/// The room a list's own words take the place of its rows in.
+pub(super) fn said_in_place(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(10.0);
+    ui.vertical(|ui| {
+        ui.visuals_mut().override_text_color = Some(theme::MUTED);
+        add(ui);
+    });
+}

@@ -123,8 +123,8 @@ const FRAME_WORKERS: usize = 4;
 fn scene_help() -> String {
     format!(
         "Opens the folder on a state, for recordings and tests: a JSON array of steps, each an object \
-         keyed by its step name, e.g. [{{\"area\":\"island\"}},{{\"model\":{{\"open\":\"walk\"}}}}]. \
-         The steps: {}. A step that opens a view, as model does, takes that view's own steps.",
+         keyed by its step name, e.g. [{{\"area\":\"island\"}},{{\"skeleton\":{{\"open\":\"biped.skeleton.json\"}}}}]. \
+         The steps: {}. A step that opens a view, as skeleton does, takes that view's own steps.",
         SceneStep::VARIANTS.join(", ")
     )
 }

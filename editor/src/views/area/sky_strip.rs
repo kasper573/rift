@@ -9,9 +9,11 @@ use ui::{chip, controls, menu, theme};
 
 use super::resize::ResizeDialog;
 use super::{AreaOverlay, hour, nodes, problems, tools};
-use crate::app::{BottomTab, Editor};
+use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::modal::ModalDialog;
+use crate::tabs::EditorPage;
+use crate::views::area::StagePart;
 
 /// Shows the strip along the top of `canvas`: how far down it reaches.
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERect) -> f32 {
@@ -119,10 +121,10 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERe
                 theme::DANGER
             };
             if chip::colored(ui, said, theme::RAISED, ink)
-                .on_hover_text("What the game refuses about this area, in Output")
+                .on_hover_text("What the game refuses about this area")
                 .clicked()
             {
-                editor.bottom_tab = BottomTab::Output;
+                editor.open_page(EditorPage::Problems);
             }
         });
     });
@@ -152,7 +154,7 @@ fn modes(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         .clicked()
         && !draws
     {
-        editor.bottom_tab = BottomTab::Catalogue;
+        editor.views.area.under = StagePart::Catalogue;
     }
 }
 

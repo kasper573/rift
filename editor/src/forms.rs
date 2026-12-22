@@ -29,7 +29,6 @@ use serde_json::{Map, Value};
 use ui::egui::{LayerId, Ui};
 
 use crate::body_names::{self, NameChoice, NameKind};
-use crate::browser;
 use crate::keymap::EditorKey;
 use crate::project::{Project, ProjectFiles};
 use crate::schema::{self, KeptValues, SchemaKind, SchemaShapes, SchemaVariant};
@@ -224,10 +223,6 @@ pub enum FormAction {
     },
     NewRow {
         table: String,
-        path: String,
-    },
-    RowAction(browser::BrowserAction),
-    Reveal {
         path: String,
     },
     NewScriptModule,

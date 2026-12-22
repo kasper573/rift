@@ -590,7 +590,7 @@ fn canvas(
             .iter()
             .any(|(other, placed)| *other != node && at.overlaps(placed.at));
         if blocked {
-            editor.toast("Nodes can't overlap");
+            editor.warn("Nodes can't overlap");
         } else if let Some(moved) = class.tree.0.get_mut(&node)
             && moved.at != at
         {
@@ -612,16 +612,12 @@ fn canvas(
         *changed = Some("Remove node");
         select_node(editor, key, None);
     }
-    editor
-        .status
-        .left
-        .push(format!("{} › tree", shown_path(key)));
-    editor.status.left.push(
+    editor.foot.left.push(
         "click a node to inspect it · drag to move · right-click or Delete removes it".to_owned(),
     );
     if backdrop.is_some() {
         editor
-            .status
+            .foot
             .left
             .push("drag the backdrop's corners to size it, its middle to move it".to_owned());
     }

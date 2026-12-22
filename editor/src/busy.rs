@@ -137,7 +137,7 @@ impl Editor {
     }
 
     /// Does `act` once the open folder's loads are in, as [`Editor::when_settled`] runs it: what
-    /// it refuses is given back when it runs at once, and toasted when it has to wait.
+    /// it refuses is given back when it runs at once, and told on the line when it has to wait.
     pub fn act_when_settled(
         &mut self,
         label: impl Into<String>,
@@ -148,7 +148,7 @@ impl Editor {
         }
         self.when_settled(label, move |editor| {
             if let Err(refusal) = act(editor) {
-                editor.toast(refusal);
+                editor.warn(refusal);
             }
         });
         Ok(())

@@ -296,7 +296,7 @@ would, through the program's own bindings, confirming each input through the pro
 | `editor-liquid` | Hollows flooded with its first liquid, and taken back. |
 | `editor-draw` | A floor, a way and a house drawn on dry land, and taken back. |
 | `editor-drag-built` | A house dragged over the ground and back. |
-| `editor-switch` | The game's widest other area opened from the files' filter, and the first area's tab clicked again. |
+| `editor-switch` | The game's widest other area searched for and opened in a tab of its own, the first area's tab clicked again, and the other closed. |
 | `editor-overview` | The stage of the home area turned and panned, drawn back as far as it goes. |
 
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
@@ -550,7 +550,11 @@ what a player holds of it stays theirs, and no two files go by one. The server l
 it on the device; the same binaries run any folder that fits their build.
 
 The editor edits the folder in place, with undo across every file, and plays it through the two game
-binaries it finds beside itself (or in the folder its settings name). Art comes in as glTF: drop a
+binaries it finds beside itself (or in the folder its settings name). Its window shows one page at a
+time under its tabs. Beside it stands a list of one kind of thing, reached through seven sections
+(World, Creatures, Items, Abilities, Story, Look & sound, Game), where each thing goes by the name
+players read and the folders things lie in are their groups. `Ctrl P` searches everything, and `F1`
+lists every key. Art comes in as glTF: drop a
 `.glb` onto a model or a prop, and the editor keeps the cues and footprint that still fit the new rig,
 and watches the file for changes.
 
@@ -635,8 +639,9 @@ The runtimes know no infrastructure, only protocols:
   answers questions about what it shows, one JSON line each: a frame's snapshot, a picture of its
   window, or where the game's things are and how its ground walks. `rift ask <game>` answers the questions about the game
   itself the same way, without a client. The editor started with `--probe <host:port>` answers its
-  own: a frame's snapshot (its input, interface, panels, stage and selection), the rows its trees
-  drew, and its frames. `rift schema probe` prints the protocol's schema. An id a snapshot gives
+  own: a frame's snapshot (its input and interface, the regions of its window, its tabs, the list and
+  the menu open, what its top bar and its line say, its stage and selection), the rows of its list
+  or its scene, and its frames. `rift schema probe` prints the protocol's schema. An id a snapshot gives
   someone or something in the world is the server's, so it means the same to every client.
 - **Test routes.** A game server with `TEST_CHARACTERS` set hands test characters out over
   HTTP, to whoever drives it: `/test/character` makes the asking account's next sign-in play the one

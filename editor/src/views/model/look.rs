@@ -12,7 +12,6 @@ use ui::{controls, form, theme};
 
 use super::hitbox;
 use crate::app::Editor;
-use crate::tabs::shown_path;
 use crate::views::area::viewport::StageClip;
 use crate::views::cues;
 use crate::views::stage;
@@ -114,11 +113,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelDef) {
     } else {
         form::hint(ui, "Nothing in the skeleton's libraries plays this.");
     }
-    editor
-        .status
-        .left
-        .push(format!("{} · {}", shown_path(key), scene.shown.label()));
-    editor.status.left.push(cues::KEYS.to_owned());
+    editor.foot.left.push(scene.shown.label().to_owned());
+    editor.foot.left.push(cues::KEYS.to_owned());
 }
 
 /// The model's hitbox round it on the stage, picked by a click for the inspector and sized by its

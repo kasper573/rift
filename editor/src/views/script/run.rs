@@ -64,7 +64,7 @@ use crate::keymap::EditorKey;
 use crate::project::RowSelection;
 use crate::project::files::content_of;
 use crate::stage::live;
-use crate::tabs::EditorTab;
+use crate::tabs::EditorPage;
 use crate::tabs::shown_path;
 use crate::views::character::QuestStanding;
 use crate::widgets;
@@ -356,7 +356,7 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
         let owner = bound.get(setup.owner).or(bound.first());
         if let Some(mut run) = owner.and_then(|owner| {
             start_run(editor, doc, owner, &setup)
-                .map_err(|e| editor.toast(e))
+                .map_err(|e| editor.warn(e))
                 .ok()
         }) {
             run.apply_steering(&setup);
@@ -631,7 +631,7 @@ pub fn inspector(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) -> bool {
         .unwrap_or_default();
     let read_memories = NodeReads::of(&doc.reader, doc.nodes()).memories;
     let state_names = inspect::names_of(&doc.script.state);
-    let mut open: Option<EditorTab> = None;
+    let mut open: Option<EditorPage> = None;
     let Some(run) = editor.views.script.run_of_mut(&row_key) else {
         return false;
     };
@@ -674,7 +674,7 @@ pub fn inspector(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) -> bool {
         if let Some((table, key)) = tab.row() {
             editor.select(RowSelection::row(&table, &key));
         }
-        editor.open_tab(tab);
+        editor.open_page(tab);
     }
     true
 }
@@ -683,7 +683,7 @@ fn character_card(
     ui: &mut Ui,
     run: &mut ScriptRun,
     content: &Content,
-    open: &mut Option<EditorTab>,
+    open: &mut Option<EditorPage>,
 ) {
     let subject = run.subject;
     let name = run
@@ -748,7 +748,7 @@ fn character_card(
                 .on_hover_text("Open the area the run plays in")
                 .clicked()
             {
-                *open = Some(EditorTab::Area {
+                *open = Some(EditorPage::Area {
                     key: area_key.clone(),
                 });
             }
@@ -865,7 +865,7 @@ fn quests_card(
     run: &mut ScriptRun,
     content: &Content,
     reaches: &[Reach],
-    open: &mut Option<EditorTab>,
+    open: &mut Option<EditorPage>,
 ) {
     let subject = run.subject;
     let log = run
@@ -908,7 +908,7 @@ fn quests_card(
             let standing = QuestStanding::of_log(&log, id);
             ui.horizontal(|ui| {
                 if controls::keyed(ui, shown_path(key), None, true).clicked() {
-                    *open = Some(EditorTab::for_row(QuestDef::TABLE, key));
+                    *open = Some(EditorPage::for_row(QuestDef::TABLE, key));
                 }
                 let mut picked = standing;
                 controls::combo(("run-quest", key))
@@ -935,7 +935,7 @@ fn bag_card(
     run: &mut ScriptRun,
     content: &Content,
     reaches: &[Reach],
-    open: &mut Option<EditorTab>,
+    open: &mut Option<EditorPage>,
 ) {
     let subject = run.subject;
     let held: Vec<ItemStack> = run
@@ -976,7 +976,7 @@ fn bag_card(
                 .sum::<u32>();
             ui.horizontal(|ui| {
                 if controls::keyed(ui, shown_path(key), None, true).clicked() {
-                    *open = Some(EditorTab::for_row(ItemDef::TABLE, key));
+                    *open = Some(EditorPage::for_row(ItemDef::TABLE, key));
                 }
                 let mut picked = count;
                 if NumberField::new(&mut picked)

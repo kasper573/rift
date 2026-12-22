@@ -1,23 +1,21 @@
-//! What the loader finds wrong with an area, where the designer can act on it: counted in the
-//! status bar, and listed in the Output tab with a way to go there and, when the problem knows
-//! where its module would be fine, to move it there.
+//! What the loader finds wrong with an area, where the designer can act on it: counted over
+//! its stage, and with a way to go there and, when the problem knows where its module would be
+//! fine, to move it there.
+
+use std::collections::BTreeMap;
 
 use engine::core::content::{ContentFile, ErrorPlace, LoadError};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
 use engine::systems::area::scene::scene_file;
-use ui::controls;
-use ui::egui::Ui;
-use ui::face;
-use ui::theme;
 
 use super::nodes;
 use crate::app::Editor;
 use crate::project::RowSelection;
-use crate::project::files::bundle_of;
+use crate::project::files::{bundle_of, content_holding};
 use crate::scene_graph;
-use crate::tabs::EditorTab;
+use crate::tabs::EditorPage;
 
 /// A problem the loader found, placed for the editor: the file and the scene node it is on, and the
 /// spot it suggests when it names one.
@@ -45,6 +43,20 @@ impl Problem {
                 .then_some(node),
             suggested: error.problem.spot,
         }
+    }
+
+    /// Whether the problem says where what it is on would be fine.
+    pub(crate) fn movable(&self) -> bool {
+        self.bundle().is_some() && self.node.is_some() && self.suggested.is_some()
+    }
+
+    /// The field the problem is on, in words: the last named step of where it is.
+    pub fn field(&self) -> String {
+        self.pointer
+            .rsplit('/')
+            .find(|step| !step.is_empty() && step.parse::<usize>().is_err())
+            .map(|step| step.replace('_', " "))
+            .unwrap_or_default()
     }
 
     /// The bundle the problem is in, when it is in an area's or a blueprint's files.
@@ -104,7 +116,7 @@ pub(crate) fn go_to(editor: &mut Editor, problem: &Problem) {
         if engine::core::content::table_of(bundle) == Some(AreaDef::TABLE) {
             super::open_area_at(editor, bundle, at, problem.node.clone());
         } else {
-            editor.open_tab(EditorTab::Blueprint {
+            editor.open_page(EditorPage::Blueprint {
                 key: bundle.to_owned(),
             });
             if let Some(node) = &problem.node {
@@ -123,53 +135,22 @@ pub(crate) fn go_to(editor: &mut Editor, problem: &Problem) {
     }
 }
 
-/// The problems of the whole folder, each with a way to go there, at the top of the Output tab.
-pub fn output(editor: &mut Editor, ui: &mut Ui) {
-    let problems = all(editor);
-    if problems.is_empty() {
-        return;
+/// Every problem by the thing it is wrong with, a content file or another file of the game.
+pub fn by_thing(editor: &Editor) -> BTreeMap<String, Vec<Problem>> {
+    let mut things: BTreeMap<String, Vec<Problem>> = BTreeMap::new();
+    for problem in all(editor) {
+        let thing = content_holding(&problem.file).unwrap_or(&problem.file);
+        things.entry(thing.to_owned()).or_default().push(problem);
     }
-    ui.label(theme::warn(format!(
-        "{} problem{}",
-        problems.len(),
-        ui::words::plural(problems.len())
-    )));
-    let mut go = None;
-    let mut fix = None;
-    for problem in problems.iter().take(SHOWN) {
-        ui.horizontal(|ui| {
-            if controls::button(ui, "Go to").clicked() {
-                go = Some(problem.clone());
-            }
-            if let Some((bundle, node, to)) = movable(problem)
-                && controls::button(ui, "Move there").clicked()
-            {
-                fix = Some((bundle.to_owned(), node.to_owned(), to));
-            }
-            ui.label(
-                face::mono(format!(
-                    "{}  {}",
-                    crate::project::problem_place(&problem.file, &problem.pointer),
-                    problem.text
-                ))
-                .size(12.5),
-            );
-        });
-    }
-    if problems.len() > SHOWN {
-        ui.label(theme::muted(format!("and {} more", problems.len() - SHOWN)).size(12.5));
-    }
-    ui.add_space(6.0);
-    if let Some(problem) = go {
-        go_to(editor, &problem);
-    }
-    if let Some((bundle, node, to)) = fix {
-        move_there(editor, &bundle, &node, to);
-    }
+    things
 }
 
-/// Moves the module at `node` of `bundle` to where its problem says it would be fine.
-pub fn move_there(editor: &mut Editor, bundle: &str, node: &str, to: Pos<Meters>) {
+pub(crate) fn move_there(editor: &mut Editor, problem: &Problem) {
+    let (Some(bundle), Some(node), Some(to)) =
+        (problem.bundle(), problem.node.as_deref(), problem.suggested)
+    else {
+        return;
+    };
     let reader = editor.reader();
     nodes::change_scene(editor, bundle, |scene| {
         let module = &mut scene.module_mut(node)?.module;
@@ -186,14 +167,3 @@ pub fn move_there(editor: &mut Editor, bundle: &str, node: &str, to: Pos<Meters>
         ))
     });
 }
-
-/// The module a problem is on and where it suggests moving it, when it does.
-fn movable(problem: &Problem) -> Option<(&str, &str, Pos<Meters>)> {
-    Some((
-        problem.bundle()?,
-        problem.node.as_deref()?,
-        problem.suggested?,
-    ))
-}
-
-const SHOWN: usize = 12;

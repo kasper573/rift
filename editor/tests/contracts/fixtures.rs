@@ -1,7 +1,7 @@
 use bevy::input::keyboard::KeyCode;
 use editor::rows;
 use editor::schema::SchemaShapes;
-use editor::tabs::EditorTab;
+use editor::tabs::EditorPage;
 use editor::views::spreadsheet;
 use engine::core::content::{ContentFile, Fixture};
 use engine::core::vfx::VfxDef;
@@ -69,8 +69,8 @@ fn the_input_file_opens_as_a_sheet_of_the_actions_the_engine_fixes() {
     let mut editor = crate::support::open(game, &scratch);
 
     assert_eq!(
-        EditorTab::for_row(InputDef::TABLE, &InputFixture::Game.path()),
-        EditorTab::Spreadsheet {
+        EditorPage::for_row(InputDef::TABLE, &InputFixture::Game.path()),
+        EditorPage::Spreadsheet {
             table: InputDef::TABLE.to_owned()
         }
     );

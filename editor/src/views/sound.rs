@@ -22,7 +22,7 @@ use ui::egui::Ui;
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::project::RowSelection;
-use crate::tabs::EditorTab;
+use crate::tabs::EditorPage;
 use crate::tabs::file_title;
 use crate::views::area::hour::ShownSky;
 use ui::controls;
@@ -155,7 +155,7 @@ impl Default for SoundViews {
 pub fn sync(editor: &mut Editor, world: &mut World) {
     play_listening(
         &editor.views.sound,
-        crate::tabs::active_tab(editor).as_ref(),
+        crate::tabs::page_in_front(editor).as_ref(),
         world,
     );
     let Some(project) = editor.project.as_ref() else {
@@ -312,8 +312,8 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui) {
     }
     match picked {
         Some(SourcePick::Node(node)) => {
-            if let Some(EditorTab::Area { key } | EditorTab::Blueprint { key }) =
-                crate::tabs::active_tab(editor)
+            if let Some(EditorPage::Area { key } | EditorPage::Blueprint { key }) =
+                crate::tabs::page_in_front(editor)
             {
                 let table = engine::core::content::table_of(&key)
                     .unwrap_or_default()
@@ -359,9 +359,9 @@ fn heard_rows(listening: &ListeningPoint) -> Vec<HeardRow> {
 
 /// Plays what the listening point hears through the engine's soundscape, as a player there hears
 /// it, while the area it lies in is the tab in front: the layer played alone, if any, alone.
-fn play_listening(views: &SoundViews, front: Option<&EditorTab>, world: &mut World) {
+fn play_listening(views: &SoundViews, front: Option<&EditorPage>, world: &mut World) {
     let shown = views.listening.as_ref().filter(
-        |listening| matches!(front, Some(EditorTab::Area { key }) if *key == listening.area),
+        |listening| matches!(front, Some(EditorPage::Area { key }) if *key == listening.area),
     );
     let (zones, listener, hush) = match shown {
         Some(listening) => {

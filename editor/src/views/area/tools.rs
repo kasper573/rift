@@ -83,7 +83,7 @@ pub fn input(
     super::automatic::show_menu(ui, editor, view_key, frame);
 }
 
-/// A file of a kind dragged from the content tree and let go of over the stage: what a click of
+/// A file of a kind dragged from a list and let go of over the stage: what a click of
 /// the kind lays there, or the kind armed when a click of it lays nothing.
 fn drop_file(
     editor: &mut Editor,
@@ -94,7 +94,7 @@ fn drop_file(
 ) {
     let armed = Armed::File(path);
     let Some(kind) = Kind::of(&armed, &frame.reader) else {
-        editor.toast(format!(
+        editor.warn(format!(
             "{} doesn't load, so nothing of it is laid",
             armed.name()
         ));
@@ -234,7 +234,7 @@ pub(super) fn brush_input(
     let response = frame.response;
     let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
         if response.clicked() || response.drag_started() {
-            editor.toast("A blueprint has no ground to shape or paint; do it in an area");
+            editor.warn("A blueprint has no ground to shape or paint; do it in an area");
         }
         return;
     };
@@ -249,7 +249,7 @@ pub(super) fn brush_input(
             {
                 Some(Some(outline)) => Some(outline),
                 Some(None) => {
-                    editor.toast("Nothing encloses the pointer here: a floor, a room or a walled yard is filled");
+                    editor.warn("Nothing encloses the pointer here: a floor, a room or a walled yard is filled");
                     return;
                 }
                 None => None,
@@ -280,7 +280,7 @@ pub(super) fn brush_input(
         && let Some(ground) = frame.press_ground(ui)
     {
         if let (StrokeKind::Sculpt(_), Some(holder)) = (what, ground_held(frame, ground)) {
-            editor.toast(held_said(&holder));
+            editor.warn(held_said(&holder));
             return;
         }
         let mut held = HeldStroke::new(what);
@@ -313,7 +313,7 @@ pub(super) fn brush_input(
         };
         let Some(stroke) = held.begin(&work, &area, Arc::new(on)) else {
             view.held_strokes.clear();
-            editor.toast(format!(
+            editor.tell(format!(
                 "{} already names every terrain it can; paint with one it has",
                 file_title(&frame.bundle)
             ));
@@ -413,7 +413,7 @@ fn pick_place(
         ),
         color,
     );
-    editor.status.left.push(format!(
+    editor.foot.left.push(format!(
         "picking a place for {} · {} cancels",
         file_title(&pick.file),
         EditorKey::Cancel.name()
@@ -519,16 +519,12 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
             ),
             Color32::WHITE,
         );
-        editor
-            .status
-            .left
-            .push(format!("pasting into area/{}", frame.bundle));
-        editor.status.left.push(format!(
+        editor.foot.left.push(format!(
             "click or {} places · {} cancels",
             EditorKey::Confirm.name(),
             EditorKey::Cancel.name()
         ));
-        editor.status.left.push(format!(
+        editor.foot.left.push(format!(
             "{} pastes at the same spot",
             EditorKey::PasteInPlace.name()
         ));
@@ -724,7 +720,7 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if editor.pick.is_some() {
         if pressed(EditorKey::Cancel) {
             editor.pick = None;
-            editor.toast("Pick cancelled");
+            editor.tell("Pick cancelled");
         }
         return;
     }
@@ -919,7 +915,7 @@ fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
             .map(|path| Armed::File(path.to_owned())),
     };
     let Some(armed) = armed else {
-        editor.toast("Nothing here has a kind to arm");
+        editor.warn("Nothing here has a kind to arm");
         return;
     };
     let height = match &module {

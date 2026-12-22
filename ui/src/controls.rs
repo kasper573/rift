@@ -69,6 +69,43 @@ pub fn marked_danger(ui: &mut Ui, mark: Mark, text: impl Into<WidgetText>) -> Re
     button_look(ui, text.into(), Marked::Before(mark), Look::Danger)
 }
 
+/// A button that is `mark` alone, as tall and wide as every control, called `label` by a screen
+/// reader and under the pointer.
+pub fn tool(ui: &mut Ui, mark: Mark, label: &str, enabled: bool) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(CONTROL_HEIGHT), sense);
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, enabled, label));
+    let painter = ui.painter();
+    if enabled && response.hovered() {
+        painter.rect_filled(rect, RADIUS, ink::ink_wash(0.08));
+    }
+    let color = if enabled {
+        ink::INK
+    } else {
+        ink::ink_wash(0.35)
+    };
+    mark.paint(
+        painter,
+        Rect::from_center_size(rect.center(), Vec2::splat(TOOL_MARK)),
+        color,
+    );
+    if response.has_focus() {
+        focus_ring(painter, rect, RADIUS);
+    }
+    let response = response.on_hover_text(label);
+    if enabled {
+        response.on_hover_cursor(egui::CursorIcon::PointingHand)
+    } else {
+        response
+    }
+}
+
+const TOOL_MARK: f32 = 17.0;
+
 /// A button that opens a menu or a list to choose from, its caret on the right.
 pub fn dropdown(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     button_look(

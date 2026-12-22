@@ -10,28 +10,24 @@ use ui::theme;
 use ui::words;
 
 use engine::core::content::{ContentFile, SETTINGS_FILE, version};
-use engine::core::render::video;
 use engine::core::script::ScriptDef;
 use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::player::CharacterDef;
-use strum::VariantArray;
 use ui::egui::{Context, RichText, Ui};
 use ui::glyph::{self, Mark};
 use ui::sheet;
 
-use super::unused_dialog;
 use crate::app::Editor;
 use crate::icons;
-use crate::keymap::{EditorKey, KeyScope};
+use crate::keymap::EditorKey;
 use crate::modal::{
     CloseThen, ConfirmAction, ModalDialog, NewGameDialog, NewGameSource, PickRowThen,
 };
-use crate::play;
 use crate::project::ContentEdit;
 use crate::rows::{self, UsageDecision};
 use crate::shell::{self, start};
-use crate::{content_tree, widgets};
+use crate::widgets;
 
 use crate::tabs::shown_path;
 use crate::templates::{self, GameTemplate};
@@ -225,7 +221,7 @@ fn create_game(editor: &mut Editor, mut dialog: NewGameDialog) {
         },
         move |editor, result| match result {
             Ok(()) => {
-                editor.say(format!("Created {}", folder.display()));
+                editor.tell(format!("Made {}", folder.display()));
                 shell::request_close(editor, CloseThen::Open(folder));
             }
             Err(error) => {
@@ -576,80 +572,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
             }
         }
         ModalDialog::Import(dialog) => crate::import::dialog(editor, ctx, dialog),
-        ModalDialog::FindUnused(dialog) => unused_dialog::find_unused_dialog(editor, ctx, dialog),
-        ModalDialog::Binaries => {
-            let mut open = true;
-            dialog::card(ctx, "binaries", 560.0, |ui| {
-                if play::binaries_body(editor, ui) || dialog::keys(ui).cancel {
-                    open = false;
-                }
-            });
-            open.then_some(ModalDialog::Binaries)
-        }
-        ModalDialog::Video => {
-            let mut open = true;
-            let mut pressed = dialog::Keys::default();
-            dialog::card(ctx, "video", 360.0, |ui| {
-                pressed = dialog::keys(ui);
-                dialog::title(ui, "Video settings");
-                ui.add_space(8.0);
-                let mut video = editor.settings.video;
-                video::controls(ui, &mut video);
-                if video != editor.settings.video {
-                    editor.settings.video = video;
-                    editor.save_settings();
-                }
-                ui.add_space(8.0);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if controls::button(ui, "Done").clicked() {
-                        open = false;
-                    }
-                });
-            });
-            (open && !pressed.cancel).then_some(ModalDialog::Video)
-        }
-        ModalDialog::Keys => {
-            let mut open = true;
-            let mut pressed = dialog::Keys::default();
-            dialog::card(ctx, "keys", 1200.0, |ui| {
-                pressed = dialog::keys(ui);
-                ui.horizontal(|ui| {
-                    dialog::title(ui, "Keys");
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if controls::button(ui, "Done").clicked() {
-                            open = false;
-                        }
-                    });
-                });
-                ui.add_space(8.0);
-                let columns = key_sheet_columns();
-                let tallest = ctx.content_rect().height() * 0.75;
-                egui::ScrollArea::vertical()
-                    .min_scrolled_height(tallest)
-                    .max_height(tallest)
-                    .show(ui, |ui| {
-                        ui.columns(columns.len(), |uis| {
-                            for (ui, scopes) in uis.iter_mut().zip(&columns) {
-                                for scope in scopes {
-                                    sheet::section(ui, scope.title());
-                                    egui::Grid::new(("keys", scope.title()))
-                                        .num_columns(2)
-                                        .spacing([14.0, 4.0])
-                                        .show(ui, |ui| {
-                                            for key in scope.keys() {
-                                                controls::key_hint(ui, &key.cap());
-                                                ui.label(RichText::new(key.about()).size(13.0));
-                                                ui.end_row();
-                                            }
-                                        });
-                                    ui.add_space(10.0);
-                                }
-                            }
-                        });
-                    });
-            });
-            (open && !pressed.cancel).then_some(ModalDialog::Keys)
-        }
         ModalDialog::Resize(dialog) => {
             resize::resize_dialog(editor, ctx, dialog).map(ModalDialog::Resize)
         }
@@ -724,7 +646,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                     .show(ui, |ui| {
                         for (key, shown, refused) in &listed {
                             let kind = match &dialog.then {
-                                PickRowThen::NewFile { .. } => icons::of_table(key),
                                 PickRowThen::MoveInto { .. } | PickRowThen::MoveNodes { .. } => {
                                     Mark::Folder.into()
                                 }
@@ -774,9 +695,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                 Some(true) => {
                     let picked = dialog.picked.clone().unwrap_or_default();
                     match dialog.then {
-                        PickRowThen::NewFile { folder } => {
-                            content_tree::new_file(editor, &folder, &picked)
-                        }
                         PickRowThen::MoveNodes {
                             bundle,
                             ids,
@@ -786,7 +704,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                         ),
                         PickRowThen::MoveInto { paths } => {
                             if let Err(error) = rows::move_into(editor, &paths, &picked) {
-                                editor.toast(error);
+                                editor.warn(error);
                             }
                         }
                         PickRowThen::ReplaceBlueprint { area, node } => {
@@ -826,7 +744,7 @@ fn confirmed(editor: &mut Editor, action: ConfirmAction) {
                     }
                     editor.apply(edit);
                 }
-                Err(error) => editor.toast(error),
+                Err(error) => editor.warn(error),
             }
         }
         ConfirmAction::DeleteScriptNodes { script, names } => {
@@ -847,18 +765,3 @@ fn differing_lines(a: Option<&str>, b: Option<&str>) -> (Vec<String>, Vec<String
     };
     (only_in(&a, &b), only_in(&b, &a))
 }
-
-fn key_sheet_columns() -> Vec<Vec<KeyScope>> {
-    let mut columns: Vec<(usize, Vec<KeyScope>)> = vec![(0, Vec::new()); KEY_SHEET_COLUMNS];
-    for scope in KeyScope::VARIANTS {
-        let shortest = columns
-            .iter_mut()
-            .min_by_key(|(rows, _)| *rows)
-            .expect("a column");
-        shortest.0 += scope.keys().count() + 1;
-        shortest.1.push(*scope);
-    }
-    columns.into_iter().map(|(_, scopes)| scopes).collect()
-}
-
-const KEY_SHEET_COLUMNS: usize = 3;

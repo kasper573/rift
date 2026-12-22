@@ -71,7 +71,7 @@ pub(crate) fn show_vfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
         });
         ui.add_space(16.0);
         ui.vertical(|ui| {
-            sheet::section(ui, "preview");
+            crate::shell::preview_heading(ui);
             preview(
                 editor,
                 ui,
@@ -122,7 +122,7 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.add_space(COLUMN_GAP);
         ui.vertical(|ui| {
             ui.set_width(preview_width);
-            sheet::section(ui, "preview");
+            crate::shell::preview_heading(ui);
             let Some((def, shader)) = def.zip(
                 editor
                     .loaded()

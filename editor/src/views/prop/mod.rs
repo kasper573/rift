@@ -75,12 +75,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             ui.add_space(6.0);
             footprint::show(editor, ui, key, &row, ui.available_size());
         });
-    editor.status.left.push(format!(
+    editor.foot.left.push(format!(
         "{} · {}",
         shown_path(key),
         footprint::FootprintKind::of(&row.footprint).label()
     ));
-    editor.status.left.push(
+    editor.foot.left.push(
         "right drag turns · wheel zooms · drag the handles from above · drop a .glb to replace the \
          model"
             .to_owned(),
@@ -117,17 +117,17 @@ pub fn fit_to_mesh(editor: &mut Editor, key: &str) -> bool {
         return false;
     };
     let Some(geometry) = geometry(editor, key) else {
-        editor.toast(format!("{} has no model to fit to", shown_path(key)));
+        editor.warn(format!("{} has no model to fit to", shown_path(key)));
         return false;
     };
     let Some(tall) = walker(editor) else {
-        editor.toast("The game must load before a footprint is fitted to its character's height");
+        editor.warn("The game must load before a footprint is fitted to its character's height");
         return false;
     };
     let Some(footprint) =
         Footprint::fitted(&geometry.triangles, tall, ModelHash(geometry.hash.clone()))
     else {
-        editor.toast(format!(
+        editor.warn(format!(
             "{}'s model has no ground to stand on",
             shown_path(key)
         ));
@@ -164,7 +164,7 @@ pub fn replace_model(editor: &mut Editor, key: &str, bytes: Vec<u8>) -> bool {
     let taken = match gltf::externalize(&bytes, PROP_TEXTURES) {
         Ok(taken) => taken,
         Err(error) => {
-            editor.toast(format!("Not a glTF binary: {error}"));
+            editor.warn(format!("Not a glTF binary: {error}"));
             return false;
         }
     };
@@ -183,7 +183,7 @@ pub fn replace_model(editor: &mut Editor, key: &str, bytes: Vec<u8>) -> bool {
             });
         let mut prop = (*row).clone();
         prop.footprint = fitted.unwrap_or_else(|| {
-            editor.toast(format!(
+            editor.warn(format!(
                 "{}'s new model has no ground to stand on: its footprint is now shaped by hand",
                 shown_path(key)
             ));
@@ -203,12 +203,12 @@ pub fn replace_model(editor: &mut Editor, key: &str, bytes: Vec<u8>) -> bool {
     if let Some(prop) = &refitted
         && let Err(reason) = edit.write_content(project, key, prop)
     {
-        editor.toast(reason);
+        editor.warn(reason);
         return false;
     }
     let model = row.model.path();
     let Some((bundle, _)) = bundle_of(&model) else {
-        editor.toast(format!("{model} is not a part of a prop's folder"));
+        editor.warn(format!("{model} is not a part of a prop's folder"));
         return false;
     };
     let bundle = folder_entry(bundle);
@@ -346,14 +346,14 @@ fn take_drops(editor: &mut Editor, key: &str) {
             .extension()
             .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"));
         if !glb {
-            editor.toast("Drop a .glb to replace the model");
+            editor.warn("Drop a .glb to replace the model");
             continue;
         }
         match std::fs::read(&path) {
             Ok(bytes) => {
                 replace_model(editor, key, bytes);
             }
-            Err(error) => editor.toast(format!("{}: {error}", path.display())),
+            Err(error) => editor.warn(format!("{}: {error}", path.display())),
         }
     }
 }

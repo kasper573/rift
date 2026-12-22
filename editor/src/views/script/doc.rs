@@ -15,6 +15,7 @@ use engine::systems::area::scene::{SCENE_FILE, SceneNode};
 use engine::systems::dialogue::Speaker;
 use engine::systems::npc::NPC_RUNNER;
 use engine::systems::npc::NpcDef;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 
@@ -110,7 +111,8 @@ impl ScriptRef {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
 pub struct ScriptRow {
     pub key: String,
 }

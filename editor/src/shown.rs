@@ -1,5 +1,5 @@
-//! What a pass of the interface drew, for the frame log and the probe: the panels the window is
-//! parted into, the trees with the rows they showed, the stage with what it holds where it shows,
+//! What a pass of the interface drew, for the frame log and the probe: the regions the window is
+//! parted into with what the frame round the page says, the trees with the rows they showed, the stage with what it holds where it shows,
 //! and how long the trees and the stage's overlays took to draw. Kept in egui's data for the pass, begun anew before each.
 
 use std::time::Duration;
@@ -7,6 +7,7 @@ use std::time::Duration;
 use bevy::math::Mat4;
 use engine::core::math::Pos;
 use engine::core::units::Meters;
+use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, Pos2, Rect};
 
 use crate::views::area::camera::OrbitCamera;
@@ -17,7 +18,11 @@ pub struct ShownPass {
     pub probed: bool,
     /// The spots of the ground a probe asked the stage to place in the window.
     pub asked_spots: Vec<Pos<Meters>>,
-    pub panels: Vec<(&'static str, Rect)>,
+    pub regions: Vec<(EditorRegion, Rect)>,
+    pub sections: Vec<ShownSection>,
+    pub tabs: Vec<ShownTab>,
+    pub line: Option<ShownLine>,
+    pub search: Option<ShownSearch>,
     /// What a view drew over its stage that takes the pointer from it.
     pub covers: Vec<Rect>,
     pub trees: Vec<ShownTree>,
@@ -25,6 +30,45 @@ pub struct ShownPass {
     pub catalogue: Option<ShownCatalogue>,
     pub tree_time: Duration,
     pub overlay_time: Duration,
+}
+
+#[derive(Clone)]
+pub struct ShownSection {
+    pub title: &'static str,
+    pub lit: bool,
+    pub rect: Rect,
+}
+
+#[derive(Clone)]
+pub struct ShownTab {
+    pub title: String,
+    pub file: Option<String>,
+    pub front: bool,
+    pub rect: Rect,
+}
+
+/// The message on the line, its buttons ending with the cross that closes it.
+#[derive(Clone)]
+pub struct ShownLine {
+    pub text: String,
+    pub alarming: bool,
+    pub buttons: Vec<(&'static str, Rect)>,
+    pub waiting: usize,
+}
+
+#[derive(Clone, Default)]
+pub struct ShownSearch {
+    pub text: String,
+    pub answers: Vec<ShownAnswer>,
+}
+
+#[derive(Clone)]
+pub struct ShownAnswer {
+    pub group: &'static str,
+    pub name: String,
+    pub detail: String,
+    pub lit: bool,
+    pub rect: Rect,
 }
 
 #[derive(Clone)]
@@ -38,6 +82,9 @@ pub struct ShownTree {
 #[derive(Clone)]
 pub struct ShownRow {
     pub id: String,
+    pub name: String,
+    /// The signs the row bears, by the word each stands for, where a probe asked.
+    pub marks: Vec<&'static str>,
     pub rect: Rect,
     pub folder: bool,
     pub open: bool,
@@ -132,8 +179,37 @@ pub fn probed(ctx: &Context) -> bool {
         .is_some_and(|pass| pass.probed)
 }
 
-pub fn panel(ctx: &Context, name: &'static str, rect: Rect) {
-    with_pass(ctx, |pass| pass.panels.push((name, rect)));
+pub fn region(ctx: &Context, region: EditorRegion, rect: Rect) {
+    with_pass(ctx, |pass| pass.regions.push((region, rect)));
+}
+
+/// The region of the window that what has the keyboard stands in.
+pub fn keyboard_region(ctx: &Context) -> Option<EditorRegion> {
+    let at = ui::keys::focused(ctx)?.rect;
+    let regions = pass(ctx).regions;
+    // A region that has the keys itself may have the middle of it in one that stands within it.
+    let itself = regions.iter().find(|(_, rect)| *rect == at);
+    let holding = || {
+        let mut innermost = regions.iter().rev();
+        innermost.find(|(_, rect)| rect.contains(at.center()))
+    };
+    itself.or_else(holding).map(|(region, _)| *region)
+}
+
+pub fn sections(ctx: &Context, sections: Vec<ShownSection>) {
+    with_pass(ctx, |pass| pass.sections = sections);
+}
+
+pub fn tabs(ctx: &Context, tabs: Vec<ShownTab>) {
+    with_pass(ctx, |pass| pass.tabs = tabs);
+}
+
+pub fn line(ctx: &Context, line: ShownLine) {
+    with_pass(ctx, |pass| pass.line = Some(line));
+}
+
+pub fn search(ctx: &Context, search: ShownSearch) {
+    with_pass(ctx, |pass| pass.search = Some(search));
 }
 
 pub fn cover(ctx: &Context, rect: Rect) {

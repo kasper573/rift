@@ -375,7 +375,7 @@ pub(super) fn set(
     if let Some(rig) = rig
         && let Some(refusal) = refusals(rig, &layers).into_iter().next()
     {
-        editor.toast(format!("{}: {refusal}", shown_path(key)));
+        editor.warn(format!("{}: {refusal}", shown_path(key)));
         return false;
     }
     let mut edit = ContentEdit::new(format!("{label} in {}", shown_path(key)));

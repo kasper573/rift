@@ -404,7 +404,7 @@ fn show_sfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
             .pick_file()
         && let Err(error) = rows::put_parts(editor, key, SFX_CLIP, &[source])
     {
-        editor.toast(error);
+        editor.warn(error);
     }
 }
 
@@ -444,7 +444,7 @@ fn show_babble_bank(editor: &mut Editor, ui: &mut Ui, key: &str) {
         )
         && let Err(error) = rows::put_parts(editor, key, BABBLE_LETTERS, &sources)
     {
-        editor.toast(error);
+        editor.warn(error);
     }
 }
 

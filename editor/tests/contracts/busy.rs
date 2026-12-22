@@ -26,7 +26,7 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
             let _ = told.send(());
             let _ = finished.recv();
         },
-        |editor, ()| editor.toast("Pondered"),
+        |editor, ()| editor.tell("Pondered"),
     );
     let mut frames = Frames::new(egui::vec2(1280.0, 800.0));
     let mut frame = |editor: &mut Editor, events: Vec<egui::Event>| {
@@ -59,7 +59,7 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
     );
     assert!(!done.any(|text| text == "Pondering"));
     assert_eq!(
-        editor.toast.as_ref().map(|(text, _)| text.as_str()),
+        editor.messages.newest().map(|told| told.text.as_str()),
         Some("Pondered")
     );
     assert!(

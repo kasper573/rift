@@ -4,8 +4,9 @@ use super::{
     edit::{free_port_link, link_by_name},
     nodes,
 };
-use crate::app::{BottomTab, Editor};
+use crate::app::Editor;
 use crate::keymap::EditorKey;
+use crate::views::script::ScriptPart;
 use ui::egui;
 use ui::egui::{Ui, vec2};
 
@@ -67,7 +68,7 @@ pub(crate) fn handle(
         return;
     }
     if keys.fire {
-        editor.bottom_tab = BottomTab::Run;
+        editor.views.script.part = ScriptPart::Run;
         editor.views.script.fire(&at);
         return;
     }

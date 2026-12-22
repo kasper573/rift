@@ -1,7 +1,6 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::mem;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, OnceLock};
@@ -35,12 +34,13 @@ use engine::systems::probe::{
 use engine::systems::region::ShownPlace;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use strum::IntoStaticStr;
-use ui::egui_dock::DockState;
 
 use crate::clipboard::Clipboard;
 use crate::forms::{FormCx, FormState};
+use crate::lists::ListPanel;
+use crate::messages::{MessageAction, Messages};
 use crate::modal::ModalDialog;
+use crate::names::ShownNames;
 use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
 use crate::project::journal::{
@@ -52,11 +52,12 @@ use crate::project::{
     self, AppliedStep, CheckedEdit, ContentEdit, EditRefusal, EditViewpoint, Project, RowSelection,
 };
 use crate::row_form;
-use crate::scenes::{self, SceneStep};
+use crate::scenes::{self, SceneStep, WindowMenu};
 use crate::schema::SchemaShapes;
+use crate::search::SearchBox;
 use crate::shell;
 use crate::shown;
-use crate::tabs::{self, DockRequest, EditorTab, TabOpening};
+use crate::tabs::{self, EditorPage, PageTabs};
 use crate::thumbs::Thumbnail;
 use crate::user::{EditorSettings, UserFolder};
 use crate::views::area::nodes::SceneBundle;
@@ -244,7 +245,9 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
         return;
     };
     world.spawn(Screenshot::primary_window()).observe(
-        move |captured: On<ScreenshotCaptured>, mut editor: ResMut<Editor>| {
+        move |captured: On<ScreenshotCaptured>,
+              mut editor: ResMut<Editor>,
+              mut windows: Query<&mut EguiContext, With<PrimaryEguiContext>>| {
             let written = captured
                 .image
                 .clone()
@@ -261,10 +264,14 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
                     std::fs::rename(&aside, &shot.path).map_err(|error| error.to_string())
                 });
             if let Err(error) = written {
-                editor.toast(format!(
+                editor.warn(format!(
                     "The scene's picture {}: {error}",
                     shot.path.display()
                 ));
+            }
+            // The menu the picture is of would stand over what the scene shows next.
+            for mut window in &mut windows {
+                egui::Popup::close_all(window.get_mut());
             }
             scenes::open(&mut editor, &shot.rest);
         },
@@ -370,25 +377,23 @@ pub struct Editor {
     pub lock: Option<ProjectLock>,
     pub watcher: Option<FolderWatcher>,
     pub journal: Option<RecoveryJournal>,
-    pub dock: DockState<EditorTab>,
-    pub bottom_tab: BottomTab,
-    pub left_tab: LeftTab,
-    pub content_tree: crate::content_tree::ContentTree,
-    pub status: StatusBar,
+    pub tabs: PageTabs,
+    pub lists: ListPanel,
+    pub names: ShownNames,
+    pub search: SearchBox,
+    pub messages: Messages,
+    pub foot: PageFoot,
     pub last_refusal: Option<EditRefusal>,
-    pub history_focus: Option<usize>,
     pub selection: RowSelection,
     pub form: FormState,
     pub output: OutputLog,
     pub dialogs: Vec<ModalDialog>,
-    pub toast: Option<(String, Instant)>,
     /// Text to put on the system clipboard on the next frame.
     pub copied: Option<String>,
     pub start: StartScreen,
-    pub open_tabs: Vec<(EditorTab, TabOpening)>,
-    pub preview: Option<EditorTab>,
-    pub dock_requests: Vec<DockRequest>,
     pub scene: Option<Vec<SceneStep>>,
+    /// The menu of the window the scene opens, until it is drawn.
+    pub opens: Option<WindowMenu>,
     /// The picture of the window the scene waits to take.
     pub shot: Option<scenes::PendingShot>,
     pub clipboard: Option<Clipboard>,
@@ -403,47 +408,9 @@ pub struct Editor {
     pub quit: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize, IntoStaticStr)]
-#[serde(rename_all = "snake_case")]
-pub enum BottomTab {
-    #[default]
-    History,
-    Output,
-    Catalogue,
-    #[strum(serialize = "May do")]
-    MayDo,
-    #[strum(serialize = "Used by")]
-    UsedBy,
-    Run,
-    Timeline,
-    Sheet,
-    Sounds,
-    Listen,
-}
-
-impl BottomTab {
-    pub fn title(self) -> &'static str {
-        self.into()
-    }
-}
-
-/// What the left panel shows: the game's content, or the scene of the area or blueprint in
-/// front.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, IntoStaticStr)]
-pub enum LeftTab {
-    #[default]
-    Content,
-    Scene,
-}
-
-impl LeftTab {
-    pub fn title(self) -> &'static str {
-        self.into()
-    }
-}
-
+/// What the page in front says of itself at its foot while it is worked on.
 #[derive(Default)]
-pub struct StatusBar {
+pub struct PageFoot {
     pub left: Vec<String>,
     /// The place under the pointer, after the rest of the left side.
     pub place: Option<ShownPlace>,
@@ -480,24 +447,21 @@ impl Editor {
             lock: None,
             watcher: None,
             journal: None,
-            dock: DockState::new(Vec::new()),
-            bottom_tab: BottomTab::default(),
-            left_tab: LeftTab::default(),
-            content_tree: Default::default(),
-            status: StatusBar::default(),
+            tabs: PageTabs::default(),
+            lists: ListPanel::default(),
+            names: ShownNames::default(),
+            search: SearchBox::default(),
+            messages: Messages::default(),
+            foot: PageFoot::default(),
             last_refusal: None,
-            history_focus: None,
             selection: RowSelection::default(),
             form: FormState::default(),
             output: OutputLog::default(),
             dialogs: Vec::new(),
-            toast: None,
             copied: None,
             start: StartScreen::default(),
-            open_tabs: Vec::new(),
-            preview: None,
-            dock_requests: Vec::new(),
             scene: None,
+            opens: None,
             shot: None,
             clipboard: None,
             views: EditorViews::default(),
@@ -508,20 +472,15 @@ impl Editor {
         }
     }
 
+    pub(crate) fn open_asked(&mut self, menu: WindowMenu, button: &egui::Response) {
+        if self.opens == Some(menu) {
+            self.opens = None;
+            egui::Popup::open_id(&button.ctx, egui::Popup::default_response_id(button));
+        }
+    }
+
     pub fn say(&mut self, text: impl Into<String>) {
         self.output.say("editor", text);
-    }
-
-    pub fn toast(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.say(text.clone());
-        self.toast = Some((text, Instant::now()));
-    }
-
-    pub(crate) fn copy_text(&mut self, text: impl Into<String>) {
-        let text = text.into();
-        self.toast(format!("Copied {text}"));
-        self.copied = Some(text);
     }
 
     pub(crate) fn save_settings(&self) {
@@ -618,15 +577,16 @@ impl Editor {
         self.lock = lock;
         self.watcher = Some(watcher);
         self.journal = Some(RecoveryJournal::for_folder(&self.user, folder));
-        self.project = Some(project);
-        self.dock = DockState::new(Vec::new());
-        self.bottom_tab = BottomTab::default();
+        self.names.forget();
+        self.lists = ListPanel::default();
         self.selection = RowSelection::default();
         self.form = FormState::default();
         self.views = EditorViews::default();
         self.start.failed = None;
         self.start.report = None;
         self.start.watch = None;
+        self.project = Some(project);
+        self.reopen_pages();
         play::check_binaries(self);
         if !recovered.is_empty() {
             let folder = folder.to_path_buf();
@@ -683,7 +643,7 @@ impl Editor {
             let refused = editor.project.as_mut().and_then(Project::take_refused);
             match refused {
                 Some(refused) => editor.journal_refused(&folder, &refused.refusal),
-                None if !changed.is_empty() => editor.toast(format!(
+                None if !changed.is_empty() => editor.tell(format!(
                     "Recovered {count} unsaved rows; {} changed on disk since, and saving \
                      replaces what is there: {}",
                     changed.len(),
@@ -699,7 +659,7 @@ impl Editor {
         let kept = RecoveryJournal::set_aside(&self.user, folder).map_or(String::new(), |aside| {
             format!("; it is kept at {}", aside.display())
         });
-        self.toast(format!(
+        self.warn(format!(
             "The journal did not apply: {}{kept}",
             refusal.sentence()
         ));
@@ -724,7 +684,7 @@ impl Editor {
         }
     }
 
-    pub(crate) fn close_project(&mut self) {
+    pub fn close_project(&mut self) {
         self.save_settings();
         if let Some(mut play) = self.play.running.take() {
             play.stop();
@@ -739,8 +699,8 @@ impl Editor {
         if let Some(project) = self.project.take() {
             project::drop_in_background(project);
         }
-        self.dock = DockState::new(Vec::new());
-        self.bottom_tab = BottomTab::default();
+        self.tabs = PageTabs::default();
+        self.messages = Messages::default();
     }
 
     pub fn apply(&mut self, edit: ContentEdit) -> bool {
@@ -749,8 +709,8 @@ impl Editor {
 
     /// Applies `edit`, or says why it was refused. An edit that must wait for the folder's loads
     /// to be in is applied once they are, the editor waiting for them. One whose check reads more
-    /// than a frame can afford is applied unchecked: the load after it takes it back, with a
-    /// toast, when the folder doesn't load with it.
+    /// than a frame can afford is applied unchecked: the load after it takes it back, and
+    /// says so, when the folder doesn't load with it.
     pub fn try_apply(&mut self, edit: ContentEdit) -> Result<(), String> {
         let waits = self.busy.is_busy()
             || self
@@ -768,11 +728,6 @@ impl Editor {
             camera: self.views.camera_state(),
         };
         let label = edit.label.clone();
-        let files: Vec<String> = edit
-            .changes
-            .iter()
-            .map(|change| change.file.clone())
-            .collect();
         let prepared = match &mut self.project {
             Some(project) => {
                 if edit.changes.iter().any(|change| change.bytes.is_none()) {
@@ -795,15 +750,13 @@ impl Editor {
         } else {
             prepared.unchecked()
         };
-        self.commit(&label, &files, checked, viewpoint)
+        self.commit(&label, checked, viewpoint)
     }
 
-    /// Takes in the edit labelled `label` of `files` that `checked` checked, or says why it was
-    /// refused.
+    /// Takes in the edit labelled `label` that `checked` checked, or says why it was refused.
     fn commit(
         &mut self,
         label: &str,
-        files: &[String],
         checked: CheckedEdit,
         viewpoint: EditViewpoint,
     ) -> Result<(), String> {
@@ -814,13 +767,6 @@ impl Editor {
         match outcome {
             Ok(()) => {
                 self.form.errors.clear();
-                if self
-                    .preview
-                    .as_ref()
-                    .is_some_and(|tab| files.iter().any(|file| tab.shows(file)))
-                {
-                    self.preview = None;
-                }
                 Ok(())
             }
             Err(refusal) => {
@@ -832,7 +778,7 @@ impl Editor {
 
     pub fn refused(&mut self, label: &str, refusal: &EditRefusal) {
         let text = format!("{label}: refused · {}", refusal.sentence());
-        self.toast(text);
+        self.warn(text);
         self.last_refusal = Some(refusal.clone());
         if !refusal.pointer.is_empty() {
             self.form
@@ -850,6 +796,7 @@ impl Editor {
     }
 
     pub fn return_to(&mut self, applied: AppliedStep) {
+        self.close_gone_pages();
         self.selection = applied.viewpoint.selection;
         self.views.restore_camera(applied.viewpoint.camera);
     }
@@ -858,7 +805,7 @@ impl Editor {
         if let Some(applied) = self.project.as_mut().and_then(travel) {
             let label = applied.label.clone();
             self.return_to(applied);
-            self.toast(format!("{verb} {label}"));
+            self.tell(format!("{verb} {label}"));
         }
     }
 
@@ -874,7 +821,7 @@ impl Editor {
             return;
         };
         if project.read_only.is_some() {
-            self.toast("Read-only: nothing saved");
+            self.warn("Read-only: nothing saved");
             then(self, false);
             return;
         }
@@ -893,7 +840,7 @@ impl Editor {
             } else {
                 format!("{} at {}", first.file, first.pointer)
             };
-            self.toast(format!("Not saved · {at}: {}", first.sentence()));
+            self.warn(format!("Not saved · {at}: {}", first.sentence()));
             then(self, false);
             return;
         }
@@ -911,11 +858,11 @@ impl Editor {
                         if let Some(journal) = &mut editor.journal {
                             journal.clear();
                         }
-                        editor.toast(format!("Saved {count} file{}", ui::words::plural(count)));
+                        editor.tell(format!("Saved {count} file{}", ui::words::plural(count)));
                         true
                     }
                     Err(error) => {
-                        editor.toast(format!(
+                        editor.warn(format!(
                             "Save stopped at {}: {} ({} written before it)",
                             error.file,
                             error.reason,
@@ -929,75 +876,27 @@ impl Editor {
         );
     }
 
-    pub fn open_tab(&mut self, tab: EditorTab) {
-        self.open_tabs.push((tab, TabOpening::Kept));
-    }
-
-    pub fn preview_tab(&mut self, tab: EditorTab) {
-        self.open_tabs.push((tab, TabOpening::Preview));
-    }
-
-    /// Puts the tabs asked for since the dock was last drawn in it, in the order they were asked.
-    pub fn place_tabs(&mut self) {
-        for (tab, opening) in mem::take(&mut self.open_tabs) {
-            if matches!(tab, EditorTab::Area { .. } | EditorTab::Blueprint { .. }) {
-                self.bottom_tab = BottomTab::Catalogue;
-                self.left_tab = LeftTab::Scene;
-            }
-            tabs::place(&mut self.dock, &mut self.preview, tab, opening);
-        }
-    }
-
-    pub fn serve_dock_requests(&mut self) {
-        for request in mem::take(&mut self.dock_requests) {
-            tabs::serve(&mut self.dock, request);
-        }
-    }
-
-    /// Gives every open, queued or previewed tab the new identity `renamed` answers for it, if any.
-    pub fn rename_tabs(&mut self, renamed: impl Fn(&EditorTab) -> Option<EditorTab>) {
-        let tabs = self
-            .dock
-            .iter_all_tabs_mut()
-            .map(|(_, tab)| tab)
-            .chain(self.open_tabs.iter_mut().map(|(tab, _)| tab))
-            .chain(self.preview.as_mut());
-        for tab in tabs {
-            if let Some(fresh) = renamed(tab) {
-                *tab = fresh;
-            }
-        }
-    }
-
     pub fn select(&mut self, selection: RowSelection) {
         self.selection = selection;
     }
 
-    /// Shows the media file at `path` in a preview tab, and in the content tree.
     pub(crate) fn open_media(&mut self, path: &str) {
-        self.select(RowSelection::row("asset", path));
-        self.preview_tab(EditorTab::Asset {
+        self.open_page(EditorPage::Asset {
             path: path.to_owned(),
         });
-        crate::content_tree::reveal(self, path);
+        crate::lists::reveal(self, path);
     }
 
-    /// Opens the content file at `path` in its tab.
-    pub(crate) fn open_path(&mut self, path: &str) {
+    pub fn open_path(&mut self, path: &str) {
         if let Some(table) = engine::core::content::table_of(path) {
             let table = table.to_owned();
             self.open_row(&table, path);
         }
     }
 
-    pub(crate) fn open_row(&mut self, table: &str, key: &str) {
+    pub fn open_row(&mut self, table: &str, key: &str) {
+        self.open_page(EditorPage::for_row(table, key));
         self.select(RowSelection::row(table, key));
-        self.open_tab(EditorTab::for_row(table, key));
-    }
-
-    pub fn preview_row(&mut self, table: &str, key: &str) {
-        self.select(RowSelection::row(table, key));
-        self.preview_tab(EditorTab::for_row(table, key));
     }
 
     pub fn has_unsaved(&self) -> bool {
@@ -1030,7 +929,7 @@ impl Editor {
         };
         let mut edit = ContentEdit::new(label);
         if let Err(reason) = edit.write_fields_in(&reader, path, scene) {
-            self.toast(format!("{label}: {reason}"));
+            self.warn(format!("{label}: {reason}"));
             return false;
         }
         self.apply(edit)
@@ -1048,7 +947,7 @@ impl Editor {
             return false;
         };
         if let Err(reason) = edit.write_content(project, path, row) {
-            self.toast(format!("{}: {reason}", edit.label));
+            self.warn(format!("{}: {reason}", edit.label));
             return false;
         }
         self.apply(edit)
@@ -1067,7 +966,7 @@ impl Editor {
         };
         let mut changed = (*row).clone();
         if let Err(refusal) = change(&mut changed) {
-            self.toast(format!("{}: {refusal}", tabs::shown_path(path)));
+            self.warn(format!("{}: {refusal}", tabs::shown_path(path)));
             return false;
         }
         let reader = self.reader();
@@ -1221,8 +1120,11 @@ impl Editor {
         };
         project.reloaded_outside(taken);
         let moved = project.moved_outside.clone();
-        let text = if project.loads() {
-            format!("{taken} files changed on disk and were reloaded")
+        let (text, actions) = if project.loads() {
+            (
+                format!("{taken} files changed on disk and were reloaded"),
+                Vec::new(),
+            )
         } else if !moved.is_empty() && !project.broken_on_disk() {
             for step in &moved {
                 self.output.say(
@@ -1237,13 +1139,18 @@ impl Editor {
                     ),
                 );
             }
-            self.bottom_tab = BottomTab::Output;
-            crate::moves::moved_outside_summary(&moved, &project.files.index())
+            (
+                crate::moves::moved_outside_summary(&moved, &project.files.index()),
+                vec![MessageAction::PointThere, MessageAction::ShowProblems],
+            )
         } else {
-            format!("{taken} files changed on disk and the folder no longer loads")
+            (
+                format!("{taken} files changed on disk and the game no longer loads"),
+                vec![MessageAction::ShowProblems],
+            )
         };
         let text = crate::views::area::drop_gone(self).unwrap_or(text);
-        self.toast(text);
+        self.tell_with(text, !actions.is_empty(), actions);
     }
 
     /// Takes the disk's side of `conflict`, once the folder's loads are in, the editor waiting for
@@ -1292,11 +1199,11 @@ fn editor_ui(world: &mut World) {
     let Some(ctx) = primary_context(world) else {
         return;
     };
-    let (stage_asked, spots) = world
+    let (pass_asked, spots) = world
         .get_resource::<crate::probe::Probed>()
-        .map(|probed| (probed.stage_asked, probed.spots.clone()))
+        .map(|probed| (probed.pass_asked, probed.spots.clone()))
         .unwrap_or_default();
-    shown::begin(&ctx, stage_asked, spots);
+    shown::begin(&ctx, pass_asked, spots);
     let (ui_ms, tab, camera) = world.resource_scope(|world, mut editor: Mut<Editor>| {
         let started = Instant::now();
         editor.under_way = world.resource::<WorkUnderWay>().clone();
@@ -1308,16 +1215,13 @@ fn editor_ui(world: &mut World) {
                 world.resource::<FrameRates>(),
                 egui::Order::Foreground,
                 egui::Align2::RIGHT_BOTTOM,
-                egui::vec2(
-                    -FRAME_RATE_MARGIN,
-                    -shell::STATUS_HEIGHT - FRAME_RATE_MARGIN,
-                ),
+                egui::vec2(-FRAME_RATE_MARGIN, -FRAME_RATE_MARGIN),
             );
         }
         let ui_ms = started.elapsed().as_secs_f32() * 1000.0;
         (
             ui_ms,
-            crate::tabs::active_tab(&editor).map(|tab| tab.title()),
+            crate::tabs::page_in_front(&editor).map(|tab| tab.title()),
             editor
                 .views
                 .area

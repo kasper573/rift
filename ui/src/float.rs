@@ -1,15 +1,9 @@
-//! What floats over the interface: tooltips, what follows the pointer, toasts, and areas that
+//! What floats over the interface: tooltips, what follows the pointer, and areas that
 //! keep their place as they change size.
 
-use std::hash::{Hash, Hasher};
-
-use egui::{
-    Align2, Area, Context, Id, InnerResponse, LayerId, Order, Pos2, Rect, Response, Ui, Vec2,
-};
+use egui::{Area, Context, Id, InnerResponse, LayerId, Order, Pos2, Rect, Response, Ui, Vec2};
 
 use geo::ConvexHull;
-
-use crate::slip;
 
 /// A widget's tooltip opens once the pointer has been on it a moment, however the pointer moves or
 /// clicks there, and at once while another has only just closed. egui's own waits for the pointer to
@@ -135,29 +129,6 @@ pub fn at_pointer<R>(
         .fade_in(false)
         .show(gui, add);
     Some(shown.inner)
-}
-
-/// A short word at the bottom of the screen on what just happened; `which` tells one toast from the
-/// next, so each lays itself out anew rather than keep the size the last one took.
-pub fn toast(gui: &Context, text: &str, which: impl Hash) {
-    let id = Id::new("toast");
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    which.hash(&mut hasher);
-    let which = hasher.finish();
-    let fresh = gui.data_mut(|data| {
-        let laid_out = data.get_temp::<u64>(id);
-        data.insert_temp(id, which);
-        laid_out != Some(which)
-    });
-    Area::new(id)
-        .sizing_pass(fresh)
-        .anchor(Align2::CENTER_BOTTOM, Vec2::new(0.0, -40.0))
-        .order(Order::Foreground)
-        .show(gui, |ui| {
-            slip::show(ui, |ui| {
-                ui.label(text);
-            });
-        });
 }
 
 /// Lays labels that float over the scene apart, so none overlaps another: each, in the order

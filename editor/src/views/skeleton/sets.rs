@@ -154,7 +154,7 @@ pub fn set_cell(
         Some(path) => match stance_id(editor, path) {
             Some(id) => Some(id),
             None => {
-                editor.toast(format!("{path} is not a stance"));
+                editor.warn(format!("{path} is not a stance"));
                 return false;
             }
         },
@@ -173,7 +173,7 @@ pub fn set_cell(
 /// Gives the skeleton an empty set for the stance at `stance`, a column of the table every build has.
 pub fn add_stance_column(editor: &mut Editor, key: &str, stance: &str) -> bool {
     let Some(id) = stance_id(editor, stance) else {
-        editor.toast(format!("{stance} is not a stance"));
+        editor.warn(format!("{stance} is not a stance"));
         return false;
     };
     super::edits::change(editor, key, "Add a stance column", |skeleton| {
@@ -595,7 +595,7 @@ fn fill_window(editor: &mut Editor, ui: &mut Ui, key: &str, def: &SkeletonDef, r
         });
     if filled {
         let count = fill(editor, key, rigging, &build, &replace);
-        editor.toast(format!("Filled {}", words::counted(count, "cell")));
+        editor.tell(format!("Filled {}", words::counted(count, "cell")));
         editor.views.skeleton.views.view_mut(key).sets.fill = None;
     } else {
         editor.views.skeleton.views.view_mut(key).sets.fill = open.then_some(replace);
@@ -992,7 +992,7 @@ fn playing(
     if row.is_some_and(SetRow::gait) || def.pace(&clip).is_some() {
         pace(editor, ui, key, def, &clip);
     }
-    editor.status.left.push(cues::KEYS.to_owned());
+    editor.foot.left.push(cues::KEYS.to_owned());
 }
 
 /// The ground the clip covers at scale 1.

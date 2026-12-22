@@ -34,16 +34,15 @@ use super::{
     RenameNodeDialog, ScriptDoc, ScriptRef,
     edit::{select_nodes, write},
 };
-use crate::app::{BottomTab, Editor};
-use crate::browser::{self, RowMenu};
+use crate::app::Editor;
 use crate::forms::{self, FieldHole, FormAction, FormChange, FormCx, FormHoles, HoleRequest};
 use crate::keymap::EditorKey;
 use crate::modal::ModalDialog;
 use crate::project::files::content_of;
 use crate::project::{Project, RowSelection};
 use crate::row_form;
-use crate::tabs::file_title;
 use crate::tabs::shown_path;
+use crate::views::script::ScriptPart;
 use crate::widgets;
 use crate::{condition, picker, rows, schema, spans};
 
@@ -114,23 +113,13 @@ fn selected_nodes(doc: &ScriptDoc, selection: &RowSelection) -> Vec<String> {
 pub fn script_row(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
     super::sync_with_content(editor);
     let key = doc.at.key.clone();
-    if let Some(folder) = ui::panel::breadcrumb(ui, &key, file_title(&key)) {
-        crate::content_tree::reveal(editor, &folder);
-    }
-    ui.add_space(4.0);
     let shapes = editor.shapes;
     let root = shapes.shape_of(ScriptDef::TABLE);
     let mut script = doc.edited();
     let mut actions = Vec::new();
-    let what = "script";
-    let mut picked = None;
     let changed = {
         let mut cx = doc.form_cx(editor, root, &mut actions);
         panel::tile_across(ui, false, |ui| {
-            panel::header(ui, shown_path(&key), what, |ui| {
-                let menu = RowMenu::of(&key);
-                picked = browser::row_menu(ui, &menu, false);
-            });
             let mut changed = FormChange::default();
             form::kv(ui, "runs on", |ui| {
                 let path = field!(ScriptDef, runs_on);
@@ -173,9 +162,6 @@ pub fn script_row(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
     }
     if changed.is_some() {
         write(editor, doc, script, format!("Edit {}", shown_path(&key)));
-    }
-    if let Some(action) = picked {
-        browser::act(editor, ScriptDef::TABLE, &key, action);
     }
     events_section(editor, ui, doc);
     variables_section(editor, ui, doc);
@@ -499,7 +485,7 @@ fn run_by_section(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
 fn action_buttons(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
     ui.add_space(8.0);
     if controls::keyed(ui, "Run", Some(&EditorKey::RunScript.cap()), true).clicked() {
-        editor.bottom_tab = BottomTab::Run;
+        editor.views.script.part = ScriptPart::Run;
         editor.views.script.fire(&doc.at);
     }
 }

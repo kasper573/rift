@@ -1202,7 +1202,7 @@ pub(crate) fn clear_all(editor: &mut Editor, bundle: &str, toggle: RowToggle) {
         (cleared > 0).then(|| format!("{verb} everything in {}", file_title(bundle)))
     });
     if cleared == 0 {
-        editor.toast(format!(
+        editor.warn(format!(
             "Nothing in {} to {}",
             file_title(bundle),
             verb.to_lowercase()
@@ -1546,7 +1546,7 @@ pub fn copy_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
         .collect();
     let count = shifted.len();
     let Some(nodes) = nodes::CopiedNodes::of(&reader, &shifted) else {
-        editor.toast("What's selected doesn't copy");
+        editor.warn("What's selected doesn't copy");
         return;
     };
     editor.clipboard = Some(Clipboard::Scene(SceneClip {
@@ -1555,7 +1555,7 @@ pub fn copy_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String]) {
         count,
         origin,
     }));
-    editor.toast(format!("Copied {count} row{}", words::plural(count)));
+    editor.tell(format!("Copied {count} row{}", words::plural(count)));
 }
 
 /// Pastes what was copied into the folder row `folder`, where it was copied from.
@@ -1566,7 +1566,7 @@ pub fn paste_rows(editor: &mut Editor, snapshot: &AreaSnapshot, folder: &str) {
         .and_then(Clipboard::scene)
         .cloned()
     else {
-        editor.toast("Nothing copied");
+        editor.warn("Nothing copied");
         return;
     };
     let folder = paste_target(snapshot, folder);
@@ -1605,7 +1605,7 @@ pub fn paste_rows(editor: &mut Editor, snapshot: &AreaSnapshot, folder: &str) {
         &format!("Paste {count} row{}", words::plural(count)),
     ) && open > 0
     {
-        super::select::toast_open(editor, open);
+        super::select::tell_opened(editor, open);
     }
 }
 
@@ -1652,7 +1652,7 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
                 .unwrap_or_default(),
         };
         nodes::select(editor, &bundle, made);
-        editor.toast(format!("Duplicated into {into}"));
+        editor.tell(format!("Duplicated into {into}"));
     }
 }
 
@@ -1820,7 +1820,7 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
         Some(format!("Rename {was} to {typed}"))
     });
     if let Some(refused) = refused {
-        editor.toast(refused);
+        editor.warn(refused);
     }
 }
 

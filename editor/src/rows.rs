@@ -33,8 +33,8 @@ use crate::project::files::{FolderIndex, content_holding, folder_entry};
 use crate::project::{ContentEdit, EditChecker, FileBytes, Project, ProjectFiles};
 use crate::scene_graph;
 use crate::schema::{self, SchemaShapes};
+use crate::tabs::file_title;
 use crate::tabs::shown_path;
-use crate::tabs::{EditorTab, file_title};
 use crate::usages::ContentUsage;
 use crate::views::area::{self as area, placement};
 use crate::views::script::nodes as script_nodes;
@@ -599,7 +599,7 @@ pub fn delete_dialog(editor: &mut Editor, paths: Vec<String>) {
         })
         .collect();
     if paths.is_empty() {
-        editor.toast("Fixtures stay where the engine finds them");
+        editor.warn("Fixtures stay where the engine finds them");
         return;
     }
     editor.when_settled("Finding what uses it", move |editor| {
@@ -1187,7 +1187,7 @@ fn delete_now(editor: &mut Editor, mut dialog: DeleteDialog) {
                 return;
             }
             for path in &dialog.gone {
-                close_tabs(editor, path);
+                editor.close_pages_of(path);
             }
             let deleted = |key: &String| {
                 dialog.gone.contains(key)
@@ -1197,7 +1197,7 @@ fn delete_now(editor: &mut Editor, mut dialog: DeleteDialog) {
                         .any(|path| key.starts_with(&format!("{path}/")))
             };
             editor.selection.keys.retain(|key| !deleted(key));
-            editor.toast(label.replacen("Delete", "Deleted", 1));
+            editor.tell_undoable(label.replacen("Delete", "Deleted", 1));
         },
     );
 }
@@ -1390,26 +1390,6 @@ impl TakenSlot {
 enum PointerStep {
     Key(String),
     Index(usize),
-}
-
-pub(crate) fn close_tabs(editor: &mut Editor, path: &str) {
-    let gone: Vec<EditorTab> = editor
-        .dock
-        .iter_all_tabs()
-        .map(|(_, tab)| tab.clone())
-        .filter(|tab| {
-            tab.row().is_some_and(|(_, key)| key == path)
-                || *tab
-                    == EditorTab::Asset {
-                        path: path.to_owned(),
-                    }
-        })
-        .collect();
-    for tab in gone {
-        if let Some(path) = editor.dock.find_tab(&tab) {
-            editor.dock.remove_tab(path);
-        }
-    }
 }
 
 /// The events the scripts among `modules`, a row's modules as its file lists them, answer.

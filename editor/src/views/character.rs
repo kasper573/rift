@@ -40,11 +40,11 @@ use ui::egui::{Align, Layout, Ui, Vec2};
 use ui::glyph::Mark;
 
 use crate::app::{Editor, PlacePick};
-use crate::browser::BrowserAction;
-use crate::forms::{self, FormAction, FormChange, FormCx};
+use crate::forms::{self, FormChange, FormCx};
 use crate::project::{ContentEdit, Project};
 use crate::row_form;
-use crate::tabs::{EditorTab, file_title, shown_path};
+use crate::tabs::{EditorPage, file_title, shown_path};
+use crate::thing_menu::{self, ThingAction};
 use crate::thumbs::areas::AreaThumbnails;
 use crate::views::EditorViews;
 use crate::views::look;
@@ -356,16 +356,16 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         });
         ui.vertical(|ui| {
             ui.set_width(preview_width);
-            sheet::section(ui, "preview");
+            crate::shell::preview_heading(ui);
             row_form::preview::show(editor, ui, TestCharacterDef::TABLE, key);
         });
     });
-    editor.status.left.push(format!(
+    editor.foot.left.push(format!(
         "test character {} › {}",
         shown_path(key),
         section.as_ref().to_lowercase()
     ));
-    editor.status.left.push(match section {
+    editor.foot.left.push(match section {
         CharacterSection::Quests => {
             "Set up for… fills bag, counts, memories and start in one step".to_owned()
         }
@@ -383,7 +383,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     });
     if let Some(request) = pick {
         if let Some(area) = request.area.clone() {
-            editor.open_tab(EditorTab::Area { key: area });
+            editor.open_page(EditorPage::Area { key: area });
         }
         editor.pick = Some(request);
     }
@@ -1673,12 +1673,7 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
             play::start(editor, None);
         }
         if controls::marked(ui, Mark::Duplicate, "Duplicate").clicked() {
-            row_form::act(
-                editor,
-                FormAction::RowAction(BrowserAction::Duplicate),
-                TestCharacterDef::TABLE,
-                key,
-            );
+            thing_menu::act(editor, key, ThingAction::Duplicate);
         }
     });
 }

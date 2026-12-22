@@ -15,7 +15,6 @@ bench = false
 ab_glyph = "0.2"
 egui.workspace = true
 egui_code_editor = "0.4.2"
-egui_dock = "0.21"
 egui-snarl = "0.12"
 egui-phosphor = { version = "0.14", default-features = false, features = ["regular", "fill"] }
 geo = { version = "0.33", default-features = false }

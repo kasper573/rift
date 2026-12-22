@@ -5,10 +5,12 @@ use bevy::ecs::world::World;
 use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::project::RowSelection;
+use editor::tabs::EditorPage;
 use editor::views::area::automatic::{self, TakeOver, Worked};
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind};
 use editor::views::area::nodes::SceneTree;
+use editor::views::area::pins;
 use editor::views::area::scene_tree;
 use editor::views::area::view_key;
 use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action};
@@ -388,18 +390,8 @@ fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
         .engine_rows()
         .whole();
     let mut editor = support::open_as_is(game, &scratch);
-    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
-    let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| {
-            editor::views::area::problems::output(editor, ui)
-        })
-    };
-    show(&mut editor, Vec::new());
-    let move_there = show(&mut editor, Vec::new()).at("Move there");
-
-    for events in support::click(move_there) {
-        show(&mut editor, events);
-    }
+    editor.open_page(EditorPage::Problems);
+    support::Window::new(1600.0).click(&mut editor, "Move there");
 
     support::settled(&mut editor);
     let at = nodes::modules(&support::scene(&editor, &area()))
@@ -648,4 +640,38 @@ fn housing() -> Game {
             testkit::box_glb(Vec3::new(1.0, 2.0, 0.4), "wood", grey),
             json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
         )
+}
+
+#[test]
+fn an_arrival_is_called_by_its_files_name_not_its_path() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let warp = json!({
+        "runs_on": "object",
+        "variables": { "to": { "type": "place" } },
+        "nodes": {
+            "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
+            "warp": { "type": "warp", "to": { "var": "to" } }
+        }
+    });
+    let door = json!([{
+        "type": "object",
+        "name": "door",
+        "shape": { "type": "rect", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 },
+        "scripts": [{
+            "script": path("script", "warp"),
+            "values": { "to": { "area": area(), "x": 1.0, "y": 1.0 } }
+        }]
+    }]);
+    let game =
+        support::game()
+            .row("script", "warp", warp)
+            .area("hall", &testkit::Map::open(4, 4), door);
+    let editor = support::open(game, &scratch);
+
+    let names: Vec<(String, Option<String>)> = pins::arrivals(&editor, &area())
+        .iter()
+        .filter(|arrival| !arrival.initial_spawn)
+        .map(|arrival| arrival.names(&editor))
+        .collect();
+    assert_eq!(names, [("hall".to_owned(), Some("door".to_owned()))]);
 }

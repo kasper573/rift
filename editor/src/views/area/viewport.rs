@@ -56,7 +56,7 @@ use super::camera::{OrbitCamera, view_from};
 use super::overlays::OutlineSet;
 use super::render_sync::{StagePick, StandingScene};
 use crate::app::Editor;
-use crate::tabs::EditorTab;
+use crate::tabs::EditorPage;
 use crate::views::area::camera::LENS;
 use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::world::gpu::clearing::{Clearing, ClearingAim};
@@ -294,14 +294,10 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         .map(|request| request.key.as_str())
         .collect();
     let open: HashSet<String> = editor
-        .dock
-        .iter_all_tabs()
-        .map(|(_, tab)| tab)
-        .chain(editor.open_tabs.iter().map(|(tab, _)| tab))
-        .filter_map(|tab| match tab {
-            EditorTab::Area { key } | EditorTab::Blueprint { key } => Some(super::view_key(key)),
-            _ => None,
-        })
+        .tabs
+        .pages()
+        .filter_map(EditorPage::scene)
+        .map(super::view_key)
         .collect();
     let viewports = &mut editor.views.area.viewports;
     let loaded = editor

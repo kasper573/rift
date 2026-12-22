@@ -20,9 +20,11 @@ use keys::ScriptKeys;
 use session::{PendingScriptAction, snarl_id};
 pub use session::{ScriptSessionId, ScriptViewState, ScriptViews};
 
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use ui::chip;
 use ui::egui;
+use ui::sheet::{self, Tab, TabSize};
 use ui::theme;
 use ui::words;
 
@@ -33,10 +35,9 @@ use ui::egui::emath::TSTransform;
 use ui::egui::{Pos2, Rect, Ui, vec2};
 use ui::egui_snarl::ui::get_selected_nodes;
 
-use crate::app::{BottomTab, Editor};
+use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::project::RowSelection;
-use crate::tabs::{DockRequest, EditorTab};
 
 pub(crate) fn content_generation(editor: &Editor) -> u64 {
     editor
@@ -96,11 +97,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
             }
         }
     }
-    if ui.input(|i| i.pointer.any_pressed()) && ui.rect_contains_pointer(ui.max_rect()) {
-        editor
-            .dock_requests
-            .push(DockRequest::Focus(EditorTab::Script(at.clone())));
-    }
     sync_with_content(editor);
     sync_graph(editor, &doc);
     let mut actions = Vec::new();
@@ -118,6 +114,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
     ui::panel::inspector(ui, editor, "script", |editor, ui| {
         inspect::show(editor, ui, &doc, &selection)
     });
+    under_canvas(editor, ui, &doc);
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
@@ -144,12 +141,48 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
     save_layout(editor, ui, at);
 }
 
-pub fn bottom(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow, tab: BottomTab) {
-    let Some(doc) = ScriptDoc::load(editor, at) else {
-        return;
-    };
-    sync_with_content(editor);
-    panel::show(editor, ui, &doc, tab);
+/// What stands under a script's canvas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptPart {
+    #[default]
+    MayDo,
+    UsedBy,
+    Run,
+}
+
+const UNDER_CANVAS: f32 = 240.0;
+
+fn under_canvas(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
+    let used_by = panel::used_by_count(editor, &doc.at);
+    let parts = [
+        Tab::new(ScriptPart::MayDo, "May do"),
+        Tab::new(ScriptPart::UsedBy, format!("Used by   {used_by}")),
+        Tab::new(ScriptPart::Run, "Run"),
+    ];
+    let under = egui::Panel::bottom("under-canvas")
+        .exact_size(UNDER_CANVAS)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            sheet::tabs(
+                ui,
+                TabSize::Sub,
+                &parts,
+                &mut editor.views.script.part,
+                width,
+            );
+            ui::panel::rest(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(ui::panel::PADDING)
+                    .show(ui, |ui| {
+                        ui.set_min_height(ui.available_height());
+                        panel::show(editor, ui, doc, editor.views.script.part);
+                    });
+            });
+        });
+    ui::panel::divide(ui, under.response.rect, ui::panel::Edge::Top);
 }
 
 /// Canvas and Outline, at the top right of the view they switch between, in a layer above the
@@ -422,8 +455,8 @@ pub(crate) fn status(editor: &mut Editor, doc: &ScriptDoc) {
             ),
         }
     };
-    editor.status.left.push(head);
-    editor.status.left.push(hint);
+    editor.foot.left.push(head);
+    editor.foot.left.push(hint);
 }
 
 pub(crate) fn save_layout(editor: &mut Editor, ui: &Ui, at: &ScriptRow) {
@@ -442,6 +475,6 @@ pub(crate) fn save_layout(editor: &mut Editor, ui: &Ui, at: &ScriptRow) {
     view.layout_dirty = false;
     let layout = ScriptGraphLayout::of(&view.graph, view.outline);
     if let Err(error) = editor.user.save_layout(&project.root, &at.slug(), &layout) {
-        editor.toast(format!("The graph layout was not saved: {error}"));
+        editor.warn(format!("The graph layout was not saved: {error}"));
     }
 }

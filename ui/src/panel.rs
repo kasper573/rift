@@ -247,6 +247,8 @@ pub fn column(ui: &mut Ui, id: impl Hash + std::fmt::Debug, side: Side, add: imp
         .frame(egui::Frame::new())
         .show(ui, |ui| rest(ui, add));
     divide(ui, column.response.rect, divider);
+    // What stands beside a column may want more room than is left, and would draw over it.
+    ui.shrink_clip_rect(ui.available_rect_before_wrap());
 }
 
 /// What a column holds, scrolling when it outgrows it.
@@ -395,38 +397,4 @@ pub fn left_scrolled(ui: &mut Ui, id: &str, body: impl FnOnce(&mut Ui)) {
     column(ui, ("left scrolled", id), Side::Left, |ui| {
         scrolled(ui, body)
     });
-}
-
-/// The folders above the last segment of `path`, each clickable, then `name`. Answers the path of
-/// the folder clicked.
-pub fn breadcrumb(ui: &mut Ui, path: &str, name: &str) -> Option<String> {
-    let mut clicked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        let mut folder = String::new();
-        let segments: Vec<&str> = path.split('/').collect();
-        for segment in segments.split_last().map_or(&[][..], |(_, above)| above) {
-            if !folder.is_empty() {
-                folder.push('/');
-            }
-            folder.push_str(segment);
-            let response = ui
-                .add(
-                    egui::Label::new(
-                        egui::RichText::new(*segment)
-                            .monospace()
-                            .color(theme::MUTED),
-                    )
-                    .sense(Sense::click()),
-                )
-                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                .on_hover_text("Show in the content tree");
-            if response.clicked() {
-                clicked = Some(folder.clone());
-            }
-            ui.label(theme::faint("/"));
-        }
-        ui.label(theme::strong(name).monospace());
-    });
-    clicked
 }

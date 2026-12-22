@@ -13,6 +13,7 @@ use engine::systems::area::{Picture, Pictured};
 use engine::systems::item::card::{self as item_card, CardLook};
 use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
 use engine::systems::messages;
+use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Sense, Ui, Vec2};
 use ui::face;
 use ui::{chip, form, panel, sheet, theme};
@@ -22,6 +23,7 @@ use super::stage::{self, StagePicture, StageToggle};
 use crate::app::Editor;
 use crate::row_form;
 use crate::row_form::usages;
+use crate::shell;
 use crate::tabs::shown_path;
 use crate::thumbs::ProjectImages;
 
@@ -94,6 +96,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
+            shell::region(ui, EditorRegion::Preview, ui.max_rect());
             let view = editor.views.item.view_mut(key);
             let staged = match page {
                 ItemPage::Card => false,
@@ -139,12 +142,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 ItemPage::Worn => worn::show(editor, ui, key),
             }
         });
-    editor.status.left.push(format!(
-        "{} · {} · looks like {}",
-        shown_path(key),
-        item_card::kind(&row).word(),
-        shown_path(&look_path(editor, &row).unwrap_or_default())
-    ));
 }
 
 /// What the game draws of the item: its icon in a slot and its card.

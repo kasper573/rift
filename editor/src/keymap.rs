@@ -12,17 +12,18 @@ pub enum EditorKey {
     Undo,
     Redo,
     CloseTab,
-    Quit,
+    NextTab,
+    Back,
+    Forward,
     KeySheet,
-    FrameRate,
+    WalkRegions,
+    Larger,
+    Smaller,
     PlayFromStart,
     PlayHere,
     StopPlay,
-    PlayedCharacter,
     Rename,
-    NewAgain,
-    CopyPath,
-    Usages,
+    New,
     Duplicate,
     Delete,
     Confirm,
@@ -36,13 +37,13 @@ pub enum EditorKey {
     SelectAll,
     ToggleSelection,
     ExtendSelection,
+    MoveUnmarked,
+    MarkOne,
     FineStep,
     Unsnapped,
     Pan,
     Zoom,
     ContextMenu,
-    FirstLine,
-    LastLine,
     SelectTool,
     ArmUnderPointer,
     SearchCatalogue,
@@ -98,7 +99,6 @@ pub enum EditorKey {
     AddChoice,
     Link,
     NextCell,
-    FillDown,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray)]
@@ -137,7 +137,8 @@ impl EditorKey {
     pub fn pressed(self, input: &InputState) -> bool {
         match self.binding() {
             Binding::Press(chords) => chords.iter().any(|chord| claims(chord, input)),
-            Binding::Arrows(modifiers) => arrow(input, modifiers).is_some(),
+            Binding::Arrows(modifiers) => arrow(input, modifiers, &ARROWS).is_some(),
+            Binding::Rows(modifiers) => arrow(input, modifiers, &ROW_ARROWS).is_some(),
             Binding::Digits => digit(input).is_some(),
             Binding::Hold(_) | Binding::HoldKey(_) => false,
         }
@@ -175,17 +176,20 @@ impl EditorKey {
     /// The step an arrow key pressed this frame takes, one metre or cell along its axis.
     pub fn arrow(self, input: &InputState) -> Option<[i32; 2]> {
         match self.binding() {
-            Binding::Arrows(modifiers) => arrow(input, modifiers),
+            Binding::Arrows(modifiers) => arrow(input, modifiers, &ARROWS),
+            Binding::Rows(modifiers) => arrow(input, modifiers, &ROW_ARROWS),
             _ => None,
         }
     }
 
     /// Like `arrow`, and takes the arrow key from the frame's input so nothing else answers it.
     pub(crate) fn take_arrow(self, input: &mut InputState) -> Option<[i32; 2]> {
-        let Binding::Arrows(modifiers) = self.binding() else {
-            return None;
+        let (modifiers, arrows) = match self.binding() {
+            Binding::Arrows(modifiers) => (modifiers, &ARROWS[..]),
+            Binding::Rows(modifiers) => (modifiers, &ROW_ARROWS[..]),
+            _ => return None,
         };
-        let (key, step) = ARROWS
+        let (key, step) = arrows
             .iter()
             .find(|(key, _)| claims(&KeyboardShortcut::new(modifiers, *key), input))?;
         input.consume_shortcut(&KeyboardShortcut::new(modifiers, *key));
@@ -225,6 +229,7 @@ impl EditorKey {
                 chord(first.modifiers, key_name(first.logical_key))
             }),
             Binding::Arrows(modifiers) => chord(modifiers, "Arrows"),
+            Binding::Rows(modifiers) => chord(modifiers, "↑ ↓"),
             Binding::Digits => format!("{} – {}", key_name(DIGITS[0]), key_name(DIGITS[8])),
             Binding::Hold(modifiers) => held(modifiers),
             Binding::HoldKey(key) => key_name(key).to_owned(),
@@ -234,12 +239,13 @@ impl EditorKey {
     pub fn scope(self) -> KeyScope {
         use EditorKey::*;
         match self {
-            Search | Save | Undo | Redo | CloseTab | Quit | KeySheet | FrameRate
-            | PlayFromStart | PlayHere | StopPlay | PlayedCharacter | Rename | NewAgain
-            | CopyPath | Usages | Duplicate | Delete | Confirm | NewLine | OpenInNewTab
-            | Cancel | Move | Pick | Copy | Paste | SelectAll | ToggleSelection
-            | ExtendSelection | FineStep | Unsnapped | Pan | Zoom | ContextMenu | FirstLine
-            | LastLine => KeyScope::Everywhere,
+            Search | Save | Undo | Redo | CloseTab | NextTab | Back | Forward | KeySheet
+            | WalkRegions | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | Rename
+            | New | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move
+            | Pick | Copy | Paste | SelectAll | ToggleSelection | ExtendSelection
+            | MoveUnmarked | MarkOne | FineStep | Unsnapped | Pan | Zoom | ContextMenu => {
+                KeyScope::Everywhere
+            }
             SelectTool | ArmUnderPointer | SearchCatalogue | TakeBack | StoreyUp | StoreyDown
             | TurnClockwise | TurnCounter | WalkOverlay | ContoursOverlay | FootprintsOverlay
             | AutomaticOverlay | FlowOverlay | BrushSmaller | BrushLarger | FrameSelection
@@ -250,35 +256,36 @@ impl EditorKey {
             PlayPause | StepBack | StepOn | ApexCue | StepCue | GripMove | GripTurn | AxisX
             | AxisY | AxisZ => KeyScope::Model,
             RunScript | Palette | Outline | AddChoice | Link => KeyScope::Script,
-            NextCell | FillDown => KeyScope::Spreadsheet,
+            NextCell => KeyScope::Spreadsheet,
         }
     }
 
     pub fn about(self) -> &'static str {
         use EditorKey::*;
         match self {
-            Search => "search rows, keys and files",
+            Search => "search everything",
             Save => "save every unsaved file",
             Undo => "undo",
             Redo => "redo",
             CloseTab => "close the tab",
-            Quit => "quit",
-            KeySheet => "this sheet",
-            FrameRate => "show or hide the frame rate",
+            NextTab => "the next tab",
+            Back => "back to the page before",
+            Forward => "forward again",
+            KeySheet => "this page",
+            WalkRegions => "walk the window: top bar, sections, list, page, preview",
+            Larger => "larger text",
+            Smaller => "smaller text",
             PlayFromStart => "play from its own start",
             PlayHere => "play here",
             StopPlay => "stop playing",
-            PlayedCharacter => "open the test character being played",
-            Rename => "rename the selected file, folder or node",
-            NewAgain => "make the type made last again, in the content tree's folder",
-            CopyPath => "copy the selected file's path",
-            Usages => "show usages",
-            Duplicate => "duplicate the selection",
-            Delete => "delete the selection, after showing usages",
+            Rename => "rename what is marked",
+            New => "make a new one, of the list that is open",
+            Duplicate => "duplicate what is marked",
+            Delete => "delete what is marked, after showing its uses",
             Confirm => "open, edit or place the selection",
             NewLine => "a line break in a text",
             OpenInNewTab => "open in a new tab",
-            Cancel => "close a picker, a menu or a preview",
+            Cancel => "close a picker, a menu or a dialog",
             Move => "move, or nudge the selection",
             Pick => "pick a numbered entry",
             Copy => "copy",
@@ -286,13 +293,13 @@ impl EditorKey {
             SelectAll => "select everything",
             ToggleSelection => "held while clicking: add or remove one",
             ExtendSelection => "held while clicking: select up to it",
+            MoveUnmarked => "move without losing the mark",
+            MarkOne => "mark one, or take its mark off",
             FineStep => "held: the finest step",
             Unsnapped => "held: a finer snap, or any point",
             Pan => "held while dragging: pan",
             Zoom => "held while scrolling: zoom",
             ContextMenu => "the menu at the cursor",
-            FirstLine => "the first line of a list",
-            LastLine => "the last line of a list",
             SelectTool => "back to select",
             ArmUnderPointer => "arm the kind of what is under the pointer",
             SearchCatalogue => "search the catalogue",
@@ -348,7 +355,6 @@ impl EditorKey {
             AddChoice => "add a choice",
             Link => "link an output to a node by name",
             NextCell => "the next cell",
-            FillDown => "fill down",
         }
     }
 
@@ -365,18 +371,22 @@ impl EditorKey {
             Undo => press(command, Key::Z),
             Redo => press(command | Modifiers::SHIFT, Key::Z),
             CloseTab => press(command, Key::W),
-            Quit => press(command, Key::Q),
+            NextTab => press(command, Key::Tab),
+            Back => press(Modifiers::ALT, Key::ArrowLeft),
+            Forward => press(Modifiers::ALT, Key::ArrowRight),
             KeySheet => press(plain, Key::F1),
-            FrameRate => press(plain, Key::F3),
+            WalkRegions => press(plain, Key::F10),
+            Larger => Binding::Press(vec![
+                KeyboardShortcut::new(command, Key::Plus),
+                KeyboardShortcut::new(command, Key::Equals),
+            ]),
+            Smaller => press(command, Key::Minus),
             PlayFromStart => press(plain, Key::F5),
             PlayHere => press(plain, Key::F6),
             StopPlay => press(Modifiers::SHIFT, Key::F5),
-            PlayedCharacter => press(command, Key::T),
             Rename => press(plain, Key::F2),
-            NewAgain => press(command, Key::N),
-            CopyPath => press(command | Modifiers::SHIFT, Key::C),
-            Usages => press(Modifiers::SHIFT, Key::F12),
-            Duplicate | FillDown => press(command, Key::D),
+            New => press(command, Key::N),
+            Duplicate => press(command, Key::D),
             Delete => Binding::Press(vec![
                 KeyboardShortcut::new(plain, Key::Delete),
                 KeyboardShortcut::new(plain, Key::Backspace),
@@ -386,6 +396,8 @@ impl EditorKey {
             OpenInNewTab | AddChoice | OpenBlueprint => press(command, Key::Enter),
             Cancel => Binding::Press(vec![ui::keys::CANCEL]),
             Move => Binding::Arrows(plain),
+            MoveUnmarked => Binding::Arrows(command),
+            MarkOne => press(command, Key::Space),
             Pick => Binding::Digits,
             Copy => press(command, Key::C),
             Paste => press(command, Key::V),
@@ -395,8 +407,6 @@ impl EditorKey {
             Unsnapped | Listen => Binding::Hold(Modifiers::ALT),
             Pan => Binding::HoldKey(Key::Space),
             ContextMenu => press(Modifiers::SHIFT, Key::F10),
-            FirstLine => press(plain, Key::Home),
-            LastLine => press(plain, Key::End),
             SelectTool => press(plain, Key::V),
             ArmUnderPointer => press(plain, Key::Q),
             SearchCatalogue => press(plain, Key::Slash),
@@ -418,7 +428,7 @@ impl EditorKey {
             Group => press(command, Key::G),
             Ungroup => press(command | Modifiers::SHIFT, Key::G),
             NewFolder => press(command | Modifiers::SHIFT, Key::N),
-            Reorder => Binding::Arrows(command),
+            Reorder => Binding::Rows(Modifiers::ALT),
             Cut => press(command, Key::X),
             Hide => press(command | Modifiers::SHIFT, Key::H),
             Lock => press(command | Modifiers::SHIFT, Key::L),
@@ -453,6 +463,8 @@ impl EditorKey {
 enum Binding {
     Press(Vec<KeyboardShortcut>),
     Arrows(Modifiers),
+    /// The arrows that go up and down alone.
+    Rows(Modifiers),
     Digits,
     Hold(Modifiers),
     HoldKey(Key),
@@ -470,11 +482,14 @@ const DIGITS: [Key; 9] = [
     Key::Num9,
 ];
 
-const ARROWS: [(Key, [i32; 2]); 4] = [
+type Arrow = (Key, [i32; 2]);
+
+const ROW_ARROWS: [Arrow; 2] = [(Key::ArrowUp, [0, -1]), (Key::ArrowDown, [0, 1])];
+const ARROWS: [Arrow; 4] = [
     (Key::ArrowLeft, [-1, 0]),
     (Key::ArrowRight, [1, 0]),
-    (Key::ArrowUp, [0, -1]),
-    (Key::ArrowDown, [0, 1]),
+    ROW_ARROWS[0],
+    ROW_ARROWS[1],
 ];
 
 fn claims(chord: &KeyboardShortcut, input: &InputState) -> bool {
@@ -490,10 +505,8 @@ fn outranked(chord: &KeyboardShortcut, input: &InputState) -> bool {
         .iter()
         .flat_map(|key| match key.binding() {
             Binding::Press(chords) => chords,
-            Binding::Arrows(modifiers) => ARROWS
-                .iter()
-                .map(|(arrow, _)| KeyboardShortcut::new(modifiers, *arrow))
-                .collect(),
+            Binding::Arrows(modifiers) => chords_of(modifiers, &ARROWS),
+            Binding::Rows(modifiers) => chords_of(modifiers, &ROW_ARROWS),
             _ => Vec::new(),
         })
         .any(|other| {
@@ -504,8 +517,15 @@ fn outranked(chord: &KeyboardShortcut, input: &InputState) -> bool {
         })
 }
 
-fn arrow(input: &InputState, modifiers: Modifiers) -> Option<[i32; 2]> {
-    ARROWS.iter().find_map(|(key, step)| {
+fn chords_of(modifiers: Modifiers, arrows: &[Arrow]) -> Vec<KeyboardShortcut> {
+    arrows
+        .iter()
+        .map(|(arrow, _)| KeyboardShortcut::new(modifiers, *arrow))
+        .collect()
+}
+
+fn arrow(input: &InputState, modifiers: Modifiers, arrows: &[Arrow]) -> Option<[i32; 2]> {
+    arrows.iter().find_map(|(key, step)| {
         claims(&KeyboardShortcut::new(modifiers, *key), input).then_some(*step)
     })
 }

@@ -223,7 +223,7 @@ pub(super) fn finish(
                 Some(label)
             });
         }
-        Err(why) => editor.toast(why),
+        Err(why) => editor.warn(why),
     }
 }
 
@@ -285,7 +285,7 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
         return false;
     }
     if points.len() <= 2 {
-        editor.toast("A line keeps two points: delete the line itself to take it away");
+        editor.warn("A line keeps two points: delete the line itself to take it away");
         return true;
     }
     points.remove(picked);

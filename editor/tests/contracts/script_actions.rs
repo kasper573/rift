@@ -3,10 +3,10 @@ use engine::systems::skill::SKILL_RUNNER;
 use std::sync::Arc;
 use ui::egui;
 
-use editor::app::{BottomTab, Editor};
+use editor::app::Editor;
 use editor::project::RowSelection;
-use editor::tabs::EditorTab;
-use editor::views::script::{self, ScriptDoc, ScriptRow};
+use editor::tabs::{EditorPage, TabsClosed};
+use editor::views::script::{self, ScriptDoc, ScriptPart, ScriptRow};
 use editor::views::spreadsheet;
 use engine::core::script::ScriptDef;
 use engine::core::script::node::NEXT_EXIT;
@@ -68,17 +68,12 @@ fn a_closed_script_view_leaves_its_keys_to_the_view_shown_where_it_was() {
     let at = talk();
     let mut frames = Frames::new(SCREEN);
     let over = || vec![egui::Event::PointerMoved(egui::pos2(800.0, 400.0))];
-    editor.open_tab(EditorTab::Script(at.clone()));
-    editor.place_tabs();
+    editor.open_page(EditorPage::Script(at.clone()));
     frames.run(over(), |ui| {
         editor::shell::shortcuts(&mut editor, ui.ctx());
         script::show(&mut editor, ui, &at);
     });
-    let tab = editor
-        .dock
-        .find_tab(&EditorTab::Script(at.clone()))
-        .expect("the script's tab");
-    editor.dock.remove_tab(tab);
+    editor.close_tabs(TabsClosed::All);
 
     let wolf = path("npc", "wolf");
     let mut sheet = |editor: &mut Editor, events: Vec<egui::Event>| {
@@ -205,10 +200,8 @@ fn a_script_lists_every_module_running_it_with_the_values_it_gives() {
 
     for (script, given) in [("chime", "times 5"), ("door", "times 2")] {
         let at = ScriptRow::new(path("script", script));
-        let mut frames = Frames::new(SCREEN);
-        let drawn = frames.run(Vec::new(), |ui| {
-            script::bottom(&mut editor, ui, &at, BottomTab::UsedBy)
-        });
+        editor.views.script.part = ScriptPart::UsedBy;
+        let drawn = ScriptFrames::new().run(&mut editor, &at, Vec::new());
         assert!(drawn.any(|text| text == given), "{script}: {drawn:?}");
     }
 }
@@ -361,7 +354,9 @@ fn every_node_a_script_offers_lands_after_its_event_or_is_refused_for_what_it_is
 
         for node in &offered {
             let doc = ScriptDoc::load(&editor, &at).expect("the script");
-            editor.toast = None;
+            while editor.messages.newest().is_some() {
+                editor.close_message();
+            }
             script::add_node(
                 &mut editor,
                 &doc,
@@ -369,7 +364,7 @@ fn every_node_a_script_offers_lands_after_its_event_or_is_refused_for_what_it_is
                 None,
                 Some(("used".to_owned(), NEXT_EXIT)),
             );
-            if editor.toast.is_some() {
+            if editor.messages.newest().is_some() {
                 continue;
             }
             support::files(&mut editor);
@@ -817,8 +812,7 @@ impl ScriptFrames {
 
     /// Draws a frame of `events` and one more to settle, giving what the last one drew.
     fn run(&mut self, editor: &mut Editor, at: &ScriptRow, events: Vec<egui::Event>) -> Drawn {
-        editor.open_tab(EditorTab::Script(at.clone()));
-        editor.place_tabs();
+        editor.open_page(EditorPage::Script(at.clone()));
         let mut drawn = Drawn::default();
         for events in [events, Vec::new()] {
             drawn = self.0.run(events, |ui| {

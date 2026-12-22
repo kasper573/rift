@@ -1,6 +1,7 @@
 //! The editor's probe: answers a driver's questions about the editor as it runs, each with a frame
 //! after it, as the client's probe answers about the game.
 
+use std::collections::HashMap;
 use std::net::SocketAddr;
 
 use bevy::diagnostic::FrameCount;
@@ -15,20 +16,23 @@ use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion,
-    EditorHotbarSlot, EditorPanel, EditorScenery, EditorShelf, EditorSnapshot, EditorStage,
-    EditorStageGlance, EditorStageMark, EditorTree, EditorTreeRow, EditorTrees, FrameSamples,
-    ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorHotbarSlot, EditorKeyboard, EditorLine, EditorLineButton, EditorMenu, EditorMenuRow,
+    EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSectionShown,
+    EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark, EditorTab,
+    EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
+    ProbeInterfacePlugin, ReadsUi,
 };
+use ui::egui::{self, accesskit};
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
-use crate::shown;
+use crate::{lists, shell, shown};
 
-/// Marks an editor a probe watches: whether the probe asked this frame for what the stage shows,
-/// which only a probe reads of the interface's pass, so the pass works that out only then, and
+/// Marks an editor a probe watches: whether the probe asked this frame for what only a probe reads
+/// of the interface's pass, such as what the stage shows, so the pass works that out only then, and
 /// the spots of the ground it asked the stage to place in the window.
 #[derive(Resource, Default)]
 pub struct Probed {
-    pub stage_asked: bool,
+    pub pass_asked: bool,
     pub spots: Vec<Pos<Meters>>,
 }
 
@@ -79,12 +83,14 @@ fn take_questions(
         .flatten()
         .copied()
         .collect();
-    probed.stage_asked = snapshot_asked
+    probed.pass_asked = snapshot_asked
         || !probed.spots.is_empty()
-        || probe
-            .asked
-            .iter()
-            .any(|question| matches!(question, EditorFrameQuestion::Stage));
+        || probe.asked.iter().any(|question| {
+            matches!(
+                question,
+                EditorFrameQuestion::Stage | EditorFrameQuestion::TreeRows
+            )
+        });
     reads.0 = snapshot_asked;
 }
 
@@ -122,7 +128,9 @@ fn answer(world: &mut World) {
             EditorFrameQuestion::Stage => to_json(&EditorStageGlance {
                 frame: world.resource::<FrameCount>().0,
                 input: input(world, &ctx),
-                stage: shown::pass(&ctx).stage.map(editor_stage),
+                stage: shown::pass(&ctx)
+                    .stage
+                    .map(|stage| editor_stage(&ctx, stage)),
                 scenery: world
                     .resource::<DrawnPasses>()
                     .latest()
@@ -135,7 +143,7 @@ fn answer(world: &mut World) {
             EditorFrameQuestion::Spots { spots } => {
                 let shown: Vec<Option<Pos<WindowPx>>> = spots
                     .iter()
-                    .map(|_| placed.next().flatten().map(|at| Pos::new(at.x, at.y)))
+                    .map(|_| placed.next().flatten().map(|at| window_pos(&ctx, at)))
                     .collect();
                 to_json(&shown)
             }
@@ -146,7 +154,7 @@ fn answer(world: &mut World) {
 }
 
 /// The input the editor read this frame.
-fn input(world: &mut World, ctx: &ui::egui::Context) -> ProbeInput {
+fn input(world: &mut World, ctx: &egui::Context) -> ProbeInput {
     let cursor = world
         .query_filtered::<&Window, With<PrimaryWindow>>()
         .single(world)
@@ -166,7 +174,7 @@ fn input(world: &mut World, ctx: &ui::egui::Context) -> ProbeInput {
     }
 }
 
-fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
+fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
     let input = input(world, ctx);
     let window = world
         .query_filtered::<&Window, With<PrimaryWindow>>()
@@ -193,12 +201,26 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         .project
         .as_ref()
         .is_some_and(|project| project.loading());
+    let steps = editor.project.as_ref().map_or_default(|project| {
+        let steps = project.history.steps().iter();
+        steps.map(|step| step.label.clone()).collect()
+    });
+    let list = lists::told(editor, ctx);
+    let top_bar = shell::top_bar::told(editor);
     let shown = shown::pass(ctx);
-    let ui = world
-        .resource::<DrawnUi>()
-        .tree()
+    let drawn = world.resource::<DrawnUi>().tree();
+    let ui = drawn
         .map(|tree| probe::interface_elements(ctx, tree, |_| false))
         .unwrap_or_default();
+    let menu = drawn.and_then(|tree| open_menu(ctx, tree));
+    let keyboard = EditorKeyboard {
+        region: shown::keyboard_region(ctx),
+        control: ui
+            .iter()
+            .find(|element| element.focused)
+            .and_then(|element| element.text.clone()),
+    };
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
     EditorSnapshot {
         frame: world.resource::<FrameCount>().0,
         input,
@@ -211,20 +233,71 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         ui,
         covered: probe::interface_covers(ctx)
             .into_iter()
-            .chain(shown.covers.iter().copied().map(gui::window_rect))
+            .chain(shown.covers.iter().copied().map(at))
             .collect(),
-        menu_open: ui::egui::Popup::is_any_open(ctx),
-        panels: shown
-            .panels
+        menu_open: egui::Popup::is_any_open(ctx),
+        regions: shown
+            .regions
             .iter()
-            .map(|&(name, rect)| EditorPanel {
-                name: name.to_owned(),
-                rect: gui::window_rect(rect),
+            .map(|&(region, rect)| EditorRegionShown {
+                region,
+                rect: at(rect),
             })
             .collect(),
-        tab: latest.as_ref().and_then(|pass| pass.tab.clone()),
-        stage: shown.stage.map(editor_stage),
-        catalogue: shown.catalogue.map(editor_catalogue),
+        tabs: shown
+            .tabs
+            .into_iter()
+            .map(|tab| EditorTab {
+                title: tab.title,
+                file: tab.file,
+                front: tab.front,
+                rect: at(tab.rect),
+            })
+            .collect(),
+        sections: shown
+            .sections
+            .iter()
+            .map(|section| EditorSectionShown {
+                title: section.title.to_owned(),
+                lit: section.lit,
+                rect: at(section.rect),
+            })
+            .collect(),
+        list,
+        top_bar,
+        line: shown.line.map(|line| EditorLine {
+            text: line.text,
+            alarming: line.alarming,
+            buttons: line
+                .buttons
+                .iter()
+                .map(|&(label, rect)| EditorLineButton {
+                    label: label.to_owned(),
+                    rect: at(rect),
+                })
+                .collect(),
+            waiting: line.waiting,
+        }),
+        menu,
+        search: shown.search.map(|search| EditorSearch {
+            text: search.text,
+            answers: search
+                .answers
+                .into_iter()
+                .map(|answer| EditorSearchAnswer {
+                    group: answer.group.to_owned(),
+                    name: answer.name,
+                    detail: answer.detail,
+                    lit: answer.lit,
+                    rect: at(answer.rect),
+                })
+                .collect(),
+        }),
+        keyboard,
+        stage: shown.stage.map(|stage| editor_stage(ctx, stage)),
+        catalogue: shown
+            .catalogue
+            .map(|catalogue| editor_catalogue(ctx, catalogue)),
         scenery: latest
             .as_ref()
             .map_or(EditorScenery::None, |pass| pass.scenery),
@@ -234,8 +307,8 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
         busy,
         checking,
         laying: editor.views.area.views.values().any(|view| view.laying()),
-        told: editor.toast.as_ref().map(|(text, _)| text.clone()),
         selected,
+        steps,
         undoable,
         redoable,
         unsaved,
@@ -243,9 +316,57 @@ fn snapshot(world: &mut World, ctx: &ui::egui::Context) -> EditorSnapshot {
     }
 }
 
-fn editor_stage(stage: shown::ShownStage) -> EditorStage {
+/// The menu opened last of those open, with the rows of it in sight.
+fn open_menu(ctx: &egui::Context, tree: &accesskit::TreeUpdate) -> Option<EditorMenu> {
+    let layers: Vec<egui::LayerId> = ctx.memory(|memory| memory.layer_ids().collect());
+    let menu = layers.into_iter().rev().find(|layer| {
+        layer.order == egui::Order::Foreground && egui::Popup::is_id_open(ctx, layer.id)
+    })?;
+    let room = egui::AreaState::load(ctx, menu.id)?.rect();
+    let nodes: HashMap<accesskit::NodeId, &accesskit::Node> =
+        tree.nodes.iter().map(|(id, node)| (*id, node)).collect();
+    let widgets: Vec<egui::WidgetRect> = ctx.viewport(|viewport| {
+        viewport
+            .prev_pass
+            .widgets
+            .get_layer(menu)
+            .copied()
+            .collect()
+    });
+    let rows = widgets
+        .iter()
+        .filter_map(|widget| {
+            let node = nodes.get(&widget.id.accesskit_id())?;
+            if node.role() != accesskit::Role::Button || !widget.interact_rect.is_positive() {
+                return None;
+            }
+            let response = ctx.read_response(widget.id)?;
+            Some(EditorMenuRow {
+                text: node.label()?.to_owned(),
+                lit: response.hovered()
+                    || response.has_focus()
+                    || node.toggled() == Some(accesskit::Toggled::True),
+                refused: node
+                    .is_disabled()
+                    .then(|| node.description().unwrap_or_default().to_owned()),
+                rect: gui::zoomed_window_rect(ctx, response.rect),
+            })
+        })
+        .collect();
+    Some(EditorMenu {
+        rect: gui::zoomed_window_rect(ctx, room),
+        rows,
+    })
+}
+
+fn window_pos(ctx: &egui::Context, at: egui::Pos2) -> Pos<WindowPx> {
+    let at = at * ctx.zoom_factor();
+    Pos::new(at.x, at.y)
+}
+
+fn editor_stage(ctx: &egui::Context, stage: shown::ShownStage) -> EditorStage {
     EditorStage {
-        viewport: gui::window_rect(stage.rect),
+        viewport: gui::zoomed_window_rect(ctx, stage.rect),
         view_proj: stage.view_proj,
         origin: stage.camera.origin().at(),
         target: stage.camera.target,
@@ -258,7 +379,7 @@ fn editor_stage(stage: shown::ShownStage) -> EditorStage {
             .into_iter()
             .map(|(row, at)| EditorStageMark {
                 row,
-                at: Pos::new(at.x, at.y),
+                at: window_pos(ctx, at),
             })
             .collect(),
         picked: stage.picked,
@@ -274,7 +395,7 @@ fn editor_stage(stage: shown::ShownStage) -> EditorStage {
     }
 }
 
-fn editor_catalogue(catalogue: shown::ShownCatalogue) -> EditorCatalogue {
+fn editor_catalogue(ctx: &egui::Context, catalogue: shown::ShownCatalogue) -> EditorCatalogue {
     EditorCatalogue {
         shelf: catalogue.shelf.to_owned(),
         shelves: catalogue
@@ -282,17 +403,17 @@ fn editor_catalogue(catalogue: shown::ShownCatalogue) -> EditorCatalogue {
             .into_iter()
             .map(|(name, rect)| EditorShelf {
                 name: name.to_owned(),
-                rect: gui::window_rect(rect),
+                rect: gui::zoomed_window_rect(ctx, rect),
             })
             .collect(),
-        search: gui::window_rect(catalogue.search),
+        search: gui::zoomed_window_rect(ctx, catalogue.search),
         cards: catalogue
             .cards
             .into_iter()
             .map(|card| EditorCard {
                 kind: card.kind,
                 name: card.name,
-                rect: gui::window_rect(card.rect),
+                rect: gui::zoomed_window_rect(ctx, card.rect),
                 armed: card.armed,
                 refused: card.refused,
             })
@@ -305,26 +426,28 @@ fn editor_catalogue(catalogue: shown::ShownCatalogue) -> EditorCatalogue {
                 kind: slot.kind,
                 pinned: slot.pinned,
                 armed: slot.armed,
-                rect: gui::window_rect(slot.rect),
+                rect: gui::zoomed_window_rect(ctx, slot.rect),
             })
             .collect(),
     }
 }
 
-fn trees(ctx: &ui::egui::Context) -> EditorTrees {
+fn trees(ctx: &egui::Context) -> EditorTrees {
     EditorTrees {
         trees: shown::pass(ctx)
             .trees
             .into_iter()
             .map(|tree| EditorTree {
                 name: tree.name.to_owned(),
-                rect: gui::window_rect(tree.rect),
+                rect: gui::zoomed_window_rect(ctx, tree.rect),
                 rows: tree
                     .rows
                     .into_iter()
                     .map(|row| EditorTreeRow {
                         id: row.id,
-                        rect: gui::window_rect(row.rect),
+                        name: row.name,
+                        marks: row.marks.iter().map(|&mark| mark.to_owned()).collect(),
+                        rect: gui::zoomed_window_rect(ctx, row.rect),
                         folder: row.folder,
                         open: row.open,
                     })

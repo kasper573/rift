@@ -259,7 +259,7 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     };
     let Some(kind) = Kind::of(&armed, &frame.reader) else {
         editor.views.area.view_mut(view_key).drawing.disarm();
-        editor.toast(format!(
+        editor.tell(format!(
             "{} no longer loads, so it is disarmed",
             armed.name()
         ));
@@ -446,7 +446,7 @@ pub fn lay(
                 super::catalogue::used(editor, armed.clone());
             }
         }
-        Err(Refused(why)) => editor.toast(why),
+        Err(Refused(why)) => editor.warn(why),
     }
 }
 

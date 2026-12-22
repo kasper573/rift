@@ -137,7 +137,7 @@ pub fn duplicate(editor: &mut Editor, doc: &ScriptDoc, names: &[String]) {
             .into_iter()
             .find(|port| port.target.is_none())
         else {
-            editor.toast(format!("{name} has no free output to lead to its copy"));
+            editor.warn(format!("{name} has no free output to lead to its copy"));
             continue;
         };
         for (_, arrow) in copy.exits_mut() {
@@ -239,7 +239,7 @@ pub fn add_node(
     let nearby = crate::schema::Nearby::of(project, Some(&doc.file));
     let Some(mut node) = nodes::fresh(&doc.reader, kind, doc.kind, nearby, doc.default_speaker())
     else {
-        editor.toast(format!("No {kind} node can be made here"));
+        editor.warn(format!("No {kind} node can be made here"));
         return;
     };
     if nodes::is_event(&node) {
@@ -247,7 +247,7 @@ pub fn add_node(
         let Some(event) =
             nodes::free_event(&doc.reader, &project.catalogue, doc.kind, &used, nearby)
         else {
-            editor.toast(format!(
+            editor.tell(format!(
                 "Every event a {} script answers already starts a flow here",
                 doc.kind.name()
             ));
@@ -296,7 +296,7 @@ pub fn write(editor: &mut Editor, doc: &ScriptDoc, script: ScriptDef, label: Str
     };
     let mut edit = ContentEdit::new(label);
     if let Err(reason) = edit.write_content(project, &doc.at.key, &script) {
-        editor.toast(format!("{}: {reason}", edit.label));
+        editor.warn(format!("{}: {reason}", edit.label));
         return false;
     }
     let written = editor.apply(edit);

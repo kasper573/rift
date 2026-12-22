@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, OnceLock};
 
@@ -18,11 +17,7 @@ pub enum ModalDialog {
     Confirm(ConfirmDialog),
     Conflicts(Vec<FileConflict>),
     Delete(DeleteDialog),
-    FindUnused(FindUnusedDialog),
     Close(CloseDialog),
-    Binaries,
-    Keys,
-    Video,
     Resize(ResizeDialog),
     PickRow(PickRowDialog),
     RenameNode(RenameNodeDialog),
@@ -43,9 +38,6 @@ pub enum PickRowThen {
     ReplaceBlueprint {
         area: String,
         node: String,
-    },
-    NewFile {
-        folder: String,
     },
     MoveInto {
         paths: Vec<String>,
@@ -144,13 +136,6 @@ pub struct DeleteDialog {
     /// Every content file and media file that goes with them.
     pub gone: Vec<String>,
     pub groups: Vec<rows::DeletedUsages>,
-    pub error: Option<String>,
-}
-
-pub struct FindUnusedDialog {
-    /// What is left out of the deletion; everything else found is in it.
-    pub unticked: BTreeSet<crate::unused::UnusedItem>,
-    pub open: BTreeSet<String>,
     pub error: Option<String>,
 }
 

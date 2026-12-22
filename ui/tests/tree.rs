@@ -1,7 +1,9 @@
 use std::collections::BTreeSet;
 
 use egui::{Context, Event, Id, Key, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
-use ui::tree::{DropSpot, TreeLine, TreeList, TreeOutput, TreeState, VirtualTree};
+use ui::tree::{
+    DropSpot, ListCards, ListLook, TreeLine, TreeList, TreeOutput, TreeState, VirtualTree,
+};
 
 const ROW: f32 = 20.0;
 const SCREEN: Vec2 = Vec2::new(300.0, 200.0);
@@ -17,12 +19,15 @@ struct Tree {
     list: TreeList,
     /// What a right click's menu was asked for, last.
     menu: Option<Vec<String>>,
+    look: Option<ListLook>,
 }
 
 impl Tree {
     fn new(folders: usize, files: usize) -> Tree {
         let ctx = Context::default();
         ui::apply(&ctx);
+        // What a test measures must not still be sliding into place.
+        ctx.all_styles_mut(|style| style.animation_time = 0.0);
         let mut tree = Tree {
             ctx,
             time: 0.0,
@@ -32,6 +37,7 @@ impl Tree {
             state: TreeState::default(),
             list: TreeList::default(),
             menu: None,
+            look: None,
         };
         tree.relist();
         tree
@@ -76,19 +82,18 @@ impl Tree {
         let mut said = None;
         let mut menu = None;
         let mut output = self.ctx.run_ui(input, |ui| {
-            let out = VirtualTree::new(Id::new("tree"), &self.list)
-                .row_height(ROW)
-                .show(
-                    ui,
-                    &mut self.state,
-                    |ui, line| {
-                        ui.label(&line.id);
-                    },
-                    |ui, ids| {
-                        menu = Some(ids.to_vec());
-                        ui.label("menu");
-                    },
-                );
+            let rows = VirtualTree::new(Id::new("tree"), &self.list).row_height(ROW);
+            let out = self.look.map_or(rows, |look| rows.as_list(look)).show(
+                ui,
+                &mut self.state,
+                |ui, line| {
+                    ui.label(&line.id);
+                },
+                |ui, ids| {
+                    menu = Some(ids.to_vec());
+                    ui.label("menu");
+                },
+            );
             said = Some(out);
         });
         output.textures_delta.clear();
@@ -308,10 +313,76 @@ fn rows_are_selected_by_click_and_by_keys() {
     );
 }
 
-/// A click on a folder's row opens or closes it, as does one on its caret; a double click on a
-/// row activates it; a right click opens the menu on the rows it picks, or on none below them.
+/// With the command key held the keys move without losing what is marked, and space marks the row
+/// they stand on or takes it out; the middle button and the command key's Enter ask for rows
+/// beside what is open.
 #[test]
-fn a_click_opens_a_folder_a_double_click_activates_and_a_right_click_opens_a_menu() {
+fn marks_stay_while_the_keys_move_among_them() {
+    let mut tree = Tree::new(1, 4);
+    tree.open.insert("f0".to_owned());
+    tree.relist();
+    tree.click("f0/0", Modifiers::NONE);
+
+    tree.key(Key::ArrowDown, Modifiers::COMMAND);
+    tree.key(Key::ArrowDown, Modifiers::COMMAND);
+    assert_eq!(tree.state.selected(), ids(&["f0/0"]), "the mark stays");
+    tree.key(Key::Space, Modifiers::COMMAND);
+    assert_eq!(tree.state.selected(), ids(&["f0/0", "f0/2"]));
+    let apart = tree.key(Key::Enter, Modifiers::COMMAND).apart;
+    assert_eq!(apart, ids(&["f0/0", "f0/2"]));
+    tree.key(Key::Space, Modifiers::COMMAND);
+    assert_eq!(
+        tree.state.selected(),
+        ids(&["f0/0"]),
+        "a second takes it out"
+    );
+
+    let at = tree.at("f0/3");
+    let said = tree.press(at, PointerButton::Middle, Modifiers::NONE);
+    assert_eq!(said.apart, ids(&["f0/3"]));
+    assert_eq!(tree.state.selected(), ids(&["f0/0"]));
+}
+
+/// As a list its things may stand side by side as cards under their group's heading: the arrows
+/// step to the card beside and the row below, and a stretch marks the things without the heading.
+#[test]
+fn a_list_lays_its_things_out_as_cards() {
+    let mut tree = Tree::new(2, 5);
+    tree.look = Some(ListLook {
+        inset: 0.0,
+        cards: Some(ListCards {
+            columns: 3,
+            height: 40.0,
+        }),
+    });
+    tree.open = ["f0", "f1"].map(str::to_owned).into();
+    tree.relist();
+    tree.frame(Vec::new(), Modifiers::NONE);
+    let (first, beside, below) = (tree.at("f0/0"), tree.at("f0/1"), tree.at("f0/3"));
+    assert_eq!(first.y, beside.y);
+    assert_eq!(below, first + Vec2::new(0.0, 40.0));
+
+    tree.click("f0/0", Modifiers::NONE);
+    for (key, expected) in [
+        (Key::ArrowRight, "f0/1"),
+        (Key::ArrowDown, "f0/4"),
+        (Key::ArrowDown, "f1"),
+        (Key::ArrowUp, "f0/3"),
+    ] {
+        tree.key(key, Modifiers::NONE);
+        assert_eq!(tree.state.selected(), ids(&[expected]), "{key:?}");
+    }
+    tree.click("f0/4", Modifiers::NONE);
+    tree.key(Key::ArrowDown, Modifiers::SHIFT);
+    tree.key(Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(tree.state.selected(), ids(&["f0/4", "f1/0"]));
+}
+
+/// A click on a folder's row opens or closes it, as does one on its caret; a double click on a
+/// row activates it; a right click opens the menu on the rows it picks, or on none below them, and the keys on what is
+/// marked.
+#[test]
+fn a_click_opens_a_folder_a_double_click_activates_and_a_right_click_or_the_keys_open_a_menu() {
     let mut tree = Tree::new(3, 2);
     for (what, x) in [("its caret", 8.0), ("its row", 150.0)] {
         let y = tree.at("f0").y;
@@ -359,6 +430,16 @@ fn a_click_opens_a_folder_a_double_click_activates_and_a_right_click_opens_a_men
         tree.menu,
         Some(Vec::new()),
         "a right click below the rows opens the tree's menu"
+    );
+    tree.key(Key::Escape, Modifiers::NONE);
+
+    tree.click("f2", Modifiers::NONE);
+    tree.key(Key::F10, Modifiers::SHIFT);
+    tree.rest();
+    assert_eq!(
+        tree.menu,
+        Some(ids(&["f2"])),
+        "shift and F10 open the menu of what is marked"
     );
 }
 

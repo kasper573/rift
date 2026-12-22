@@ -17,7 +17,7 @@ pub use fbx::glb_of_fbx;
 pub use gather::{Came, GatherFailure, Gathered, GatheredFile, gather};
 
 use crate::app::Editor;
-use crate::content_tree;
+use crate::lists;
 use crate::modal::ModalDialog;
 use crate::moves::file_name;
 use crate::project::{ContentEdit, FileBytes, ProjectFiles, files};
@@ -44,7 +44,7 @@ pub struct Incoming {
 /// `folder`.
 pub fn begin(editor: &mut Editor, folder: String, sources: Vec<PathBuf>) {
     if editor.project.is_none() {
-        editor.toast("Open a game folder to import files into it");
+        editor.warn("Open a game folder to import files into it");
         return;
     }
     editor.run_busy(
@@ -128,7 +128,7 @@ pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> O
     dialog::card(ctx, "import", 760.0, |ui| {
         dialog::title(
             ui,
-            &format!("Import into {}", content_tree::folder_title(&dialog.folder)),
+            &format!("Import into {}", lists::folder_title(&dialog.folder)),
         );
         ui.add_space(4.0);
         listing(ui, &mut dialog);
@@ -154,17 +154,17 @@ pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> O
             match import(editor, std::mem::take(&mut dialog.files)) {
                 Ok(made) => {
                     if let Some(first) = made.first() {
-                        content_tree::reveal(editor, first);
+                        lists::reveal(editor, first);
                     }
-                    editor.toast(format!(
+                    editor.tell(format!(
                         "Imported {} into {}",
                         words::counted(made.len(), "file"),
-                        content_tree::folder_title(&folder)
+                        lists::folder_title(&folder)
                     ));
                     None
                 }
                 Err(error) => {
-                    editor.toast(error);
+                    editor.warn(error);
                     None
                 }
             }

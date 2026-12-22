@@ -32,7 +32,7 @@ use crate::project::{ContentEdit, Project, ProjectFiles, RowSelection};
 use crate::row_form::tune::{self, SfxTuneField, sfx_tune_field};
 use crate::schema::{self, SchemaKind};
 use crate::tabs::shown_path;
-use crate::tabs::{EditorTab, file_title};
+use crate::tabs::{EditorPage, file_title};
 use crate::user::{FilterComparison, SheetFilter, SpreadsheetView};
 use strum::VariantArray;
 use ui::controls;
@@ -41,6 +41,7 @@ mod bindings;
 
 const ROW_H: f32 = 29.0;
 const FILE_W: f32 = 110.0;
+const HEADINGS_H: f32 = 36.0;
 const CELL_W: f32 = 84.0;
 const MAX_DEFAULT_COLUMNS: usize = 9;
 
@@ -938,7 +939,6 @@ fn table_body(
 ) -> bool {
     let mut view_changed = false;
     let mut hit: Option<Hit> = None;
-    let mut sort_click: Option<String> = None;
     let grid = egui::Id::new(("spreadsheet-grid", table));
     let grid_focused = ui.memory(|m| m.has_focus(grid));
     let keyboard_free = grid_focused || !ui.ctx().egui_wants_keyboard_input();
@@ -965,64 +965,8 @@ fn table_body(
             _ => CELL_W,
         })
         .collect();
-    let header_h = 36.0;
-    ui.horizontal(|ui| {
-        ui.add_space(22.0);
-        for (column, width) in shown.iter().zip(&widths) {
-            let (rect, response) =
-                ui.allocate_exact_size(Vec2::new(*width, header_h), Sense::click());
-            response.widget_info(|| {
-                egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &column.title)
-            });
-            let painter = ui.painter();
-            let sorted = view.sort.as_ref().filter(|(id, _)| *id == column.id);
-            let title = match sorted {
-                Some((_, true)) => format!("{} ↓", column.title.to_uppercase()),
-                Some((_, false)) => format!("{} ↑", column.title.to_uppercase()),
-                None => column.title.to_uppercase(),
-            };
-            let align = if column.numeric {
-                egui::Align2::RIGHT_TOP
-            } else {
-                egui::Align2::LEFT_TOP
-            };
-            let x = if column.numeric {
-                rect.max.x - 6.0
-            } else {
-                rect.min.x + 4.0
-            };
-            paint::text_within(
-                painter,
-                egui::pos2(x, rect.min.y + 2.0),
-                align,
-                &title,
-                egui::FontId::new(11.5, theme::medium()),
-                theme::MUTED,
-                *width - 10.0,
-            );
-            painter.text(
-                egui::pos2(x, rect.min.y + 18.0),
-                align,
-                &column.sub,
-                egui::FontId::proportional(10.5),
-                theme::FAINT,
-            );
-            if response.clicked() {
-                sort_click = Some(column.id.clone());
-            }
-            if response.hovered() {
-                response.on_hover_text(format!("{} · {}", column.id, column.origin()));
-            }
-        }
-    });
-    if let Some(id) = sort_click {
-        view.sort = match &view.sort {
-            Some((current, true)) if *current == id => Some((id, false)),
-            Some((current, false)) if *current == id => None,
-            _ => Some((id, true)),
-        };
-        view_changed = true;
-    }
+    let (headings, _) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), HEADINGS_H), Sense::hover());
     let separator = ui.available_rect_before_wrap();
     ui.painter().hline(
         separator.min.x..=separator.max.x,
@@ -1185,6 +1129,21 @@ fn table_body(
                 }
             }
         });
+    let sort_click = headings_row(
+        ui,
+        headings,
+        output.state.offset.x,
+        shown.iter().zip(widths.iter().copied()),
+        view.sort.as_ref(),
+    );
+    if let Some(id) = sort_click {
+        view.sort = match &view.sort {
+            Some((current, true)) if *current == id => Some((id, false)),
+            Some((current, false)) if *current == id => None,
+            _ => Some((id, true)),
+        };
+        view_changed = true;
+    }
     let below = {
         let content_bottom = output.content_size.y;
         let seen = output.state.offset.y + output.inner_rect.height();
@@ -1241,7 +1200,7 @@ fn table_body(
             .find(|row| row.key == hit.key)
             .map_or(hit.key.clone(), |row| row.file.clone());
         if !editable {
-            crate::content_tree::reveal(editor, &file);
+            crate::lists::reveal(editor, &file);
         }
         editor.select(RowSelection {
             table: table.to_owned(),
@@ -1274,6 +1233,62 @@ fn table_body(
     );
     status(editor, table, rows, shown, view);
     view_changed
+}
+
+/// Draws the columns' headings in `room`, moved left by `scrolled` as the rows under them are: the
+/// column clicked, to sort by it.
+fn headings_row<'c>(
+    ui: &mut Ui,
+    room: egui::Rect,
+    scrolled: f32,
+    columns: impl Iterator<Item = (&'c SpreadsheetColumn, f32)>,
+    sort: Option<&(String, bool)>,
+) -> Option<String> {
+    let mut clicked = None;
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
+    ui.shrink_clip_rect(room);
+    let mut left = room.min.x + 22.0 - scrolled;
+    for (column, width) in columns {
+        let rect =
+            egui::Rect::from_min_size(egui::pos2(left, room.min.y), Vec2::new(width, HEADINGS_H));
+        left += width;
+        let response = ui.interact(rect, ui.id().with(("heading", &column.id)), Sense::click());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &column.title)
+        });
+        let title = match sort.filter(|(id, _)| *id == column.id) {
+            Some((_, true)) => format!("{} ↓", column.title.to_uppercase()),
+            Some((_, false)) => format!("{} ↑", column.title.to_uppercase()),
+            None => column.title.to_uppercase(),
+        };
+        let (align, x) = if column.numeric {
+            (egui::Align2::RIGHT_TOP, rect.max.x - 6.0)
+        } else {
+            (egui::Align2::LEFT_TOP, rect.min.x + 4.0)
+        };
+        let painter = ui.painter();
+        paint::text_within(
+            painter,
+            egui::pos2(x, rect.min.y + 2.0),
+            align,
+            &title,
+            egui::FontId::new(11.5, theme::medium()),
+            theme::MUTED,
+            width - 10.0,
+        );
+        painter.text(
+            egui::pos2(x, rect.min.y + 18.0),
+            align,
+            &column.sub,
+            egui::FontId::proportional(10.5),
+            theme::FAINT,
+        );
+        if response.clicked() {
+            clicked = Some(column.id.clone());
+        }
+        response.on_hover_text(format!("{} · {}", column.id, column.origin()));
+    }
+    clicked
 }
 
 fn selection_range(
@@ -1450,7 +1465,7 @@ fn write_cells(
                 let mut modules = match reader.modules_in(table, fields) {
                     Ok(modules) => modules,
                     Err(error) => {
-                        editor.toast(format!("{key}: the modules don't read: {error}"));
+                        editor.warn(format!("{key}: the modules don't read: {error}"));
                         continue;
                     }
                 };
@@ -1471,7 +1486,7 @@ fn write_cells(
                 match reader.with_modules_in(table, fields, &modules) {
                     Ok(with) => *fields = with,
                     Err(error) => {
-                        editor.toast(format!("{key}: {error}"));
+                        editor.warn(format!("{key}: {error}"));
                         continue;
                     }
                 }
@@ -1581,7 +1596,6 @@ fn keys(
         right,
         enter,
         tab,
-        fill,
         escape,
         copy,
         paste,
@@ -1592,7 +1606,6 @@ fn keys(
         right: !editing && EditorKey::Move.arrow(i) == Some([1, 0]),
         enter: !editing && EditorKey::Confirm.pressed(i),
         tab: EditorKey::NextCell.pressed(i),
-        fill: EditorKey::FillDown.pressed(i),
         escape: editing && EditorKey::Cancel.pressed(i),
         copy: !editing && EditorKey::Copy.pressed(i),
         paste: (!editing).then(|| ui::keys::pasted(i)).flatten(),
@@ -1638,39 +1651,6 @@ fn keys(
         ui.ctx().copy_text(text);
         return;
     }
-    if fill {
-        let column = shown[column_index].clone();
-        if !column.editable() {
-            return;
-        }
-        let Some(value) = column.get(&rows[row_index]).cloned() else {
-            return;
-        };
-        let targets: Vec<&SpreadsheetRow> = if range.is_empty() {
-            rows.get(row_index + 1).into_iter().collect()
-        } else {
-            rows.iter()
-                .enumerate()
-                .filter(|(index, r)| range.contains(&(*index, column_index)) && r.key != key)
-                .map(|(_, r)| r)
-                .collect()
-        };
-        if targets.is_empty() {
-            return;
-        }
-        let cells: Vec<(SpreadsheetRow, SpreadsheetColumn, Value)> = targets
-            .iter()
-            .map(|&row| (row.clone(), column.clone(), value.clone()))
-            .collect();
-        let label = format!(
-            "Fill {} down {} row{}",
-            column.title,
-            targets.len(),
-            words::plural(targets.len())
-        );
-        write_cells(editor, table, &cells, &label);
-        return;
-    }
     if let Some(text) = paste {
         let mut cells = Vec::new();
         for (dy, line) in text.lines().enumerate() {
@@ -1710,7 +1690,6 @@ struct Pressed {
     right: bool,
     enter: bool,
     tab: bool,
-    fill: bool,
     escape: bool,
     copy: bool,
     paste: Option<String>,
@@ -1818,17 +1797,16 @@ fn status(
         left.push(format!("{table} · {} rows", rows.len()));
     }
     left.push(format!(
-        "{} move · {} edits · {} next · {} fills down",
+        "{} move · {} edits · {} next",
         EditorKey::Move.name(),
         EditorKey::Confirm.name(),
-        EditorKey::NextCell.name(),
-        EditorKey::FillDown.name()
+        EditorKey::NextCell.name()
     ));
-    editor.status.left = left;
+    editor.foot.left = left;
     if let Some((id, descending)) = &view.sort
         && let Some(column) = shown.iter().find(|c| c.id == *id)
     {
-        editor.status.right.push(format!(
+        editor.foot.right.push(format!(
             "sorted by {}, {} first",
             column.title,
             if *descending { "highest" } else { "lowest" }
@@ -1938,7 +1916,7 @@ pub fn inspect(editor: &mut Editor, ui: &mut Ui, selection: &RowSelection) {
     ui.add_space(6.0);
     if row.pointer.is_empty() && controls::button(ui, "→ Open as a form").clicked() {
         editor.select(RowSelection::row(&table, &key));
-        editor.open_tab(EditorTab::Row {
+        editor.open_page(EditorPage::Row {
             table: table.clone(),
             key: key.clone(),
         });

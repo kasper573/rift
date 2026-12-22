@@ -187,6 +187,6 @@ fn browse(editor: &mut Editor, key: &str) {
         Ok(bytes) => {
             super::replace_model(editor, key, bytes);
         }
-        Err(error) => editor.toast(format!("{}: {error}", path.display())),
+        Err(error) => editor.warn(format!("{}: {error}", path.display())),
     }
 }

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use engine::systems::registry;
 
+use crate::project::ProjectFiles;
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, Project, ProjectFiles};
 use crate::usages::ContentUsages;
 
 /// What nothing the game uses reaches. The game uses its fixtures, which code names, the content
@@ -13,13 +13,6 @@ use crate::usages::ContentUsages;
 pub struct UnusedContent {
     rows: BTreeMap<String, UnusedRow>,
     assets: BTreeSet<String>,
-}
-
-/// One thing found unused, as picked in the dialog that deletes them.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum UnusedItem {
-    Row(String),
-    Asset(String),
 }
 
 /// Why a content file is unused: nothing names it, or only files that are unused themselves do.
@@ -127,71 +120,6 @@ impl UnusedContent {
     pub fn is_empty(&self) -> bool {
         self.rows.is_empty() && self.assets.is_empty()
     }
-}
-
-/// What deleting unused content takes: the content files picked, and the media.
-pub struct UnusedDeletion {
-    pub edit: ContentEdit,
-    pub rows: Vec<String>,
-    pub assets: usize,
-}
-
-/// Deletes the content files `rows` and the media `assets` in one edit. Refused when something
-/// left behind still names one of them.
-pub fn delete(
-    project: &Project,
-    rows: &[String],
-    assets: &[String],
-) -> Result<UnusedDeletion, String> {
-    let gone: BTreeSet<&str> = rows.iter().map(String::as_str).collect();
-    let left_naming = |uses: &[crate::usages::ContentUsage]| {
-        uses.iter()
-            .find_map(|usage| match content_holding(&usage.file) {
-                Some(reader) if gone.contains(reader) => None,
-                Some(reader) => Some(reader.to_owned()),
-                None => Some("the game's settings".to_owned()),
-            })
-    };
-    for row in &gone {
-        if let Some(reader) = left_naming(project.usages.of_content(row)) {
-            return Err(format!(
-                "{reader} still names {row}: tick it too, or keep {row}"
-            ));
-        }
-    }
-    for asset in assets {
-        if let Some(reader) = left_naming(project.usages.of_media(asset)) {
-            return Err(format!(
-                "{reader} still names {asset}: tick it too, or keep the file"
-            ));
-        }
-    }
-    let mut label = format!(
-        "Delete {} unused file{}",
-        rows.len(),
-        if rows.len() == 1 { "" } else { "s" }
-    );
-    if !assets.is_empty() {
-        label.push_str(&format!(
-            " and {} media file{}",
-            assets.len(),
-            if assets.len() == 1 { "" } else { "s" }
-        ));
-    }
-    let mut edit = ContentEdit::new(label);
-    for row in &gone {
-        for file in project.files.files_of(row) {
-            edit.remove(file);
-        }
-    }
-    for asset in assets {
-        edit.remove(asset.clone());
-    }
-    Ok(UnusedDeletion {
-        edit,
-        rows: rows.to_vec(),
-        assets: assets.len(),
-    })
 }
 
 /// Whether the file at `path` is named, itself or through a folder holding it.

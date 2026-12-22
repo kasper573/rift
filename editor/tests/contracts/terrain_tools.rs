@@ -498,7 +498,7 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     assert_eq!(
         (
             nodes::modules(&support::scene(&editor, &area())).len(),
-            editor.toast.as_ref().map(|(said, _)| said.as_str())
+            editor.messages.newest().map(|told| told.text.as_str())
         ),
         (
             0,

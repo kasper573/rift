@@ -1,25 +1,25 @@
 use std::collections::BTreeSet;
 
 use editor::app::Editor;
-use editor::content_tree;
+use editor::lists::{self, EditorSection, LISTS, ListedThings};
 use editor::modal::ModalDialog;
 use editor::moves;
 use editor::project::MovedOutside;
 use editor::project::watch::FolderChange;
 use editor::rows::{self, UsageDecision};
-use editor::shell::dialogs;
-use editor::tabs::EditorTab;
+use editor::tabs::{EditorPage, page_in_front};
 use editor::tree::TreeRow;
-use editor::user::{TreeView, UserFolder};
-use editor::views::area::{nodes, pins};
-use engine::core::content::{FIXTURES_DIR, SETTINGS_FILE, parent_of, table_of};
+use editor::views::area::nodes;
+use engine::core::content::table_of;
 use engine::systems::area::AreaModule;
+use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use serde_json::json;
+use strum::VariantArray;
 use testkit::{Game, path, png};
-use ui::egui;
+use ui::egui::{self, Key, Modifiers, PointerButton};
 
-use crate::support::{self, Frames, area, click, key};
+use crate::support::{self, Window, area};
 
 /// A game with an orc living in the start, a pew blueprint and the plank prop it places, a note,
 /// and an icon kept in a folder of its own.
@@ -41,129 +41,125 @@ fn camp() -> Game {
         })
 }
 
-fn names(rows: &[(String, TreeRow)]) -> Vec<String> {
-    rows.iter()
-        .map(|(_, row)| {
-            let suffix = row
-                .suffix
-                .as_ref()
-                .map_or("", |(suffix, _)| suffix.as_str());
-            format!("{}{suffix}", row.name)
-        })
-        .collect()
+fn show_kind(editor: &mut Editor, table: &str) {
+    lists::show_list(editor, lists::list_of_kind(table).expect("a list"));
 }
 
-fn view(editor: &mut Editor) -> &mut TreeView {
-    let root = editor.project.as_ref().expect("a project").root.clone();
-    editor
-        .settings
-        .content_trees
-        .entry(UserFolder::folder_key(&root))
-        .or_default()
+/// Every thing the open list shows, those in its groups among them.
+fn everything(editor: &mut Editor) -> Vec<(String, TreeRow)> {
+    let top = lists::listed(editor, "");
+    let groups: Vec<String> = top
+        .iter()
+        .filter(|(_, row)| row.folder)
+        .map(|(path, _)| path.clone())
+        .collect();
+    let inside: Vec<_> = groups
+        .iter()
+        .flat_map(|group| lists::listed(editor, group))
+        .collect();
+    let loose = top.into_iter().filter(|(_, row)| !row.folder);
+    loose.chain(inside).collect()
+}
+
+fn names(rows: &[(String, TreeRow)]) -> Vec<&str> {
+    rows.iter().map(|(_, row)| row.name.as_str()).collect()
 }
 
 #[test]
-fn the_tree_lists_folders_then_files_by_name_a_bundle_as_one_file_counted_once() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-
-    let listed = names(&content_tree::listed(&editor, ""));
-
-    assert!(listed.contains(&"orc.npc".to_owned()), "{listed:?}");
-    assert!(listed.contains(&"pew.blueprint".to_owned()), "{listed:?}");
-    assert!(listed.contains(&"README.md".to_owned()), "{listed:?}");
-    assert!(
-        listed.iter().all(|name| !name.contains("scene")),
-        "{listed:?}"
-    );
-    assert!(
-        content_tree::listed(&editor, &path("blueprint", "pew")).is_empty(),
-        "a bundle's parts never show"
-    );
-
-    rows::new_folder(&mut editor, "").expect("a folder");
-    rows::rename(&mut editor, "folder", "zeta").expect("renamed");
-    editor.finish_busy();
-
-    let listed = content_tree::listed(&editor, "");
-
-    let folders: Vec<&str> = listed
-        .iter()
-        .take_while(|(_, row)| row.folder)
-        .map(|(path, _)| path.as_str())
-        .collect();
-    let mut sorted = folders.clone();
-    sorted.sort();
-    assert_eq!(folders, sorted);
-    for folder in [FIXTURES_DIR, "icons", "zeta"] {
-        assert!(folders.contains(&folder), "{folders:?}");
+fn every_kind_of_a_game_stands_in_exactly_one_list_and_every_section_has_lists() {
+    for kind in registry().file_types() {
+        let holding: Vec<&str> = LISTS
+            .iter()
+            .filter(|list| list.kinds().contains(&kind.table))
+            .map(|list| list.title)
+            .collect();
+        assert_eq!(holding.len(), 1, "{} stands in {holding:?}", kind.table);
     }
-    let files: Vec<String> = listed[folders.len()..]
-        .iter()
-        .map(|(path, _)| path.to_lowercase())
-        .collect();
-    let mut sorted = files.clone();
-    sorted.sort();
-    assert_eq!(files, sorted);
-    assert!(listed[folders.len()..].iter().all(|(_, row)| !row.folder));
+    let titles: BTreeSet<&str> = LISTS.iter().map(|list| list.title).collect();
+    assert_eq!(titles.len(), LISTS.len(), "no two lists go by one title");
+    for section in EditorSection::VARIANTS {
+        assert!(section.lists().next().is_some(), "{section:?}");
+    }
 
-    let kit = rows::new_folder(&mut editor, "").expect("a folder");
-    rows::move_into(&mut editor, &[path("blueprint", "pew")], &kit).expect("moved");
-    let inner = rows::new_folder(&mut editor, &kit).expect("a folder");
-    let cap = ["icons/cap.png".to_owned()];
-    rows::copy_into(&mut editor, &cap, &kit, "Copy".to_owned()).expect("copied");
-    rows::copy_into(&mut editor, &cap, &inner, "Copy".to_owned()).expect("copied");
-    support::files(&mut editor);
-
-    let top = content_tree::listed(&editor, "");
-    let (_, row) = top
-        .iter()
-        .find(|(path, _)| *path == kit)
-        .expect("the new folder");
-
-    assert_eq!(row.detail, "3");
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let index = support::files(&mut editor).index();
+    let content = index.content.values().flatten();
+    for path in content.chain(&index.media).chain(&index.notes) {
+        let page = table_of(path)
+            .and_then(lists::list_of_kind)
+            .is_some_and(|list| list.holds == ListedThings::Pages);
+        let holding = LISTS.iter().filter(|list| list.holds(&index, path)).count();
+        assert_eq!(holding, usize::from(!page), "{path}");
+    }
 }
 
 #[test]
-fn searching_or_showing_some_kinds_narrows_the_tree_to_them() {
+fn a_list_names_things_as_players_read_them_in_a_group_a_folder_once_they_lie_in_several() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-    editor.content_tree.search = "cap".to_owned();
+    let game = camp().npc("goblin", 8.0, json!([]));
+    let mut editor = support::open(game, &scratch);
+    show_kind(&mut editor, "npc");
 
-    let top = content_tree::listed(&editor, "");
-    let inside = content_tree::listed(&editor, "icons");
+    let shown = lists::listed(&mut editor, "");
+    let read = |editor: &Editor, path: &str| {
+        let npc = editor.read::<NpcDef>(path).expect("a project");
+        npc.expect("an npc").name.clone()
+    };
+    let (orc, goblin) = (path("npc", "orc"), path("npc", "goblin"));
+    let expected = [read(&editor, &goblin), read(&editor, &orc)];
+    assert_eq!(names(&shown), expected, "one folder needs no groups");
+    assert!(shown.iter().all(|(_, row)| !row.folder));
 
-    assert_eq!(names(&top), ["icons"]);
-    assert!(top[0].1.dim);
-    assert_eq!(names(&inside), ["cap.png"]);
-    assert!(!inside[0].1.dim);
-
-    editor.content_tree.search.clear();
-    let kinds: Vec<String> = editor
-        .shapes
-        .order
+    let camps = rows::new_folder(&mut editor, "").expect("a folder");
+    rows::move_into(&mut editor, std::slice::from_ref(&orc), &camps).expect("moved");
+    support::settled(&mut editor);
+    let shown = lists::listed(&mut editor, "");
+    let (_, group) = shown
         .iter()
-        .filter(|table| table.as_str() != "npc")
-        .cloned()
-        .chain(["media".to_owned(), "notes".to_owned()])
-        .collect();
-    view(&mut editor).hidden_kinds = kinds.into_iter().collect();
-
-    let kept = content_tree::listed(&editor, "");
-    assert!(kept.iter().any(|(path, _)| path == "icons"));
-    assert!(names(&kept).contains(&"orc.npc".to_owned()));
-    assert!(!names(&kept).contains(&"README.md".to_owned()));
-
-    view(&mut editor).hide_empty_folders = true;
-    let shown = content_tree::listed(&editor, "");
-    assert!(shown.iter().all(|(path, _)| path != "icons"));
-    assert!(
-        shown.iter().all(|(path, row)| row.folder
-            || path == SETTINGS_FILE
-            || table_of(path) == Some("npc")),
-        "{:?}",
-        names(&shown)
+        .find(|(path, _)| *path == camps)
+        .expect("a group for the folder");
+    assert!(group.folder);
+    assert_eq!(group.detail, "1");
+    assert_eq!(
+        names(&lists::listed(&mut editor, &camps)),
+        [expected[1].as_str()]
     );
+    assert_eq!(everything(&mut editor).len(), 2);
+}
+
+#[test]
+fn the_filter_finds_by_name_and_by_file_and_not_used_leaves_only_what_nothing_leads_to() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(
+        camp()
+            .npc("goblin", 8.0, json!([]))
+            .edit("npc", "goblin", |npc| {
+                npc["name"] = json!("Snarl");
+            }),
+        &scratch,
+    );
+    show_kind(&mut editor, "npc");
+
+    for (typed, found) in [("snar", 1), ("GOBLIN", 1), ("", 2), ("no such", 0)] {
+        editor.lists.filter = typed.to_owned();
+        assert_eq!(everything(&mut editor).len(), found, "{typed}");
+    }
+    let mut window = Window::new(1600.0);
+    editor.lists.filter = "barel".to_owned();
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.any(|text| text == "Nothing here is called 'barel'."));
+    window.click(&mut editor, "Search everything for it →");
+    assert_eq!(editor.search.text, "barel");
+
+    editor.lists.filter.clear();
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
+    window.click(&mut editor, "Not used");
+    assert_eq!(names(&everything(&mut editor)), ["Snarl"]);
+
+    show_kind(&mut editor, "quest");
+    let drawn = window.frame(&mut editor, Vec::new());
+    assert!(drawn.any(|text| text.starts_with("No quests yet. A quest asks")));
 }
 
 #[test]
@@ -201,9 +197,15 @@ fn a_missing_fixture_shows_where_it_belongs_and_making_it_writes_its_default() {
     let mut editor = support::reopen(&scratch);
 
     for fixture in &fixtures {
-        let listed = content_tree::listed(&editor, parent_of(fixture));
-        let (_, row) = listed
-            .iter()
+        let Some(list) = table_of(fixture).and_then(lists::list_of_kind) else {
+            panic!("{fixture} stands in no list");
+        };
+        if list.holds == ListedThings::Pages {
+            continue;
+        }
+        lists::show_list(&mut editor, list);
+        let (_, row) = everything(&mut editor)
+            .into_iter()
             .find(|(path, _)| path == fixture)
             .expect("a placeholder where the fixture belongs");
         assert!(row.dim, "{fixture}");
@@ -236,13 +238,13 @@ fn new_makes_the_type_at_once_numbered_past_a_taken_name_with_its_name_up_for_ty
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
 
-    content_tree::new_file(&mut editor, "icons", "npc");
-    content_tree::new_file(&mut editor, "icons", "npc");
+    lists::new_file(&mut editor, "icons", "npc");
+    lists::new_file(&mut editor, "icons", "npc");
 
     let made = "icons/npc (1).npc.json";
     assert!(support::files(&mut editor).contains("icons/npc.npc.json"));
     assert!(support::files(&mut editor).contains(made));
-    assert_eq!(editor.content_tree.tree.renaming(), Some(made));
+    assert_eq!(lists::renaming(&editor), Some(made));
     rows::rename(&mut editor, made, "frost_wolf").expect("named");
     let wolf = "icons/frost_wolf.npc.json";
     let named = support::files(&mut editor).json(wolf).expect("an npc");
@@ -252,7 +254,7 @@ fn new_makes_the_type_at_once_numbered_past_a_taken_name_with_its_name_up_for_ty
     assert!(!support::files(&mut editor).contains(made));
     assert!(support::files(&mut editor).contains("icons/npc.npc.json"));
 
-    content_tree::new_file(&mut editor, "icons", "skill");
+    lists::new_file(&mut editor, "icons", "skill");
     rows::rename(&mut editor, "icons/skill.skill.json", "lunge").expect("named");
     let files = support::files(&mut editor);
     assert!(files.contains("icons/lunge.skill.json"));
@@ -261,31 +263,19 @@ fn new_makes_the_type_at_once_numbered_past_a_taken_name_with_its_name_up_for_ty
 }
 
 #[test]
-fn a_file_may_share_its_name_with_a_file_of_another_kind_beside_it_but_not_of_its_own() {
+fn a_name_taken_by_a_thing_of_the_same_kind_stays_in_its_box_to_be_put_right() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
-    content_tree::new_file(&mut editor, "icons", "npc");
+    lists::new_file(&mut editor, "icons", "npc");
     rows::rename(&mut editor, "icons/npc.npc.json", "cap").expect("an npc beside cap.png");
     editor.finish_busy();
-    content_tree::new_file(&mut editor, "icons", "npc");
-    let mut frames = Frames::new(egui::vec2(300.0, 900.0));
-    let mut tree = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| content_tree::show(editor, ui))
-    };
-    tree(&mut editor, Vec::new());
-    tree(&mut editor, Vec::new());
+    lists::new_file(&mut editor, "icons", "npc");
+    let mut window = Window::new(1600.0);
+    window.frame(&mut editor, Vec::new());
 
-    for events in [
-        key(egui::Key::A, egui::Modifiers::COMMAND),
-        vec![
-            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-            egui::Event::Text("cap".to_owned()),
-        ],
-        key(egui::Key::Enter, egui::Modifiers::NONE),
-        Vec::new(),
-    ] {
-        tree(&mut editor, events);
-    }
+    window.press(&mut editor, Key::A, Modifiers::COMMAND);
+    window.type_text(&mut editor, "cap");
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
 
     let files = support::files(&mut editor);
     assert!(files.contains("icons/cap.npc.json"));
@@ -293,12 +283,12 @@ fn a_file_may_share_its_name_with_a_file_of_another_kind_beside_it_but_not_of_it
         files.contains("icons/npc.npc.json"),
         "the second npc keeps its name"
     );
-    assert_eq!(
-        editor.content_tree.tree.renaming(),
-        Some("icons/npc.npc.json"),
-        "the refused name stays in its edit box to be put right"
+    assert_eq!(lists::renaming(&editor), Some("icons/npc.npc.json"));
+    assert!(
+        window
+            .frame(&mut editor, Vec::new())
+            .any(|text| text == "cap")
     );
-    assert!(tree(&mut editor, Vec::new()).any(|text| text == "cap"));
 }
 
 #[test]
@@ -472,40 +462,6 @@ fn deleting_refuses_to_take_entries_from_a_file_changed_on_disk_since_it_was_rea
 }
 
 #[test]
-fn new_of_any_type_is_typed_for_walked_to_by_arrows_and_made_by_enter() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-    for (typed, downs, made) in [
-        ("test_char", 0, "test_character"),
-        ("babble", 1, "babble_bank"),
-    ] {
-        let before = support::files(&mut editor).paths_of(made).len();
-        let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
-        content_tree::new_of_type_dialog(&mut editor, String::new());
-        let mut presses = vec![Vec::new(), vec![egui::Event::Text(typed.to_owned())]];
-        presses
-            .extend((0..downs).map(|_| support::key(egui::Key::ArrowDown, egui::Modifiers::NONE)));
-        presses.push(support::key(egui::Key::Enter, egui::Modifiers::NONE));
-
-        for events in presses {
-            frames.run(events, |ui| dialogs::show(&mut editor, ui.ctx()));
-        }
-
-        let after = support::files(&mut editor).paths_of(made).len();
-        assert_eq!(
-            after,
-            before + 1,
-            "{typed}: {:?}",
-            support::files(&mut editor)
-                .paths()
-                .filter(|p| !p.starts_with("fixtures"))
-                .collect::<Vec<_>>()
-        );
-        assert!(editor.dialogs.is_empty(), "{typed}");
-    }
-}
-
-#[test]
 fn a_file_moved_on_disk_breaks_what_names_it_until_it_is_pointed_there_in_one_step() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
@@ -530,7 +486,8 @@ fn a_file_moved_on_disk_breaks_what_names_it_until_it_is_pointed_there_in_one_st
             references: 1
         }]
     );
-    let shown = content_tree::listed(&editor, "");
+    lists::show_list(&mut editor, lists::list_of_kind("area").expect("a list"));
+    let shown = lists::listed(&mut editor, "");
     let (_, start) = shown
         .iter()
         .find(|(path, _)| *path == area())
@@ -598,252 +555,246 @@ fn a_folder_moved_on_disk_is_followed_file_by_file_and_said_to_be_a_folder() {
 }
 
 #[test]
-fn a_click_anywhere_on_a_folder_row_opens_or_closes_it_once() {
+fn a_click_on_a_group_folds_it_and_another_unfolds_it() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-    let mut frames = Frames::new(egui::vec2(TREE_WIDTH, 600.0));
-    let name = frames
-        .run(Vec::new(), |ui| content_tree::show(&mut editor, ui))
-        .rect("icons")
-        .expect("the icons folder is drawn");
+    let mut editor = support::open(camp().npc("goblin", 8.0, json!([])), &scratch);
+    let mut window = Window::new(1600.0);
+    show_kind(&mut editor, "npc");
+    let orc = path("npc", "orc");
+    let named = everything(&mut editor);
+    let name = &named
+        .iter()
+        .find(|(id, _)| *id == orc)
+        .expect("the orc")
+        .1
+        .name;
+    let camps = rows::new_folder(&mut editor, "").expect("a folder");
+    rows::move_into(&mut editor, std::slice::from_ref(&orc), &camps).expect("moved");
+    support::settled(&mut editor);
+    let groups = lists::listed(&mut editor, "");
+    let group = &groups
+        .iter()
+        .find(|(id, _)| *id == camps)
+        .expect("a group")
+        .1
+        .name;
+    let shows_orc = |drawn: &support::Drawn| drawn.seen(name).is_some();
+    assert!(shows_orc(&window.frame(&mut editor, Vec::new())));
 
-    for x in [2.0, TREE_WIDTH / 2.0, ROW_END - 2.0] {
-        let was_open = view(&mut editor).open.contains("icons");
-        for events in click(egui::pos2(x, name.center().y)) {
-            frames.run(events, |ui| content_tree::show(&mut editor, ui));
-        }
-        assert_ne!(
-            view(&mut editor).open.contains("icons"),
-            was_open,
-            "a click at x {x} toggles the folder once"
-        );
-    }
+    assert!(!shows_orc(&window.click(&mut editor, group)));
+    assert!(shows_orc(&window.click(&mut editor, group)));
 }
 
 #[test]
-fn a_file_of_any_kind_opens_its_types_table_from_its_menu() {
+fn the_keys_of_a_list_make_copy_and_move_what_is_marked_and_table_shows_it_side_by_side() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
-    let mut frames = Frames::new(egui::vec2(TREE_WIDTH, 600.0));
-    frames.run(Vec::new(), |ui| content_tree::show(&mut editor, ui));
-    for (row, table) in [("orc.npc", "npc"), ("plank.prop", "prop")] {
-        editor.open_tabs.clear();
-        let at = frames
-            .run(Vec::new(), |ui| content_tree::show(&mut editor, ui))
-            .at(row);
-        let press = |pressed| egui::Event::PointerButton {
-            pos: at,
-            button: egui::PointerButton::Secondary,
-            pressed,
-            modifiers: egui::Modifiers::NONE,
-        };
-        for events in [
-            vec![egui::Event::PointerMoved(at)],
-            vec![press(true)],
-            vec![press(false)],
-        ] {
-            frames.run(events, |ui| content_tree::show(&mut editor, ui));
-        }
-        let item = frames
-            .run(Vec::new(), |ui| content_tree::show(&mut editor, ui))
-            .at(&format!("Open the {table} table"));
+    let mut window = Window::new(1600.0);
+    show_kind(&mut editor, "npc");
+    let orc = everything(&mut editor)[0].1.name.clone();
+    let count = |editor: &mut Editor| support::files(editor).paths_of("npc").len();
 
-        for events in click(item) {
-            frames.run(events, |ui| content_tree::show(&mut editor, ui));
-        }
-
-        assert!(
-            editor.open_tabs.iter().any(|(tab, _)| *tab
-                == EditorTab::Spreadsheet {
-                    table: table.to_owned()
-                }),
-            "{row}'s menu opens the {table} table"
-        );
-    }
-}
-
-#[test]
-fn a_tree_taller_than_its_panel_still_has_empty_space_below_its_rows_for_its_menu() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-    view(&mut editor).open.insert("icons".to_owned());
-    let height = 120.0;
-    let mut frames = Frames::new(egui::vec2(TREE_WIDTH, height));
-    frames.run(Vec::new(), |ui| content_tree::show(&mut editor, ui));
-    let middle = egui::pos2(TREE_WIDTH / 2.0, height / 2.0);
-    for _ in 0..10 {
-        let wheel = vec![
-            egui::Event::PointerMoved(middle),
-            egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, -400.0),
-                modifiers: egui::Modifiers::NONE,
-                phase: egui::TouchPhase::Move,
-            },
-        ];
-        frames.run(wheel, |ui| content_tree::show(&mut editor, ui));
-    }
-
-    let bottom = egui::pos2(TREE_WIDTH / 2.0, height - 4.0);
-    let press = |pressed| egui::Event::PointerButton {
-        pos: bottom,
-        button: egui::PointerButton::Secondary,
-        pressed,
-        modifiers: egui::Modifiers::NONE,
-    };
-    for events in [
-        vec![egui::Event::PointerMoved(bottom)],
-        vec![press(true)],
-        vec![press(false)],
-    ] {
-        frames.run(events, |ui| content_tree::show(&mut editor, ui));
-    }
-
-    let menu = frames.run(Vec::new(), |ui| content_tree::show(&mut editor, ui));
-    assert!(menu.any(|text| text == "Close all"), "{menu:?}");
-}
-
-#[test]
-fn a_row_named_in_its_edit_box_shows_the_box_then_scrolls_to_wherever_its_new_name_sorts_it() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = (0..10).fold(camp(), |game, n| {
-        game.asset(&format!("icons/f{n}/cap.png"), png(16, 16))
-    });
-    let mut editor = support::open(game, &scratch);
-    let height = 160.0;
-    let mut frames = Frames::new(egui::vec2(TREE_WIDTH, height));
-    let made = rows::new_folder(&mut editor, "icons").expect("a new folder");
-    content_tree::begin_rename(&mut editor, &made);
-    let settle = |editor: &mut Editor, frames: &mut Frames| {
-        editor.finish_busy();
-        (0..20)
-            .map(|_| frames.run(Vec::new(), |ui| content_tree::show(editor, ui)))
-            .last()
-            .expect("a frame")
-    };
-    let opened = settle(&mut editor, &mut frames);
-    let field = opened
-        .rect("folder")
-        .expect("the new folder's edit box drawn");
-    assert!(
-        field.min.y >= 0.0 && field.max.y <= height,
-        "{field:?} {opened:?}"
+    window.click(&mut editor, &orc);
+    window.press(&mut editor, Key::D, Modifiers::COMMAND);
+    assert_eq!(count(&mut editor), 2, "Ctrl D duplicates");
+    window.press(&mut editor, Key::N, Modifiers::COMMAND);
+    assert_eq!(
+        count(&mut editor),
+        3,
+        "Ctrl N makes one of the open list's kind"
     );
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
 
-    for events in [
-        key(egui::Key::A, egui::Modifiers::COMMAND),
-        vec![
-            egui::Event::ModifiersChanged(egui::Modifiers::NONE),
-            egui::Event::Text("a".to_owned()),
-        ],
-        key(egui::Key::Enter, egui::Modifiers::NONE),
-    ] {
-        frames.run(events, |ui| content_tree::show(&mut editor, ui));
-    }
+    window.click(&mut editor, &orc);
+    window.press(&mut editor, Key::Delete, Modifiers::NONE);
+    assert!(matches!(editor.dialogs.pop(), Some(ModalDialog::Delete(_))));
 
-    let drawn = settle(&mut editor, &mut frames);
-    let row = drawn.rect("a").expect("the renamed folder drawn");
-    assert!(row.min.y >= 0.0 && row.max.y <= height, "{row:?} {drawn:?}");
+    window.click(&mut editor, "Table");
+    assert_eq!(
+        page_in_front(&editor),
+        Some(EditorPage::Spreadsheet {
+            table: "npc".to_owned()
+        })
+    );
 }
 
 #[test]
-fn a_tree_that_shrinks_shows_its_first_rows_however_far_down_it_was_scrolled() {
+fn the_keys_walk_the_window_to_the_list_and_open_a_thing_from_it() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = (0..10).fold(camp(), |game, n| {
-        game.asset(&format!("icons/f{n}/cap.png"), png(16, 16))
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1600.0);
+    show_kind(&mut editor, "npc");
+    window.frame(&mut editor, Vec::new());
+
+    for _ in ["the top bar", "the rail", "the list"] {
+        window.press(&mut editor, Key::F10, Modifiers::NONE);
+    }
+    window.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
+
+    let shown = page_in_front(&editor).and_then(|page| page.file());
+    assert_eq!(shown, Some(path("npc", "orc")));
+
+    for _ in [
+        "the page",
+        "its preview",
+        "the top bar",
+        "the rail",
+        "the list",
+    ] {
+        window.press(&mut editor, Key::F10, Modifiers::NONE);
+    }
+    window.press(&mut editor, Key::F10, Modifiers::SHIFT);
+    for _ in ["Open in a new tab", "Rename"] {
+        window.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
+    }
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        lists::renaming(&editor),
+        Some(path("npc", "orc").as_str()),
+        "the arrows walk the menu of what is marked, and stay in it"
+    );
+}
+
+#[test]
+fn a_section_opens_the_list_last_open_in_it_and_a_press_on_the_lit_one_folds_the_panel_away() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1600.0);
+    let filters = |drawn: &support::Drawn| drawn.any(|text| text == "Filter…");
+
+    window.click(&mut editor, "Abilities");
+    show_kind(&mut editor, "class");
+    window.click(&mut editor, "Story");
+    assert_eq!(lists::open_list(&editor).title, "Quests");
+    let drawn = window.click(&mut editor, "Abilities");
+    assert_eq!(lists::open_list(&editor).title, "Classes");
+    assert!(filters(&drawn));
+
+    assert!(!filters(&window.click(&mut editor, "Abilities")));
+    assert!(filters(&window.click(&mut editor, "Abilities")));
+}
+
+#[test]
+fn in_a_narrow_window_the_list_stands_over_the_page_until_a_thing_is_picked() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1000.0);
+    let filters = |drawn: &support::Drawn| drawn.any(|text| text == "Filter…");
+    assert!(!filters(&window.frame(&mut editor, Vec::new())));
+
+    assert!(filters(&window.click(&mut editor, "Creatures")));
+    let orc = everything(&mut editor)[0].1.name.clone();
+    let drawn = window.click(&mut editor, &orc);
+
+    assert!(!filters(&drawn));
+    assert_eq!(
+        page_in_front(&editor).and_then(|page| page.file()),
+        Some(path("npc", "orc"))
+    );
+}
+
+#[test]
+fn an_areas_things_stand_where_the_list_does_while_its_page_is_in_front() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1600.0);
+
+    editor.open_path(&area());
+    window.frame(&mut editor, Vec::new());
+    assert!(editor.lists.shows_scene());
+    assert_eq!(editor.lists.section(), EditorSection::World);
+
+    window.click(&mut editor, "World");
+    assert!(!editor.lists.shows_scene(), "World brings the lists back");
+    assert_eq!(lists::open_list(&editor).title, "Areas");
+
+    lists::show_scene(&mut editor);
+    assert!(editor.lists.shows_scene());
+    editor.open_path(&path("npc", "orc"));
+    assert!(!editor.lists.shows_scene(), "another page has no scene");
+    editor.go_back();
+    assert!(editor.lists.shows_scene());
+}
+
+#[test]
+fn a_new_things_name_box_is_scrolled_into_view_and_so_is_where_its_name_sorts_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = (0..60).fold(camp(), |game, n| {
+        game.npc(&format!("m{n:02}"), 5.0, json!([]))
     });
     let mut editor = support::open(game, &scratch);
-    let rows_closed = content_tree::listed(&editor, "").len() as f32;
-    let height = (rows_closed + 12.0) * 31.0;
-    for search in [true, false] {
-        editor.content_tree.search.clear();
-        view(&mut editor).open.insert("icons".to_owned());
-        let mut frames = Frames::new(egui::vec2(TREE_WIDTH, height));
-        frames.run(Vec::new(), |ui| content_tree::show(&mut editor, ui));
-        let middle = egui::pos2(TREE_WIDTH / 2.0, height / 2.0);
-        for _ in 0..10 {
-            let wheel = vec![
-                egui::Event::PointerMoved(middle),
-                egui::Event::MouseWheel {
-                    unit: egui::MouseWheelUnit::Point,
-                    delta: egui::vec2(0.0, -400.0),
-                    modifiers: egui::Modifiers::NONE,
-                    phase: egui::TouchPhase::Move,
-                },
-            ];
-            frames.run(wheel, |ui| content_tree::show(&mut editor, ui));
-        }
-        for _ in 0..20 {
-            frames.run(Vec::new(), |ui| content_tree::show(&mut editor, ui));
-        }
+    let mut window = Window::new(1600.0);
+    show_kind(&mut editor, "npc");
+    window.frame(&mut editor, Vec::new());
 
-        if search {
-            editor.content_tree.search = "f9".to_owned();
-        } else {
-            editor
-                .content_tree
-                .tree
-                .set_open(vec!["icons".to_owned()], false);
-            view(&mut editor).open.clear();
-        }
-        let drawn = (0..20)
-            .map(|_| frames.run(Vec::new(), |ui| content_tree::show(&mut editor, ui)))
+    for (typed, name) in [("zebra", "Zebra"), ("aardvark", "Aardvark")] {
+        window.press(&mut editor, Key::N, Modifiers::COMMAND);
+        window.press(&mut editor, Key::A, Modifiers::COMMAND);
+        let box_drawn = window.type_text(&mut editor, typed);
+        assert!(box_drawn.seen(typed).is_some(), "{typed}: {box_drawn:?}");
+        window.press(&mut editor, Key::Enter, Modifiers::NONE);
+        support::settled(&mut editor);
+        let drawn = (0..10)
+            .map(|_| window.frame(&mut editor, Vec::new()))
             .last()
             .expect("a frame");
-
-        let first = content_tree::listed(&editor, "")[0].1.name.clone();
-        let row = drawn.rect(&first).unwrap_or_else(|| {
-            panic!(
-                "search {search}: {first} not drawn {:?}",
-                drawn
-                    .0
-                    .iter()
-                    .filter(|(t, _)| t.len() > 1)
-                    .map(|(t, r)| (t, r.min.y))
-                    .collect::<Vec<_>>()
-            )
-        });
-        assert!(
-            row.min.y >= 0.0 && row.max.y <= height,
-            "search {search}: {row:?} {drawn:?}"
-        );
+        assert!(drawn.seen(name).is_some(), "{name}: {drawn:?}");
     }
 }
 
-const TREE_WIDTH: f32 = 320.0;
-/// Where the panel's margin starts, past the right end of every row.
-const ROW_END: f32 = TREE_WIDTH - 8.0;
+#[test]
+fn a_list_narrowed_shows_its_first_rows_however_far_down_it_was_scrolled() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = (0..60).fold(camp(), |game, n| {
+        game.npc(&format!("m{n:02}"), 5.0, json!([]))
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut window = Window::new(1600.0);
+    show_kind(&mut editor, "npc");
+    let first = everything(&mut editor)[0].1.name.clone();
+    let over = window.frame(&mut editor, Vec::new()).leftmost(&first);
+    for _ in 0..10 {
+        let wheel = egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -400.0),
+            modifiers: Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+        };
+        window.frame(&mut editor, vec![egui::Event::PointerMoved(over), wheel]);
+    }
+
+    editor.lists.filter = "orc".to_owned();
+    let drawn = (0..10)
+        .map(|_| window.frame(&mut editor, Vec::new()))
+        .last()
+        .expect("a frame");
+
+    let found = everything(&mut editor)[0].1.name.clone();
+    assert!(drawn.seen(&found).is_some(), "{found}: {drawn:?}");
+}
 
 #[test]
-fn an_arrival_is_called_by_its_files_name_not_its_path() {
+fn the_menu_of_a_thing_and_of_the_space_below_the_rows_open_on_a_right_click() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let warp = json!({
-        "runs_on": "object",
-        "variables": { "to": { "type": "place" } },
-        "nodes": {
-            "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
-            "warp": { "type": "warp", "to": { "var": "to" } }
-        }
-    });
-    let door = json!([{
-        "type": "object",
-        "name": "door",
-        "shape": { "type": "rect", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 },
-        "scripts": [{
-            "script": path("script", "warp"),
-            "values": { "to": { "area": area(), "x": 1.0, "y": 1.0 } }
-        }]
-    }]);
-    let game =
-        support::game()
-            .row("script", "warp", warp)
-            .area("hall", &testkit::Map::open(4, 4), door);
-    let editor = support::open(game, &scratch);
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1600.0);
+    show_kind(&mut editor, "npc");
+    let orc = everything(&mut editor)[0].1.name.clone();
 
-    let names: Vec<(String, Option<String>)> = pins::arrivals(&editor, &area())
-        .iter()
-        .filter(|arrival| !arrival.initial_spawn)
-        .map(|arrival| arrival.names(&editor))
-        .collect();
-    assert_eq!(names, [("hall".to_owned(), Some("door".to_owned()))]);
+    let menu = window.click_with(&mut editor, &orc, PointerButton::Secondary);
+    for entry in [
+        "Open in a new tab",
+        "Rename",
+        "Move to a group…",
+        "Show file",
+        "Delete…",
+    ] {
+        assert!(menu.any(|text| text == entry), "{entry}: {menu:?}");
+    }
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
+
+    let below = window.frame(&mut editor, Vec::new()).leftmost(&orc) + egui::vec2(0.0, 200.0);
+    let menu = window.click_at(&mut editor, below, PointerButton::Secondary);
+    assert!(menu.any(|text| text == "New group"), "{menu:?}");
 }

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use ui::egui;
 
-use editor::app::{Editor, LeftTab};
+use editor::app::Editor;
 use editor::busy::Progress;
 use editor::doc::SceneEdit;
 use editor::modal::{DeleteDialog, ModalDialog};
@@ -130,7 +130,6 @@ pub fn area_frames(
     bundle: &str,
     events: Vec<egui::Event>,
 ) -> Drawn {
-    editor.left_tab = LeftTab::Scene;
     let mut drawn = frames.run(events, |ui| scene_and_stage(editor, ui, bundle));
     let key = editor::views::area::view_key(bundle);
     while editor.views.area.view(&key).making_doc() {
@@ -346,6 +345,17 @@ impl Drawn {
             .unwrap_or_else(|| panic!("{text} is drawn: {self:?}"))
     }
 
+    /// The middle of the leftmost place `text` is drawn in view.
+    pub fn leftmost(&self, text: &str) -> egui::Pos2 {
+        self.0
+            .iter()
+            .zip(&self.1)
+            .filter(|((drawn, rect), clip)| drawn == text && clip.contains(rect.center()))
+            .map(|((_, rect), _)| rect.center())
+            .min_by(|a, b| a.x.total_cmp(&b.x))
+            .unwrap_or_else(|| panic!("{text} is in view: {self:?}"))
+    }
+
     pub fn any(&self, holds: impl Fn(&str) -> bool) -> bool {
         self.0.iter().any(|(text, _)| holds(text))
     }
@@ -392,6 +402,76 @@ fn texts_of(shape: &egui::Shape, texts: &mut Vec<(String, egui::Rect)>) {
             }
         }
         _ => {}
+    }
+}
+
+/// The editor's whole window drawn frame after frame, worked by what it shows.
+pub struct Window(Frames);
+
+impl Window {
+    pub fn new(width: f32) -> Window {
+        Window(Frames::new(egui::vec2(width, 900.0)))
+    }
+
+    /// Draws a frame with `events`, then as many more as things take to settle.
+    pub fn frame(&mut self, editor: &mut Editor, events: Vec<egui::Event>) -> Drawn {
+        let mut drawn = self.pass(editor, events);
+        editor.finish_busy();
+        for _ in 0..3 {
+            drawn = self.pass(editor, Vec::new());
+        }
+        drawn
+    }
+
+    fn pass(&mut self, editor: &mut Editor, events: Vec<egui::Event>) -> Drawn {
+        self.0.run(events, |ui| {
+            editor::shown::begin(ui.ctx(), false, Vec::new());
+            editor::shell::show(editor, ui.ctx());
+        })
+    }
+
+    pub fn press(&mut self, editor: &mut Editor, pressed: egui::Key, held: egui::Modifiers) {
+        self.frame(editor, key(pressed, held));
+        self.frame(
+            editor,
+            vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
+        );
+    }
+
+    pub fn type_text(&mut self, editor: &mut Editor, text: &str) -> Drawn {
+        self.frame(editor, vec![egui::Event::Text(text.to_owned())])
+    }
+
+    /// Clicks `text` where it shows leftmost, as a row of the list panel does beside its page.
+    pub fn click(&mut self, editor: &mut Editor, text: &str) -> Drawn {
+        self.click_with(editor, text, egui::PointerButton::Primary)
+    }
+
+    pub fn click_with(
+        &mut self,
+        editor: &mut Editor,
+        text: &str,
+        button: egui::PointerButton,
+    ) -> Drawn {
+        let at = self.frame(editor, Vec::new()).leftmost(text);
+        self.click_at(editor, at, button)
+    }
+
+    pub fn click_at(
+        &mut self,
+        editor: &mut Editor,
+        at: egui::Pos2,
+        button: egui::PointerButton,
+    ) -> Drawn {
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        self.frame(editor, vec![egui::Event::PointerMoved(at)]);
+        self.frame(editor, vec![press(true)]);
+        self.frame(editor, vec![press(false)])
     }
 }
 

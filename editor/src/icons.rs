@@ -63,6 +63,8 @@ use crate::thumbs::{self, Thumbnails};
 /// The largest picture, in pixels each way, that still reads as an icon; a bigger one leaves its
 /// file to its kind's icon.
 const PREVIEW_MAX: f32 = 64.0;
+/// The largest a picture is, in pixels a side, to be shown whole on a card.
+const CARD_PICTURE_MAX: f32 = 512.0;
 
 /// How many pictures a list decodes in one frame, so opening a long list never stalls a frame.
 pub(crate) const DECODES_PER_FRAME: u32 = 4;
@@ -99,7 +101,7 @@ pub enum IconTone {
 }
 
 impl KindIcon {
-    const fn plain(glyph: &'static str) -> KindIcon {
+    pub(crate) const fn plain(glyph: &'static str) -> KindIcon {
         KindIcon {
             icon: Icon::regular(glyph),
             badge: None,
@@ -344,11 +346,14 @@ pub(crate) fn of_file(index: &FolderIndex, path: &str) -> KindIcon {
 
 /// The icon of a media file, by its kind.
 pub(crate) fn of_media(path: &str) -> KindIcon {
-    match AssetKind::of(path) {
-        Some(AssetKind::Image) => IMAGE,
-        Some(AssetKind::Audio) => KindIcon::plain(phosphor::FILE_AUDIO),
-        Some(AssetKind::Model) => KindIcon::plain(phosphor::DIAMOND).unpictured(),
-        None => FILE,
+    AssetKind::of(path).map_or(FILE, of_media_kind)
+}
+
+pub(crate) fn of_media_kind(kind: AssetKind) -> KindIcon {
+    match kind {
+        AssetKind::Image => IMAGE,
+        AssetKind::Audio => KindIcon::plain(phosphor::FILE_AUDIO),
+        AssetKind::Model => KindIcon::plain(phosphor::DIAMOND).unpictured(),
     }
 }
 
@@ -442,6 +447,44 @@ pub fn preview(
         return None;
     }
     shown(ctx, thumbnails, files, &picture, budget).filter(|preview| preview.small())
+}
+
+/// The picture of the file at `path` as a list shows it: whole where it is small enough to be, or
+/// where the list shows pictures `large`, and otherwise cut down to an icon.
+pub(crate) fn listed(
+    ctx: &egui::Context,
+    thumbnails: &mut Thumbnails,
+    project: &Project,
+    path: &str,
+    large: bool,
+    budget: &mut u32,
+) -> Option<PictureTexture> {
+    let files = &project.files;
+    let picture = picture_of(project, path)?;
+    let most = if large { CARD_PICTURE_MAX } else { PREVIEW_MAX };
+    let whole = thumbnails
+        .dimensions(files, &picture.path)
+        .is_some_and(|[w, h]| w as f32 <= most && h as f32 <= most);
+    if whole {
+        return shown(ctx, thumbnails, files, &picture, budget);
+    }
+    let icon = thumbnails.icon(ctx, files, &picture.path, budget)?;
+    Some(PictureTexture {
+        texture: icon.texture.id(),
+        uv: thumbs::FULL_UV,
+        size: icon.texture.size_vec2(),
+    })
+}
+
+pub(crate) fn has_pictures(table: &str) -> bool {
+    [
+        ItemDef::TABLE,
+        SkillDef::TABLE,
+        AttentionDef::TABLE,
+        InterfaceIconDef::TABLE,
+        CursorDef::TABLE,
+    ]
+    .contains(&table)
 }
 
 /// What stands for the file at `path` in a list: its preview, or else its kind's icon.

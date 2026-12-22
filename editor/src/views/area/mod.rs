@@ -48,6 +48,7 @@ use std::time::Instant;
 use ui::controls;
 use ui::egui;
 use ui::face;
+use ui::sheet::{self, Tab, TabSize};
 
 use ui::theme;
 use ui::words;
@@ -95,13 +96,12 @@ use self::render_sync::StagePick;
 use self::spawner::PreviewPlace;
 use self::status::status_bar;
 use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports};
-use crate::app::{BottomTab, Editor, LeftTab};
+use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::keymap::EditorKey;
-use crate::play;
 use crate::project::{AreaCameraState, Project, RowSelection};
 use crate::shown;
-use crate::tabs::{EditorTab, file_title};
+use crate::tabs::{EditorPage, file_title};
 use crate::views::ViewMap;
 use crate::widgets;
 
@@ -122,6 +122,7 @@ pub struct AreaViews {
     pub active: Option<String>,
     /// The hour every area view is shown at.
     pub day: DayPreview,
+    pub under: StagePart,
 }
 
 /// What the sky a view is shown under makes of each module of its scene that follows the sky,
@@ -451,31 +452,75 @@ impl AreaViews {
 }
 
 /// The tab of an area or a blueprint: the stage with the sky strip over it, and the inspector.
-/// Its scene graph is the left panel's.
+/// Its scene graph is the list panel's.
 pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let view_key = view_key(bundle);
     editor.views.area.ensure_view(bundle);
-    if editor.left_tab != LeftTab::Scene {
+    if !editor.lists.shows_scene() {
         panel::unshown(editor, &view_key);
     }
     ui::panel::inspector(ui, editor, "area", |editor, ui| {
         inspect::sidebar(editor, ui, &view_key)
     });
+    under_stage(editor, ui, &view_key);
     show_canvas(editor, ui, &view_key);
-    play::banner(editor, ui);
 }
 
-/// The scene graph of the bundle at `bundle`, in the left panel.
+/// What stands under the stage of an area or a blueprint: what may be laid on it, or what is
+/// heard where the designer listens.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StagePart {
+    #[default]
+    Catalogue,
+    Listening,
+}
+
+const UNDER_STAGE: f32 = 248.0;
+
+fn under_stage(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
+    let mut parts = vec![Tab::new(StagePart::Catalogue, "Catalogue")];
+    if editor.views.sound.listening.is_some() {
+        parts.push(Tab::new(StagePart::Listening, "Listen"));
+    } else {
+        editor.views.area.under = StagePart::Catalogue;
+    }
+    let under = egui::Panel::bottom("under-stage")
+        .exact_size(UNDER_STAGE)
+        .show_separator_line(false)
+        .frame(egui::Frame::NONE)
+        .show(ui, |ui| {
+            if parts.len() > 1 {
+                let width = ui.available_width();
+                sheet::tabs(
+                    ui,
+                    TabSize::Sub,
+                    &parts,
+                    &mut editor.views.area.under,
+                    width,
+                );
+            }
+            ui::panel::rest(ui, |ui| {
+                egui::Frame::new()
+                    .inner_margin(ui::panel::PADDING)
+                    .show(ui, |ui| {
+                        ui.set_min_height(ui.available_height());
+                        match editor.views.area.under {
+                            StagePart::Catalogue => shelves(editor, ui, view_key),
+                            StagePart::Listening => super::sound::panel(editor, ui),
+                        }
+                    });
+            });
+        });
+    ui::panel::divide(ui, under.response.rect, ui::panel::Edge::Top);
+}
+
 pub fn left(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     editor.views.area.ensure_view(bundle);
     panel::show(editor, ui, &view_key(bundle));
 }
 
-pub fn bottom(editor: &mut Editor, ui: &mut Ui, view_key: &str, tab: BottomTab) {
-    if tab == BottomTab::Listen {
-        super::sound::panel(editor, ui);
-        return;
-    }
+fn shelves(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     if editor
         .project
         .as_ref()
@@ -487,9 +532,7 @@ pub fn bottom(editor: &mut Editor, ui: &mut Ui, view_key: &str, tab: BottomTab) 
     let Some(snapshot) = AreaSnapshot::for_view(editor, view_key) else {
         return;
     };
-    if tab == BottomTab::Catalogue {
-        catalogue::show(editor, ui, view_key, &snapshot);
-    }
+    catalogue::show(editor, ui, view_key, &snapshot);
 }
 
 fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
@@ -512,7 +555,7 @@ fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             .as_ref()
             .is_some_and(|project| project.content.is_some());
         let said = if loads {
-            "This bundle doesn't load; Output says why."
+            "This doesn't load; Problems says why."
         } else {
             "The folder does not load; the view waits for it."
         };
@@ -2637,7 +2680,7 @@ pub(crate) fn open_area_at(
     at: Option<Pos<Meters>>,
     part: Option<String>,
 ) {
-    editor.open_tab(EditorTab::Area {
+    editor.open_page(EditorPage::Area {
         key: area.to_owned(),
     });
     let view = editor.views.area.ensure_view(area);
@@ -2654,7 +2697,7 @@ pub(crate) fn open_area_at(
     }
 }
 
-/// Drops the selected nodes a change on disk took away; answers what was dropped, said for a toast.
+/// Drops the selected nodes a change on disk took away; answers what was dropped, as the line says it.
 pub fn drop_gone(editor: &mut Editor) -> Option<String> {
     let bundle = editor.selection.keys.first()?.clone();
     if !matches!(
@@ -2689,7 +2732,7 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
         AreaAction::Delete => select::delete_selection(editor, frame),
         AreaAction::OpenBlueprint(key) => {
             editor.select(RowSelection::row(BlueprintDef::TABLE, &key));
-            editor.open_tab(EditorTab::Blueprint { key });
+            editor.open_page(EditorPage::Blueprint { key });
         }
         AreaAction::MakeBlueprint => blueprint::make_blueprint_from_selection(editor, frame),
         AreaAction::GoTo(area, at) => open_area_at(editor, &area, Some(at), None),

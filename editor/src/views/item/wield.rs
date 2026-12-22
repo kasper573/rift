@@ -408,7 +408,7 @@ fn set_wield_as(
         .reader()
         .and_then(|reader| reader.id_of::<StanceDef>(stance))
     else {
-        editor.toast(format!("{stance} is not a stance"));
+        editor.warn(format!("{stance} is not a stance"));
         return false;
     };
     editor.change(edit, key, |item: &mut ItemDef| {

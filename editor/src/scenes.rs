@@ -16,19 +16,20 @@ use engine::systems::item::ItemDef;
 use serde::{Deserialize, Serialize};
 use strum::VariantNames;
 
-use crate::app::{BottomTab, Editor};
+use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
+use crate::lists::{self, EditorSection, LISTS};
 use crate::modal::ModalDialog;
 use crate::project::RowSelection;
-use crate::tabs::EditorTab;
+use crate::tabs::{EditorPage, page_in_front};
 use crate::user::SheetFilter;
+use crate::views::area::StagePart;
 use crate::views::area::resize::ResizeDialog;
 use crate::views::area::{self as area_view, blueprint};
 use crate::views::character::CharacterSection;
 use crate::views::class;
 use crate::views::item::{self, ItemPage};
-use crate::views::model;
-use crate::views::script::{ScriptRow, session::PendingScriptAction};
+use crate::views::script::{ScriptPart, ScriptRow, session::PendingScriptAction};
 use crate::views::skeleton::preview::PreviewPlays;
 use crate::views::skeleton::{self, SkeletonPage};
 use crate::{import, rows};
@@ -111,8 +112,12 @@ pub enum SceneStep {
         output: String,
         to: String,
     },
-    Bottom(BottomTab),
-    Model(ModelStep),
+    /// Shows this under the canvas of a script.
+    ScriptPart(ScriptPart),
+    /// Shows this under the stage of an area or a blueprint.
+    StagePart(StagePart),
+    /// Opens the body at this path.
+    Model(String),
     Skeleton(SkeletonStep),
     /// Opens the item at `key` on `page`.
     Item {
@@ -120,13 +125,28 @@ pub enum SceneStep {
         page: ItemPage,
     },
     Sheet(SheetStep),
-    Section(CharacterSection),
+    CharacterSection(CharacterSection),
     Tree {
         key: String,
         node: Option<String>,
     },
     Save,
-    Dialog(DialogName),
+    /// Opens this page in the tab in front.
+    Page(EditorPage),
+    /// Opens this page in a tab of its own.
+    Tab(EditorPage),
+    /// Shows the list last open in this section.
+    Section(EditorSection),
+    /// Shows the list of this title.
+    List(String),
+    /// Types this into the filter of the open list.
+    Filter(String),
+    /// Whether the open list shows only what nothing in the game leads to.
+    NotUsed(bool),
+    /// Types this into the search over the whole game.
+    Search(String),
+    /// Opens this menu of the window's.
+    Menu(WindowMenu),
     /// Reads `sources` to import into `folder`, opening the list of what they hold.
     Import {
         folder: String,
@@ -155,19 +175,16 @@ pub enum SceneStep {
     Redo,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+/// A menu of the window round the page, which a scene opens as a press on its button does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum DialogName {
-    Keys,
-    Binaries,
-    Video,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModelStep {
-    Open(String),
-    Bottom(BottomTab),
+pub enum WindowMenu {
+    /// The game's, at the name of the game.
+    Game,
+    /// The steps undo and redo go through.
+    Steps,
+    /// The other lists of the section.
+    Lists,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -253,9 +270,8 @@ pub struct PendingShot {
     pub rest: Vec<SceneStep>,
 }
 
-/// The open area or blueprint the scene works on, by its table and key.
-fn last_opened_scene(editor: &Editor) -> Option<(&'static str, String)> {
-    let key = last_opened_bundle(editor)?;
+fn scene_in_front(editor: &Editor) -> Option<(&'static str, String)> {
+    let key = bundle_in_front(editor)?;
     let table = if editor.read::<AreaDef>(&key).is_some() {
         AreaDef::TABLE
     } else {
@@ -264,38 +280,27 @@ fn last_opened_scene(editor: &Editor) -> Option<(&'static str, String)> {
     Some((table, key))
 }
 
-/// The area or blueprint the scene opened last, whose tab may not be placed in the dock yet.
-fn last_opened_bundle(editor: &Editor) -> Option<String> {
-    editor
-        .open_tabs
-        .iter()
-        .rev()
-        .find_map(|(tab, _)| match tab {
-            EditorTab::Area { key } | EditorTab::Blueprint { key } => Some(key.clone()),
-            _ => None,
-        })
-        .or_else(|| match crate::tabs::active_tab(editor)? {
-            EditorTab::Area { key } | EditorTab::Blueprint { key } => Some(key),
-            _ => None,
-        })
+fn bundle_in_front(editor: &Editor) -> Option<String> {
+    let page = page_in_front(editor)?;
+    page.scene().map(str::to_owned)
 }
 
 fn open_one(editor: &mut Editor, step: &SceneStep) {
     match step {
         SceneStep::Area(key) => {
             editor.select(RowSelection::row(AreaDef::TABLE, key));
-            editor.open_tab(EditorTab::Area { key: key.clone() });
+            editor.open_page(EditorPage::Area { key: key.clone() });
         }
         SceneStep::Blueprint(key) => {
             editor.select(RowSelection::row(BlueprintDef::TABLE, key));
-            editor.open_tab(EditorTab::Blueprint { key: key.clone() });
+            editor.open_page(EditorPage::Blueprint { key: key.clone() });
         }
         SceneStep::Prop(key) => {
             editor.select(RowSelection::row(PropDef::TABLE, key));
-            editor.open_tab(EditorTab::Prop { key: key.clone() });
+            editor.open_page(EditorPage::Prop { key: key.clone() });
         }
         SceneStep::Arm(armed) => {
-            if let Some(bundle) = last_opened_bundle(editor) {
+            if let Some(bundle) = bundle_in_front(editor) {
                 let view = editor.views.area.ensure_view(&bundle);
                 match armed {
                     Some(armed) => view.drawing.arm(armed.clone()),
@@ -304,12 +309,12 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             }
         }
         SceneStep::Overlay(overlay) => {
-            if let Some(bundle) = last_opened_bundle(editor) {
+            if let Some(bundle) = bundle_in_front(editor) {
                 editor.views.area.ensure_view(&bundle).toggle(*overlay);
             }
         }
         SceneStep::Spell { index } => {
-            if let Some(bundle) = last_opened_bundle(editor) {
+            if let Some(bundle) = bundle_in_front(editor) {
                 editor.views.area.ensure_view(&bundle).shown_spell = Some(*index);
             }
         }
@@ -320,7 +325,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             yaw,
             pitch,
         } => {
-            if let Some(bundle) = last_opened_bundle(editor) {
+            if let Some(bundle) = bundle_in_front(editor) {
                 editor
                     .views
                     .area
@@ -334,7 +339,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             }
         }
         SceneStep::Hover { row } => {
-            if let Some(bundle) = last_opened_bundle(editor) {
+            if let Some(bundle) = bundle_in_front(editor) {
                 editor.views.area.ensure_view(&bundle).held_hover = Some(row.clone());
             }
         }
@@ -344,10 +349,10 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                 keys: vec![key.clone()],
                 parts: nodes.clone(),
             });
-            editor.open_tab(EditorTab::for_row(table, key));
+            editor.open_page(EditorPage::for_row(table, key));
         }
         SceneStep::Resize(key) => {
-            editor.open_tab(EditorTab::Area { key: key.clone() });
+            editor.open_page(EditorPage::Area { key: key.clone() });
             if let Some(Ok(area)) = editor.read::<AreaDef>(key) {
                 editor
                     .dialogs
@@ -361,7 +366,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Rows { table, keys } => {
             editor.select(RowSelection::rows(table, keys.clone()));
-            editor.open_tab(EditorTab::Rows {
+            editor.open_page(EditorPage::Rows {
                 table: table.clone(),
                 keys: keys.clone(),
             });
@@ -383,7 +388,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Duplicate { key, .. } => {
             if let Err(error) = rows::duplicate(editor, key) {
-                editor.toast(error);
+                editor.warn(error);
             }
         }
         SceneStep::Clipboard { key, node } => {
@@ -409,10 +414,10 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Script(key) => {
             editor.select(RowSelection::row(ScriptDef::TABLE, key));
-            editor.open_tab(EditorTab::Script(ScriptRow::new(key.clone())));
+            editor.open_page(EditorPage::Script(ScriptRow::new(key.clone())));
         }
         SceneStep::Node(names) => {
-            if let Some(script) = last_script(editor) {
+            if let Some(script) = script_in_front(editor) {
                 let parts = names.iter().map(|name| format!("node:{name}")).collect();
                 editor.select(RowSelection::parts(ScriptDef::TABLE, &script.key, parts));
             }
@@ -425,8 +430,9 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                 to: to.clone(),
             },
         ),
-        SceneStep::Bottom(tab) => editor.bottom_tab = *tab,
-        SceneStep::Model(step) => model_step(editor, step),
+        SceneStep::ScriptPart(part) => editor.views.script.part = *part,
+        SceneStep::StagePart(part) => editor.views.area.under = *part,
+        SceneStep::Model(key) => editor.open_row(ModelDef::TABLE, key),
         SceneStep::Skeleton(step) => skeleton_step(editor, step),
         SceneStep::Item { key, page } => {
             editor.open_row(ItemDef::TABLE, key);
@@ -434,9 +440,9 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             editor.views.item.view_mut(key).page = *page;
         }
         SceneStep::Sheet(step) => sheet_step(editor, step),
-        SceneStep::Section(section) => editor.views.character.section = *section,
+        SceneStep::CharacterSection(section) => editor.views.character.section = *section,
         SceneStep::Tree { key, node } => {
-            editor.open_tab(EditorTab::for_row(ClassDef::TABLE, key));
+            editor.open_page(EditorPage::for_row(ClassDef::TABLE, key));
             editor.views.class.pages.insert(key, class::ClassPage::Tree);
             class::select_node(editor, key, node.as_deref());
         }
@@ -445,21 +451,29 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         }
         SceneStep::Game => {
             editor.select(RowSelection::game());
-            editor.open_tab(EditorTab::Game);
+            editor.open_page(EditorPage::Game);
         }
         SceneStep::Asset(path) => {
             editor.select(RowSelection::row("asset", path));
-            editor.open_tab(EditorTab::Asset { path: path.clone() });
+            editor.open_page(EditorPage::Asset { path: path.clone() });
         }
-        SceneStep::Dialog(DialogName::Keys) => editor.dialogs.push(ModalDialog::Keys),
-        SceneStep::Dialog(DialogName::Binaries) => editor.dialogs.push(ModalDialog::Binaries),
-        SceneStep::Dialog(DialogName::Video) => editor.dialogs.push(ModalDialog::Video),
+        SceneStep::Page(page) => editor.open_page(page.clone()),
+        SceneStep::Tab(page) => editor.open_page_apart(page.clone()),
+        SceneStep::Section(section) => lists::show_section(editor, *section),
+        SceneStep::List(title) => match LISTS.iter().find(|list| list.title == title) {
+            Some(list) => lists::show_list(editor, list),
+            None => editor.warn(format!("No list is called {title}")),
+        },
+        SceneStep::Filter(text) => editor.lists.filter = text.clone(),
+        SceneStep::NotUsed(only) => editor.lists.only_unused = *only,
+        SceneStep::Search(text) => editor.search.open_for(text),
+        SceneStep::Menu(menu) => editor.opens = Some(*menu),
         SceneStep::Import { folder, sources } => {
             import::begin(editor, folder.clone(), sources.clone())
         }
         SceneStep::Screenshot(_) => {}
         SceneStep::Select(rows) => {
-            if let Some((table, key)) = last_opened_scene(editor) {
+            if let Some((table, key)) = scene_in_front(editor) {
                 editor.select(RowSelection {
                     table: table.to_owned(),
                     keys: vec![key],
@@ -468,7 +482,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             }
         }
         SceneStep::Drag { rows, dx, dy } => {
-            if let Some(bundle) = last_opened_bundle(editor) {
+            if let Some(bundle) = bundle_in_front(editor) {
                 area_view::nodes::change_scene(editor, &bundle, |scene| {
                     for row in rows {
                         scene.module_mut(row)?.module.shift(*dx, *dy);
@@ -478,7 +492,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             }
         }
         SceneStep::HoverViewport { x, y } => {
-            if let Some(bundle) = last_opened_bundle(editor) {
+            if let Some(bundle) = bundle_in_front(editor) {
                 editor.views.area.ensure_view(&bundle).held_ground =
                     Some(engine::core::math::Pos::new(*x, *y));
             }
@@ -502,44 +516,26 @@ fn fold(editor: &mut Editor, table: &str, modules: &[usize], folded: bool) {
 }
 
 fn set_pending(editor: &mut Editor, action: PendingScriptAction) {
-    if let Some(script) = last_script(editor) {
+    if let Some(script) = script_in_front(editor) {
         editor.views.script.set_pending(&script, action);
     }
 }
 
-fn last_script(editor: &Editor) -> Option<ScriptRow> {
-    editor
-        .open_tabs
-        .iter()
-        .map(|(tab, _)| tab)
-        .chain(editor.dock.iter_all_tabs().map(|(_, tab)| tab))
-        .filter_map(|tab| match tab {
-            EditorTab::Script(script) => Some(script.clone()),
-            _ => None,
-        })
-        .last()
+fn script_in_front(editor: &Editor) -> Option<ScriptRow> {
+    match page_in_front(editor)? {
+        EditorPage::Script(script) => Some(script),
+        _ => None,
+    }
 }
 
 fn sheet_step(editor: &mut Editor, step: &SheetStep) {
     if let SheetStep::Open(table) = step {
-        editor.open_tab(EditorTab::Spreadsheet {
+        editor.open_page(EditorPage::Spreadsheet {
             table: table.clone(),
         });
         return;
     }
-    let pending = editor
-        .open_tabs
-        .iter()
-        .rev()
-        .find_map(|(tab, _)| match tab {
-            EditorTab::Spreadsheet { table } => Some(table.clone()),
-            _ => None,
-        });
-    let active = match crate::tabs::active_tab(editor) {
-        Some(EditorTab::Spreadsheet { table }) => Some(table),
-        _ => None,
-    };
-    let Some(table) = pending.or(active) else {
+    let Some(EditorPage::Spreadsheet { table }) = page_in_front(editor) else {
         return;
     };
     if let SheetStep::Cell {
@@ -575,34 +571,14 @@ fn sheet_step(editor: &mut Editor, step: &SheetStep) {
     editor.settings.views.insert(table, view);
 }
 
-fn model_step(editor: &mut Editor, step: &ModelStep) {
-    if let ModelStep::Open(key) = step {
-        editor.select(RowSelection::row(ModelDef::TABLE, key));
-        editor.open_tab(EditorTab::Model { key: key.clone() });
-        return;
-    }
-    let key = match crate::tabs::active_tab(editor) {
-        Some(EditorTab::Model { key }) => key,
-        _ if editor.selection.table == ModelDef::TABLE && !editor.selection.keys.is_empty() => {
-            editor.selection.keys[0].clone()
-        }
-        _ => return,
-    };
-    model::ensure_view(editor, &key);
-    match step {
-        ModelStep::Open(_) => {}
-        ModelStep::Bottom(tab) => editor.bottom_tab = *tab,
-    }
-}
-
 fn skeleton_step(editor: &mut Editor, step: &SkeletonStep) {
     if let SkeletonStep::Open(key) = step {
         editor.open_row(SkeletonDef::TABLE, key);
         skeleton::ensure_view(editor, key);
         return;
     }
-    let key = match crate::tabs::active_tab(editor) {
-        Some(EditorTab::Row { table, key }) if table == SkeletonDef::TABLE => key,
+    let key = match page_in_front(editor) {
+        Some(EditorPage::Row { table, key }) if table == SkeletonDef::TABLE => key,
         _ if editor.selection.table == SkeletonDef::TABLE && !editor.selection.keys.is_empty() => {
             editor.selection.keys[0].clone()
         }

@@ -7,9 +7,12 @@ mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion, EditorHotbarSlot, EditorPanel,
-    EditorScenery, EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark,
-    EditorTree, EditorTreeRow, EditorTrees,
+    EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion, EditorHotbarSlot,
+    EditorKeyboard, EditorLine, EditorLineButton, EditorListShown, EditorMenu, EditorMenuRow,
+    EditorPlay, EditorRegion, EditorRegionShown, EditorSaved, EditorScenery, EditorSearch,
+    EditorSearchAnswer, EditorSectionShown, EditorShelf, EditorSnapshot, EditorStage,
+    EditorStageGlance, EditorStageMark, EditorTab, EditorTopBar, EditorTree, EditorTreeRow,
+    EditorTrees,
 };
 
 pub use frames::{
@@ -1917,7 +1920,7 @@ pub fn interface_elements(
                 slider,
                 checked,
                 labelled_by,
-                rect: gui::window_rect(rect),
+                rect: gui::zoomed_window_rect(gui, rect),
             })
         })
         .collect()
@@ -1972,7 +1975,7 @@ pub fn interface_covers(gui: &egui::Context) -> Vec<Rect<WindowPx>> {
         .filter(|area| area.interactable)
         .map(|area| area.rect().expand(reach))
         .filter(|rect| rect.width() > 0.0 && rect.height() > 0.0)
-        .map(gui::window_rect)
+        .map(|rect| gui::zoomed_window_rect(gui, rect))
         .collect()
 }
 

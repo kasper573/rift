@@ -1,0 +1,583 @@
+//! The list panel: the open list under its title, its filter and its buttons, or the things in
+//! the area in front.
+
+use std::collections::BTreeSet;
+
+use engine::core::content::name_of;
+use engine::systems::probe::EditorListShown;
+use strum::VariantArray;
+use ui::egui::text::LayoutJob;
+use ui::egui::{self, Align, Id, Layout, Ui};
+use ui::face::TextRole;
+use ui::glyph::Mark;
+use ui::{chip, controls, ink, input, words};
+
+use super::source::{ListAction, ListRows, new_label, pictured, said_in_place, typed_name};
+use super::{
+    EditorList, EditorSection, ListedThings, current_folder, folder_title, new_file, open_list,
+    page_of, reveal, show_list, show_scene, show_section,
+};
+use crate::app::Editor;
+use crate::import;
+use crate::keymap::EditorKey;
+use crate::moves::fixed_place;
+use crate::rows;
+use crate::scenes::WindowMenu;
+use crate::shown::ShownSection;
+use crate::tabs::{EditorPage, page_in_front, shown_path};
+use crate::thing_menu::{self, ThingAction};
+use crate::tree::{self, TreeLook};
+use crate::views::area;
+
+/// How wide the window is, in points, below which the panel opens over the page.
+const NARROW: f32 = 1100.0;
+/// How wide the panel is, in points, from which pictures stand side by side in it.
+const GRID_FROM: f32 = 400.0;
+const CARD: f32 = 104.0;
+
+pub(crate) fn narrow(ctx: &egui::Context) -> bool {
+    ctx.content_rect().width() < NARROW
+}
+
+/// Whether the panel shows, beside the page or over it.
+pub fn is_shown(editor: &Editor, ctx: &egui::Context) -> bool {
+    if narrow(ctx) {
+        editor.lists.over_page
+    } else {
+        !editor.lists.folded
+    }
+}
+
+/// A press on `section` of the rail: opens the list last open in it, or folds the panel away when
+/// that is what shows.
+pub fn press_section(editor: &mut Editor, ctx: &egui::Context, section: EditorSection) {
+    let lit = is_shown(editor, ctx) && !editor.lists.scene && editor.lists.section == section;
+    if lit && narrow(ctx) {
+        editor.lists.over_page = false;
+    } else if lit {
+        editor.lists.folded = true;
+    } else {
+        show_section(editor, section);
+    }
+}
+
+/// Takes the panel off the page it stands over.
+pub(crate) fn close_over_page(editor: &mut Editor) {
+    editor.lists.over_page = false;
+}
+
+pub(crate) fn show(editor: &mut Editor, ui: &mut Ui) {
+    if editor.lists.shows_scene()
+        && let Some(EditorPage::Area { key } | EditorPage::Blueprint { key }) =
+            page_in_front(editor)
+    {
+        scene(editor, ui, &key);
+    } else {
+        list(editor, ui);
+    }
+}
+
+fn scene(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
+    let name = editor.name_of(bundle);
+    ui.horizontal(|ui| {
+        let back = controls::tool(ui, Mark::Back, "Back to the lists", true);
+        if back.clicked() {
+            show_section(editor, EditorSection::World);
+        }
+        ui.add(egui::Label::new(TextRole::Section.job(&name, ink::RUBRIC)).truncate());
+    });
+    ui.add_space(4.0);
+    area::left(editor, ui, bundle);
+}
+
+fn list(editor: &mut Editor, ui: &mut Ui) {
+    let list = open_list(editor);
+    title(editor, ui, list);
+    ui.add_space(2.0);
+    let entered = filter_row(editor, ui, list);
+    ui.add_space(2.0);
+    buttons_row(editor, ui, list);
+    ui.add_space(4.0);
+    let shown = rows_of(editor, ui, list, entered);
+    act_on(editor, ui, list, shown);
+}
+
+fn title(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
+    let Some(project) = &editor.project else {
+        return;
+    };
+    let index = project.files.index();
+    let count = words::thousands(list.count(&index));
+    let mut picked = None;
+    let others: Vec<&'static EditorList> = list.section.lists().collect();
+    ui.horizontal(|ui| {
+        if others.len() == 1 {
+            ui.label(titled(list.title, &count));
+        } else {
+            let button = egui::Button::new(titled(list.title, &count))
+                .right_text(Mark::CaretDown.text(11.0).color(ink::INK2))
+                .frame_when_inactive(false);
+            let response = ui.add(button);
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(
+                    egui::WidgetType::ComboBox,
+                    true,
+                    format!("{}, {count}: another list", list.title),
+                )
+            });
+            editor.open_asked(WindowMenu::Lists, &response);
+            egui::Popup::menu(&response).show(|ui| {
+                ui.set_min_width(230.0);
+                for other in &others {
+                    let row = egui::Button::selectable(*other == list, other.title)
+                        .right_text(words::thousands(other.count(&index)));
+                    if ui.add(row).clicked() {
+                        picked = Some(*other);
+                    }
+                }
+            });
+        }
+        let front = page_in_front(editor).and_then(|page| page.scene().map(str::to_owned));
+        if let Some(scene) = front {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                let name = editor.name_of(&scene);
+                if controls::button(ui, words::clip(&format!("In {name}"), 16))
+                    .on_hover_text(format!("The things in {name}"))
+                    .clicked()
+                {
+                    show_scene(editor);
+                }
+            });
+        }
+    });
+    if let Some(picked) = picked {
+        show_list(editor, picked);
+    }
+}
+
+fn titled(title: &str, count: &str) -> LayoutJob {
+    let mut job = TextRole::Section.job(title, ink::RUBRIC);
+    job.append(count, 8.0, TextRole::Small.format(ink::INK3));
+    job
+}
+
+fn filter_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) -> bool {
+    let mut entered = false;
+    ui.horizontal(|ui| {
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let ListedThings::Kind(table) = list.holds
+                && controls::marked(ui, Mark::Table, "Table")
+                    .on_hover_text(format!("{} side by side", list.title))
+                    .clicked()
+            {
+                editor.open_page(EditorPage::Spreadsheet {
+                    table: table.to_owned(),
+                });
+            }
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let response = input::clearable_search(
+                    ui,
+                    &mut editor.lists.filter,
+                    "Filter…",
+                    "Clear the filter",
+                );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::WidgetType::TextEdit,
+                        true,
+                        format!("Filter {}", list.title),
+                    )
+                });
+                if response.has_focus() && ui.input(|i| EditorKey::Cancel.pressed(i)) {
+                    editor.lists.filter.clear();
+                }
+                entered = response.lost_focus() && ui.input(|i| EditorKey::Confirm.pressed(i));
+            });
+        });
+    });
+    entered
+}
+
+fn buttons_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
+    ui.horizontal_wrapped(|ui| {
+        if list.makes_new()
+            && controls::keyed(ui, &new_label(list), Some(&EditorKey::New.cap()), true).clicked()
+        {
+            new_in_open_list(editor);
+        }
+        if matches!(list.holds, ListedThings::Kind(_) | ListedThings::Media(_)) {
+            let on = editor.lists.only_unused;
+            let label = if on { "Not used ×" } else { "Not used" };
+            if chip::toggle(ui, label, on)
+                .on_hover_text("Only what nothing in the game leads to")
+                .clicked()
+            {
+                editor.lists.only_unused = !on;
+            }
+        }
+    });
+}
+
+pub(crate) fn new_in_open_list(editor: &mut Editor) {
+    let list = open_list(editor);
+    if editor.project.is_some() && list.makes_new() {
+        new_in(editor, list, &current_folder(editor));
+    }
+}
+
+fn new_in(editor: &mut Editor, list: &'static EditorList, folder: &str) {
+    match list.holds {
+        ListedThings::Kind(table) => new_file(editor, folder, table),
+        ListedThings::Media(_) => import_files(editor, folder),
+        ListedThings::Notes => match rows::new_note(editor, folder) {
+            Ok(path) => {
+                editor.open_media(&path);
+                super::begin_rename(editor, &path);
+            }
+            Err(error) => editor.warn(error),
+        },
+        ListedThings::Pages => {}
+    }
+}
+
+fn import_files(editor: &mut Editor, folder: &str) {
+    if let Some(sources) = rows::picked_files(rfd::FileDialog::new().set_title("Import files")) {
+        import::begin(editor, folder.to_owned(), sources);
+    }
+}
+
+/// The rows of `list` as what takes the keys.
+pub(crate) fn tree_id(list: &EditorList) -> Id {
+    Id::new(("list", list.title))
+}
+
+/// What the designer did to the rows this frame.
+struct RowsShown {
+    response: Option<tree::TreeResponse<ListAction>>,
+    first: Option<String>,
+    /// Everything listed, asked for only to mark it all.
+    all: Option<Vec<String>>,
+}
+
+fn rows_of(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    list: &'static EditorList,
+    entered: bool,
+) -> RowsShown {
+    let id = tree_id(list);
+    let wide = ui.available_width();
+    let mut search_all = false;
+    let Editor {
+        project,
+        lists,
+        form,
+        names,
+        ..
+    } = &mut *editor;
+    let mut shown = RowsShown {
+        response: None,
+        first: None,
+        all: None,
+    };
+    let Some(project) = project.as_ref() else {
+        return shown;
+    };
+    let named = names.of(project);
+    let filter = lists.filter.trim().to_owned();
+    let folded = lists.state(list).folded.clone();
+    let mut rows = ListRows::new(project, lists, list, named).with_pictures(
+        ui.ctx(),
+        &mut form.thumbnails,
+        &mut form.prop_thumbnails,
+    );
+    if wide >= GRID_FROM && pictured(list) {
+        rows.look = TreeLook::List {
+            columns: Some((wide / CARD).floor().max(1.0) as usize),
+        };
+    }
+    if rows.holds_none() {
+        said_in_place(ui, |ui| {
+            ui.label(format!(
+                "No {} yet. {}",
+                in_a_sentence(list.title),
+                list.about
+            ));
+        });
+        return shown;
+    }
+    if rows.finds_none() {
+        said_in_place(ui, |ui| {
+            if filter.is_empty() {
+                ui.label("Everything here is used.");
+            } else {
+                ui.label(format!("Nothing here is called '{filter}'."));
+                search_all = controls::button(ui, "Search everything for it →").clicked();
+            }
+        });
+    } else {
+        let groups = rows.groups();
+        shown.first = entered.then(|| rows.first()).flatten();
+        shown.all = ui
+            .input(|i| EditorKey::SelectAll.pressed(i))
+            .then(|| rows.things());
+        let mut open: BTreeSet<String> = groups.difference(&folded).cloned().collect();
+        let state = lists.state(list);
+        let (response, changed) =
+            tree::show(ui, list.name(), id, &mut state.tree, &rows, &mut open);
+        if changed {
+            state.folded = groups.difference(&open).cloned().collect();
+        }
+        shown.response = Some(response);
+    }
+    drop(rows);
+    if search_all {
+        editor.search.open_for(&filter);
+    }
+    shown
+}
+
+/// A list's title inside a sentence.
+fn in_a_sentence(title: &str) -> String {
+    title.to_lowercase()
+}
+
+fn act_on(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList, shown: RowsShown) {
+    if let Some(first) = shown.first {
+        open(editor, ui, list, &first, false);
+    }
+    let hovered = ui.ui_contains_pointer();
+    let mut focused = false;
+    if let Some(response) = shown.response {
+        focused = response.focused;
+        for path in response.clicked.iter().chain(&response.activated) {
+            open(editor, ui, list, path, false);
+        }
+        for path in &response.apart {
+            open(editor, ui, list, path, true);
+        }
+        if let Some((paths, drop)) = response.dropped
+            && let Err(error) = rows::move_into(editor, &paths, &drop.folder)
+        {
+            editor.warn(error);
+        }
+        if let Some((path, name)) = response.renamed
+            && name != typed_name(&path)
+        {
+            renamed(editor, list, &path, &name);
+        }
+        if let Some(action) = response.action {
+            act(editor, list, action);
+        }
+    }
+    if ui.ctx().text_edit_focused() || !(focused || hovered) {
+        return;
+    }
+    if focused && let Some(all) = shown.all {
+        editor.lists.state(list).tree.select(all);
+    }
+    keys(editor, ui, list);
+}
+
+fn renamed(editor: &mut Editor, list: &'static EditorList, path: &str, name: &str) {
+    match rows::rename(editor, path, name) {
+        Ok(renamed) => {
+            let state = editor.lists.state(list);
+            if state.made_groups.remove(path) {
+                state.made_groups.insert(renamed.clone());
+            }
+            reveal(editor, &renamed);
+        }
+        Err(error) => {
+            editor.warn(error);
+            super::begin_rename_as(editor, path, name);
+        }
+    }
+}
+
+/// Opens the page of the row `id`, in a tab of its own when `apart`; the panel standing over the
+/// page has done its work then.
+fn open(editor: &mut Editor, ui: &Ui, list: &'static EditorList, id: &str, apart: bool) {
+    let page = editor
+        .project
+        .as_ref()
+        .and_then(|project| page_of(project, list, id));
+    let Some(page) = page else {
+        return;
+    };
+    if apart {
+        editor.open_page_apart(page);
+    } else {
+        editor.open_page(page);
+    }
+    if narrow(ui.ctx()) {
+        close_over_page(editor);
+    }
+}
+
+fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
+    match action {
+        ListAction::New { folder } => new_in(editor, list, &folder),
+        ListAction::NewGroup => {
+            let parent = editor
+                .project
+                .as_ref()
+                .map(|project| {
+                    ListRows::new(project, &editor.lists, list, Default::default())
+                        .folder_above_groups()
+                })
+                .unwrap_or_default();
+            match rows::new_folder(editor, &parent) {
+                Ok(group) => {
+                    editor.lists.state(list).made_groups.insert(group.clone());
+                    let state = editor.lists.state(list);
+                    state.tree.begin_rename(&group, name_of(&group));
+                }
+                Err(error) => editor.warn(error),
+            }
+        }
+        ListAction::ImportFiles { folder } => import_files(editor, &folder),
+        ListAction::ImportFolder { folder } => {
+            if let Some(source) = rfd::FileDialog::new()
+                .set_title("Import a folder")
+                .pick_folder()
+            {
+                import::begin(editor, folder, vec![source]);
+            }
+        }
+        ListAction::Thing(id, action) if list.holds == ListedThings::Pages => {
+            let page = editor
+                .project
+                .as_ref()
+                .and_then(|project| page_of(project, list, &id));
+            match page {
+                Some(page) if action == ThingAction::OpenApart => editor.open_page_apart(page),
+                Some(page) => editor.open_page(page),
+                None => {}
+            }
+        }
+        ListAction::Thing(path, action) => thing_menu::act(editor, &path, action),
+        ListAction::MoveTo(paths) => super::move_to_dialog(editor, paths),
+        ListAction::Delete(paths) => rows::delete_dialog(editor, paths),
+        ListAction::Rename(path) => match fixed_place(&path) {
+            Some(reason) => editor.warn(format!("{} stays: {reason}", shown_path(&path))),
+            None => {
+                let state = editor.lists.state(list);
+                state.tree.begin_rename(&path, name_of(&path));
+            }
+        },
+        ListAction::ShowFolder(folder) => {
+            if let Some(project) = &editor.project {
+                let _ = opener::open(project.root.join(folder));
+            }
+        }
+        ListAction::Copy(paths) => {
+            editor.tell(format!(
+                "Copied {}; {} pastes into a group",
+                words::counted(paths.len(), "file"),
+                EditorKey::Paste.name()
+            ));
+            editor.lists.copied = paths;
+        }
+        ListAction::Paste { folder } => {
+            let copied = editor.lists.copied.clone();
+            let label = format!("Paste {} into {}", copied.len(), folder_title(&folder));
+            match rows::copy_into(editor, &copied, &folder, label) {
+                Ok(copies) => editor.lists.state(list).tree.select(copies),
+                Err(error) => editor.warn(error),
+            }
+        }
+        ListAction::FoldAll(fold) => {
+            let groups = editor
+                .project
+                .as_ref()
+                .map(|project| {
+                    ListRows::new(project, &editor.lists, list, Default::default()).groups()
+                })
+                .unwrap_or_default();
+            let state = editor.lists.state(list);
+            state.folded = if fold { groups } else { BTreeSet::new() };
+        }
+        ListAction::MakeFixture(path) => {
+            if let Err(error) = rows::make_fixture(editor, &path) {
+                editor.warn(error);
+            }
+        }
+    }
+}
+
+fn keys(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
+    if list.holds == ListedThings::Pages {
+        return;
+    }
+    let marked = editor.lists.marked(list).to_vec();
+    let pressed = ui.input_mut(|i| {
+        [
+            EditorKey::Rename,
+            EditorKey::Duplicate,
+            EditorKey::Delete,
+            EditorKey::Copy,
+            EditorKey::Paste,
+        ]
+        .into_iter()
+        .find(|key| key.consume(i))
+    });
+    let action = match (pressed, marked.as_slice()) {
+        (Some(EditorKey::Rename), [one]) => ListAction::Rename(one.clone()),
+        (Some(EditorKey::Duplicate), [one]) => {
+            ListAction::Thing(one.clone(), ThingAction::Duplicate)
+        }
+        (Some(EditorKey::Delete), [_, ..]) => ListAction::Delete(marked),
+        (Some(EditorKey::Copy), [_, ..]) => ListAction::Copy(marked),
+        (Some(EditorKey::Paste), _) if !editor.lists.copied.is_empty() => ListAction::Paste {
+            folder: current_folder(editor),
+        },
+        _ => return,
+    };
+    act(editor, list, action);
+}
+
+/// Draws the rail of the sections, a press on each opening its lists.
+pub(crate) fn rail(editor: &mut Editor, ui: &mut Ui) -> Vec<ShownSection> {
+    let lit = is_shown(editor, ui.ctx()).then(|| editor.lists.section());
+    let entries: Vec<ui::rail::RailEntry> = EditorSection::VARIANTS
+        .iter()
+        .map(|section| ui::rail::RailEntry {
+            icon: section.icon().icon,
+            label: section.title(),
+        })
+        .collect();
+    let at = lit.and_then(|lit| EditorSection::VARIANTS.iter().position(|one| *one == lit));
+    let drawn = ui::rail::show(ui, &entries, at, 1);
+    for (section, response) in EditorSection::VARIANTS.iter().zip(&drawn) {
+        if response.clicked() {
+            press_section(editor, ui.ctx(), *section);
+        }
+    }
+    EditorSection::VARIANTS
+        .iter()
+        .zip(drawn)
+        .map(|(section, response)| ShownSection {
+            title: section.title(),
+            lit: lit == Some(*section),
+            rect: response.rect,
+        })
+        .collect()
+}
+
+pub(crate) fn told(editor: &Editor, ctx: &egui::Context) -> Option<EditorListShown> {
+    let project = editor.project.as_ref()?;
+    if editor.lists.shows_scene() || !is_shown(editor, ctx) {
+        return None;
+    }
+    let list = open_list(editor);
+    let rows = ListRows::new(project, &editor.lists, list, Default::default());
+    Some(EditorListShown {
+        name: list.name().to_owned(),
+        title: list.title.to_owned(),
+        count: list.count(&project.files.index()),
+        filter: editor.lists.filter.trim().to_owned(),
+        only_unused: editor.lists.only_unused,
+        groups: rows.groups().into_iter().collect(),
+    })
+}

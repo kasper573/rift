@@ -1,5 +1,7 @@
-use crate::app::Editor;
-use engine::core::content::{ContentFile, NOTE_EXTENSION, SETTINGS_FILE, fields_file, table_of};
+//! The pages open in the window: a list of tabs, each showing one page with its way back and
+//! forward to those it showed before and after it.
+
+use engine::core::content::{ContentFile, NOTE_EXTENSION, SETTINGS_FILE, table_of};
 use engine::core::script::ScriptDef;
 use engine::systems::actor::model::ModelDef;
 use engine::systems::actor::part::ModelPartDef;
@@ -7,78 +9,109 @@ use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::input::map::InputDef;
+use engine::systems::messages::Messages;
 use engine::systems::player::test_character::TestCharacterDef;
-use ui::egui_dock;
-use ui::egui_dock::DockState;
+use serde::{Deserialize, Serialize};
 use ui::glyph::Mark;
+use ui::words;
 
+use crate::app::Editor;
 use crate::icons::{self, KindIcon};
+use crate::lists;
 use crate::moves::file_name;
-use crate::project::files::content_holding;
+use crate::project::{ProjectFiles, RowSelection};
+use crate::user::UserFolder;
 use crate::views::script::ScriptRow;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
-pub enum EditorTab {
-    Row { table: String, key: String },
-    Rows { table: String, keys: Vec<String> },
-    Area { key: String },
-    Blueprint { key: String },
+/// What a tab shows.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorPage {
+    Row {
+        table: String,
+        key: String,
+    },
+    Rows {
+        table: String,
+        keys: Vec<String>,
+    },
+    Area {
+        key: String,
+    },
+    Blueprint {
+        key: String,
+    },
     Script(ScriptRow),
-    Model { key: String },
-    ModelPart { key: String },
-    Prop { key: String },
-    Spreadsheet { table: String },
+    Model {
+        key: String,
+    },
+    ModelPart {
+        key: String,
+    },
+    Prop {
+        key: String,
+    },
+    Spreadsheet {
+        table: String,
+    },
     Game,
-    Asset { path: String },
+    /// What the game draws its interface with.
+    Interface,
+    Asset {
+        path: String,
+    },
+    /// What the loader finds wrong with the game.
+    Problems,
+    /// What the server, the client and the editor said while the game was played.
+    PlayLog,
+    EditorSettings,
+    Help,
 }
 
-/// How long an opened tab stays: a preview gives way to the next preview, so browsing leaves one
-/// tab behind, while a kept tab stays until it is closed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TabOpening {
-    Preview,
-    Kept,
-}
-
-/// What a tab asked of the dock while the dock was being drawn, done once it no longer is.
-#[derive(Clone, Debug, PartialEq)]
-pub enum DockRequest {
-    CloseAll,
-    CloseOthers(EditorTab),
-    CloseToTheRight(EditorTab),
-    Focus(EditorTab),
-}
-
-impl EditorTab {
+impl EditorPage {
     pub fn title(&self) -> String {
         match self {
-            EditorTab::Row { table, .. } if table == TestCharacterDef::TABLE => {
+            EditorPage::Row { table, .. } if table == TestCharacterDef::TABLE => {
                 "Test characters".to_owned()
             }
-            EditorTab::Row { key, .. }
-            | EditorTab::Area { key }
-            | EditorTab::Blueprint { key }
-            | EditorTab::Model { key }
-            | EditorTab::ModelPart { key }
-            | EditorTab::Prop { key } => file_title(key).to_owned(),
-            EditorTab::Rows { table, keys } => format!("{} {table}s", keys.len()),
-            EditorTab::Script(owner) => owner.title(),
-            EditorTab::Spreadsheet { table } => format!("{table} table"),
-            EditorTab::Game => "game".to_owned(),
-            EditorTab::Asset { path } => file_name(path).to_owned(),
+            EditorPage::Row { table, .. } if table == Messages::TABLE => "Text".to_owned(),
+            EditorPage::Row { key, .. }
+            | EditorPage::Area { key }
+            | EditorPage::Blueprint { key }
+            | EditorPage::Model { key }
+            | EditorPage::ModelPart { key }
+            | EditorPage::Prop { key } => file_title(key).to_owned(),
+            EditorPage::Rows { table, keys } => {
+                let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
+                words::counted(keys.len(), one)
+            }
+            EditorPage::Script(owner) => owner.title(),
+            EditorPage::Spreadsheet { table } if table == InputDef::TABLE => "Controls".to_owned(),
+            EditorPage::Spreadsheet { table } => lists::list_of_kind(table)
+                .map_or_else(|| table.clone(), |list| format!("{} table", list.title)),
+            EditorPage::Game => "Settings".to_owned(),
+            EditorPage::Interface => "Interface".to_owned(),
+            EditorPage::Asset { path } => file_name(path).to_owned(),
+            EditorPage::Problems => "Problems".to_owned(),
+            EditorPage::PlayLog => "Play log".to_owned(),
+            EditorPage::EditorSettings => "Editor settings".to_owned(),
+            EditorPage::Help => "Help".to_owned(),
         }
     }
 
-    /// The icon of what the tab shows.
     pub fn icon(&self) -> KindIcon {
         match self {
-            EditorTab::Game => Mark::Settings.into(),
-            EditorTab::Spreadsheet { .. } => icons::TABLE,
-            EditorTab::Rows { table, .. } => icons::of_table(table),
-            EditorTab::Asset { path } if path.ends_with(&format!(".{NOTE_EXTENSION}")) => {
+            EditorPage::Game | EditorPage::EditorSettings => Mark::Settings.into(),
+            EditorPage::Interface => Mark::Grid.into(),
+            EditorPage::Problems => Mark::Warning.into(),
+            EditorPage::PlayLog => Mark::List.into(),
+            EditorPage::Help => Mark::Help.into(),
+            EditorPage::Spreadsheet { .. } => icons::TABLE,
+            EditorPage::Rows { table, .. } => icons::of_table(table),
+            EditorPage::Asset { path } if path.ends_with(&format!(".{NOTE_EXTENSION}")) => {
                 icons::NOTE
             }
-            EditorTab::Asset { path } => icons::of_media(path),
+            EditorPage::Asset { path } => icons::of_media(path),
             other => other
                 .row()
                 .map_or(icons::TABLE, |(table, _)| icons::of_table(&table)),
@@ -87,134 +120,432 @@ impl EditorTab {
 
     pub fn row(&self) -> Option<(String, String)> {
         match self {
-            EditorTab::Row { table, key } => Some((table.clone(), key.clone())),
-            EditorTab::Rows { .. } => None,
-            EditorTab::Area { key } => Some((AreaDef::TABLE.to_owned(), key.clone())),
-            EditorTab::Blueprint { key } => Some((BlueprintDef::TABLE.to_owned(), key.clone())),
-            EditorTab::Script(owner) => Some(owner.row()),
-            EditorTab::Model { key } => Some((ModelDef::TABLE.to_owned(), key.clone())),
-            EditorTab::ModelPart { key } => Some((ModelPartDef::TABLE.to_owned(), key.clone())),
-            EditorTab::Prop { key } => Some((PropDef::TABLE.to_owned(), key.clone())),
-            EditorTab::Spreadsheet { .. } | EditorTab::Game | EditorTab::Asset { .. } => None,
+            EditorPage::Row { table, key } => Some((table.clone(), key.clone())),
+            EditorPage::Area { key } => Some((AreaDef::TABLE.to_owned(), key.clone())),
+            EditorPage::Blueprint { key } => Some((BlueprintDef::TABLE.to_owned(), key.clone())),
+            EditorPage::Script(owner) => Some(owner.row()),
+            EditorPage::Model { key } => Some((ModelDef::TABLE.to_owned(), key.clone())),
+            EditorPage::ModelPart { key } => Some((ModelPartDef::TABLE.to_owned(), key.clone())),
+            EditorPage::Prop { key } => Some((PropDef::TABLE.to_owned(), key.clone())),
+            EditorPage::Rows { .. }
+            | EditorPage::Spreadsheet { .. }
+            | EditorPage::Game
+            | EditorPage::Interface
+            | EditorPage::Asset { .. }
+            | EditorPage::Problems
+            | EditorPage::PlayLog
+            | EditorPage::EditorSettings
+            | EditorPage::Help => None,
         }
     }
 
-    /// Whether `file` holds any of what the tab shows, so changing it changes the tab.
-    pub fn shows(&self, file: &str) -> bool {
+    /// The one file of the game the page is about: a content file, a media file or a note.
+    pub fn file(&self) -> Option<String> {
         match self {
-            EditorTab::Rows { keys, .. } => keys.iter().any(|key| holds(key, file)),
-            EditorTab::Spreadsheet { table } => content_holding(file)
-                .and_then(table_of)
-                .is_some_and(|of| of == table),
-            EditorTab::Game => file == SETTINGS_FILE,
-            EditorTab::Asset { path } => file == path,
-            other => other.row().is_some_and(|(_, key)| holds(&key, file)),
+            EditorPage::Asset { path } => Some(path.clone()),
+            other => other.row().map(|(_, key)| key),
         }
     }
 
-    pub fn for_row(table: &str, key: &str) -> EditorTab {
+    /// Whether the page is about one thing, which it goes by the name of.
+    fn names_a_thing(&self) -> bool {
+        match self {
+            EditorPage::Row { table, .. } => {
+                table != TestCharacterDef::TABLE && table != Messages::TABLE
+            }
+            EditorPage::Asset { .. } => false,
+            other => other.row().is_some(),
+        }
+    }
+
+    /// Whether the page is about the open game rather than about the editor.
+    pub fn needs_game(&self) -> bool {
+        !matches!(self, EditorPage::EditorSettings | EditorPage::Help)
+    }
+
+    /// The bundle whose scene the page lets a designer work in.
+    pub fn scene(&self) -> Option<&str> {
+        match self {
+            EditorPage::Area { key } | EditorPage::Blueprint { key } => Some(key),
+            _ => None,
+        }
+    }
+
+    pub fn for_row(table: &str, key: &str) -> EditorPage {
         match table {
-            AreaDef::TABLE => EditorTab::Area {
+            AreaDef::TABLE => EditorPage::Area {
                 key: key.to_owned(),
             },
-            BlueprintDef::TABLE => EditorTab::Blueprint {
+            BlueprintDef::TABLE => EditorPage::Blueprint {
                 key: key.to_owned(),
             },
-            ModelDef::TABLE => EditorTab::Model {
+            ModelDef::TABLE => EditorPage::Model {
                 key: key.to_owned(),
             },
-            ModelPartDef::TABLE => EditorTab::ModelPart {
+            ModelPartDef::TABLE => EditorPage::ModelPart {
                 key: key.to_owned(),
             },
-            PropDef::TABLE => EditorTab::Prop {
+            PropDef::TABLE => EditorPage::Prop {
                 key: key.to_owned(),
             },
-            ScriptDef::TABLE => EditorTab::Script(ScriptRow::new(key)),
-            InputDef::TABLE => EditorTab::Spreadsheet {
+            ScriptDef::TABLE => EditorPage::Script(ScriptRow::new(key)),
+            InputDef::TABLE => EditorPage::Spreadsheet {
                 table: table.to_owned(),
             },
-            _ => EditorTab::Row {
+            _ => EditorPage::Row {
                 table: table.to_owned(),
                 key: key.to_owned(),
             },
+        }
+    }
+
+    /// The page of the file at `path` of the game folder, for one that has a page.
+    pub fn of_file(files: &ProjectFiles, path: &str) -> Option<EditorPage> {
+        let index = files.index();
+        if path == SETTINGS_FILE {
+            Some(EditorPage::Game)
+        } else if index.is_content(path) {
+            Some(EditorPage::for_row(table_of(path)?, path))
+        } else if index.media.contains(path) || index.notes.contains(path) {
+            Some(EditorPage::Asset {
+                path: path.to_owned(),
+            })
+        } else {
+            None
+        }
+    }
+
+    /// What is selected as the page opens: the thing it is about.
+    fn selection(&self) -> RowSelection {
+        match self {
+            EditorPage::Rows { table, keys } => RowSelection::rows(table, keys.clone()),
+            EditorPage::Asset { path } => RowSelection::row("asset", path),
+            EditorPage::Game => RowSelection::game(),
+            other => other
+                .row()
+                .map(|(table, key)| RowSelection::row(&table, &key))
+                .unwrap_or_default(),
+        }
+    }
+
+    fn stands(&self, files: &ProjectFiles) -> bool {
+        let index = files.index();
+        match self {
+            EditorPage::Rows { keys, .. } => keys.iter().all(|key| index.is_content(key)),
+            other => other.file().is_none_or(|path| {
+                index.is_content(&path)
+                    || index.media.contains(&path)
+                    || index.notes.contains(&path)
+            }),
         }
     }
 }
 
-/// Brings `tab` to the front of the dock. A preview takes the place of the tab previewed before
-/// it, and opening a previewed tab to keep it keeps it where it is.
-pub(crate) fn place(
-    dock: &mut DockState<EditorTab>,
-    preview: &mut Option<EditorTab>,
-    tab: EditorTab,
-    opening: TabOpening,
-) {
-    let previewed = preview
-        .as_ref()
-        .and_then(|previewed| dock.find_tab(previewed));
-    if previewed.is_none() {
-        *preview = None;
-    }
-    if let Some(path) = dock.find_tab(&tab) {
-        let _ = dock.set_active_tab(path);
-        if opening == TabOpening::Kept && preview.as_ref() == Some(&tab) {
-            *preview = None;
+/// The open tabs in their order, and which is in front.
+#[derive(Clone, Debug, Default)]
+pub struct PageTabs {
+    tabs: Vec<PageTab>,
+    front: usize,
+}
+
+/// A tab: the pages it showed, in the order they were opened, and which of them it shows.
+#[derive(Clone, Debug)]
+pub struct PageTab {
+    trail: Vec<PageStop>,
+    at: usize,
+}
+
+/// A page as a tab left it, with what was selected on it.
+#[derive(Clone, Debug)]
+struct PageStop {
+    page: EditorPage,
+    selection: RowSelection,
+}
+
+/// The pages open in a game as its designer left them.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OpenPages {
+    pub pages: Vec<EditorPage>,
+    pub front: usize,
+}
+
+impl PageTab {
+    fn showing(page: EditorPage) -> PageTab {
+        PageTab {
+            trail: vec![PageStop {
+                selection: page.selection(),
+                page,
+            }],
+            at: 0,
         }
-        return;
     }
-    if opening == TabOpening::Preview {
-        *preview = Some(tab.clone());
-        if let Some(path) = previewed
-            && let Ok(leaf) = dock.leaf_mut(path.node_path())
-        {
-            leaf.tabs[path.tab.0] = tab;
-            let _ = dock.set_active_tab(path);
+
+    pub fn page(&self) -> &EditorPage {
+        &self.trail[self.at].page
+    }
+}
+
+impl PageTabs {
+    pub fn restored(open: &OpenPages, files: &ProjectFiles) -> PageTabs {
+        let tabs: Vec<PageTab> = open
+            .pages
+            .iter()
+            .filter(|page| page.stands(files))
+            .cloned()
+            .map(PageTab::showing)
+            .collect();
+        PageTabs {
+            front: open.front.min(tabs.len().saturating_sub(1)),
+            tabs,
+        }
+    }
+
+    pub fn open_pages(&self) -> OpenPages {
+        OpenPages {
+            pages: self.pages().cloned().collect(),
+            front: self.front,
+        }
+    }
+
+    /// The page each tab shows, in the tabs' order.
+    pub fn pages(&self) -> impl Iterator<Item = &EditorPage> {
+        self.tabs.iter().map(PageTab::page)
+    }
+
+    pub fn len(&self) -> usize {
+        self.tabs.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.tabs.is_empty()
+    }
+
+    pub fn front(&self) -> usize {
+        self.front
+    }
+
+    pub fn in_front(&self) -> Option<&EditorPage> {
+        self.tabs.get(self.front).map(PageTab::page)
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        self.tabs.get(self.front).is_some_and(|tab| tab.at > 0)
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        self.tabs
+            .get(self.front)
+            .is_some_and(|tab| tab.at + 1 < tab.trail.len())
+    }
+
+    /// Shows `page` in the tab in front, or in a first one when none is open.
+    fn open(&mut self, page: EditorPage) {
+        let Some(tab) = self.tabs.get_mut(self.front) else {
+            self.open_apart(page);
+            return;
+        };
+        if *tab.page() == page {
             return;
         }
+        tab.trail.truncate(tab.at + 1);
+        tab.trail.push(PageStop {
+            selection: page.selection(),
+            page,
+        });
+        tab.at += 1;
     }
-    if dock.iter_all_tabs().next().is_none() {
-        *dock = DockState::new(vec![tab]);
-        return;
-    }
-    if dock.focused_leaf().is_none() {
-        let first = dock
-            .main_surface()
-            .iter()
-            .enumerate()
-            .find(|(_, node)| node.is_leaf())
-            .map(|(index, _)| egui_dock::NodeIndex(index));
-        if let Some(index) = first {
-            dock.main_surface_mut().set_focused_node(index);
-        }
-    }
-    dock.push_to_focused_leaf(tab);
-}
 
-pub(crate) fn serve(dock: &mut DockState<EditorTab>, request: DockRequest) {
-    match request {
-        DockRequest::CloseAll => dock.retain_tabs(|_| false),
-        DockRequest::CloseOthers(kept) => dock.retain_tabs(|tab| *tab == kept),
-        DockRequest::CloseToTheRight(from) => {
-            let Some(path) = dock.find_tab(&from) else {
-                return;
-            };
-            let Ok(leaf) = dock.leaf_mut(path.node_path()) else {
-                return;
-            };
-            leaf.tabs.truncate(path.tab.0 + 1);
-            leaf.active = path.tab;
+    /// Shows `page` in a tab of its own, after the one in front and brought before it.
+    fn open_apart(&mut self, page: EditorPage) {
+        let at = (self.front + 1).min(self.tabs.len());
+        self.tabs.insert(at, PageTab::showing(page));
+        self.front = at;
+    }
+
+    fn close(&mut self, index: usize) {
+        if index >= self.tabs.len() {
+            return;
         }
-        DockRequest::Focus(tab) => {
-            if let Some(path) = dock.find_tab(&tab) {
-                dock.set_focused_node_and_surface(path.node_path());
+        self.tabs.remove(index);
+        if self.front > index || self.front >= self.tabs.len() {
+            self.front = self.front.saturating_sub(1);
+        }
+    }
+
+    /// Takes every page `gone` answers for off every tab, closing the tabs left with none.
+    fn drop_pages(&mut self, gone: impl Fn(&EditorPage) -> bool) {
+        for index in (0..self.tabs.len()).rev() {
+            let tab = &mut self.tabs[index];
+            let before = tab.trail[..=tab.at]
+                .iter()
+                .filter(|stop| !gone(&stop.page))
+                .count();
+            tab.trail.retain(|stop| !gone(&stop.page));
+            if tab.trail.is_empty() {
+                self.close(index);
+            } else {
+                tab.at = before.saturating_sub(1);
             }
         }
     }
 }
 
-/// Whether `file` is the content file at `path` or one of its parts.
-fn holds(path: &str, file: &str) -> bool {
-    file == fields_file(path) || content_holding(file) == Some(path)
+/// What closing tabs from one of them reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TabsClosed {
+    One(usize),
+    Others(usize),
+    ToTheRight(usize),
+    All,
+}
+
+impl Editor {
+    /// Shows `page` in the tab in front, with the thing it is about selected.
+    pub fn open_page(&mut self, page: EditorPage) {
+        self.leave_page();
+        self.tabs.open(page);
+        self.arrive();
+    }
+
+    pub fn open_page_apart(&mut self, page: EditorPage) {
+        self.leave_page();
+        self.tabs.open_apart(page);
+        self.arrive();
+    }
+
+    /// Shows the page the tab in front showed before, as it was left.
+    pub fn go_back(&mut self) {
+        self.travel(PageTabs::can_go_back, |at| at - 1);
+    }
+
+    pub fn go_forward(&mut self) {
+        self.travel(PageTabs::can_go_forward, |at| at + 1);
+    }
+
+    fn travel(&mut self, may: fn(&PageTabs) -> bool, to: fn(usize) -> usize) {
+        if !may(&self.tabs) {
+            return;
+        }
+        self.leave_page();
+        let tab = &mut self.tabs.tabs[self.tabs.front];
+        tab.at = to(tab.at);
+        self.arrive();
+    }
+
+    pub fn show_tab(&mut self, index: usize) {
+        if index >= self.tabs.len() || index == self.tabs.front {
+            return;
+        }
+        self.leave_page();
+        self.tabs.front = index;
+        self.arrive();
+    }
+
+    pub fn next_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.show_tab((self.tabs.front + 1) % self.tabs.len());
+        }
+    }
+
+    pub fn close_tabs(&mut self, closed: TabsClosed) {
+        self.leave_page();
+        match closed {
+            TabsClosed::One(index) => self.tabs.close(index),
+            TabsClosed::Others(index) if index < self.tabs.len() => {
+                self.tabs.tabs = vec![self.tabs.tabs.swap_remove(index)];
+                self.tabs.front = 0;
+            }
+            TabsClosed::ToTheRight(index) => {
+                self.tabs.tabs.truncate(index + 1);
+                self.tabs.front = self.tabs.front.min(index);
+            }
+            TabsClosed::Others(_) => {}
+            TabsClosed::All => self.tabs = PageTabs::default(),
+        }
+        self.arrive();
+    }
+
+    /// Takes the pages about the file at `path`, which is gone, off every tab.
+    pub fn close_pages_of(&mut self, path: &str) {
+        self.close_pages(|page| page.file().is_some_and(|file| file == path));
+    }
+
+    /// Takes the pages about what the game no longer holds off every tab.
+    pub(crate) fn close_gone_pages(&mut self) {
+        let Some(files) = self.project.as_ref().map(|project| project.files.clone()) else {
+            return;
+        };
+        self.close_pages(|page| !page.stands(&files));
+    }
+
+    fn close_pages(&mut self, gone: impl Fn(&EditorPage) -> bool) {
+        let shown = self.tabs.in_front().cloned();
+        self.tabs.drop_pages(gone);
+        if self.tabs.in_front() != shown.as_ref() {
+            self.arrive();
+        }
+    }
+
+    /// Gives every page of every tab the new identity `renamed` answers for it, if any.
+    pub fn rename_pages(&mut self, renamed: impl Fn(&EditorPage) -> Option<EditorPage>) {
+        let stops = self.tabs.tabs.iter_mut().flat_map(|tab| &mut tab.trail);
+        for stop in stops {
+            if let Some(fresh) = renamed(&stop.page) {
+                stop.selection = fresh.selection();
+                stop.page = fresh;
+            }
+        }
+    }
+
+    pub(crate) fn reopen_pages(&mut self) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let folder = UserFolder::folder_key(&project.root);
+        self.tabs = self
+            .settings
+            .open_pages
+            .get(&folder)
+            .map(|open| PageTabs::restored(open, &project.files))
+            .unwrap_or_default();
+        self.arrive();
+    }
+
+    /// Remembers the pages open, for the next time the game opens.
+    pub(crate) fn keep_open_pages(&mut self) {
+        let Some(project) = &self.project else {
+            return;
+        };
+        let folder = UserFolder::folder_key(&project.root);
+        let open = self.tabs.open_pages();
+        if self
+            .settings
+            .open_pages
+            .get(&folder)
+            .unwrap_or(&OpenPages::default())
+            != &open
+        {
+            self.settings.open_pages.insert(folder, open);
+            self.save_settings();
+        }
+    }
+
+    /// Keeps what is selected on the page in front, for coming back to it.
+    fn leave_page(&mut self) {
+        if let Some(tab) = self.tabs.tabs.get_mut(self.tabs.front) {
+            tab.trail[tab.at].selection = self.selection.clone();
+        }
+    }
+
+    /// Selects what was selected on the page now in front, and has the list panel follow it.
+    fn arrive(&mut self) {
+        let front = self.tabs.tabs.get(self.tabs.front);
+        self.selection = front
+            .map(|tab| tab.trail[tab.at].selection.clone())
+            .unwrap_or_default();
+        lists::follow_page(self);
+    }
 }
 
 /// How a content file is named on its tab and in lists: its file name, without `.json`.
@@ -228,17 +559,15 @@ pub fn shown_path(path: &str) -> &str {
     path.strip_suffix(".json").unwrap_or(path)
 }
 
-pub fn active_tab(editor: &Editor) -> Option<EditorTab> {
-    editor
-        .dock
-        .focused_leaf()
-        .and_then(|path| editor.dock.leaf(path).ok())
-        .and_then(|leaf| leaf.tabs().get(leaf.active.0).cloned())
-        .or_else(|| {
-            editor
-                .dock
-                .iter_leaves()
-                .next()
-                .and_then(|(_, leaf)| leaf.tabs.get(leaf.active.0).cloned())
-        })
+impl Editor {
+    pub fn page_title(&mut self, page: &EditorPage) -> String {
+        match page.file() {
+            Some(file) if page.names_a_thing() => self.name_of(&file),
+            _ => page.title(),
+        }
+    }
+}
+
+pub fn page_in_front(editor: &Editor) -> Option<EditorPage> {
+    editor.tabs.in_front().cloned()
 }

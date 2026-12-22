@@ -160,6 +160,12 @@ pub fn window_rect(rect: egui::Rect) -> Rect<WindowPx> {
     )
 }
 
+/// `rect` of the interface `gui` draws in window pixels, which its points are drawn larger or
+/// smaller than as it is zoomed.
+pub fn zoomed_window_rect(gui: &egui::Context, rect: egui::Rect) -> Rect<WindowPx> {
+    window_rect(rect * gui.zoom_factor())
+}
+
 pub fn context(world: &World) -> Option<egui::Context> {
     world.get_resource::<GuiContext>().map(|gui| gui.0.clone())
 }

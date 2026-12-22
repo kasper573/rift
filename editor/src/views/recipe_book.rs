@@ -94,7 +94,7 @@ pub fn select(editor: &mut Editor, key: &str, picked: Option<Picked>) {
 /// `from`.
 pub fn add_recipe(editor: &mut Editor, key: &str, makes: &str, from: &str) -> bool {
     let (Some(made), Some(taken)) = (item_id(editor, makes), item_id(editor, from)) else {
-        editor.toast("a recipe names two item files");
+        editor.warn("a recipe names two item files");
         return false;
     };
     let label = format!("Add a recipe for {}", name_of(editor, makes));
@@ -158,7 +158,7 @@ pub fn add_stack(
     item: &str,
 ) -> bool {
     let Some(id) = item_id(editor, item) else {
-        editor.toast("a recipe lists item files");
+        editor.warn("a recipe lists item files");
         return false;
     };
     let label = format!(
@@ -377,7 +377,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 });
             dropped_item(editor, ui, key, listed.inner_rect);
         });
-    editor.status.left.push(shown_path(key).to_owned());
 }
 
 /// An item as a row shows it: its file and its name.

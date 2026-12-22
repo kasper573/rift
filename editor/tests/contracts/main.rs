@@ -1,7 +1,6 @@
 mod area_actions;
 mod busy;
 mod content_integrity;
-mod content_tree;
 mod day;
 mod fit;
 mod fixtures;
@@ -10,7 +9,9 @@ mod import;
 mod item_view;
 mod journal;
 mod keymap;
+mod lists;
 mod look_views;
+mod messages;
 mod model_view;
 mod new_game;
 mod opening;

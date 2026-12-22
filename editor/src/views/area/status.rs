@@ -69,7 +69,7 @@ pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame)
                 &frame.content,
                 ground,
             ));
-            editor.status.place = frame
+            editor.foot.place = frame
                 .content
                 .by_path::<AreaDef>(&frame.bundle)
                 .map(|area| Whereabouts::at(&frame.content, area, ground).shown(&frame.content));
@@ -79,18 +79,18 @@ pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame)
         left.push(skipped.clone());
     }
     let camera = view.camera;
-    editor.status.right.push(format!(
+    editor.foot.right.push(format!(
         "{} m away · yaw {}° · pitch {}°",
         camera.distance.0.round(),
         camera.yaw.0.to_degrees().rem_euclid(360.0).round(),
         camera.pitch.0.to_degrees().round()
     ));
     if !left.is_empty() {
-        editor.status.left.append(&mut left);
+        editor.foot.left.append(&mut left);
     }
 }
 
-/// What the status bar tells of the ground under the pointer, asked beside the frames: the first
+/// What the foot of the page tells of the ground under the pointer, asked beside the frames: the first
 /// ask about a stretch of ground works out where bodies walk on it and reads its ground from the
 /// files, which no frame waits for. The bar tells what was last answered until the next answer
 /// comes.

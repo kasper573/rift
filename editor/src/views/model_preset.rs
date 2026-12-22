@@ -52,7 +52,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
                     ui.set_width(preview);
-                    sheet::section(ui, "preview");
+                    crate::shell::preview_heading(ui);
                     row_form::preview::show(editor, ui, ModelPresetDef::TABLE, key);
                 });
             });

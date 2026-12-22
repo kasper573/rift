@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use editor::unused::{self, UnusedRow};
+use editor::modal::ModalDialog;
+use editor::rows;
+use editor::unused::UnusedRow;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule};
 use serde_json::json;
@@ -75,26 +77,6 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
         "media named only by unused content is unused"
     );
 
-    let (model, npc, cap) = (
-        path("model", "hermit"),
-        path("npc", "hermit"),
-        path("item", "cap"),
-    );
-    let model_alone = unused::delete(project, std::slice::from_ref(&model), &[]).err();
-    let icon_alone = unused::delete(project, &[], &["icons/cap.png".to_owned()]).err();
-    assert!(
-        model_alone
-            .as_ref()
-            .is_some_and(|refusal| refusal.contains(&npc) && refusal.contains(&model)),
-        "deleting is refused while something left behind names what goes: {model_alone:?}"
-    );
-    assert!(
-        icon_alone
-            .as_ref()
-            .is_some_and(|refusal| refusal.contains(&cap) && refusal.contains("icons/cap.png")),
-        "{icon_alone:?}"
-    );
-
     let rescened =
         |editor: &mut editor::app::Editor, label: &str, change: fn(&mut Vec<SceneNode>)| {
             let mut area = (*editor
@@ -126,25 +108,36 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
 }
 
 #[test]
-fn deleting_unused_content_takes_the_files_and_their_parts_in_one_undo_step() {
+fn everything_not_used_is_marked_and_deleted_with_its_parts_in_one_undo_step() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(hermitage(), &scratch);
     let project = support::settled(&mut editor);
-    let rows: Vec<String> = project.unused.rows().map(|(row, _)| row.clone()).collect();
-    let assets: Vec<String> = project.unused.assets().map(str::to_owned).collect();
-    let sprites = testkit::part_file("hermit");
+    let unused: Vec<String> = project
+        .unused
+        .rows()
+        .map(|(row, _)| row.clone())
+        .chain(project.unused.assets().map(str::to_owned))
+        .collect();
+    let model = testkit::part_file("hermit");
 
-    let deletion = unused::delete(project, &rows, &assets).expect("deletes");
-    editor.try_apply(deletion.edit).expect("applies");
+    rows::delete_dialog(&mut editor, unused);
+    let Some(ModalDialog::Delete(dialog)) = editor.dialogs.pop() else {
+        panic!("a delete dialog");
+    };
+    assert!(
+        dialog.groups.is_empty(),
+        "nothing left behind names any of it"
+    );
+    support::delete(&mut editor, dialog).expect("deleted");
 
     let project = support::settled(&mut editor);
     assert!(project.unused.is_empty());
     assert!(!project.files.contains(&path("npc", "hermit")));
-    assert!(!project.files.contains(&sprites));
+    assert!(!project.files.contains(&model));
     assert!(!project.files.contains("icons/stray.png"));
     assert!(project.files.contains(&path("npc", "wren")));
     editor.undo();
     let project = support::settled(&mut editor);
     assert!(project.files.contains(&path("npc", "hermit")));
-    assert!(project.files.contains(&sprites));
+    assert!(project.files.contains(&model));
 }

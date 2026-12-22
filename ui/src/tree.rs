@@ -2,14 +2,15 @@
 //! each knowing how deep it lies and whether it is an open or closed folder, laid out a row each.
 //! The tree brings selection by click, range and toggle, keyboard navigation, opening and closing
 //! folders, dragging rows to a spot between or into others, a menu on the rows or on the room
-//! below them, and scrolling a row into view. What a row shows is drawn by the caller.
+//! below them, and scrolling a row into view. What a row shows is drawn by the caller. As a list,
+//! its folders are the headings of groups, and its rows may stand side by side as cards.
 
 use std::collections::HashMap;
 
 use egui::style::ScrollAnimation;
 use egui::{
-    Align, Event, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, Response, Sense, Stroke,
-    StrokeKind, Ui, UiBuilder, Vec2,
+    Align, Event, EventFilter, Id, Key, Layout, Modifiers, Pos2, Rect, Response, Sense,
+    SetOpenCommand, Stroke, StrokeKind, Ui, UiBuilder, Vec2,
 };
 
 use crate::glyph::Mark;
@@ -94,8 +95,24 @@ pub struct TreeState {
     /// it takes.
     scroll_to: Option<(String, Option<Align>)>,
     drag: Option<Drag>,
+    key_menu: Option<KeyMenu>,
     /// How tall a stretch of the rows showed, last frame.
     viewport: f32,
+}
+
+/// The menu the keys opened on a row.
+#[derive(Clone, Debug)]
+struct KeyMenu {
+    row: String,
+    stage: KeyMenuStage,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum KeyMenuStage {
+    Asked,
+    Opened,
+    /// The keys have gone on from the tree into the menu.
+    Entered,
 }
 
 #[derive(Clone, Debug)]
@@ -131,6 +148,8 @@ struct RowLook {
     selected: bool,
     hovered: bool,
     cursor: bool,
+    /// Whether a bar at its edge marks it too.
+    barred: bool,
 }
 
 /// What the user did to the tree this frame.
@@ -140,6 +159,11 @@ pub struct TreeOutput {
     pub selected: Option<Vec<String>>,
     /// Rows opened with Enter or a double click.
     pub activated: Vec<String>,
+    /// The row clicked with no key held, when it isn't a folder.
+    pub clicked: Option<String>,
+    /// Rows asked to open beside what is open, by the middle button or with Ctrl held as they are
+    /// opened by keyboard.
+    pub apart: Vec<String>,
     /// Folders the user opened or closed, each with whether it is now open.
     pub opened: Vec<(String, bool)>,
     /// The rows being dragged and where they would land, while the pointer is over the tree.
@@ -166,6 +190,23 @@ pub struct VirtualTree<'a> {
     height: f32,
     indent: f32,
     room: usize,
+    list_look: Option<ListLook>,
+}
+
+/// How a tree reads as a list of things under the headings of their groups: marking a stretch
+/// takes the things alone, and a marked row has a bar at its edge.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListLook {
+    /// How far in a thing stands, which has no caret of its own.
+    pub inset: f32,
+    /// The things as cards side by side rather than a row each.
+    pub cards: Option<ListCards>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ListCards {
+    pub columns: usize,
+    pub height: f32,
 }
 
 impl<'a> VirtualTree<'a> {
@@ -176,6 +217,7 @@ impl<'a> VirtualTree<'a> {
             height: 22.0,
             indent: 14.0,
             room: 3,
+            list_look: None,
         }
     }
 
@@ -191,9 +233,19 @@ impl<'a> VirtualTree<'a> {
         VirtualTree { room: rows, ..self }
     }
 
-    /// Where the room a row of `depth` gives what it shows starts, from the row's left edge.
-    pub fn content_left(&self, depth: usize) -> f32 {
-        depth as f32 * self.indent + CARET
+    pub fn as_list(self, look: ListLook) -> Self {
+        VirtualTree {
+            list_look: Some(look),
+            ..self
+        }
+    }
+
+    /// Where the room `line`'s row gives what it shows starts, from the row's left edge.
+    pub fn content_left(&self, line: &TreeLine) -> f32 {
+        match self.list_look {
+            Some(look) if !line.folder => look.inset,
+            _ => line.depth as f32 * self.indent + CARET,
+        }
     }
 
     /// Draws the rows in view, each by `row` in the room right of its caret, and the menu `menu`
@@ -211,7 +263,9 @@ impl<'a> VirtualTree<'a> {
             height,
             indent,
             room,
+            list_look,
         } = self;
+        let places = Places::of(list, height, list_look.and_then(|look| look.cards));
         ui.interact(
             ui.available_rect_before_wrap(),
             id,
@@ -220,6 +274,8 @@ impl<'a> VirtualTree<'a> {
         let mut out = TreeOutput {
             selected: None,
             activated: Vec::new(),
+            clicked: None,
+            apart: Vec::new(),
             opened: Vec::new(),
             dragging: None,
             dragged_out: None,
@@ -241,7 +297,7 @@ impl<'a> VirtualTree<'a> {
                     },
                 );
             });
-            keys_ui(ui, list, state, height, &mut out);
+            keys_ui(ui, &places, list_look.is_some(), state, &mut out);
         }
         let scroll = egui::ScrollArea::vertical()
             .id_salt(id)
@@ -254,28 +310,20 @@ impl<'a> VirtualTree<'a> {
         let shown = ui
             .scope(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                scroll.show_rows(ui, height, list.len() + room, |ui, range| {
+                scroll.show_viewport(ui, |ui, view| {
+                    let width = ui.available_width();
+                    let origin = ui.max_rect().min;
+                    let under = places.height();
+                    ui.set_height(under + room as f32 * height);
                     if let Some((index, align)) = asked {
-                        let first = ui.cursor().top() - range.start as f32 * height;
-                        let row = Rect::from_min_size(
-                            Pos2::new(ui.cursor().left(), first + index as f32 * height),
-                            Vec2::new(1.0, height),
-                        );
+                        let row = places.rect(index, width).translate(origin.to_vec2());
                         ui.scroll_to_rect_animation(row, align, ScrollAnimation::none());
                         ui.ctx().request_repaint();
                     }
                     let seen = ui.clip_rect();
-                    for index in range {
-                        let (rect, _) = ui.allocate_exact_size(
-                            Vec2::new(ui.available_width(), height),
-                            Sense::hover(),
-                        );
-                        let Some(line) = list.lines().get(index) else {
-                            let response =
-                                ui.interact(rect, id.with(("room", index)), Sense::click());
-                            response.context_menu(|ui| menu(ui, &[]));
-                            continue;
-                        };
+                    for index in places.within(view.y_range()) {
+                        let line = &list.lines()[index];
+                        let rect = places.rect(index, width).translate(origin.to_vec2());
                         let response =
                             ui.interact(rect, id.with(("row", &line.id)), Sense::click_and_drag());
                         let hovered =
@@ -285,18 +333,17 @@ impl<'a> VirtualTree<'a> {
                             hovered: hovered && state.drag.is_none(),
                             cursor: out.focused
                                 && state.cursor.as_deref() == Some(line.id.as_str()),
+                            barred: list_look.is_some(),
                         };
                         paint_row(ui, rect, look);
                         let caret = Rect::from_min_size(
                             rect.min + Vec2::new(line.depth as f32 * indent, 0.0),
-                            Vec2::new(CARET, height),
+                            Vec2::new(CARET, rect.height()),
                         );
+                        let left = rect.left() + self.content_left(line);
                         let mut inside = ui.new_child(
                             UiBuilder::new()
-                                .max_rect(Rect::from_min_max(
-                                    Pos2::new(caret.right(), rect.top()),
-                                    rect.max,
-                                ))
+                                .max_rect(Rect::from_min_max(Pos2::new(left, rect.top()), rect.max))
                                 .layout(Layout::left_to_right(Align::Center)),
                         );
                         row(&mut inside, line);
@@ -304,31 +351,171 @@ impl<'a> VirtualTree<'a> {
                         if toggled {
                             out.opened.push((line.id.clone(), !line.open));
                         } else {
-                            pressed(ui, id, list, state, line, &response, &mut out);
+                            pressed(ui, id, &places, state, line, &response, &mut out);
                         }
-                        response.context_menu(|ui| menu(ui, &state.selected));
+                        if state
+                            .key_menu
+                            .as_ref()
+                            .is_some_and(|asked| asked.row == line.id)
+                        {
+                            key_menu(ui, id, state, &response, &mut menu);
+                        } else {
+                            response.context_menu(|ui| menu(ui, &state.selected));
+                        }
                         if hovered {
                             out.hovered = Some(line.id.clone());
                         }
                         out.rows.push((line.id.clone(), rect));
+                    }
+                    let below = Rect::from_min_max(
+                        origin + Vec2::new(0.0, under),
+                        Pos2::new(origin.x + width, ui.max_rect().bottom().max(seen.bottom())),
+                    );
+                    if below.is_positive() {
+                        ui.interact(below, id.with("room"), Sense::click())
+                            .context_menu(|ui| menu(ui, &[]));
                     }
                 })
             })
             .inner;
         out.rect = shown.inner_rect;
         state.viewport = shown.inner_rect.height();
-        dragged(ui, list, state, height, &mut out);
+        dragged(ui, list, state, &mut out);
         out
+    }
+}
+
+/// Where a tree's lines stand in the room it scrolls: a row each, or as a list's cards, side by
+/// side under the heading of their group.
+struct Places<'a> {
+    list: &'a TreeList,
+    height: f32,
+    cards: Option<CardPlaces>,
+}
+
+struct CardPlaces {
+    columns: usize,
+    rows: Vec<CardRow>,
+    row_of: Vec<usize>,
+}
+
+struct CardRow {
+    top: f32,
+    height: f32,
+    lines: std::ops::Range<usize>,
+}
+
+impl<'a> Places<'a> {
+    fn of(list: &'a TreeList, height: f32, cards: Option<ListCards>) -> Places<'a> {
+        let cards = cards.map(|cards| {
+            let mut rows: Vec<CardRow> = Vec::new();
+            let mut row_of = Vec::with_capacity(list.len());
+            for (index, line) in list.lines().iter().enumerate() {
+                let joins = !line.folder
+                    && rows.last().is_some_and(|row| {
+                        row.lines.len() < cards.columns && !list.lines()[row.lines.start].folder
+                    });
+                if joins && let Some(row) = rows.last_mut() {
+                    row.lines.end = index + 1;
+                } else {
+                    let top = rows.last().map_or(0.0, |row| row.top + row.height);
+                    rows.push(CardRow {
+                        top,
+                        height: if line.folder { height } else { cards.height },
+                        lines: index..index + 1,
+                    });
+                }
+                row_of.push(rows.len() - 1);
+            }
+            CardPlaces {
+                columns: cards.columns,
+                rows,
+                row_of,
+            }
+        });
+        Places {
+            list,
+            height,
+            cards,
+        }
+    }
+
+    fn height(&self) -> f32 {
+        match &self.cards {
+            Some(cards) => cards.rows.last().map_or(0.0, |row| row.top + row.height),
+            None => self.list.len() as f32 * self.height,
+        }
+    }
+
+    /// Where the line at `index` stands in a room `width` wide.
+    fn rect(&self, index: usize, width: f32) -> Rect {
+        let Some(cards) = &self.cards else {
+            let top = index as f32 * self.height;
+            return Rect::from_min_size(Pos2::new(0.0, top), Vec2::new(width, self.height));
+        };
+        let row = &cards.rows[cards.row_of[index]];
+        if self.list.lines()[index].folder {
+            return Rect::from_min_size(Pos2::new(0.0, row.top), Vec2::new(width, row.height));
+        }
+        let card = width / cards.columns as f32;
+        Rect::from_min_size(
+            Pos2::new((index - row.lines.start) as f32 * card, row.top),
+            Vec2::new(card, row.height),
+        )
+    }
+
+    /// The lines that show between two heights.
+    fn within(&self, view: egui::Rangef) -> std::ops::Range<usize> {
+        let count = self.list.len();
+        match &self.cards {
+            Some(cards) => {
+                let first = cards
+                    .rows
+                    .partition_point(|row| row.top + row.height <= view.min);
+                let last = cards.rows.partition_point(|row| row.top < view.max);
+                let start = cards.rows.get(first).map_or(count, |row| row.lines.start);
+                let end = cards.rows[..last].last().map_or(0, |row| row.lines.end);
+                start..end.max(start)
+            }
+            None => {
+                let first = (view.min / self.height).floor().max(0.0) as usize;
+                let last = (view.max / self.height).ceil().max(0.0) as usize;
+                first.min(count)..last.min(count)
+            }
+        }
+    }
+
+    /// The line `rows` rows below the line at `from`, or above it.
+    fn step(&self, from: usize, rows: isize) -> usize {
+        let last = self.list.len().saturating_sub(1);
+        let Some(cards) = &self.cards else {
+            return from.saturating_add_signed(rows).min(last);
+        };
+        let row = cards.row_of[from];
+        let to = row
+            .saturating_add_signed(rows)
+            .min(cards.rows.len().saturating_sub(1));
+        if to == row {
+            return from;
+        }
+        let across = from - cards.rows[row].lines.start;
+        let lines = &cards.rows[to].lines;
+        (lines.start + across).min(lines.end - 1)
     }
 }
 
 /// The room a folder's caret takes, left of what the row shows.
 const CARET: f32 = 16.0;
+const BAR: f32 = 3.0;
 /// How long a drag rests on a closed folder before it opens.
 const RESTING_OPENS: f64 = 0.5;
 
 fn paint_row(ui: &Ui, rect: Rect, look: RowLook) {
-    if look.selected {
+    if look.selected && look.barred {
+        ui.painter().rect_filled(rect, 3.0, ink::ink_wash(0.1));
+        let bar = Rect::from_min_size(rect.min, Vec2::new(BAR, rect.height()));
+        ui.painter().rect_filled(bar, 0.0, ink::RUBRIC);
+    } else if look.selected {
         ui.painter().rect_filled(rect, 3.0, theme::SELECTION);
     } else if look.hovered {
         ui.painter()
@@ -372,13 +559,18 @@ fn caret_ui(ui: &mut Ui, id: Id, line: &TreeLine, caret: Rect) -> bool {
 fn pressed(
     ui: &Ui,
     id: Id,
-    list: &TreeList,
+    places: &Places,
     state: &mut TreeState,
     line: &TreeLine,
     response: &Response,
     out: &mut TreeOutput,
 ) {
+    let list = places.list;
     let modifiers = ui.input(|input| input.modifiers);
+    if response.middle_clicked() && !line.folder {
+        out.apart = vec![line.id.clone()];
+        return;
+    }
     if response.clicked() || response.secondary_clicked() || response.drag_started() {
         ui.memory_mut(|memory| memory.request_focus(id));
     }
@@ -388,8 +580,12 @@ fn pressed(
     }
     if response.clicked() {
         let picked = picked(list, state, &line.id, modifiers);
-        if modifiers.is_none() && line.folder {
-            out.opened.push((line.id.clone(), !line.open));
+        if modifiers.is_none() {
+            if line.folder {
+                out.opened.push((line.id.clone(), !line.open));
+            } else {
+                out.clicked = Some(line.id.clone());
+            }
         }
         changed(state, picked, &line.id, !modifiers.shift, out);
     }
@@ -452,10 +648,14 @@ fn changed(
     }
 }
 
-/// Takes the keys while the tree has them: up and down move the selection, with shift a range;
-/// home and end, page up and down go further; left closes a folder or goes up to the one holding
-/// the row, right opens a folder or goes into it; confirming activates the selection.
-fn keys_ui(ui: &Ui, list: &TreeList, state: &mut TreeState, height: f32, out: &mut TreeOutput) {
+/// Takes the keys while the tree has them: up and down move the selection, with shift a range,
+/// with the command key where the keys move from alone; home and end, page up and down go
+/// further; left closes a folder or goes up to the one holding the row, right opens a folder or
+/// goes into it, and among cards both step to the one beside; the command key and space mark the
+/// row the keys stand on or take it out; shift and F10 open the menu of what is marked; confirming
+/// activates the selection, beside what is open with the command key.
+fn keys_ui(ui: &Ui, places: &Places, listed: bool, state: &mut TreeState, out: &mut TreeOutput) {
+    let list = places.list;
     let pressed: Vec<(Key, Modifiers)> = ui.input(|input| {
         input
             .events
@@ -471,22 +671,30 @@ fn keys_ui(ui: &Ui, list: &TreeList, state: &mut TreeState, height: f32, out: &m
             })
             .collect()
     });
-    let page = (state.viewport / height).max(1.0) as usize;
+    let page = (state.viewport / places.height).max(1.0) as isize;
     for (key, modifiers) in pressed {
+        if modifiers.alt {
+            continue;
+        }
         let at = state
             .cursor
             .as_deref()
             .and_then(|cursor| list.index_of(cursor));
         let last = list.len().saturating_sub(1);
+        let step = |rows: isize| Some(at.map_or(0, |at| places.step(at, rows)));
+        let beside = |by: isize| {
+            at.filter(|at| places.cards.is_some() && !list.lines()[*at].folder)
+                .map(|at| at.saturating_add_signed(by).min(last))
+        };
         let to = match key {
-            Key::ArrowDown => Some(at.map_or(0, |at| (at + 1).min(last))),
-            Key::ArrowUp => Some(at.map_or(0, |at| at.saturating_sub(1))),
+            Key::ArrowDown => step(1),
+            Key::ArrowUp => step(-1),
             Key::Home => Some(0),
             Key::End => Some(last),
-            Key::PageDown => Some(at.map_or(0, |at| (at + page).min(last))),
-            Key::PageUp => Some(at.map_or(0, |at| at.saturating_sub(page))),
-            Key::ArrowLeft => at.and_then(|at| {
-                let line = &list.lines()[at];
+            Key::PageDown => step(page),
+            Key::PageUp => step(-page),
+            Key::ArrowLeft => beside(-1).or_else(|| {
+                let line = &list.lines()[at?];
                 if line.folder && line.open {
                     out.opened.push((line.id.clone(), false));
                     None
@@ -495,7 +703,8 @@ fn keys_ui(ui: &Ui, list: &TreeList, state: &mut TreeState, height: f32, out: &m
                         .and_then(|parent| list.index_of(&parent.id))
                 }
             }),
-            Key::ArrowRight => at.and_then(|at| {
+            Key::ArrowRight => beside(1).or_else(|| {
+                let at = at?;
                 let line = &list.lines()[at];
                 match (line.folder, line.open) {
                     (true, false) => {
@@ -510,10 +719,36 @@ fn keys_ui(ui: &Ui, list: &TreeList, state: &mut TreeState, height: f32, out: &m
                     _ => None,
                 }
             }),
-            key if key == keys::CONFIRM.logical_key
-                && modifiers.matches_exact(keys::CONFIRM.modifiers) =>
-            {
-                out.activated = state.selected.clone();
+            Key::F10 if modifiers.shift => {
+                // What the page does with the same key is not asked for too.
+                ui.input_mut(|input| input.consume_key(Modifiers::SHIFT, Key::F10));
+                if let Some(at) = at {
+                    let row = list.lines()[at].id.clone();
+                    if !state.selected.contains(&row) {
+                        changed(state, vec![row.clone()], &row, true, out);
+                    }
+                    state.scroll_to = Some((row.clone(), None));
+                    state.key_menu = Some(KeyMenu {
+                        row,
+                        stage: KeyMenuStage::Asked,
+                    });
+                }
+                None
+            }
+            Key::Space if modifiers.command => {
+                if let Some(at) = at {
+                    let id = list.lines()[at].id.clone();
+                    let marked = picked(list, state, &id, Modifiers::COMMAND);
+                    changed(state, marked, &id, true, out);
+                }
+                None
+            }
+            key if key == keys::CONFIRM.logical_key => {
+                if modifiers.matches_exact(keys::CONFIRM.modifiers) {
+                    out.activated = state.selected.clone();
+                } else if modifiers.command && !modifiers.shift {
+                    out.apart = state.selected.clone();
+                }
                 None
             }
             _ => None,
@@ -521,19 +756,66 @@ fn keys_ui(ui: &Ui, list: &TreeList, state: &mut TreeState, height: f32, out: &m
         let Some(line) = to.and_then(|to| list.lines().get(to)) else {
             continue;
         };
-        let selected = if modifiers.shift {
-            picked(list, state, &line.id, Modifiers::SHIFT)
+        if modifiers.shift {
+            let mut range = picked(list, state, &line.id, Modifiers::SHIFT);
+            if listed && range.len() > 1 {
+                range.retain(|id| list.get(id).is_some_and(|line| !line.folder));
+            }
+            changed(state, range, &line.id, false, out);
+        } else if modifiers.command {
+            state.cursor = Some(line.id.clone());
         } else {
-            vec![line.id.clone()]
-        };
-        changed(state, selected, &line.id, !modifiers.shift, out);
+            changed(state, vec![line.id.clone()], &line.id, true, out);
+        }
         state.scroll_to = Some((line.id.clone(), None));
     }
 }
 
+/// Draws the menu the keys opened on the row of `response`, beside the row, and takes the keys to
+/// its first entry; once it closes they return to the tree, unless they went elsewhere.
+fn key_menu(
+    ui: &Ui,
+    id: Id,
+    state: &mut TreeState,
+    response: &Response,
+    menu: &mut impl FnMut(&mut Ui, &[String]),
+) {
+    let Some(opened) = &mut state.key_menu else {
+        return;
+    };
+    let popup = egui::Popup::default_response_id(response);
+    if opened.stage != KeyMenuStage::Asked && !egui::Popup::is_id_open(ui.ctx(), popup) {
+        match keys::focused(ui.ctx()) {
+            // An entry keeps the keys for a frame after its menu is gone.
+            Some(entry) if entry.layer_id.id == popup => return,
+            Some(_) => {}
+            None => ui.memory_mut(|memory| memory.request_focus(id)),
+        }
+        state.key_menu = None;
+        return;
+    }
+    let open = (opened.stage == KeyMenuStage::Asked).then_some(SetOpenCommand::Bool(true));
+    let entered = egui::Popup::menu(response).open_memory(open).show(|ui| {
+        let first = ui.next_auto_id();
+        menu(ui, &state.selected);
+        // An entry takes the keys only once the menu, sized unseen at first, shows.
+        if opened.stage != KeyMenuStage::Entered {
+            ui.memory_mut(|memory| memory.request_focus(first));
+        }
+        ui.is_visible()
+    });
+    opened.stage = match entered {
+        Some(shown) if shown.inner => KeyMenuStage::Entered,
+        _ => {
+            ui.ctx().request_repaint();
+            KeyMenuStage::Opened
+        }
+    };
+}
+
 /// Follows a drag: where the rows would land under the pointer, a closed folder opening once the
 /// drag rests on it, and the drop once the pointer lets go; cancelling calls the drag off.
-fn dragged(ui: &Ui, list: &TreeList, state: &mut TreeState, height: f32, out: &mut TreeOutput) {
+fn dragged(ui: &Ui, list: &TreeList, state: &mut TreeState, out: &mut TreeOutput) {
     let Some(drag) = state.drag.as_mut() else {
         return;
     };
@@ -548,7 +830,7 @@ fn dragged(ui: &Ui, list: &TreeList, state: &mut TreeState, height: f32, out: &m
     drag.cancelled |= cancel;
     let spot = pointer
         .filter(|pointer| out.rect.contains(*pointer))
-        .map(|pointer| spot_at(list, &out.rows, pointer, height));
+        .map(|pointer| spot_at(list, &out.rows, pointer));
     if !drag.cancelled {
         match &spot {
             Some(spot) => out.dragging = Some((drag.rows.clone(), spot.clone())),
@@ -584,14 +866,14 @@ fn dragged(ui: &Ui, list: &TreeList, state: &mut TreeState, height: f32, out: &m
 /// Where rows dropped at `pointer` land: before a row in its top quarter (half, for a row that
 /// isn't a folder), after it in its bottom one, into a folder between, and below every row in the
 /// room past them.
-fn spot_at(list: &TreeList, rows: &[(String, Rect)], pointer: Pos2, height: f32) -> DropSpot {
+fn spot_at(list: &TreeList, rows: &[(String, Rect)], pointer: Pos2) -> DropSpot {
     let Some((id, rect)) = rows
         .iter()
-        .find(|(_, rect)| rect.y_range().contains(pointer.y))
+        .find(|(_, rect)| rect.y_range().contains(pointer.y) && rect.x_range().contains(pointer.x))
     else {
         return DropSpot::End;
     };
-    let share = (pointer.y - rect.top()) / height.max(1.0);
+    let share = (pointer.y - rect.top()) / rect.height().max(1.0);
     let folder = list.get(id).is_some_and(|line| line.folder);
     match (folder, share) {
         (true, share) if share < 0.25 => DropSpot::Before(id.clone()),

@@ -6,14 +6,14 @@ use engine::systems::area::blueprint::Flattened;
 use engine::systems::area::soundscape::ZoneSource;
 use engine::systems::liquid::LiquidLaid;
 
-use super::AreaFrame;
-use crate::app::{BottomTab, Editor};
+use super::{AreaFrame, StagePart};
+use crate::app::Editor;
 use crate::views::sound::{self, SourcePick};
 
 /// Hears what a player standing at `ground` on `storey` hears, and shows it.
 pub fn listen(editor: &mut Editor, frame: &AreaFrame, ground: Pos<Meters>, storey: Storey) {
     hear(editor, frame, StoreyPos::new(ground, storey));
-    editor.bottom_tab = BottomTab::Listen;
+    editor.views.area.under = StagePart::Listening;
 }
 
 /// Hears the area of `frame` from `at`, under the sky the stage shows.

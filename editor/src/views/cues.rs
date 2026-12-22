@@ -64,7 +64,7 @@ pub struct CueDrag {
     pub cues: Vec<Cue>,
 }
 
-/// Keys every timeline answers, and what the status bar says of them.
+/// Keys every timeline answers, and what a page says of them at its foot.
 pub(crate) const KEYS: &str = "Space pauses or plays · , . step 10 ms · A apex here · S step here · drag a cue · right-click removes it";
 
 /// Moves the playhead on while the clip plays, and as the keys ask.

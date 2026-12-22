@@ -57,7 +57,7 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
         .into_iter()
         .next()
     else {
-        editor.toast("The object has no warp to return from");
+        editor.warn("The object has no warp to return from");
         return;
     };
     let Some(content) = editor.project.as_ref().and_then(|p| p.content.clone()) else {
@@ -78,7 +78,7 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
             !door_bounds.contains(at)
         });
     let Some(back_to) = back_to else {
-        editor.toast("No walkable cell outside the door to come back to");
+        editor.warn("No walkable cell outside the door to come back to");
         return;
     };
     let Some(beside_arrival) =
@@ -88,7 +88,7 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
                 at.distance(target_at) >= there.bodies.spacing()
             })
     else {
-        editor.toast("The destination has no walkable cell beside the arrival for a door back");
+        editor.warn("The destination has no walkable cell beside the arrival for a door back");
         return;
     };
     let mut names = object_names(area::placed(&content, there_id));
@@ -121,7 +121,7 @@ pub(crate) fn return_door(editor: &mut Editor, frame: &AreaSnapshot, node: &str)
         ))
     });
     if applied {
-        editor.toast(format!(
+        editor.tell(format!(
             "Added a door back in {target_area} at {:.1}, {:.1}",
             beside_arrival.x, beside_arrival.y
         ));

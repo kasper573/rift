@@ -20,7 +20,9 @@ use engine::systems::area::prop::{Footprint, PropDef, StrewDef};
 use engine::systems::area::{AreaDef, AreaId};
 use engine::systems::build::{BuildingStyleDef, FloorDef};
 use engine::systems::input::map::KeyModifiers;
-use engine::systems::probe::{EditorStage, GameAnswers, ProbeGameQuestion, ProbeLiquid};
+use engine::systems::probe::{
+    EditorSnapshot, EditorStage, EditorTab, GameAnswers, ProbeGameQuestion, ProbeLiquid,
+};
 use engine::systems::way::WayDef;
 
 use crate::bench::editor::{CTRL, EditorDriver};
@@ -781,8 +783,8 @@ fn move_marks(driver: &mut EditorDriver) -> Result<(), Failure> {
             from + MOVE,
         )?;
         let edited = driver.edited_since(before.undoable)?;
-        let told = driver.snapshot()?.told;
-        if !edited && (told.is_none() || told == before.told) {
+        let said = driver.snapshot()?;
+        if !edited && (said.line.is_none() || message(&said) == message(&before)) {
             return Err(refused(driver, "a drag of a mark moved nothing"));
         }
         hands::move_pointer(driver, middle)?;
@@ -923,39 +925,71 @@ fn show_folder(driver: &mut EditorDriver) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Another area found by its path in the files' filter and opened, stood in view, then the tab
-/// of the area the editor was on clicked and stood in view again: a designer going to another
-/// area and back.
+/// Another area searched for by its path and opened in a tab of its own, stood in view, then the
+/// tab of the area the editor was on clicked and stood in view again, and the other closed: a
+/// designer going to another area and back.
 fn switch_area(driver: &mut EditorDriver, area: &str) -> Result<(), Failure> {
-    let first = driver
-        .snapshot()?
-        .tab
-        .ok_or_else(|| harness("the editor shows no tab"))?;
+    let first = front(&driver.snapshot()?)
+        .and_then(|tab| tab.file.clone())
+        .ok_or_else(|| harness("the editor shows no page of an area"))?;
     driver.shortcut(CTRL, "p")?;
-    driver.settled()?;
+    hands::wait_for(
+        driver,
+        "the search to take the keyboard",
+        BUDGET,
+        |snapshot| {
+            snapshot
+                .ui
+                .iter()
+                .any(|element| element.editable && element.focused)
+                .then_some(())
+        },
+    )?;
     driver.shortcut(CTRL, "a")?;
     hands::type_text(driver, area)?;
-    driver.settled()?;
+    hands::wait_for(
+        driver,
+        "the area to answer the search",
+        BUDGET,
+        |snapshot| {
+            let search = snapshot.search.as_ref()?;
+            (search.text == area && search.answers.iter().any(|answer| answer.lit)).then_some(())
+        },
+    )?;
     let since = driver.stage_glance()?.frame;
-    hands::key(driver, "Return")?;
-    hands::wait_for(driver, "the other area's tab", BUDGET, |snapshot| {
-        (snapshot.tab.as_ref() != Some(&first) && snapshot.stage.is_some()).then_some(())
-    })?;
+    driver.shortcut(CTRL, "Return")?;
+    let other = stand_on(driver, area)?;
     driver.arrived(since)?;
     let tab = driver
         .settled()?
-        .ui
+        .tabs
         .into_iter()
-        .find(|element| element.button && element.text.as_ref() == Some(&first))
-        .ok_or_else(|| harness(&format!("the editor shows no tab {first}")))?;
+        .find(|tab| tab.file.as_ref() == Some(&first))
+        .ok_or_else(|| harness(&format!("the editor shows no tab of {first}")))?;
     hands::move_pointer(driver, tab.rect.center())?;
     let since = driver.stage_glance()?.frame;
     hands::click(driver, Button::Left, 1)?;
-    hands::wait_for(driver, "the first area's tab", BUDGET, |snapshot| {
-        (snapshot.tab.as_ref() == Some(&first) && snapshot.stage.is_some()).then_some(())
-    })?;
+    stand_on(driver, &first)?;
     driver.arrived(since)?;
-    Ok(())
+    hands::move_pointer(driver, other.rect.center())?;
+    hands::click(driver, Button::Middle, 1)?;
+    hands::wait_for(
+        driver,
+        "the other area's tab to close",
+        BUDGET,
+        |snapshot| {
+            let open = |tab: &EditorTab| tab.file.as_deref() == Some(area);
+            (!snapshot.tabs.iter().any(open)).then_some(())
+        },
+    )
+}
+
+fn stand_on(driver: &mut EditorDriver, path: &str) -> Result<EditorTab, Failure> {
+    hands::wait_for(driver, "the area's page", BUDGET, |snapshot| {
+        front(snapshot)
+            .filter(|tab| tab.file.as_deref() == Some(path) && snapshot.stage.is_some())
+            .cloned()
+    })
 }
 
 /// Arms the kind the catalogue's cards name `kind`, a file's path in the game folder or a
@@ -1099,11 +1133,19 @@ fn select(driver: &mut EditorDriver) -> Result<(), Failure> {
 
 /// A harness failure over an input that made no edit, with what the editor told of it.
 fn refused(driver: &mut EditorDriver, why: &str) -> Failure {
-    match driver.snapshot().map(|snapshot| snapshot.told) {
+    match driver.snapshot().map(|snapshot| message(&snapshot)) {
         Ok(Some(told)) => harness(&format!("{why}; the editor said: {told}")),
         Ok(None) => harness(why),
         Err(failure) => failure,
     }
+}
+
+fn message(snapshot: &EditorSnapshot) -> Option<String> {
+    snapshot.line.as_ref().map(|line| line.text.clone())
+}
+
+fn front(snapshot: &EditorSnapshot) -> Option<&EditorTab> {
+    snapshot.tabs.iter().find(|tab| tab.front)
 }
 
 fn harness(why: &str) -> Failure {

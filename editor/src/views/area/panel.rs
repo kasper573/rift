@@ -22,7 +22,6 @@ use super::nodes::SceneBundle;
 use super::scene_tree::{self, RowToggle, SceneAction, SceneNarrowing, SceneSource};
 use super::{AreaSnapshot, nodes, placement, resize, shapes};
 use crate::app::Editor;
-use crate::content_tree;
 use crate::forms::{self, FormCx};
 use crate::keymap::EditorKey;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
@@ -36,7 +35,7 @@ use ui::draft;
 use ui::input::{self, InputField};
 use ui::menu;
 
-/// The left panel's own state between frames: the scene graph's tree, its filter, and what was
+/// The scene's own state in the list panel between frames: the scene graph's tree, its filter, and what was
 /// cut from it.
 #[derive(Default)]
 pub struct ScenePanel {
@@ -58,7 +57,7 @@ pub struct ScenePanel {
     typed_at: f64,
 }
 
-/// What the scene graph does while the left panel shows something else: what another part of
+/// What the scene graph does while the list panel shows something else: what another part of
 /// the view asked of it.
 pub fn unshown(editor: &mut Editor, view_key: &str) {
     if let Some(action) = editor.views.area.view_mut(view_key).scene.queued.take()
@@ -68,13 +67,8 @@ pub fn unshown(editor: &mut Editor, view_key: &str) {
     }
 }
 
-/// The scene of a view, in the left panel: where the bundle is, its boxes, then its scene graph.
+/// The scene of a view, in the list panel: its boxes, then its scene graph.
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
-    let bundle = editor.views.area.view(view_key).bundle.clone();
-    if let Some(folder) = ui::panel::breadcrumb(ui, &bundle, file_title(&bundle)) {
-        content_tree::reveal(editor, &folder);
-    }
-    ui.add_space(4.0);
     if let Some(action) = editor.views.area.view_mut(view_key).scene.queued.take()
         && let Some(snapshot) = AreaSnapshot::for_view(editor, view_key)
     {
@@ -84,7 +78,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         if editor.views.area.view(view_key).making_doc() {
             ui.spinner();
         } else {
-            ui.label(theme::muted("This bundle doesn't load; Output says why.").size(12.5));
+            ui.label(theme::muted("This bundle doesn't load; Problems says why.").size(12.5));
         }
         return;
     };
@@ -426,7 +420,7 @@ fn filter_row(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
                 panel.filter.clear();
             }
         },
-        |ui| tree::show_menu(ui, view, &kinds, &module_mark, &mut []),
+        |ui| tree::show_menu(ui, view, &kinds, &module_mark),
     );
     if changed {
         editor.save_settings();
@@ -558,7 +552,7 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
         && let drop = scene_tree::unfolded(&drop)
         && let Err(error) = scene_tree::move_rows(editor, snapshot, &ids, &drop.folder, &drop.at)
     {
-        editor.toast(error);
+        editor.warn(error);
     }
     if let Some((id, typed)) = response.renamed {
         renamed(editor, view_key, snapshot, &id, &typed);
@@ -646,7 +640,7 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
     if let Some(reason) = editor.project.as_ref().and_then(|p| p.read_only.clone())
         && action.writes()
     {
-        editor.toast(reason);
+        editor.warn(reason);
         return;
     }
     let bundle_of = |id: &str| scene_tree::bundle_of_row(snapshot, id);
@@ -736,7 +730,7 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
         SceneAction::Cut(ids) => {
             let count = ids.len();
             editor.views.area.view_mut(view_key).scene.cut = ids;
-            editor.toast(format!(
+            editor.tell(format!(
                 "Cut {count} row{}; {} moves {} into the selected folder",
                 words::plural(count),
                 EditorKey::Paste.name(),
@@ -752,7 +746,7 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
                 if let Err(error) =
                     scene_tree::move_rows(editor, snapshot, &cut, &folder, &DropAt::End)
                 {
-                    editor.toast(error);
+                    editor.warn(error);
                 }
             }
         }
@@ -903,7 +897,7 @@ pub(crate) fn move_into_picked(
         return;
     };
     if let Err(error) = scene_tree::move_rows(editor, &snapshot, ids, folder, &DropAt::End) {
-        editor.toast(error);
+        editor.warn(error);
     }
 }
 

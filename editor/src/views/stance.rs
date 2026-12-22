@@ -27,7 +27,7 @@ pub fn add_pair(editor: &mut Editor, key: &str, with: &str, becomes: &str) -> bo
         reader.id_of::<StanceDef>(with),
         reader.id_of::<StanceDef>(becomes),
     ) else {
-        editor.toast("a pair names two stances");
+        editor.warn("a pair names two stances");
         return false;
     };
     editor.change(
@@ -141,7 +141,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                     );
                 });
         });
-    editor.status.left.push(shown_path(key).to_owned());
 }
 
 fn paired(

@@ -628,7 +628,7 @@ pub(crate) fn start_paste(editor: &mut Editor, view_key: &str) {
         .and_then(Clipboard::scene)
         .cloned()
     else {
-        editor.toast("Nothing copied");
+        editor.warn("Nothing copied");
         return;
     };
     let bundle = editor.views.area.view(view_key).bundle.clone();
@@ -688,7 +688,7 @@ pub(super) fn paste_at(editor: &mut Editor, frame: &AreaFrame, clip: &SceneClip,
         &format!("Paste {count} row{}", words::plural(count)),
     ) && open > 0
     {
-        toast_open(editor, open);
+        tell_opened(editor, open);
     }
 }
 
@@ -712,7 +712,7 @@ pub(super) fn pasted(
                 .first()
                 .map(|(pointer, problem)| format!("{pointer}: {problem}"))
                 .unwrap_or_default();
-            editor.toast(format!("What was copied doesn't read any more: {said}"));
+            editor.warn(format!("What was copied doesn't read any more: {said}"));
             return None;
         }
     };
@@ -724,8 +724,8 @@ pub(super) fn pasted(
     Some((read, open))
 }
 
-pub(super) fn toast_open(editor: &mut Editor, open: usize) {
-    editor.toast(format!(
+pub(super) fn tell_opened(editor: &mut Editor, open: usize) {
+    editor.tell(format!(
         "{open} value{} the blueprint left open came along as a stand-in: fill {} in",
         words::plural(open),
         if open == 1 { "it" } else { "them" }
@@ -818,7 +818,7 @@ impl Skipped {
             .map(|(count, what)| format!("{count} {what}"))
             .collect();
         if !said.is_empty() {
-            editor.toast(format!(
+            editor.tell(format!(
                 "Selected {selected}, {} skipped",
                 said.join(" and ")
             ));

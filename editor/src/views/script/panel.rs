@@ -52,18 +52,18 @@ use engine::systems::status::effects::{
 use ui::egui::{RichText, Ui};
 
 use super::nodes::{self, NodeReads, NodeText};
-use super::{ScriptDoc, ScriptPath, ScriptRef, ScriptRow, run};
-use crate::app::{BottomTab, Editor};
+use super::{ScriptDoc, ScriptPart, ScriptPath, ScriptRef, ScriptRow, run};
+use crate::app::Editor;
 use crate::project::RowSelection;
 use crate::project::files::content_of;
 use crate::tabs::shown_path;
-use crate::tabs::{EditorTab, file_title};
+use crate::tabs::{EditorPage, file_title};
 
-pub fn show(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, tab: BottomTab) {
-    match tab {
-        BottomTab::UsedBy => used_by(editor, ui, doc),
-        BottomTab::Run => run::panel(editor, ui, doc),
-        _ => may_do(editor, ui, doc),
+pub fn show(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, part: ScriptPart) {
+    match part {
+        ScriptPart::MayDo => may_do(editor, ui, doc),
+        ScriptPart::UsedBy => used_by(editor, ui, doc),
+        ScriptPart::Run => run::panel(editor, ui, doc),
     }
 }
 
@@ -946,9 +946,9 @@ fn used_by(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
                 &key,
                 vec![module.module().to_owned()],
             ));
-            editor.open_tab(EditorTab::Area { key });
+            editor.open_page(EditorPage::Area { key });
         }
-        _ => editor.open_tab(EditorTab::for_row(&table, &key)),
+        _ => editor.open_page(EditorPage::for_row(&table, &key)),
     }
 }
 

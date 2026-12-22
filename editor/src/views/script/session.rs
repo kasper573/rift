@@ -66,6 +66,7 @@ pub struct ScriptViews {
     /// Where a script view was drawn the frame before, which the next frame's keys are taken for
     /// while the pointer is over it.
     pub shown_rect: Option<Rect>,
+    pub part: super::ScriptPart,
     pub run: Option<run::ScriptRun>,
     setups: HashMap<ScriptSessionId, run::RunSetup>,
     fire: Option<ScriptSessionId>,

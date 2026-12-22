@@ -9,9 +9,8 @@ use engine::systems::registry;
 use crate::app::Editor;
 use crate::project::files::{FolderIndex, content_of, folder_entry, is_folder};
 use crate::project::{ContentEdit, FileBytes, MovedOutside, Project, ProjectFiles};
-use crate::tabs::EditorTab;
+use crate::tabs::EditorPage;
 use crate::usages::{ContentUsage, ContentUsages};
-use crate::user::UserFolder;
 use ui::words;
 
 /// A file, bundle, media file or folder going from one path to another.
@@ -191,12 +190,24 @@ pub fn repoint(editor: &mut Editor, moved: &[MovedOutside]) -> Result<(), String
     let moved = moved.to_vec();
     editor.act_when_settled("Pointing references where their files are", move |editor| {
         let count = repoint_settled(editor, &moved)?;
-        editor.toast(format!(
-            "{count} reference{} now name where their files are; Ctrl Z takes it back",
+        editor.tell_undoable(format!(
+            "{count} reference{} now name where their files are",
             words::plural(count)
         ));
         Ok(())
     })
+}
+
+/// Points everything that names a file moved on disk at where it is now.
+pub(crate) fn point_there(editor: &mut Editor) {
+    let moved = editor
+        .project
+        .as_ref()
+        .map(|project| project.moved_outside.clone())
+        .unwrap_or_default();
+    if let Err(error) = repoint(editor, &moved) {
+        editor.warn(error);
+    }
 }
 
 fn repoint_settled(editor: &mut Editor, moved: &[MovedOutside]) -> Result<usize, String> {
@@ -255,7 +266,7 @@ pub fn settled(editor: &mut Editor) -> Result<&Project, String> {
     Ok(project)
 }
 
-/// What the toast says of files moved on disk away from what names them: one file, a folder of
+/// What the line says of files moved on disk away from what names them: one file, a folder of
 /// them, or several files.
 pub fn moved_outside_summary(moved: &[MovedOutside], index: &FolderIndex) -> String {
     let references: usize = moved.iter().map(|step| step.references).sum();
@@ -383,22 +394,21 @@ pub fn apply(editor: &mut Editor, moves: &[PathMove], label: String) -> Result<(
             words::plural(files)
         ));
     }
-    editor.toast(said);
+    editor.tell_undoable(said);
     Ok(())
 }
 
 /// Points open tabs, the selection and open folders at where `moves` took what they show.
 pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
     let moved = |path: &str| moves.iter().find_map(|step| step.moved(path));
-    editor.rename_tabs(|tab| match tab {
-        EditorTab::Script(owner) => {
-            moved(&owner.key).map(|to| EditorTab::Script(crate::views::script::ScriptRow::new(&to)))
-        }
-        EditorTab::Asset { path } => moved(path).map(|path| EditorTab::Asset { path }),
-        EditorTab::Rows { table, keys } => {
+    editor.rename_pages(|page| match page {
+        EditorPage::Script(owner) => moved(&owner.key)
+            .map(|to| EditorPage::Script(crate::views::script::ScriptRow::new(&to))),
+        EditorPage::Asset { path } => moved(path).map(|path| EditorPage::Asset { path }),
+        EditorPage::Rows { table, keys } => {
             keys.iter()
                 .any(|key| moved(key).is_some())
-                .then(|| EditorTab::Rows {
+                .then(|| EditorPage::Rows {
                     table: table.clone(),
                     keys: keys
                         .iter()
@@ -408,7 +418,7 @@ pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
         }
         other => {
             let (table, key) = other.row()?;
-            moved(&key).map(|to| EditorTab::for_row(&table, &to))
+            moved(&key).map(|to| EditorPage::for_row(&table, &to))
         }
     });
     for key in &mut editor.selection.keys {
@@ -417,12 +427,6 @@ pub fn follow(editor: &mut Editor, moves: &[PathMove]) {
         }
     }
     editor.views.area.moved(&moved);
-    if let Some(project) = &editor.project {
-        let folder = UserFolder::folder_key(&project.root);
-        if let Some(view) = editor.settings.content_trees.get_mut(&folder) {
-            view.moved(&moved);
-        }
-    }
 }
 
 /// The last segment of `path`: the name of its file or folder.

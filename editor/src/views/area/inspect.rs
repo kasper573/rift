@@ -127,7 +127,7 @@ fn armed_card(
     let view = editor.views.area.view_mut(view_key);
     tool_card(ui, &armed.name(), |ui| {
         let Some(kind) = kind else {
-            form::hint(ui, "This kind no longer loads; Output says why.");
+            form::hint(ui, "This kind no longer loads; Problems says why.");
             return;
         };
         if let Some(amount) = kind.amount() {
@@ -440,7 +440,7 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
             Ok(()) => {
                 editor.apply(edit);
             }
-            Err(error) => editor.toast(error),
+            Err(error) => editor.warn(error),
         }
     }
     for action in actions {

@@ -645,7 +645,7 @@ pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     let reader = frame.reader.clone();
     let label = label.unwrap_or_else(|| name_of(&place.blueprint).to_owned());
     let Some(children) = unpacked(&reader, &place) else {
-        editor.toast(format!("{label} doesn't unpack: a hole of it has no value"));
+        editor.warn(format!("{label} doesn't unpack: a hole of it has no value"));
         return;
     };
     let applied = nodes::change_scene(editor, &bundle, |scene| {
@@ -662,7 +662,7 @@ pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
     });
     if applied {
         nodes::select(editor, &bundle, vec![node.to_owned()]);
-        editor.toast("Unpacked into a folder; Ctrl Z puts the placement back");
+        editor.tell("Unpacked into a folder; Ctrl Z puts the placement back");
     }
 }
 
@@ -704,7 +704,7 @@ pub(crate) fn replace_with(editor: &mut Editor, bundle: &str, node: &str, replac
         Some(label)
     });
     if applied && let Some((old, dropped)) = replaced {
-        editor.toast(format!(
+        editor.tell(format!(
             "Replaced {old} with {replacement}; {dropped} value{} didn't carry",
             words::plural(dropped)
         ));

@@ -9,10 +9,10 @@ use ui::words;
 
 use engine::core::content::{ContentScope, SETTINGS_FILE, version, with_content};
 use engine::systems::GameSettings;
-use ui::egui::{Align, Context, Layout, RichText, Ui};
+use ui::egui::{Align, Context, Layout, Ui};
 use ui::glyph::Mark;
 
-use super::report::{self, ReportAction};
+use super::problems::{self, ReportAction};
 use crate::app::{Editor, content_version};
 use crate::keymap::EditorKey;
 use crate::modal::{CloseThen, ModalDialog, NewGameDialog, NewGameSource};
@@ -35,16 +35,16 @@ pub fn show(editor: &mut Editor, root: &mut Ui) {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(560.0);
-                    ui.label(RichText::new("Open a game").strong().size(26.0));
+                    ui.label(theme::strong("Open a game").size(26.0));
                     ui.add_space(24.0);
                     recent_list(editor, ui);
                     ui.add_space(12.0);
                     ui.horizontal(|ui| {
-                        if controls::primary(ui, "Open folder…").clicked() {
-                            pick_folder(editor);
-                        }
-                        if controls::button(ui, "+ New game…").clicked() {
+                        if controls::marked_primary(ui, Mark::Plus, "New game…").clicked() {
                             new_game_dialog(editor, None);
+                        }
+                        if controls::button(ui, "Open a game…").clicked() {
+                            pick_folder(editor);
                         }
                     });
                     ui.add_space(24.0);
@@ -60,21 +60,21 @@ pub fn show(editor: &mut Editor, root: &mut Ui) {
                 ui.add_space(40.0);
                 if let Some((folder, text)) = editor.start.report.clone() {
                     ui.vertical(|ui| {
-                        match report::panel(ui, &super::pretty_path(&folder), &text, true) {
-                            ReportAction::LoadAgain => editor.open_folder(&folder),
-                            ReportAction::Close => {
+                        ui.label(theme::strong(cannot_open(&folder)).size(18.0));
+                        ui.label(theme::muted("It opens by itself once its files are right."));
+                        ui.add_space(6.0);
+                        match problems::report(ui, &text) {
+                            Some(ReportAction::LoadAgain) => editor.open_folder(&folder),
+                            Some(ReportAction::Close) => {
                                 editor.start.report = None;
                                 editor.start.watch = None;
                             }
-                            ReportAction::None => {}
+                            None => {}
                         }
                     });
                 } else if let Some((folder, reason)) = editor.start.failed.clone() {
                     ui.vertical(|ui| {
-                        ui.label(
-                            RichText::new(format!("{} did not open", super::pretty_path(&folder)))
-                                .strong(),
-                        );
+                        ui.label(theme::strong(cannot_open(&folder)).size(18.0));
                         ui.label(theme::muted(reason));
                         if controls::button(ui, "Close").clicked() {
                             editor.start.failed = None;
@@ -90,23 +90,11 @@ fn recent_list(editor: &mut Editor, ui: &mut Ui) {
     let recent = editor.settings.recent.clone();
     if recent.is_empty() {
         ui.label(theme::muted(
-            "None yet. Open a content folder, or start a new game.",
+            "No game was opened yet. Start a new one, or open the folder of one.",
         ));
         return;
     }
-    if editor
-        .start
-        .names
-        .iter()
-        .map(|(folder, _)| folder)
-        .ne(recent.iter())
-    {
-        editor.start.names = recent
-            .iter()
-            .map(|folder| (folder.clone(), game_name(folder)))
-            .collect();
-    }
-    let names = editor.start.names.clone();
+    let names = recent_games(editor);
     let mut picks = FolderPicks::default();
     for (folder, name) in &names {
         let path = super::pretty_path(folder);
@@ -123,7 +111,7 @@ fn recent_list(editor: &mut Editor, ui: &mut Ui) {
                                 ui.menu_button(Mark::More.text(16.0).color(theme::FAINT), |ui| {
                                     folder_menu(ui, folder, &mut picks);
                                 });
-                                ui.label(theme::faint(ago).monospace().size(12.0));
+                                ui.label(theme::faint(&ago).monospace().size(12.0));
                                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                                     ui.label(theme::strong(name));
                                     ui.add(
@@ -151,7 +139,17 @@ fn recent_list(editor: &mut Editor, ui: &mut Ui) {
                 }
             });
         }
-        if response.double_clicked() {
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(
+                egui::WidgetType::Button,
+                true,
+                format!("Open {name}, {ago}"),
+            )
+        });
+        if response.has_focus() {
+            controls::focus_ring(ui.painter(), response.rect, 4.0);
+        }
+        if response.clicked() {
             picks.open = Some(folder.clone());
         }
         response.context_menu(|ui| folder_menu(ui, folder, &mut picks));
@@ -167,6 +165,22 @@ fn recent_list(editor: &mut Editor, ui: &mut Ui) {
         editor.settings.forget(&folder);
         editor.save_settings();
     }
+}
+
+pub(super) fn recent_games(editor: &mut Editor) -> Vec<(PathBuf, String)> {
+    let recent = &editor.settings.recent;
+    let known = editor.start.names.iter().map(|(folder, _)| folder);
+    if known.ne(recent.iter()) {
+        editor.start.names = recent
+            .iter()
+            .map(|folder| (folder.clone(), game_name(folder)))
+            .collect();
+    }
+    editor.start.names.clone()
+}
+
+fn cannot_open(folder: &Path) -> String {
+    format!("{} can't be opened", super::pretty_path(folder))
 }
 
 pub fn game_name(folder: &Path) -> String {
@@ -273,7 +287,7 @@ pub(crate) fn pick_folder(editor: &mut Editor) {
         .recent
         .first()
         .and_then(|folder| folder.parent().map(Path::to_path_buf));
-    let mut dialog = rfd::FileDialog::new().set_title("Open a content folder");
+    let mut dialog = rfd::FileDialog::new().set_title("Open a game");
     if let Some(start) = start {
         dialog = dialog.set_directory(start);
     }
@@ -282,7 +296,7 @@ pub(crate) fn pick_folder(editor: &mut Editor) {
     }
 }
 
-fn new_game_dialog(editor: &mut Editor, copy: Option<PathBuf>) {
+pub(super) fn new_game_dialog(editor: &mut Editor, copy: Option<PathBuf>) {
     let base = editor
         .settings
         .recent
@@ -347,7 +361,7 @@ fn folder_menu(ui: &mut Ui, folder: &Path, picks: &mut FolderPicks) {
     }
     if ui
         .add(widgets::shortcut_button(
-            "+ New game from this…",
+            "Start a new game from this…",
             EditorKey::Duplicate,
         ))
         .clicked()
@@ -355,16 +369,13 @@ fn folder_menu(ui: &mut Ui, folder: &Path, picks: &mut FolderPicks) {
         picks.copy = Some(folder.to_path_buf());
         ui.close();
     }
-    if menu::entry(ui, "Show folder").clicked() {
+    if menu::entry(ui, "Show file").clicked() {
         let _ = opener::open(folder);
         ui.close();
     }
     ui.separator();
     if ui
-        .add(widgets::shortcut_button(
-            "Remove from list",
-            EditorKey::Delete,
-        ))
+        .add(widgets::shortcut_button("Forget it", EditorKey::Delete))
         .clicked()
     {
         picks.forget = Some(folder.to_path_buf());

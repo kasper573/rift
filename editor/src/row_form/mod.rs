@@ -46,7 +46,6 @@ use self::rows::{fieldless_note, free_singles, show_rows};
 use self::scripts::{module_lines, script_module_body, script_summary, speaker_of, summary_of};
 use super::widgets;
 use crate::app::{Editor, PlacePick};
-use crate::browser::{self, RowMenu};
 use crate::clipboard::{Clipboard, ModuleClip};
 use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::keymap::EditorKey;
@@ -77,7 +76,7 @@ pub(crate) fn show_row_tab(editor: &mut Editor, ui: &mut Ui, table: &str, key: &
                         ui.set_max_width(SINGLE_COLUMN);
                     }
                     ui.add_space(COLUMN_GAP);
-                    sheet::section(ui, "preview");
+                    crate::shell::preview_heading(ui);
                     preview::show(editor, ui, table, key);
                 }
             });
@@ -98,7 +97,7 @@ pub(crate) fn show_row_tab(editor: &mut Editor, ui: &mut Ui, table: &str, key: &
         ui.add_space(COLUMN_GAP);
         ui.vertical(|ui| {
             ui.set_width(preview_width);
-            sheet::section(ui, "preview");
+            crate::shell::preview_heading(ui);
             preview::show(editor, ui, table, key);
         });
     });
@@ -123,12 +122,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
         ui.label(theme::muted(format!("{file} is gone")));
         return;
     };
-    let fixture = editor.shapes.is_fixture(table, key);
-    let shown = ShownRow {
-        table,
-        key,
-        fixture,
-    };
+    let shown = ShownRow { table, key };
     let selected_module: Option<usize> = editor
         .selection
         .parts
@@ -147,13 +141,6 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
         Ok(Vec::new())
     };
     let mut modules_changed = FormChange::default();
-    if fixture {
-        editor.status.left.push(shown_path(key).to_owned());
-        editor
-            .status
-            .left
-            .push("fixture · a row every game has".to_owned());
-    }
     let mut actions = Vec::new();
     let mut changed = FormChange::default();
     let mut typed: Option<TypedWrite> = None;
@@ -212,16 +199,10 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
         });
     }
     if let Some(status) = status {
-        editor.status.left.push(shown_path(key).to_owned());
-        editor.status.left.push(status);
+        editor.tell(status);
     }
-    if !editor.form.status.is_empty() {
-        editor.status.left.push(format!(
-            "{} › {}",
-            shown_path(key),
-            editor.form.status.remove(0)
-        ));
-        editor.status.left.append(&mut editor.form.status);
+    for said in std::mem::take(&mut editor.form.status) {
+        editor.tell(format!("{} › {said}", shown_path(key)));
     }
     if let Ok(modules) = &mut modules {
         for op in module_ops {
@@ -231,7 +212,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
                         from: key.to_owned(),
                         modules: vec![modules[index].clone()],
                     }));
-                    editor.toast("Module copied");
+                    editor.tell("Module copied");
                 }
                 ModuleOp::Paste => paste_modules(editor, table, key, modules, &mut modules_changed),
             }
@@ -243,7 +224,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
                 value = with;
                 changed |= modules_changed;
             }
-            Err(error) => editor.toast(error),
+            Err(error) => editor.warn(error),
         }
     }
     if let Some(write) = typed {
@@ -257,7 +238,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
         {
             match with_used_script(&mut edit, project, key, &value) {
                 Ok(with) => value = with,
-                Err(error) => editor.toast(error),
+                Err(error) => editor.warn(error),
             }
         }
         if let Some(project) = editor.project.as_ref() {
@@ -273,12 +254,10 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
 /// A change a row's own body made to the file as its type, written once the form is drawn.
 type TypedWrite = Box<dyn FnOnce(&mut Editor) -> bool>;
 
-/// The row a form shows: its table, its key and whether it is one of the engine's fixtures.
 #[derive(Clone, Copy)]
 struct ShownRow<'a> {
     table: &'a str,
     key: &'a str,
-    fixture: bool,
 }
 
 fn row_card(
@@ -289,34 +268,9 @@ fn row_card(
     value: &mut Value,
     typed: &mut Option<TypedWrite>,
 ) -> FormChange {
-    let ShownRow {
-        table,
-        key,
-        fixture,
-    } = shown;
+    let ShownRow { table, key } = shown;
     let mut changed = FormChange::default();
     panel::tile_across(ui, false, |ui| {
-        let mut open_folder = None;
-        panel::header_with(
-            ui,
-            |ui| open_folder = ui::panel::breadcrumb(ui, key, file_title(key)),
-            if fixture { "fixture" } else { "" },
-            |ui| {
-                if menu::entry(ui, "Copy as JSON").clicked() {
-                    ui.ctx()
-                        .copy_text(serde_json::to_string_pretty(&*value).unwrap_or_default());
-                    ui.close();
-                }
-                let menu = RowMenu::of(key);
-                if let Some(action) = browser::row_menu(ui, &menu, false) {
-                    cx.actions.push(FormAction::RowAction(action));
-                }
-            },
-        );
-        if let Some(folder) = open_folder {
-            cx.actions.push(FormAction::Reveal { path: folder });
-        }
-        ui.add_space(4.0);
         forms::error_line(ui, cx, "");
         let hidden: &[&str] = match table {
             ClassDef::TABLE => &["modules", "levels", "tree", "backdrop"],
@@ -762,7 +716,7 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
                 pointer: path,
                 area: None,
             });
-            editor.toast(format!(
+            editor.tell(format!(
                 "Click a walkable cell on an area to pick the place ({} click for any point)",
                 EditorKey::Unsnapped.name()
             ));
@@ -772,19 +726,17 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
             path,
         } => {
             if let Err(error) = new_file_into(editor, &into_table, &fields_file(key), &path) {
-                editor.toast(error);
+                editor.warn(error);
             }
         }
-        FormAction::RowAction(action) => browser::act(editor, table, key, action),
-        FormAction::Reveal { path } => crate::content_tree::reveal(editor, &path),
         FormAction::NewScriptModule => {
             if let Err(error) = crate::rows::new_script_module(editor, table, key) {
-                editor.toast(error);
+                editor.warn(error);
             }
         }
         FormAction::NewObjectScript { node } => {
             if let Err(error) = crate::views::area::inspect::new_object_script(editor, key, &node) {
-                editor.toast(error);
+                editor.warn(error);
             }
         }
     }
@@ -798,7 +750,7 @@ fn paste_modules(
     changed: &mut FormChange,
 ) {
     let Some(Clipboard::Modules(clip)) = editor.clipboard.clone() else {
-        editor.toast("Nothing copied");
+        editor.warn("Nothing copied");
         return;
     };
     let from = clip.from;
@@ -808,7 +760,7 @@ fn paste_modules(
     for module in &clip.modules {
         let tag = TypeTag::of_json(module).unwrap_or_default();
         let Some(rule) = registry.module_rule(table, module) else {
-            editor.toast(format!("a {table} row takes no {tag} module"));
+            editor.warn(format!("a {table} row takes no {tag} module"));
             continue;
         };
         let existing = list

@@ -624,6 +624,11 @@ impl Project {
         self.report.is_none() && self.content.is_some()
     }
 
+    /// Whether what the last load found keeps the game from being played.
+    pub fn stopped(&self) -> bool {
+        self.report.is_some() || !self.gaps.is_empty()
+    }
+
     /// Whether the files loaded with nothing lacking, and stand as they did.
     fn whole(&self) -> bool {
         self.loads() && !self.loading() && self.gaps.is_empty()

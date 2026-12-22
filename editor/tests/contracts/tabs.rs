@@ -1,137 +1,154 @@
 use editor::app::Editor;
-use editor::tabs::{DockRequest, EditorTab};
-use editor::user::{EditorSettings, UserFolder};
-use engine::core::content::ContentFile;
-use engine::core::work::Work;
-use engine::systems::area::AreaDef;
-use ui::egui_dock::NodeIndex;
+use editor::lists;
+use editor::project::RowSelection;
+use editor::tabs::{EditorPage, TabsClosed, page_in_front};
+use serde_json::json;
+use testkit::{Game, path};
+use ui::egui::{Key, Modifiers, PointerButton};
 
-use crate::support::{area, game_folder, open_project};
+use crate::support::{self, Window};
+
+fn camp() -> Game {
+    ["orc", "goblin", "troll"]
+        .into_iter()
+        .fold(support::game(), |game, name| {
+            game.npc(name, 10.0, json!([]))
+        })
+}
+
+/// The files the open tabs are about, in the tabs' order.
+fn tabs(editor: &Editor) -> Vec<String> {
+    editor.tabs.pages().filter_map(EditorPage::file).collect()
+}
+
+fn front(editor: &Editor) -> Option<String> {
+    page_in_front(editor)?.file()
+}
 
 #[test]
-fn each_preview_takes_the_place_of_the_one_before_but_never_a_kept_tab_shown_or_renamed() {
-    {
-        let scratch = tempfile::tempdir().expect("a scratch folder");
-        let mut editor = editor(&scratch);
+fn a_click_in_a_list_opens_in_the_tab_in_front_and_a_middle_click_in_one_of_its_own() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1600.0);
+    lists::show_list(&mut editor, lists::list_of_kind("npc").expect("a list"));
+    let [orc, goblin, troll] = ["orc", "goblin", "troll"].map(|name| path("npc", name));
+    let [orc_name, goblin_name, troll_name] =
+        [&orc, &goblin, &troll].map(|path| editor.name_of(path));
 
-        keep(&mut editor, item("a"));
-        for key in ["b", "c", "d"] {
-            preview(&mut editor, item(key));
+    window.click(&mut editor, &orc_name);
+    window.click(&mut editor, &goblin_name);
+    assert_eq!(tabs(&editor), std::slice::from_ref(&goblin));
+
+    window.press(&mut editor, Key::ArrowDown, Modifiers::NONE);
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        tabs(&editor),
+        std::slice::from_ref(&orc),
+        "the arrows go on from the thing clicked"
+    );
+    window.click(&mut editor, &goblin_name);
+
+    window.click_with(&mut editor, &troll_name, PointerButton::Middle);
+    assert_eq!(tabs(&editor), [goblin.clone(), troll.clone()]);
+    assert_eq!(front(&editor), Some(troll.clone()));
+
+    window.press(&mut editor, Key::Tab, Modifiers::COMMAND);
+    assert_eq!(
+        front(&editor),
+        Some(goblin.clone()),
+        "Ctrl Tab goes on to the next"
+    );
+    window.press(&mut editor, Key::W, Modifiers::COMMAND);
+    assert_eq!(tabs(&editor), [troll]);
+}
+
+#[test]
+fn back_and_forward_walk_the_pages_of_a_tab_with_what_was_selected_on_each() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let mut window = Window::new(1600.0);
+    let [orc, goblin, troll] = ["orc", "goblin", "troll"].map(|name| path("npc", name));
+    editor.open_path(&orc);
+    let part = RowSelection::parts("npc", &orc, vec!["modules/0".to_owned()]);
+    editor.select(part.clone());
+    editor.open_path(&goblin);
+    assert_ne!(editor.selection, part);
+
+    window.press(&mut editor, Key::ArrowLeft, Modifiers::ALT);
+    assert_eq!(front(&editor), Some(orc.clone()));
+    assert_eq!(editor.selection, part, "back is where the page was left");
+    window.press(&mut editor, Key::ArrowRight, Modifiers::ALT);
+    assert_eq!(front(&editor), Some(goblin));
+
+    editor.go_back();
+    editor.open_path(&troll);
+    assert!(
+        !editor.tabs.can_go_forward(),
+        "a new page starts anew from here"
+    );
+    editor.go_back();
+    assert_eq!(front(&editor), Some(orc));
+}
+
+#[test]
+fn closing_a_tab_shows_the_one_beside_it_and_what_is_deleted_or_renamed_is_followed() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let [orc, goblin, troll] = ["orc", "goblin", "troll"].map(|name| path("npc", name));
+    let open_all = |editor: &mut Editor| {
+        editor.close_tabs(TabsClosed::All);
+        for path in [&orc, &goblin, &troll] {
+            editor.open_page_apart(EditorPage::for_row("npc", path));
         }
-
-        assert_eq!(tabs(&editor), vec![item("a"), item("d")]);
+        editor.show_tab(1);
+    };
+    for (closed, left, shown) in [
+        (TabsClosed::One(1), vec![&orc, &troll], &troll),
+        (TabsClosed::One(0), vec![&goblin, &troll], &goblin),
+        (TabsClosed::Others(1), vec![&goblin], &goblin),
+        (TabsClosed::ToTheRight(0), vec![&orc], &orc),
+    ] {
+        open_all(&mut editor);
+        editor.close_tabs(closed);
+        assert_eq!(tabs(&editor).iter().collect::<Vec<_>>(), left, "{closed:?}");
+        assert_eq!(front(&editor).as_ref(), Some(shown), "{closed:?}");
     }
-    {
-        let scratch = tempfile::tempdir().expect("a scratch folder");
-        let mut editor = editor(&scratch);
 
-        keep(&mut editor, item("a"));
-        preview(&mut editor, item("b"));
-        preview(&mut editor, item("a"));
-        assert_eq!(editor::tabs::active_tab(&editor), Some(item("a")));
-        preview(&mut editor, item("c"));
+    open_all(&mut editor);
+    let renamed = editor::rows::rename(&mut editor, &goblin, "hob").expect("renamed");
+    editor.finish_busy();
+    assert_eq!(front(&editor), Some(renamed.clone()));
+    editor::rows::delete_dialog(&mut editor, vec![renamed]);
+    editor.finish_busy();
+    let Some(editor::modal::ModalDialog::Delete(dialog)) = editor.dialogs.pop() else {
+        panic!("a delete dialog");
+    };
+    support::delete(&mut editor, dialog).expect("deleted");
+    assert_eq!(tabs(&editor), [orc.clone(), troll.clone()]);
 
-        assert_eq!(tabs(&editor), vec![item("a"), item("c")]);
-    }
-    {
-        let scratch = tempfile::tempdir().expect("a scratch folder");
-        let mut editor = editor(&scratch);
-
-        preview(&mut editor, item("a"));
-        editor.rename_tabs(|tab| (*tab == item("a")).then(|| item("z")));
-        preview(&mut editor, item("b"));
-
-        assert_eq!(tabs(&editor), vec![item("b")]);
-    }
+    editor.show_tab(0);
+    let copy = editor::rows::duplicate(&mut editor, &orc).expect("a copy");
+    assert_eq!(front(&editor), Some(copy));
+    editor.undo();
+    assert_eq!(tabs(&editor), [orc, troll], "what undo takes away is left");
 }
 
 #[test]
-fn keeping_or_editing_the_preview_keeps_it_where_it_is_even_once_closed_and_opened_again() {
-    {
-        let scratch = tempfile::tempdir().expect("a scratch folder");
-        let mut editor = editor(&scratch);
-
-        keep(&mut editor, item("a"));
-        preview(&mut editor, item("b"));
-        keep(&mut editor, item("b"));
-        preview(&mut editor, item("c"));
-        assert_eq!(tabs(&editor), vec![item("a"), item("b"), item("c")]);
-
-        let path = editor.dock.find_tab(&item("c")).expect("the preview");
-        editor.dock.remove_tab(path);
-        keep(&mut editor, item("c"));
-        preview(&mut editor, item("d"));
-        assert_eq!(
-            tabs(&editor),
-            vec![item("a"), item("b"), item("c"), item("d")]
-        );
+fn a_game_opens_again_on_the_pages_it_was_left_on() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let folder = support::game_folder(scratch.path().join("game"));
+    let mut editor = support::open(camp(), &scratch);
+    for name in ["orc", "troll"] {
+        editor.open_page_apart(EditorPage::for_row("npc", &path("npc", name)));
     }
-    {
-        let scratch = tempfile::tempdir().expect("a scratch folder");
-        let mut editor = editor(&scratch);
-        let folder = game_folder(scratch.path().join("game"));
-        editor.project = Some(open_project(&folder));
+    editor.show_tab(0);
+    Window::new(1600.0).frame(&mut editor, Vec::new());
+    editor.close_project();
+    assert!(editor.tabs.is_empty());
 
-        editor.preview_row(AreaDef::TABLE, &area());
-        editor.place_tabs();
-        let read = editor.read::<AreaDef>(&area()).expect("a project");
-        let mut row = AreaDef::clone(&read.expect("the start area reads"));
-        row.name = "Renamed field".to_owned();
-        assert!(editor.write_content("Rename the area", &area(), &row));
-        preview(&mut editor, EditorTab::Game);
+    editor.open_folder(&folder);
+    editor.finish_busy();
 
-        assert_eq!(
-            tabs(&editor),
-            vec![EditorTab::Area { key: area() }, EditorTab::Game]
-        );
-    }
-}
-
-#[test]
-fn a_tab_asking_for_focus_takes_it_from_the_other_side_of_a_split() {
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = editor(&scratch);
-    keep(&mut editor, item("a"));
-    let surface = editor.dock.main_surface_mut();
-    let [left, _] = surface.split_right(NodeIndex::root(), 0.5, vec![item("b")]);
-    surface.set_focused_node(left);
-    assert_eq!(editor::tabs::active_tab(&editor), Some(item("a")));
-
-    editor.dock_requests.push(DockRequest::Focus(item("b")));
-    editor.serve_dock_requests();
-
-    assert_eq!(editor::tabs::active_tab(&editor), Some(item("b")));
-}
-
-fn editor(scratch: &tempfile::TempDir) -> Editor {
-    Editor::new(
-        UserFolder::at(scratch.path().join("user")),
-        EditorSettings::default(),
-        Work::default(),
-    )
-}
-
-fn item(key: &str) -> EditorTab {
-    EditorTab::Row {
-        table: "item".to_owned(),
-        key: key.to_owned(),
-    }
-}
-
-fn preview(editor: &mut Editor, tab: EditorTab) {
-    editor.preview_tab(tab);
-    editor.place_tabs();
-}
-
-fn keep(editor: &mut Editor, tab: EditorTab) {
-    editor.open_tab(tab);
-    editor.place_tabs();
-}
-
-fn tabs(editor: &Editor) -> Vec<EditorTab> {
-    editor
-        .dock
-        .iter_all_tabs()
-        .map(|(_, tab)| tab.clone())
-        .collect()
+    assert_eq!(tabs(&editor), [path("npc", "orc"), path("npc", "troll")]);
+    assert_eq!(front(&editor), Some(path("npc", "orc")));
 }

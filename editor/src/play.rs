@@ -4,11 +4,9 @@ use std::path::{Path, PathBuf};
 use std::process::{ChildStdin, Command, Stdio};
 use std::sync::mpsc::{Sender, TryRecvError, channel};
 use std::time::{Duration, Instant};
-use ui::chip;
-use ui::dialog;
 use ui::egui;
 use ui::face;
-use ui::form;
+use ui::menu;
 use ui::sheet;
 use ui::theme;
 use ui::words;
@@ -27,21 +25,23 @@ use engine::systems::launch::{
 };
 use engine::systems::player::snapshot::CharacterStart;
 use engine::systems::player::test_character::TestCharacterDef;
+use engine::systems::probe::EditorPlay;
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use tempfile::TempDir;
 use ui::controls::{self, Pill};
 use ui::egui::{RichText, Ui};
 use ui::glyph::{self, Mark};
 
-use crate::app::{BottomTab, Editor, content_version};
-use crate::content_tree;
+use crate::app::{Editor, content_version};
 use crate::inbox::ChannelInbox;
 use crate::keymap::EditorKey;
-use crate::modal::ModalDialog;
+use crate::lists;
+use crate::messages::MessageAction;
+use crate::names::title_of_file;
 use crate::output_log::OutputLine;
 use crate::project::{EditRefusal, problem_place};
 use crate::shell;
-use crate::widgets;
+use crate::tabs::{EditorPage, shown_path};
 use ui::input;
 
 const SERVER: &str = "game-server";
@@ -53,23 +53,22 @@ const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 pub struct PlayTest {
     pub running: Option<RunningPlayTest>,
     pub character: Option<String>,
-    pub failure: Option<PlayFailure>,
     pub last_start: Option<Place>,
     pub binaries: Option<GameBinaries>,
     pub checking: Option<ChannelInbox<GameBinaries>>,
 }
 
-pub enum PlayFailure {
+enum PlayFailure {
     SaveFailed,
     NotStarted(String),
     Stopped(String),
 }
 
 impl PlayFailure {
-    pub fn reason(&self) -> String {
+    fn reason(&self) -> String {
         match self {
             PlayFailure::SaveFailed => {
-                "saving failed, so the server would read stale rows.".to_owned()
+                "saving failed, so the game would not hold your edits.".to_owned()
             }
             PlayFailure::NotStarted(reason) | PlayFailure::Stopped(reason) => reason.clone(),
         }
@@ -163,8 +162,12 @@ impl RunningPlayTest {
         let _ = self.server.child.start_kill();
     }
 
-    fn playing(&self) -> bool {
-        self.phase == Phase::Playing
+    pub(crate) fn told(&self) -> EditorPlay {
+        match self.phase {
+            Phase::Starting => EditorPlay::Starting,
+            Phase::Playing => EditorPlay::Playing,
+            Phase::Stopping => EditorPlay::Stopping,
+        }
     }
 }
 
@@ -299,23 +302,19 @@ pub fn start(editor: &mut Editor, start: Option<Place>) {
         return;
     }
     if editor.play.running.is_some() {
-        editor.toast("A play-test is running: Restart applies your edits, Stop ends it");
+        editor.tell("The game is running: Restart puts your edits in it, Stop ends it");
         return;
     }
     let Some(character) = current_character(editor) else {
-        editor.toast(format!(
-            "No test character: {} makes one",
-            EditorKey::PlayedCharacter.name()
-        ));
+        editor.warn("There is no test character to play as: the arrow beside Play makes one");
         return;
     };
     let Some(binaries) =
         check_binaries(editor).filter(|binaries| binaries.problem(content_version()).is_none())
     else {
-        editor.dialogs.push(ModalDialog::Binaries);
+        editor.open_page(EditorPage::EditorSettings);
         return;
     };
-    editor.play.failure = None;
     if !editor.has_unsaved() {
         check_playable(editor, start, character, binaries);
         return;
@@ -366,7 +365,6 @@ fn launch(
                 ),
             );
         }
-        editor.bottom_tab = BottomTab::Output;
         fail(
             editor,
             PlayFailure::NotStarted(format!(
@@ -418,7 +416,6 @@ fn launch(
         sender,
         ports: None,
     });
-    editor.bottom_tab = BottomTab::Output;
 }
 
 pub fn stop(editor: &mut Editor) {
@@ -444,14 +441,39 @@ pub fn restart(editor: &mut Editor) {
     start(editor, from);
 }
 
-pub(crate) fn top_bar(editor: &mut Editor, ui: &mut Ui) {
-    let characters = test_characters(editor);
-    let current = current_character(editor);
+/// *Play*, or what a play under way offers, laid from the right.
+pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
+    if let Some(running) = &editor.play.running {
+        let (said, look) = match running.phase {
+            Phase::Starting => ("Starting…", Pill::Gold),
+            Phase::Playing => ("Playing", Pill::Verdigris),
+            Phase::Stopping => ("Stopping…", Pill::Gold),
+        };
+        let stopping = running.phase == Phase::Stopping;
+        let edits = edits_not_played(editor);
+        let restart = match edits {
+            0 => "Restart".to_owned(),
+            edits => format!("Restart · {} not in it yet", words::counted(edits, "edit")),
+        };
+        if controls::marked_danger(ui, Mark::Stop, "Stop")
+            .on_hover_text(format!("Stop playing ({})", EditorKey::StopPlay.name()))
+            .clicked()
+        {
+            stop(editor);
+        }
+        if controls::keyed(ui, &restart, None, !stopping)
+            .on_hover_text("Save, then start again as the same character")
+            .clicked()
+        {
+            self::restart(editor);
+        }
+        controls::pill(ui, said, look);
+        return;
+    }
     let (play, arrow) = ui
         .scope(|ui| {
-            ui.spacing_mut().item_spacing.x = 1.0;
-            let arrow = glyph::button(ui, Mark::CaretDown, 14.0, theme::TEXT, "Test character")
-                .on_hover_text("Pick the test character");
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let arrow = controls::tool(ui, Mark::CaretDown, "Who to play as", true);
             let play = controls::marked_primary(ui, Mark::Play, "Play").on_hover_text(format!(
                 "Save, then play as the picked test character from its own start ({})",
                 EditorKey::PlayFromStart.name()
@@ -459,163 +481,53 @@ pub(crate) fn top_bar(editor: &mut Editor, ui: &mut Ui) {
             (play, arrow)
         })
         .inner;
-    let menu = egui::Popup::from_toggle_button_response(&arrow)
-        .id(ui.id().with("play-menu"))
-        .width(230.0);
-    let mut pick: Option<String> = None;
+    if play.clicked() {
+        start(editor, None);
+    }
+    let mut picked = None;
     let mut edit = false;
-    let mut stop_now = false;
-    let mut play_now = false;
-    menu.show(|ui| {
-        sheet::section(ui, "Test character");
-        for character in &characters {
-            let picked = current.as_deref() == Some(character.key.as_str());
-            let response = ui.add(
-                egui::Button::new(RichText::new(&character.key).size(13.0))
-                    .selected(picked)
-                    .frame(false),
-            );
-            ui.label(
-                theme::faint(format!("level {} · {}", character.level, character.area)).size(11.5),
-            );
-            if response.clicked() {
-                pick = Some(character.key.clone());
-                play_now = true;
+    egui::Popup::menu(&arrow).width(280.0).show(|ui| {
+        let current = current_character(editor);
+        let characters = test_characters(editor);
+        sheet::section(ui, "Play as");
+        for character in characters {
+            let row = egui::Button::selectable(
+                current.as_ref() == Some(&character.key),
+                title_of_file(&character.key),
+            )
+            .right_text(face::small_faint(format!("level {}", character.level)));
+            let starts = format!("Starts in {}", shown_path(&character.area));
+            if ui.add(row).on_hover_text(starts).clicked() {
+                picked = Some(character.key);
             }
         }
-        if characters.is_empty() {
-            ui.label(theme::muted("no test_character rows").size(12.5));
-        }
         ui.separator();
-        let label = if characters.is_empty() {
-            "New test character"
+        let label = if current.is_some() {
+            "Edit the character…"
         } else {
-            "Edit test characters…"
+            "New test character"
         };
-        if ui
-            .add(widgets::shortcut_button(label, EditorKey::PlayedCharacter).frame(false))
-            .clicked()
-        {
-            edit = true;
-        }
-        if ui
-            .add_enabled(
-                editor.play.running.is_some(),
-                widgets::shortcut_button("Stop", EditorKey::StopPlay).frame(false),
-            )
-            .clicked()
-        {
-            stop_now = true;
+        edit = menu::entry(ui, label).clicked();
+        if edit {
+            ui.close();
         }
     });
-    if let Some(key) = pick {
+    if let Some(key) = picked {
         editor.play.character = Some(key.clone());
         editor.settings.last_play = Some(key);
-    }
-    if play.clicked() || play_now {
         start(editor, None);
     }
     if edit {
         edit_test_characters(editor);
     }
-    if stop_now {
-        stop(editor);
-    }
-    let Some(running) = editor.play.running.as_ref() else {
-        return;
-    };
-    let changes = editor.project.as_ref().map_or(0, |project| {
-        project.history.applied().saturating_sub(running.history_at)
-    });
-    let playing = running.playing();
-    let stopping = running.phase == Phase::Stopping;
-    let mut restart_now = false;
-    if controls::marked_danger(ui, Mark::Stop, "Stop").clicked() {
-        stop_now = true;
-    }
-    if controls::keyed(ui, "Restart", None, !stopping)
-        .on_hover_text("Save, then start both again as the same character")
-        .clicked()
-    {
-        restart_now = true;
-    }
-    chip::plain(
-        ui,
-        format!("{changes} change{} since start", words::plural(changes)),
-    );
-    controls::pill(
-        ui,
-        if stopping {
-            "stopping"
-        } else if playing {
-            "playing"
-        } else {
-            "starting"
-        },
-        if playing { Pill::Verdigris } else { Pill::Gold },
-    );
-    if stop_now {
-        stop(editor);
-    }
-    if restart_now {
-        restart(editor);
-    }
 }
 
-pub(crate) fn banner(editor: &mut Editor, ui: &mut Ui) {
-    let Some(failure) = editor.play.failure.as_ref() else {
-        return;
+/// How many edits the game being played was started without.
+pub(crate) fn edits_not_played(editor: &Editor) -> usize {
+    let (Some(running), Some(project)) = (&editor.play.running, &editor.project) else {
+        return 0;
     };
-    let reason = failure.reason();
-    let mut copy = false;
-    let mut save = false;
-    let mut again = false;
-    let mut dismiss = false;
-    egui::Area::new(ui.id().with("play-failure"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(ui.max_rect().left_top() + egui::vec2(12.0, 12.0))
-        .show(ui.ctx(), |ui| {
-            ui::slip::show(ui, |ui| {
-                ui.set_max_width(700.0);
-                ui.horizontal_top(|ui| {
-                    glyph::show(ui, Mark::Warning, 15.0, theme::DANGER);
-                    ui.label(RichText::new("The play-test stopped.").strong().size(14.0));
-                    ui.add(egui::Label::new(theme::muted(&reason).size(13.0)).wrap());
-                });
-                ui.add_space(6.0);
-                ui.horizontal(|ui| {
-                    if controls::primary(ui, "Copy output").clicked() {
-                        copy = true;
-                    }
-                    if controls::button(ui, "Save to file…").clicked() {
-                        save = true;
-                    }
-                    if controls::marked(ui, Mark::Play, "Play again").clicked() {
-                        again = true;
-                    }
-                    if controls::remove(ui, "Remove")
-                        .on_hover_text("Hide")
-                        .clicked()
-                    {
-                        dismiss = true;
-                    }
-                });
-            });
-        });
-    if copy {
-        let text = editor.output.text();
-        ui.ctx().copy_text(text);
-    }
-    if save {
-        save_output(editor);
-    }
-    if again {
-        editor.play.failure = None;
-        start(editor, editor.play.last_start);
-    }
-    if dismiss {
-        editor.play.failure = None;
-    }
+    project.history.applied().saturating_sub(running.history_at)
 }
 
 pub(crate) fn save_output(editor: &Editor) {
@@ -625,23 +537,6 @@ pub(crate) fn save_output(editor: &Editor) {
         .save_file()
     {
         let _ = std::fs::write(path, editor.output.text());
-    }
-}
-
-pub fn status(editor: &mut Editor) {
-    if let Some(running) = editor.play.running.as_ref() {
-        let text = match running.phase {
-            Phase::Starting => format!("play-test starting as {}…", running.character),
-            Phase::Playing => format!("play-test playing as {}", running.character),
-            Phase::Stopping => "play-test stopping…".to_owned(),
-        };
-        editor.status.right.push(text);
-    } else if let Some(failure) = editor.play.failure.as_ref() {
-        let reason = failure.reason();
-        editor.status.right.push(format!(
-            "play-test stopped · {}",
-            reason.split('.').next().unwrap_or("")
-        ));
     }
 }
 
@@ -696,7 +591,7 @@ pub fn test_characters(editor: &Editor) -> Vec<TestCharacter> {
 pub(crate) fn edit_test_characters(editor: &mut Editor) {
     match current_character(editor) {
         Some(key) => editor.open_row(TestCharacterDef::TABLE, &key),
-        None => content_tree::new_file(editor, "", TestCharacterDef::TABLE),
+        None => lists::new_file(editor, "", TestCharacterDef::TABLE),
     }
 }
 
@@ -776,7 +671,10 @@ fn build_info(binary: &Path) -> Result<BuildInfo, String> {
     serde_json::from_str(text.trim()).map_err(|_| "no build line".to_owned())
 }
 
-pub(crate) fn binaries_body(editor: &mut Editor, ui: &mut Ui) -> bool {
+/// Where the game's server and client are found, and whether they fit this editor and the game
+/// open in it.
+pub(crate) fn programs(editor: &mut Editor, ui: &mut Ui) {
+    sheet::section(ui, "The game's programs");
     let checked = check_binaries(editor);
     let folder = binaries_folder(editor);
     let build = version::build();
@@ -790,99 +688,62 @@ pub(crate) fn binaries_body(editor: &mut Editor, ui: &mut Ui) -> bool {
     let problem = checked
         .as_ref()
         .and_then(|binaries| binaries.problem(content_version));
-    let ok = checked.is_some() && problem.is_none();
     if checked.is_none() {
         ui.ctx().request_repaint_after(Duration::from_millis(50));
     }
-    let mut close = false;
     let mut pick = false;
     let mut next_to = false;
-    ui.horizontal(|ui| {
-        if ok {
-            glyph::show(ui, Mark::Settings, 18.0, theme::TEXT);
-        } else {
-            glyph::show(ui, Mark::Warning, 18.0, theme::WARN);
-        }
-        dialog::title(ui, "Game binaries");
-    });
-    ui.add_space(8.0);
-    form::kv(ui, "folder", |ui| {
+    controls::form(ui, "programs", |ui| {
+        ui.label("Folder");
         let response = input::boxed(ui, Some("pick…"), |ui| {
             ui.add(
                 egui::Label::new(face::mono(shell::pretty_path(&folder)).size(13.0))
+                    .truncate()
                     .sense(egui::Sense::click()),
             )
         });
-        if response.clicked() {
-            pick = true;
-        }
-    });
-    ui.add_space(4.0);
-    let row = |ui: &mut Ui, name: &str, value: &str, state: Option<bool>| {
-        ui.horizontal(|ui| {
-            ui.add_sized(
-                egui::vec2(150.0, 20.0),
-                egui::Label::new(face::mono(name).size(13.0)),
-            );
-            ui.label(face::mono(value).size(13.0).color(if state == Some(false) {
-                theme::DANGER
-            } else {
-                theme::TEXT
-            }));
-            ui.with_layout(
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| match state {
-                    Some(true) => {
-                        glyph::show(ui, Mark::Check, 14.0, theme::OK);
-                    }
-                    Some(false) => {
-                        glyph::show(ui, Mark::Cross, 14.0, theme::DANGER);
-                    }
-                    None => {}
-                },
-            );
-        });
-    };
-    row(
-        ui,
-        "editor",
-        &format!("build {build}, content version {content_version}"),
-        None,
-    );
-    match &checked {
-        Some(binaries) => {
-            for (name, info) in binaries.named() {
-                match info {
-                    Ok(info) => row(
-                        ui,
-                        name,
-                        &format!(
-                            "build {}, content version {}",
-                            info.build, info.content_version
+        pick = response.clicked();
+        ui.end_row();
+        let holds = |content: &str| format!("content version {content}");
+        program_row(
+            ui,
+            "editor",
+            &format!("build {build}, {}", holds(content_version)),
+            None,
+        );
+        match &checked {
+            Some(binaries) => {
+                for (name, info) in binaries.named() {
+                    match info {
+                        Ok(info) => program_row(
+                            ui,
+                            name,
+                            &format!("build {}, {}", info.build, holds(&info.content_version)),
+                            Some(
+                                binaries.builds_agree() && info.content_version == content_version,
+                            ),
                         ),
-                        Some(binaries.builds_agree() && info.content_version == content_version),
-                    ),
-                    Err(error) => row(ui, name, error, Some(false)),
+                        Err(error) => program_row(ui, name, error, Some(false)),
+                    }
+                }
+            }
+            None => {
+                for name in [SERVER, CLIENT] {
+                    program_row(ui, name, "checking…", None);
                 }
             }
         }
-        None => {
-            for name in [SERVER, CLIENT] {
-                row(ui, name, "checking…", None);
-            }
-        }
-    }
-    if let Some(version) = &open_folder {
-        match version {
-            Some(version) => row(
+        match &open_folder {
+            Some(Some(version)) => program_row(
                 ui,
-                "open folder",
-                &format!("content version {version}"),
+                "the open game",
+                &holds(version),
                 Some(version == content_version),
             ),
-            None => row(ui, "open folder", "does not load", None),
+            Some(None) => program_row(ui, "the open game", "does not load", None),
+            None => {}
         }
-    }
+    });
     ui.add_space(8.0);
     if let Some(problem) = problem {
         ui.horizontal_wrapped(|ui| {
@@ -892,24 +753,11 @@ pub(crate) fn binaries_body(editor: &mut Editor, ui: &mut Ui) -> bool {
     }
     ui.add_space(10.0);
     ui.horizontal(|ui| {
-        if ok || checked.is_none() {
-            if controls::primary(ui, "Done").clicked() {
-                close = true;
-            }
-        } else {
-            if controls::button(ui, "Choose another folder").clicked() {
-                pick = true;
-            }
-            if controls::button(ui, "Use the ones next to the editor").clicked() {
-                next_to = true;
-            }
-            if ui
-                .add(egui::Button::new(theme::muted("Close")).frame(false))
-                .clicked()
-            {
-                close = true;
-            }
+        if controls::button(ui, "Choose another folder…").clicked() {
+            pick = true;
         }
+        let own = editor.settings.binaries.is_none();
+        next_to = controls::button_if(ui, !own, "Use the ones next to the editor").clicked();
     });
     if pick
         && let Some(folder) = rfd::FileDialog::new()
@@ -919,12 +767,37 @@ pub(crate) fn binaries_body(editor: &mut Editor, ui: &mut Ui) -> bool {
     {
         editor.settings.binaries = Some(folder);
         editor.play.binaries = None;
+        editor.save_settings();
     }
     if next_to {
         editor.settings.binaries = None;
         editor.play.binaries = None;
+        editor.save_settings();
     }
-    close
+}
+
+/// What one of the programs, or the game they play, was built for, and whether that fits the
+/// others.
+fn program_row(ui: &mut Ui, name: &str, value: &str, fits: Option<bool>) {
+    ui.label(name);
+    ui.horizontal(|ui| {
+        let color = if fits == Some(false) {
+            theme::DANGER
+        } else {
+            theme::TEXT
+        };
+        ui.label(face::mono(value).size(13.0).color(color));
+        let sign = match fits {
+            Some(true) => Some((Mark::Check, theme::OK, "fits")),
+            Some(false) => Some((Mark::Cross, theme::DANGER, "doesn't fit")),
+            None => None,
+        };
+        if let Some((mark, color, word)) = sign {
+            glyph::show(ui, mark, 14.0, color);
+            ui.label(face::small_faint(word));
+        }
+    });
+    ui.end_row();
 }
 
 fn editor_folder(editor: &Editor) -> PathBuf {
@@ -1070,21 +943,24 @@ fn plain(line: &str) -> String {
 }
 
 fn fail(editor: &mut Editor, failure: PlayFailure) {
-    let stopped = matches!(failure, PlayFailure::Stopped(_));
-    match &failure {
-        PlayFailure::SaveFailed => {}
-        PlayFailure::NotStarted(reason) => editor.output.say("editor", reason.clone()),
-        PlayFailure::Stopped(reason) => {
-            editor
-                .output
-                .say("editor", format!("play-test stopped: {reason}"));
+    let reason = failure.reason();
+    let (said, actions) = match failure {
+        PlayFailure::SaveFailed => ("The game was not started", vec![]),
+        PlayFailure::NotStarted(_) => (
+            "The game was not started",
+            vec![MessageAction::ShowPlayLog, MessageAction::PlayAgain],
+        ),
+        PlayFailure::Stopped(_) => {
             if let Some(running) = editor.play.running.as_mut() {
                 running.stop();
             }
+            (
+                "The game stopped",
+                vec![MessageAction::ShowPlayLog, MessageAction::PlayAgain],
+            )
         }
-    }
-    editor.play.failure = Some(failure);
-    if stopped {
-        editor.toast("The play-test stopped; see Output");
-    }
+    };
+    let said = format!("{said}: {reason}");
+    editor.output.say("editor", said.clone());
+    editor.tell_with(said, true, actions);
 }

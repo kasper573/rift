@@ -1,6 +1,5 @@
 pub use egui;
 pub use egui_code_editor;
-pub use egui_dock;
 pub use egui_snarl;
 
 pub mod card;
@@ -20,15 +19,18 @@ pub mod ink;
 pub mod input;
 pub mod keys;
 pub mod menu;
+pub mod message_line;
 pub mod meter;
 pub mod motion;
 pub mod paint;
 pub mod panel;
 pub mod pick;
+pub mod rail;
 pub mod raster;
 pub mod sheet;
 pub mod slip;
 pub mod suggest;
+pub mod tab_strip;
 pub mod theme;
 pub mod timespans;
 pub mod tracker;

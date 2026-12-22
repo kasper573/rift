@@ -44,22 +44,6 @@ pub(crate) fn shortcut_button<'a>(
     egui::Button::new(label).shortcut_text(key.name())
 }
 
-/// A menu button reading `label` after a kind's icon, with its shortcut when it has one.
-pub(crate) fn kind_button(
-    ui: &mut Ui,
-    kind: KindIcon,
-    label: &str,
-    shortcut: Option<EditorKey>,
-) -> Response {
-    let id = ui.id().with(("kind button", label));
-    let mut button = egui::Button::new((egui::Atom::custom(id, Vec2::splat(KIND_ICON)), label));
-    if let Some(key) = shortcut {
-        button = button.shortcut_text(key.name());
-    }
-    let laid = button.atom_ui(ui);
-    paint_kind(ui, kind, id, laid)
-}
-
 /// A line of a list to pick from, reading `label` after a kind's icon.
 pub(crate) fn kind_option(ui: &mut Ui, kind: KindIcon, label: &str, selected: bool) -> Response {
     let id = ui.id().with(("kind option", label));
