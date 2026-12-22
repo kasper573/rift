@@ -8,9 +8,11 @@ use bevy_ecs::prelude::*;
 
 use super::dialogue::{DialogueNode, MAX_CHOICES, MAX_LINES, check_reveals_unique};
 use super::expr::{self, Expr};
+use super::lasting::{Hold, in_line, ways};
 use super::may_do::MayDo;
 use super::node::{
-    MAX_CALL_DEPTH, MAX_NODES, MAX_REPEAT, MAX_SLOTS, MAX_STEPS, MAX_WAIT, Node, Target,
+    MAX_CALL_DEPTH, MAX_NODES, MAX_REPEAT, MAX_SLOTS, MAX_STEPS, MAX_TRIGGERS, MAX_WAIT, Node,
+    Target,
 };
 use super::run::{FlowCx, FlowKey};
 use super::value::{Value, ValueType};
@@ -163,6 +165,8 @@ pub struct Procedure {
     pub names: Vec<String>,
     pub steps: Vec<Step>,
     pub entries: Vec<(StepIndex, ScriptEvent)>,
+    /// What the owner holds for as long as its state lasts, in the order its script comes to it.
+    rows: Vec<Hold>,
     pub state: Vec<(String, ValueType)>,
     pub locals: Vec<(String, ValueType)>,
     pub may_do: MayDo,
@@ -224,6 +228,10 @@ pub enum Step {
         pauses: bool,
         keeps_box: bool,
     },
+    /// What the owner holds from the start of its state, which a flow passes over.
+    Held {
+        next: Option<StepIndex>,
+    },
     /// A node the script's values keep it from ever reaching: an `if` on `given` settled the way
     /// that leads elsewhere. It is not compiled, and ends a flow that somehow reaches it.
     Settled {
@@ -251,6 +259,28 @@ impl Procedure {
             .iter()
             .find(|(_, event)| event.is::<Run>())
             .map(|(node, _)| *node)
+    }
+
+    /// Puts on whoever `cx` is about what the owner holds for as long as its state lasts.
+    pub fn hold_rows(&self, world: &mut World, cx: &FlowCx) {
+        for hold in &self.rows {
+            hold(world, cx);
+        }
+    }
+
+    /// Whether the event at `entry` leads to anything but what is held without a flow.
+    pub(super) fn starts_flow(&self, entry: StepIndex) -> bool {
+        let Step::On { next } = self.step(entry) else {
+            return true;
+        };
+        let mut at = *next;
+        while let Some(Step::Held { next }) = at.map(|at| self.step(at)) {
+            if next.is_none() {
+                return false;
+            }
+            at = *next;
+        }
+        true
     }
 
     pub fn step(&self, at: StepIndex) -> &Step {
@@ -341,6 +371,7 @@ fn compile_modules<'c>(
     let mut procedures = Vec::new();
     let mut errors = Vec::new();
     let mut answered: HashMap<(EventKind, String), Vec<String>> = HashMap::new();
+    let mut triggers = 0;
     for (index, module) in modules.iter().enumerate() {
         let procedure = match compile_binding(
             content,
@@ -380,6 +411,23 @@ fn compile_modules<'c>(
                 });
             }
             twice.push(procedure.name(*node).to_owned());
+        }
+        let before = triggers;
+        triggers += procedure.entries.len();
+        if before <= MAX_TRIGGERS && triggers > MAX_TRIGGERS {
+            errors.push(ModuleError {
+                module: index,
+                error: ScriptError {
+                    rule: "too many triggers",
+                    owner: label.to_owned(),
+                    node: None,
+                    expected: format!(
+                        "at most {MAX_TRIGGERS} events answered by one owner; this script brings \
+                         it to {triggers}"
+                    ),
+                    script: None,
+                },
+            });
         }
         procedures.push(procedure);
     }
@@ -681,6 +729,8 @@ fn compile_written<'c>(
         used_vars: HashSet::new(),
         stack: stack.to_vec(),
         subject_read: false,
+        flow_read: None,
+        holds: None,
         reached: Vec::new(),
         event_fields: &[],
         beside: None,
@@ -693,6 +743,15 @@ fn compile_written<'c>(
     let mut needs_subject = vec![false; names.len()];
     let mut returns = Vec::new();
     let settled = settled_live(source.nodes, &cx.variables);
+    let from_the_start: Vec<&str> = source
+        .nodes
+        .iter()
+        .filter(|(_, node)| {
+            cx.stack.is_empty() && matches!(node, Node::On { event, .. } if event.begins())
+        })
+        .flat_map(|(name, _)| in_line(source.nodes, name, |var| is_given(&cx.variables, var)))
+        .collect();
+    let mut rows: Vec<(usize, Hold)> = Vec::new();
     for (index, (name, node)) in source.nodes.iter().enumerate() {
         let name: &'c str = name.as_str();
         if !settled[index] {
@@ -1012,6 +1071,8 @@ fn compile_written<'c>(
                     ));
                 }
                 cx.subject_read = false;
+                cx.flow_read = None;
+                cx.holds = None;
                 let call = effect
                     .compile(&mut cx)
                     .map_err(|fault| node_fail(fault.rule, fault.expected))?;
@@ -1035,13 +1096,30 @@ fn compile_written<'c>(
                         }),
                     })
                     .collect::<Result<Vec<_>, _>>()?;
-                Step::Effect {
-                    def: effect.clone(),
-                    call,
-                    look,
-                    outputs,
-                    pauses: effect.pauses(),
-                    keeps_box: effect.keeps_box(),
+                let place = from_the_start.iter().position(|held| *held == name);
+                if let (Some(place), Some(hold)) = (place, cx.holds.take()) {
+                    if let Some(read) = cx.flow_read {
+                        return Err(node_fail(
+                            "held before the flow",
+                            format!(
+                                "what is held from the start of a state is worked out before any \
+                                 step runs: it cannot read {read}"
+                            ),
+                        ));
+                    }
+                    rows.push((place, hold));
+                    Step::Held {
+                        next: outputs.first().and_then(|(_, to)| *to),
+                    }
+                } else {
+                    Step::Effect {
+                        def: effect.clone(),
+                        call,
+                        look,
+                        outputs,
+                        pauses: effect.pauses(),
+                        keeps_box: effect.keeps_box(),
+                    }
                 }
             }
         };
@@ -1103,6 +1181,7 @@ fn compile_written<'c>(
     }
     let pauses: Vec<bool> = source.nodes.values().map(Node::pauses).collect();
     bound_steps(&steps, &pauses, &names, &successors, &entries, &fail)?;
+    rows.sort_by_key(|(place, _)| *place);
     let any_needs_subject = needs_subject.iter().any(|needs| *needs);
     Ok(Arc::new(Procedure {
         id: ProcedureId(NEXT_PROCEDURE.fetch_add(1, Ordering::Relaxed)),
@@ -1113,6 +1192,7 @@ fn compile_written<'c>(
         names: names.iter().map(|name| (*name).to_owned()).collect(),
         steps,
         entries,
+        rows: rows.into_iter().map(|(_, hold)| hold).collect(),
         state: owned_slots(&source.state),
         locals: owned_slots(&source.locals),
         may_do,
@@ -1179,29 +1259,35 @@ fn node_arrows(node: &Node) -> Vec<&str> {
         .collect()
 }
 
-/// The reaches each entry's flow comes to along its one way on, before a step that could stop it
-/// or ask: a test, a chance, a wait, a loop, a call, a conversation, or an effect with more than
-/// one way out, which may be refused.
+/// The reaches each event surely leads to: what is held from the start of the state it begins, and
+/// what its flow comes to along its one way on, before a step that could stop it or ask: a test, a
+/// chance, a wait, a loop, a call, a conversation, or an effect with more than one way out, which
+/// may be refused.
 fn sure_reaches(
     steps: &[Step],
     entries: &[(StepIndex, ScriptEvent)],
     names: &[&str],
     reached: &[(Option<&str>, Reach)],
 ) -> Vec<(EventKind, Reach)> {
+    let of_step = move |step: usize| {
+        reached
+            .iter()
+            .filter(move |(node, _)| *node == Some(names[step]))
+            .map(|(_, reach)| reach.clone())
+    };
     let mut sure = Vec::new();
     for (entry, event) in entries {
+        if event.begins() {
+            let held = (0..steps.len()).filter(|step| matches!(steps[*step], Step::Held { .. }));
+            sure.extend(held.flat_map(of_step).map(|reach| (event.kind(), reach)));
+        }
         let mut passed = HashSet::new();
         let mut at = Some(*entry);
         while let Some(step) = at.filter(|step| passed.insert(*step)) {
             at = match &steps[step.0] {
-                Step::On { next } | Step::Set { next, .. } => *next,
+                Step::On { next } | Step::Set { next, .. } | Step::Held { next } => *next,
                 Step::Effect { outputs, .. } if outputs.len() <= 1 => {
-                    sure.extend(
-                        reached
-                            .iter()
-                            .filter(|(node, _)| *node == Some(names[step.0]))
-                            .map(|(_, reach)| (event.kind(), reach.clone())),
-                    );
+                    sure.extend(of_step(step.0).map(|reach| (event.kind(), reach)));
                     outputs.first().and_then(|(_, next)| *next)
                 }
                 _ => None,
@@ -1247,19 +1333,8 @@ fn settled_live(
             continue;
         }
         let node = &nodes[names[at]];
-        let exits: Vec<&Arrow> = match node {
-            Node::If {
-                test: Expr::Given { var },
-                yes,
-                no,
-            } => match variables.get(var.as_str()) {
-                Some((_, Some(_))) => vec![yes],
-                Some((_, None)) => vec![no],
-                None => vec![yes, no],
-            },
-            _ => node.exits().into_iter().map(|(_, to)| to).collect(),
-        };
-        todo.extend(exits.into_iter().filter_map(|to| index_of(to.to()?)));
+        let ways = ways(node, |var| is_given(variables, var));
+        todo.extend(ways.into_iter().filter_map(|to| index_of(to.to()?)));
     }
     // A node no flow reaches at all is the unreachable-node rule's to refuse, so it compiles.
     live.iter()
@@ -1268,9 +1343,17 @@ fn settled_live(
         .collect()
 }
 
+/// Whether the variable `name` holds a value, when there is one of the name.
+fn is_given(variables: &HashMap<&str, (VariableType, Option<Bound>)>, name: &str) -> Option<bool> {
+    variables.get(name).map(|(_, value)| value.is_some())
+}
+
 fn step_successors(step: &Step) -> Vec<StepIndex> {
     let arrows: Vec<Option<StepIndex>> = match step {
-        Step::On { next } | Step::Wait { next, .. } | Step::Set { next, .. } => vec![*next],
+        Step::On { next }
+        | Step::Held { next }
+        | Step::Wait { next, .. }
+        | Step::Set { next, .. } => vec![*next],
         Step::If { yes, no, .. } => vec![*yes, *no],
         Step::Random { outputs, .. } => outputs.clone(),
         Step::Repeat { each, then, .. } => vec![*each, *then],
@@ -1408,6 +1491,10 @@ pub struct Compiler<'c> {
     used_vars: HashSet<&'c str>,
     stack: Vec<ScriptId>,
     subject_read: bool,
+    /// What the values compiled read that only a flow's steps put there.
+    flow_read: Option<&'static str>,
+    /// What the effect compiled holds, when it is one that lasts.
+    holds: Option<Hold>,
     reached: Vec<(Option<&'c str>, Reach)>,
     event_fields: &'static [(&'static str, ValueType)],
     /// A value whoever runs what is being compiled tells it beside the event's fields.
@@ -1431,6 +1518,8 @@ impl<'c> Compiler<'c> {
             used_vars: HashSet::new(),
             stack: Vec::new(),
             subject_read: false,
+            flow_read: None,
+            holds: None,
             reached: Vec::new(),
             event_fields: &[],
             beside: None,
@@ -1469,9 +1558,30 @@ impl<'c> Compiler<'c> {
         compile: impl FnOnce(&mut Compiler<'c>) -> R,
     ) -> R {
         let flows = std::mem::replace(&mut self.event_fields, fields);
+        let subject_read = self.subject_read;
         let compiled = compile(self);
         self.event_fields = flows;
+        self.subject_read = subject_read;
         compiled
+    }
+
+    /// Notes that what is being compiled acts on the flow's subject.
+    pub fn reads_subject(&mut self) {
+        self.subject_read = true;
+    }
+
+    /// The call of an effect that holds something for as long as its owner's state lasts, which
+    /// `hold` puts on: made without a flow where the script holds it from the state's start.
+    pub fn lasting(
+        &mut self,
+        hold: impl Fn(&mut World, &FlowCx) + Send + Sync + 'static,
+    ) -> EffectCall {
+        let hold: Hold = Arc::new(hold);
+        self.holds = Some(Arc::clone(&hold));
+        Box::new(move |world, _, cx| {
+            hold(world, cx);
+            EffectStep::Done
+        })
     }
 
     /// Compiles with `compile` what also reads `field` as an event value: one that whoever runs
@@ -1778,12 +1888,14 @@ impl<'c> Compiler<'c> {
                 let (index, ty) = self
                     .local(name)
                     .ok_or_else(|| ScriptFault::new("unknown variable", format!("local {name}")))?;
+                self.flow_read = Some("a local");
                 (Box::new(move |_, cx: &FlowCx| cx.locals[index].clone()), ty)
             }
             Expr::State { state: name } => {
                 let (index, ty) = self
                     .state(name)
                     .ok_or_else(|| ScriptFault::new("unknown variable", format!("state {name}")))?;
+                self.flow_read = Some("the state");
                 (Box::new(move |_, cx: &FlowCx| cx.state[index].clone()), ty)
             }
             Expr::Event { event: name } => {

@@ -54,6 +54,7 @@ use crate::systems::reward::Reward;
 use crate::systems::roster::{Among, Listed, TickRoster};
 use crate::systems::skill::{self, Rank, SkillId};
 use crate::systems::stat::Stats;
+use crate::systems::status::{AspectSource, traits};
 use crate::systems::visibility::{self, Presence};
 use crate::systems::{GameSettings, messages};
 use crate::systems::{dialogue, stat};
@@ -737,6 +738,7 @@ fn start_scripts(world: &mut World, entity: Entity, def: NpcId) {
             world.entity_mut(entity).remove::<Interactive>();
         }
     }
+    traits::hold_rows(world, entity, AspectSource::Npc(def));
     let mut instances = world.resource_mut::<Instances>();
     instances.spawn_owner(owner, procedures);
     instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
@@ -744,18 +746,22 @@ fn start_scripts(world: &mut World, entity: Entity, def: NpcId) {
     });
 }
 
-type FallenNpcs = QueryState<(Entity, &'static Dead), With<Npc>>;
+type FallenNpcs = QueryState<(Entity, &'static Dead, &'static Npc)>;
 
-/// Ends the scripts of every fallen npc, and takes its body away once it has lain as long as
+/// Ends the scripts of every fallen npc and what they held on it, and takes its body away once it has lain as long as
 /// corpses linger.
 pub fn clear_fallen(world: &mut World, fallen: &mut FallenNpcs) {
     let time = time::uptime(world);
     let linger = world.resource::<GameSettings>().corpses_linger;
-    let ids: Vec<(Entity, Seconds)> = fallen.iter(world).map(|(id, dead)| (id, dead.at)).collect();
-    for (id, since) in ids {
+    let ids: Vec<(Entity, Seconds, NpcId)> = fallen
+        .iter(world)
+        .map(|(id, dead, npc)| (id, dead.at, npc.def))
+        .collect();
+    for (id, since, def) in ids {
         world
             .resource_mut::<Instances>()
             .remove_owner(Owner::Entity(NPC_RUNNER, id));
+        traits::drop(world, id, AspectSource::Npc(def));
         if time - since >= linger {
             world.despawn(id);
         }

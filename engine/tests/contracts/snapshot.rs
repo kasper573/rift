@@ -391,6 +391,66 @@ fn what_runs_on_the_clock_ran_while_a_saved_character_was_away_and_its_effects_w
     assert_eq!(forest.count(back, "mark"), 0, "without being applied again");
 }
 
+#[test]
+fn what_a_running_status_holds_is_saved_and_read_back_to_the_byte() {
+    let mut village = returning_to("village");
+    let content = village.world.resource::<Content>().clone();
+    let start = content.built::<GameSettings>().initial_spawn;
+    let staged = |snapshot| JoinAs {
+        snapshot,
+        start,
+        origin: JoinOrigin::Staged,
+    };
+    let player = village.join_as(1, staged(tess(&content, start)));
+    let armored = village.id::<StatusEffectDef>("armored");
+    status::apply(&mut village.world, player, armored, 7.0, None);
+    village.run(0.5);
+
+    let saves = ContentScope::saves(&content);
+    let held_by = |sim: &Sim, who: Entity| {
+        let snapshot = CharacterSnapshot::of_live(&sim.world, who).expect("a character");
+        let running = snapshot
+            .statuses
+            .iter()
+            .find(|held| held.effect == armored)
+            .and_then(|held| held.running.clone())
+            .expect("the status is running");
+        with_content(saves.clone(), || serde_json::to_string(&running))
+            .0
+            .expect("what it holds is written")
+    };
+    let written = held_by(&village, player);
+    assert_eq!(
+        written,
+        concat!(
+            r#"{"traits":[{"ward":{"category":"debuff"}},"#,
+            r#"{"ward":{"effect":"blessed.status_effect.json"}},"#,
+            r#"{"boost":{"stat":"armor","by":{"points":7.0}}},"#,
+            r#"{"boost":{"stat":"movement_speed","by":{"share":0.25}}},"#,
+            r#"{"resistance":{"damage":null,"by":{"part":0.5},"when":4503141345043229333}}]}"#,
+        )
+    );
+    let running = with_content(saves.clone(), || {
+        serde_json::from_str::<RunningStatus>(&written)
+    })
+    .0
+    .expect("and read back");
+
+    let mut snapshot = tess(&content, start);
+    snapshot.statuses = vec![SnapshotStatus {
+        effect: armored,
+        power: 7.0,
+        ago: Seconds(0.5),
+        left: None,
+        running: Some(running),
+    }]
+    .into();
+    let mut again = returning_to("village");
+    let back = again.join_as(1, staged(snapshot));
+    again.run(0.5);
+    assert_eq!(held_by(&again, back), written, "held on as it was saved");
+}
+
 /// Everything `character` is, as it would cross to another world.
 fn state(sim: &Sim, character: Entity) -> CharacterState {
     let rises = sim
@@ -548,6 +608,32 @@ fn returning_to(area: &str) -> Sim {
                 "mark": { "type": "items", "give": [{ "item": "mark.item.json" }] },
                 "every": { "type": "on", "event": "interval", "seconds": 2.0, "next": "beat" },
                 "beat": { "type": "items", "give": [{ "item": "beat.item.json" }] },
+            }),
+        )
+        .row(
+            "status_effect",
+            "armored",
+            json!({
+                "name": "Armored",
+                "icon": "icons/hero.png",
+                "category": "buff",
+                "modules": [{ "type": "script", "script": "armored_holds.script.json" }],
+            }),
+        )
+        .script(
+            "armored_holds",
+            "status_effect",
+            json!({
+                "activated": { "type": "on", "event": "activated", "next": "keep_off" },
+                "keep_off": { "type": "ward", "category": "debuff", "next": "keep_blessed" },
+                "keep_blessed": { "type": "ward", "effect": "blessed.status_effect.json", "next": "harden" },
+                "harden": { "type": "boost", "stat": "armor", "by": { "type": "status_power" }, "next": "quicken" },
+                "quicken": { "type": "boost", "stat": "movement_speed", "by": 0.25, "share": true, "next": "hold_out" },
+                "hold_out": {
+                    "type": "resist",
+                    "by": 0.5,
+                    "when": { "type": "event", "event": "by_skill" },
+                },
             }),
         )
         .load();

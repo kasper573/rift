@@ -33,12 +33,13 @@ use crate::systems::mount::{MountId, RiderAct, Riding};
 use crate::systems::movement;
 use crate::systems::notification;
 use crate::systems::notification::Audience;
+use crate::systems::npc::NpcId;
 use crate::systems::skill::{self, Learned, Rank, SkillId, SkillKind, SkillSet};
 
 /// Where the aspects of an actor or an object come from: a status it carries, an item it wears or
-/// carries as a resource, a passive skill it knows, a mount it drives, each a scripted row, and
-/// a climb it is going up that is climbed rather than walked, which has no script. Each is
-/// active while that holds.
+/// carries as a resource, a passive skill it knows, a mount it drives, the npc it is, each a
+/// scripted row, and a climb it is going up that is climbed rather than walked, which has no
+/// script. Each is active while that holds.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum AspectSource {
     Status(StatusEffectId),
@@ -46,13 +47,18 @@ pub enum AspectSource {
     Skill(SkillId),
     Mount(MountId),
     Climb(ClimbId),
+    /// What an npc holds of its own, from its first tick until it falls.
+    Npc(NpcId),
 }
 
 impl AspectSource {
-    /// The row whose scripts run for it: none for a climb, which has none.
+    /// The row whose scripts run for it: none for a climb, which has none, nor for an npc, each of
+    /// which runs its scripts itself.
     pub fn owner(self) -> Option<Owner> {
-        let row = self.row()?;
-        Some(Owner::Row(row.kind, row.row))
+        match self {
+            AspectSource::Npc(_) => None,
+            _ => self.row().map(|row| Owner::Row(row.kind, row.row)),
+        }
     }
 
     /// What the aspect is called, and the picture it is known by where it has one.
@@ -72,6 +78,7 @@ impl AspectSource {
             }
             AspectSource::Mount(id) => (&id.get(content).name, None),
             AspectSource::Climb(id) => (&id.get(content).name, None),
+            AspectSource::Npc(id) => (&id.get(content).name, None),
         }
     }
 
@@ -81,12 +88,13 @@ impl AspectSource {
             AspectSource::Item(id) => Some(OwnerRow::of_row(id)),
             AspectSource::Skill(id) => Some(OwnerRow::of_row(id)),
             AspectSource::Mount(id) => Some(OwnerRow::of_row(id)),
+            AspectSource::Npc(id) => Some(OwnerRow::of_row(id)),
             AspectSource::Climb(_) => None,
         }
     }
 
     /// What `scripts` holds of the scripts that run for it.
-    fn scripts(self, scripts: &Scripts) -> &[Arc<Procedure>] {
+    pub(super) fn scripts(self, scripts: &Scripts) -> &[Arc<Procedure>] {
         self.row().map_or(&[], |row| scripts.of(row))
     }
 }
@@ -178,7 +186,7 @@ pub type Stirred = Or<(
 )>;
 
 /// Brings every actor whose statuses, gear, bag or learning changed to the aspects it should have:
-/// a new one activates, one no longer wanted deactivates, and a status applied again does both.
+/// a new one activates, one no longer wanted deactivates, and a status applied again starts over.
 /// What each actor wants is worked out on every core from the world as the tick found it, then
 /// brought about in the order the actors were found.
 #[derive(Default)]
@@ -217,8 +225,13 @@ pub fn settle_now(world: &mut World, actor: Entity) {
 }
 
 fn bring_about(world: &mut World, actor: Entity, wanted: &[Wanted], active: &[Wanted]) {
-    for gone in active.iter().filter(|aspect| !wanted.contains(aspect)) {
-        deactivate(world, actor, gone.source);
+    let renewed = |new: &Wanted| active.iter().any(|old| old.source == new.source);
+    for old in active.iter().filter(|aspect| !wanted.contains(aspect)) {
+        if wanted.iter().any(|new| new.source == old.source) {
+            traits::drop(world, actor, old.source);
+        } else {
+            deactivate(world, actor, old.source);
+        }
     }
     let carried = world
         .get_entity_mut(actor)
@@ -231,6 +244,7 @@ fn bring_about(world: &mut World, actor: Entity, wanted: &[Wanted], active: &[Wa
         });
         match under_way {
             Some(carried) => take_up(world, actor, carried),
+            None if renewed(new) => renew(world, actor, *new),
             None => activate(world, actor, *new),
         }
     }
@@ -295,15 +309,8 @@ impl Planner for TickAspects {
 /// Brings `actor` to the aspects it should have at once: for what gives or takes one outside
 /// the components a tick watches for a change, as taking or leaving a mount's seat does.
 pub(crate) fn resettle(world: &mut World, actor: Entity) {
-    if world.get::<Actor>(actor).is_none() {
-        return;
-    }
-    let (wanted, active) = (desired(world, actor), active(world, actor));
-    for gone in active.iter().filter(|aspect| !wanted.contains(aspect)) {
-        deactivate(world, actor, gone.source);
-    }
-    for new in wanted.iter().filter(|aspect| !active.contains(aspect)) {
-        activate(world, actor, *new);
+    if world.get::<Actor>(actor).is_some() {
+        settle_now(world, actor);
     }
 }
 
@@ -406,17 +413,7 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
     let now = world.resource::<WallClock>().now;
     hold(world, actor, source, since, &[]);
     if let AspectSource::Status(effect) = source {
-        let content = world.resource::<Content>().clone();
-        let def = effect.get(&content);
-        if let Some(shown) = &def.vfx.on_activate {
-            vfx::show(world, shown, vfx::site_on(world, actor));
-        }
-        if let Some(heard) = def.sfx.on_activate {
-            sound(world, actor, heard);
-        }
-        if let Some(color) = def.pop_color {
-            notification::pop_status(world, actor, def.name.clone(), color);
-        }
+        come(world, actor, effect);
         stay(world, actor, effect, now);
     }
     if let AspectSource::Mount(mount) = source {
@@ -433,6 +430,33 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
             traits::hold(world, actor, source, Trait::Ban(ban));
         }
     }
+    start(world, actor, source);
+}
+
+/// Starts a status applied again over: it holds what it holds anew, at its power now, and runs
+/// what it runs as it is put on from the top, while what it does and shows for as long as it is
+/// on goes on as it was.
+fn renew(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) {
+    if let Some(mut aspects) = world.get_mut::<ActiveAspects>(actor)
+        && let Some(index) = aspects.0.iter().position(|aspect| aspect.source == source)
+    {
+        let mut aspect = aspects.0.remove(index);
+        aspect.since = since;
+        aspects.0.push(aspect);
+    }
+    if let AspectSource::Status(effect) = source {
+        come(world, actor, effect);
+    }
+    if let Some(owner) = source.owner() {
+        let started = EventKind::of::<Activated>();
+        world.resource_mut::<Instances>().end(owner, started, actor);
+    }
+    start(world, actor, source);
+}
+
+/// Has `source` hold on `actor` what its scripts hold, and sets going what they run as it starts.
+fn start(world: &mut World, actor: Entity, source: AspectSource) {
+    traits::hold_rows(world, actor, source);
     if let Some(owner) = source.owner() {
         world.resource_mut::<Instances>().raise(
             owner,
@@ -441,6 +465,21 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
             Vec::new(),
             |_| true,
         );
+    }
+}
+
+/// Shows and sounds a status being put on.
+fn come(world: &mut World, actor: Entity, effect: StatusEffectId) {
+    let content = world.resource::<Content>().clone();
+    let def = effect.get(&content);
+    if let Some(shown) = &def.vfx.on_activate {
+        vfx::show(world, shown, vfx::site_on(world, actor));
+    }
+    if let Some(heard) = def.sfx.on_activate {
+        sound(world, actor, heard);
+    }
+    if let Some(color) = def.pop_color {
+        notification::pop_status(world, actor, def.name.clone(), color);
     }
 }
 
@@ -729,6 +768,10 @@ impl EventDef for Cast {
 impl EventDef for Activated {
     fn owners(&self) -> &'static [RunnerKind] {
         ASPECTS
+    }
+
+    fn begins(&self) -> bool {
+        true
     }
 }
 

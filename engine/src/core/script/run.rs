@@ -5,6 +5,7 @@ use std::time::Duration;
 use bevy_ecs::entity_disabling::Disabled;
 use bevy_ecs::prelude::*;
 use bevy_platform::collections::HashMap;
+use bevy_platform::collections::hash_map::Entry;
 use bevy_time::Time;
 use rayon::prelude::*;
 use slotmap::{SlotMap, new_key_type};
@@ -13,7 +14,6 @@ use smallvec::{SmallVec, smallvec};
 use super::compile::{EffectStep, Procedure, ProcedureId, Slot, Step, StepIndex};
 use super::dialogue::{ChoiceOffer, DialogueView};
 use super::may_do::MayDo;
-use super::node::MAX_LIVE_FLOWS;
 use super::value::Value;
 use super::vocabulary::Vocabulary;
 use super::{EventKind, RunnerKind, ScriptEvent};
@@ -183,6 +183,11 @@ enum Op {
     BoxClosed {
         key: FlowKey,
     },
+    End {
+        owner: Owner,
+        kind: EventKind,
+        subject: Entity,
+    },
     Cut {
         owner: Owner,
         subject: Entity,
@@ -224,9 +229,7 @@ impl Default for Instances {
 enum Queued {
     Start {
         owner: Owner,
-        procedure: usize,
-        entry: StepIndex,
-        subject: Option<Entity>,
+        cause: Cause,
         event: Vec<Value>,
     },
     Resume {
@@ -241,7 +244,33 @@ struct Instance {
     procedures: Vec<Arc<Procedure>>,
     may_do: MayDo,
     state: OwnerState,
-    flows: Vec<FlowSlot>,
+    under_way: HashMap<Cause, UnderWay>,
+}
+
+/// What tells an owner's flows apart: the event each answers, and who it is about. An owner has
+/// at most one flow for each, so that however often an event is raised, what it keeps going is
+/// bounded by the events its owner answers and the people they are about.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct Cause {
+    procedure: usize,
+    entry: StepIndex,
+    subject: Option<Entity>,
+}
+
+enum UnderWay {
+    Queued,
+    Live(FlowSlot),
+}
+
+impl Instance {
+    fn live(&self) -> impl Iterator<Item = FlowSlot> {
+        self.under_way
+            .values()
+            .filter_map(|under_way| match under_way {
+                UnderWay::Live(slot) => Some(*slot),
+                UnderWay::Queued => None,
+            })
+    }
 }
 
 /// The state of an owner's procedures, by procedure.
@@ -250,9 +279,7 @@ type OwnerState = HashMap<ProcedureId, Vec<Value>>;
 struct Flow {
     owner: Owner,
     id: FlowId,
-    procedure: usize,
-    entry: StepIndex,
-    subject: Option<Entity>,
+    cause: Cause,
     event: Vec<Value>,
     answers: Option<EventKind>,
     frames: SmallVec<[Frame; 1]>,
@@ -314,6 +341,16 @@ impl Instances {
         self.ops.push_back(Op::BoxClosed { key });
     }
 
+    /// Ends what `owner` has under way about `subject` since an event of `kind`, waiting or about to
+    /// start, where it is.
+    pub fn end(&mut self, owner: Owner, kind: EventKind, subject: Entity) {
+        self.ops.push_back(Op::End {
+            owner,
+            kind,
+            subject,
+        });
+    }
+
     /// Cuts short what `owner` has under way about `subject`: a flow waiting on an effect goes on
     /// along that effect's `output` where it has one, and every other flow, waiting or about to
     /// start, ends where it is.
@@ -332,7 +369,7 @@ impl Instances {
             .flows
             .values()
             .flatten()
-            .filter(|flow| flow.subject == Some(subject))
+            .filter(|flow| flow.cause.subject == Some(subject))
             .map(|flow| flow.owner);
         let raised = self.ops.iter().filter_map(|op| match op {
             Op::Raise {
@@ -343,11 +380,7 @@ impl Instances {
             _ => None,
         });
         let queued = self.queue.iter().filter_map(|queued| match queued {
-            Queued::Start {
-                owner,
-                subject: about,
-                ..
-            } if *about == Some(subject) => Some(*owner),
+            Queued::Start { owner, cause, .. } if cause.subject == Some(subject) => Some(*owner),
             _ => None,
         });
         let mut owners: Vec<Owner> = live
@@ -423,7 +456,7 @@ impl Instances {
     pub fn live_flows(&self, owner: Owner) -> usize {
         self.instances
             .get(&owner)
-            .map_or(0, |instance| instance.flows.len())
+            .map_or(0, |instance| instance.live().count())
     }
 
     fn state(&self, owner: Owner) -> Option<&OwnerState> {
@@ -448,21 +481,14 @@ impl Instances {
         }
     }
 
-    fn start_flow(
-        &mut self,
-        owner: Owner,
-        procedure: usize,
-        entry: StepIndex,
-        subject: Option<Entity>,
-        event: Vec<Value>,
-        dice: Rng,
-    ) -> bool {
+    fn start_flow(&mut self, owner: Owner, cause: Cause, event: Vec<Value>, dice: Rng) -> bool {
         let Some(instance) = self.instances.get_mut(&owner) else {
             return false;
         };
         let id = self.next_flow;
         self.next_flow = FlowId(id.0 + 1);
-        let root = instance.procedures[procedure].clone();
+        let entry = cause.entry;
+        let root = instance.procedures[cause.procedure].clone();
         let locals = root.locals.iter().map(|(_, ty)| ty.zero()).collect();
         let event = padded(event, &root, entry);
         let answers = root
@@ -473,9 +499,7 @@ impl Instances {
         let flow = Flow {
             owner,
             id,
-            procedure,
-            entry,
-            subject,
+            cause,
             event,
             answers,
             frames: smallvec![Frame {
@@ -494,23 +518,51 @@ impl Instances {
         };
         let slot = self.flows.insert(Some(Box::new(flow)));
         self.by_id.insert(id, slot);
-        instance.flows.push(slot);
+        instance.under_way.insert(cause, UnderWay::Live(slot));
         true
-    }
-
-    fn is_full(&self, owner: Owner) -> bool {
-        self.instances
-            .get(&owner)
-            .is_some_and(|instance| instance.flows.len() >= MAX_LIVE_FLOWS)
     }
 
     fn drop_flow(&mut self, key: FlowKey) {
         let Some(slot) = self.by_id.remove(&key.flow) else {
             return;
         };
-        self.flows.remove(slot);
-        if let Some(instance) = self.instances.get_mut(&key.owner) {
-            instance.flows.retain(|kept| *kept != slot);
+        let flow = self.flows.remove(slot).flatten();
+        if let Some(flow) = flow
+            && let Some(instance) = self.instances.get_mut(&key.owner)
+        {
+            instance.under_way.remove(&flow.cause);
+        }
+    }
+
+    /// The live flows of `owner` that `meant` picks, the first started first.
+    fn live_of(&self, owner: Owner, meant: impl Fn(&Flow) -> bool) -> Vec<FlowId> {
+        let mut found: Vec<FlowId> = self
+            .instances
+            .get(&owner)
+            .into_iter()
+            .flat_map(Instance::live)
+            .filter_map(|slot| self.flows.get(slot)?.as_deref())
+            .filter(|flow| meant(flow))
+            .map(|flow| flow.id)
+            .collect();
+        found.sort_unstable();
+        found
+    }
+
+    /// Takes back the flows of `owner` about to start that `meant` picks.
+    fn unqueue(&mut self, owner: Owner, meant: impl Fn(&Cause) -> bool) {
+        self.queue.retain(|queued| match queued {
+            Queued::Start {
+                owner: starts,
+                cause,
+                ..
+            } => !(*starts == owner && meant(cause)),
+            Queued::Resume { .. } => true,
+        });
+        if let Some(instance) = self.instances.get_mut(&owner) {
+            instance
+                .under_way
+                .retain(|cause, under_way| matches!(under_way, UnderWay::Live(_)) || !meant(cause));
         }
     }
 }
@@ -687,19 +739,13 @@ fn pick_queued(world: &mut World) -> bool {
         match queued {
             Queued::Start {
                 owner,
-                procedure,
-                entry,
-                subject,
+                cause,
                 event,
             } => {
-                if world.resource::<Instances>().is_full(owner) {
-                    bevy::log::warn!("{owner:?}: flow dropped: {MAX_LIVE_FLOWS} live flows");
-                    continue;
-                }
                 let dice = world.resource_mut::<Rng>().fork();
                 any |= world
                     .resource_mut::<Instances>()
-                    .start_flow(owner, procedure, entry, subject, event, dice);
+                    .start_flow(owner, cause, event, dice);
             }
             Queued::Resume { key, answer, at } => any |= resume(world, key, answer, at),
         }
@@ -882,7 +928,7 @@ fn read_ahead(
             {
                 None
             }
-            Step::On { next } => Some(StepOutcome::Next(*next)),
+            Step::On { next } | Step::Held { next } => Some(StepOutcome::Next(*next)),
             Step::If { test, yes, no } => {
                 Some(StepOutcome::Next(if test(world, cx_now).truthy() {
                     *yes
@@ -1098,7 +1144,7 @@ fn pause_at(flow: &mut Flow, pause: Pause) -> Stopped {
     let keeps = matches!(pause, Pause::Dialogue | Pause::Effect { keeps_box: true });
     let close = if flow.box_open && !keeps {
         flow.box_open = false;
-        flow.subject
+        flow.cause.subject
     } else {
         None
     };
@@ -1352,7 +1398,7 @@ fn cx_of(key: FlowKey, flow: &mut Flow, state: Option<&OwnerState>) -> FlowCx {
         .expect("a flow holds a frame while it runs");
     FlowCx {
         owner: key.owner.entity(),
-        subject: flow.subject,
+        subject: flow.cause.subject,
         locals: std::mem::take(&mut frame.locals),
         state: state_of(&frame.procedure, state),
         event: std::mem::take(&mut flow.event),
@@ -1382,7 +1428,7 @@ fn cx_clone(key: FlowKey, flow: &Flow, state: Option<&OwnerState>) -> FlowCx {
         .expect("a flow holds a frame while it runs");
     FlowCx {
         owner: key.owner.entity(),
-        subject: flow.subject,
+        subject: flow.cause.subject,
         locals: frame.locals.clone(),
         state: state_of(&frame.procedure, state),
         event: flow.event.clone(),
@@ -1422,7 +1468,7 @@ fn apply_ops(world: &mut World) {
                         procedures,
                         may_do,
                         state: OwnerState::new(),
-                        flows: Vec::new(),
+                        under_way: HashMap::new(),
                     },
                 );
             }
@@ -1434,57 +1480,37 @@ fn apply_ops(world: &mut World) {
                 event,
                 accept,
             } => {
-                let starts = {
-                    let instances = world.resource::<Instances>();
-                    let Some(instance) = instances.instances.get(&owner) else {
-                        continue;
-                    };
-                    let mut starts = Vec::new();
-                    for (index, procedure) in instance.procedures.iter().enumerate() {
-                        for (entry, def) in procedure.entry(kind) {
-                            if !accept(def) {
-                                continue;
-                            }
-                            let live = instance.flows.iter().any(|&slot| {
-                                instances
-                                    .flows
-                                    .get(slot)
-                                    .and_then(Option::as_ref)
-                                    .is_some_and(|flow| {
-                                        flow.procedure == index
-                                            && flow.entry == entry
-                                            && flow.subject == subject
-                                    })
-                            });
-                            let queued = instances.queue.iter().any(|queued| match queued {
-                                Queued::Start {
-                                    owner: o,
-                                    procedure: p,
-                                    entry: e,
-                                    subject: s,
-                                    ..
-                                } => *o == owner && *p == index && *e == entry && *s == subject,
-                                Queued::Resume { .. } => false,
-                            });
-                            if live || queued {
-                                continue;
-                            }
-                            starts.push((index, entry));
-                        }
-                    }
-                    starts
+                let mut instances = world.resource_mut::<Instances>();
+                let Instances {
+                    instances, queue, ..
+                } = &mut *instances;
+                let Some(Instance {
+                    procedures,
+                    under_way,
+                    ..
+                }) = instances.get_mut(&owner)
+                else {
+                    continue;
                 };
-                for (procedure, entry) in starts {
-                    world
-                        .resource_mut::<Instances>()
-                        .queue
-                        .push_back(Queued::Start {
-                            owner,
-                            procedure,
+                for (index, procedure) in procedures.iter().enumerate() {
+                    for (entry, def) in procedure.entry(kind) {
+                        if !accept(def) || !procedure.starts_flow(entry) {
+                            continue;
+                        }
+                        let cause = Cause {
+                            procedure: index,
                             entry,
                             subject,
-                            event: event.clone(),
-                        });
+                        };
+                        if let Entry::Vacant(idle) = under_way.entry(cause) {
+                            idle.insert(UnderWay::Queued);
+                            queue.push_back(Queued::Start {
+                                owner,
+                                cause,
+                                event: event.clone(),
+                            });
+                        }
+                    }
                 }
             }
             Op::Answer { key, answer, at } => {
@@ -1498,6 +1524,11 @@ fn apply_ops(world: &mut World) {
                     flow.box_open = false;
                 }
             }
+            Op::End {
+                owner,
+                kind,
+                subject,
+            } => end(world, owner, kind, subject),
             Op::Cut {
                 owner,
                 subject,
@@ -1525,14 +1556,16 @@ fn close_instance(world: &mut World, owner: Owner) {
     };
     let closing: Vec<(FlowKey, Entity)> = removed.map_or_else(Vec::new, |instance| {
         let mut instances = world.resource_mut::<Instances>();
+        let mut ended: Vec<Box<Flow>> = instance
+            .live()
+            .filter_map(|slot| instances.flows.remove(slot).flatten())
+            .collect();
+        ended.sort_unstable_by_key(|flow| flow.id);
         let mut closing = Vec::new();
-        for &slot in &instance.flows {
-            let Some(flow) = instances.flows.remove(slot).flatten() else {
-                continue;
-            };
+        for flow in ended {
             instances.by_id.remove(&flow.id);
             if flow.box_open
-                && let Some(subject) = flow.subject
+                && let Some(subject) = flow.cause.subject
             {
                 let key = FlowKey {
                     owner,
@@ -1670,33 +1703,41 @@ enum StepOutcome {
     Return(Option<Value>),
 }
 
+/// Ends what an event of `kind` set going, as [`Instances::end`] has it.
+fn end(world: &mut World, owner: Owner, kind: EventKind, subject: Entity) {
+    let mut instances = world.resource_mut::<Instances>();
+    let Some(instance) = instances.instances.get(&owner) else {
+        return;
+    };
+    let entries: Vec<(usize, StepIndex)> = instance
+        .procedures
+        .iter()
+        .enumerate()
+        .flat_map(|(index, procedure)| {
+            let entries = procedure.entry(kind).into_iter();
+            entries.map(move |(entry, _)| (index, entry))
+        })
+        .collect();
+    let meant = |cause: &Cause| {
+        cause.subject == Some(subject) && entries.contains(&(cause.procedure, cause.entry))
+    };
+    instances.unqueue(owner, meant);
+    for flow in instances.live_of(owner, |flow| meant(&flow.cause)) {
+        end_flow(world, FlowKey { owner, flow });
+    }
+}
+
 /// Cuts short what `owner` has under way about `subject`, as [`Instances::cut`] has it.
 fn cut(world: &mut World, owner: Owner, subject: Entity, output: &'static str) {
     let mut instances = world.resource_mut::<Instances>();
-    instances.queue.retain(|queued| match queued {
-        Queued::Start {
-            owner: starts,
-            subject: about,
-            ..
-        } => !(*starts == owner && *about == Some(subject)),
-        Queued::Resume { .. } => true,
-    });
+    let about = |cause: &Cause| cause.subject == Some(subject);
+    instances.unqueue(owner, about);
     let mut ended = Vec::new();
     let mut resumed = Vec::new();
-    let slots = instances
-        .instances
-        .get(&owner)
-        .map_or_else(Vec::new, |instance| instance.flows.clone());
-    for slot in slots {
-        let Some(flow) = instances.flows.get(slot).and_then(Option::as_deref) else {
+    for id in instances.live_of(owner, |flow| about(&flow.cause)) {
+        let key = FlowKey { owner, flow: id };
+        let Some(flow) = instances.flow(key) else {
             continue;
-        };
-        if flow.subject != Some(subject) {
-            continue;
-        }
-        let key = FlowKey {
-            owner,
-            flow: flow.id,
         };
         let waits_on_effect = matches!(flow.pause, Some(Pause::Effect { .. }));
         let wired = flow
@@ -1732,7 +1773,7 @@ fn end_flow(world: &mut World, key: FlowKey) {
         let close = instances
             .flow(key)
             .filter(|flow| flow.box_open)
-            .and_then(|flow| flow.subject);
+            .and_then(|flow| flow.cause.subject);
         instances.drop_flow(key);
         close
     };

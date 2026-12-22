@@ -8,6 +8,7 @@ use std::path::Path;
 
 use engine::core::content::serial::json_of;
 use engine::core::content::{Content, ContentId};
+use engine::core::script::lasting::in_line;
 use engine::core::script::{
     Arrow, Choice, DialogueCamera, DialogueLine, DialogueNode, Exit, Node, OwnerRow, ScriptDef,
     ScriptEffect, ScriptEvent, ScriptId, ScriptModule, ScriptedRow, Scripts, Target, ValueType,
@@ -31,7 +32,6 @@ use engine::systems::resource::ResourceDef;
 use engine::systems::shield::effects::{HoldShield, ShieldGain};
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::SkillDef;
-use engine::systems::status::aspect::Activated;
 use engine::systems::status::effects::{
     BanActs, Boost, Conceal, Empower, Exempt, Perceive, Resist, Ward,
 };
@@ -647,9 +647,9 @@ impl Reading<'_, '_> {
                 });
             }
         }
-        for (event, next) in self.events() {
-            let lifted = if event.is::<Activated>() {
-                self.traits_from(next)
+        for (entry, event, next) in self.events() {
+            let lifted = if event.begins() {
+                self.traits_from(entry)
             } else {
                 Vec::new()
             };
@@ -666,47 +666,23 @@ impl Reading<'_, '_> {
         Ok(())
     }
 
-    fn events(&self) -> impl Iterator<Item = (&ScriptEvent, &Arrow)> {
-        self.nodes.values().filter_map(|node| match node {
-            Node::On { event, next } => Some((event, next)),
+    fn events(&self) -> impl Iterator<Item = (&str, &ScriptEvent, &Arrow)> {
+        self.nodes.iter().filter_map(|(name, node)| match node {
+            Node::On { event, next } => Some((name.as_str(), event, next)),
             _ => None,
         })
     }
 
-    /// The traits a flow from `next` comes to with nothing on its way to stop it, turn it aside or
-    /// bring it back: the owner holds them all from the start, wherever among its steps each
-    /// stands.
-    fn traits_from<'s>(&'s self, next: &'s Arrow) -> Vec<&'s str> {
-        let mut traits = Vec::new();
-        let mut passed = BTreeSet::new();
-        let mut arrow = next;
-        while let Some(name) = arrow.to()
-            && let Some(node @ Node::Effect(effect)) = self.nodes.get(name)
-            && !node.pauses()
-            && self.leading_to(name) == 1
-            && passed.insert(name)
-        {
-            if is_trait(effect) {
-                traits.push(name);
-            }
-            let ways: Vec<&Arrow> = node
-                .exits()
-                .into_iter()
-                .map(|(_, arrow)| arrow)
-                .filter(|arrow| !arrow.is_none())
-                .collect();
-            let [only] = ways[..] else { break };
-            arrow = only;
-        }
-        traits
-    }
-
-    fn leading_to(&self, name: &str) -> usize {
-        self.nodes
-            .values()
-            .flat_map(Node::exits)
-            .filter(|(_, arrow)| arrow.to() == Some(name))
-            .count()
+    /// The traits the owner holds from the start of the state that `entry` begins.
+    fn traits_from(&self, entry: &str) -> Vec<&str> {
+        let given =
+            |name: &str| (!self.open.contains(name)).then(|| self.values.contains_key(name));
+        in_line(self.nodes, entry, given)
+            .into_iter()
+            .filter(|name| {
+                matches!(self.nodes.get(*name), Some(Node::Effect(effect)) if is_trait(effect))
+            })
+            .collect()
     }
 
     /// What `event` sets off from `next`, passing over the nodes `lifted` out of it.
@@ -852,7 +828,7 @@ impl Reading<'_, '_> {
             .calling(script, given, BTreeSet::new(), self.calls.clone())?;
         let mut runs = callee
             .events()
-            .map(|(event, next)| callee.trigger(event, next, &[]))
+            .map(|(_, event, next)| callee.trigger(event, next, &[]))
             .collect::<io::Result<Vec<_>>>()?;
         sort_written(&mut runs)?;
         Ok(Called::Runs(runs))

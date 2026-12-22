@@ -13,8 +13,8 @@ use crate::systems::messages::{self, Direction};
 use crate::systems::npc;
 use crate::systems::stat::BoostBy;
 use crate::systems::status::AspectSource;
-use crate::systems::status::effects::{constant, doer, held_status, source_of};
-use crate::systems::status::traits::{self, Trait};
+use crate::systems::status::effects::{constant, doer, held_status, lasting, source_of};
+use crate::systems::status::traits::Trait;
 
 /// A shield held on the subject for as long as the status whose script this is stays on it: a
 /// pool of `by` points that takes blows before its health does, larger or smaller by the shield
@@ -72,7 +72,7 @@ pub struct IsShielded {
 
 impl EffectDef for HoldShield {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -91,15 +91,11 @@ impl EffectDef for HoldShield {
         }
         let by = aim::number(cx, &self.by)?;
         let source = AspectSource::Status(status);
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                let points = by(world, cx).as_num() as f32 * (1.0 + gain(world, subject));
-                let held = Trait::Shield {
-                    left: points.max(0.0),
-                };
-                traits::hold(world, subject, source, held);
-            }
-            EffectStep::Done
+        Ok(lasting(cx, source, move |world, holder, cx| {
+            let points = by(world, cx).as_num() as f32 * (1.0 + gain(world, holder));
+            vec![Trait::Shield {
+                left: points.max(0.0),
+            }]
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
@@ -165,7 +161,7 @@ impl EffectDef for StripShield {
 
 impl EffectDef for ShieldGain {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -177,12 +173,10 @@ impl EffectDef for ShieldGain {
             ));
         }
         let by = aim::number(cx, &self.by)?;
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                let by = (by(world, cx).as_num() as f32).max(-1.0);
-                traits::hold(world, subject, source, Trait::ShieldGain { by });
-            }
-            EffectStep::Done
+        Ok(lasting(cx, source, move |world, _, cx| {
+            vec![Trait::ShieldGain {
+                by: (by(world, cx).as_num() as f32).max(-1.0),
+            }]
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {

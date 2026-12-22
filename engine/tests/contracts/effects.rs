@@ -521,7 +521,31 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         (
             "a trait in a script no aspect runs",
             "trait without an aspect",
-            Box::new(|game: Game| game.script("guard_start", "npc", on("started", resist))),
+            Box::new(|game: Game| game.script("yard_start", "area", on("started", resist))),
+        ),
+        (
+            "a trait held from the start by what a later step works out",
+            "held before the flow",
+            Box::new(|game: Game| {
+                let share = json!({ "type": "local", "local": "share" });
+                game.row(
+                    "script",
+                    "kindling_held",
+                    json!({
+                        "runs_on": "status_effect",
+                        "locals": { "share": "number" },
+                        "nodes": {
+                            "began": { "type": "on", "event": "activated", "next": "work_out" },
+                            "work_out": {
+                                "type": "set",
+                                "values": [{ "local": "share", "to": 0.5 }],
+                                "next": "does",
+                            },
+                            "does": { "type": "resist", "by": share },
+                        },
+                    }),
+                )
+            }),
         ),
         (
             "a resistance of more than the whole blow",
@@ -644,7 +668,19 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
     ];
     for (mistake, rule, mistaken) in cases {
         let game = Game::new()
-            .area("yard", &Map::open(9, 9), json!([]))
+            .area(
+                "yard",
+                &Map::open(9, 9),
+                json!([{ "type": "script", "script": "yard_start.script.json" }]),
+            )
+            .script(
+                "yard_start",
+                "area",
+                on(
+                    "started",
+                    json!({ "type": "wait", "seconds": 1, "at_most": 1.0 }),
+                ),
+            )
             .hero("yard", 4.0, 4.0)
             .asset("icons/status.png", testkit::png(1, 1))
             .row(

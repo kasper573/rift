@@ -16,7 +16,7 @@ pub const MAX_REPEAT: u32 = 1_000;
 pub const MAX_WAIT: Seconds = Seconds(3_600.0);
 pub const MAX_STEPS: usize = 10_000;
 pub const MAX_CALL_DEPTH: usize = 8;
-pub const MAX_LIVE_FLOWS: usize = 32;
+pub const MAX_TRIGGERS: usize = 32;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize, EnumDiscriminants)]
 #[serde(tag = "type", rename_all = "snake_case")]

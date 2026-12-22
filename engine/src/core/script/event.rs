@@ -20,6 +20,12 @@ pub trait EventDef: dyn_clone::DynClone + Any + Send + Sync {
         true
     }
 
+    /// Whether the event begins a state its owner is in until that ends, so that what the owner
+    /// holds all the while goes on with it.
+    fn begins(&self) -> bool {
+        false
+    }
+
     /// The values the event hands the flow it starts, each by the name a script reads it by.
     fn fields(&self) -> &'static [(&'static str, ValueType)] {
         &[]

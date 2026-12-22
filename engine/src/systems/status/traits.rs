@@ -236,6 +236,22 @@ impl Traits {
     }
 }
 
+/// Has `source` hold on `actor` everything its scripts hold for as long as it is active, each
+/// worked out as things stand now.
+pub fn hold_rows(world: &mut World, actor: Entity, source: AspectSource) {
+    let scripts = world.resource::<Scripts>().clone();
+    let cx = match source {
+        AspectSource::Npc(_) => FlowCx {
+            owner: Some(actor),
+            ..FlowCx::nobody()
+        },
+        _ => FlowCx::standalone(actor),
+    };
+    for procedure in source.scripts(&scripts) {
+        procedure.hold_rows(world, &cx);
+    }
+}
+
 pub fn hold(world: &mut World, actor: Entity, source: AspectSource, held: Trait) {
     let Ok(mut actor) = world.get_entity_mut(actor) else {
         return;

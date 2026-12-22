@@ -48,6 +48,10 @@ impl EventDef for Started {
     fn has_subject(&self) -> bool {
         false
     }
+
+    fn begins(&self) -> bool {
+        true
+    }
 }
 
 /// A place in the game: a point of an area.

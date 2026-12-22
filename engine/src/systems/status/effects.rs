@@ -31,7 +31,7 @@ use crate::systems::aim::{self as effects, AimedAll, Reaching};
 use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::item::ItemId;
 use crate::systems::messages;
-use crate::systems::npc::Npc;
+use crate::systems::npc::{NPC_RUNNER, Npc};
 use crate::systems::skill::{SkillId, SkillKind, SkillTypeId};
 use crate::systems::stat::{BoostBy, StatBoost, StatKind};
 
@@ -204,7 +204,7 @@ pub struct Empower {
 
 impl EffectDef for Resist {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -232,20 +232,12 @@ impl EffectDef for Resist {
             conditional: when.is_some(),
         }));
         let damage = self.damage;
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                let by = match &by {
-                    Some(share) => Share::Part((share(world, cx).as_num() as f32).clamp(-1.0, 1.0)),
-                    None => Share::Immune,
-                };
-                traits::hold(
-                    world,
-                    subject,
-                    source,
-                    Trait::Resistance { damage, by, when },
-                );
-            }
-            EffectStep::Done
+        Ok(lasting(cx, source, move |world, _, cx| {
+            let by = match &by {
+                Some(share) => Share::Part((share(world, cx).as_num() as f32).clamp(-1.0, 1.0)),
+                None => Share::Immune,
+            };
+            vec![Trait::Resistance { damage, by, when }]
         }))
     }
 }
@@ -262,7 +254,7 @@ impl Resist {
 
 impl EffectDef for Empower {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -281,19 +273,14 @@ impl EffectDef for Empower {
             conditional: when.is_some(),
         }));
         let (damage, skill_type, to) = (self.damage, self.skill_type, self.to);
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                let by = by(world, cx).as_num() as f32;
-                let held = Trait::Might {
-                    damage,
-                    skill_type,
-                    to,
-                    by,
-                    when,
-                };
-                traits::hold(world, subject, source, held);
-            }
-            EffectStep::Done
+        Ok(lasting(cx, source, move |world, _, cx| {
+            vec![Trait::Might {
+                damage,
+                skill_type,
+                to,
+                by: by(world, cx).as_num() as f32,
+                when,
+            }]
         }))
     }
 }
@@ -447,18 +434,13 @@ impl EffectDef for RemoveStatus {
 
 impl EffectDef for Ward {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let source = source_of(cx)?;
-        let statuses = self.statuses.clone();
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                traits::hold(world, subject, source, Trait::Ward(statuses.clone()));
-            }
-            EffectStep::Done
-        }))
+        let held = vec![Trait::Ward(self.statuses.clone())];
+        Ok(lasting(cx, source, move |_, _, _| held.clone()))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
         vec![Reach::new(Wards(self.statuses.clone()))]
@@ -467,7 +449,7 @@ impl EffectDef for Ward {
 
 impl EffectDef for BanActs {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -478,15 +460,8 @@ impl EffectDef for BanActs {
                 "at least one act to ban; acts lists none",
             ));
         }
-        let acts = self.acts.clone();
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                for act in &acts {
-                    traits::hold(world, subject, source, Trait::Ban(act.clone()));
-                }
-            }
-            EffectStep::Done
-        }))
+        let held: Vec<Trait> = self.acts.iter().cloned().map(Trait::Ban).collect();
+        Ok(lasting(cx, source, move |_, _, _| held.clone()))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
         self.acts
@@ -498,7 +473,7 @@ impl EffectDef for BanActs {
 
 impl EffectDef for Exempt {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -509,15 +484,8 @@ impl EffectDef for Exempt {
                 "at least one thing to be exempt from; from lists none",
             ));
         }
-        let from = self.from.clone();
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                for from in &from {
-                    traits::hold(world, subject, source, Trait::Exemption(*from));
-                }
-            }
-            EffectStep::Done
-        }))
+        let held: Vec<Trait> = self.from.iter().copied().map(Trait::Exemption).collect();
+        Ok(lasting(cx, source, move |_, _, _| held.clone()))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
         self.from
@@ -529,17 +497,12 @@ impl EffectDef for Exempt {
 
 impl EffectDef for Conceal {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let source = source_of(cx)?;
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                traits::hold(world, subject, source, Trait::Concealment);
-            }
-            EffectStep::Done
-        }))
+        Ok(lasting(cx, source, |_, _, _| vec![Trait::Concealment]))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
         vec![Reach::new(Conceals)]
@@ -548,7 +511,7 @@ impl EffectDef for Conceal {
 
 impl EffectDef for Perceive {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -560,11 +523,8 @@ impl EffectDef for Perceive {
                 "a distance above 0, or none to see the concealed however far",
             ));
         }
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                traits::hold(world, subject, source, Trait::Perception { within });
-            }
-            EffectStep::Done
+        Ok(lasting(cx, source, move |_, _, _| {
+            vec![Trait::Perception { within }]
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
@@ -576,7 +536,7 @@ impl EffectDef for Perceive {
 
 impl EffectDef for Boost {
     fn needs_subject(&self) -> bool {
-        true
+        false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
@@ -590,17 +550,14 @@ impl EffectDef for Boost {
         }
         let by = effects::number(cx, &self.by)?;
         let (stat, share) = (self.stat, self.share);
-        Ok(Box::new(move |world, _, cx| {
-            if let Some(subject) = cx.subject {
-                let amount = by(world, cx).as_num() as f32;
-                let by = if share {
-                    BoostBy::Share(amount)
-                } else {
-                    BoostBy::Points(amount)
-                };
-                traits::hold(world, subject, source, Trait::Boost(StatBoost { stat, by }));
-            }
-            EffectStep::Done
+        Ok(lasting(cx, source, move |world, _, cx| {
+            let amount = by(world, cx).as_num() as f32;
+            let by = if share {
+                BoostBy::Share(amount)
+            } else {
+                BoostBy::Points(amount)
+            };
+            vec![Trait::Boost(StatBoost { stat, by })]
         }))
     }
     fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
@@ -681,10 +638,31 @@ pub fn held_status(cx: &Compiler) -> Option<StatusEffectId> {
         .map(|row| row.id::<StatusEffectDef>())
 }
 
+/// The call of an effect that has `source`, whose script is being compiled, hold what `held` works
+/// out on whoever it is active on: the npc itself for an npc's own, the subject for any other.
+pub fn lasting(
+    cx: &mut Compiler,
+    source: AspectSource,
+    held: impl Fn(&World, Entity, &FlowCx) -> Vec<Trait> + Send + Sync + 'static,
+) -> EffectCall {
+    let own = matches!(source, AspectSource::Npc(_));
+    if !own {
+        cx.reads_subject();
+    }
+    cx.lasting(move |world, cx| {
+        let Some(holder) = (if own { cx.owner } else { cx.subject }) else {
+            return;
+        };
+        for held in held(world, holder, cx) {
+            traits::hold(world, holder, source, held);
+        }
+    })
+}
+
 /// The aspect a trait belongs to, from the row whose script it is in. A trait lasts as long as
 /// its aspect, so a script that runs on none has nothing to hold it.
 pub fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
-    let expected = "a status effect's, an item's, a mount's or a passive skill's script: \
+    let expected = "a status effect's, an item's, a mount's, an npc's or a passive skill's script: \
                     elsewhere, put a status that holds it on the actor with apply_status";
     let Some(row) = cx.owner_row() else {
         return Err(ScriptFault::new("trait without an aspect", expected));
@@ -693,6 +671,7 @@ pub fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
         STATUS_EFFECT_RUNNER => Ok(AspectSource::Status(row.id())),
         MOUNT_RUNNER => Ok(AspectSource::Mount(row.id())),
         ITEM_RUNNER => Ok(AspectSource::Item(row.id())),
+        NPC_RUNNER => Ok(AspectSource::Npc(row.id())),
         SKILL_RUNNER => {
             let skill: SkillId = row.id();
             if skill.get(cx.content).kind == SkillKind::Passive {

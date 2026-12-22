@@ -6,6 +6,7 @@ mod effect;
 mod event;
 pub mod expr;
 mod kinds;
+pub mod lasting;
 pub mod may_do;
 pub mod node;
 mod query;

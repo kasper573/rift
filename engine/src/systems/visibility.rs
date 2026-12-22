@@ -329,7 +329,8 @@ pub fn reveal(world: &mut World, actor: Entity) {
             AspectSource::Item(_)
             | AspectSource::Skill(_)
             | AspectSource::Mount(_)
-            | AspectSource::Climb(_) => {
+            | AspectSource::Climb(_)
+            | AspectSource::Npc(_) => {
                 traits::release(world, actor, source, &Trait::Concealment);
             }
         }
