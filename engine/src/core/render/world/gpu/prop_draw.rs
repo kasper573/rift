@@ -596,6 +596,7 @@ fn draw_bakes(bakes: BakeQueue) {
             )
             .copied()
             .collect(),
+        ahead: Cell::new(KEPT_WAITING.saturating_sub(progress.compiling())),
     };
     warmth.warm_impostors(&mut pipeline, &cache);
     let jobs = std::mem::take(&mut orders.bakes);
@@ -708,11 +709,18 @@ struct BakeQueue<'w, 's> {
 /// prepasses and the lights', which every pipeline a model may draw with is queued for as the
 /// model is baked: a model is baked as it is readied, so no pipeline compiles at its first draw. A
 /// view that draws no props is left out: its pipelines would only hold up the ones the props
-/// need, made one at a time.
+/// need, made one at a time. For the same reason they are asked for only as fast as they are
+/// made: whatever a draw comes to need then waits behind [`KEPT_WAITING`] at most.
 struct Warmth {
     lit: Vec<MeshPipelineKey>,
     depth: Vec<MeshPipelineKey>,
+    /// How many pipelines may still be asked for ahead of their first draw this frame.
+    ahead: Cell<usize>,
 }
+
+/// How many pipelines are kept waiting to be made by asking for them ahead of their first draw:
+/// the one being made, and one to take its place before the next frame asks for more.
+const KEPT_WAITING: usize = 2;
 
 impl Warmth {
     fn warm(
@@ -722,23 +730,36 @@ impl Warmth {
         kind: TypeId,
         properties: &Arc<MaterialProperties>,
     ) {
-        for &view in &self.lit {
-            pipeline.specialize(cache, view, PropPass::Lit, kind, properties);
-            pipeline.specialize(cache, view, PropPass::Veil, kind, properties);
+        let lit = self.lit.iter().map(|&view| (view, PropPass::Lit));
+        let veil = self.lit.iter().map(|&view| (view, PropPass::Veil));
+        let depth = self.depth.iter().map(|&view| (view, PropPass::Depth));
+        for (view, pass) in lit.chain(depth).chain(veil) {
+            if self.may_ask(pipeline.asked(view, pass, kind, properties)) {
+                pipeline.specialize(cache, view, pass, kind, properties);
+            }
         }
-        for &view in &self.depth {
-            pipeline.specialize(cache, view, PropPass::Depth, kind, properties);
+    }
+
+    /// Whether a pipeline may be asked for now: one `asked` for already, which costs nothing to
+    /// ask for again, or one of those this frame asks for ahead of their first draw.
+    fn may_ask(&self, asked: bool) -> bool {
+        let ahead = self.ahead.get();
+        if !asked && ahead > 0 {
+            self.ahead.set(ahead - 1);
         }
+        asked || ahead > 0
     }
 
     fn warm_impostors(&self, pipeline: &mut PropPipeline, cache: &PipelineCache) {
         for proxy in [false, true] {
-            for &view in &self.lit {
-                pipeline.specialize_impostors(cache, view, PropPass::Lit, proxy);
-                pipeline.specialize_impostors(cache, view, PropPass::Veil, proxy);
-            }
-            for &view in &self.depth {
-                pipeline.specialize_impostors(cache, view, PropPass::Depth, proxy);
+            let lit = self.lit.iter().map(|&view| (view, PropPass::Lit));
+            let veil = self.lit.iter().map(|&view| (view, PropPass::Veil));
+            let depth = self.depth.iter().map(|&view| (view, PropPass::Depth));
+            for (view, pass) in lit.chain(depth).chain(veil) {
+                let asked = pipeline.impostors.built.contains_key(&(pass, view, proxy));
+                if self.may_ask(asked) {
+                    pipeline.specialize_impostors(cache, view, pass, proxy);
+                }
             }
         }
     }
@@ -753,8 +774,8 @@ struct BakePart<'a> {
     first_vertex: u32,
 }
 
-/// Every part of `job`'s model the bake draws, once each one's pipeline is built and its material
-/// bound; a part no pass can draw is left out, as the lit pass leaves it out.
+/// Every part of `job`'s model the bake draws, once each one's pipeline is asked for and built
+/// and its material bound; a part no pass can draw is left out, as the lit pass leaves it out.
 fn bake_parts<'a>(
     pipeline: &mut PropPipeline,
     cache: &'a PipelineCache,
@@ -767,7 +788,6 @@ fn bake_parts<'a>(
     let mut parts = Vec::new();
     for (part, material) in job.placed.parts.iter().zip(job.materials.iter()) {
         let prepared = materials.get(material.id())?;
-        warmth.warm(pipeline, cache, material.type_id(), &prepared.properties);
         let Some(level) = impostor::bake_level(job.frame(), part) else {
             continue;
         };
@@ -776,13 +796,13 @@ fn bake_parts<'a>(
             .get(prepared.binding.group)?
             .bind_group()?
             .clone();
-        let Some(id) = pipeline.specialize(
-            cache,
-            view,
-            PropPass::Bake,
-            material.type_id(),
-            &prepared.properties,
-        ) else {
+        let (kind, properties) = (material.type_id(), &prepared.properties);
+        if !warmth.may_ask(pipeline.asked(view, PropPass::Bake, kind, properties)) {
+            return None;
+        }
+        let bake = pipeline.specialize(cache, view, PropPass::Bake, kind, properties);
+        warmth.warm(pipeline, cache, kind, properties);
+        let Some(id) = bake else {
             continue;
         };
         parts.push(BakePart {
@@ -1320,6 +1340,18 @@ impl Queued {
 }
 
 impl PropPipeline {
+    /// Whether the pipeline [`PropPipeline::specialize`] gives for these has been asked for.
+    fn asked(
+        &self,
+        view: MeshPipelineKey,
+        pass: PropPass,
+        kind: TypeId,
+        properties: &MaterialProperties,
+    ) -> bool {
+        self.built
+            .contains_key(&(pass, view, kind, properties.material_key.clone()))
+    }
+
     /// The pipeline drawing a part in a material of the kind `kind` that `properties` describes,
     /// in `pass`, in a view of `view`'s key, queued the first time it is asked for.
     fn specialize(

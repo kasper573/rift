@@ -114,8 +114,6 @@ pub fn compiled_shader(world: &World, shader: VfxShaderId) -> Option<Handle<Shad
         .cloned()
 }
 
-// A shader asset is keyed by its path and its text, so a load of the content keeps the pipelines
-// compiled for every shader whose text it didn't change, and compiles anew the ones it did.
 #[derive(Resource, Default)]
 struct VfxShaders {
     by_id: HashMap<VfxShaderId, Handle<Shader>>,
@@ -126,36 +124,17 @@ fn load_shaders(
     mut shaders: ResMut<VfxShaders>,
     mut assets: ResMut<Assets<Shader>>,
 ) {
-    let sources = content.built::<CompiledVfxShaders>();
-    let by_id: HashMap<VfxShaderId, Handle<Shader>> = sources
+    let by_id: HashMap<VfxShaderId, Handle<Shader>> = content
+        .built::<CompiledVfxShaders>()
         .0
         .iter()
-        .map(|(id, source)| {
-            let wesl = id.get(&content).stage.composes_wesl();
-            let mut text = std::collections::hash_map::DefaultHasher::new();
-            source.hash(&mut text);
-            let name = format!(
-                "vfx_shader/{}-{:016x}.{}",
-                id.path(&content),
-                text.finish(),
-                if wesl { "wesl" } else { "wgsl" }
-            );
-            let kept = named(&name);
-            let shader = if assets.contains(kept.id()) {
-                kept
-            } else if wesl {
-                compiled(
-                    &mut assets,
-                    Shader::from_wesl(source.clone(), name.clone()),
-                    &name,
-                )
-            } else {
-                compiled(
-                    &mut assets,
-                    Shader::from_wgsl(source.clone(), name.clone()),
-                    &name,
-                )
-            };
+        .map(|(id, compiled)| {
+            let shader = named(compiled.name());
+            if !assets.contains(shader.id()) {
+                assets
+                    .insert(shader.id(), compiled.asset().clone())
+                    .expect("a uuid asset id never goes stale");
+            }
             (*id, shader)
         })
         .collect();
@@ -165,15 +144,6 @@ fn load_shaders(
         }
     }
     shaders.by_id = by_id;
-}
-
-/// Holds a compiled shader under the uuid of its name.
-fn compiled(assets: &mut Assets<Shader>, shader: Shader, name: &str) -> Handle<Shader> {
-    let handle = named(name);
-    assets
-        .insert(handle.id(), shader)
-        .expect("a uuid asset id never goes stale");
-    handle
 }
 
 /// The handle of the shader asset named `name`.

@@ -256,6 +256,18 @@ impl Viewports {
         !self.shown.is_empty()
     }
 
+    /// Whether every view drawn this frame shows all its scenery's sight does.
+    pub fn show_whole(&self, world: &World) -> bool {
+        self.shown
+            .values()
+            .filter(|view| {
+                world
+                    .get::<Camera>(view.camera)
+                    .is_some_and(|camera| camera.is_active)
+            })
+            .all(|view| view.scene.shows(world))
+    }
+
     /// What the world last found under the pointer in the view `key`'s picture.
     pub fn picked(&self, key: &str) -> Option<&StagePick> {
         self.shown.get(key)?.picked.as_ref()
@@ -319,6 +331,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     }
     let mut lifting = None;
     for request in requests {
+        let made = !viewports.shown.contains_key(&request.key);
         let viewport = viewports
             .shown
             .entry(request.key.clone())
@@ -329,6 +342,12 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
                 viewports.layers.push(layer);
                 RenderedView::spawn(world, layer, request.size)
             });
+        // The frame that first draws a view makes all the view is drawn through, and the frame
+        // that first draws a scene all the scene is drawn with: a view made this frame stands
+        // its scene from the next, so that no one frame makes both.
+        if made {
+            continue;
+        }
         if let Some(inside) = request.lifted {
             // Aimed at the eye itself, so that nothing stands in the way of it to clear.
             lifting = Some(ClearingAim {

@@ -171,10 +171,15 @@ pub fn arm(editor: &mut Editor, view_key: &str, kind: Armed) {
     view.drawing.arm(kind);
 }
 
+/// How many of its cards' pictures the catalogue decodes in one frame: each is decoded whole,
+/// which takes a picture the size of a terrain's several milliseconds.
+const PICTURES_DECODED_PER_FRAME: u32 = 1;
+
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     let armed = editor.views.area.view(view_key).drawing.armed().cloned();
     let (shelf, needle, confirmed) = bar(editor, ui, view_key);
     let cards = listed(editor, view_key, snapshot, shelf, &needle);
+    let mut decodes = PICTURES_DECODED_PER_FRAME;
     ui.add_space(4.0);
     let mut picked: Option<Armed> = None;
     let mut made: Option<&'static str> = None;
@@ -199,7 +204,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
                             match cards.get(at) {
                                 Some(card) => {
                                     let lit = armed.as_ref() == Some(&card.armed);
-                                    let response = show_card(editor, ui, snapshot, card, lit);
+                                    let response =
+                                        show_card(editor, ui, snapshot, card, lit, &mut decodes);
                                     shown::catalogue(ui.ctx(), |shown| {
                                         shown.cards.push(ShownCard {
                                             kind: card.armed.key(),
@@ -454,6 +460,7 @@ fn show_card(
     snapshot: &AreaSnapshot,
     card: &Card,
     lit: bool,
+    decodes: &mut u32,
 ) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(CARD, egui::Sense::click());
     let name = card.armed.name();
@@ -474,7 +481,7 @@ fn show_card(
         rect.min + Vec2::new(8.0, 6.0),
         Vec2::new(CARD.x - 16.0, CARD.x - 16.0),
     );
-    art_of(editor, ui, snapshot, &card.armed, art);
+    art_of(editor, ui, snapshot, &card.armed, art, decodes);
     let ink = if card.refused.is_some() {
         theme::DANGER
     } else {
@@ -501,8 +508,16 @@ fn show_card(
     }
 }
 
-/// A kind's picture: a prop's thumbnail, a terrain's picture, else the icon of what it is.
-fn art_of(editor: &mut Editor, ui: &mut Ui, snapshot: &AreaSnapshot, armed: &Armed, art: ERect) {
+/// A kind's picture: a prop's thumbnail, a terrain's picture, else the icon of what it is, which
+/// also stands in for a picture until one of the frame's `decodes` is left to decode it with.
+fn art_of(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    snapshot: &AreaSnapshot,
+    armed: &Armed,
+    art: ERect,
+    decodes: &mut u32,
+) {
     let painter = ui.painter_at(art);
     let table = match armed {
         Armed::File(path) => table_of(path),
@@ -516,7 +531,7 @@ fn art_of(editor: &mut Editor, ui: &mut Ui, snapshot: &AreaSnapshot, armed: &Arm
                 .content
                 .by_path::<TerrainDef>(path)
                 .and_then(|terrain| terrain.get(&snapshot.content).picture.as_ref())
-                .and_then(|picture| editor.thumb(ui.ctx(), &picture.image.path()))
+                .and_then(|picture| editor.thumb_within(ui.ctx(), &picture.image.path(), decodes))
                 .map(|thumb| thumb.texture.id()),
             _ => None,
         };

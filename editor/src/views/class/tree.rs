@@ -165,7 +165,7 @@ fn toolbar(
     skills: &BTreeMap<NodeKey, NodeSkill>,
     changed: &mut Option<&'static str>,
 ) {
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let mut snap = editor.views.class.snap;
     let mut picked = String::new();
     let granted: u32 = class.levels.iter().map(|level| level.skill_points.0).sum();
@@ -233,7 +233,7 @@ fn backdrop_bar(
     backdrop: Option<&TreeBackdrop>,
     changed: &mut Option<&'static str>,
 ) {
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let mut image = backdrop.map_or(String::new(), |backdrop| backdrop.image.as_str().to_owned());
     let mut fit = backdrop.map_or(BackdropFit::Contain, |backdrop| backdrop.fit);
     let mut framed = false;

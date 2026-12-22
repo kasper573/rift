@@ -35,6 +35,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 use bevy::app::HierarchyPropagatePlugin;
 use bevy::camera::visibility::RenderLayers;
+use bevy::core_pipeline::blit::{BlitPipeline, BlitPipelineKey, init_blit_pipeline};
 use bevy::light::cascade::build_directional_light_cascades;
 use bevy::light::cluster::GlobalClusterSettings;
 use bevy::light::{DirectionalLightShadowMap, PointLightShadowMap, SimulationLightSystems};
@@ -42,7 +43,9 @@ use bevy::pbr::{ExtendedMaterial, MaterialExtension, MaterialPlugin, ScreenSpace
 use bevy::platform::collections::HashSet;
 use bevy::prelude::*;
 use bevy::render::batching::gpu_preprocessing::{GpuPreprocessingMode, GpuPreprocessingSupport};
-use bevy::render::render_resource::{CachedPipelineState, PipelineCache, TextureUsages};
+use bevy::render::render_resource::{
+    CachedPipelineState, PipelineCache, SpecializedRenderPipelines, TextureFormat, TextureUsages,
+};
 use bevy::render::renderer::RenderAdapterInfo;
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::world_serialization::{WorldAssetRoot, WorldInstance, WorldInstanceSpawner};
@@ -73,6 +76,10 @@ impl Plugin for WorldScenePlugin {
 
     fn build(&self, app: &mut App) {
         crate::core::work::WorkPlugin::ensure(app);
+        app.world()
+            .resource::<Work>()
+            .spawn(&DRAWING_CLOUDS, async { clouds::draw_noises() })
+            .detach();
         app.init_resource::<crate::core::render::RenderOrigin>();
         crate::shader_library!(app, "shade.wesl");
         crate::shader_library!(app, "wear.wesl");
@@ -110,8 +117,15 @@ impl Plugin for WorldScenePlugin {
                 )
                 .add_systems(
                     RenderStartup,
-                    draw_meshes_directly_on_lavapipe
-                        .after(bevy::render::init_gpu_resource::<GpuPreprocessingSupport>),
+                    (
+                        draw_meshes_directly_on_lavapipe
+                            .after(bevy::render::init_gpu_resource::<GpuPreprocessingSupport>),
+                        ask_picture_upscaling.after(init_blit_pipeline).after(
+                            bevy::render::init_gpu_resource::<
+                                SpecializedRenderPipelines<BlitPipeline>,
+                            >,
+                        ),
+                    ),
                 );
             app.insert_resource(progress);
         }
@@ -253,6 +267,34 @@ fn draw_meshes_directly_on_lavapipe(
 ) {
     if adapter.backend == Backend::Vulkan && adapter.driver == "llvmpipe" {
         support.max_supported_mode = support.min(GpuPreprocessingMode::PreprocessingOnly);
+    }
+}
+
+/// The formats the engine draws a picture off screen in: a view's or a stage's, and a sky's.
+const PICTURE_FORMATS: [TextureFormat; 2] =
+    [TextureFormat::Rgba8UnormSrgb, TextureFormat::Rgba16Float];
+
+/// Asks for the pipeline that writes a picture drawn off screen to its texture, in each format
+/// the engine draws one in, before any is drawn. Bevy holds the frame a view of a format it has
+/// no such pipeline for is first drawn in until the pipeline is made, which comes behind every
+/// pipeline asked for before it, the view's own among them: a tenth of a second and more of the
+/// frame an area is first shown in.
+fn ask_picture_upscaling(
+    cache: Res<PipelineCache>,
+    blit: Res<BlitPipeline>,
+    mut pipelines: ResMut<SpecializedRenderPipelines<BlitPipeline>>,
+) {
+    for target_format in PICTURE_FORMATS {
+        pipelines.specialize(
+            &cache,
+            &blit,
+            BlitPipelineKey {
+                target_format,
+                blend_state: None,
+                samples: 1,
+                source_space: None,
+            },
+        );
     }
 }
 
@@ -473,6 +515,7 @@ pub fn on_its_way(world: &mut World) -> OnItsWay {
 }
 
 pub static COMPILING: WorkKind = WorkKind::new("Compiling shaders", WorkStep::Preparing);
+static DRAWING_CLOUDS: WorkKind = WorkKind::new("Drawing the clouds' noise", WorkStep::Preparing);
 pub static PAINTING: WorkKind = WorkKind::new("Painting the ground", WorkStep::Preparing);
 pub static DRESSING: WorkKind = WorkKind::new("Dressing characters", WorkStep::Preparing);
 pub static PLACING_MODELS: WorkKind = WorkKind::new("Placing models", WorkStep::Preparing);

@@ -3,7 +3,7 @@
 //! on it.
 
 use bevy::asset::RenderAssetUsages;
-use bevy::image::{ImageAddressMode, ImageSampler, ImageSamplerDescriptor};
+use bevy::image::{ImageAddressMode, ImageLoaderSettings, ImageSampler, ImageSamplerDescriptor};
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 use bevy::render::render_resource::{
@@ -111,7 +111,15 @@ pub fn ground_pictures(
         .iter()
         .filter_map(|layer| {
             let picture = layer.picture.as_ref()?.0.clone();
-            Some(work.load(assets, &crate::core::assets::TEXTURES, picture))
+            // Only the stack made of them is drawn with: read for the GPU too, each would be
+            // copied to the render world and sent to the GPU for nothing.
+            let reading = work
+                .loads(assets, &crate::core::assets::TEXTURES)
+                .with_settings(|settings: &mut ImageLoaderSettings| {
+                    settings.asset_usage = RenderAssetUsages::MAIN_WORLD;
+                })
+                .load(picture);
+            Some(reading)
         })
         .collect();
     GroundPictures {

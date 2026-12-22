@@ -2864,7 +2864,7 @@ pub(super) fn look_bake_key(content: &Content, material: &PropMaterialDef) -> Op
     };
     let (shader, params) = match material.shader {
         Some(shader) => {
-            let source = content.built::<CompiledVfxShaders>().0.get(&shader)?;
+            let source = &content.built::<CompiledVfxShaders>().0.get(&shader)?.source;
             let params = ParamsUniform::pack(shader.get(content), |param| {
                 material.params.get(param).copied().map(ShaderValue::from)
             });

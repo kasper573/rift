@@ -40,7 +40,7 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
             Err(error) => unread.push((key.clone(), error)),
         }
     }
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(&table);
     let mut module_edits: Vec<(String, Vec<Value>)> = Vec::new();
     let mut edits: Vec<(String, Value)> = Vec::new();

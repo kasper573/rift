@@ -221,7 +221,7 @@ fn variables(
     actions: &mut Vec<crate::forms::FormAction>,
 ) -> Option<BTreeMap<String, Variable>> {
     let placements = set_by(editor, bundle);
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(BlueprintDef::TABLE);
     let Editor {
         project,

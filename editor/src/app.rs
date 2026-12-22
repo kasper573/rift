@@ -4,7 +4,7 @@ use std::io::{BufWriter, Write};
 use std::mem;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 use ui::egui;
 use ui::words;
@@ -72,6 +72,29 @@ pub struct EditorLaunch {
     pub probe: Option<SocketAddr>,
 }
 
+impl EditorLaunch {
+    /// The editor as launched, counting its work into `work` and already opening the folder it
+    /// was launched on. Made before the app that draws it is built, the folder loads while the
+    /// window comes up.
+    pub fn editor(&self, work: Work) -> Editor {
+        let user = match &self.user {
+            Some(root) => UserFolder::at(root.clone()),
+            None => UserFolder::locate(),
+        };
+        let settings = user.load_settings();
+        user.profile()
+            .install_derived(engine::systems::launch::LOCAL_DERIVED_MOST);
+        let mut editor = Editor::new(user, settings, work);
+        editor.scene = self.scene.clone();
+        if let Some(folder) = &self.folder {
+            editor.open_folder(folder);
+        }
+        editor
+    }
+}
+
+/// Draws the [`Editor`] the app holds, which counts its work into the app's [`Work`]: both are
+/// in the app before the plugin is added, as [`EditorLaunch::editor`] makes the editor.
 pub struct EditorPlugin {
     pub launch: EditorLaunch,
 }
@@ -79,20 +102,8 @@ pub struct EditorPlugin {
 impl Plugin for EditorPlugin {
     fn build(&self, app: &mut App) {
         WorkPlugin::ensure(app);
-        let user = match &self.launch.user {
-            Some(root) => UserFolder::at(root.clone()),
-            None => UserFolder::locate(),
-        };
-        let settings = user.load_settings();
-        user.profile()
-            .install_derived(engine::systems::launch::LOCAL_DERIVED_MOST);
-        app.insert_resource(user.profile());
-        let work = app.world().resource::<Work>().clone();
-        let mut editor = Editor::new(user, settings, work);
-        editor.scene = self.launch.scene.clone();
-        if let Some(folder) = &self.launch.folder {
-            editor.open_folder(folder);
-        }
+        let profile = app.world().resource::<Editor>().user.profile();
+        app.insert_resource(profile);
         if let Some(log) = self
             .launch
             .frame_log
@@ -118,7 +129,6 @@ impl Plugin for EditorPlugin {
             .resource_mut::<MainScheduleOrder>()
             .insert_after(Update, Background);
         app.add_plugins((EguiPlugin::default(), FrameCountPlugin))
-            .insert_resource(editor)
             .init_resource::<crate::thumbs::ReadThumbnails>()
             .add_observer(crate::thumbs::took)
             .add_systems(Startup, setup_camera)
@@ -264,11 +274,18 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
 /// The extension a scene's picture is written under before it is moved into place.
 const WRITING: &str = "writing";
 
-/// How the scenery of the views stands: stood once no work a view waits on is under way.
+/// How the scenery of the views stands: stood once every view drawn shows all its sight does and
+/// no work a view waits on is under way. A view just opened has set no work going yet.
 pub fn scenery_of(world: &World) -> EditorScenery {
+    let shown_whole = world
+        .resource::<Editor>()
+        .views
+        .area
+        .viewports
+        .show_whole(world);
     if scenery::sceneries(world) == 0 {
         EditorScenery::None
-    } else if world.resource::<WorkUnderWay>().awaited() {
+    } else if !shown_whole || world.resource::<WorkUnderWay>().awaited() {
         EditorScenery::Standing
     } else {
         EditorScenery::Stood
@@ -348,7 +365,7 @@ fn theme_context(mut contexts: Query<&mut EguiContext, Added<PrimaryEguiContext>
 pub struct Editor {
     pub user: UserFolder,
     pub settings: EditorSettings,
-    pub shapes: Arc<SchemaShapes>,
+    pub shapes: &'static LazyLock<SchemaShapes>,
     pub project: Option<Project>,
     pub lock: Option<ProjectLock>,
     pub watcher: Option<FolderWatcher>,
@@ -537,7 +554,7 @@ impl Editor {
     /// journal, the editor waiting for it.
     pub fn open_now(&mut self, folder: &Path, recovered: Vec<RecoveryJournalFile>) {
         self.close_project();
-        let (root, shapes, work) = (folder.to_path_buf(), self.shapes.clone(), self.work.clone());
+        let (root, shapes, work) = (folder.to_path_buf(), self.shapes, self.work.clone());
         let folder = folder.to_path_buf();
         self.start.opening = Some(folder.clone());
         self.run_busy(
@@ -1073,6 +1090,20 @@ impl Editor {
     pub fn thumb(&mut self, ctx: &egui::Context, path: &str) -> Option<Thumbnail> {
         let project = self.project.as_ref()?;
         self.form.thumbnails.image(ctx, &project.files, path)
+    }
+
+    /// The picture at `path`, decoded while one of the frame's `decodes` is left: none until
+    /// then, with a frame asked for to decode it in.
+    pub(crate) fn thumb_within(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        decodes: &mut u32,
+    ) -> Option<Thumbnail> {
+        let project = self.project.as_ref()?;
+        self.form
+            .thumbnails
+            .image_within(ctx, &project.files, path, decodes)
     }
 
     pub(crate) fn thumb_icon(&mut self, ctx: &egui::Context, path: &str) -> Option<Thumbnail> {

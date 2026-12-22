@@ -296,24 +296,7 @@ impl CloudReading {
     /// The field under a clear sky, looking as `look` says. Its noises are the same for every
     /// reader, so they are drawn once for the whole program and shared.
     pub fn clear(look: CloudLook) -> CloudReading {
-        static NOISES: OnceLock<CloudNoises> = OnceLock::new();
-        let noises = NOISES.get_or_init(|| {
-            let texel_at = |texel: u32| {
-                Vec2::new((texel % SHEET) as f32, (texel / SHEET) as f32) / SHEET as f32
-            };
-            let drawn = |draw: fn(Vec2) -> f32| -> Arc<[f32]> {
-                (0..SHEET * SHEET)
-                    .into_par_iter()
-                    .map(|texel| draw(texel_at(texel)))
-                    .collect::<Vec<f32>>()
-                    .into()
-            };
-            CloudNoises {
-                noise: drawn(noise),
-                wet: drawn(wet_noise),
-                broad: drawn(broad_noise),
-            }
-        });
+        let noises = CloudNoises::drawn();
         CloudReading {
             noise: noises.noise.clone(),
             wet: noises.wet.clone(),
@@ -764,4 +747,34 @@ struct CloudNoises {
     noise: Arc<[f32]>,
     wet: Arc<[f32]>,
     broad: Arc<[f32]>,
+}
+
+impl CloudNoises {
+    fn drawn() -> &'static CloudNoises {
+        static NOISES: OnceLock<CloudNoises> = OnceLock::new();
+        NOISES.get_or_init(|| {
+            let texel_at = |texel: u32| {
+                Vec2::new((texel % SHEET) as f32, (texel / SHEET) as f32) / SHEET as f32
+            };
+            let drawn = |draw: fn(Vec2) -> f32| -> Arc<[f32]> {
+                (0..SHEET * SHEET)
+                    .into_par_iter()
+                    .map(|texel| draw(texel_at(texel)))
+                    .collect::<Vec<f32>>()
+                    .into()
+            };
+            CloudNoises {
+                noise: drawn(noise),
+                wet: drawn(wet_noise),
+                broad: drawn(broad_noise),
+            }
+        })
+    }
+}
+
+/// Draws the noises every reading of the field shares, where no reading has yet: what a program
+/// that draws the clouds does off the frame as it starts, so the frame its sheet is first laid
+/// in finds them drawn.
+pub fn draw_noises() {
+    CloudNoises::drawn();
 }

@@ -349,7 +349,7 @@ fn show_parts(editor: &mut Editor, ui: &mut Ui, view_key: &str, selection: &RowS
         return;
     }
     let mut inspected = Inspected::of(&read, &selected);
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let table = table_of(&bundle).unwrap_or(AreaDef::TABLE).to_owned();
     let mut changed = false;
     let mut actions = Vec::new();

@@ -21,7 +21,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::core::content::ErrorPlace::WholeFile;
@@ -33,9 +33,11 @@ use engine::core::content::{
     FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent,
     ReadRow, SETTINGS_FILE, Unreadable, parent_of, table_of,
 };
+use engine::core::par;
 use engine::core::script::Expr;
 use engine::core::text::LineText;
 use engine::core::timeline;
+use engine::core::vfx::CompiledVfxShaders;
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
@@ -351,7 +353,7 @@ pub struct Project {
     pub history: EditHistory,
     pub usages: Arc<ContentUsages>,
     pub unused: Arc<UnusedContent>,
-    pub shapes: Arc<SchemaShapes>,
+    pub shapes: &'static LazyLock<SchemaShapes>,
     pub read_only: Option<String>,
     pub last_load: Option<Duration>,
     pub last_usages: Option<Duration>,
@@ -438,12 +440,35 @@ impl Project {
     /// `progress`.
     pub fn open(
         root: &Path,
-        (shapes, work): (Arc<SchemaShapes>, Work),
+        (shapes, work): (&'static LazyLock<SchemaShapes>, Work),
         progress: &Progress,
     ) -> Result<Project, String> {
         if !root.join(SETTINGS_FILE).is_file() {
             return Err(format!("No {SETTINGS_FILE} in this folder"));
         }
+        // Every form drawn of the folder reads the shapes, and its journal names the content's
+        // version: worked out beside the load, each on a thread of its own, so that no frame
+        // waits on them and the load keeps its workers.
+        let shapes_made = work.thread(&READYING_FORMS, move || {
+            LazyLock::force(shapes);
+        });
+        let version_made = work.thread(&READYING_FORMS, || {
+            crate::app::content_version();
+        });
+        let opened = Project::load_folder(root, (shapes, work), progress);
+        for made in [shapes_made, version_made] {
+            if let Err(panic) = made.join() {
+                std::panic::resume_unwind(panic);
+            }
+        }
+        opened
+    }
+
+    fn load_folder(
+        root: &Path,
+        (shapes, work): (&'static LazyLock<SchemaShapes>, Work),
+        progress: &Progress,
+    ) -> Result<Project, String> {
         save::clean_leftovers(root);
         progress.doing("Listing the folder's files", None);
         let files = timeline::time("editor: files listed", || {
@@ -587,7 +612,8 @@ impl Project {
         self.loading = None;
         self.stale = false;
         self.unverified = None;
-        match Loaded::of(&self.files, LoadPurpose::Play, None, self.content.as_ref()) {
+        let opening = (LoadPurpose::Play, Beside::NoView);
+        match Loaded::of(&self.files, opening, None, self.content.as_ref()) {
             Ok(loaded) => {
                 self.report = None;
                 self.install(loaded);
@@ -1114,7 +1140,7 @@ impl Project {
             let outcome = background().install(|| {
                 Loaded::of(
                     &files,
-                    LoadPurpose::Check,
+                    (LoadPurpose::Check, Beside::Views),
                     Some((&last, &unused)),
                     earlier.as_ref(),
                 )
@@ -1357,6 +1383,13 @@ impl ContentNames for Project {
     }
 }
 
+/// What a load runs beside: the views of the game drawn meanwhile, or none yet, as a folder opens.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Beside {
+    NoView,
+    Views,
+}
+
 impl Loaded {
     /// The files loaded for `purpose`, and the usages they hold, worked out side by side: anew
     /// only in the files `last` didn't read as they stand, and taking in what the `earlier`
@@ -1364,7 +1397,7 @@ impl Loaded {
     /// name what they named.
     fn of(
         files: &ProjectFiles,
-        purpose: LoadPurpose,
+        (purpose, beside): (LoadPurpose, Beside),
         last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
         earlier: Option<&Content>,
     ) -> Result<Loaded, LoadReport> {
@@ -1387,7 +1420,6 @@ impl Loaded {
             took,
         );
         timeline::note("editor: usages built".to_owned(), began, usages_took);
-        timeline::time("editor: area tops read", || read_area_tops(&content));
         let unused = match last {
             Some((before, unused)) if usages.name_as(before) => unused.clone(),
             _ => Arc::new(timeline::time("editor: unused content found", || {
@@ -1406,6 +1438,17 @@ impl Loaded {
         let asset_copies = timeline::time("editor: copies found", || {
             Arc::new(AssetCopies::in_folder(files, content.built::<FileHashes>()))
         });
+        let read_for_views = || {
+            rayon::join(
+                || timeline::time("editor: area tops read", || read_area_tops(&content)),
+                || content.built::<CompiledVfxShaders>().read(),
+            );
+        };
+        match beside {
+            // With no view of the game to draw yet, there are no frames for the workers to slow.
+            Beside::NoView => par::on_every_thread(read_for_views),
+            Beside::Views => read_for_views(),
+        }
         Ok(Loaded {
             flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
             vouched,
@@ -1837,6 +1880,7 @@ fn read_entry(root: &Path, entry: &str) -> Option<FileBytes> {
 }
 
 static CHECKING: WorkKind = WorkKind::new("Checking the game", WorkStep::Loading);
+static READYING_FORMS: WorkKind = WorkKind::new("Readying the forms", WorkStep::Loading);
 
 /// The pool the editor works off the frame with, such as loading the folder, holding an area's
 /// ground or what the editor waits on, and what that work runs in parallel: at the lowest

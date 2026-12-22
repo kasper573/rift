@@ -90,21 +90,39 @@ impl Busy {
 impl Editor {
     /// Runs `work` off the frame on the background pool, then `then` with what it made, the
     /// editor waiting for both, after every step it already waits on. `work` starts only once
-    /// those are done, so it starts from what they leave.
+    /// those are done, so it starts from what they leave: at once when the editor waits on none.
     pub fn run_busy<T: Send + 'static>(
         &mut self,
         label: impl Into<String>,
         work: impl FnOnce(&Progress) -> T + Send + 'static,
         then: impl FnOnce(&mut Editor, T) + Send + 'static,
     ) {
+        let progress = Arc::new(Progress::default());
+        let work: Job<T> = Box::new(work);
+        let state = if self.busy.is_busy() {
+            OffFrameState::Waiting(work)
+        } else {
+            OffFrameState::Running(self.start_off_frame(work, &progress))
+        };
         self.busy.push(Step {
             label: label.into(),
-            progress: Arc::new(Progress::default()),
+            progress,
             wait: SyncCell::new(Box::new(OffFrame {
-                state: Some(OffFrameState::Waiting(Box::new(work))),
+                state: Some(state),
                 then: Some(Box::new(then)),
             })),
         });
+    }
+
+    fn start_off_frame<T: Send + 'static>(
+        &self,
+        work: Job<T>,
+        progress: &Arc<Progress>,
+    ) -> JoinHandle<T> {
+        let progress = progress.clone();
+        self.work.thread(&STEP, move || {
+            crate::project::background().install(|| work(&progress))
+        })
     }
 
     /// Runs `then` once the open folder's loads are in, so what it asks of the folder's usages and
@@ -274,10 +292,7 @@ impl<T: Send + 'static> Wait for OffFrame<T> {
     fn poll(&mut self, editor: &mut Editor, progress: &Arc<Progress>) -> bool {
         let state = match self.state.take().expect("a step finishes once") {
             OffFrameState::Waiting(work) => {
-                let progress = progress.clone();
-                OffFrameState::Running(editor.work.thread(&STEP, move || {
-                    crate::project::background().install(|| work(&progress))
-                }))
+                OffFrameState::Running(editor.start_off_frame(work, progress))
             }
             OffFrameState::Running(running) if running.is_finished() => {
                 OffFrameState::Made(joined(running))

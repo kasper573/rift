@@ -46,6 +46,8 @@ use bevy::render::texture::TextureCache;
 use bevy::render::view::{ExtractedView, RetainedViewEntity, ViewDepthStencilTexture};
 use bevy::render::{Render, RenderApp, RenderStartup, RenderSystems};
 use bevy::shape::HalfSpace;
+use bevy::tasks::Task;
+use bevy::tasks::futures::check_ready;
 
 use super::arena::{
     self, BOX_INDICES, ColorVariety, ExtractedPropArena, GpuChunk, GpuInstances, Housed,
@@ -60,10 +62,12 @@ use crate::core::render::camera::{CameraFocus, FEWEST_PIXELS, NEAR_PLANE};
 use crate::core::render::origin::{OriginPlugin, RenderOrigin};
 use crate::core::render::sample::{DrawnCount, DrawnViews, ViewsOf};
 use crate::core::render::video::VideoPreferences;
+use crate::core::render::world::RenderProgress;
 use crate::core::render::world::lod::{
     CROWD_LEAST, CROWD_STEPS, DRAWN_STRAY_PIXELS, GRAIN_PIXELS, SPLIT_SHARE, horizon_band,
 };
 use crate::core::units::Meters;
+use crate::core::work::{Work, WorkKind, WorkStep};
 
 pub struct PropCullPlugin;
 
@@ -92,6 +96,9 @@ impl Plugin for PropCullPlugin {
             .add_systems(
                 Render,
                 (
+                    take_kernel
+                        .run_if(resource_exists::<CompilingKernel>)
+                        .before(prepare_culls),
                     prepare_culls
                         .after(arena::write_models)
                         .after(arena::write_instances)
@@ -1438,8 +1445,24 @@ impl Shapes {
     };
 }
 
-fn make_kernel(mut commands: Commands, device: Res<RenderDevice>) {
-    commands.insert_resource(CullKernel::new(&device));
+/// The kernel compiling off the frame: the render world's first frame is long enough with all
+/// else it makes.
+#[derive(Resource)]
+struct CompilingKernel(Task<CullKernel>);
+
+static COMPILING_KERNEL: WorkKind = WorkKind::new("Compiling the culling", WorkStep::Preparing);
+
+fn make_kernel(mut commands: Commands, device: Res<RenderDevice>, work: Res<Work>) {
+    let device = device.clone();
+    let kernel = work.spawn(&COMPILING_KERNEL, async move { CullKernel::new(&device) });
+    commands.insert_resource(CompilingKernel(kernel));
+}
+
+fn take_kernel(mut commands: Commands, mut compiling: ResMut<CompilingKernel>) {
+    if let Some(kernel) = check_ready(&mut compiling.0) {
+        commands.insert_resource(kernel);
+        commands.remove_resource::<CompilingKernel>();
+    }
 }
 
 /// A view as it culls: what it sees through, which layers it draws, what its camera looks at, and
@@ -1470,10 +1493,13 @@ pub(super) fn prepare_culls(
     views: Query<CulledView>,
     suns: Query<&ExtractedDirectionalLight>,
     origin: Res<RenderOrigin>,
-    counts: Option<Res<DrawnViews>>,
+    (counts, progress): (Option<Res<DrawnViews>>, Res<RenderProgress>),
 ) {
     let origin = origin.at();
     let Some(kernel) = kernel else {
+        if !sceneries.is_empty() {
+            progress.left_out();
+        }
         return;
     };
     culls

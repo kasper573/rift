@@ -49,7 +49,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, selection: &RowSelection) {
     };
     let skills = tree::node_skills(project, &tree);
     let level_count = read.levels.len().max(1) as u32;
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let mut changed = FormChange::default();
     let mut removed = false;
     editor.with_form(

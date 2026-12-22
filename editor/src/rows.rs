@@ -962,7 +962,7 @@ pub(crate) fn delete_body(editor: &mut Editor, ui: &mut Ui, dialog: &mut DeleteD
                     ui.horizontal(|ui| {
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             let candidates = candidates(&group.target);
-                            decision_picker(ui, &project.shapes, index, group, &candidates);
+                            decision_picker(ui, project.shapes, index, group, &candidates);
                             ui.with_layout(
                                 egui::Layout::left_to_right(egui::Align::Center),
                                 |ui| {

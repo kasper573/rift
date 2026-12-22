@@ -1350,7 +1350,7 @@ fn edit_cell(
     if let CellKind::Tune(field) = column.cell {
         return tune_cell(editor, ui, row, field);
     }
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(table);
     let schema = column.schema.clone();
     let mut value = column
@@ -1682,7 +1682,7 @@ fn keys(
                 if !column.editable() {
                     continue;
                 }
-                let shapes = editor.shapes.clone();
+                let shapes = editor.shapes;
                 let root = shapes.shape_of(table);
                 if let Some(value) = parse_cell(root, column, piece.trim()) {
                     cells.push((row.clone(), column.clone(), value));

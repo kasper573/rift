@@ -118,7 +118,7 @@ pub fn script_row(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
         crate::content_tree::reveal(editor, &folder);
     }
     ui.add_space(4.0);
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(ScriptDef::TABLE);
     let mut script = doc.edited();
     let mut actions = Vec::new();
@@ -269,7 +269,7 @@ fn variables_section(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
         return;
     }
     form::section_count(ui, "Variables", variables.len());
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(ScriptDef::TABLE);
     let users = editor
         .project
@@ -509,7 +509,7 @@ fn node_inspector(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, name: &str)
         return;
     };
     path_label(ui, &format!("{} › {name}", doc.at.title()));
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(ScriptDef::TABLE);
     let path = format!("/nodes/{name}");
     let Some(project) = editor.project.as_ref() else {
@@ -923,7 +923,7 @@ fn memory_row_card(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, memory: &s
         return;
     };
     let mut row = (*read).clone();
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let schema = shapes.shape_of(MemoryDef::TABLE);
     let mut actions = Vec::new();
     let changed = {
@@ -1377,7 +1377,7 @@ fn choice_inspector(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, name: &st
             words::clip(&label_text, 40)
         ),
     );
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(ScriptDef::TABLE);
     let path = format!("/nodes/{name}");
     let mut draft = dialogue.clone();

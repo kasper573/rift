@@ -165,7 +165,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         reader: &reader,
         key,
     };
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(CharacterSnapshot::TABLE);
     let section = editor.views.character.section;
     let characters = reader.paths_of::<CharacterSnapshot>().to_vec();

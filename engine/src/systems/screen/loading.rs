@@ -26,6 +26,7 @@ use crate::core::time;
 use crate::core::timeline;
 use crate::core::units::Seconds;
 use crate::core::update::{self, OtherBuildAnswer, ReleaseSource, UpdateFailure, UpdateStep};
+use crate::core::vfx::CompiledVfxShaders;
 use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::launch::ClientConfig;
 use crate::systems::messages::{self, Messages};
@@ -232,6 +233,7 @@ fn start(world: &mut World, retry: Retry) {
                         "the content did not load",
                         LoadPurpose::Play,
                     )
+                    .inspect(|content| content.built::<CompiledVfxShaders>().read())
                 })
             })
             .map_err(|report| SyncError::Failed(report.to_string()))?;

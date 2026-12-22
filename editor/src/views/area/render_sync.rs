@@ -159,6 +159,13 @@ impl StandingScene {
         }
     }
 
+    /// Whether what stands shows all the view it is seen through does, drawn since.
+    pub fn shows(&self, world: &World) -> bool {
+        self.stood
+            .as_ref()
+            .is_some_and(|stood| scenery::shows_view(world, stood.scenery))
+    }
+
     /// Stands what stands for `sight`.
     pub fn see(&mut self, world: &mut World, sight: Sight) {
         for stood in self.standing() {

@@ -135,7 +135,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
         .first()
         .and_then(|part| part.strip_prefix(&modules_pointer()))
         .and_then(|index| index.strip_prefix('/')?.parse().ok());
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(table);
     let has_modules = registry().holds_modules(table);
     let Some(reader) = editor.reader() else {
@@ -801,7 +801,7 @@ fn paste_modules(
     };
     let from = clip.from;
     let registry = registry();
-    let shapes = editor.shapes.clone();
+    let shapes = editor.shapes;
     let root = shapes.shape_of(table);
     for module in &clip.modules {
         let tag = TypeTag::of_json(module).unwrap_or_default();
