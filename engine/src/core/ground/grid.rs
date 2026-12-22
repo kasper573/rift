@@ -982,19 +982,60 @@ impl<T: Value> GroundGrid<T> {
         self.value_at(0, column, row)
     }
 
-    /// Reads the top tile into memory whole, for those who draw the ground a tile at a time. What
-    /// the tiles under it say is worked out a level at a time from the finest, a level's tiles
-    /// side by side: the work on one tile stays on its thread, as a turn's must, and finds what
-    /// the level under it says worked out.
+    /// Reads the top tile into memory whole, for those who draw the ground a tile at a time.
     pub fn read_top(&self) -> Result<(), ContentProblem> {
         if self.top_read() {
             return Ok(());
         }
+        self.say_under(vec![self.top_key()])?;
+        self.resolve(self.top_key()).map(drop)
+    }
+
+    /// Works out what is said under the ground at each of `places`, for whoever is about to read
+    /// it there a point at a time: the first such read works all of it out by itself, a tile
+    /// after another.
+    pub fn read_said_at(
+        &self,
+        places: impl IntoIterator<Item = Pos<Meters>>,
+    ) -> Result<(), ContentProblem> {
+        let over: HashSet<TileKey> = places
+            .into_iter()
+            .filter_map(|at| {
+                let TileAt { column, row } = self.size.tile_at(at);
+                self.said_over(TileKey {
+                    level: 0,
+                    column,
+                    row,
+                })
+            })
+            .collect();
+        self.say_under(over.into_iter().collect())
+    }
+
+    /// The nearest tile over the one at `key`, or that one, which the files or edits say
+    /// something of and which lies over more that they say: where a tile made from the levels
+    /// above it first finds something said to be made from.
+    fn said_over(&self, mut key: TileKey) -> Option<TileKey> {
+        loop {
+            if self.says(key) && self.over_said.contains(&key) {
+                return Some(key);
+            }
+            if key.level >= self.top() {
+                return None;
+            }
+            key = key.parent();
+        }
+    }
+
+    /// Works out what the tiles at `over` say with what is said under them, a level at a time
+    /// from the finest, a level's tiles side by side: the work on one tile stays on its thread,
+    /// as a turn's must, and finds what the level under it says worked out.
+    fn say_under(&self, over: Vec<TileKey>) -> Result<(), ContentProblem> {
         // From the top down, what each tile over said tiles says is taken from memory or from
         // the derived store where either holds it; only under those neither holds is the level
         // below looked at, so a ground read before costs what changed under its top.
         let mut unknown: Vec<Vec<TileKey>> = Vec::new();
-        let mut level = vec![self.top_key()];
+        let mut level = over;
         level.retain(|key| self.over_said.contains(key));
         while !level.is_empty() {
             let missed: Vec<TileKey> = level
@@ -1015,7 +1056,7 @@ impl<T: Value> GroundGrid<T> {
                 .par_iter()
                 .try_for_each(|&key| self.said_under(key).map(drop))?;
         }
-        self.resolve(self.top_key()).map(drop)
+        Ok(())
     }
 
     /// Whether the top tile is in memory whole already, so reading it costs nothing.

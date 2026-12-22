@@ -121,7 +121,8 @@ use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::build::building::DoorLeaf;
 use crate::systems::build::{
-    Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, LaidProp, Roof, WallRun,
+    Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, LaidProp, LaidWork, Roof,
+    WallRun,
 };
 use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
 use crate::systems::mount::MountKind;
@@ -594,11 +595,33 @@ impl AreaDef {
             .collect();
         let floored = Groundworks::over(&self.heights, &floor_levels)
             .map_or_else(|| self.heights.clone(), |worked| worked.heights());
+        // A module reads the ground it lies on, and ground is worked out by whoever first reads
+        // it: what is said under the modules is worked out side by side first, and the modules
+        // then read side by side, so no tile waits for another to be worked out.
+        let lies = laid::places(modules.iter().copied());
+        let read_floored = || floored.read_said_at(lies.iter().copied());
+        match &before_ways {
+            Some((heights, liquid)) => read_side_by_side(&[
+                &read_floored,
+                &|| heights.read_said_at(lies.iter().copied()),
+                &|| liquid.read_said_at(lies.iter().copied()),
+            ]),
+            None => read_side_by_side(&[&read_floored]),
+        }
+        let shaped: Vec<_> = modules
+            .par_iter()
+            .map(|module| {
+                (
+                    laid::groundwork(content, &floored, module, &depth),
+                    laid::terrains(content, module, &depth),
+                )
+            })
+            .collect();
         let mut groundwork = Vec::new();
         let mut bed_at = vec![None; laid.len()];
         let mut painted = Vec::new();
         let mut liquid = 0;
-        for module in &modules {
+        for (module, (shapes, paints)) in modules.iter().zip(shaped) {
             if let AreaModule::Liquid(_) = module {
                 if let Some(bed) = &beds[liquid] {
                     bed_at[liquid] = Some(groundwork.len());
@@ -606,8 +629,8 @@ impl AreaDef {
                 }
                 liquid += 1;
             }
-            groundwork.extend(laid::groundwork(content, &floored, module, &depth));
-            painted.extend(laid::terrains(content, module, &depth));
+            groundwork.extend(shapes);
+            painted.extend(paints);
         }
         let mut terrains = self.terrains.clone();
         let painted = laid::paint(&mut terrains, painted);
@@ -1786,10 +1809,7 @@ impl Area {
             &|| self.rain.read_top(),
             &|| self.warmth.read_top(),
         ];
-        let read: Vec<Result<(), ContentProblem>> = reads.par_iter().map(|read| read()).collect();
-        for problem in read.into_iter().filter_map(Result::err) {
-            bevy::log::warn!("the ground of an area doesn't load: {problem}");
-        }
+        read_side_by_side(&reads);
     }
 
     /// Takes into memory what `earlier`, this area as `was` loaded it, read and worked out of its
@@ -2864,6 +2884,13 @@ fn build_area(
             .map(|liquid| liquid.get(content).footing == Footing::Solid)
             .collect(),
     );
+    // What is said under the modules laid is worked out side by side before they read it.
+    let lies = laid::places(modules.iter().map(|placed| &placed.module));
+    read_side_by_side(&[
+        &|| ground.heights.read_said_at(lies.iter().copied()),
+        &|| ground.liquid.read_said_at(lies.iter().copied()),
+        &|| ground.liquid_map.read_said_at(lies.iter().copied()),
+    ]);
     let mut decks = laid::LaidDecks::of(content, ground, modules, walked);
     let on = LaidOn {
         content,
@@ -2926,7 +2953,6 @@ fn build_area(
     // The props cut to fit where they are laid, each by its place among the prop sources.
     let mut cut_to_fit: Vec<(u32, PropId, Opening)> = Vec::new();
     let mut groundless: HashSet<u32> = HashSet::new();
-    let mut nth_way = 0;
     let mut over_ground = storey::StoreysLaid {
         footsteps: std::mem::take(&mut decks.floor_steps),
         ..Default::default()
@@ -2945,12 +2971,29 @@ fn build_area(
             .blocks
             .extend(wells.map(|well| (floor.storey, well)));
     }
-    for (index, placed) in modules.iter().enumerate() {
-        if let Some(mut work) = laid::lay(
-            &on,
-            (index, &placed.module),
-            (&ways, &decks, nth_way, &walls),
-        ) {
+    let nth_ways: Vec<usize> = modules
+        .iter()
+        .scan(0, |ways, placed| {
+            let nth = *ways;
+            *ways += usize::from(matches!(placed.module, AreaModule::Way(_)));
+            Some(nth)
+        })
+        .collect();
+    // Laid side by side, as each reads the ground it lies on and works out what of it nothing
+    // read before.
+    let works: Vec<Option<LaidWork>> = modules
+        .par_iter()
+        .enumerate()
+        .map(|(index, placed)| {
+            laid::lay(
+                &on,
+                (index, &placed.module),
+                (&ways, &decks, nth_ways[index], &walls),
+            )
+        })
+        .collect();
+    for ((index, placed), work) in modules.iter().enumerate().zip(works) {
+        if let Some(mut work) = work {
             let (worked_out, mut props): (Vec<LaidProp>, Vec<LaidProp>) =
                 work.props.into_iter().partition(|laid| laid.worked_out);
             let worked_out = automatic::left_out(
@@ -2996,7 +3039,6 @@ fn build_area(
                     .walls
                     .extend(storey::sight_walls(&on, run, &ways.gaps_in(&run.points)));
             }
-            nth_way += usize::from(matches!(placed.module, AreaModule::Way(_)));
         }
         match &placed.module {
             AreaModule::Prop(_) | AreaModule::Strewn(_) => {
@@ -3270,6 +3312,14 @@ fn build_area(
         spawner_index,
         placements_by_chunk,
         populations,
+    }
+}
+
+/// Runs `reads` of an area's ground side by side, telling of what doesn't load.
+fn read_side_by_side(reads: &[&(dyn Fn() -> Result<(), ContentProblem> + Sync)]) {
+    let read: Vec<Result<(), ContentProblem>> = reads.par_iter().map(|read| read()).collect();
+    for problem in read.into_iter().filter_map(Result::err) {
+        bevy::log::warn!("the ground of an area doesn't load: {problem}");
     }
 }
 

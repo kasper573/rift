@@ -3,6 +3,8 @@
 //! over the ground as it lies: decks and floors to stand on, climbs between them, shapes the
 //! engine builds, props stood, outlines that block.
 
+use rayon::prelude::*;
+
 use super::blueprint::Flattened;
 use super::terrain::TerrainId;
 use super::{AreaModule, Ground};
@@ -41,7 +43,7 @@ pub(super) fn groundwork(
     content: &Content,
     floored: &Heightfield,
     module: &AreaModule,
-    depth: &dyn Fn(Pos<Meters>) -> f64,
+    depth: &(dyn Fn(Pos<Meters>) -> f64 + Sync),
 ) -> Vec<Groundwork> {
     match module {
         AreaModule::Building(building) => building.groundwork(content, floored),
@@ -57,7 +59,7 @@ pub(super) fn groundwork(
 pub(super) fn terrains(
     content: &Content,
     module: &AreaModule,
-    depth: &dyn Fn(Pos<Meters>) -> f64,
+    depth: &(dyn Fn(Pos<Meters>) -> f64 + Sync),
 ) -> Vec<(TerrainId, PaintedOver)> {
     match module {
         AreaModule::Building(building) => building
@@ -83,6 +85,26 @@ pub(super) fn terrains(
         }
         _ => Vec::new(),
     }
+}
+
+/// Where the modules among `modules` that lay something on the ground lie: where laying them
+/// reads the ground.
+pub(super) fn places<'a>(modules: impl IntoIterator<Item = &'a AreaModule>) -> Vec<Pos<Meters>> {
+    modules
+        .into_iter()
+        .filter(|module| {
+            matches!(
+                module,
+                AreaModule::Building(_)
+                    | AreaModule::Floor(_)
+                    | AreaModule::Roof(_)
+                    | AreaModule::Wall(_)
+                    | AreaModule::Way(_)
+                    | AreaModule::Climb(_)
+            )
+        })
+        .filter_map(AreaModule::anchor)
+        .collect()
 }
 
 /// `laid` as paint of a ground whose terrains are `listed`: a terrain it doesn't list yet is
@@ -125,57 +147,75 @@ impl LaidDecks {
             max_slope: ground.max_slope,
         };
         let footstep = |surface: super::terrain::SurfaceId| surface.get(content).footstep;
+        let built_on = ground.floored.as_ref().unwrap_or(&ground.heights);
+        let nth_buildings: Vec<u32> = modules
+            .iter()
+            .scan(0, |buildings, placed| {
+                let nth = *buildings;
+                *buildings += u32::from(matches!(placed.module, AreaModule::Building(_)));
+                Some(nth)
+            })
+            .collect();
+        // Side by side, as each reads the ground it lies on and works out what of it nothing
+        // read before.
+        let stood: Vec<ModuleDecks> = modules
+            .par_iter()
+            .zip(&nth_buildings)
+            .map(|(placed, &nth_building)| match &placed.module {
+                AreaModule::Floor(floor) => ModuleDecks {
+                    floors: (floor.upper(content).into_iter())
+                        .map(|(upper, surface)| (upper, Some(footstep(surface))))
+                        .collect(),
+                    decks: (floor.deck(content).into_iter())
+                        .map(|(deck, surface)| (deck, Some(footstep(surface))))
+                        .collect(),
+                    ..Default::default()
+                },
+                AreaModule::Building(building) => {
+                    let foot = building.foot(built_on);
+                    ModuleDecks {
+                        floors: (building.upper_floors(content, foot, nth_building))
+                            .into_iter()
+                            .map(|(upper, surface)| (upper, surface.map(footstep)))
+                            .collect(),
+                        decks: (building.decks(content, foot).into_iter())
+                            .map(|(deck, surface)| (deck, Some(footstep(surface))))
+                            .collect(),
+                        ..Default::default()
+                    }
+                }
+                AreaModule::Way(way) => {
+                    let mut faults = Vec::new();
+                    let laid = way.decks(&on, &mut faults);
+                    ModuleDecks {
+                        decks: (laid.iter())
+                            .map(|laid| (laid.deck.clone(), laid.surface.map(footstep)))
+                            .collect(),
+                        of_way: Some(laid),
+                        faults,
+                        ..Default::default()
+                    }
+                }
+                _ => ModuleDecks::default(),
+            })
+            .collect();
         let mut decks: Vec<Deck> = Vec::new();
         let mut deck_steps = Vec::new();
         let mut of_ways = Vec::new();
         let mut faults = Vec::new();
         let mut floors: Vec<UpperFloor> = Vec::new();
         let mut floor_steps: Vec<Option<SfxId>> = Vec::new();
-        let mut buildings = 0;
-        let built_on = ground.floored.as_ref().unwrap_or(&ground.heights);
-        for (index, placed) in modules.iter().enumerate() {
-            let laid: Vec<(Deck, Option<SfxId>)> = match &placed.module {
-                AreaModule::Floor(floor) => {
-                    if let Some((upper, surface)) = floor.upper(content) {
-                        floors.push(upper);
-                        floor_steps.push(Some(footstep(surface)));
-                    }
-                    floor
-                        .deck(content)
-                        .into_iter()
-                        .map(|(deck, surface)| (deck, Some(footstep(surface))))
-                        .collect()
-                }
-                AreaModule::Building(building) => {
-                    let foot = building.foot(built_on);
-                    for (upper, surface) in building.upper_floors(content, foot, buildings) {
-                        floors.push(upper);
-                        floor_steps.push(surface.map(footstep));
-                    }
-                    buildings += 1;
-                    building
-                        .decks(content, foot)
-                        .into_iter()
-                        .map(|(deck, surface)| (deck, Some(footstep(surface))))
-                        .collect()
-                }
-                AreaModule::Way(way) => {
-                    let mut refused = Vec::new();
-                    let laid = way.decks(&on, &mut refused);
-                    faults.extend(refused.into_iter().map(|fault| (index, fault)));
-                    let stood = laid
-                        .iter()
-                        .map(|laid| (laid.deck.clone(), laid.surface.map(footstep)))
-                        .collect();
-                    of_ways.push(laid);
-                    stood
-                }
-                _ => Vec::new(),
-            };
-            for (deck, stepped) in laid {
+        for (index, stood) in stood.into_iter().enumerate() {
+            for (upper, stepped) in stood.floors {
+                floors.push(upper);
+                floor_steps.push(stepped);
+            }
+            for (deck, stepped) in stood.decks {
                 decks.push(deck);
                 deck_steps.push(stepped);
             }
+            of_ways.extend(stood.of_way);
+            faults.extend(stood.faults.into_iter().map(|fault| (index, fault)));
         }
         let grounded = StoodOn::of(decks, walked);
         // A climb's ends lie as high as what is stood on there, which no climb changes.
@@ -264,6 +304,16 @@ impl LaidDecks {
             climbs,
         }
     }
+}
+
+/// What one module lays for bodies to stand on: its floors over the ground and its decks, each
+/// with what a step on it sounds like, and for a way the decks it lays and what it could not.
+#[derive(Default)]
+struct ModuleDecks {
+    floors: Vec<(UpperFloor, Option<SfxId>)>,
+    decks: Vec<(Deck, Option<SfxId>)>,
+    of_way: Option<Vec<WayDeck>>,
+    faults: Vec<LaidFault>,
 }
 
 /// What the scene's ways are to one another and to its walls.

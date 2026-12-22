@@ -2,6 +2,7 @@
 //! ground levels it and lays its terrain there; a slab stands over whatever lies under it. Its
 //! edge is held wherever the ground beside it lies lower.
 
+use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -177,9 +178,11 @@ impl Floor {
             None => ((-thick, 0.0), thick + TileKey::spacing(0).0),
         };
         let line = LaidLine::of(ring);
+        // Side by side: a long edge runs over many tiles of the ground, and a tile nothing read
+        // before is worked out as its first point is measured.
         let measured: Vec<(f64, Pos<Meters>, f64)> = line
             .measured(0.0, line.length())
-            .into_iter()
+            .into_par_iter()
             .map(|along| {
                 let (at, way) = line.at(along);
                 // Where what is stood on of its storey meets the edge within a step of it, the
