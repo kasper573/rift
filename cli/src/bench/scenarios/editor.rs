@@ -467,13 +467,14 @@ fn floods(driver: &mut EditorDriver, land: &DryLand) -> Result<(), Failure> {
     take_back(driver, first)
 }
 
-/// Undoes every edit made since `first` edits stood undoable.
+/// Undoes every edit made since `first` edits stood undoable, and waits for the editor to load
+/// the folder without them: until it has, it goes on telling of the area as the edits left it.
 fn take_back(driver: &mut EditorDriver, first: usize) -> Result<(), Failure> {
     let made = driver.snapshot()?.undoable.saturating_sub(first);
     for _ in 0..made {
         driver.undo()?;
     }
-    Ok(())
+    driver.undoable_once_checked().map(drop)
 }
 
 /// The ground of the area a scenario plays on, as the game tells where it lies dry.

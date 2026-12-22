@@ -645,13 +645,18 @@ impl EditorDriver {
         })
     }
 
-    /// Whether an edit came of the input just sent and held, once the editor has drawn a few frames
-    /// after it and checked the folder loads with it: `before` edits stood undoable before the
-    /// input.
+    /// Whether an edit came of the input just sent and held, once the editor has made and checked
+    /// it: `before` edits stood undoable before the input.
     pub fn edited_since(&mut self, before: usize) -> Result<bool, Failure> {
+        Ok(self.undoable_once_checked()? > before)
+    }
+
+    /// How many edits stand undoable once the editor has drawn a few frames after the input just
+    /// sent and held, and checked the folder loads with what came of it.
+    pub fn undoable_once_checked(&mut self) -> Result<usize, Failure> {
         hands::frames(self, EDIT_SETTLE)?;
         let mut under_way = Vec::new();
-        let undoable = hands::wait_for(
+        hands::wait_for(
             self,
             "the editor to make and check the edit",
             BUDGET,
@@ -672,8 +677,7 @@ impl EditorDriver {
                 Failure::Harness(format!("{said}, still {}", under_way.join(" and ")))
             }
             failure => failure,
-        })?;
-        Ok(undoable > before)
+        })
     }
 
     /// Ends the editor, as the driver ends it once dropped: before another starts, so the two
