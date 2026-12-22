@@ -38,7 +38,7 @@ pub use load::{
     BundlePartLists, CheckedFiles, ContentFolder, ContentRegistry, FileHash, FileHashes,
     FileVersion, FileWriter, FilesystemFolder, FolderEntry, JsonPart, LoadFlaws, LoadPurpose,
     LoadStep, LoadWarnings, Loading, MemoryFolder, Reference, SettingsFile, entries_in, load,
-    load_again, pointer_of, write,
+    load_again, pointer_of, write, write_into,
 };
 pub use mark::SchemaMark;
 pub use reader::{FolderReader, Unreadable, WrittenFiles};

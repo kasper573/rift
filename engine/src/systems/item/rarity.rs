@@ -51,6 +51,7 @@ pub struct DroppedRarity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx: Option<SfxId>,
     /// Whether the item is marked on the minimap, with the rarity's icon.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub on_minimap: bool,
 }

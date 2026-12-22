@@ -46,8 +46,10 @@ pub struct SoundChannel {
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub volume: f32,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub pan: f32,
+    #[schemars(extend("default" = AudioCategory::default()))]
     #[serde(default, skip_serializing_if = "is_ambience")]
     pub category: AudioCategory,
     /// How much of the sound is there under the sky, taking that share of its channel's power;

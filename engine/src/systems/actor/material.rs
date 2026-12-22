@@ -39,6 +39,7 @@ pub struct MaterialDef {
 #[serde(deny_unknown_fields)]
 pub struct MaterialMask {
     pub image: ImageRef,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub inverted: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

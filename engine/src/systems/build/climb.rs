@@ -31,8 +31,10 @@ pub struct Climb {
     #[schemars(with = "serial::PosRow")]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub top: Pos<Meters>,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     pub from: Storey,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     pub to: Storey,
 }

@@ -87,6 +87,7 @@ struct PlaceRow {
     area: AreaId,
     x: f64,
     y: f64,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     storey: Storey,
 }

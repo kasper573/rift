@@ -64,12 +64,15 @@ pub struct GlyphLayer {
     /// How many times as bright as its colour it shows at full strength: past one it glows.
     pub glow: f32,
     /// How fast it turns, seen from above; a negative speed turns it the other way.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "is_still")]
     pub spin: DegreesPerSec,
     /// How much it dims with each breath, of its strength.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "is_zero")]
     pub pulse: f32,
     /// How far into each breath it is brightest, of a breath.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "is_zero")]
     pub phase: f32,
     /// How strongly it shows in each of the glyph's states, of its full strength.

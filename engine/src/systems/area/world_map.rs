@@ -98,6 +98,7 @@ pub struct AreaCard {
     #[serde(serialize_with = "tiles", deserialize_with = "tiles_from")]
     pub at: Pos<WorldMapTiles>,
     pub size: u32,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub pinned: bool,
 }

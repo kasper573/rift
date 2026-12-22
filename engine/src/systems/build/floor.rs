@@ -33,6 +33,7 @@ pub struct Floor {
     pub height: Meters,
     /// The storey it is walked on: the ground's, or one over it, as a balcony, a wall-walk and
     /// the top of a tower are.
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     pub storey: Storey,
     /// The places it leaves out a piece it works out.

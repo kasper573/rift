@@ -81,10 +81,13 @@ pub struct StatusEffectDef {
     /// can single out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<StatusTypeId>,
+    #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
+    #[schemars(extend("default" = Phased::<VfxPlay>::default()))]
     #[serde(default, skip_serializing_if = "Phased::is_empty")]
     pub vfx: Phased<VfxPlay>,
+    #[schemars(extend("default" = Phased::<SfxId>::default()))]
     #[serde(default, skip_serializing_if = "Phased::is_empty")]
     pub sfx: Phased<SfxId>,
     /// The colour its name pops in over whoever gains it. With none, it doesn't pop.

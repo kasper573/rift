@@ -6,6 +6,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::core::content::serial::json_of;
+
 /// What writing a node as a kind gives, when the node is of that kind.
 type Written = Option<Result<Value, serde_json::Error>>;
 
@@ -46,7 +48,7 @@ impl<T: ?Sized + 'static> Kinds<T> {
             name,
             id: TypeId::of::<C>(),
             read: Box::new(move |body| serde_json::from_value::<C>(body).map(wrap)),
-            write: Box::new(move |node| unwrap(node).map(serde_json::to_value)),
+            write: Box::new(move |node| unwrap(node).map(json_of)),
             schema: C::json_schema,
         });
     }
@@ -326,7 +328,7 @@ impl<T: ?Sized + 'static> Slot<T> {
         assert!(self.kind.is_none(), "a script slot is filled once");
         self.kind = Some(SlotKind {
             read: Box::new(move |body| serde_json::from_value::<C>(body).map(wrap)),
-            write: Box::new(move |held| unwrap(held).map(serde_json::to_value)),
+            write: Box::new(move |held| unwrap(held).map(json_of)),
             schema: C::json_schema,
         });
     }

@@ -639,6 +639,7 @@ pub struct Dealt {
 /// The aspect's actor used a skill: one of those named, or any.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
 pub struct Cast {
+    #[schemars(extend("default" = SkillSet::default()))]
     #[serde(default, skip_serializing_if = "SkillSet::is_all")]
     pub skills: SkillSet,
 }

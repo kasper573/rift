@@ -52,6 +52,7 @@ pub struct Ripples {
 #[serde(deny_unknown_fields)]
 pub struct RippleSource {
     pub every: Seconds,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub scatter: Meters,
     pub size: Meters,

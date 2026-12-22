@@ -351,8 +351,10 @@ fn plain_number(text: &str) -> Option<u32> {
 pub struct Relief {
     pub lowest: Meters,
     pub highest: Meters,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "is_smooth")]
     pub detail: u16,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "is_smooth")]
     pub roughness: u16,
 }

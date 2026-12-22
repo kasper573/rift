@@ -49,14 +49,17 @@ pub struct RegionDef {
     )]
     pub border: Vec<Pos<Meters>>,
     /// How the map shows it.
+    #[schemars(extend("default" = MapIndicator::default()))]
     #[serde(default, skip_serializing_if = "MapIndicator::is_border")]
     pub map_indicator: MapIndicator,
     /// Whether the wild keep out of it.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub safe: bool,
     /// What is heard in it, and out to `reach` past its border, fading as it goes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub soundscape: Option<SoundscapeId>,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub reach: Meters,
 }

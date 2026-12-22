@@ -15,6 +15,7 @@ pub struct DamageTypeDef {
     pub name: String,
     pub icon: ImageRef,
     /// Whether the target's Armor lowers it.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub armor: bool,
 }

@@ -62,13 +62,16 @@ pub struct CharacterPlace {
     #[schemars(with = "serial::PosRow")]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub at: Pos<Meters>,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub facing: Degrees,
     /// How a character waits there while the camera is elsewhere.
+    #[schemars(extend("default" = Pose::default()))]
     #[serde(default, skip_serializing_if = "is_idle")]
     pub pose: Pose,
     /// The bearing round the character, from its facing, that the camera looks from as it
     /// closes in.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub view: Degrees,
 }

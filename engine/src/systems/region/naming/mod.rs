@@ -32,6 +32,7 @@ pub type LandNamesId = ContentId<LandNamesDef>;
 #[serde(deny_unknown_fields)]
 pub struct LandNamesDef {
     /// How the outermost regions share the area.
+    #[schemars(extend("default" = Balance::default()))]
     #[serde(default, skip_serializing_if = "Balance::is_land")]
     pub balance: Balance,
     pub regions: Vec<NamedLand>,
@@ -59,9 +60,11 @@ pub struct NamedLand {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Meters>,
     /// How the map shows it.
+    #[schemars(extend("default" = MapIndicator::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub map_indicator: MapIndicator,
     /// How the regions within it share it.
+    #[schemars(extend("default" = Balance::default()))]
     #[serde(default, skip_serializing_if = "Balance::is_land")]
     pub balance: Balance,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

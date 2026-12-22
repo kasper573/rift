@@ -64,6 +64,7 @@ folder, and starts the other binaries from its own binaries folder when a comman
 | --- | --- |
 | [`rift check <game>`](#checking-a-game) | Checks that the game loads whole and reads as the editor writes it. |
 | [`rift format <game>`](#checking-a-game) | Rewrites the files that don't. |
+| [`rift dump <game> <out>`](#comparing-games) | Writes what the game holds once loaded, for two games to be compared value for value. |
 | [`rift fit <game> <prop>…`](#fitting-footprints) | Shapes props' footprints to their models. |
 | [`rift ask <game>`](#asking-about-a-game) | Answers the probe's questions about the game, without a client. |
 | [`rift render area <game> <shot> <out>`](#rendering-an-area) | Draws a picture of an area off screen. |
@@ -89,6 +90,55 @@ so that saving the game in the editor changes only what was edited. A game holds
 designers authored: a file worked out from others (a map's pictures, a coarser level of the ground)
 is no part of any bundle, and the check refuses it. `rift format` rewrites the files that read
 otherwise: what each holds stays, only its layout changes.
+
+### Comparing games
+
+```sh
+rift dump <game> <out> [--ground-lattice <side>]
+rift dump --compare <before> <after> [--map <file>] [--allowed <file>]
+```
+
+`rift dump` loads the game whole, as `rift check` does, and writes what it holds into the empty folder
+`<out>`: `dump.json` says what was dumped, `definitions/` holds every content file under its path in
+the game folder, and `built/` what the engine makes of them, with the size and BLAKE3 hash of every
+other file of the game (pictures, sounds, models, painted ground, notes) in `built/files.json`. Files
+and folders whose name starts with a dot are left out. A definition says every field its file leaves
+out, and is written in one form (keys sorted, each number in its shortest text), so two games that
+hold the same are equal byte for byte however their files put it.
+
+What grows and where bodies walk is told of 64 metre tiles of each area: every tile something stands
+on, and up to `<side>` × `<side>` spread evenly over the area, 32 unless given. An area of no more tiles
+than that is told whole. Each area's file says the side asked for (`lattice`) and whether it holds every
+tile (`tiles`: `every` or `sampled`), so a comparison of dumps of different sides fails. Its `ground`
+hashes all the area's painted ground, whichever tiles are told.
+
+`rift dump --compare` prints each difference between two such dumps, one a line, and fails on any that
+the file `--allowed` names doesn't list. `--map` names a file that tells what each thing of the first
+is called in the second:
+
+```json
+{
+  "names": {
+    "npc/wolf.npc.json": "beasts/wolf.npc.json",
+    "npc/wolf.script.json": "beasts/wolf.npc.json#behaviour",
+    "status/venom.damage_type.json": "rules.json#damage_types/venom"
+  },
+  "fields": { "npc": { "/loot/items/*/chance": "/drops/*/chance" } },
+  "worked_out": [{ "kind": "npc", "field": "/range", "rule": "a range is two numbers" }],
+  "areas": ["world/moor.area"]
+}
+```
+
+| Field | What it says |
+| --- | --- |
+| `names` | The new name of each thing that has one: a path, `path#table/word` for a row of a table file, or `path#field` for a file that became a part of its owner. |
+| `fields` | By the kind the old name says, where its fields moved, `*` standing for any index or key. What is under `built/` is compared without it. |
+| `worked_out` | Fields whose form changed by a rule: counted apart, and never a failure. |
+| `areas` | The order the second dump must have its areas in, the first dump's when left out. |
+
+The file `--allowed` names is a list of `{"definition", "field", "before", "after", "why"}`, each
+letting through one difference of exactly those two values, `null` standing for none. An entry that
+matches nothing fails, as do two things that went to one place with no `fields` to keep them apart.
 
 ### Fitting footprints
 

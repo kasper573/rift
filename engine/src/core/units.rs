@@ -489,6 +489,7 @@ pub struct StoreyPos {
 struct StoreyPosRow {
     #[schemars(with = "PosSchema")]
     pos: Pos<Meters>,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     storey: Storey,
 }

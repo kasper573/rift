@@ -33,6 +33,7 @@ pub struct Held {
 #[serde(deny_unknown_fields)]
 pub struct ToolInHand {
     pub prop: PropId,
+    #[schemars(extend("default" = Grip::default()))]
     #[serde(default, skip_serializing_if = "Grip::is_identity")]
     pub grip: Grip,
 }
@@ -67,6 +68,7 @@ pub struct Wield {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
     pub prop: PropId,
+    #[schemars(extend("default" = Grip::default()))]
     #[serde(default, skip_serializing_if = "Grip::is_identity")]
     pub grip: Grip,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]

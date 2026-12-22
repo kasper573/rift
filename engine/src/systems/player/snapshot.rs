@@ -52,6 +52,7 @@ pub struct CharacterSnapshot {
     pub name: String,
     pub class: ClassId,
     pub appearance: LookSource,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub xp: u32,
     #[schemars(transform = SchemaMark::Usage.with("learned ranks, by node of the class tree"))]
@@ -64,6 +65,7 @@ pub struct CharacterSnapshot {
     pub hotbar: SavedList<SnapshotSlot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basic_attack: Option<SkillId>,
+    #[schemars(extend("default" = Stats::default()))]
     #[serde(default, skip_serializing_if = "Stats::is_empty")]
     pub stats: Stats,
     #[schemars(transform = SchemaMark::Usage.with("from the bag"))]
@@ -226,18 +228,22 @@ pub struct SnapshotQuest {
     pub decided: Option<String>,
     /// An active quest's kills since one last gave a drop that grows rarer or likelier with
     /// them.
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub dry_kills: u32,
     /// Whether the player was already told an active quest is ready to hand in.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub told_ready: bool,
     /// How many days ago a finished quest was finished.
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub days_ago: u32,
     /// How long until a finished quest that opens again does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_in: Option<Seconds>,
     /// Whether a finished quest was offered again since.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub offered_again: bool,
 }
@@ -321,12 +327,14 @@ pub struct SnapshotRecord {
 #[serde(deny_unknown_fields)]
 pub struct SnapshotStatus {
     pub effect: StatusEffectId,
+    #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub power: f32,
     /// How long ago it was applied.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub ago: Seconds,
     /// How long it still holds. Without it, until it is taken off.

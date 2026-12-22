@@ -48,6 +48,7 @@ pub struct PointAhead {
     #[schemars(extend("default" = {"type": "subject"}))]
     pub of: Option<Box<Expr>>,
     pub by: Box<Expr>,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub turned: Degrees,
 }

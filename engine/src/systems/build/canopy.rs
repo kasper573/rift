@@ -26,6 +26,7 @@ pub struct Roof {
     #[schemars(with = "serial::PosRow")]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub at: Pos<Meters>,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub yaw: Degrees,
     pub across: Lattice,
@@ -34,6 +35,7 @@ pub struct Roof {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub height: Option<Meters>,
     /// How many quarter turns its ridge is turned from running along its long side.
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub turns: u8,
 }

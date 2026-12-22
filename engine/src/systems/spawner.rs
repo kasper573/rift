@@ -50,16 +50,20 @@ pub struct Spawner {
     /// What it spawns, one wave at a time, each numbered from 1 in this order.
     pub populations: Vec<SpawnerWave>,
     /// In which order its populations take their turns.
+    #[schemars(extend("default" = Schedule::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub schedule: Schedule,
     /// Whether a population that is exhausted may take a turn again. Without it, the spawner is
     /// exhausted once none is left.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub repopulate: bool,
     /// How long after one population is exhausted the next one begins.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub delay_between: Seconds,
     /// Whether it spawns nothing until a script wakes it by its name.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub dormant: bool,
     /// The whole area without one.

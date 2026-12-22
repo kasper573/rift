@@ -183,9 +183,11 @@ name_type!(
 pub struct SkeletonTint {
     pub name: TintName,
     /// What a player calls it, where a look may paint it.
+    #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub label: String,
     pub colour: Rgb,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub metal: bool,
     /// The colours a look may paint it in, when a look option offers it.
@@ -466,10 +468,13 @@ pub struct Hand {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub joint: JointName,
+    #[schemars(extend("default" = LocalOffset::default()))]
     #[serde(default, skip_serializing_if = "LocalOffset::is_zero")]
     pub offset: LocalOffset,
+    #[schemars(extend("default" = LocalTurn::default()))]
     #[serde(default, skip_serializing_if = "LocalTurn::is_zero")]
     pub turn: LocalTurn,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirrored: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -573,9 +578,11 @@ pub enum ClipCell {
     One(ClipRef),
     Several {
         clips: Vec<ClipRef>,
+        #[schemars(extend("default" = ClipOrder::default()))]
         #[serde(default, skip_serializing_if = "ClipOrder::is_random")]
         order: ClipOrder,
         /// How often a clip plays through on its turn while the cell loops.
+        #[schemars(extend("default" = ClipPlays::default()))]
         #[serde(default, skip_serializing_if = "ClipPlays::is_once")]
         plays: ClipPlays,
         /// The clips made to join one of the cell's clips to another: a looping cell plays one
@@ -801,8 +808,10 @@ impl ClipRef {
 #[serde(deny_unknown_fields)]
 pub struct Cue {
     pub at: Millis,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub step: bool,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub apex: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -846,12 +855,14 @@ pub enum Layer {
     /// along the path the body went.
     Chain {
         from: JointName,
+        #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         follow: bool,
         #[serde(default = "Layer::stiffness")]
         stiffness: f32,
         #[serde(default = "Layer::drag")]
         drag: f32,
+        #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "is_zero")]
         gravity: f32,
         #[serde(default = "calm")]
@@ -869,8 +880,10 @@ pub enum Layer {
     /// Squashes a joint by the body's speed and on each step, keeping its volume.
     Squash {
         joint: JointName,
+        #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "is_zero")]
         by_speed: f32,
+        #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "is_zero")]
         on_step: f32,
         ease: Seconds,

@@ -1259,6 +1259,7 @@ pub enum ItemKind {
 pub enum Wear {
     Held {
         stance: StanceId,
+        #[schemars(extend("default" = Grip::default()))]
         #[serde(default, skip_serializing_if = "Grip::is_identity")]
         grip: Grip,
         /// The damage type the blows of whoever holds it are made of, where a skill deals what
@@ -1275,6 +1276,7 @@ pub enum Wear {
     Tool {
         tool: ToolTypeId,
         stance: StanceId,
+        #[schemars(extend("default" = Grip::default()))]
         #[serde(default, skip_serializing_if = "Grip::is_identity")]
         grip: Grip,
     },
@@ -1287,6 +1289,7 @@ pub enum Wear {
 pub struct WornLook {
     pub skeleton: SkeletonId,
     pub parts: Vec<ModelPartId>,
+    #[schemars(extend("default" = Colours::default()))]
     #[serde(default, skip_serializing_if = "Colours::is_empty")]
     pub colours: Colours,
 }
@@ -1297,14 +1300,18 @@ pub struct WornLook {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Grip {
+    #[schemars(extend("default" = LocalOffset::default()))]
     #[serde(default, skip_serializing_if = "LocalOffset::is_zero")]
     pub offset: LocalOffset,
+    #[schemars(extend("default" = LocalTurn::default()))]
     #[serde(default, skip_serializing_if = "LocalTurn::is_zero")]
     pub turn: LocalTurn,
     /// The axis of its own frame the prop is its own mirror image across, so a mirrored hand holds
     /// it turned over that way rather than inside out.
+    #[schemars(extend("default" = PropAxis::default()))]
     #[serde(default, skip_serializing_if = "PropAxis::is_z")]
     pub symmetry: PropAxis,
+    #[schemars(extend("default" = PropHold::default()))]
     #[serde(default, skip_serializing_if = "PropHold::is_gripped")]
     pub hold: PropHold,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1492,6 +1499,7 @@ pub struct ToolTypeDef {
     pub name: String,
     /// Done with bare hands: no item is of the kind, and a resource asking for it asks for nothing
     /// worn.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub by_hand: bool,
     /// The move its worker makes over and over at the work.

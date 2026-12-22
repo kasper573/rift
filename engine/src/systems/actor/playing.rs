@@ -143,6 +143,7 @@ pub struct Animate {
     pub motion: Motion,
     /// Played only by those standing at rest: one walking or in the middle of another motion goes
     /// on with that, as a bystander does who is given something to do.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub at_rest: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -384,6 +385,7 @@ impl EffectDef for SetStance {
 #[schemars(transform = SchemaMark::System.with("actor"))]
 pub struct SetPose {
     pub pose: Pose,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub wait: bool,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]

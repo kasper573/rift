@@ -1,0 +1,477 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+use engine::core::content::FileHash;
+use serde_json::{Value, json};
+use testkit::{APEX, BODY, CLIP, Game, Map, clip, path, plain_png, rig_clips, strewn_over};
+use walkdir::WalkDir;
+
+#[test]
+fn two_dumps_of_one_game_are_equal_to_the_byte() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let folder = scratch.path().join("game");
+    game().write_to(&folder);
+
+    let once = dump(&folder, &scratch.path().join("once"));
+    let again = dump(&folder, &scratch.path().join("again"));
+
+    assert!(once.contains_key(&definition("npc", "brute")));
+    assert_eq!(differing(&once, &again), names([]));
+}
+
+#[test]
+fn a_change_to_a_game_shows_in_its_place_alone() {
+    let before = dump_of(&game());
+    let cases = [
+        (
+            "a changed number",
+            game().edit("npc", "brute", |brute| brute["leash"] = json!(7.5)),
+            names([definition("npc", "brute")]),
+        ),
+        (
+            "a removed file",
+            game().remove(&path("damage_type", "venom")),
+            names([definition("damage_type", "venom"), "dump.json".to_owned()]),
+        ),
+        (
+            "two rows of a list swapped",
+            game().edit("script", "doubt", |doubt| {
+                let rows = &mut doubt["nodes"]["doubt"]["test"]["of"];
+                rows.as_array_mut().expect("a list").swap(0, 1);
+            }),
+            names([definition("script", "doubt")]),
+        ),
+        (
+            "a changed colour of a picture",
+            game().asset(SPARE, plain_png(4, 4, [1, 2, 4, 255])),
+            names([FILES.to_owned()]),
+        ),
+        (
+            "a renamed picture",
+            game()
+                .remove(SPARE)
+                .asset("icons/spare_too.png", plain_png(4, 4, [1, 2, 3, 255])),
+            names([FILES.to_owned()]),
+        ),
+    ];
+    for (change, changed, places) in cases {
+        let after = dump_of(&changed);
+        assert_eq!(defined_otherwise(&before, &after), places, "{change}");
+        for file in &places {
+            let (Some(before), Some(after)) = (before.get(file), after.get(file)) else {
+                continue;
+            };
+            let lines = before
+                .lines()
+                .zip(after.lines())
+                .filter(|(before, after)| before != after)
+                .count();
+            assert_eq!(before.lines().count(), after.lines().count(), "{change}");
+            assert!(
+                (1..=2).contains(&lines),
+                "{change}: {lines} lines of {file}"
+            );
+        }
+    }
+}
+
+#[test]
+fn every_file_of_a_game_that_is_no_definition_is_told_by_its_bytes() {
+    let held = game()
+        .prop("crate", json!({ "type": "none" }))
+        .file("tools/export.json", "{}")
+        .file("notes/.draft.png", "hidden")
+        .file(".cache/kept.png", "hidden");
+    let dumped = dump_of(&held);
+    let told: BTreeMap<String, Value> = serde_json::from_str(&dumped[FILES]).expect("json");
+
+    assert_eq!(told["tools/export.json"], json!(FileHash::of(b"{}")));
+    assert!(told.contains_key(SPARE));
+    let model = format!("{}/", path("prop", "crate"));
+    assert!(told.keys().any(|file| file.starts_with(&model)));
+    for file in told.keys() {
+        assert!(!file.contains("/.") && !file.starts_with('.'), "{file}");
+        assert!(
+            !dumped.contains_key(&format!("definitions/{file}")),
+            "{file} is a definition"
+        );
+    }
+}
+
+#[test]
+fn a_definition_says_all_its_file_leaves_out_in_one_form() {
+    let dumped = dump_of(&game());
+
+    assert_eq!(
+        dumped[&definition("damage_type", "venom")],
+        "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"name\": \"Venom\"\n}\n"
+    );
+    let leap: Value = serde_json::from_str(&dumped[&definition("script", "leap")]).expect("json");
+    let jump = &leap["nodes"]["jump"];
+    assert_eq!(jump["by"]["travel"]["seconds"], json!(0.55));
+    assert_eq!(jump["next"], Value::Null);
+    assert_eq!(jump["wait"], json!(true));
+    assert_eq!(jump["who"], json!({ "type": "subject" }));
+}
+
+#[test]
+fn a_game_saying_all_its_files_leave_out_is_the_same_game() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let folder = scratch.path().join("game");
+    game().write_to(&folder);
+    let left_out = dump(&folder, &scratch.path().join("left_out"));
+
+    for (file, text) in &left_out {
+        let Some(path) = file.strip_prefix("definitions/") else {
+            continue;
+        };
+        let bundle = folder.join(path.trim_end_matches(".json"));
+        let file = if bundle.is_dir() {
+            bundle.join("config.json")
+        } else {
+            folder.join(path)
+        };
+        fs::write(file, text).expect("a file of the game");
+    }
+    let said = dump(&folder, &scratch.path().join("said"));
+
+    assert_eq!(defined_otherwise(&left_out, &said), names([]));
+}
+
+#[test]
+fn a_change_to_content_is_found_in_what_is_built_of_it_alone() {
+    let hero = path("model", "hero");
+    let strike = path("skill", "strike");
+    let yard = Yard::default();
+    let cases = [
+        (
+            "a moved prop",
+            Yard {
+                crate_at: 4.25,
+                ..yard
+            },
+            names([built("areas", &path("area", "start"))]),
+        ),
+        (
+            "a scatter's seed",
+            Yard { seed: 8, ..yard },
+            names([built("areas", &path("area", "start"))]),
+        ),
+        (
+            "a script node's value",
+            Yard { arc: 3.75, ..yard },
+            names([built("owners", &strike)]),
+        ),
+        (
+            "a renamed clip of a stance",
+            Yard {
+                lunge: "stab",
+                ..yard
+            },
+            names([built("bodies", &hero), FILES.to_owned()]),
+        ),
+    ];
+    let before = dump_of(&yard.game());
+    for (change, changed, places) in cases {
+        let after = dump_of(&changed.game());
+        let found: BTreeSet<String> = differing(&before, &after)
+            .into_iter()
+            .filter(|file| file.starts_with("built/"))
+            .collect();
+        assert_eq!(found, places, "{change}");
+    }
+}
+
+#[test]
+fn what_is_built_says_where_things_stand_and_what_plays_by_name() {
+    let dump = dump_of(&Yard::default().game());
+    for (file, said) in [
+        (
+            built("areas", &path("area", "start")),
+            vec![path("prop", "crate"), path("prop", "tuft")],
+        ),
+        (
+            built("owners", &path("skill", "strike")),
+            vec!["\"arc\": 2.4,".to_owned(), "\"seconds\": 0.55,".to_owned()],
+        ),
+        (
+            built("bodies", &path("model", "hero")),
+            vec![path("stance", "blade"), clip("lunge")],
+        ),
+    ] {
+        for said in said {
+            assert!(dump[&file].contains(&said), "{file} says {said}");
+        }
+    }
+    assert!(
+        !dump.contains_key(&built("owners", &path("script", "leap"))),
+        "a script told as its owner's is not told apart from it"
+    );
+}
+
+#[test]
+fn ground_taken_on_one_lattice_is_never_taken_for_that_of_another() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    for (ground, across, coarse, fine) in [
+        ("a strip of 64 tiles", 4096, ("sampled", 4), ("every", 64)),
+        ("one tile", 8, ("every", 1), ("every", 1)),
+    ] {
+        let folder = scratch.path().join(format!("{across}"));
+        game()
+            .edit("area", "start", |area| {
+                area["size"]["width"] = json!(across)
+            })
+            .write_to(&folder.join("game"));
+        for (side, (taken, count)) in [("4", coarse), ("8", fine)] {
+            let dump = dump_with(
+                &["--ground-lattice", side],
+                &folder.join("game"),
+                &folder.join(side),
+            );
+            let area = path("area", "start");
+            let tiles = &dump[&format!("built/areas/{area}/tiles/0.json")];
+            assert_eq!(
+                tiles.matches("\"column\"").count(),
+                count,
+                "{ground}, {side}"
+            );
+            let laid = &dump[&built("areas", &area)];
+            assert!(
+                laid.contains(&format!("\"tiles\": \"{taken}\"")),
+                "{ground}, {side}"
+            );
+        }
+        for (before, after, equal) in [("4", "8", false), ("8", "8", true)] {
+            let compared = Command::new(env!("CARGO_BIN_EXE_rift"))
+                .args(["dump", "--compare"])
+                .args([folder.join(before), folder.join(after)])
+                .output()
+                .expect("rift starts");
+            let told = String::from_utf8_lossy(&compared.stdout);
+            assert_eq!(compared.status.success(), equal, "{ground}: {told}");
+            assert_eq!(told.contains("/lattice"), !equal, "{ground}: {told}");
+        }
+    }
+}
+
+#[test]
+fn what_an_owner_does_is_told_alike_whichever_files_hold_its_scripts() {
+    let calls = |script: &str| {
+        json!({
+            "used": { "type": "on", "event": "used", "next": "call" },
+            "call": { "type": "run", "script": path("script", script) },
+        })
+    };
+    let helper = json!({
+        "run": { "type": "on", "event": "run", "next": "done" },
+        "done": { "type": "return" },
+    });
+    let two_skills = |strikes: &str, lunges: &str| {
+        let runs = |script: &str| json!([{ "type": "script", "script": path("script", script) }]);
+        let mut lunge = json!(null);
+        game()
+            .edit("skill", "strike", |strike| {
+                strike["modules"] = runs(strikes);
+                lunge = strike.clone();
+                lunge["modules"] = runs(lunges);
+            })
+            .row("skill", "lunge", lunge)
+    };
+    let shared = two_skills("both", "both")
+        .script("both", "skill", calls("helper"))
+        .script("helper", "any", helper.clone());
+    let apart = two_skills("one", "other")
+        .script("one", "skill", calls("helps_one"))
+        .script("other", "skill", calls("helps_other"))
+        .script("helps_one", "any", helper.clone())
+        .script("helps_other", "any", helper);
+
+    let found = differing(&dump_of(&shared), &dump_of(&apart));
+
+    let built: Vec<&String> = found
+        .iter()
+        .filter(|file| file.starts_with("built/"))
+        .collect();
+    assert_eq!(built, Vec::<&String>::new());
+}
+
+/// A game with something for every kind of thing the engine builds, and what a test changes of it.
+#[derive(Clone, Copy)]
+struct Yard {
+    crate_at: f64,
+    seed: u64,
+    arc: f64,
+    /// The clip the hero's body plays for its lunge with a blade.
+    lunge: &'static str,
+}
+
+impl Default for Yard {
+    fn default() -> Yard {
+        Yard {
+            crate_at: 3.0,
+            seed: 7,
+            arc: 2.4,
+            lunge: "lunge",
+        }
+    }
+}
+
+impl Yard {
+    fn game(self) -> Game {
+        let mut clips = rig_clips();
+        clips.push((self.lunge, CLIP.seconds()));
+        let lands =
+            |name: &str| json!({ "clip": clip(name), "cues": [{ "at": APEX.0, "apex": true }] });
+        let scene = json!([
+            { "type": "prop", "prop": path("prop", "crate"), "at": { "x": self.crate_at, "y": 3.0 } },
+            strewn_over(
+                json!({ "props": [path("prop", "tuft")], "per_square_meter": 0.5 }),
+                [-0.5, -0.5, 8.0, 8.0],
+                self.seed,
+            ),
+        ]);
+        Game::new()
+            .stance("blade", 1, "main")
+            .skeleton_of(
+                BODY,
+                &clips,
+                json!({
+                    "stances": [{
+                        "stance": path("stance", "blade"),
+                        "set": { "moves": { "lunge": clip(self.lunge) } },
+                    }],
+                    "cues": [lands("attack"), lands(self.lunge)],
+                }),
+            )
+            .prop("crate", json!({ "type": "none" }))
+            .prop("tuft", json!({ "type": "none" }))
+            .area("start", &Map::open(8, 8), scene)
+            .hero("start", 1.0, 1.0)
+            .engine_rows()
+            .whole()
+            .sword()
+            .edit("skill", "strike", |strike| {
+                strike["modules"] = json!([{ "type": "script", "script": path("script", "leap") }]);
+            })
+            .script("leap", "skill", leap(self.arc))
+    }
+}
+
+/// What a skill that leaps where it is aimed, `arc` metres high, runs.
+fn leap(arc: f64) -> Value {
+    json!({
+        "used": { "type": "on", "event": "used", "next": "jump" },
+        "jump": {
+            "type": "displace",
+            "to": { "type": "aimed_point" },
+            "by": { "travel": { "type": "air", "seconds": 0.55, "arc": arc } },
+        },
+    })
+}
+
+/// Where the dump of a game keeps what is built of the content at `path`.
+fn built(product: &str, path: &str) -> String {
+    format!("built/{product}/{}.json", path.trim_end_matches(".json"))
+}
+
+/// A whole game of a field with a thing or two to know about in it.
+fn game() -> Game {
+    Game::new()
+        .area("start", &Map::open(8, 8), json!([]))
+        .hero("start", 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .sword()
+        .asset(SPARE, plain_png(4, 4, [1, 2, 3, 255]))
+        .npc("brute", 30.0, json!([]))
+        .row(
+            "damage_type",
+            "venom",
+            json!({ "name": "Venom", "icon": "icons/hero.png" }),
+        )
+        .script("leap", "skill", leap(2.4))
+        .script(
+            "doubt",
+            "skill",
+            json!({
+                "used": { "type": "on", "event": "used", "next": "doubt" },
+                "doubt": { "type": "if", "test": { "type": "any", "of": [true, false] } },
+            }),
+        )
+}
+
+/// A picture of the game that none of its content shows.
+const SPARE: &str = "icons/spare.png";
+
+/// Where a dump tells the bytes of the files that are no definitions.
+const FILES: &str = "built/files.json";
+
+/// Where the dump of a game keeps the definition of its file of type `table` named `name`.
+fn definition(table: &str, name: &str) -> String {
+    format!("definitions/{}", path(table, name))
+}
+
+fn names<const N: usize>(files: [String; N]) -> BTreeSet<String> {
+    BTreeSet::from(files)
+}
+
+/// The files `before` and `after` hold otherwise, or only one of them holds.
+fn differing(before: &Dump, after: &Dump) -> BTreeSet<String> {
+    before
+        .keys()
+        .chain(after.keys())
+        .filter(|file| before.get(*file) != after.get(*file))
+        .cloned()
+        .collect()
+}
+
+/// The files [`differing`] tells but for what the engine builds, which follows what it is built of:
+/// the definitions, and the bytes of every other file.
+fn defined_otherwise(before: &Dump, after: &Dump) -> BTreeSet<String> {
+    differing(before, after)
+        .into_iter()
+        .filter(|file| !file.starts_with("built/") || file == FILES)
+        .collect()
+}
+
+/// Every file of a dump by its path in it.
+type Dump = BTreeMap<String, String>;
+
+fn dump_of(game: &Game) -> Dump {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let folder = scratch.path().join("game");
+    game.write_to(&folder);
+    dump(&folder, &scratch.path().join("dump"))
+}
+
+fn dump(game: &Path, out: &Path) -> Dump {
+    dump_with(&[], game, out)
+}
+
+fn dump_with(options: &[&str], game: &Path, out: &Path) -> Dump {
+    let ran = Command::new(env!("CARGO_BIN_EXE_rift"))
+        .arg("dump")
+        .args(options)
+        .args([game, out])
+        .output()
+        .expect("rift starts");
+    assert!(
+        ran.status.success(),
+        "{}",
+        String::from_utf8_lossy(&ran.stderr)
+    );
+    WalkDir::new(out)
+        .into_iter()
+        .map(|entry| entry.expect("an entry of the dump"))
+        .filter(|entry| entry.file_type().is_file())
+        .map(|entry| {
+            let file = entry.path().strip_prefix(out).expect("under the dump");
+            (
+                file.to_string_lossy().replace('\\', "/"),
+                fs::read_to_string(entry.path()).expect("a dump is text"),
+            )
+        })
+        .collect()
+}

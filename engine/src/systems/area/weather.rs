@@ -42,18 +42,23 @@ pub const MAX_RAIN_SHELLS: usize = 6;
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Weather {
+    #[schemars(extend("default" = Wind::default()))]
     #[serde(default, skip_serializing_if = "Wind::is_calm")]
     pub wind: Wind,
     /// 0 no cloud, 1 wholly clouded over.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub clouds: f32,
     /// 0 soft white fair-weather cloud, 1 dark storm cloud.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub water: f32,
     /// 0 no rain, 1 a cloudburst, under the cloud that holds the most water.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub rain: f32,
     /// How many times a minute lightning strikes somewhere in sight, thunder rolling after.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub lightning: f32,
 }
@@ -74,6 +79,7 @@ pub struct ClimateDef {
     pub name: String,
     pub spells: Vec<Spell>,
     pub turns: Seconds,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -341,6 +347,7 @@ pub struct DayCycle {
 pub struct TimeOfDay {
     pub name: TimeOfDayName,
     pub from: HourOfDay,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "DayHours::is_zero")]
     pub eases: DayHours,
     pub color: Rgb,

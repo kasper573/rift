@@ -33,24 +33,34 @@ pub struct CardStyleDef {
     /// The word the looks write. Needed only by a look that writes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    #[schemars(extend("default" = CardBorder::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub border: CardBorder,
+    #[schemars(extend("default" = CardCorners::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub corners: CardCorners,
+    #[schemars(extend("default" = CardCrest::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub crest: CardCrest,
+    #[schemars(extend("default" = CardNameBand::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub name_band: CardNameBand,
+    #[schemars(extend("default" = CardLabelLine::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub label_line: CardLabelLine,
+    #[schemars(extend("default" = CardArt::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub art: CardArt,
+    #[schemars(extend("default" = CardMaterial::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub material: CardMaterial,
+    #[schemars(extend("default" = CardPaper::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub paper: CardPaper,
+    #[schemars(extend("default" = CardDividers::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub dividers: CardDividers,
+    #[schemars(extend("default" = CardHalo::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub halo: CardHalo,
 }
@@ -124,23 +134,27 @@ pub enum CardCrest {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardNameBand {
     Plain {
+        #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         icon: bool,
     },
     /// Washed in the gradient at both ends, as strongly as `strength` of one says.
     Washed {
         strength: f32,
+        #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         icon: bool,
     },
     /// Filled with the gradient, under a light name.
     Filled {
+        #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         icon: bool,
     },
     /// A ribbon that reaches past the card's edge on both sides.
     Ribbon {
         overhang: CardPoints,
+        #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         icon: bool,
     },
@@ -322,6 +336,7 @@ pub struct CardLamp {
     /// that light's colour, and as much of the strength written here as that light has of a
     /// full sun's to an eye grown used to it. No cloud dims it. Under no sky the lamp hangs as
     /// it is written here.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub follows_sky: bool,
 }

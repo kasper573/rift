@@ -21,6 +21,7 @@ pub struct Ways {
     pub width: Meters,
     pub wander: Meters,
     pub share: f32,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
 }

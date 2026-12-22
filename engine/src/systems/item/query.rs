@@ -93,7 +93,7 @@ impl QueryDef for FreeSlots {
 pub struct GroundItems {
     pub item: ItemId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = {"type": "subject"}))]
+    #[schemars(extend("examples" = [{"type": "subject"}]))]
     pub at: Option<Box<Expr>>,
     #[schemars(extend("default" = 6.0))]
     pub within: Box<Expr>,

@@ -213,6 +213,7 @@ pub struct Interacted {
     pub reach: Meters,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub marks: Vec<AttentionId>,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub news: bool,
 }

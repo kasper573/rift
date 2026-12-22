@@ -49,6 +49,7 @@ pub struct PopulationDef {
     pub spawns: Vec<SpawnShare>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lives_on: Option<LivesOn>,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub per_square_km: PerSquareKm,
     /// How long the place of one that fell stays empty. Without one it is lived on again only

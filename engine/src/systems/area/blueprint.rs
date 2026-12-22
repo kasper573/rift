@@ -3,6 +3,7 @@ use std::io;
 use std::sync::{Arc, OnceLock};
 
 use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -90,6 +91,10 @@ impl Bundle for BlueprintDef {
     const PARTS: &'static [PartSpec] = &[SCENE];
     const WRITTEN: &'static [PartSpec] = &[SCENE];
 
+    fn part_shapes(settings: &SchemaSettings) -> BTreeMap<&'static str, Value> {
+        BTreeMap::from([(SCENE_FILE, scene::shape(settings))])
+    }
+
     fn read_parts(&mut self, parts: &mut Parts) {
         scene::read(Arc::make_mut(&mut self.scene), &self.variables, parts);
         let used = scene::holes(&self.scene);
@@ -120,8 +125,8 @@ const HOLE: &str = "\u{1}hole";
 /// A hole in a module: a value left for each placement to fill, written in its place.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct HoleMark {
-    var: String,
+pub struct HoleMark {
+    pub var: String,
 }
 
 /// Reads the module of a node as a blueprint declaring `variables` holds it: each hole is stood in
@@ -337,6 +342,7 @@ pub struct Placement {
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub at: Pos<Meters>,
     /// A quarter turn, so what the blueprint places keeps its rectangles square to the world.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub yaw: Degrees,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

@@ -32,6 +32,7 @@ pub struct LightingDef {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sun: Option<Sun>,
+    #[schemars(extend("default" = Sky::default()))]
     #[serde(default, skip_serializing_if = "Sky::is_air")]
     pub sky: Sky,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -69,18 +70,22 @@ pub struct DomeLook {
 pub struct Grade {
     pub color: Rgb,
     pub strength: f32,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Stops::is_zero")]
     pub exposure: Stops,
+    #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub saturation: f32,
+    #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub contrast: f32,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub warmth: f32,
 }
@@ -262,6 +267,7 @@ pub struct PointLightDef {
     pub intensity: f32,
     pub radius: Meters,
     pub height: Meters,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub flicker: f32,
     /// How much of its brightness it shines with under the sky; all of it without one.

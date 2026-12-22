@@ -52,7 +52,7 @@ pub struct ApplyStatus {
     #[schemars(extend("default" = 1.0))]
     pub power: Option<Expr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = 10.0))]
+    #[schemars(extend("examples" = [10.0]))]
     pub seconds: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
@@ -72,7 +72,7 @@ pub struct RemoveStatus {
     #[serde(flatten)]
     pub statuses: StatusFilter,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = 1))]
+    #[schemars(extend("examples" = [1]))]
     pub count: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
@@ -139,6 +139,7 @@ pub struct Boost {
     #[schemars(extend("default" = 1.0))]
     pub by: Expr,
     /// Whether `by` is a share of the stat, 0.3 raising it by 30%, rather than points of it.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub share: bool,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -188,6 +189,7 @@ pub struct Empower {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skill_type: Option<SkillTypeId>,
     /// What the might counts against: the whole blow, or only what shields take of it.
+    #[schemars(extend("default" = MightTo::default()))]
     #[serde(default, skip_serializing_if = "MightTo::is_blows")]
     pub to: MightTo,
     #[schemars(extend("default" = 0.25))]

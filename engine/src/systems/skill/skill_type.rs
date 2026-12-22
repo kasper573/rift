@@ -12,6 +12,7 @@ pub type SkillTypeId = ContentId<SkillTypeDef>;
 pub struct SkillTypeDef {
     pub name: String,
     pub icon: ImageRef,
+    #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 }

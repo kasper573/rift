@@ -51,12 +51,14 @@ pub struct ObjectDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// Whether its title hangs over it on a plate, as a resource's name does.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nameplate: bool,
     pub shape: ObjectShape,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub look: Option<PropId>,
     /// How far its look is turned, as a placed prop's is.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub yaw: Degrees,
     #[serde(default, skip_serializing_if = "Option::is_none")]

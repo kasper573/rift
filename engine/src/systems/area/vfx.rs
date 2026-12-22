@@ -259,9 +259,11 @@ pub struct PlayVfx {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub on: Option<Expr>,
+    #[schemars(extend("default" = VfxTarget::default()))]
     #[serde(default, skip_serializing_if = "VfxTarget::is_place")]
     pub site: VfxTarget,
     /// The part of each thing it plays on that it covers.
+    #[schemars(extend("default" = VfxPart::default()))]
     #[serde(
         default,
         skip_serializing_if = "crate::core::content::serial::is_default"
@@ -273,6 +275,7 @@ pub struct PlayVfx {
     pub params: BTreeMap<String, VfxArg>,
     /// Goes on once the vfx lands: when its last layer that travels its path arrives, or, with
     /// none travelling, when it ends. A shot lands before the blow it deals.
+    #[schemars(extend("default" = false))]
     #[serde(
         default,
         skip_serializing_if = "crate::core::content::serial::is_false"

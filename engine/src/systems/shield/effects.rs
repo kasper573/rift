@@ -26,6 +26,7 @@ pub struct HoldShield {
     #[schemars(extend("default" = 10.0))]
     pub by: Expr,
     /// Whether the status stays on once its shield is spent, keeping the rest of what it holds.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub stays: bool,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -43,6 +44,7 @@ pub struct StripShield {
     #[schemars(extend("default" = 0.5))]
     pub by: Expr,
     /// Whether `by` is a share of every shield, 0.1 taking a tenth of each, rather than points.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub share: bool,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]

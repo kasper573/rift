@@ -655,7 +655,7 @@ pub struct Stop {
 #[schemars(transform = SchemaMark::System.with("actor"))]
 pub struct FaceToward {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = {"type": "subject"}))]
+    #[schemars(extend("examples" = [{"type": "subject"}]))]
     pub who: Option<Expr>,
     pub toward: FaceTarget,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]

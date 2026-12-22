@@ -84,6 +84,7 @@ pub struct TerminalCommandDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<Expr>,
     /// How long after it runs before the same character may send it again.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub cooldown: Seconds,
     /// What the command does: run with whoever sent it as its subject.
@@ -99,6 +100,7 @@ pub struct TerminalCommandDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct CommandInputDef {
     pub name: String,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
 }

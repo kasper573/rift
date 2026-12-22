@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use schemars::JsonSchema;
+use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -205,8 +207,18 @@ fn read_part(reader: &FolderReader, bundle: &str, value: &Value) -> Result<(), P
     Ok(())
 }
 
+/// The shape of a scene file.
+pub(super) fn shape(settings: &SchemaSettings) -> Value {
+    settings
+        .clone()
+        .into_generator()
+        .into_root_schema_for::<Vec<NodeFile>>()
+        .to_value()
+}
+
 /// A scene's nodes as its file holds them, read.
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(rename = "SceneNode")]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum NodeFile {
     Folder(FolderFile<NodeFile>),
@@ -224,15 +236,18 @@ enum NodeOut<'a> {
     Module(ModuleOut<'a>),
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(rename = "SceneFolder")]
 struct FolderFile<Node> {
     label: String,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     hidden: bool,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     locked: bool,
-    #[serde(default = "Vec::new", skip_serializing_if = "Vec::is_empty")]
+    #[serde(default = "Vec::<Node>::new", skip_serializing_if = "Vec::is_empty")]
     children: Vec<Node>,
 }
 
@@ -250,14 +265,19 @@ struct ModuleOut<'a> {
     fields: WrittenModule<'a>,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(rename = "SceneModule")]
 struct ModuleFile {
     #[serde(flatten)]
+    #[schemars(with = "AreaModule")]
     module: serde_json::Map<String, Value>,
+    #[schemars(with = "Option<String>")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     label: Option<NonEmpty>,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     hidden: bool,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     locked: bool,
 }

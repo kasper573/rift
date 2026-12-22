@@ -20,8 +20,10 @@ use crate::core::units::Meters;
 pub struct Groves {
     pub across: Meters,
     pub open: f32,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub rim: f32,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
 }

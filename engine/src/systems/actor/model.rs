@@ -48,6 +48,7 @@ pub struct ModelDef {
     pub build: Option<BuildName>,
     pub hitbox: Capsule,
     pub parts: Vec<ModelPartId>,
+    #[schemars(extend("default" = Colours::default()))]
     #[serde(default, skip_serializing_if = "Colours::is_empty")]
     pub colours: Colours,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -125,11 +125,13 @@ pub struct WallDef {
     pub height: Meters,
     pub thick: Meters,
     pub look: WallLook,
+    #[schemars(extend("default" = WallStops::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub stops: WallStops,
     /// The prop it stands where a way passes through it. It just opens there without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gate: Option<PropId>,
+    #[schemars(extend("default" = WallCrest::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub top: WallCrest,
 }
@@ -228,8 +230,10 @@ pub struct WallFrame {
     pub beam: Meters,
     pub proud: Meters,
     pub posts: Meters,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub rails: bool,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub braces: bool,
 }
@@ -352,6 +356,7 @@ pub struct FloorDef {
     pub edge: Option<FloorEdge>,
     /// How far out from it the ground it levels comes back to the ground as it lay, where that
     /// lay higher. The ground is cut sheer at its edge without.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub skirt: Meters,
 }
@@ -649,8 +654,10 @@ impl NamedContent for ClimbDef {
 pub struct RoofDef {
     pub name: String,
     pub shape: RoofShape,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub eaves: Meters,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub verge: Meters,
     pub cover: RoofCover,

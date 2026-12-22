@@ -3,6 +3,7 @@ mod bench;
 mod binaries;
 mod check;
 mod dialogue;
+mod dump;
 mod fit;
 mod folder;
 mod generate;
@@ -16,6 +17,7 @@ mod render;
 mod search;
 mod server;
 
+use std::num::NonZeroU32;
 use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
@@ -53,6 +55,36 @@ enum Command {
     /// Rewrites every file of a game folder that doesn't read as the editor writes it, as the editor
     /// writes it.
     Format { game: PathBuf },
+    /// Writes what GAME holds once loaded into the folder OUT, one JSON file a definition, every
+    /// default written out, for two games to be compared value for value. With `--compare`, tells
+    /// how two such folders differ instead.
+    Dump {
+        /// The game folder, or the dump to compare from.
+        #[arg(value_name = "GAME|BEFORE")]
+        game: PathBuf,
+        /// The folder to write, or the dump to compare with.
+        #[arg(value_name = "OUT|AFTER")]
+        out: PathBuf,
+        /// How many 64 metre tiles along each side of an area to tell what grows and where bodies
+        /// walk on, spread evenly, beside every tile something stands on. An area of no more tiles
+        /// than that many squared is told whole. Compares only with a dump of the same side.
+        #[arg(
+            long,
+            value_name = "SIDE",
+            default_value = "32",
+            conflicts_with = "compare"
+        )]
+        ground_lattice: NonZeroU32,
+        /// Prints how the dumps BEFORE and AFTER differ, failing on a difference not allowed.
+        #[arg(long)]
+        compare: bool,
+        /// A JSON file naming what each thing of BEFORE is called in AFTER.
+        #[arg(long, requires = "compare")]
+        map: Option<PathBuf>,
+        /// A JSON file listing the differences that are meant.
+        #[arg(long, requires = "compare")]
+        allowed: Option<PathBuf>,
+    },
     /// Shapes the footprint of each PROP of GAME, named by its path in the game folder, round all
     /// of its model a walker would meet, as the editor fits it.
     Fit {
@@ -243,6 +275,28 @@ fn main() {
     match rift.command {
         Command::Check { game, timings } => check::run(&game, timings.as_deref()),
         Command::Format { game } => check::format(&game),
+        Command::Dump {
+            game,
+            out,
+            ground_lattice,
+            compare,
+            map,
+            allowed,
+        } => {
+            if compare {
+                std::process::exit(dump::compare::run(
+                    &game,
+                    &out,
+                    map.as_deref(),
+                    allowed.as_deref(),
+                ));
+            }
+            let side = dump::LatticeSide(ground_lattice);
+            if let Err(failure) = dump::run(&game, &out, side) {
+                eprintln!("{failure}");
+                std::process::exit(1);
+            }
+        }
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
         Command::Generate { game, areas } => generate::run(&game, &areas),
         Command::Regions { game, area, stills } => regions::run(&game, &area, stills.as_deref()),

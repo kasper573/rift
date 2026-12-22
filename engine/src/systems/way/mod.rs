@@ -59,6 +59,7 @@ pub struct WayDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deck: Option<FloorId>,
     /// The deepest liquid it runs through, over the ground as it lies there.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub ford: Meters,
 }

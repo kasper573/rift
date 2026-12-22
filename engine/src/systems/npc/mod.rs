@@ -269,6 +269,7 @@ pub struct NpcDef {
     pub leash: Meters,
     /// Whether it takes the climbs that are climbed rather than walked: a ladder, a rope, a
     /// vine. It walks up a flight of steps either way.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub climbs: bool,
     /// How it stands toward the characters as it comes to life, until a script sets it otherwise.

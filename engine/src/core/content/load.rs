@@ -2876,20 +2876,29 @@ impl FileWriter {
 
 pub fn write(registry: &ContentRegistry, content: Content, root: &Path) -> io::Result<FileWriter> {
     let mut writer = FileWriter::new(root);
-    let result = with_content(ContentScope::of(&content), || {
+    write_into(registry, &content, &mut writer)?;
+    Ok(writer)
+}
+
+/// Writes every file of the game `content` is that `writer` wants, as the editor writes them.
+pub fn write_into(
+    registry: &ContentRegistry,
+    content: &Content,
+    writer: &mut FileWriter,
+) -> io::Result<()> {
+    with_content(ContentScope::of(content), || {
         if let Some(settings) = registry.settings_loader() {
-            settings.write(&content, &mut writer)?;
+            settings.write(content, writer)?;
         }
         for loader in registry.row_loaders() {
-            loader.write_rows(&content, &mut writer)?;
+            loader.write_rows(content, writer)?;
         }
         for folder in registry.folder_writers() {
-            folder(&content, &mut writer)?;
+            folder(content, writer)?;
         }
-        Ok::<(), io::Error>(())
+        Ok(())
     })
-    .0;
-    result.map(|()| writer)
+    .0
 }
 
 /// Every fixture of `F` is at its path, keeping what the engine reads from it, and a type whose

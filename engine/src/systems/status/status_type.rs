@@ -12,6 +12,7 @@ pub type StatusTypeId = ContentId<StatusTypeDef>;
 pub struct StatusTypeDef {
     pub name: String,
     pub icon: ImageRef,
+    #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub description: String,
 }

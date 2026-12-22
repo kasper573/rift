@@ -136,6 +136,7 @@ struct StyledRow {
     voice: Option<TextVoice>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     motion: Option<TextMotion>,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "Not::not")]
     slow: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]

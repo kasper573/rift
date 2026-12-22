@@ -96,6 +96,7 @@ pub struct Displace {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trail: Option<Trail>,
     /// Whether the flow goes on only once it has landed.
+    #[schemars(extend("default" = true))]
     #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
     pub wait: bool,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -130,6 +131,7 @@ impl DisplaceWay {
 pub struct DisplaceWay {
     pub travel: DisplaceTravel,
     /// The highest over where it starts it comes to stand: no higher than a step, unless it says.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub up: Meters,
     /// The deepest under where it starts it comes to stand: any depth, unless it says.
@@ -151,8 +153,10 @@ pub enum DisplaceTravel {
     /// `clear` needs the line there clear to its mover's height, and stops short of whatever is
     /// built or stands in it; one that isn't passes anything.
     Vanish {
+        #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "Seconds::is_zero")]
         seconds: Seconds,
+        #[schemars(extend("default" = true))]
         #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
         clear: bool,
     },

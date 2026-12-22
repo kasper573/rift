@@ -325,7 +325,9 @@ impl Boosted {
     }
 }
 
-/// Marks each stat's unit, and leaves out the stats nobody holds of their own.
+/// Marks each stat's unit, and leaves out the stats nobody holds of their own. A stat unlisted is
+/// one its owner doesn't have, which is not to have none of it, so the schema says that the names
+/// are a map's keys rather than fields.
 fn base_stats_schema(schema: &mut schemars::Schema) {
     let Some(properties) = schema.get_mut("properties").and_then(|v| v.as_object_mut()) else {
         return;
@@ -346,6 +348,11 @@ fn base_stats_schema(schema: &mut schemars::Schema) {
             property.insert(SchemaMark::Unit.key().to_owned(), unit.into());
         }
     }
+    let names: Vec<String> = properties.keys().cloned().collect();
+    schema.insert(
+        "propertyNames".to_owned(),
+        serde_json::json!({ "enum": names }),
+    );
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {

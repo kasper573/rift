@@ -403,12 +403,7 @@ impl Bundle for AreaDef {
     const STREAMED: &'static [PartSpec] = &[HEIGHT, PAINT, LIQUID, LIQUID_MAP, RAIN, WARMTH];
 
     fn part_shapes(settings: &SchemaSettings) -> BTreeMap<&'static str, serde_json::Value> {
-        let modules = settings
-            .clone()
-            .into_generator()
-            .into_root_schema_for::<AreaModule>()
-            .to_value();
-        BTreeMap::from([(SCENE_FILE, modules)])
+        BTreeMap::from([(SCENE_FILE, scene::shape(settings))])
     }
 
     fn read_parts(&mut self, parts: &mut Parts) {
@@ -1151,10 +1146,13 @@ pub struct Resident {
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub at: Pos<Meters>,
     /// The storey it lives on: the ground's, or a floor laid over it.
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     pub storey: Storey,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub facing: Degrees,
+    #[schemars(extend("default" = Pose::default()))]
     #[serde(default, skip_serializing_if = "is_idle")]
     pub pose: Pose,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -308,6 +308,7 @@ pub struct Dead {
 pub struct VitalRegen {
     pub every: Seconds,
     pub health: f32,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub mana: f32,
 }

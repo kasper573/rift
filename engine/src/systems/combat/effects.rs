@@ -30,6 +30,7 @@ pub struct Heal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
+    #[schemars(extend("default" = Vital::default()))]
     #[serde(default, skip_serializing_if = "Vital::is_health")]
     pub restores: Vital,
     pub by: HealBy,
@@ -60,6 +61,7 @@ pub struct Damage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
+    #[schemars(extend("default" = Vital::default()))]
     #[serde(default, skip_serializing_if = "Vital::is_health")]
     pub takes: Vital,
     /// What the blow is made of. Left out, it is of no type: nothing resists it by type and

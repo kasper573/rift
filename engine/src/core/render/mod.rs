@@ -126,6 +126,7 @@ pub struct Look {
     pub clearing: ClearingLook,
     /// How long a thing takes to fade in or out as it comes into the world or leaves it within
     /// a player's sight; at once without it.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub presence_fades: Seconds,
 }

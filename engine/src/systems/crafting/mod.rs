@@ -158,6 +158,7 @@ pub struct Recipe {
     #[serde(default = "Percent::whole", skip_serializing_if = "Percent::is_whole")]
     pub chance: Percent,
     /// Whether only a crafter who masters it makes it. Every crafter is shown it all the same.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub mastery: bool,
 }

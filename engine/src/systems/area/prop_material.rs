@@ -41,8 +41,10 @@ pub struct PropMaterialDef {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamValue>,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub translucency: f32,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_meters")]
     pub overhang: Meters,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +52,7 @@ pub struct PropMaterialDef {
     /// Whether what is drawn in it blocks light, casting a shadow. Set false only where the shadow
     /// looks wrong for the game, as a lantern's thin cage does around its flame: it still takes
     /// light and shadow as before.
+    #[schemars(extend("default" = true))]
     #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
     pub shadow: bool,
 }

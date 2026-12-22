@@ -80,6 +80,7 @@ pub struct BuildingStyleDef {
     pub flight: Option<ClimbId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<SpacedOpenings>,
+    #[schemars(extend("default" = Indoors::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub indoors: Indoors,
     /// The kinds of mount its rooms let nobody ride in.
@@ -100,6 +101,7 @@ pub struct BuildingStyleDef {
 pub struct Indoors {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lighting: Option<LightingId>,
+    #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
@@ -123,8 +125,10 @@ impl Default for Indoors {
 pub struct SpacedOpenings {
     pub prop: PropId,
     pub every: Meters,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub up: Meters,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub from: u16,
 }
@@ -269,6 +273,7 @@ pub struct Building {
     #[schemars(with = "serial::PosRow")]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub at: Pos<Meters>,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub yaw: Degrees,
     /// How high its ground floor lies; the ground under its middle without.
@@ -283,6 +288,7 @@ pub struct Building {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub roof_height: Option<Meters>,
     /// How many quarter turns its roof is turned from running its ridge along its long side.
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub roof_turns: u8,
     /// The places it leaves out a piece it works out.
@@ -399,10 +405,12 @@ impl LatticeSteps {
 #[serde(deny_unknown_fields)]
 pub struct BuildingOpening {
     pub prop: PropId,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub room: u16,
     pub side: u16,
     pub along: LatticeSteps,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub up: Meters,
     /// What passes through it, in place of what its prop says.

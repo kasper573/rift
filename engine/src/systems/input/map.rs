@@ -869,12 +869,16 @@ impl WheelGesture {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct KeyModifiers {
+    #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub ctrl: bool,
+    #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub shift: bool,
+    #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub alt: bool,
+    #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub super_key: bool,
 }

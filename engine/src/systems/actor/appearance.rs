@@ -80,8 +80,10 @@ struct AppearanceRow {
     model: ModelId,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<ModelPartId>,
+    #[schemars(extend("default" = Colours::default()))]
     #[serde(default, skip_serializing_if = "Colours::is_empty")]
     colours: Colours,
+    #[schemars(extend("default" = BodySize::default()))]
     #[serde(default, skip_serializing_if = "BodySize::is_model")]
     size: BodySize,
 }

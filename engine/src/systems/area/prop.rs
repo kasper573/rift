@@ -75,14 +75,18 @@ pub struct PropDef {
     #[serde(skip)]
     pub model: ModelRef,
     pub footprint: Footprint,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub fade: bool,
+    #[schemars(extend("default" = true))]
     #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
     pub shadow: bool,
     /// Whether it keeps the rain off the ground under it, as a roof or a dense canopy does.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub shelter: bool,
     /// What its foot stands on, a placement's `rise` from there.
+    #[schemars(extend("default" = PropStance::default()))]
     #[serde(default, skip_serializing_if = "PropStance::is_ground")]
     pub stands: PropStance,
     /// Keyed by the name of a material of the model.
@@ -102,6 +106,7 @@ pub struct PropDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opening: Option<PropOpening>,
     /// Whether an opening may be set into it, as into a wall.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub carvable: bool,
     /// How far its instances vary in colour from one to the next, so no two stand alike.
@@ -135,6 +140,7 @@ pub struct PropLight {
     )]
     pub at: Pos<Meters>,
     pub height: Meters,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub flicker: f32,
     /// How much of its brightness it shines with under the sky; all of it without one.
@@ -206,6 +212,7 @@ impl PropStance {
 pub struct PropOpening {
     pub through: CarveAxis,
     /// What passes through it, wherever what sets it in a wall says nothing else.
+    #[schemars(extend("default" = OpeningPasses::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub passes: OpeningPasses,
     /// The node of its model that is the door's leaf, with the nodes under it: what turns out of
@@ -610,6 +617,7 @@ pub struct PropPlacement {
     #[schemars(with = "serial::PosRow")]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub at: Pos<Meters>,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub yaw: Degrees,
     #[schemars(extend("default" = serial::one_f32()))]
@@ -618,6 +626,7 @@ pub struct PropPlacement {
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub scale: f32,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub rise: Meters,
 }
@@ -659,6 +668,7 @@ pub struct StrewDef {
 pub struct StrewMix {
     pub props: Vec<PropId>,
     pub per_square_meter: f32,
+    #[schemars(extend("default" = ScaleRange::default()))]
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
     /// How it grows where liquid lies over the ground: without it, it grows on dry ground alone.
@@ -688,6 +698,7 @@ pub struct Strewn {
     pub outline: Vec<Pos<Meters>>,
     pub seed: u64,
     /// How thickly it is strewn, as a share of its mix's own thickness.
+    #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"

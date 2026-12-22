@@ -863,12 +863,14 @@ impl<'a> Nearby<'a> {
     }
 }
 
-/// A fresh value of `schema`: its default, or the least value of its shape, naming the content and
+/// A fresh value of `schema`: its default, else its example, where leaving it out stands for
+/// something no value of it says, or the least value of its shape, naming the content and
 /// media nearest where it is written wherever it names some. An expression field that says what
 /// its value must come to (`x-value`) starts as the least value of that type.
 pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
-    if let Some(default) = schema.get("default") {
-        return default.clone();
+    let example = || schema.get("examples")?.get(0);
+    if let Some(start) = schema.get("default").or_else(example) {
+        return start.clone();
     }
     if let Some(wanted) = SchemaMark::Value.text_on(schema) {
         let least = minimum(schema).unwrap_or(0.0);

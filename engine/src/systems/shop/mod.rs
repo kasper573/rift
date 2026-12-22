@@ -61,6 +61,7 @@ pub struct ShopDef {
     pub mark: AttentionId,
     /// How many of the wares a player last sold here they may buy back; without any, nothing
     /// sold here comes back.
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub buys_back: u32,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

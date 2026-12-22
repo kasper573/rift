@@ -91,6 +91,7 @@ impl Arrow {
 pub struct ScriptDef {
     pub runs_on: RunnerKind,
     /// How the script's dialogue is seen, unless a line says otherwise.
+    #[schemars(extend("default" = DialogueCamera::default()))]
     #[serde(default, skip_serializing_if = "is_default")]
     pub camera: DialogueCamera,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]

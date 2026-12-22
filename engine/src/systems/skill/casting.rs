@@ -98,7 +98,7 @@ pub struct UseSkill {
     pub who: Option<Expr>,
     pub skill: SkillId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = {"type": "subject"}))]
+    #[schemars(extend("examples" = [{"type": "subject"}]))]
     pub at: Option<Expr>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
@@ -107,6 +107,7 @@ pub struct UseSkill {
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub refused: Arrow,
     /// Lends the skill for this one cast, so a caster who doesn't know it may cast it.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub lent: bool,
 }

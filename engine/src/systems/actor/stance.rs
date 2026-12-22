@@ -22,6 +22,7 @@ pub struct StanceDef {
     pub name: String,
     pub hands: HandCount,
     pub hand: HandRole,
+    #[schemars(extend("default" = PropHand::default()))]
     #[serde(default, skip_serializing_if = "PropHand::is_first")]
     pub prop: PropHand,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

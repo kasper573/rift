@@ -121,6 +121,7 @@ pub enum VfxPart {
 #[serde(deny_unknown_fields)]
 pub struct VfxPlay {
     pub vfx: VfxId,
+    #[schemars(extend("default" = VfxPart::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub part: VfxPart,
     /// Keyed by the row's declared parameters.

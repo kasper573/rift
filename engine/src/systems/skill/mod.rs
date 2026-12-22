@@ -400,6 +400,7 @@ pub struct CastTime {
 pub struct SkillDef {
     pub name: String,
     pub icon: ImageRef,
+    #[schemars(extend("default" = SkillKind::default()))]
     #[serde(default, skip_serializing_if = "SkillKind::is_active")]
     pub kind: SkillKind,
     /// What kinds of skill this is: what its card shows, and what a ban, a `cast` event or a
@@ -410,6 +411,7 @@ pub struct SkillDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx: Option<SfxId>,
     pub target: Targeting,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub cooldown: Seconds,
     /// Left out, the skill is performed the moment its user is ready and in reach.
@@ -423,6 +425,7 @@ pub struct SkillDef {
     pub equipment_categories: Vec<EquipmentCategoryId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cost: Vec<ItemStack>,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub basic_attack: bool,
     pub levels: Vec<SkillLevel>,
@@ -661,7 +664,7 @@ pub enum Targeting {
         affects: Affects,
         /// Left out, the caster's Range stat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("default" = 4.0))]
+        #[schemars(extend("examples" = [4.0]))]
         range: Option<Meters>,
     },
     /// A shape centred on a point, walked into range of.
@@ -669,7 +672,7 @@ pub enum Targeting {
         affects: Affects,
         /// Left out, the caster's Range stat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("default" = 4.0))]
+        #[schemars(extend("examples" = [4.0]))]
         range: Option<Meters>,
         shape: Shape,
         /// How many of those inside the shape a cast lands on, the nearest its centre first;
@@ -692,7 +695,7 @@ pub enum Targeting {
     Spot {
         /// Left out, the caster's Range stat.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("default" = 4.0))]
+        #[schemars(extend("examples" = [4.0]))]
         range: Option<Meters>,
     },
 }

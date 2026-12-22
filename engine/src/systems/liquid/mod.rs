@@ -43,6 +43,7 @@ pub struct LiquidDef {
     pub surface: SurfaceId,
     /// 0 runs like water, 1 barely moves: it slows whoever wades it, its own flow and its
     /// ripples alike.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub viscosity: f32,
     pub footing: Footing,
@@ -53,8 +54,10 @@ pub struct LiquidDef {
     /// How ripples travel over it from where its surface is broken. It lies smooth without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripples: Option<Ripples>,
+    #[schemars(extend("default" = RainOn::default()))]
     #[serde(default, skip_serializing_if = "RainOn::is_rings")]
     pub rain: RainOn,
+    #[schemars(extend("default" = SnowOn::default()))]
     #[serde(default, skip_serializing_if = "SnowOn::melts")]
     pub snow: SnowOn,
     /// Where the air over it lies colder than `below`, it lies as `into`: a lake as its ice.
@@ -68,6 +71,7 @@ pub struct LiquidDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<LiquidSounds>,
     /// Whether craft float on it.
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub floats: bool,
 }
@@ -128,6 +132,7 @@ pub enum Footing {
 #[serde(deny_unknown_fields)]
 pub struct LiquidFlow {
     pub pace: MetersPerSec,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub carries: f32,
 }
@@ -173,6 +178,7 @@ pub struct Freezes {
 #[serde(deny_unknown_fields)]
 pub struct Immersion {
     pub status: StatusEffectId,
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub deeper_than: Meters,
     pub lasts: Seconds,

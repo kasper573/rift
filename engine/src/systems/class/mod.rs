@@ -52,6 +52,7 @@ pub type ClassId = ContentId<ClassDef>;
 pub struct ClassDef {
     pub name: String,
     pub icon: ImageRef,
+    #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub flavour: String,
     /// The look a new character of the class starts in.
@@ -61,6 +62,7 @@ pub struct ClassDef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starting_items: Vec<ItemId>,
     pub levels: Vec<ClassLevel>,
+    #[schemars(extend("default" = SkillTree::default()))]
     #[serde(default, skip_serializing_if = "SkillTree::is_empty")]
     pub tree: SkillTree,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -159,8 +161,10 @@ impl NamedContent for ClassDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct ClassLevel {
     pub xp: u32,
+    #[schemars(extend("default" = Stats::default()))]
     #[serde(default, skip_serializing_if = "Stats::is_empty")]
     pub stats: Stats,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "SkillPoints::is_zero")]
     pub skill_points: SkillPoints,
 }

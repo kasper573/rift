@@ -39,6 +39,7 @@ pub struct TerrainDef {
     pub walk: Walk,
     /// How much of itself the terrain gives the liquid over it, 0 clean sand or rock to 1 a mud
     /// that clouds shallow liquid in its own colour.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub silt: f32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -111,17 +112,21 @@ pub struct Stand {
     /// How large its props grow, of their models' own size: the larger the thicker the stand
     /// takes root, and the largest of them lying evenly among the rest, the ones a view shows
     /// from farthest.
+    #[schemars(extend("default" = ScaleRange::default()))]
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
     /// The least room between two of its props, as a share of the mean of how wide the two
     /// lie: where two sites crowd each other the wider prop stays, so a stand sown thicker
     /// than its room allows grows as thick as it can, the large among the small. With none
     /// they stand wherever they are sown, through one another too.
+    #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub apart: f32,
     /// Where among the terrain's groves and glades it grows.
+    #[schemars(extend("default" = GroveSide::default()))]
     #[serde(default, skip_serializing_if = "GroveSide::is_anywhere")]
     pub grows: GroveSide,
     /// Clumps of its own it grows in and nowhere else, thickest and largest at their hearts: an
@@ -150,6 +155,7 @@ pub struct StandProp {
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub share: f32,
+    #[schemars(extend("default" = StandKeepsTo::default()))]
     #[serde(default, skip_serializing_if = "StandKeepsTo::is_anywhere")]
     pub keeps_to: StandKeepsTo,
 }
@@ -244,8 +250,10 @@ pub struct Cover {
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamValue>,
+    #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
+    #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub sheet: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -260,11 +268,13 @@ pub struct Cover {
 pub struct CoverPiece {
     pub shape: PieceShape,
     pub ratio: f32,
+    #[schemars(extend("default" = SizeRange::one()))]
     #[serde(default = "SizeRange::one", skip_serializing_if = "SizeRange::is_one")]
     pub size: SizeRange,
     pub color: ColorRange,
     /// Where among the terrain's groves and glades its copies lie: litter under the trees,
     /// flowers in the open. Copies of a prop only: blades grow evenly.
+    #[schemars(extend("default" = GroveSide::default()))]
     #[serde(default, skip_serializing_if = "GroveSide::is_anywhere")]
     pub grows: GroveSide,
     /// Drifts of its own its copies lie in and nowhere else, as a stand's clumps: a drift of
