@@ -13,15 +13,15 @@ use editor::views::class::TREE_PART;
 use editor::views::class::inspect as class_inspect;
 use editor::views::{character, spreadsheet};
 use engine::core::audio::playback::{SfxDef, SfxScalar};
-use engine::core::content::{Fixture, fields_file};
+use engine::core::content::fields_file;
 use engine::core::math::Pos;
 use engine::core::script::ScriptDef;
 use engine::core::script::VarValue;
 use engine::core::units::{MeterPos, Meters};
 use engine::core::vfx::{CoatLayer, ParamFill, ParamValue, VfxDef, VfxLayer};
 use engine::systems::actor::{ModelDef, ModelPartDef};
-use engine::systems::area::world_map::{WorldMap, WorldMapDef};
 use engine::systems::class::{AccessRequirement, ClassDef, NodeKey};
+use engine::systems::item::rarity::{ItemRarityDef, RarityRank};
 use engine::systems::item::{ItemDef, ItemKind, ItemModule, Wear};
 use engine::systems::memory::{MemoryDef, Resets};
 use engine::systems::notification::{NotificationDef, NotificationDefKind};
@@ -588,30 +588,25 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
 }
 
 #[test]
-fn a_map_keyed_by_files_shows_each_key_as_its_file_and_a_field_refuses_what_its_type_cannot_hold() {
+fn a_whole_number_field_refuses_what_its_type_cannot_hold() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(world_with_a_card(), &scratch);
-    let world = WorldMap::Game.path();
-    let mut form = RowFrames::new("world_map", &world);
+    let mut editor = support::open(support::game().rarity("fine", 100, json!({})), &scratch);
+    let fine = path("item_rarity", "fine");
+    let mut form = RowFrames::new("item_rarity", &fine);
     form.run(&mut editor, Vec::new());
-    let shown = editor::tabs::shown_path(&support::area()).to_owned();
-    let card = form.run(&mut editor, Vec::new()).at(&shown);
+    let rank = form.run(&mut editor, Vec::new()).at("100");
 
-    form.type_into(&mut editor, card, "x");
+    let drawn = form.type_into(&mut editor, rank, "5.5");
 
-    let map = world_map(&editor);
-    let reader = editor.reader().expect("a project");
-    let keys: Vec<Option<&str>> = map.cards.keys().map(|area| reader.path_of(*area)).collect();
-    assert_eq!(keys, [Some(support::area().as_str())]);
-
-    let size = form.run(&mut editor, Vec::new()).at("100");
-    let drawn = form.type_into(&mut editor, size, "5.5");
-    let sizes: Vec<u32> = world_map(&editor)
-        .cards
-        .values()
-        .map(|card| card.size)
-        .collect();
-    assert_eq!(sizes, [100], "a whole number field never rounds a fraction");
+    let held = editor
+        .read::<ItemRarityDef>(&fine)
+        .expect("a project")
+        .expect("the rarity reads");
+    assert_eq!(
+        held.rank,
+        RarityRank(100),
+        "a whole number field never rounds a fraction"
+    );
     assert!(
         drawn.any(|text| text.contains("a whole number")),
         "it refuses it: {drawn:?}"
@@ -979,19 +974,6 @@ fn the_keys_walk_a_picker_list_past_what_it_shows_and_pick_what_they_reach() {
         reader.path_of(*speaker),
         Some(path("npc", "npc_20").as_str())
     );
-}
-
-fn world_with_a_card() -> Game {
-    support::game().edit("world_map", WorldMap::Game.name(), |map| {
-        map["cards"] = json!({ support::area(): { "at": { "x": 0.0, "y": 0.0 }, "size": 100 } });
-    })
-}
-
-fn world_map(editor: &Editor) -> Arc<WorldMapDef> {
-    editor
-        .read::<WorldMapDef>(&WorldMap::Game.path())
-        .expect("a project")
-        .expect("the world map reads")
 }
 
 /// The form of one row drawn frame after frame, as the editor draws it.

@@ -43,7 +43,7 @@ use crate::tabs::{DockRequest, EditorTab};
 use crate::views::script::{self, keys::ScriptKeys};
 use crate::views::{
     self, area, character, class, item, model, model_part, model_preset, npc, prop, recipe_book,
-    skeleton, spreadsheet, stance, vfx, world,
+    skeleton, spreadsheet, stance, vfx,
 };
 use crate::widgets::VIEW_PADDING;
 use crate::{content_tree, row_form, shown, widgets};
@@ -585,7 +585,6 @@ impl TabViewer for Viewer<'_> {
 
     fn ui(&mut self, ui: &mut egui::Ui, tab: &mut EditorTab) {
         match tab {
-            EditorTab::World => world::show(self.editor, ui),
             EditorTab::Area { key } | EditorTab::Blueprint { key } => {
                 area::show(self.editor, ui, key)
             }
@@ -681,7 +680,6 @@ impl TabViewer for Viewer<'_> {
         match tab {
             EditorTab::Area { .. }
             | EditorTab::Blueprint { .. }
-            | EditorTab::World
             | EditorTab::Script(_)
             | EditorTab::Model { .. }
             | EditorTab::ModelPart { .. }

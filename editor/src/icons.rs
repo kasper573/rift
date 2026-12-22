@@ -15,12 +15,10 @@ use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
 use engine::systems::actor::{MaterialDef, ModelDef, ModelPartDef};
 use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::landform::LandDef;
 use engine::systems::area::prop::{PropDef, StrewDef};
 use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::spawnable::SpawnableDef;
 use engine::systems::area::terrain::{SurfaceDef, TerrainDef};
-use engine::systems::area::world_map::WorldMapDef;
 use engine::systems::area::{AreaDef, ClimateDef, LightingDef, SoundscapeDef};
 use engine::systems::attention::AttentionDef;
 use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
@@ -46,7 +44,6 @@ use engine::systems::player::names::WordListDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::population::PopulationDef;
 use engine::systems::quest::QuestDef;
-use engine::systems::region::naming::LandNamesDef;
 use engine::systems::resource::ResourceDef;
 use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
@@ -180,8 +177,6 @@ impl KindFamily {
             | SoundscapeDef::TABLE
             | StrewDef::TABLE
             | PopulationDef::TABLE
-            | LandDef::TABLE
-            | LandNamesDef::TABLE
             | BlueprintDef::TABLE
             | PropDef::TABLE
             | PropMaterialDef::TABLE
@@ -195,8 +190,7 @@ impl KindFamily {
             | SurfaceDef::TABLE
             | LiquidDef::TABLE
             | ResourceDef::TABLE
-            | SpawnableDef::TABLE
-            | WorldMapDef::TABLE => KindFamily::World,
+            | SpawnableDef::TABLE => KindFamily::World,
             NpcDef::TABLE
             | CharacterDef::TABLE
             | CharacterSnapshot::TABLE
@@ -263,8 +257,6 @@ pub fn of_table(table: &str) -> KindIcon {
         SoundscapeDef::TABLE => KindIcon::plain(phosphor::VINYL_RECORD),
         StrewDef::TABLE => KindIcon::plain(phosphor::GRAINS),
         PopulationDef::TABLE => KindIcon::plain(phosphor::PAW_PRINT),
-        LandDef::TABLE => KindIcon::plain(phosphor::MOUNTAINS),
-        LandNamesDef::TABLE => KindIcon::plain(phosphor::SIGNPOST),
         BlueprintDef::TABLE => KindIcon::plain(phosphor::STAMP),
         PropDef::TABLE => KindIcon::plain(phosphor::TREE).unpictured(),
         PropMaterialDef::TABLE => KindIcon::plain(phosphor::PAINT_BRUSH),
@@ -277,7 +269,6 @@ pub fn of_table(table: &str) -> KindIcon {
         TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR).unpictured(),
         SurfaceDef::TABLE => KindIcon::plain(phosphor::FOOTPRINTS),
         LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
-        WorldMapDef::TABLE => KindIcon::plain(phosphor::GLOBE_HEMISPHERE_WEST),
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
         CharacterDef::TABLE => KindIcon::plain(phosphor::USER).unpictured(),
         CharacterSnapshot::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),

@@ -8,7 +8,7 @@ use editor::views::area::brush::{
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, GroundBrush, Kind};
 use editor::views::area::liquid::{Flood, FloodRefused, OpenSides};
-use editor::views::area::{AreaSnapshot, catalogue, contours, land, nodes, view_key};
+use editor::views::area::{AreaSnapshot, catalogue, contours, nodes, view_key};
 use engine::core::ground::{GroundSize, LiquidSurface, TileKey};
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters, Storey};
@@ -88,64 +88,6 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     assert!(
         terrain(&editor).heights.height_at(at) > Meters(0.1),
         "undoing one stroke brings the hill back"
-    );
-}
-
-/// Generating land from the area's recipe lays its ground as one step to undo, the editor
-/// waiting on it and taking no input until it is laid, so nothing is drawn on ground being laid
-/// anew.
-#[test]
-fn generating_land_lays_its_ground_beside_the_stage_as_one_step() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().land(
-        support::AREA,
-        json!({
-            "seed": 3,
-            "level": 2,
-            "relief": { "lowlands": 20.0, "rolling": 0.0, "swells": 220.0, "ranges": 0.0, "apart": 640.0, "peaks": 0.0, "ridges": 200.0, "warp": 0.0 },
-            "wear": { "rain": 0.0, "rest": 38.0 },
-            "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "damp": 20000.0, "shadow": 1500.0, "soaks": 400.0 },
-            "blend": 0.0,
-        }),
-    );
-    let mut editor = support::open(game, &scratch);
-    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
-    support::area_frames(&mut frames, &mut editor, &area(), Vec::new());
-    let at = Pos::new(4.0, 4.0);
-    let before = terrain(&editor).heights.height_at(at);
-
-    land::generate_view(&mut editor, &view_key(&area()));
-    assert!(
-        !editor.busy.is_busy() && editor.views.area.generating.is_some(),
-        "the land is generated beside the stage, which stays the designer's"
-    );
-    while editor.views.area.generating.is_some() {
-        std::thread::yield_now();
-        land::poll(&mut editor);
-    }
-    support::settled(&mut editor);
-    land::poll(&mut editor);
-    assert!(
-        matches!(
-            editor.views.area.land_news,
-            Some(land::LandNews::Laid {
-                made_wrong: Some(0),
-                ..
-            })
-        ),
-        "once the game reads it, the new ground is told to make nothing wrong: {:?}",
-        editor.views.area.land_news
-    );
-    let generated = terrain(&editor).heights.height_at(at);
-    assert!(
-        (generated.0 - before.0).abs() > 1.0,
-        "the land's ground is laid: {before:?} became {generated:?}"
-    );
-    editor.undo();
-    assert_eq!(
-        terrain(&editor).heights.height_at(at),
-        before,
-        "one undo takes the whole land back"
     );
 }
 
@@ -295,7 +237,6 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         &mut editor,
         StrokeKind::Unpaint {
             mask: PaintMask::Anywhere,
-            below: 1,
         },
         &|held| held.dab(&wide, Pos::new(2.0, 2.0), 0.1),
     );

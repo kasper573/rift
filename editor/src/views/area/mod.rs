@@ -13,7 +13,6 @@ pub mod handles;
 pub mod hour;
 pub mod inspect;
 pub mod kinds;
-pub mod land;
 pub mod lay;
 pub mod liquid;
 pub mod modules;
@@ -123,10 +122,6 @@ pub struct AreaViews {
     pub active: Option<String>,
     /// The hour every area view is shown at.
     pub day: DayPreview,
-    /// The land of an area being generated beside the stage.
-    pub generating: Option<land::Generating>,
-    /// What the designer is told of the last time a land was generated.
-    pub land_news: Option<land::LandNews>,
 }
 
 /// What the sky a view is shown under makes of each module of its scene that follows the sky,

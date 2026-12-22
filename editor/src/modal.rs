@@ -9,7 +9,6 @@ use crate::project::FileConflict;
 use crate::rows;
 use crate::views::area::ResizeDialog;
 use crate::views::script::{LinkNodeDialog, RenameNodeDialog, ScriptRow};
-use crate::views::world::ArrangeDialog;
 
 /// The words of the button that backs out of a dialog.
 pub const CANCEL: &str = "Cancel";
@@ -25,7 +24,6 @@ pub enum ModalDialog {
     Keys,
     Video,
     Resize(ResizeDialog),
-    Arrange(ArrangeDialog),
     PickRow(PickRowDialog),
     RenameNode(RenameNodeDialog),
     LinkNode(LinkNodeDialog),

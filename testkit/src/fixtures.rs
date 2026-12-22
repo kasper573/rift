@@ -3,7 +3,6 @@ use engine::core::content::fixture::FixtureLock;
 use engine::core::content::{ContentFile, Fixture};
 use engine::core::vfx::{ParamKind, ShaderParam, Stage, VfxShaderDef};
 use engine::systems::area::AreaFixture;
-use engine::systems::area::world_map::WorldMap;
 use engine::systems::attention::AttentionMark;
 use engine::systems::chat::ChatChannel;
 use engine::systems::class::LevelVfx;
@@ -42,7 +41,6 @@ impl Game {
         let game = each::<LevelVfx>(game, |game, key, _| game.vfx(key));
         let game = each::<PopShader>(game, shader_fixture);
         let game = each::<AimVfx>(game, vfx_fixture);
-        let game = each::<WorldMap>(game, |game, key, _| game.row("world_map", key, json!({})));
         let game = each::<AreaFixture>(game, |game, key, _| {
             game.area(key, &Map::open(8, 8), character_select_scene())
         });

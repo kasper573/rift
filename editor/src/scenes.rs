@@ -11,7 +11,6 @@ use engine::systems::actor::stance::HandIndex;
 use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::world_map::{MapRegion, Note};
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use serde::{Deserialize, Serialize};
@@ -20,7 +19,7 @@ use strum::VariantNames;
 use crate::app::{BottomTab, Editor};
 use crate::clipboard::{Clipboard, SceneClip};
 use crate::modal::ModalDialog;
-use crate::project::{ContentEdit, RowSelection};
+use crate::project::RowSelection;
 use crate::tabs::EditorTab;
 use crate::user::SheetFilter;
 use crate::views::area::resize::ResizeDialog;
@@ -32,9 +31,6 @@ use crate::views::model;
 use crate::views::script::{ScriptRow, session::PendingScriptAction};
 use crate::views::skeleton::preview::PreviewPlays;
 use crate::views::skeleton::{self, SkeletonPage};
-use crate::views::world::{
-    self, ColorBy, ColorField, MapLens, MapLook, MapPart, MapRoute, OpenWorldMap, arrange,
-};
 use crate::{import, rows};
 
 #[derive(Clone, Debug, Deserialize, Serialize, VariantNames)]
@@ -124,7 +120,6 @@ pub enum SceneStep {
         page: ItemPage,
     },
     Sheet(SheetStep),
-    World(WorldStep),
     Section(CharacterSection),
     Tree {
         key: String,
@@ -231,50 +226,6 @@ pub enum SortOrder {
     Asc,
     #[default]
     Desc,
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorldStep {
-    Open,
-    Lens(WorldLens),
-    Color(Option<ColorField>),
-    Line(String),
-    Route(Option<MapRoute>),
-    Look {
-        area: String,
-        zoom: f32,
-    },
-    Select(Vec<MapPart>),
-    Layer(WorldLayer),
-    Arrange,
-    ArrangeApply,
-    Region {
-        name: String,
-        cards: Vec<String>,
-    },
-    Note {
-        text: String,
-        #[serde(default)]
-        x: f32,
-        #[serde(default)]
-        y: f32,
-    },
-}
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorldLens {
-    Row { table: String, key: String },
-    Text(String),
-}
-
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WorldLayer {
-    Residents,
-    Spawners,
-    Givers,
 }
 
 pub fn open(editor: &mut Editor, steps: &[SceneStep]) {
@@ -483,10 +434,6 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             editor.views.item.view_mut(key).page = *page;
         }
         SceneStep::Sheet(step) => sheet_step(editor, step),
-        SceneStep::World(step) => {
-            editor.open_tab(EditorTab::World);
-            world_step(editor, step);
-        }
         SceneStep::Section(section) => editor.views.character.section = *section,
         SceneStep::Tree { key, node } => {
             editor.open_tab(EditorTab::for_row(ClassDef::TABLE, key));
@@ -686,63 +633,6 @@ fn skeleton_step(editor: &mut Editor, step: &SkeletonStep) {
         SkeletonStep::Cell { row, stance } => {
             view.page = SkeletonPage::Sets;
             view.sets.open = Some((row.clone(), stance.clone()));
-        }
-    }
-}
-
-fn world_step(editor: &mut Editor, step: &WorldStep) {
-    match step {
-        WorldStep::Open => {}
-        WorldStep::Lens(lens) => editor.views.world.lenses.push(match lens {
-            WorldLens::Row { table, key } => MapLens::Row {
-                table: table.clone(),
-                key: key.clone(),
-            },
-            WorldLens::Text(text) => MapLens::Text(text.clone()),
-        }),
-        WorldStep::Color(field) => editor.views.world.color = field.clone().map(ColorBy::new),
-        WorldStep::Line(line) => editor.views.world.quest_line = Some(line.clone()),
-        WorldStep::Route(route) => editor.views.world.route = route.clone(),
-        WorldStep::Look { area, zoom } => {
-            editor.views.world.pending_look = Some(MapLook {
-                area: area.clone(),
-                zoom: *zoom,
-            });
-        }
-        WorldStep::Select(parts) => world::select(editor, parts.clone()),
-        WorldStep::Layer(layer) => {
-            let layers = &mut editor.views.world.layers;
-            match layer {
-                WorldLayer::Residents => layers.residents = true,
-                WorldLayer::Spawners => layers.spawners = true,
-                WorldLayer::Givers => layers.givers = true,
-            }
-        }
-        WorldStep::Arrange => arrange::open(editor),
-        WorldStep::ArrangeApply => arrange::arrange_everything(editor),
-        WorldStep::Region { name, cards } => {
-            let Some(map) = OpenWorldMap::of(editor) else {
-                return;
-            };
-            map.change(editor, ContentEdit::new(format!("Add {name}")), |layout| {
-                layout.regions.push(MapRegion {
-                    name: name.clone(),
-                    cards: cards.iter().filter_map(|key| map.atlas.id(key)).collect(),
-                    color: None,
-                });
-            });
-        }
-        WorldStep::Note { text, x, y } => {
-            let Some(map) = OpenWorldMap::of(editor) else {
-                return;
-            };
-            map.change(editor, ContentEdit::new(format!("Add {text}")), |layout| {
-                layout.notes.push(Note {
-                    text: text.clone(),
-                    x: *x,
-                    y: *y,
-                });
-            });
         }
     }
 }

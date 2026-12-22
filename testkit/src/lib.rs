@@ -9,7 +9,6 @@ mod bag;
 mod crowd;
 mod fixtures;
 mod game;
-mod landscape;
 mod notices;
 mod players;
 mod script;
@@ -29,7 +28,6 @@ pub use game::{
     box_border, clip, clip_on, look, part_file, path, rig_clips, rig_file, speech, stats,
     still_liquid, strewn_over, typing,
 };
-pub use landscape::{Material, ground_picture};
 pub use players::{confer, saved_as};
 pub use script::{dialogue, hunting, said};
 pub use sim::{Sim, drawn_seed, sent};

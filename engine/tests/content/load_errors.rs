@@ -1250,7 +1250,11 @@ fn a_game_is_held_to_the_settings_and_fixtures_the_engine_requires_and_nothing_e
     }
     {
         let report = Game::new()
-            .row("world_map", "wave_hello", json!({}))
+            .row(
+                "chat_channel",
+                "wave_hello",
+                json!({ "name": "Wave", "color": [255, 255, 255] }),
+            )
             .whole()
             .try_load()
             .err()
@@ -1259,7 +1263,7 @@ fn a_game_is_held_to_the_settings_and_fixtures_the_engine_requires_and_nothing_e
         let error = report
             .errors
             .iter()
-            .find(|error| error.file == "wave_hello.world_map.json")
+            .find(|error| error.file == "wave_hello.chat_channel.json")
             .expect("the stray file is refused");
         assert_eq!(error.problem.rule, "file the engine never reads");
     }

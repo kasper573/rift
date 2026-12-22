@@ -615,14 +615,7 @@ fn plain(
         SchemaKind::Choice(alternatives) => choice(ui, cx, &alternatives, value, path),
         SchemaKind::Object => object(ui, cx, schema, value, path),
         SchemaKind::Array(items) => array(ui, cx, items, value, path),
-        SchemaKind::Map(values) => {
-            let keys = match (schema::key_table(schema), schema::key_names(schema)) {
-                (Some(table), _) => MapKeys::Files(table),
-                (None, Some(kind)) => MapKeys::Names(kind),
-                (None, None) => MapKeys::Free,
-            };
-            map(ui, cx, values, keys, value, path)
-        }
+        SchemaKind::Map(values) => map(ui, cx, values, schema::key_names(schema), value, path),
         SchemaKind::Text => text(ui, cx, value, path),
         SchemaKind::Integer => number(ui, cx, schema, value, path, true),
         SchemaKind::Number => number(ui, cx, schema, value, path, false),
@@ -1547,36 +1540,25 @@ fn name_newcomer(item: &mut Value, siblings: &[Value], singular: &str) {
     *name = Value::String(crate::rows::free_name(singular, &taken));
 }
 
-/// A map's entries, each under its key: typed, or the file it names when `keys` names the table
-/// of the files its keys name, which a picker adds and no typing renames.
-/// What a map's keys are: anything typed, the paths of files of a table, or names a skeleton lists.
-#[derive(Clone, Copy)]
-enum MapKeys<'a> {
-    Free,
-    Files(&'a str),
-    Names(NameKind),
-}
-
+/// A map's entries, each under its key: typed, or picked among the names a skeleton lists when
+/// `keys` says which kind of them they are.
 fn map(
     ui: &mut Ui,
     cx: &mut FormCx,
     values: &Value,
-    keys: MapKeys,
+    keys: Option<NameKind>,
     value: &mut Value,
     path: &str,
 ) -> FormChange {
     if !value.is_object() {
         *value = Value::Object(Map::new());
     }
-    let names = match keys {
-        MapKeys::Names(kind) => {
-            let row = cx.row_table.as_deref().zip(cx.row_key.as_deref());
-            cx.content
-                .as_ref()
-                .and_then(|content| body_names::choices(content, kind, row, path))
-        }
-        MapKeys::Free | MapKeys::Files(_) => None,
-    };
+    let names = keys.and_then(|kind| {
+        let row = cx.row_table.as_deref().zip(cx.row_key.as_deref());
+        cx.content
+            .as_ref()
+            .and_then(|content| body_names::choices(content, kind, row, path))
+    });
     let mut changed = FormChange::default();
     ui.vertical(|ui| {
         let entries = value.as_object_mut().expect("object");
@@ -1588,15 +1570,8 @@ fn map(
                 if controls::remove(ui, "Remove").clicked() {
                     remove = Some(key.clone());
                 }
-                match (keys, &names) {
-                    (MapKeys::Files(_), _) => {
-                        ui.add_sized(
-                            egui::vec2(110.0, 18.0),
-                            egui::Label::new(face::mono(shown_path(key)).size(13.0)).truncate(),
-                        )
-                        .on_hover_text(key.as_str());
-                    }
-                    (MapKeys::Names(_), Some(names)) => {
+                match &names {
+                    Some(names) => {
                         let known = names.iter().find(|name| name.name == *key);
                         let text = face::mono(key.as_str()).size(13.0);
                         let text = if known.is_some() {
@@ -1611,7 +1586,7 @@ fn map(
                                 }),
                             );
                     }
-                    _ => {
+                    None => {
                         let id = ui.id().with(&item_path).with("key");
                         let typed = drafted(ui, id, key, |ui, draft| {
                             InputField::new(draft).width(110.0).show(ui)
@@ -1644,17 +1619,6 @@ fn map(
                 entries.insert(to, item);
                 changed = FormChange::at(path);
             }
-        }
-        if let MapKeys::Files(table) = keys {
-            let mut picked = String::new();
-            if crate::picker::row(ui, cx, table, &mut picked, path)
-                && !picked.is_empty()
-                && !entries.contains_key(&picked)
-            {
-                entries.insert(picked, schema::template(cx.root, values, cx.nearby()));
-                changed = FormChange::at(path);
-            }
-            return;
         }
         if let Some(names) = &names {
             let left: Vec<&NameChoice> = names

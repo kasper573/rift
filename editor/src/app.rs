@@ -1363,7 +1363,6 @@ fn background(world: &mut World) {
             editor.tick_journal();
         }
         play::poll(&mut editor);
-        views::area::land::poll(&mut editor);
         views::sync(&mut editor, world);
     });
 }

@@ -50,69 +50,6 @@ fn a_place_is_named_by_the_deepest_region_holding_it_its_trail_running_through_p
     }
 }
 
-/// Naming the land draws the regions its file of names lays out: those that cover their parent
-/// share it between them, one with a reach lies round its spot, and each is named within the
-/// region it grew in. Naming it again draws them anew in place of those drawn before, and a
-/// region a designer drew by a key of the file is theirs: it is left as they drew it.
-#[test]
-fn naming_the_land_draws_the_regions_its_file_lays_out_and_leaves_those_a_designer_drew() {
-    let names = json!({
-        "regions": [
-            { "key": "north", "name": "North", "at": { "x": 128.0, "y": 40.0 } },
-            {
-                "key": "south", "name": "South", "at": { "x": 128.0, "y": 216.0 },
-                "regions": [
-                    { "key": "hamlet", "name": "Hamlet", "at": { "x": 128.0, "y": 180.0 }, "reach": 20.0 },
-                ],
-            },
-        ],
-    });
-    let moor = |modules: Value| {
-        Game::new()
-            .area("moor", &Map::open(256, 256), modules)
-            .edit("area", "moor", |moor| moor["name"] = json!("Moor"))
-            .land_names("moor", names.clone())
-            .hero("moor", 2.0, 2.0)
-    };
-    let named = |content: &Content, x: f64, y: f64| {
-        Whereabouts::at(content, area(content, "moor"), Pos::new(x, y)).trail(content)
-    };
-    for times in [1, 2] {
-        let game = (0..times).fold(moor(json!([])), |game, _| game.named("moor"));
-        let content = game.load();
-        assert_eq!(named(&content, 128.0, 20.0), trail(&["Moor", "North"]));
-        assert_eq!(named(&content, 20.0, 110.0), trail(&["Moor", "North"]));
-        assert_eq!(named(&content, 240.0, 146.0), trail(&["Moor", "South"]));
-        assert_eq!(
-            named(&content, 128.0, 180.0),
-            trail(&["Moor", "South", "Hamlet"]),
-            "named {times} times"
-        );
-        assert_eq!(
-            named(&content, 128.0, 230.0),
-            trail(&["Moor", "South"]),
-            "a region with a reach lies only so far round its spot"
-        );
-    }
-    let mut drawn = region(
-        "hamlet",
-        Some("south"),
-        vec![[20.0, 220.0], [40.0, 220.0], [40.0, 240.0], [20.0, 240.0]],
-    );
-    drawn["within"] = json!("south");
-    let content = moor(json!([drawn])).named("moor").load();
-    assert_eq!(
-        named(&content, 30.0, 230.0),
-        trail(&["Moor", "South", "Hamlet"]),
-        "the region a designer drew stays where they drew it"
-    );
-    assert_eq!(
-        named(&content, 128.0, 180.0),
-        trail(&["Moor", "South"]),
-        "and is not drawn again from the land"
-    );
-}
-
 #[test]
 fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
     let cases: [(&str, Value, &str); 5] = [

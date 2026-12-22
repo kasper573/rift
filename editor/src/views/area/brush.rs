@@ -224,11 +224,11 @@ pub enum StrokeKind {
         terrain: TerrainId,
         mask: PaintMask,
     },
-    /// The paint laid by hand taken off, on every level finer than `below`, so the ground shows
-    /// what the land and the area's made terrains lay there.
+    /// The paint taken off that a brush of this size or a smaller one lays, so the ground shows
+    /// what coarser paint and the area's made terrains lay there: a brush never strips paint
+    /// coarser than its own, whose every pixel reaches far past the brush.
     Unpaint {
         mask: PaintMask,
-        below: u8,
     },
     /// A liquid flooded up to a level, shown before a body of it is laid.
     Flood {
@@ -424,7 +424,7 @@ impl Stroke {
         let Dab { brush, at, .. } = *dab;
         let levels = match (&dab.fill, self.what) {
             (Some(_), _) => 0..1,
-            (None, StrokeKind::Unpaint { below, .. }) => 0..below.max(1),
+            (None, StrokeKind::Unpaint { .. }) => 0..brush.level() + 1,
             (None, _) => brush.level()..brush.level() + 1,
         };
         let mut read = true;
@@ -547,10 +547,10 @@ impl Laid {
                     None => paint(painted, brush, Some(index), at, takes),
                 }
             }
-            StrokeKind::Unpaint { mask, below } => {
+            StrokeKind::Unpaint { mask } => {
                 let (heights, liquid) = (&self.heights, &self.liquid);
                 let painted = Arc::make_mut(&mut self.paint);
-                for level in 0..below.min(painted.top() + 1) {
+                for level in 0..=brush.level().min(painted.top()) {
                     paint_on(painted, brush, level, None, at, |column, row| {
                         masked(mask, heights, liquid, column, row)
                     });

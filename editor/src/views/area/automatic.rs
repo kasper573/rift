@@ -11,25 +11,20 @@ use engine::systems::area::prop::StrewOf;
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::{AreaModule, Strewn};
 use engine::systems::build::{Alongside, Climb, WallRun};
-use engine::systems::region::RegionDef;
-use engine::systems::region::naming::NAMED_FOLDER;
 use engine::systems::way::Way;
 use ui::egui::{self, Color32, Pos2, RichText, Stroke, Ui};
 use ui::menu;
 
 use super::draw::{self, DrawnChange};
-use super::nodes::{self, label_of};
 use super::{AreaFrame, AreaOverlay, AreaSnapshot};
 use crate::app::Editor;
 use crate::tabs::file_title;
 
-/// Something the engine worked out, found on the stage.
+/// A piece a module or the ground worked out, found on the stage, and what did.
 #[derive(Clone)]
-pub enum Worked {
-    /// A piece a module or the ground worked out, and what did.
-    Piece { laid: LaidAutomatic, by: WorkedBy },
-    /// A region named from the land, by the pointer of its node.
-    Named(String),
+pub struct Worked {
+    pub laid: LaidAutomatic,
+    pub by: WorkedBy,
 }
 
 /// What worked a piece out.
@@ -51,21 +46,8 @@ pub enum TakeOver {
     RemoveHere,
 }
 
-/// Everything the engine worked out lying within `rect` of the snapshot's picture: the pieces
-/// its modules and its ground worked out, then the regions named from its land.
-pub fn worked_within(snapshot: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
-    let mut found = pieces_within(snapshot, rect);
-    found.extend(
-        named_within(snapshot, rect)
-            .into_iter()
-            .map(|(node, _)| Worked::Named(node)),
-    );
-    found
-}
-
 /// Takes `worked` over as `how` says, as one step: whether the game took it. Something a
-/// blueprint brings is taken over only in the blueprint, and a region named from the land that
-/// has no key is left out only by taking it over.
+/// blueprint brings is taken over only in the blueprint.
 pub fn take_over(
     editor: &mut Editor,
     snapshot: &AreaSnapshot,
@@ -96,23 +78,12 @@ pub struct WorkedMenu {
 /// Draws what the engine worked out within the frame's view dotted, with what the pointer is
 /// over named, and says which is which. A click takes one over only while `selecting`.
 pub(super) fn overlay(painter: &egui::Painter, frame: &AreaFrame, selecting: bool) {
-    let seen = frame.drawn_ground();
     let stroke = Stroke::new(1.5, AUTOMATIC_INK);
-    for found in pieces_within(frame, told_ground(frame)) {
-        let Worked::Piece { laid, .. } = &found else {
-            continue;
-        };
-        draw_piece(painter, frame, laid, stroke);
-    }
-    for (_, region) in named_within(frame, seen) {
-        let mut border = frame.canvas.polyline(&region.border);
-        border.extend(border.first().copied());
-        ui::paint::dotted_line(painter, &border, stroke);
+    for found in worked_within(frame, told_ground(frame)) {
+        draw_piece(painter, frame, &found.laid, stroke);
     }
     if let Some(found) = frame.pointer.and_then(|at| under(frame, at)) {
-        if let Worked::Piece { laid, .. } = &found {
-            draw_piece(painter, frame, laid, Stroke::new(2.5, AUTOMATIC_INK));
-        }
+        draw_piece(painter, frame, &found.laid, Stroke::new(2.5, AUTOMATIC_INK));
         if let Some(at) = frame.pointer {
             let said = said(frame, &found);
             frame.labels.chip(
@@ -139,29 +110,14 @@ pub(super) fn under(frame: &AreaFrame, screen: Pos2) -> Option<Worked> {
     let ground = frame.canvas.to_ground(screen)?;
     let reach = f64::from((PICK_REACH + PROP_RING) / frame.canvas.scale().max(f32::EPSILON));
     let near = Rect::new(ground, Default::default()).inflate(reach, reach);
-    let piece = pieces_within(frame, near)
+    worked_within(frame, near)
         .into_iter()
         .filter_map(|found| {
-            let Worked::Piece { laid, .. } = &found else {
-                return None;
-            };
-            let off = off_by(&frame.canvas.polyline(&laid.line), screen);
+            let off = off_by(&frame.canvas.polyline(&found.laid.line), screen);
             (off <= PICK_REACH).then_some((off, found))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
-        .map(|(_, found)| found);
-    piece.or_else(|| {
-        named_within(frame, near)
-            .into_iter()
-            .filter_map(|(node, region)| {
-                let mut border = frame.canvas.polyline(&region.border);
-                border.extend(border.first().copied());
-                let off = off_by(&border, screen);
-                (off <= PICK_REACH).then_some((off, node))
-            })
-            .min_by(|a, b| a.0.total_cmp(&b.0))
-            .map(|(_, node)| Worked::Named(node))
-    })
+        .map(|(_, found)| found)
 }
 
 /// Opens the menu of what worked out lies under the click, where the view shows the Automatic
@@ -304,19 +260,19 @@ fn off_by(points: &[Pos2], screen: Pos2) -> f32 {
     }
 }
 
-/// Every piece worked out lying within `rect`: what the scene's modules laid, the props its
-/// strewn patches strew, and those the ground grows.
-fn pieces_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
+/// Everything the engine worked out lying within `rect` of the snapshot's picture: what the
+/// scene's modules laid, the props its strewn patches strew, and those the ground grows.
+pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
     let area = frame.area();
     let mut found: Vec<Worked> = (area.automatic.iter())
         .filter(|(_, laid)| laid.line.iter().any(|at| rect.contains(*at)))
-        .map(|(module, laid)| Worked::Piece {
+        .map(|(module, laid)| Worked {
             laid: laid.clone(),
             by: WorkedBy::Module(*module as usize),
         })
         .collect();
     found.extend(
-        (area.strewn_by_module_within(rect).into_iter()).map(|(module, placed)| Worked::Piece {
+        (area.strewn_by_module_within(rect).into_iter()).map(|(module, placed)| Worked {
             laid: LaidAutomatic::prop(placed),
             by: WorkedBy::Module(module as usize),
         }),
@@ -327,7 +283,7 @@ fn pieces_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
                 continue;
             }
             let terrain = area.stands.grown()[grown.stand].slot;
-            found.push(Worked::Piece {
+            found.push(Worked {
                 laid: LaidAutomatic {
                     piece: AutomaticPiece::Stand,
                     ..LaidAutomatic::prop(grown.placed.clone())
@@ -339,53 +295,10 @@ fn pieces_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
     found
 }
 
-/// The regions named from the land whose borders reach into `rect`, each by the pointer of its
-/// node.
-fn named_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<(String, &RegionDef)> {
-    let Some(folder) = named_folder(frame) else {
-        return Vec::new();
-    };
-    let inside = format!("{folder}/children/");
-    frame
-        .picture
-        .placed
-        .iter()
-        .filter(|placed| placed.chain.is_empty() && placed.origin.starts_with(&inside))
-        .filter_map(|placed| match &placed.module {
-            AreaModule::Region(region)
-                if Rect::from_points(region.border.iter().copied()).intersects(&rect) =>
-            {
-                Some((placed.origin.clone(), region))
-            }
-            _ => None,
-        })
-        .collect()
-}
-
-/// The pointer of the folder the regions named from the land are drawn into.
-fn named_folder(frame: &AreaSnapshot) -> Option<String> {
-    frame
-        .nodes()
-        .iter()
-        .position(|node| nodes::is_folder(node) && label_of(node) == Some(NAMED_FOLDER))
-        .map(|index| format!("/{index}"))
-}
-
 /// What the menu and the pointer's label call `worked`: what it is, and what worked it out.
 fn said(frame: &AreaSnapshot, worked: &Worked) -> String {
     let content = &frame.content;
-    let (laid, by) = match worked {
-        Worked::Named(node) => {
-            let name = match frame.module(node) {
-                Some(AreaModule::Region(RegionDef {
-                    name: Some(name), ..
-                })) => name.as_str(),
-                _ => "A region",
-            };
-            return format!("{name} · named from the land");
-        }
-        Worked::Piece { laid, by } => (laid, by),
-    };
+    let Worked { laid, by } = worked;
     let what = match (&laid.prop, laid.piece) {
         (Some(placed), _) => file_title(placed.prop.path(content)).to_owned(),
         (None, AutomaticPiece::Wall) => "Wall along the low side".to_owned(),
@@ -431,11 +344,7 @@ fn said(frame: &AreaSnapshot, worked: &Worked) -> String {
 /// The module that worked `worked` out, with the pointer of the node that is or brings it: a
 /// strew a building is dressed with is brought by its building.
 fn source(frame: &AreaSnapshot, worked: &Worked) -> Option<(usize, String)> {
-    let Worked::Piece {
-        by: WorkedBy::Module(module),
-        ..
-    } = worked
-    else {
+    let WorkedBy::Module(module) = &worked.by else {
         return None;
     };
     let placed = frame.picture.placed.get(*module)?;
@@ -454,9 +363,7 @@ fn through_blueprint(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
 /// The skip that leaves `laid` out, and the node it is written in with that node's module as it
 /// stands with the skip: none for something a blueprint brings, or the ground grows.
 fn skipped(frame: &AreaSnapshot, worked: &Worked) -> Option<DrawnChange> {
-    let Worked::Piece { laid, by } = worked else {
-        return None;
-    };
+    let Worked { laid, by } = worked;
     let skip = Skip {
         at: laid.middle(),
         piece: laid.piece,
@@ -473,34 +380,13 @@ fn skipped(frame: &AreaSnapshot, worked: &Worked) -> Option<DrawnChange> {
 
 /// What leaving `worked` out where it stands changes: none where it can't be.
 fn removed(frame: &AreaSnapshot, worked: &Worked) -> Option<Vec<DrawnChange>> {
-    match worked {
-        Worked::Named(node) => {
-            let Some(AreaModule::Region(region)) = frame.module(node) else {
-                return None;
-            };
-            let key = region.key.clone()?;
-            Some(vec![
-                DrawnChange::Remove(node.clone()),
-                DrawnChange::Unname(key),
-            ])
-        }
-        Worked::Piece { .. } => Some(vec![skipped(frame, worked)?]),
-    }
+    Some(vec![skipped(frame, worked)?])
 }
 
 /// What taking `worked` over as an ordinary node changes: the node it becomes beside what
 /// leaves it out. None where it can't be.
 fn detached(frame: &AreaSnapshot, worked: &Worked) -> Option<Vec<DrawnChange>> {
-    let Worked::Piece { laid, .. } = worked else {
-        let Worked::Named(node) = worked else {
-            return None;
-        };
-        let region = frame.module(node)?.clone();
-        return Some(vec![
-            DrawnChange::Remove(node.clone()),
-            DrawnChange::Add(region),
-        ]);
-    };
+    let laid = &worked.laid;
     let content = &frame.content;
     let module = match laid.piece {
         AutomaticPiece::Prop | AutomaticPiece::Stand => AreaModule::Prop(laid.prop.clone()?),
@@ -542,23 +428,13 @@ fn detached(frame: &AreaSnapshot, worked: &Worked) -> Option<Vec<DrawnChange>> {
 }
 
 /// The file that worked `worked` out, to open: the kind of the module, the strew a patch or a
-/// dressing strews, the terrain that grows it, or the land's names.
+/// dressing strews, or the terrain that grows it.
 fn file_of(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
     let content = &frame.content;
-    let path = match worked {
-        Worked::Named(_) => {
-            let names = frame.area_id()?.get(content).names?;
-            names.path(content)
-        }
-        Worked::Piece {
-            by: WorkedBy::Ground(terrain),
-            ..
-        } => frame.area().terrains.get(*terrain)?.path(content),
-        Worked::Piece {
-            by: WorkedBy::Module(module),
-            ..
-        } => {
-            let placed = frame.picture.placed.get(*module)?;
+    let path = match worked.by {
+        WorkedBy::Ground(terrain) => frame.area().terrains.get(terrain)?.path(content),
+        WorkedBy::Module(module) => {
+            let placed = frame.picture.placed.get(module)?;
             match &placed.module {
                 AreaModule::Way(way) => way.way.path(content),
                 AreaModule::Floor(floor) => floor.floor.path(content),

@@ -8,10 +8,9 @@ use engine::core::babble::BABBLE_LETTERS;
 use engine::core::babble::{Semitones, Speech, SpeechGaps, VoiceShift};
 use engine::core::content::{
     CONFIG_FILE, Content, ContentFile, ContentFolder, ContentId, ContentRegistry, FileHash,
-    FileShape, FileVersion, FolderEntry, FolderReader, LoadReport, MemoryFolder, PartSpec,
-    SETTINGS_FILE, content_path, name_of, table_of, version,
+    FileShape, FileVersion, FolderEntry, LoadReport, MemoryFolder, PartSpec, SETTINGS_FILE,
+    content_path, name_of, table_of, version,
 };
-use engine::core::ground::Air;
 use engine::core::ground::{
     GroundGrid, GroundSize, GroundValue, Heightfield, LiquidSurface, MIN_SIDE, PaintMap, Relief,
     SAMPLES_PER_METER,
@@ -35,18 +34,15 @@ use engine::core::vfx::{
 };
 use engine::systems::actor::Action;
 use engine::systems::area;
-use engine::systems::area::landform;
+use engine::systems::area::ClimateDef;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
-use engine::systems::area::{AreaDef, ClimateDef};
 use engine::systems::item;
 use engine::systems::liquid::LIQUID;
-use engine::systems::region::naming;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
-use crate::art::{glb, library_glb, pixels_png, png, rig, rig_glb, skin_glb, wav, wav_of};
-use crate::landscape::{Material, ground_picture};
+use crate::art::{glb, library_glb, png, rig, rig_glb, skin_glb, wav, wav_of};
 
 /// A game folder held in memory, of only the files a test declares, loaded by the engine's own
 /// loader against every type a game is made of. A file the test leaves out is simply absent, so a
@@ -988,120 +984,6 @@ impl Game {
         self.row("population", name, fields)
     }
 
-    /// Declares an area `size` across whose climate's air is `air`, and the land `name` over it, of
-    /// `design`, as [`Self::land`] declares it, and generates the land over the area as
-    /// `rift generate` does.
-    pub fn landscape(self, name: &str, size: GroundSize, air: Air, design: Value) -> Game {
-        let relief = Relief {
-            lowest: Meters(LANDSCAPE_LOWEST),
-            highest: Meters(LANDSCAPE_HIGHEST),
-            detail: LANDSCAPE_DETAIL,
-            roughness: 0,
-        };
-        let climate = ClimateDef {
-            air: Some(air),
-            ..ClimateDef::default()
-        };
-        self.area_row(name, size, json!([]))
-            .climate(name, json!(climate))
-            .edit("area", name, |row| {
-                row["relief"] = json!(relief);
-                let listed = row["terrains"]
-                    .as_array_mut()
-                    .expect("an area lists its terrains");
-                for material in [Material::Gravel, Material::Sand] {
-                    listed.push(json!(path("terrain", &landscape_terrain(material))));
-                }
-                row["made_terrains"] = landscape_beds();
-            })
-            .land(name, design)
-            .generated(name)
-    }
-
-    /// Declares the land recipe `name`, of `design`, and has the area `name` name it: the fields
-    /// of a land file with the seed the area generates it from, 1 without, and, where the design
-    /// gives none, the rules of where each of its grounds lies. Each of the grounds is a terrain of its own under a picture of its own, and the pond
-    /// is its every liquid.
-    pub fn land(self, name: &str, design: Value) -> Game {
-        let game = Material::VARIANTS
-            .iter()
-            .fold(self.pond(), |game, &material| {
-                let terrain = landscape_terrain(material);
-                let (pixels, tile) = ground_picture(material, LANDSCAPE_PICTURE);
-                let picture = format!("pictures/{terrain}.png");
-                game.asset(&picture, pixels_png(LANDSCAPE_PICTURE, &pixels))
-                    .row(
-                        "terrain",
-                        &terrain,
-                        json!({
-                            "name": terrain,
-                            "color": [255, 255, 255, 255],
-                            "picture": { "image": picture, "tile": tile },
-                            "surface": path("surface", TURF),
-                            "walk": "walkable",
-                        }),
-                    )
-            });
-        let mut land = design;
-        let seed = land
-            .as_object_mut()
-            .and_then(|land| land.remove("seed"))
-            .unwrap_or(json!(1));
-        if land.get("grounds").is_none() {
-            land["grounds"] = landscape_grounds();
-        }
-        game.row("land", name, land).edit("area", name, |area| {
-            area["land"] = json!({ "recipe": path("land", name), "seed": seed });
-        })
-    }
-
-    /// Declares the land names `name`, of `fields`, and has the area `name` name them.
-    pub fn land_names(self, name: &str, fields: Value) -> Game {
-        self.row("land_names", name, fields)
-            .edit("area", name, |area| {
-                area["names"] = json!(path("land_names", name));
-            })
-    }
-
-    /// Names the land of the area `name` as the file it names lays it out, as `rift regions`
-    /// does.
-    pub fn named(mut self, name: &str) -> Game {
-        let reader = FolderReader::new(self.registry(), Arc::new(self.folder()));
-        let area_path = path("area", name);
-        let mut area: AreaDef = reader
-            .read(&area_path)
-            .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
-        naming::name_named(&reader, &mut area).unwrap_or_else(|why| panic!("{area_path}: {why}"));
-        let written = reader
-            .write(&area_path, &area)
-            .unwrap_or_else(|error| panic!("{area_path} does not write: {error}"));
-        for (file, bytes) in written.files {
-            self.put(&file, bytes);
-        }
-        self
-    }
-
-    /// Generates over the area `name` the land it names, as `rift generate` does.
-    pub fn generated(mut self, name: &str) -> Game {
-        let reader = FolderReader::new(self.registry(), Arc::new(self.folder()));
-        let area_path = path("area", name);
-        let mut area: AreaDef = reader
-            .read(&area_path)
-            .unwrap_or_else(|errors| panic!("{area_path} does not read: {errors:?}"));
-        landform::generate_named(&reader, &mut area)
-            .unwrap_or_else(|refused| panic!("{area_path}: {}", refused.why));
-        let written = reader
-            .write(&area_path, &area)
-            .unwrap_or_else(|error| panic!("{area_path} does not write: {error}"));
-        for (file, bytes) in written.files {
-            self.put(&file, bytes);
-        }
-        for file in written.removed {
-            self.files.remove(&file);
-        }
-        self
-    }
-
     /// Raises the ground of the area `area` to `heights`, which span the heights every declared
     /// area's ground does.
     pub fn ground(self, area: &str, heights: &Heightfield) -> Game {
@@ -1533,48 +1415,3 @@ pub fn look() -> Look {
         presence_fades: Seconds(0.0),
     }
 }
-
-/// The terrain of an area made from a landscape that lies where its ground is `material`.
-fn landscape_terrain(material: Material) -> String {
-    let name: &'static str = material.into();
-    format!("ground_{name}")
-}
-
-/// Where each ground of a landscape lies, as land shaped by weather lays it: sand and gravel
-/// under its liquids, bare rock on cliffs, glacier ice where it lies coldest and
-/// gentle enough to hold it, snow where it lies cold and gentle enough, scree under the cliffs and
-/// where it lies too cold for anything to grow, dirt where it lies dry or barely warm enough, and
-/// grass everywhere else.
-fn landscape_grounds() -> Value {
-    let terrain = |material: Material| path("terrain", &landscape_terrain(material));
-    json!([
-        { "terrain": terrain(Material::Gravel), "under_liquid": true, "slope": { "from": 6.0 } },
-        { "terrain": terrain(Material::Sand), "under_liquid": true },
-        { "terrain": terrain(Material::Rock), "slope": { "from": 40.0 } },
-        { "terrain": terrain(Material::Ice), "warmth": { "to": -10.0 }, "slope": { "to": 30.0 } },
-        { "terrain": terrain(Material::Snow), "warmth": { "to": -2.0 }, "slope": { "to": 36.0 } },
-        { "terrain": terrain(Material::Gravel), "slope": { "from": 30.0 } },
-        { "terrain": terrain(Material::Gravel), "warmth": { "to": -1.0 } },
-        { "terrain": terrain(Material::Dirt), "warmth": { "to": 3.0 } },
-        { "terrain": terrain(Material::Dirt), "wetness": { "to": 0.12 } },
-        { "terrain": terrain(Material::Grass) },
-    ])
-}
-
-/// What a landscape's ground lies under at its liquids, at the ground's own scale finer than its
-/// land's samples: gravel and sand under the liquid, and sand along it.
-fn landscape_beds() -> Value {
-    let terrain = |material: Material| path("terrain", &landscape_terrain(material));
-    json!([
-        { "terrain": terrain(Material::Gravel), "under_liquid": true, "slope": { "from": 6.0 } },
-        { "terrain": terrain(Material::Sand), "under_liquid": true },
-        { "terrain": terrain(Material::Sand), "shore": 20.0, "slope": { "to": 14.0 } },
-    ])
-}
-
-/// How low and high a landscape's area lies, how rugged it is made below its land's samples, and
-/// how many pixels across each of its terrains' pictures is.
-const LANDSCAPE_LOWEST: f64 = -3000.0;
-const LANDSCAPE_HIGHEST: f64 = 6000.0;
-const LANDSCAPE_DETAIL: u16 = 300;
-const LANDSCAPE_PICTURE: u32 = 512;

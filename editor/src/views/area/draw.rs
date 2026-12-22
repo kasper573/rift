@@ -12,7 +12,6 @@ use engine::core::units::{Degrees, Meters, Storey};
 use engine::systems::area::automatic::Skip;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{Area, AreaModule, ClimateId, LightingId};
-use engine::systems::region::RegionKey;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::theme;
@@ -126,8 +125,6 @@ pub enum DrawnChange {
     Lighting(LightingId),
     /// A place the area's ground leaves out a prop it grows.
     LeaveOut(Skip),
-    /// A region named from the area's land, by its key, that the land is no longer named with.
-    Unname(RegionKey),
 }
 
 /// What a kind lays a gesture on: the game, the area as it stands, the modules of the scene
@@ -409,10 +406,6 @@ pub fn lay(
     kind: &Kind,
     gesture: &Gesture,
 ) {
-    if let Some(action) = kind.action(gesture) {
-        super::land::act(editor, view_key, action);
-        return;
-    }
     let scene = nodes::modules(frame.doc.bundle().nodes());
     let mut view = editor.views.area.views.get_mut(view_key);
     let (turn, inside) = view.as_ref().map_or((Degrees::default(), None), |view| {
@@ -468,10 +461,9 @@ pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label
     let mut scene_changes = Vec::new();
     for change in changes {
         match change {
-            DrawnChange::Climate(_)
-            | DrawnChange::Lighting(_)
-            | DrawnChange::LeaveOut(_)
-            | DrawnChange::Unname(_) => area_changes.push(change),
+            DrawnChange::Climate(_) | DrawnChange::Lighting(_) | DrawnChange::LeaveOut(_) => {
+                area_changes.push(change)
+            }
             other => scene_changes.push(other),
         }
     }
@@ -491,8 +483,7 @@ pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label
                     DrawnChange::Remove(pointer) => removed.push(pointer),
                     DrawnChange::Climate(_)
                     | DrawnChange::Lighting(_)
-                    | DrawnChange::LeaveOut(_)
-                    | DrawnChange::Unname(_) => {}
+                    | DrawnChange::LeaveOut(_) => {}
                 }
             }
             nodes::label_placements(scene.nodes(), &folder, &mut new, &reader);
@@ -515,7 +506,6 @@ pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label
                 DrawnChange::Climate(climate) => area.climate = climate,
                 DrawnChange::Lighting(lighting) => area.lighting = lighting,
                 DrawnChange::LeaveOut(skip) => area.skips.push(skip),
-                DrawnChange::Unname(key) => area.unnamed.push(key),
                 _ => {}
             }
         }
@@ -578,9 +568,6 @@ pub fn would_lay(
 ) -> Option<Result<Vec<DrawnChange>, Refused>> {
     let (kind, gesture) = pending(editor, view_key, frame)?;
     let gesture = gesture?;
-    if kind.action(&gesture).is_some() {
-        return None;
-    }
     let view = editor.views.area.view(view_key);
     let scene = nodes::modules(frame.doc.bundle().nodes());
     let hollow = fills(&kind, &gesture).and_then(|at| {
@@ -628,9 +615,6 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
     };
     let canvas = &frame.canvas;
     let ink = kind.ink();
-    if let Kind::Land(recipe) = &kind {
-        super::land::kept_overlay(painter, frame, *recipe, ink);
-    }
     let at = canvas.to_screen(pointer);
     let tip_at = at + Vec2::new(14.0, -10.0);
     if !drawing.points.is_empty() {
@@ -666,8 +650,7 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
                     }
                     DrawnChange::Climate(_)
                     | DrawnChange::Lighting(_)
-                    | DrawnChange::LeaveOut(_)
-                    | DrawnChange::Unname(_) => {}
+                    | DrawnChange::LeaveOut(_) => {}
                 }
             }
             frame.labels.chip(tip_at, tip, ink);

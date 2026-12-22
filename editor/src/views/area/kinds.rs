@@ -6,7 +6,6 @@
 use engine::core::content::{Content, ContentFile, FolderReader, name_of, table_of};
 use engine::core::script::ScriptDef;
 use engine::systems::area::blueprint::BlueprintId;
-use engine::systems::area::landform::LandDef;
 use engine::systems::area::prop::{PropDef, PropId, PropStance, StrewDef, StrewId, StrewOf};
 use engine::systems::area::{
     AreaModule, BlueprintDef, ClimateDef, ClimateId, LightingDef, LightingId, SoundscapeDef,
@@ -19,7 +18,6 @@ use engine::systems::build::{
 use engine::systems::liquid::{LiquidDef, LiquidId, LiquidLaid};
 use engine::systems::npc::{NpcDef, NpcId};
 use engine::systems::population::{Lives, LivesOn, PopulationDef, PopulationId};
-use engine::systems::region::naming::{LandNamesDef, LandNamesId, NamedLand};
 use engine::systems::way::{WayDef, WayId};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, IntoStaticStr, VariantArray};
@@ -28,7 +26,6 @@ use ui::egui::Color32;
 use super::draw::{
     Amount, DrawCx, DrawShape, Drawing, Drawn, DrawnChange, Gesture, Refused, loaded,
 };
-use super::land::LandAction;
 use super::lay;
 use crate::keymap::EditorKey;
 
@@ -227,7 +224,7 @@ impl Shelf {
     /// The content types whose files are cards of the shelf, in the order it lists them.
     pub fn tables(self) -> &'static [&'static str] {
         match self {
-            Shelf::Land => &[TerrainDef::TABLE, LandDef::TABLE],
+            Shelf::Land => &[TerrainDef::TABLE],
             Shelf::Liquid => &[LiquidDef::TABLE],
             Shelf::Ways => &[WayDef::TABLE],
             Shelf::Build => &[
@@ -240,7 +237,7 @@ impl Shelf {
             Shelf::Things => &[PropDef::TABLE, StrewDef::TABLE, BlueprintDef::TABLE],
             Shelf::Life => &[PopulationDef::TABLE, NpcDef::TABLE],
             Shelf::Air => &[ClimateDef::TABLE, LightingDef::TABLE, SoundscapeDef::TABLE],
-            Shelf::Places => &[LandNamesDef::TABLE, ScriptDef::TABLE],
+            Shelf::Places => &[ScriptDef::TABLE],
         }
     }
 
@@ -254,29 +251,16 @@ impl Shelf {
     /// What its kinds are, in the line an empty shelf says.
     pub fn says(self) -> &'static str {
         match self {
-            Shelf::Land => {
-                "Brushes that shape the ground, terrains to paint it, and land recipes to generate it from."
-            }
+            Shelf::Land => "Brushes that shape the ground, and terrains to paint it.",
             Shelf::Liquid => "Liquids: a click fills a hollow, a drag draws a path.",
             Shelf::Ways => "Ways: roads, lanes and paths, drawn as lines.",
             Shelf::Build => "Building styles, walls, floors, roofs, climbs, doors and windows.",
             Shelf::Things => "Props, strews of them, and blueprints.",
             Shelf::Life => "Populations of monsters, wildlife and resources, and townsfolk.",
             Shelf::Air => "Climates, lightings, soundscapes, fog and bare lights.",
-            Shelf::Places => {
-                "Regions, the names of the land, places of character select, objects and \
-                 area-wide scripts."
-            }
+            Shelf::Places => "Regions, places of character select, objects and area-wide scripts.",
         }
     }
-}
-
-/// How many regions `regions` and the regions within them are.
-fn regions_in(regions: &[NamedLand]) -> usize {
-    regions
-        .iter()
-        .map(|region| 1 + regions_in(&region.regions))
-        .sum()
 }
 
 /// An armed kind as the game at hand reads it: what lays a gesture.
@@ -290,8 +274,6 @@ pub enum Kind {
     Strew(StrewId),
     Brush(GroundBrush),
     Terrain(TerrainId),
-    Land(engine::systems::area::landform::LandId),
-    Names(LandNamesId),
     Liquid(LiquidId),
     Way(WayId),
     Wall(WallId),
@@ -355,8 +337,6 @@ impl Kind {
             NpcDef::TABLE => Kind::Resident(id(reader, path)?),
             StrewDef::TABLE => Kind::Strew(id(reader, path)?),
             TerrainDef::TABLE => Kind::Terrain(id(reader, path)?),
-            LandDef::TABLE => Kind::Land(id(reader, path)?),
-            LandNamesDef::TABLE => Kind::Names(id(reader, path)?),
             LiquidDef::TABLE => Kind::Liquid(id(reader, path)?),
             WayDef::TABLE => Kind::Way(id(reader, path)?),
             WallDef::TABLE => Kind::Wall(id(reader, path)?),
@@ -382,8 +362,6 @@ impl Kind {
             Kind::Resident(id) => named(reader.path_of(id)),
             Kind::Strew(id) => named(reader.path_of(id)),
             Kind::Terrain(id) => named(reader.path_of(id)),
-            Kind::Land(id) => named(reader.path_of(id)),
-            Kind::Names(id) => named(reader.path_of(id)),
             Kind::Liquid(id) => named(reader.path_of(id)),
             Kind::Way(id) => named(reader.path_of(id)),
             Kind::Wall(id) => named(reader.path_of(id)),
@@ -551,19 +529,6 @@ impl Kind {
                 brings
                     .push("Keeps out of safe regions, and of houses it wasn't laid in".to_owned());
             }
-            Kind::Land(land) => {
-                let Some(def) = loaded(content, reader, land) else {
-                    return brings;
-                };
-                brings.push("The ground, its terrains and its liquids".to_owned());
-                if !def.populations.is_empty() {
-                    brings.push(format!(
-                        "{} population{} over the whole area",
-                        def.populations.len(),
-                        ui::words::plural(def.populations.len())
-                    ));
-                }
-            }
             Kind::Terrain(terrain) => {
                 if let Some(def) = loaded(content, reader, terrain) {
                     brings.push(format!("The footing and the sound of {}", def.name));
@@ -572,18 +537,6 @@ impl Kind {
             }
             Kind::Soundscape(_) => {
                 brings.push("A drag lays a region that carries it".to_owned());
-            }
-            Kind::Names(names) => {
-                if let Some(def) = loaded(content, reader, names) {
-                    let count = regions_in(&def.regions);
-                    brings.push(format!(
-                        "{count} region{} drawn from the land as it lies",
-                        ui::words::plural(count)
-                    ));
-                    brings.push(
-                        "Borders that settle in seas, along rivers and over ridges".to_owned(),
-                    );
-                }
             }
             Kind::Blueprint(_)
             | Kind::Resident(_)
@@ -622,11 +575,7 @@ impl Kind {
             Kind::Population(_) => Click::Lays(DrawShape::Spot),
             Kind::Soundscape(_) if whole => Click::Lays(DrawShape::Patch),
             Kind::Soundscape(_) => Click::Points(DrawShape::Patch),
-            Kind::Climate(_)
-            | Kind::Lighting(_)
-            | Kind::Script(_)
-            | Kind::Land(_)
-            | Kind::Names(_) => Click::Lays(DrawShape::Spot),
+            Kind::Climate(_) | Kind::Lighting(_) | Kind::Script(_) => Click::Lays(DrawShape::Spot),
             Kind::Plain(PlainKind::Region | PlainKind::Fog) => Click::Points(DrawShape::Patch),
             Kind::Plain(PlainKind::Spawner) => Click::Nothing,
             Kind::Plain(_) => Click::Lays(DrawShape::Spot),
@@ -652,22 +601,10 @@ impl Kind {
             }
             Kind::Brush(_)
             | Kind::Terrain(_)
-            | Kind::Land(_)
-            | Kind::Names(_)
             | Kind::Climate(_)
             | Kind::Lighting(_)
             | Kind::Script(_)
             | Kind::Plain(PlainKind::Light) => Drag::Nothing,
-        }
-    }
-
-    /// What a gesture of it does that is no change drawn on the stage: generating the land a
-    /// recipe makes, naming the land as a file of names lays it out.
-    pub fn action(&self, gesture: &Gesture) -> Option<LandAction> {
-        match self {
-            Kind::Land(land) if !gesture.take_away => Some(LandAction::Generate(*land)),
-            Kind::Names(names) if !gesture.take_away => Some(LandAction::Name(*names)),
-            _ => None,
         }
     }
 
@@ -711,8 +648,6 @@ impl Kind {
                 (Click::Lays(_), Kind::Climate(_) | Kind::Lighting(_)) => {
                     Some("click sets it for the area")
                 }
-                (Click::Lays(_), Kind::Land(_)) => Some("click generates the land"),
-                (Click::Lays(_), Kind::Names(_)) => Some("click draws the regions it names"),
                 (Click::Lays(_), Kind::Script(_)) => Some("click runs it area-wide"),
                 (Click::Lays(_), Kind::Population(_)) => Some("click lays a lair"),
                 (Click::Lays(_), Kind::Climb(_)) => Some("click on a wall stands a ladder"),
@@ -770,9 +705,7 @@ impl Drawn for Kind {
             | Kind::Resident(_)
             | Kind::Climate(_)
             | Kind::Lighting(_)
-            | Kind::Script(_)
-            | Kind::Land(_)
-            | Kind::Names(_) => &[Spot],
+            | Kind::Script(_) => &[Spot],
             Kind::Strew(_) | Kind::Liquid(_) => &[Patch, Line],
             Kind::Brush(_) | Kind::Terrain(_) | Kind::Way(_) | Kind::Climb(_) => &[Line],
             Kind::Wall(_) => &[Line, Patch],
@@ -803,7 +736,7 @@ impl Drawn for Kind {
             Kind::Lighting(lighting) => Ok(vec![DrawnChange::Lighting(lighting)]),
             Kind::Script(script) => lay::script(script, cx),
             Kind::Plain(plain) => lay::plain(plain, gesture, cx),
-            Kind::Brush(_) | Kind::Terrain(_) | Kind::Land(_) | Kind::Names(_) => Ok(Vec::new()),
+            Kind::Brush(_) | Kind::Terrain(_) => Ok(Vec::new()),
         }
     }
 

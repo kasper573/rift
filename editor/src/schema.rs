@@ -597,14 +597,6 @@ pub fn properties(schema: &Value) -> Vec<(&String, &Value)> {
         .unwrap_or_default()
 }
 
-pub(crate) fn number_paths(root: &Value) -> Vec<Vec<String>> {
-    let mut out = Vec::new();
-    number_paths_in(root, root, &mut Vec::new(), &mut out, 0);
-    out.sort();
-    out.dedup();
-    out
-}
-
 pub fn required(schema: &Value) -> Vec<&str> {
     schema
         .get("required")
@@ -652,11 +644,6 @@ fn is_var_fill(schema: &Value) -> bool {
 
 pub fn table_of(schema: &Value) -> Option<&str> {
     SchemaMark::Table.text_on(schema)
-}
-
-/// The table whose files a map's keys name, when they name files.
-pub(crate) fn key_table(map: &Value) -> Option<&str> {
-    map.get("propertyNames").and_then(table_of)
 }
 
 /// The kind of name a map's keys are, when they are names a skeleton lists.
@@ -1007,61 +994,6 @@ pub fn title(name: &str) -> String {
         }
     }
     out
-}
-
-const NUMBER_DEPTH: usize = 5;
-
-fn number_paths_in(
-    root: &Value,
-    schema: &Value,
-    path: &mut Vec<String>,
-    out: &mut Vec<Vec<String>>,
-    depth: usize,
-) {
-    if depth > NUMBER_DEPTH {
-        return;
-    }
-    let schema = resolve(root, schema);
-    if type_names(schema)
-        .iter()
-        .any(|name| matches!(*name, "number" | "integer"))
-    {
-        out.push(path.clone());
-        return;
-    }
-    if let Some(items) = schema.get("items") {
-        number_paths_in(root, items, path, out, depth + 1);
-    }
-    for (name, field) in properties(schema) {
-        if name == "modules" || name == "type" {
-            continue;
-        }
-        path.push(name.clone());
-        number_paths_in(root, field, path, out, depth + 1);
-        path.pop();
-    }
-    for variant in ["oneOf", "anyOf"]
-        .iter()
-        .filter_map(|key| schema.get(*key))
-        .filter_map(Value::as_array)
-        .flatten()
-    {
-        let variant = resolve(root, variant);
-        match tag_of(variant) {
-            Some((_, tag)) => {
-                path.push(tag);
-                number_paths_in(root, variant, path, out, depth + 1);
-                path.pop();
-            }
-            None => number_paths_in(root, variant, path, out, depth + 1),
-        }
-    }
-    if let Some(modules) = schema
-        .get("properties")
-        .and_then(|properties| properties.get("modules"))
-    {
-        number_paths_in(root, modules, path, out, depth + 1);
-    }
 }
 
 /// The schema of `T` as the game reads it, made once per type.

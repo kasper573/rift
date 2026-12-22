@@ -452,12 +452,8 @@ fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands()
         let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area is open");
         automatic::worked_within(&snapshot, whole)
             .into_iter()
-            .filter_map(|worked| match &worked {
-                Worked::Piece { laid, .. } if laid.piece == AutomaticPiece::Prop => {
-                    Some((laid.middle(), worked.clone()))
-                }
-                _ => None,
-            })
+            .filter(|worked| worked.laid.piece == AutomaticPiece::Prop)
+            .map(|worked| (worked.laid.middle(), worked))
             .collect()
     };
     let take = |editor: &mut Editor, worked: &Worked, how: TakeOver| {

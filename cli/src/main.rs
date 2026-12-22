@@ -6,13 +6,11 @@ mod dialogue;
 mod dump;
 mod fit;
 mod folder;
-mod generate;
 mod headless;
 mod loadtest;
 mod play;
 mod profile;
 mod records;
-mod regions;
 mod render;
 mod search;
 mod server;
@@ -95,24 +93,6 @@ enum Command {
         /// a tree's crown fits its trunk alone.
         #[arg(long)]
         tall: Option<f64>,
-    },
-    /// Generates over each AREA of GAME, named by its path in the game folder, the land it names:
-    /// writes the area's ground where the area says nothing finer, as its land recipe lays it out
-    /// from the area's seed.
-    Generate {
-        game: PathBuf,
-        #[arg(required = true)]
-        areas: Vec<String>,
-    },
-    /// Names the land of AREA of GAME, by its path in the game folder: draws its regions from
-    /// its land, as the file of land names it names lays them out, into its scene, replacing
-    /// the regions drawn before.
-    Regions {
-        game: PathBuf,
-        area: String,
-        /// Writes pictures of the regions drawn into this folder, to judge them by.
-        #[arg(long)]
-        stills: Option<PathBuf>,
     },
     /// Answers the probe's questions about GAME itself, one JSON line each from stdin to stdout, as
     /// a game client playing it would; a snapshot only a client answers.
@@ -317,8 +297,6 @@ fn main() {
             }
         }
         Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
-        Command::Generate { game, areas } => generate::run(&game, &areas),
-        Command::Regions { game, area, stills } => regions::run(&game, &area, stills.as_deref()),
         Command::Ask { game } => ask::run(&game),
         Command::Render(Render::Area {
             game,

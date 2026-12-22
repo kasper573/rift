@@ -21,7 +21,6 @@ pub mod stance;
 mod view_map;
 pub use view_map::ViewMap;
 pub mod vfx;
-pub mod world;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -70,7 +69,6 @@ pub struct EditorViews {
     /// The files the world reads its assets from, as they stood at the generation beside them.
     shared_files: Option<(u64, crate::project::ProjectFiles)>,
     pub area: area::AreaViews,
-    pub world: world::WorldView,
     pub script: script::ScriptViews,
     pub model: ViewMap<model::ModelView>,
     pub model_part: ViewMap<model_part::ModelPartView>,
@@ -334,7 +332,7 @@ impl UsedBySubject {
 
 fn used_by_subject(editor: &Editor) -> Option<UsedBySubject> {
     match crate::tabs::active_tab(editor)? {
-        EditorTab::World | EditorTab::Rows { .. } | EditorTab::Spreadsheet { .. } => None,
+        EditorTab::Rows { .. } | EditorTab::Spreadsheet { .. } => None,
         EditorTab::Asset { path } => Some(UsedBySubject::Asset { path }),
         tab => tab.row().map(|(_, key)| UsedBySubject::Row { key }),
     }

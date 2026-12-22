@@ -37,7 +37,6 @@ use crate::tabs::shown_path;
 use crate::templates::{self, GameTemplate};
 use crate::views::area::{placement, resize};
 use crate::views::script;
-use crate::views::world;
 use ui::input::InputField;
 
 pub fn show(editor: &mut Editor, ctx: &Context) {
@@ -653,9 +652,6 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
         }
         ModalDialog::Resize(dialog) => {
             resize::resize_dialog(editor, ctx, dialog).map(ModalDialog::Resize)
-        }
-        ModalDialog::Arrange(dialog) => {
-            world::arrange_dialog(editor, ctx, dialog).map(ModalDialog::Arrange)
         }
         ModalDialog::RenameNode(dialog) => {
             script::rename_node_dialog(editor, ctx, dialog).map(ModalDialog::RenameNode)

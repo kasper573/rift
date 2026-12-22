@@ -112,8 +112,6 @@ pub struct EditorSettings {
     pub binaries: Option<PathBuf>,
     /// By project folder, the kinds its hotbar holds.
     pub hotbars: BTreeMap<String, Hotbar>,
-    /// By area, how many seconds its land last took to generate.
-    pub generating_took: BTreeMap<String, f32>,
     pub cameras: BTreeMap<String, OrbitCamera>,
     pub listeners: BTreeMap<String, [f32; 2]>,
     pub views: BTreeMap<String, SpreadsheetView>,

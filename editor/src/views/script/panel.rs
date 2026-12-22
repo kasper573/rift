@@ -607,7 +607,6 @@ fn read_by_rows(content: &Content, may: &MayDo) -> Vec<(String, String)> {
         .map(|Warps(place)| place);
     if let Some(place) = warp {
         let area = place.area.path(content);
-        rows.push(("World map".to_owned(), format!("a route to {area}")));
         rows.push((
             "Area view".to_owned(),
             format!("{area} · arrival pin at {}", place_coords(place)),
@@ -627,10 +626,6 @@ fn read_by_rows(content: &Content, may: &MayDo) -> Vec<(String, String)> {
         rows.push((
             "Quest log".to_owned(),
             format!("given by and turned in at, for {}", quests.join(", ")),
-        ));
-        rows.push((
-            "World map".to_owned(),
-            "quest marks on this owner".to_owned(),
         ));
     }
     let items = unique(

@@ -6,14 +6,12 @@ use std::sync::Arc;
 
 use engine::core::content::{ContentFile, FolderReader, parent_of, table_of};
 use engine::core::script::ScriptDef;
-use engine::systems::area::landform::LandDef;
 use engine::systems::area::prop::{PropDef, StrewDef};
 use engine::systems::area::{BlueprintDef, ClimateDef, LightingDef, SoundscapeDef, TerrainDef};
 use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::population::PopulationDef;
-use engine::systems::region::naming::LandNamesDef;
 use engine::systems::way::WayDef;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -405,8 +403,6 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
             StrewDef::TABLE => content.by_path::<StrewDef>(path).is_some(),
             BlueprintDef::TABLE => content.by_path::<BlueprintDef>(path).is_some(),
             TerrainDef::TABLE => content.by_path::<TerrainDef>(path).is_some(),
-            LandDef::TABLE => content.by_path::<LandDef>(path).is_some(),
-            LandNamesDef::TABLE => content.by_path::<LandNamesDef>(path).is_some(),
             LiquidDef::TABLE => content.by_path::<LiquidDef>(path).is_some(),
             WayDef::TABLE => content.by_path::<WayDef>(path).is_some(),
             WallDef::TABLE => content.by_path::<WallDef>(path).is_some(),
@@ -433,8 +429,6 @@ fn paths_of<'r>(reader: &'r FolderReader, table: &str) -> &'r [String] {
         StrewDef::TABLE => reader.paths_of::<StrewDef>(),
         BlueprintDef::TABLE => reader.paths_of::<BlueprintDef>(),
         TerrainDef::TABLE => reader.paths_of::<TerrainDef>(),
-        LandDef::TABLE => reader.paths_of::<LandDef>(),
-        LandNamesDef::TABLE => reader.paths_of::<LandNamesDef>(),
         LiquidDef::TABLE => reader.paths_of::<LiquidDef>(),
         WayDef::TABLE => reader.paths_of::<WayDef>(),
         WallDef::TABLE => reader.paths_of::<WallDef>(),

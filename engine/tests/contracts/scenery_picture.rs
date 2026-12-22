@@ -14,10 +14,11 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::window::{ExitCondition, PrimaryWindow, WindowResolution};
 use engine::core::audio::playback::Listener;
 use engine::core::content::Content;
-use engine::core::ground::Air;
-use engine::core::ground::{GroundSize, TileKey};
+use engine::core::ground::{
+    GroundHeight, GroundSize, Heightfield, LiquidLevel, LiquidSurface, Relief, TileKey,
+};
 use engine::core::jobs::Handoff;
-use engine::core::math::{Pos, Rng};
+use engine::core::math::{Pos, Rng, smoothstep};
 use engine::core::os::Profile;
 use engine::core::render::RenderOrigin;
 use engine::core::render::camera::{self, Lens};
@@ -33,11 +34,12 @@ use engine::core::render::world::terrain::PICTURE_STRETCH;
 use engine::core::render::world::{self, WorldScenePlugin};
 use engine::core::render::{CameraRig, Shot, WorldCamera};
 use engine::core::units::StoreyPos;
-use engine::core::units::{Celsius, Degrees, Meters, Storey};
+use engine::core::units::{Degrees, Meters, Storey};
 use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::scenery::{self, Eyes, Restood, SceneryPlugin, ShowsProp, Sight};
 use engine::systems::area::{self, Area, AreaDef, PropDef};
+use noise::{Fbm, MultiFractal, NoiseFn, Perlin, RidgedMulti};
 use serde_json::json;
 use tempfile::TempDir;
 use testkit::{
@@ -911,7 +913,7 @@ fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
     );
 }
 
-/// Land as weather shapes it shows its skyline from where a player stands where the land's own
+/// Land of high ranges shows its skyline from where a player stands where the land's own
 /// heights put it, near and far: looking at the highest peak some 10, 40 and 150 km off, every
 /// column's skyline, the peak's or that of a ridge before it, stands where a ray cast over the
 /// ground at the detail a pixel shows meets it, though the eye has only just come to stand where
@@ -919,7 +921,7 @@ fn a_view_far_out_on_a_wide_ground_draws_what_it_draws_near_the_corner() {
 /// it was, to the pixel, so a range never flickers as the player walks, and so does moving the
 /// origin the views are told from.
 #[test]
-fn generated_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
+fn land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_as_the_eye_steps() {
     let gpu = crate::gpu::exclusive();
     let first = DVec3::new(f64::from(LAND_SIDE) / 2.0, 0.0, f64::from(LAND_SIDE) / 2.0);
     let mut staged = stage(
@@ -998,7 +1000,7 @@ fn generated_land_shows_its_skyline_where_its_heights_put_it_and_holds_it_still_
     }
 }
 
-/// How wide the land of [`landscape`] is, the level of its ground it is generated at, and how far off
+/// How wide the land of [`landscape`] is, the level of its ground it is raised at, and how far off
 /// the peaks looked at stand.
 const LAND_SIDE: u32 = 320_000;
 const LAND_LEVEL: u8 = 9;
@@ -1021,37 +1023,51 @@ const OUTLINE_STEP: f32 = 4.0;
 /// One step of a pixel's colour, as the picture holds it.
 const COLOUR_STEP: f32 = 1.0;
 
-/// A field [`LAND_SIDE`] wide of land generated as weather shapes it: ranges some three kilometres
-/// high, the sea round them, rivers and lakes.
+/// A field [`LAND_SIDE`] wide of ranges some three kilometres high along belts that wind across
+/// lowlands, the lowest of them under the pond at height zero.
 fn landscape() -> Game {
-    let pond = path("liquid", testkit::POND);
+    let size = GroundSize {
+        width: LAND_SIDE,
+        height: LAND_SIDE,
+    };
+    let relief = Relief {
+        lowest: Meters(-3000.0),
+        highest: Meters(6000.0),
+        detail: 300,
+        roughness: 0,
+    };
+    let belts = Fbm::<Perlin>::new(7)
+        .set_octaves(3)
+        .set_frequency(1.0 / 70_000.0);
+    let rolls = Fbm::<Perlin>::new(8)
+        .set_octaves(5)
+        .set_frequency(1.0 / 24_000.0);
+    let ridges = RidgedMulti::<Perlin>::new(9)
+        .set_octaves(4)
+        .set_frequency(1.0 / 22_000.0);
+    let raised = |column: u32, row: u32| {
+        let spacing = TileKey::spacing(LAND_LEVEL).0;
+        let at = [f64::from(column) * spacing, f64::from(row) * spacing];
+        let on_range = f64::from(smoothstep(-0.1, 0.3, belts.get(at) as f32));
+        let crest = ((ridges.get(at) + 1.0) / 2.0).clamp(0.0, 1.0).powf(1.8);
+        Meters(100.0 + 250.0 * rolls.get(at) + 3_200.0 * on_range * crest)
+    };
+    let mut heights = Heightfield::flat(size, relief);
+    heights.put_level(LAND_LEVEL, |column, row| {
+        Some(GroundHeight::of(raised(column, row)))
+    });
+    let mut pond = LiquidSurface::dry(size, relief);
+    pond.put_level(LAND_LEVEL, |column, row| {
+        Some(match raised(column, row).0 {
+            under if under < 0.0 => LiquidLevel::of(Meters(0.0)),
+            _ => LiquidLevel::DRY,
+        })
+    });
     Game::new()
-        .landscape(
-            "field",
-            GroundSize {
-                width: LAND_SIDE,
-                height: LAND_SIDE,
-            },
-            Air {
-                warmth: Celsius(12.0),
-                lapse: Celsius(6.5),
-            },
-            json!({
-                "level": LAND_LEVEL,
-                "seed": 7,
-                "relief": {
-                    "lowlands": 250.0, "rolling": 180.0, "ranges": 0.35, "peaks": 3200.0,
-                    "ridges": 22000.0, "apart": 70400.0, "swells": 24200.0, "warp": 9000.0,
-                },
-                "sea": { "liquid": pond, "share": 0.15, "level": 0.0, "depth": 600.0, "lands": 160000.0 },
-                "wear": { "rain": 0.5, "rest": 38.0 },
-                "rivers": { "liquid": pond, "gathers": 400.0, "depth": 2.0, "cuts": 30.0, "deepest": 600.0 },
-                "lakes": { "liquid": pond, "deeper_than": 4.0 },
-                "climate": { "warmth": { "north_west": 12.0, "north_east": 12.0, "south_west": 12.0, "south_east": 12.0 }, "damp": 40000.0, "soaks": 2000.0 },
-                "fray": { "reach": 3000.0, "warmth": 1.5, "wetness": 0.08, "slope": 4.0 },
-                "blend": 0.0,
-            }),
-        )
+        .area_of_size("field", size, &Map::open(32, 32), json!([]))
+        .edit("area", "field", |field| field["relief"] = json!(relief))
+        .ground("field", &heights)
+        .liquid("field", &pond)
         .hero("field", 2.0, 2.0)
 }
 

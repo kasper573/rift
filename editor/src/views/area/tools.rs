@@ -7,7 +7,6 @@ use engine::core::ground::LaysGroundwork;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
-use engine::systems::area::landform::LandDef;
 use engine::systems::area::scene::ModuleNode;
 use engine::systems::area::{AreaModule, AreaModuleKind};
 use engine::systems::liquid::LiquidId;
@@ -258,12 +257,11 @@ pub(super) fn brush_input(
         }
         _ => None,
     };
-    let below = hand_paint_below(frame, &area);
     let view = editor.views.area.view_mut(view_key);
     if let (Kind::Brush(_), Some(amount)) = (kind, kind.amount()) {
         view.brush.strength = amount.at(view.drawing.notches) as f32;
     }
-    let Some(what) = stroke_kind(kind, take_away, view.paint_mask, below) else {
+    let Some(what) = stroke_kind(kind, take_away, view.paint_mask) else {
         return;
     };
     if let Some(outline) = filled {
@@ -370,27 +368,11 @@ fn enclosed(
     Some(super::enclose::around(&cx, at, view.storey)?.outline())
 }
 
-/// The coarsest level of `area`'s paint a designer paints by hand on, and one past it: every
-/// level finer than the one its land recipe lays, or every level where it names none.
-fn hand_paint_below(frame: &AreaFrame, area: &engine::systems::area::AreaDef) -> u8 {
-    let laid = area
-        .land
-        .and_then(|land| frame.reader.path_of(land.recipe))
-        .and_then(|path| frame.content.by_path::<LandDef>(path))
-        .map(|recipe| recipe.get(&frame.content).level);
-    laid.unwrap_or(area.paint.top() + 1)
-}
-
-/// What a stroke of `kind` lays: Ctrl turns raising to lowering, and painting to taking hand
-/// paint off every level finer than `below`.
-fn stroke_kind(
-    kind: &Kind,
-    take_away: bool,
-    mask: super::brush::PaintMask,
-    below: u8,
-) -> Option<StrokeKind> {
+/// What a stroke of `kind` lays: Ctrl turns raising to lowering, and painting to taking paint
+/// off.
+fn stroke_kind(kind: &Kind, take_away: bool, mask: super::brush::PaintMask) -> Option<StrokeKind> {
     Some(match *kind {
-        Kind::Terrain(_) if take_away => StrokeKind::Unpaint { mask, below },
+        Kind::Terrain(_) if take_away => StrokeKind::Unpaint { mask },
         Kind::Brush(GroundBrush::Raise) if take_away => StrokeKind::Sculpt(SculptMode::Lower),
         Kind::Brush(GroundBrush::Raise) => StrokeKind::Sculpt(SculptMode::Raise),
         Kind::Brush(GroundBrush::Level) => StrokeKind::Sculpt(SculptMode::Level),

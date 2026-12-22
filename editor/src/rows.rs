@@ -354,8 +354,6 @@ pub fn copy_into(
         write_moved(&mut edit, &files, path, &copy);
         copies.push(copy);
     }
-    let copied: Vec<(String, String)> = paths.iter().cloned().zip(copies.iter().cloned()).collect();
-    crate::views::world::cards_beside(project, &mut edit, &copied)?;
     editor.try_apply(edit)?;
     Ok(copies)
 }

@@ -90,7 +90,6 @@ oorandom = "11"
 noise = "0.9"
 getrandom = "0.4"
 rayon.workspace = true
-radix-heap = "0.4"
 rstar.workspace = true
 strum = { workspace = true, features = ["derive"] }
 formatjs_icu_messageformat.workspace = true

@@ -2,19 +2,16 @@
 //! it is shown under, the storey worked on, the overlays, and how many problems the area has.
 
 use engine::core::units::Storey;
-use engine::systems::area::landform::{LandDef, LandId};
 use ui::controls::KeyHint;
 use ui::egui::{self, Align, Layout, Rect as ERect, Ui, Vec2};
 use ui::keys::KeyCap;
 use ui::{chip, controls, menu, theme};
 
-use super::land::{self, LandAction};
 use super::resize::ResizeDialog;
 use super::{AreaOverlay, hour, nodes, problems, tools};
 use crate::app::{BottomTab, Editor};
 use crate::keymap::EditorKey;
 use crate::modal::ModalDialog;
-use crate::tabs::file_title;
 
 /// Shows the strip along the top of `canvas`: how far down it reaches.
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERect) -> f32 {
@@ -170,7 +167,7 @@ fn storey_said(storey: Storey) -> String {
     }
 }
 
-/// On an area that is nothing but empty ground: what it is, and the two ways to start.
+/// On an area that is nothing but empty ground: what it is, and how to start.
 pub(super) fn empty_ground(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERect) {
     let Some(snapshot) = super::AreaSnapshot::for_view(editor, view_key) else {
         return;
@@ -179,15 +176,9 @@ pub(super) fn empty_ground(editor: &mut Editor, ui: &mut Ui, view_key: &str, can
         return;
     };
     let view = editor.views.area.view(view_key);
-    if !snapshot.nodes().is_empty() || area.land.is_some() || view.draws() || view.laying() {
+    if !snapshot.nodes().is_empty() || view.draws() || view.laying() {
         return;
     }
-    let recipes: Vec<(LandId, String)> = snapshot
-        .reader
-        .paths_of::<LandDef>()
-        .iter()
-        .filter_map(|path| Some((snapshot.reader.id_of::<LandDef>(path)?, path.clone())))
-        .collect();
     let (size, ground) = (area.size(), area.size);
     let at = ERect::from_center_size(canvas.center(), Vec2::new(360.0, 110.0));
     let mut child = ui.new_child(
@@ -195,36 +186,18 @@ pub(super) fn empty_ground(editor: &mut Editor, ui: &mut Ui, view_key: &str, can
             .max_rect(at)
             .layout(Layout::top_down(Align::Min)),
     );
-    let (mut generate, mut resize) = (None, false);
+    let mut resize = false;
     ui::slip::show(&mut child, |ui| {
         ui.label(theme::strong(format!(
             "This area is empty ground, {} × {} m.",
             size.width, size.height
         )));
         ui.label(theme::muted(
-            "Pick a kind below and draw, or start from land.",
+            "Pick a kind below and draw, or resize it first.",
         ));
         ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            menu::button(ui, "Generate land from a recipe", |ui| {
-                for (recipe, path) in &recipes {
-                    if menu::entry(ui, file_title(path)).clicked() {
-                        generate = Some(*recipe);
-                    }
-                }
-                if recipes.is_empty() {
-                    ui.label(
-                        theme::muted("This game has no land recipe yet: the Land shelf makes one.")
-                            .size(12.5),
-                    );
-                }
-            });
-            resize = controls::button(ui, "Resize…").clicked();
-        });
+        resize = controls::button(ui, "Resize…").clicked();
     });
-    if let Some(recipe) = generate {
-        land::act(editor, view_key, LandAction::Generate(recipe));
-    }
     if resize {
         editor
             .dialogs

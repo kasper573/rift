@@ -10,17 +10,15 @@ use editor::tabs::EditorTab;
 use editor::tree::TreeRow;
 use editor::user::{TreeView, UserFolder};
 use editor::views::area::{nodes, pins};
-use engine::core::content::Fixture;
 use engine::core::content::{FIXTURES_DIR, parent_of, table_of};
-use engine::systems::area::world_map::{WorldMap, WorldMapDef};
-use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::area::AreaModule;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use serde_json::json;
 use testkit::{Game, path, png};
 use ui::egui;
 
-use crate::support::{self, Drawn, Frames, area, click, key};
+use crate::support::{self, Frames, area, click, key};
 
 /// A game with an orc living in the start, a pew blueprint and the plank prop it places, a note,
 /// and an icon kept in a folder of its own.
@@ -297,33 +295,6 @@ fn pasting_a_folder_copies_all_it_holds_beside_it_under_a_free_name() {
     assert_eq!(copies, ["icons (1)"]);
     assert!(support::files(&mut editor).contains("icons (1)/cap.png"));
     assert!(support::files(&mut editor).contains("icons/cap.png"));
-}
-
-#[test]
-fn a_duplicated_area_gets_its_own_card_beside_the_original_on_the_world_map() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = camp().edit("world_map", WorldMap::Game.name(), |map| {
-        map["cards"] = json!({ area(): { "at": { "x": 0.0, "y": 0.0 }, "size": 100 } });
-    });
-    let mut editor = support::open(game, &scratch);
-
-    let copy = rows::duplicate(&mut editor, &area()).expect("duplicated");
-
-    let reader = editor.reader().expect("a reader");
-    let map = editor
-        .read::<WorldMapDef>(&WorldMap::Game.path())
-        .expect("a project")
-        .expect("the world map reads");
-    let card = |path: &str| {
-        let id = reader.id_of::<AreaDef>(path).expect("an area");
-        map.cards.get(&id).cloned().expect("a card")
-    };
-    let (original, copied) = (card(&area()), card(&copy));
-    assert_eq!(copied.size, original.size);
-    assert!(
-        copied.at.x > original.at.x,
-        "the copy's card lies right of the original's"
-    );
 }
 
 #[test]
@@ -825,7 +796,7 @@ const TREE_WIDTH: f32 = 320.0;
 const ROW_END: f32 = TREE_WIDTH - 8.0;
 
 #[test]
-fn an_arrival_or_a_card_on_the_world_map_is_called_by_its_files_name_not_its_path() {
+fn an_arrival_is_called_by_its_files_name_not_its_path() {
     let scratch = tempfile::tempdir().expect("scratch");
     let warp = json!({
         "runs_on": "object",
@@ -848,7 +819,7 @@ fn an_arrival_or_a_card_on_the_world_map_is_called_by_its_files_name_not_its_pat
         support::game()
             .row("script", "warp", warp)
             .area("hall", &testkit::Map::open(4, 4), door);
-    let mut editor = support::open(game, &scratch);
+    let editor = support::open(game, &scratch);
 
     let names: Vec<(String, Option<String>)> = pins::arrivals(&editor, &area())
         .iter()
@@ -856,14 +827,4 @@ fn an_arrival_or_a_card_on_the_world_map_is_called_by_its_files_name_not_its_pat
         .map(|arrival| arrival.names(&editor))
         .collect();
     assert_eq!(names, [("hall".to_owned(), Some("door".to_owned()))]);
-
-    let mut frames = Frames::new(egui::vec2(1200.0, 900.0));
-    let mut drawn = Drawn::default();
-    for _ in 0..3 {
-        drawn = frames.run(Vec::new(), |ui| editor::views::world::show(&mut editor, ui));
-    }
-    assert!(
-        drawn.rect("hall").is_some() && drawn.rect(&path("area", "hall")).is_none(),
-        "a card on the world map is called by its file name: {drawn:?}"
-    );
 }

@@ -1,16 +1,13 @@
 //! The area's own fields, shown in the inspector while nothing is selected and no kind is
-//! armed: its name, the climate and the lighting it names, the land it is generated from, and
-//! under More the ground it lies on and the terrains its paint lays.
+//! armed: its name, the climate and the lighting it names, and under More the ground it lies on
+//! and the terrains its paint lays.
 
-use std::hash::{BuildHasher, RandomState};
 use std::sync::Arc;
 
 use engine::core::content::ContentFile;
-use engine::systems::area::landform::{AreaLand, LandDef};
 use engine::systems::area::{AreaDef, TerrainDef, Walk};
-use engine::systems::region::naming::LandNamesDef;
 use ui::egui::{self, Color32, Ui};
-use ui::{controls, form, paint, panel, sheet, theme};
+use ui::{form, paint, panel, sheet, theme};
 
 use super::nodes::SceneBundle;
 use crate::app::Editor;
@@ -32,13 +29,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         ui.label(theme::muted("This area doesn't load; Output says why.").size(12.5));
         return;
     };
-    let took = editor.settings.generating_took.get(&bundle).copied();
-    let generating = editor.views.area.generating.is_some();
-    super::inspect::land_status(editor, ui, &bundle);
     let mut edited = (*area).clone();
     let mut actions = Vec::new();
     let mut changed = FormChange::default();
-    let (mut generate, mut name) = (false, false);
     {
         let Editor {
             project,
@@ -69,70 +62,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             form::kv(ui, "walks up to", |ui| {
                 changed |= forms::of_type(ui, &mut cx, &mut edited.max_slope, "/max_slope");
             });
-            match &mut edited.land {
-                Some(AreaLand { recipe, seed }) => {
-                    form::kv(ui, "land", |ui| {
-                        if picker::content(ui, &mut cx, recipe, "/land/recipe") {
-                            changed = FormChange::at("/land/recipe");
-                        }
-                    });
-                    form::kv(ui, "seed", |ui| {
-                        changed |= forms::of_type(ui, &mut cx, seed, "/land/seed");
-                        if controls::button(ui, "Roll")
-                            .on_hover_text("draws another seed: another land of the same recipe")
-                            .clicked()
-                        {
-                            *seed = RandomState::new().hash_one(*seed) as u32;
-                            changed = FormChange::at("/land/seed");
-                        }
-                    });
-                    ui.horizontal(|ui| {
-                        generate = ui
-                            .add_enabled(!generating, egui::Button::new("Generate land"))
-                            .clicked();
-                        if let Some(took) = took {
-                            ui.label(theme::muted(format!("about {} s", took.ceil())).size(12.5));
-                        }
-                    });
-                    form::hint(
-                        ui,
-                        "Generating lays the ground, its liquids and its life anew from the recipe \
-                         and the seed, as one step to undo.",
-                    );
-                }
-                None => form::hint(
-                    ui,
-                    &format!(
-                        "No land recipe is named: arm a {} on the Land shelf and click the stage \
-                         to generate the land it makes.",
-                        LandDef::TABLE
-                    ),
-                ),
-            }
-            match &mut edited.names {
-                Some(names) => {
-                    form::kv(ui, "land names", |ui| {
-                        if picker::content(ui, &mut cx, names, "/names") {
-                            changed = FormChange::at("/names");
-                        }
-                    });
-                    name = controls::button(ui, "Name the land").clicked();
-                    form::hint(
-                        ui,
-                        "Naming draws the regions the file lays out from the land as it lies \
-                         now, in place of those drawn before, as one step to undo. A region \
-                         moved out of their folder is yours, and is left as it is.",
-                    );
-                }
-                None => form::hint(
-                    ui,
-                    &format!(
-                        "No land names are named: arm a {} on the Places shelf and click the \
-                         stage to draw the regions it lays out.",
-                        LandNamesDef::TABLE
-                    ),
-                ),
-            }
         });
         ui.add_space(8.0);
         ui.collapsing("More", |ui| {
@@ -184,12 +113,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     }
     if let Some(label) = changed.label(&bundle) {
         editor.write_fields(&label, &bundle, SceneBundle::Area(Arc::new(edited)));
-    }
-    if generate {
-        super::land::generate_view(editor, view_key);
-    }
-    if name {
-        super::land::name_view(editor, view_key);
     }
 }
 

@@ -7,7 +7,6 @@ pub mod fog;
 pub mod ground_sound;
 pub mod heavens;
 pub mod laid;
-pub mod landform;
 pub mod lighting;
 pub mod made_terrain;
 pub mod object;
@@ -34,7 +33,6 @@ pub mod vfx;
 pub mod walk;
 pub mod warp;
 pub mod weather;
-pub mod world_map;
 
 pub use blueprint::{BlueprintDef, Flattened, PlacedBlueprint, Placement};
 pub use character_select::{AreaFixture, CharacterPlace, CharacterPlaceIndex, Overlook};
@@ -130,7 +128,7 @@ use crate::systems::movement::field::CELL;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
 use crate::systems::population::{Lives, PopulationDef, ThickPopulation};
-use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, RegionKey, Regions};
+use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
 use crate::systems::spawner::{Spawner, Stocked};
 use crate::systems::way::Way;
 use automatic::{AutomaticPiece, LaidAutomatic, Skip};
@@ -163,9 +161,6 @@ pub fn content(registry: &mut ContentRegistry) {
         .file::<ClimateDef>()
         .file::<SoundscapeDef>()
         .file::<StrewDef>()
-        .file::<landform::LandDef>()
-        .file::<crate::systems::region::naming::LandNamesDef>()
-        .file::<world_map::WorldMapDef>()
         .file::<spawnable::SpawnableDef>()
         .named::<spawnable::SpawnableDef>()
         .modules::<spawnable::SpawnableDef>()
@@ -181,7 +176,6 @@ pub fn content(registry: &mut ContentRegistry) {
         .hook(LoadStep::Across, check_made_warmth)
         .hook(LoadStep::Expand, flatten_all)
         .hook(LoadStep::Assemble, build_all)
-        .hook(LoadStep::Across, world_map::check_all)
         .hook(LoadStep::Across, check_parents)
         .hook(LoadStep::Settings, fog::check_all);
 }
@@ -271,16 +265,6 @@ pub struct AreaDef {
     pub made_terrains: Vec<MadeTerrain>,
     pub lighting: LightingId,
     pub climate: ClimateId,
-    /// The recipe its land is raised from, with the seed that makes this land of it. Its ground
-    /// is only what its tiles hold without.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub land: Option<landform::AreaLand>,
-    /// The file of names its regions are drawn from its land by.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub names: Option<crate::systems::region::naming::LandNamesId>,
-    /// The regions named from its land that are left out here, by their keys.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unnamed: Vec<RegionKey>,
     /// The places its ground leaves out a prop it grows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub skips: Vec<Skip>,
@@ -342,9 +326,6 @@ impl ContentFile for AreaDef {
             made_terrains: Vec::new(),
             lighting: near.file()?,
             climate: near.file()?,
-            land: None,
-            names: None,
-            unnamed: Vec::new(),
             skips: Vec::new(),
             bars_mounts: Vec::new(),
             instance: None,

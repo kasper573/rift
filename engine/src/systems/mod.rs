@@ -932,7 +932,6 @@ pub fn tables() -> ContentRegistry {
         .fixture::<class::LevelVfx>()
         .fixture::<notification::pop::PopShader>()
         .fixture::<skill::aim::AimVfx>()
-        .fixture::<area::world_map::WorldMap>()
         .fixture::<CardStyleFixture>()
         .bundle::<SfxDef>()
         .file::<CardStyleDef>()
