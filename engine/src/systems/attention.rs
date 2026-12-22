@@ -9,7 +9,7 @@ use strum::VariantArray;
 use crate::core::chunk::{CHUNK_SIDE, ChunkIndex};
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    Content, ContentFile, ContentId, Fixture, ImageRef, Loading, NamedContent, Nearby, RowCheck,
+    Content, ContentFile, ContentId, Fixture, ImageRef, Loading, NamedContent, RowCheck,
 };
 use crate::core::par;
 use crate::core::tick::{Cached, Planner};
@@ -44,13 +44,6 @@ pub struct AttentionDef {
 
 impl ContentFile for AttentionDef {
     const TABLE: &'static str = "attention";
-
-    fn fresh(near: &Nearby) -> Result<AttentionDef, String> {
-        Ok(AttentionDef {
-            name: near.name(),
-            icon: near.image_sized(MARK_ICON_SIZE)?,
-        })
-    }
 }
 
 impl NamedContent for AttentionDef {

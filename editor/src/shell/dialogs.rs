@@ -9,7 +9,7 @@ use ui::panel;
 use ui::theme;
 use ui::words;
 
-use engine::core::content::{ContentFile, SETTINGS_FILE, fields_file, version};
+use engine::core::content::{ContentFile, SETTINGS_FILE, version};
 use engine::core::render::video;
 use engine::core::script::ScriptDef;
 use engine::systems::area::AreaDef;
@@ -821,7 +821,9 @@ fn confirmed(editor: &mut Editor, action: ConfirmAction) {
                 Ok(value) => {
                     let mut edit =
                         ContentEdit::new(format!("Replace module {index} of {}", shown_path(&key)));
-                    edit.write_json(fields_file(&key), &value);
+                    if let Some(project) = editor.project.as_ref() {
+                        edit.write_laid(project, &key, &value);
+                    }
                     editor.apply(edit);
                 }
                 Err(error) => editor.toast(error),

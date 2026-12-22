@@ -2,12 +2,6 @@
   "name": "Hero",
   "icon": "blank.png",
   "preset": "hero.model_preset.json",
-  "levels": [
-    {
-      "xp": 0,
-      "skill_points": 1
-    }
-  ],
   "tree": {
     "strike": {
       "skill": "combat/strike.skill.json",

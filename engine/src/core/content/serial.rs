@@ -74,6 +74,7 @@ pub fn opt_rect_from<'de, D: Deserializer<'de>>(
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = SchemaMark::Pos.with(true))]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PosRow {
     x: f64,
     y: f64,

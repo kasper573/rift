@@ -68,7 +68,12 @@ pub fn open(game: Game, scratch: &tempfile::TempDir) -> Editor {
 pub fn open_as_is(game: Game, scratch: &tempfile::TempDir) -> Editor {
     let folder = scratch.path().join("game");
     game.write_to(&folder);
-    let mut project = open_project(&folder);
+    reopen(scratch)
+}
+
+/// An editor with the game `scratch` holds open.
+pub fn reopen(scratch: &tempfile::TempDir) -> Editor {
+    let mut project = open_project(&scratch.path().join("game"));
     project.settle();
     let mut editor = Editor::new(
         UserFolder::at(scratch.path().join("user")),

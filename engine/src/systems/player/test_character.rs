@@ -2,20 +2,19 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::snapshot::{
-    AtInitialSpawn, BagEntry, CharacterSnapshot, CharacterStart, HeardLine, QuestState,
-    SnapshotCommandCooldown, SnapshotCooldown, SnapshotInstanceCooldown, SnapshotMemory,
-    SnapshotQuest, SnapshotShop, SnapshotSkill, SnapshotSlot, SnapshotSpot, SnapshotStatus, carry,
-    learned,
+    BagEntry, CharacterSnapshot, CharacterStart, HeardLine, QuestState, SnapshotCommandCooldown,
+    SnapshotCooldown, SnapshotInstanceCooldown, SnapshotMemory, SnapshotQuest, SnapshotShop,
+    SnapshotSkill, SnapshotSlot, SnapshotSpot, SnapshotStatus, carry, learned,
 };
 use crate::core::content::SchemaMark;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, Nearby, RowCheck,
-    SavedList, id, serial,
+    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SavedList,
+    id, serial,
 };
 use crate::core::script::saved_label;
 use crate::systems::GameSettings;
 use crate::systems::actor::preset::LookSource;
-use crate::systems::actor::{ActorModel, Appearance, appearance};
+use crate::systems::actor::{ActorModel, appearance};
 use crate::systems::area::{self, AreaId};
 use crate::systems::area_instance;
 use crate::systems::class::{ClassId, NodeKey};
@@ -99,34 +98,7 @@ impl NamedContent for TestCharacterDef {
 impl ContentFile for TestCharacterDef {
     const TABLE: &'static str = "test_character";
     const PICKED_FROM_TABLE: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<TestCharacterDef, String> {
-        Ok(TestCharacterDef {
-            name: near.name(),
-            class: near.file()?,
-            appearance: LookSource::Own(Appearance::of(near.file()?)),
-            xp: 0,
-            skills: Vec::new(),
-            recipe_masteries: Vec::new(),
-            hotbar: Vec::new(),
-            basic_attack: None,
-            stats: Stats::default(),
-            bag: Vec::new(),
-            equipped: Vec::new(),
-            known_areas: Vec::new(),
-            quests: Vec::new(),
-            tracked_quests: None,
-            memories: Vec::new(),
-            lines_heard: Vec::new(),
-            shops: Vec::new(),
-            statuses: Vec::new(),
-            cooldowns: Vec::new(),
-            command_cooldowns: Vec::new(),
-            instance_cooldowns: Vec::new(),
-            rises_at: None,
-            start: CharacterStart::InitialSpawn(AtInitialSpawn::InitialSpawn),
-        })
-    }
+    const BASED: bool = true;
 }
 
 impl TestCharacterDef {

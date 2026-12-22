@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use engine::core::content::{
-    Bundle, ContentFile, ContentRegistry, FileShape, FileWriter, Nearby, PartSpec, Parts,
+    Bundle, ContentFile, ContentRegistry, FileShape, FileWriter, PartSpec, Parts, SchemaMark,
+    laid_as_group, laid_as_value,
 };
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
@@ -44,6 +45,16 @@ fn only_a_changed_shape_moves_the_version() {
         bundle_version_of::<KeepsWide>(),
         "a part held as JSON moves the version as its shape changes"
     );
+    assert_ne!(
+        version_of::<Narrow>(),
+        version_of::<Needing>(),
+        "a value only a thing can say is asked of every one of them"
+    );
+    assert_ne!(
+        version_of::<LaidByKey>(),
+        version_of::<LaidWhole>(),
+        "what a file means where it is laid over another moves the version"
+    );
     assert_eq!(version_of::<Narrow>().len(), 8);
 }
 
@@ -73,36 +84,56 @@ struct SameShape {
     name: String,
 }
 
+/// The narrow row whose name only the thing itself can say.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Needing {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = laid_as_group)]
+struct Grouped {
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = laid_as_value)]
+struct Whole {
+    name: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct LaidByKey {
+    held: Grouped,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+struct LaidWhole {
+    held: Whole,
+}
+
+impl ContentFile for Needing {
+    const TABLE: &'static str = "thing";
+}
+impl ContentFile for LaidByKey {
+    const TABLE: &'static str = "holding";
+}
+impl ContentFile for LaidWhole {
+    const TABLE: &'static str = "holding";
+}
 impl ContentFile for Narrow {
     const TABLE: &'static str = "thing";
-
-    fn fresh(near: &Nearby) -> Result<Narrow, String> {
-        Ok(Narrow { name: near.name() })
-    }
 }
 impl ContentFile for Wide {
     const TABLE: &'static str = "thing";
-
-    fn fresh(near: &Nearby) -> Result<Wide, String> {
-        Ok(Wide {
-            name: near.name(),
-            weight: 0,
-        })
-    }
 }
 impl ContentFile for Retyped {
     const TABLE: &'static str = "thing";
-
-    fn fresh(_: &Nearby) -> Result<Retyped, String> {
-        Ok(Retyped { name: Vec::new() })
-    }
 }
 impl ContentFile for SameShape {
     const TABLE: &'static str = "thing";
-
-    fn fresh(near: &Nearby) -> Result<SameShape, String> {
-        Ok(SameShape { name: near.name() })
-    }
 }
 
 /// A row whose field is a type of its own, which the shapes define once and refer to.
@@ -126,24 +157,12 @@ struct HoldingWide {
 
 impl ContentFile for Holding {
     const TABLE: &'static str = "holding";
-
-    fn fresh(_: &Nearby) -> Result<Holding, String> {
-        Ok(Holding { held: Vec::new() })
-    }
 }
 impl ContentFile for HoldingRenamed {
     const TABLE: &'static str = "holding";
-
-    fn fresh(_: &Nearby) -> Result<HoldingRenamed, String> {
-        Ok(HoldingRenamed { held: Vec::new() })
-    }
 }
 impl ContentFile for HoldingWide {
     const TABLE: &'static str = "holding";
-
-    fn fresh(_: &Nearby) -> Result<HoldingWide, String> {
-        Ok(HoldingWide { held: Vec::new() })
-    }
 }
 
 /// A bundle keeping a part as JSON, the one of the narrow shape and the other of the wide.
@@ -163,10 +182,6 @@ macro_rules! keeps {
         impl ContentFile for $row {
             const TABLE: &'static str = "keeps";
             const SHAPE: FileShape = FileShape::Bundle;
-
-            fn fresh(_: &Nearby) -> Result<$row, String> {
-                Ok($row {})
-            }
         }
         impl Bundle for $row {
             const PARTS: &'static [PartSpec] = &[HELD];

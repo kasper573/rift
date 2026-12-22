@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use engine::core::content::files::name_of;
 use engine::core::content::gltf::placeholder_rig;
-use engine::core::content::{CONFIG_FILE, ContentFile, FolderReader, Nearby};
+use engine::core::content::{ContentFile, FolderReader, fields_file};
 use engine::core::script::Arrow;
 use engine::core::script::Node;
 use engine::core::script::RunnerKind;
@@ -13,54 +13,70 @@ use engine::core::script::ScriptDef;
 use engine::core::script::ScriptEvent;
 use engine::core::script::ScriptId;
 use engine::core::script::ScriptModule;
-use engine::core::vfx::VfxShaderDef;
 use engine::core::vfx::shader::SHADER_SOURCE;
+use engine::core::vfx::{Stage, VfxShaderDef};
+use engine::systems::area::AreaDef;
+use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::{PROP_GLB, PropDef};
+use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::item::Used;
 use engine::systems::item::{ItemDef, ItemKind, ItemModule};
 use engine::systems::skill::{SkillDef, SkillModule};
-use include_dir::{Dir, include_dir};
+use serde_json::Value;
 
-use crate::project::{ContentEdit, FileBytes, Project};
+use crate::project::{ContentEdit, FileBytes, Project, json_bytes};
 use crate::rows;
 
-static DEFAULTS: Dir = include_dir!("$CARGO_MANIFEST_DIR/defaults");
+const SILENCE: &[u8] = include_bytes!("silence.wav");
 
-/// Writes a fresh content file of `table` at `path` into `edit`: what its type holds when a
-/// designer makes one, written as the game writes it; for a bundle the media parts it can't load
-/// without, blank: a clip of short silence, an empty image, a model of nothing visible; and beside it
-/// the files it can't load without: an active skill's script answering used.
+/// Writes a new content file of `table` at `path` into `edit`: its name alone, all else left to
+/// what the type's default file states and to its maker; for a bundle the media parts it can't load
+/// without, blank: a clip of short silence, an empty image, a model of nothing visible; and beside a
+/// skill the script answering used that an active one can't load without.
 pub fn content_file(
     edit: &mut ContentEdit,
     project: &Project,
     table: &str,
     path: &str,
 ) -> Result<(), String> {
-    let reader = project.reader();
-    let files = reader.fresh(table, path)?;
-    for (part, bytes) in blank_parts(table, path, &files) {
-        let file = format!("{path}/{part}");
-        if !files.contains_key(&file) {
-            edit.write(file, bytes);
-        }
+    for (part, bytes) in blank_parts(table) {
+        edit.write(format!("{path}/{part}"), bytes);
     }
-    for (file, bytes) in files {
-        edit.write(file, FileBytes::from(bytes));
-    }
+    let named = project
+        .reader()
+        .new_thing(table, path, &title_of(path))
+        .ok_or_else(|| format!("no {table} files in this game's registry"))?;
     if table == SkillDef::TABLE {
-        used_script(edit, project, path)?;
+        return used_script(edit, project, path, &named);
     }
+    edit.write(fields_file(path), FileBytes::from(named));
     Ok(())
 }
 
-fn used_script(edit: &mut ContentEdit, project: &Project, skill: &str) -> Result<(), String> {
+/// What the file at `path` is called until its maker says: its file's name as words.
+fn title_of(path: &str) -> String {
+    let words = name_of(path).replace('_', " ");
+    let mut letters = words.chars();
+    letters.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(letters).collect()
+    })
+}
+
+/// Writes into `edit` the skill at `path`, its fields `named`, run by a new script answering used.
+fn used_script(
+    edit: &mut ContentEdit,
+    project: &Project,
+    skill: &str,
+    named: &[u8],
+) -> Result<(), String> {
     let (reader, script) = answering_used(edit, project, skill, SKILL_RUNNER)?;
-    let mut row = SkillDef::fresh(&Nearby::new(&reader, skill))?;
-    row.modules.push(SkillModule::Script(ScriptModule {
+    let module = reader.to_json(&SkillModule::Script(ScriptModule {
         script,
         values: BTreeMap::new(),
-    }));
-    edit.write_content_in(&reader, skill, &row)?;
+    }))?;
+    let named = serde_json::from_slice(named).map_err(|error| error.to_string())?;
+    let fields = reader.with_modules_in(SkillDef::TABLE, &named, &[module])?;
+    edit.write_json(fields_file(skill), &fields);
     Ok(())
 }
 
@@ -110,12 +126,8 @@ pub(crate) fn usable_without_used(
     matches!(item.kind, ItemKind::Usable { casts: None }) && !item.modules.iter().any(answers_used)
 }
 
-fn blank_parts(
-    table: &str,
-    path: &str,
-    files: &BTreeMap<String, Vec<u8>>,
-) -> Vec<(String, FileBytes)> {
-    let silence = || default("silence.wav");
+fn blank_parts(table: &str) -> Vec<(String, FileBytes)> {
+    let silence = || FileBytes::from(SILENCE);
     match table {
         SfxDef::TABLE => vec![(SFX_CLIP.named("", "wav"), silence())],
         BabbleBankDef::TABLE => LETTERS
@@ -126,22 +138,13 @@ fn blank_parts(
             PROP_GLB.named("", "glb"),
             FileBytes::from(placeholder_rig(&[])),
         )],
-        VfxShaderDef::TABLE => {
-            let config = &files[&format!("{path}/{CONFIG_FILE}")];
-            let shader: VfxShaderDef =
-                serde_json::from_slice(config).expect("a fresh shader reads as one");
-            vec![(
-                SHADER_SOURCE.named("", "wgsl"),
-                FileBytes::from(shader.stage.spec().blank.as_bytes()),
-            )]
+        VfxShaderDef::TABLE => vec![(
+            SHADER_SOURCE.named("", "wgsl"),
+            FileBytes::from(Stage::EFFECT.spec().blank.as_bytes()),
+        )],
+        AreaDef::TABLE | BlueprintDef::TABLE => {
+            vec![(SCENE_FILE.to_owned(), json_bytes(&Value::Array(Vec::new())))]
         }
         _ => Vec::new(),
     }
-}
-
-fn default(name: &str) -> FileBytes {
-    let file = DEFAULTS
-        .get_file(name)
-        .unwrap_or_else(|| panic!("the editor ships defaults/{name}"));
-    FileBytes::from(file.contents())
 }

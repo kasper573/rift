@@ -179,7 +179,7 @@ fn class_of(path: &str, dir: bool) -> Option<Class> {
         Ok(Some(GameFile::Media(_))) => Some(Class::Media),
         Ok(Some(GameFile::Note)) => Some(Class::Note),
         Ok(Some(GameFile::Other)) => Some(Class::Other),
-        Ok(Some(GameFile::Settings) | None) => None,
+        Ok(Some(GameFile::Settings | GameFile::Default(_)) | None) => None,
         Err(_) => Some(Class::Unknown),
     }
 }

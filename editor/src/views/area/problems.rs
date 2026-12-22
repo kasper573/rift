@@ -72,6 +72,7 @@ pub fn all(editor: &Editor) -> Vec<Problem> {
     };
     let refused = project.report.iter().flat_map(|report| &report.errors);
     refused
+        .chain(project.gaps.iter())
         .chain(project.flaws.iter())
         .map(Problem::of)
         .collect()

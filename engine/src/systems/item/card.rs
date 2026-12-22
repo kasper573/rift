@@ -295,6 +295,7 @@ fn show_lifting(
 /// the ground of the card style the item's rarity names.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ItemTypeArtColors {
     pub equipment: ColorGradient,
     pub usable: ColorGradient,

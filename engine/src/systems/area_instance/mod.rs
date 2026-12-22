@@ -231,10 +231,13 @@ pub fn register(app: &mut App) {
 /// What makes an area one that is only ever entered as an instance.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct AreaInstanceRules {
     /// How many players an instance opens with.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub players: PlayerCount,
     /// What starting an instance takes from the bag of the player who starts it.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub entry: InstanceEntry,
     /// How long after starting an instance the player who started it waits to start another.
     pub cooldown: Seconds,
@@ -252,6 +255,7 @@ pub struct AreaInstanceRules {
 /// How many players an instance opens with: no fewer than `least`, no more than `most`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PlayerCount {
     #[schemars(transform = SchemaMark::Count.with(true))]
     pub least: u32,
@@ -264,6 +268,7 @@ pub struct PlayerCount {
 /// is inserted.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct InstanceEntry {
     /// Each item it takes, once, with how many of it.
     pub needs: Vec<ItemStack>,

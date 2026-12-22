@@ -1,0 +1,342 @@
+//! The default files of the games tests declare: of each type only the values the loader asks of
+//! one, so what a test leaves out is still missing where it matters.
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
+use engine::core::audio::Hearing;
+use engine::core::babble::{Semitones, Speech, SpeechGaps, VoiceShift};
+use engine::core::content::{SETTINGS, parent_of, table_of};
+use engine::core::math::Rgb;
+use engine::core::render::{
+    CameraFraming, ClearingLook, CloudLook, LightLook, Look, PictureGrade, SkyLook, SurfaceFinish,
+    Zooms,
+};
+use engine::core::text::{
+    CapLettering, CharactersPerSecond, Lettering, ShakeLettering, Swing, Typing, WhisperLettering,
+};
+use engine::core::units::{Degrees, Meters, MetersPerSec, Radians, RadiansPerSec, Seconds, Stops};
+use serde_json::{Value, json};
+
+use crate::HEIGHTS;
+use crate::game::{path, stats};
+
+type Files = BTreeMap<String, Arc<[u8]>>;
+
+/// The fields of the default file of the type `table`, for a game of `files`: where a default names
+/// a file, it is the first of its type the game holds.
+pub fn of(table: &str, files: &Files) -> Option<Value> {
+    let first = |named: &str| {
+        files
+            .keys()
+            .flat_map(|file| [file.as_str(), parent_of(file)])
+            .find(|file| table_of(file) == Some(named))
+            .map_or_else(|| path(named, "missing"), str::to_owned)
+    };
+    Some(match table {
+        SETTINGS => settings(),
+        "messages" => {
+            serde_json::from_str(include_str!("messages.json")).expect("the catalog is json")
+        }
+        "area" => json!({
+            "relief": HEIGHTS,
+            "max_slope": 38.0,
+            "terrains": [first("terrain")],
+            "lighting": first("lighting"),
+            "climate": first("climate"),
+        }),
+        "building_style" => json!({
+            "walls": [first("wall")],
+            "inner": first("wall"),
+            "floor": first("floor"),
+            "roof": first("roof"),
+            "door": first("prop"),
+        }),
+        "class" => json!({ "levels": [{ "xp": 0, "skill_points": 0 }] }),
+        "climate" => json!({ "spells": [], "turns": 1.0 }),
+        "item" => {
+            let sfx = first("sfx");
+            json!({
+                "rarity": first("item_rarity"),
+                "sfx": { "pickup": sfx, "trade": sfx, "drop": sfx },
+            })
+        }
+        "liquid" => json!({
+            "surface": first("surface"),
+            "footing": { "type": "solid" },
+        }),
+        "npc" => json!({ "stats": stats(1.0), "leash": 8.0, "attitude": "friendly" }),
+        "prop" => json!({ "footprint": { "type": "none" } }),
+        "quest" => json!({ "category": "Side" }),
+        "recipe_book" => json!({ "mark": first("attention"), "work": "idle" }),
+        "sfx" => json!({ "volume": 1.0, "pitch": 1.0 }),
+        "shop" => json!({ "mark": first("attention") }),
+        "skill" => json!({ "target": { "type": "caster" } }),
+        "terrain" => json!({ "walk": "walkable" }),
+        "wall" => json!({ "height": 3.0 }),
+        "way" => json!({ "terrain": first("terrain"), "steepest": 30.0, "shoulder": 1.0 }),
+        "floor" | "material" | "model" | "prop_material" | "status_effect" | "vfx" => json!({}),
+        _ => return None,
+    })
+}
+
+/// Every setting a game can leave to its default ones.
+fn settings() -> Value {
+    json!({
+    "sight": 24.0,
+    "walk_destination_radius": 100.0,
+    "walk_distance_cap": 200.0,
+    "map_reaches": [16.0, 32.0, 64.0],
+    "map_detail": 2.0,
+    "corpses_linger": 5.0,
+    "claims_last": 60.0,
+    "resistance": { "cap": 0.75, "floor": -1.0, "told_from": 0.15 },
+    "damage_notification_styles": {
+        "damage_to_enemies": [
+            { "from": 0.0, "size": 30.0, "color": [255, 255, 255] },
+            { "from": 25.0, "size": 40.0, "color": [255, 200, 60] },
+        ],
+        "damage_to_allies": [{ "from": 0.0, "size": 30.0, "color": [226, 60, 52] }],
+    },
+    "vital_bars": {
+        "own": {
+            "health": { "from": [46, 158, 91], "to": [46, 158, 91] },
+            "mana": { "from": [116, 159, 230], "to": [46, 92, 165] },
+            "lost": { "from": [239, 125, 117], "to": [232, 70, 58] },
+            "shield": [
+                { "at": 0.0, "color": [251, 252, 254] },
+                { "at": 1.0, "color": [221, 227, 234] },
+            ],
+        },
+        "enemies": {
+            "health": { "from": [194, 31, 58], "to": [194, 31, 58] },
+            "mana": { "from": [116, 159, 230], "to": [46, 92, 165] },
+            "lost": { "from": [239, 125, 117], "to": [232, 70, 58] },
+            "shield": [
+                { "at": 0.0, "color": [251, 252, 254] },
+                { "at": 1.0, "color": [221, 227, 234] },
+            ],
+        },
+        "allies": {
+            "health": { "from": [44, 111, 214], "to": [44, 111, 214] },
+            "mana": { "from": [116, 159, 230], "to": [46, 92, 165] },
+            "lost": { "from": [239, 125, 117], "to": [232, 70, 58] },
+            "shield": [
+                { "at": 0.0, "color": [251, 252, 254] },
+                { "at": 1.0, "color": [221, 227, 234] },
+            ],
+        },
+        "health_per_mark": 10.0,
+        "marks_per_bold": 5,
+    },
+    "armor": { "half_at": 50.0 },
+    "slots": { "bag": 25, "hotbar": 40, "quest_log": 20 },
+    "mail": {
+        "inbox": 20, "attachments": 6, "title_length": 60, "notice_title_length": 25, "text_length": 1000, "a_minute": 6
+    },
+    "drops": {
+        "last": 120.0,
+        "scatter": 1.0,
+        "pickup_reach": 1.0,
+        "click_reach": 0.5,
+        "outline": 2.0,
+        "outline_hover": 3.0,
+        "least_size": 0.3,
+        "fades_for": 10.0,
+        "names_reach": 12.0,
+        "names_shown": 24,
+        "effects_shown": 6,
+    },
+    "item_type_art_colors": {
+        "equipment": { "from": [128, 128, 128], "to": [96, 96, 96] },
+        "usable": { "from": [128, 128, 128], "to": [96, 96, 96] },
+        "resource": { "from": [128, 128, 128], "to": [96, 96, 96] },
+    },
+    "cards": {
+        "tilt": 4.0,
+        "settles_in": 0.25,
+        "eye": 1.5,
+        "lamp": {
+            "across": 0.7,
+            "down": 0.1,
+            "height": 0.6,
+            "color": [255, 255, 255],
+            "strength": 0.25,
+        },
+    },
+    "reading": { "glance": 2.0, "per_word": 0.3 },
+    "notices": {
+        "pops_last": 1.0,
+        "intro_after": 0.3,
+        "feed_rows": 5,
+        "budget": { "burst": 10.0, "refill_per_second": 2.0 },
+    },
+    "typing": typing(),
+    "lettering": lettering(),
+    "speech": speech(),
+    "hearing": hearing(),
+    "relations": {
+        "characters": "ally",
+        "characters_and_friendly": "neutral",
+        "characters_and_hostile": "enemy",
+        "friendly": "ally",
+        "npcs_apart": "enemy",
+    },
+    "history": { "merges_within": 10.0, "kept": 500 },
+    "unsaved_told_after": 3,
+    "suggestions": 10,
+    "search_letters": 2,
+    "lingers_for": 0.0,
+    "characters": { "name": { "min": 2, "max": 16 } },
+    "requests": { "card_shows": 20.0, "new_accounts_accept": "everyone" },
+    "chat": {
+        "lines": 5,
+        "within": 10.0,
+        "kept_lines": 200,
+        "name_colors": [[230, 120, 120], [120, 200, 230], [150, 220, 130]],
+    },
+    "look": look(),
+    "dialogue_shots": {
+        "shoulder": { "back": 1.6, "aside": 0.7, "up": 0.95, "aim": 0.75 },
+        "participants": { "angle": 30.0, "pitch": 12.0, "cropped": 0.17, "margin": 0.08 },
+    },
+        })
+}
+
+/// How every test game types its lines out.
+pub fn typing() -> Typing {
+    Typing {
+        pace: CharactersPerSecond(45.0),
+        slowest: CharactersPerSecond(15.0),
+        fastest: CharactersPerSecond(120.0),
+        slow_by: 2.5,
+    }
+}
+
+/// How every test game sets its styled text.
+fn lettering() -> Lettering {
+    let swing = |rate: f32, step: f32, reach: f32| Swing {
+        rate: RadiansPerSec(rate),
+        step: Radians(step),
+        reach,
+    };
+    Lettering {
+        whisper: WhisperLettering {
+            size: 0.9,
+            opacity: 0.7,
+        },
+        shout_size: 1.3,
+        caps: CapLettering {
+            size: 0.85,
+            room: 0.3,
+        },
+        halo: 1.5,
+        wave: swing(5.0, 0.8, 2.5),
+        shake: ShakeLettering {
+            across: swing(53.0, 7.1, 1.2),
+            down: swing(47.0, 3.3, 1.2),
+        },
+        pulse: swing(3.0, 0.4, 0.05),
+    }
+}
+
+/// How every test game's babbling voices speak.
+pub fn speech() -> Speech {
+    let shift = |lift: f32, loudness: f32| VoiceShift {
+        lift: Semitones(lift),
+        loudness,
+    };
+    Speech {
+        gaps: SpeechGaps {
+            word: Seconds(0.05),
+            clause: Seconds(0.12),
+            sentence: Seconds(0.24),
+        },
+        question_rise: Semitones(4.0),
+        statement_fall: Semitones(-1.5),
+        exclaimed: shift(1.5, 1.2),
+        shout: shift(1.0, 1.35),
+        whisper: shift(-1.0, 0.6),
+        pitches: 9,
+    }
+}
+
+/// How every test game is heard.
+fn hearing() -> Hearing {
+    Hearing {
+        wide: Meters(12.0),
+        deep: Meters(9.0),
+        repeats_after: Seconds(0.1),
+        glide: Seconds(0.75),
+    }
+}
+
+/// The look every test game has.
+pub fn look() -> Look {
+    Look {
+        camera: CameraFraming {
+            fov: Degrees(32.0),
+            pitch: Degrees(55.0),
+            lowest_pitch: Degrees(5.0),
+            highest_pitch: Degrees(75.0),
+            turn_step: Degrees(45.0),
+            tilt_step: Degrees(10.0),
+            zooms: Zooms {
+                close: Meters(18.0),
+                middle: Meters(28.0),
+                wide: Meters(40.0),
+            },
+            turn_ease: Seconds(0.1),
+            zoom_ease: Seconds(0.2),
+            shot_ease: Seconds(0.2),
+        },
+        picture: PictureGrade {
+            bloom: 0.3,
+            saturation: 0.88,
+            exposure: Stops(1.85),
+            void: Rgb([15, 17, 20]),
+        },
+        sky: SkyLook {
+            air_per_metre: 10.0,
+            dust: 1.0,
+            far_ground: Rgb([104, 112, 92]),
+            moisture_of_cloud: 0.3,
+            sky_share: 0.25,
+            sky_light: 0.3,
+            sun_size: Degrees(0.53),
+            moon_size: Degrees(3.0),
+            moonlight: Rgb([158, 184, 255]),
+            moon_share: 0.06,
+            adapting: 0.5,
+            most_adapted: Stops(1.0),
+            dusk_begins: Degrees(6.0),
+            night_falls: Degrees(-10.0),
+            night_ambient: 0.12,
+            cloud_dimming: 0.45,
+        },
+        clouds: CloudLook {
+            height: Meters(150.0),
+            speed: MetersPerSec(Meters(2.5)),
+            fair_shade: 0.35,
+            storm_shade: 0.9,
+            clear_sky: 0.8,
+            full_cover: 0.2,
+            softness: 0.16,
+        },
+        light: LightLook {
+            sun_lux: 2600.0,
+            ambient_nits: 800.0,
+        },
+        materials: SurfaceFinish {
+            roughness: 0.8,
+            reflectance: 0.5,
+            metal_roughness: 0.45,
+            metallic: 0.7,
+        },
+        clearing: ClearingLook {
+            fades: Seconds(0.2),
+            radius: Meters(2.2),
+        },
+        presence_fades: Seconds(0.0),
+    }
+}

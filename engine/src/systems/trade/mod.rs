@@ -103,6 +103,7 @@ pub fn register(app: &mut App) {
 /// How a game has players trade. A game without it has no trading.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct TradeSettings {
     /// How close two players stand to ask and to keep trading.
     pub reach: Meters,

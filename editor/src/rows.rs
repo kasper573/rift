@@ -10,8 +10,8 @@ use crate::widgets::Badge;
 use engine::core::content::files::NAME_RULE;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    ContentFile, FolderReader, MODULES, ModuleRule, NOTE_EXTENSION, PartSpec, fields_file, name_of,
-    parent_of, table_of, valid_name,
+    BASED_ON, ContentFile, FolderReader, MODULES, ModuleRule, NOTE_EXTENSION, PartSpec,
+    fields_file, name_of, parent_of, table_of, valid_name,
 };
 use engine::core::script::ListedScriptModule;
 use engine::core::script::Node;
@@ -190,10 +190,8 @@ pub fn new_script_module(editor: &mut Editor, table: &str, key: &str) -> Result<
     let runs_on = Vocabulary::get()
         .runner_named(table)
         .ok_or_else(|| format!("a {table} runs no scripts"))?;
-    let file = fields_file(key);
     let row = project
-        .files
-        .json_owned(&file)
+        .laid_json(key)
         .ok_or_else(|| format!("{} doesn't read", shown_path(key)))?;
     let listed = project.reader().modules_in(table, &row)?;
     let answered = answered_by(project, &listed);
@@ -211,7 +209,7 @@ pub fn new_script_module(editor: &mut Editor, table: &str, key: &str) -> Result<
     let mut modules = reader.modules_in(table, &row)?;
     modules.push(module);
     let row = reader.with_modules_in(table, &row, &modules)?;
-    edit.write_json(&file, &row);
+    edit.write_laid(project, key, &row);
     editor.try_apply(edit)?;
     Ok(path)
 }
@@ -627,7 +625,7 @@ fn delete_dialog_settled(editor: &mut Editor, paths: Vec<String>) {
             _ => project.usages.of_content(path),
         };
         for usage in usages {
-            if own.contains(&usage.file) {
+            if own.contains(&usage.file) || bases(usage) {
                 continue;
             }
             let UsageKind {
@@ -670,6 +668,12 @@ fn delete_dialog_settled(editor: &mut Editor, paths: Vec<String>) {
         groups,
         error: None,
     }));
+}
+
+/// Whether `usage` is a file naming the one it is based on, which holds all it took from that one
+/// itself once it goes.
+fn bases(usage: &ContentUsage) -> bool {
+    usage.pointer.strip_prefix('/') == Some(BASED_ON)
 }
 
 /// Every file that goes when `paths` do: each one itself, and what the folders among them hold.
@@ -811,7 +815,7 @@ fn usage_detail(project: &Project, file: &str, pointer: &str) -> String {
     ) else {
         return String::new();
     };
-    let row = registry().own_fields(table, &row);
+    let row = registry().own_fields(table, (*row).clone());
     let parent = pointer
         .rsplit_once('/')
         .map(|(parent, _)| parent)
@@ -1283,6 +1287,7 @@ fn plan_deletion(
         edit.write_json(file, &value);
     }
     moves::rewrite_renamed(project, &mut edit, repointed, &renames)?;
+    stand_alone(project, &mut edit, &dialog.gone);
     for path in &dialog.paths {
         let inside = folder_entry(path);
         let entries: Vec<String> = if project.files.index().folders.contains(path) {
@@ -1296,6 +1301,22 @@ fn plan_deletion(
         moves::keep_folder(&project.files, &mut edit, parent_of(path));
     }
     Ok((label, edit, project.checker()))
+}
+
+/// Has every file based on one of `gone` that stays state itself all it took from it.
+fn stand_alone(project: &Project, edit: &mut ContentEdit, gone: &[String]) {
+    let reader = project.reader_after(edit);
+    let followers = gone.iter().flat_map(|base| {
+        table_of(base)
+            .and_then(|table| reader.scope().files_named(table))
+            .into_iter()
+            .flat_map(move |names| names.based_on(base))
+    });
+    for path in followers.filter(|path| !gone.iter().any(|gone| gone == path)) {
+        if let Some(alone) = reader.alone(path) {
+            edit.write(fields_file(path), FileBytes::from(alone));
+        }
+    }
 }
 
 /// Puts in place of the placement at entry `index` of the list at `parent` of the scene file

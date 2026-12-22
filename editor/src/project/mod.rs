@@ -30,8 +30,9 @@ use engine::core::content::media;
 use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
-    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent,
-    ReadRow, SETTINGS_FILE, Unreadable, fields_file, identified, parent_of, table_of,
+    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NEEDED,
+    NamedContent, ReadRow, SETTINGS, SETTINGS_FILE, Unreadable, Weight, fields_file, identified,
+    parent_of, table_of,
 };
 use engine::core::par;
 use engine::core::script::Expr;
@@ -146,8 +147,9 @@ impl ContentEdit {
     }
 
     /// Changes the value at `pointer` in the content file `file` as a `T`, its ids among
-    /// `project`'s paths: a value the usages of another file found there, in a row of any type. The
-    /// rest of the row is kept as it stands, and the edit is checked whole when it is applied.
+    /// `project`'s paths: a value the usages of another file found there, in a row of any type, or
+    /// one a form shows there that the file takes from what is under it. The rest of the row is
+    /// kept as it stands, and the edit is checked whole when it is applied.
     pub(crate) fn update_at<T: serde::Serialize + serde::de::DeserializeOwned>(
         &mut self,
         project: &Project,
@@ -156,16 +158,27 @@ impl ContentEdit {
         change: impl FnOnce(&mut T),
     ) -> Result<(), String> {
         let reader = project.reader();
-        let mut json = self
+        let stated = self
             .pending_json(&project.files, file)
             .ok_or_else(|| format!("{} doesn't read", crate::tabs::shown_path(file)))?;
+        let under = match stated.pointer(pointer) {
+            Some(_) => None,
+            None => laid_path(file).and_then(|path| Some((path, project.laid_json(path)?))),
+        };
+        let mut json = match &under {
+            Some((_, laid)) => (**laid).clone(),
+            None => stated,
+        };
         let at = json
             .pointer_mut(pointer)
             .ok_or_else(|| format!("{pointer} is gone from {}", crate::tabs::shown_path(file)))?;
         let mut value: T = reader.from_json(at)?;
         change(&mut value);
         *at = reader.to_json(&value)?;
-        self.write_json(file.to_owned(), &json);
+        match under {
+            Some((path, _)) => self.write_laid(project, path, &json),
+            None => self.write_json(file.to_owned(), &json),
+        };
         Ok(())
     }
 
@@ -185,6 +198,25 @@ impl ContentEdit {
         match self.changes.iter().find(|change| change.file == file) {
             Some(change) => change.bytes.clone(),
             None => files.get(file),
+        }
+    }
+
+    /// Writes `fields`, those of the content file at `path` or of the settings laid over what is
+    /// under them: the file states what it stated and what `fields` changed.
+    pub(crate) fn write_laid(
+        &mut self,
+        project: &Project,
+        path: &str,
+        fields: &serde_json::Value,
+    ) -> &mut ContentEdit {
+        let table = match path {
+            SETTINGS_FILE => SETTINGS,
+            path => table_of(path).unwrap_or_default(),
+        };
+        let own = systems::registry().own_fields(table, fields.clone());
+        match project.reader().stating(path, &own) {
+            Some(bytes) => self.write(fields_file(path), FileBytes::from(bytes)),
+            None => self.write_json(fields_file(path), fields),
         }
     }
 
@@ -350,6 +382,9 @@ pub struct Project {
     /// What is wrong with the game as the last load that held it to every rule found it,
     /// which it loads with.
     pub flaws: Arc<[LoadError]>,
+    /// What things of the game still lack that only they can state: the game can be worked on
+    /// without them, and not played.
+    pub gaps: Arc<[LoadError]>,
     pub history: EditHistory,
     pub usages: Arc<ContentUsages>,
     pub unused: Arc<UnusedContent>,
@@ -421,6 +456,7 @@ struct Loaded {
     vouched: Option<Arc<Vouched>>,
     /// What it found wrong that the game loads with, when it held the files to every rule.
     flaws: Option<Arc<[LoadError]>>,
+    gaps: Arc<[LoadError]>,
     asset_copies: Arc<AssetCopies>,
 }
 
@@ -488,6 +524,7 @@ impl Project {
             content: None,
             report: None,
             flaws: Arc::default(),
+            gaps: Arc::default(),
             history: EditHistory::default(),
             usages: Arc::default(),
             unused: Arc::default(),
@@ -546,6 +583,14 @@ impl Project {
         self.reader().from_json(json.pointer(pointer)?).ok()
     }
 
+    /// The fields of the content file at `path`, or of the settings, as they stand laid over what is
+    /// under them, or as the file alone states them where they don't lay.
+    pub fn laid_json(&self, path: &str) -> Option<Arc<serde_json::Value>> {
+        self.typed
+            .laid_json(&self.files, path)
+            .or_else(|| self.files.json(&fields_file(path)))
+    }
+
     /// What reads the files as they stand now: the paths their references are ids among.
     pub fn reader(&self) -> Arc<FolderReader> {
         self.typed.reader(&self.files)
@@ -577,6 +622,11 @@ impl Project {
 
     pub fn loads(&self) -> bool {
         self.report.is_none() && self.content.is_some()
+    }
+
+    /// Whether the files loaded with nothing lacking, and stand as they did.
+    fn whole(&self) -> bool {
+        self.loads() && !self.loading() && self.gaps.is_empty()
     }
 
     /// Whether the files as read from disk stopped loading, as opposed to an edit made here, for
@@ -618,6 +668,7 @@ impl Project {
         match Loaded::of(&self.files, opening, None, self.content.as_ref()) {
             Ok(loaded) => {
                 self.report = None;
+                self.gaps = loaded.gaps.clone();
                 self.install(loaded);
                 self.verifying = Some(self.files.revision());
                 self.begin_load();
@@ -688,6 +739,9 @@ impl Project {
             self.files.vouch(vouched.clone());
         }
         let verified = self.verifying.take() == Some(self.files.revision()) && !self.stale;
+        if let Ok(loaded) = &outcome {
+            self.gaps = loaded.gaps.clone();
+        }
         match outcome {
             Ok(loaded) if verified => {
                 self.report = None;
@@ -695,7 +749,7 @@ impl Project {
                     self.flaws = flaws.clone();
                 }
                 self.keep_rows(&loaded);
-                if self.flaws.is_empty() {
+                if self.flaws.is_empty() && self.gaps.is_empty() {
                     self.content = self.content.as_ref().map(Content::passed_thorough);
                 }
                 drop_in_background(loaded);
@@ -855,7 +909,7 @@ impl Project {
         }
         let touched: Vec<String> = touched.into_iter().collect();
         // Files that loaded whole and haven't changed since have no errors an edit may keep.
-        let clean = self.loads() && !self.loading();
+        let clean = self.whole();
         let known = match &self.checked {
             _ if clean => Known::Found(HashSet::new()),
             Some(checked)
@@ -1157,7 +1211,7 @@ impl Project {
     /// next load, checked up front for an edit that reaches many files at once.
     pub fn checker(&self) -> EditChecker {
         EditChecker {
-            clean: self.loads() && !self.loading(),
+            clean: self.whole(),
             files: self.files.clone(),
             known: OnceLock::new(),
         }
@@ -1211,9 +1265,10 @@ impl Project {
     }
 
     /// Has the reads of the files take their rows from the content `loaded` holds, when it was
-    /// loaded from the files as they stand, so no view reads again what a load just read.
+    /// loaded from the files as they stand, so no view reads again what a load just read. Where
+    /// something is lacking the content holds others in its place, which are no reads of the files.
     fn keep_rows(&self, loaded: &Loaded) {
-        if loaded.revision == self.files.revision() {
+        if loaded.revision == self.files.revision() && loaded.gaps.is_empty() {
             self.typed.loaded(&self.files, loaded.content.clone());
         }
     }
@@ -1447,7 +1502,7 @@ impl Loaded {
         earlier: Option<&Content>,
     ) -> Result<Loaded, LoadReport> {
         let began = Instant::now();
-        let reader = FolderReader::new(systems::making_registry(), Arc::new(files.clone()));
+        let reader = FolderReader::new(systems::registry(), Arc::new(files.clone()));
         let (loaded, (usages, usages_took)) = rayon::join(
             || load_for(files, purpose, earlier.cloned()),
             || {
@@ -1471,7 +1526,9 @@ impl Loaded {
                 UnusedContent::find(files, &usages)
             })),
         };
-        let vouched = (purpose == LoadPurpose::Check && content.flaws().is_empty()).then(|| {
+        let gaps: Arc<[LoadError]> = content.gaps().into();
+        let whole = content.flaws().is_empty() && gaps.is_empty();
+        let vouched = (purpose == LoadPurpose::Check && whole).then(|| {
             timeline::time("editor: files vouched", || {
                 Arc::new(Vouched::of(
                     files,
@@ -1496,6 +1553,7 @@ impl Loaded {
         }
         Ok(Loaded {
             flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
+            gaps,
             vouched,
             asset_copies,
             content,
@@ -1620,16 +1678,17 @@ pub struct CheckedEdit {
 impl PreparedEdit {
     /// Whether the check decodes no more than `budget` bytes of content: what it costs.
     /// Checking a part of a bundle reads the bundle whole, as the game does, however small the
-    /// part, and an image's cost is its pixels, not its file.
+    /// part, and what others are laid over reads all of them; an image's cost is its pixels, not
+    /// its file.
     pub fn checks_within(&self, budget: usize) -> bool {
         let mut read: BTreeSet<String> = self.touched.iter().cloned().collect();
-        let holding: BTreeSet<&str> = self
+        let holding: BTreeSet<String> = self
             .touched
             .iter()
-            .filter_map(|file| content_holding(file))
+            .flat_map(|file| self.next_reader.read_from(file))
             .collect();
         for content in holding {
-            read.extend(self.next.files_of(content));
+            read.extend(self.next.files_of(&content));
         }
         let mut decoded = 0;
         for file in &read {
@@ -1677,7 +1736,7 @@ impl PreparedEdit {
             };
             errors
                 .iter()
-                .filter(|error| !known.contains(&error_key(error)))
+                .filter(|error| !left_to_state(error) && !known.contains(&error_key(error)))
                 .cloned()
                 .collect()
         };
@@ -1747,7 +1806,7 @@ impl Project {
             .filter_map(RecoveryJournalFile::whole)
             .collect();
         let mut next = self.files.with(&whole);
-        let reader = FolderReader::new(systems::making_registry(), Arc::new(next.clone()));
+        let reader = FolderReader::new(systems::registry(), Arc::new(next.clone()));
         for file in recovered.iter().filter(|file| !file.scene.is_empty()) {
             let bundle = file
                 .path
@@ -1780,6 +1839,15 @@ impl Project {
                 })
                 .collect(),
         )
+    }
+}
+
+/// The path of the content, or of the settings, whose fields `file` keeps: none for the parts of a
+/// bundle beside them.
+fn laid_path(file: &str) -> Option<&str> {
+    match file {
+        SETTINGS_FILE => Some(file),
+        file => content_holding(file).filter(|path| fields_file(path) == file),
     }
 }
 
@@ -1971,6 +2039,14 @@ fn load_for(
     let folder = Arc::new(files.clone());
     systems::load_making(folder, "the folder did not load", purpose, earlier)
         .map(|content| (content, started.elapsed()))
+}
+
+/// Whether `error` is a value its thing still lacks that nothing else can state: an edit may leave
+/// one, for its maker to state later. The settings lack none, since nothing reads without them.
+fn left_to_state(error: &LoadError) -> bool {
+    error.problem.rule == NEEDED
+        && error.problem.weight == Weight::Gap
+        && error.file != SETTINGS_FILE
 }
 
 /// What tells two reports of a problem apart, wherever in its file the problem moved to.

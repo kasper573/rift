@@ -19,7 +19,7 @@ use engine::core::os::{FetchFailure, Http};
 use engine::core::timeline::{self, Timeline};
 use futures_util::future::BoxFuture;
 
-use engine::core::content::{Content, ContentScope, with_content};
+use engine::core::content::{Content, ContentScope, SETTINGS_FILE, with_content};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::Meters;
 use engine::systems::GameSettings;
@@ -120,7 +120,7 @@ fn synced(folder: &Path) -> Result<(u64, u64), String> {
 }
 
 /// The row whose change a sync after an edit downloads: the game's settings, which every game has.
-const CHANGED_ROW: &str = "fixtures/game.config.json";
+const CHANGED_ROW: &str = SETTINGS_FILE;
 
 /// The bytes a client downloads into `store` from a server on the game at `folder`, every file the
 /// server streams among them where `streamed` says.

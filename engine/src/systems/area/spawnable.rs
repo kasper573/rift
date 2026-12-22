@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::object::{self, AreaObject, ObjectShape};
 use super::{AreaTag, PropId};
 use crate::core::content::{
-    Content, ContentFile, ContentId, ModuleRule, ModuleSet, NamedContent, Nearby, RowCheck,
-    SchemaMark,
+    Content, ContentFile, ContentId, ModuleRule, ModuleSet, NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::math::Pos;
 use crate::core::script::{
@@ -161,15 +160,6 @@ impl EffectDef for SpawnObject {
 impl ContentFile for SpawnableDef {
     const TABLE: &'static str = "spawnable";
 
-    fn fresh(near: &Nearby) -> Result<SpawnableDef, String> {
-        Ok(SpawnableDef {
-            title: near.name(),
-            look: near.file()?,
-            lasts: None,
-            modules: Vec::new(),
-        })
-    }
-
     fn check(&self, check: &mut RowCheck) {
         check.text("/title", &self.title, 1, 40);
         if let Some(lasts) = self.lasts {
@@ -179,6 +169,8 @@ impl ContentFile for SpawnableDef {
 }
 
 impl NamedContent for SpawnableDef {
+    const NAME: &'static str = "title";
+
     fn shown_name(&self) -> &str {
         &self.title
     }

@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, Nearby, RowCheck};
+use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, RowCheck};
 
 pub type StatusTypeId = ContentId<StatusTypeDef>;
 
@@ -20,14 +20,6 @@ pub struct StatusTypeDef {
 impl ContentFile for StatusTypeDef {
     const TABLE: &'static str = "status_type";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<StatusTypeDef, String> {
-        Ok(StatusTypeDef {
-            name: near.name(),
-            icon: near.image()?,
-            description: String::new(),
-        })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

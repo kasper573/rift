@@ -56,6 +56,15 @@ fn rich_game() -> Game {
         .edit("npc", "brute", |brute| {
             brute["held"] = json!([testkit::path("item", "sword")])
         })
+        .row(
+            "npc",
+            "runt",
+            json!({
+                "based_on": testkit::path("npc", "brute"), "name": "Runt",
+                "stats": { "damage": 1.0, "crafting_speed": null },
+                "modules": null, "held": [], "climbs": false,
+            }),
+        )
         .item(
             "bone",
             json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 20 }] }),

@@ -107,6 +107,7 @@ pub type WarmthMap = GroundGrid<AirWarmth>;
 /// A stretch of ground in whole metres, as an area's and a blueprint's canvas are measured.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct GroundSize {
     pub width: u32,
     pub height: u32,
@@ -348,6 +349,7 @@ fn plain_number(text: &str) -> Option<u32> {
 /// By default it holds ground level alone, as a ground not read yet does.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Relief {
     pub lowest: Meters,
     pub highest: Meters,

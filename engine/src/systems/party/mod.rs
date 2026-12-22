@@ -160,6 +160,7 @@ pub fn register(app: &mut App) {
 /// How a game has parties work. A game without it has none.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct PartySettings {
     /// The most members a party holds.
     pub size: u32,
@@ -177,6 +178,7 @@ pub struct PartySettings {
 /// How a party shares the experience of a kill.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SharedExperience {
     pub split: ExperienceSplit,
     /// Percent added to a kill's worth for each member who shares in it past the first.

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use engine::core::content::{Content, ContentFile, fields_file, name_of, parent_of};
+use engine::core::content::{Content, ContentFile, name_of, parent_of};
 use engine::core::script::RunnerKind;
 use engine::core::script::ScriptDef;
 use engine::core::script::Scripts;
@@ -325,8 +325,8 @@ fn npc_places(cx: &FormCx) -> Option<NpcPlaces> {
 }
 
 fn display_name(cx: &FormCx, table: &str, key: &str) -> String {
-    cx.files
-        .json(&fields_file(key))
+    cx.project
+        .laid_json(key)
         .and_then(|row| registry().shown_name(table, &row))
         .unwrap_or_default()
 }

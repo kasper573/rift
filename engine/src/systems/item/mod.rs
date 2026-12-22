@@ -41,8 +41,7 @@ use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    Content, ContentFile, ContentId, Loading, ModuleRule, ModuleSet, NamedContent, Nearby,
-    RowCheck, serial,
+    Content, ContentFile, ContentId, Loading, ModuleRule, ModuleSet, NamedContent, RowCheck, serial,
 };
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{
@@ -54,7 +53,7 @@ use crate::core::units::{Hertz, MeterPos, Meters, Percent, Seconds, StoreyPos};
 use crate::systems::GameSettings;
 use crate::systems::actor::part::ModelPartId;
 use crate::systems::actor::skeleton::{
-    self, Colours, EquipmentSlot, LocalOffset, LocalTurn, MoveName, SkeletonId,
+    Colours, EquipmentSlot, LocalOffset, LocalTurn, MoveName, SkeletonId,
 };
 use crate::systems::actor::stance::StanceId;
 use crate::systems::area::{self, AreaId, AreaTag, PropId};
@@ -924,13 +923,19 @@ pub const CARD_SIZE: (u32, u32) = (256, 180);
 /// A thing a character carries: its three pictures (the prop it is lying on the ground, the icon it
 /// is in a slot, the art on its card), its sounds, what kind of thing it is and what it does.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ItemDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
     pub rarity: ItemRarityId,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: PropId,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub card: ImageRef,
     pub sfx: ItemSfx,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub kind: ItemKind,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ItemModule>,
@@ -939,25 +944,8 @@ pub struct ItemDef {
 impl ContentFile for ItemDef {
     const TABLE: &'static str = "item";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<ItemDef, String> {
-        let sound = near.file()?;
-        Ok(ItemDef {
-            name: near.name(),
-            rarity: near.file()?,
-            look: near.file()?,
-            icon: near.image_sized(ICON_SIZE)?,
-            card: near.image_sized(CARD_SIZE)?,
-            sfx: ItemSfx {
-                pickup: sound,
-                trade: sound,
-                drop: sound,
-                on_use: None,
-            },
-            kind: ItemKind::Resource,
-            modules: Vec::new(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         let steady = self
@@ -1524,20 +1512,6 @@ pub struct ToolTypeSfx {
 impl ContentFile for ToolTypeDef {
     const TABLE: &'static str = "tool_type";
 
-    fn fresh(near: &Nearby) -> Result<ToolTypeDef, String> {
-        let sound = near.file()?;
-        Ok(ToolTypeDef {
-            name: near.name(),
-            by_hand: false,
-            work: skeleton::nearest_move(near)?,
-            cursor: near.file()?,
-            sfx: ToolTypeSfx {
-                swing: sound,
-                ran_out: sound,
-            },
-        })
-    }
-
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 64);
     }
@@ -1550,6 +1524,8 @@ impl NamedContent for ToolTypeDef {
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+#[serde(deny_unknown_fields)]
 pub struct ItemSfx {
     pub pickup: SfxId,
     pub trade: SfxId,

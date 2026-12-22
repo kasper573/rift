@@ -292,6 +292,7 @@ fn refusal(path: &str, types: &[engine::core::content::files::FileType]) -> Opti
     match classify(path, false, types) {
         Err(problem) => Some(problem.to_string()),
         Ok(Some(GameFile::Settings)) => Some("the game's settings".to_owned()),
+        Ok(Some(GameFile::Default(_))) => Some("a default file of the game".to_owned()),
         _ => None,
     }
 }

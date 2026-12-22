@@ -24,11 +24,11 @@ use crate::core::content::gltf::{self, GltfInfo};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, FileHashes, Loading, ModuleRule, ModuleSet,
-    Nearby, RowCheck,
+    RowCheck, SchemaMark,
 };
 use crate::core::geometry::Capsule;
 use crate::core::render::world::body::{Figure, Skin};
-use crate::core::units::{Meters, MetersPerSec, Millis, PlaybackRate, Seconds};
+use crate::core::units::{MetersPerSec, Millis, PlaybackRate, Seconds};
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
 use crate::systems::area::prop::MAX_EFFECTS;
 use crate::systems::build::{self, ClimbDef};
@@ -42,11 +42,13 @@ pub type ModelId = ContentId<ModelDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub skeleton: SkeletonId,
     /// One of the skeleton's builds, which a skeleton declaring any must be given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildName>,
     pub hitbox: Capsule,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub parts: Vec<ModelPartId>,
     #[schemars(extend("default" = Colours::default()))]
     #[serde(default, skip_serializing_if = "Colours::is_empty")]
@@ -90,34 +92,8 @@ pub fn check_vfx(loading: &mut Loading) {
 impl ContentFile for ModelDef {
     const TABLE: &'static str = "model";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<ModelDef, String> {
-        let repeated = repeated_moves(
-            &near.all::<MountDef>(),
-            &near.all::<SkillDef>(),
-            &near.all::<ClimbDef>(),
-        );
-        let skeleton: SkeletonId = near
-            .file_where("a finished skeleton", |skeleton: &SkeletonDef| {
-                skeleton.unfinished(&repeated).is_empty()
-            })?;
-        let part = near.file_where(
-            "a part with a mesh on that skeleton",
-            |part: &ModelPartDef| part.skeleton == skeleton && part.all_meshes().next().is_some(),
-        )?;
-        Ok(ModelDef {
-            skeleton,
-            build: near.read(skeleton)?.builds.first().cloned(),
-            hitbox: Capsule {
-                radius: Meters(0.4),
-                height: Meters(1.8),
-            },
-            parts: vec![part],
-            colours: Colours::default(),
-            modules: Vec::new(),
-            effects: Vec::new(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.count("/effects", self.effects.len(), 0, MAX_EFFECTS, "vfx");

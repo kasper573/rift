@@ -926,7 +926,7 @@ fn a_game_whose_instances_cannot_be_played_is_refused() {
         ["starts in an instance"]
     );
     let mut unsent = rules(game(2).edit_settings(|settings| {
-        settings.as_object_mut().expect("settings").remove("mail");
+        settings["mail"] = json!(null);
     }));
     unsent.dedup();
     assert_eq!(

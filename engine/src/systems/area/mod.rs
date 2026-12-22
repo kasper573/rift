@@ -90,7 +90,7 @@ use crate::core::content::ErrorPlace;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, FileHash, FileHashes,
-    FileShape, FileWriter, LoadStep, Loading, NamedContent, Nearby, PartSpec, Parts, RowCheck,
+    FileShape, FileWriter, LoadStep, Loading, NamedContent, PartSpec, Parts, RowCheck, SchemaMark,
     fields_file, serial,
 };
 use crate::core::derived::{self, DerivedKey};
@@ -245,7 +245,9 @@ pub const WARMTH: PartSpec = PartSpec::Keyed {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub size: GroundSize,
     /// How low and high the ground lies, and how rugged it is made where no tile of its
     /// heights says what lies there.
@@ -305,44 +307,8 @@ impl ContentFile for AreaDef {
     const TABLE: &'static str = "area";
     const SHAPE: FileShape = FileShape::Bundle;
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<AreaDef, String> {
-        let size = GroundSize {
-            width: 16,
-            height: 12,
-        };
-        let relief = Relief {
-            lowest: Meters(-8.0),
-            highest: Meters(16.0),
-            detail: 0,
-            roughness: 0,
-        };
-        Ok(AreaDef {
-            name: near.name(),
-            size,
-            relief,
-            max_slope: Degrees(38.0),
-            terrains: vec![near.file()?],
-            liquids: Vec::new(),
-            made_terrains: Vec::new(),
-            lighting: near.file()?,
-            climate: near.file()?,
-            skips: Vec::new(),
-            bars_mounts: Vec::new(),
-            instance: None,
-            map_detail: None,
-            parent: None,
-            scene: Arc::new(vec![SceneNode::module(scene::ModuleNode::new(
-                AreaModule::Fog(FogBank::light_over(size.bounds())),
-            ))]),
-            heights: Heightfield::flat(size, relief),
-            paint: PaintMap::plain(size),
-            liquid: LiquidSurface::dry(size, relief),
-            liquid_map: LiquidMap::plain(size),
-            rain: RainMap::everywhere(size),
-            warmth: WarmthMap::climates(size),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

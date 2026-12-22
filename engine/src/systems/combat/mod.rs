@@ -491,6 +491,7 @@ impl Fixture for VerdictVfx {
 /// How much of a blow resistances may take off and weaknesses add, and when a blow says so.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ResistanceSettings {
     /// The most of a blow that resistances can take off together, as a share of it.
     pub cap: f32,
@@ -503,6 +504,7 @@ pub struct ResistanceSettings {
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ArmorSettings {
     /// The Armor that stops half of a blow of a damage type Armor lowers, when the blow has no
     /// Armor Penetration.

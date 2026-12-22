@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::material::MaterialId;
 use super::skeleton::{BodyRegion, BuildName, SkeletonId};
-use crate::core::content::{ContentFile, ContentId, Nearby};
+use crate::core::content::{ContentFile, ContentId};
 use crate::core::content::{FileSize, ModelRef};
 
 pub type ModelPartId = ContentId<ModelPartDef>;
@@ -69,15 +69,4 @@ impl ModelPartDef {
 impl ContentFile for ModelPartDef {
     const TABLE: &'static str = "model_part";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<ModelPartDef, String> {
-        Ok(ModelPartDef {
-            skeleton: near.file()?,
-            meshes: Vec::new(),
-            builds: BTreeMap::new(),
-            covers: Vec::new(),
-            hides: Vec::new(),
-            material: None,
-        })
-    }
 }

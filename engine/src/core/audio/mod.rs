@@ -17,6 +17,7 @@ use crate::core::units::{Meters, Seconds};
 /// next over `glide` at the quickest, so a jump such as a trip between areas fades rather than cuts.
 #[derive(JsonSchema, Resource, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Hearing {
     pub wide: Meters,
     pub deep: Meters,

@@ -11,8 +11,8 @@ use crate::core::content::gltf::{self, GltfInfo, Triangle};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, AudioRef, FileSize, ModelRef};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading, Nearby,
-    PartSpec, Parts, RowCheck, serial,
+    Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading, PartSpec,
+    Parts, RowCheck, serial,
 };
 use crate::core::geometry::{Capsule, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
@@ -91,6 +91,7 @@ pub struct PropDef {
     pub stands: PropStance,
     /// Keyed by the name of a material of the model.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(transform = crate::core::content::laid_as_group)]
     pub materials: BTreeMap<String, PropMaterialId>,
     /// The vfx it plays over and over wherever it is seen, standing in an area, lying on the
     /// ground or held in a hand: the flame of a lantern, the glow of a crystal.
@@ -128,6 +129,7 @@ pub struct PropDef {
 /// `flicker` of the way between dark and full.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct PropLight {
     pub color: Rgb,
     pub intensity: f32,
@@ -169,6 +171,7 @@ impl PropLight {
 /// and fading out over `reach` from it.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PropSound {
     pub file: AudioRef,
     #[schemars(extend("default" = serial::one_f32()))]
@@ -209,6 +212,7 @@ impl PropStance {
 /// to go through it, and what passes.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PropOpening {
     pub through: CarveAxis,
     /// What passes through it, wherever what sets it in a wall says nothing else.
@@ -413,25 +417,8 @@ impl Bundle for PropDef {
 impl ContentFile for PropDef {
     const TABLE: &'static str = "prop";
     const SHAPE: FileShape = FileShape::Bundle;
-
-    fn fresh(_: &Nearby) -> Result<PropDef, String> {
-        Ok(PropDef {
-            model: ModelRef::default(),
-            footprint: Footprint::None,
-            fade: false,
-            shadow: true,
-            shelter: false,
-            stands: PropStance::Ground,
-            materials: BTreeMap::new(),
-            effects: Vec::new(),
-            ripples: None,
-            opening: None,
-            carvable: false,
-            varies: None,
-            light: None,
-            sound: None,
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.count("/effects", self.effects.len(), 0, MAX_EFFECTS, "vfx");
@@ -715,18 +702,6 @@ pub struct Strewn {
 
 impl ContentFile for StrewDef {
     const TABLE: &'static str = "strew";
-
-    fn fresh(near: &Nearby) -> Result<StrewDef, String> {
-        Ok(StrewDef {
-            name: near.name(),
-            mix: StrewMix {
-                props: vec![near.file()?],
-                per_square_meter: 0.25,
-                scale: ScaleRange::default(),
-                wading: None,
-            },
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

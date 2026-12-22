@@ -113,11 +113,11 @@ fn a_file_the_loader_cannot_place_by_its_name_or_where_it_lies_is_refused() {
         "names that differ only by case clash: {report}"
     );
 
-    let report = refused(game().file("game.config.json", "{}"));
+    let report = refused(game().file("world/game.settings.json", "{}"));
     let error = report
         .errors
         .iter()
-        .find(|error| error.file == "game.config.json")
+        .find(|error| error.file == "world/game.settings.json")
         .unwrap_or_else(|| panic!("{report}"));
     assert_eq!(error.problem.rule, "unknown file");
     assert!(

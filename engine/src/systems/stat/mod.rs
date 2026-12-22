@@ -183,6 +183,7 @@ pub struct Stat {
 #[derive(Component, JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 #[serde(transparent)]
 #[schemars(transform = base_stats_schema)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Stats(pub BTreeMap<StatKind, f32>);
 
 impl Stats {

@@ -1,0 +1,10 @@
+{
+  "name": "Plain floor",
+  "look": {
+    "type": "slab",
+    "material": "starter/plain.prop_material.json",
+    "tile": 2.0,
+    "thick": 0.2,
+    "surface": "grass.surface.json"
+  }
+}

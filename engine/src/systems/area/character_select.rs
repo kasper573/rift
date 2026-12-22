@@ -2,15 +2,12 @@
 //! and never a world. An account's characters wait at its places, and one camera looks on from
 //! its overlook.
 
-use std::sync::Arc;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::scene::{ModuleNode, SceneNode};
 use super::{AreaDef, AreaId, AreaModule, Flattened, module_pointer, placed};
-use crate::core::content::{Content, ContentFile, Fixture, Nearby, RowCheck, serial};
-use crate::core::math::{Offset, Pos};
+use crate::core::content::{Content, Fixture, RowCheck, serial};
+use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::actor::Pose;
 
@@ -25,33 +22,6 @@ pub enum AreaFixture {
 impl Fixture for AreaFixture {
     type Row = AreaDef;
     const FOLDER: Option<&'static str> = None;
-
-    /// A fresh area holding a place in its middle and an overlook on it from the south.
-    fn fresh(self, near: &Nearby) -> Result<AreaDef, String> {
-        let mut area = AreaDef::fresh(near)?;
-        let middle = area.size.bounds().center();
-        let place = CharacterPlace {
-            at: middle,
-            facing: Degrees::default(),
-            pose: Pose::Idle,
-            view: Degrees::default(),
-        };
-        let overlook = Overlook {
-            eye: middle + Offset::new(0.0, 5.0),
-            eye_height: Meters(2.0),
-            target: middle,
-            target_height: Meters(1.0),
-            fov: Degrees(40.0),
-        };
-        Arc::make_mut(&mut area.scene).extend(
-            [
-                AreaModule::CharacterPlace(place),
-                AreaModule::Overlook(overlook),
-            ]
-            .map(|module| SceneNode::module(ModuleNode::new(module))),
-        );
-        Ok(area)
-    }
 }
 
 /// Where a character of the account waits on the character select screen, and how the camera

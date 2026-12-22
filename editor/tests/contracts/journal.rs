@@ -35,9 +35,9 @@ fn a_journal_the_folder_refuses_is_kept_aside_and_said_where() {
                 json!({ "kind": { "type": "speech", "speaker": crier }, "text": ["Hear ye!"] }),
             )
     };
-    let unknown_field = |_: &Path| {
+    let wrong_value = |_: &Path| {
         let orc = fields_file(&path("npc", "orc"));
-        journaled(&orc, None, json!({ "name": "Orc", "not_a_field": true }))
+        journaled(&orc, None, json!({ "name": "Orc", "leash": "far" }))
     };
     let breaks_another_file = |folder: &Path| {
         let npc = fields_file(&crier);
@@ -47,7 +47,7 @@ fn a_journal_the_folder_refuses_is_kept_aside_and_said_where() {
         fields["modules"] = json!([]);
         journaled(&npc, None, fields)
     };
-    let cases: [&dyn Fn(&Path) -> RecoveryJournalFile; 2] = [&unknown_field, &breaks_another_file];
+    let cases: [&dyn Fn(&Path) -> RecoveryJournalFile; 2] = [&wrong_value, &breaks_another_file];
 
     for journal in cases {
         let scratch = tempfile::tempdir().expect("scratch");

@@ -19,6 +19,7 @@ use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, Gri
 /// the air over ground sunk under it, a sea's bed, is as warm as at height zero.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Air {
     pub warmth: Celsius,
     pub lapse: Celsius,

@@ -1,0 +1,12 @@
+{
+  "relief": {
+    "lowest": -8.0,
+    "highest": 16.0
+  },
+  "max_slope": 38.0,
+  "terrains": [
+    "grass.terrain.json"
+  ],
+  "lighting": "daylight.lighting.json",
+  "climate": "breezy.climate.json"
+}

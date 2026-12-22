@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use engine::core::content::{
-    ContentScope, FIXTURES_DIR, SETTINGS_FILE, fields_file, identified, name_of, numbered,
-    parent_of, table_of,
+    ContentScope, FIXTURES_DIR, SETTINGS_FILE, STARTER_DIR, fields_file, identified, name_of,
+    numbered, parent_of, table_of,
 };
 use engine::systems::registry;
 
@@ -53,7 +53,16 @@ pub struct PlannedMove {
 pub(crate) fn fixed_place(path: &str) -> Option<&'static str> {
     let registry = registry();
     if path == FIXTURES_DIR {
-        return Some("the engine reads its fixtures and the game's settings from this folder");
+        return Some("the engine reads its fixtures from this folder");
+    }
+    if path == STARTER_DIR {
+        return Some("the engine reads the game's default files from this folder");
+    }
+    if path == SETTINGS_FILE {
+        return Some("it is the game's settings, which the engine reads at this path");
+    }
+    if registry.default_of(path).is_some() {
+        return Some("it is a default file, which the engine reads at this path");
     }
     if registry.is_fixture(path) {
         return Some("it is a fixture, a file the engine itself reads at this path");
@@ -326,7 +335,7 @@ pub(crate) fn rewrite_renamed<'f>(
     let holders: BTreeSet<&str> = files
         .into_iter()
         .filter_map(|file| match file {
-            SETTINGS_FILE => Some(SETTINGS_FILE),
+            file if file == SETTINGS_FILE || registry().default_of(file).is_some() => Some(file),
             file => content_of(file).map(|(_, path)| path),
         })
         .collect();
@@ -337,6 +346,12 @@ pub(crate) fn rewrite_renamed<'f>(
     for holder in &holders {
         if *holder == SETTINGS_FILE {
             for (file, bytes) in reader.rewritten_settings(renames)? {
+                edit.write(file, FileBytes::from(bytes));
+            }
+            continue;
+        }
+        if registry().default_of(holder).is_some() {
+            for (file, bytes) in reader.rewritten_default(holder, renames) {
                 edit.write(file, FileBytes::from(bytes));
             }
             continue;

@@ -7,7 +7,7 @@ use engine::systems::GameSettings;
 use engine::systems::actor::{ModelDef, ModelPartDef};
 use engine::systems::area::AreaDef;
 use engine::systems::area::SurfaceDef;
-use serde_json::json;
+use serde_json::{Value, json};
 use testkit::{Game, path};
 
 use crate::support::game;
@@ -196,6 +196,55 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         let settings = text(&written, engine::core::content::SETTINGS_FILE);
         assert!(settings.contains(&format!("\"{harbour}\"")), "{settings}");
         assert!(!settings.contains(&format!("\"{start}\"")), "{settings}");
+    }
+    {
+        let (wolf, wyrm) = (path("npc", "wolf"), path("npc", "wyrm"));
+        let dire = path("npc", "dire_wolf");
+        let said = json!({ "based_on": wolf, "name": "Dire wolf", "stats": { "damage": 9.0 } });
+        let game = game()
+            .npc("wolf", 10.0, json!([]))
+            .row("npc", "dire_wolf", said.clone());
+
+        let written = reader(&game)
+            .rewritten(&dire, &renames(&[(&wolf, &wyrm)]))
+            .expect("rewritten");
+
+        let mut expected = said;
+        expected["based_on"] = json!(wyrm);
+        let fields: Value = serde_json::from_slice(&written.files[&dire]).expect("json");
+        assert_eq!(
+            fields, expected,
+            "what it is based on, and nothing taken from it"
+        );
+    }
+    {
+        let (body, corpse) = (path("model", "wolf"), path("model", "corpse"));
+        let unnamed = json!({ "appearance": { "model": body } });
+        let game = game()
+            .model("wolf", 1.0, json!([]))
+            .row("npc", "wolf", unnamed);
+        let wolf = path("npc", "wolf");
+
+        let written = reader(&game)
+            .rewritten(&wolf, &renames(&[(&body, &corpse)]))
+            .expect("rewritten");
+
+        let fields: Value = serde_json::from_slice(&written.files[&wolf]).expect("json");
+        assert_eq!(
+            fields,
+            json!({ "appearance": { "model": corpse } }),
+            "a file that still lacks a value follows too"
+        );
+    }
+    {
+        let game = game();
+        let (day, dusk) = (path("lighting", "start"), path("lighting", "dusk"));
+        let file = "starter/default.area.json";
+
+        let written = reader(&game).rewritten_default(file, &renames(&[(&day, &dusk)]));
+
+        let fields = text(&written, file);
+        assert!(fields.contains(&dusk) && !fields.contains(&day), "{fields}");
     }
 }
 

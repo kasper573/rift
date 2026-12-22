@@ -7,8 +7,19 @@ use super::id::nearest;
 use super::load::{ContentFolder, FolderEntry};
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE};
 
-/// The game's own settings: the one content file kept at a path the engine names outright.
-pub const SETTINGS_FILE: &str = "fixtures/game.config.json";
+/// The game's own settings, laid over what the starter's settings state.
+pub const SETTINGS_FILE: &str = "game.settings.json";
+
+/// The type the settings are read and named as.
+pub const SETTINGS: &str = "settings";
+
+/// Where every default file is.
+pub const STARTER_DIR: &str = "starter";
+
+/// The path of the default file of the type `table`: what every file of the type starts from.
+pub fn default_file(table: &str) -> String {
+    format!("{STARTER_DIR}/default.{table}.json")
+}
 
 /// The folder fixtures declared under `folder` sit in: `fixtures/<folder>`, or `fixtures/` itself.
 pub fn fixture_dir(folder: Option<&str>) -> String {
@@ -42,6 +53,8 @@ pub enum FileShape {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameFile {
     Settings,
+    /// The default file of a type, or of the game's settings.
+    Default(&'static str),
     Content {
         table: &'static str,
         shape: FileShape,
@@ -59,6 +72,8 @@ pub struct FileType {
     pub table: &'static str,
     pub shape: FileShape,
     pub parts: &'static [PartSpec],
+    /// Whether it has a default file.
+    pub defaulted: bool,
 }
 
 /// The path of every content file and media file of a folder, from the game folder: a bundle by
@@ -73,6 +88,8 @@ pub struct GameFiles {
 #[derive(Clone, Default)]
 pub struct Listing {
     pub settings: bool,
+    /// The types whose default file is there, the settings among them.
+    pub defaults: BTreeSet<&'static str>,
     /// Every content file's path, by table, sorted bytewise.
     pub content: BTreeMap<&'static str, Vec<String>>,
     /// Every part of every bundle, by the bundle's path, each path from inside the bundle.
@@ -134,8 +151,11 @@ pub fn classify(
     if path == SETTINGS_FILE {
         return Ok(Some(GameFile::Settings));
     }
-    if Some(name) == SETTINGS_FILE.rsplit('/').next() {
+    if name == SETTINGS_FILE {
         return Err(misplaced_settings(name));
+    }
+    if let Some(table) = default_of(path, types) {
+        return Ok(Some(GameFile::Default(table)));
     }
     // Nothing names a note or fetches it by URL, so its name is free, as README.md is.
     if rest == Some(NOTE_EXTENSION) {
@@ -169,6 +189,16 @@ pub fn classify(
         Some(kind) => Ok(Some(GameFile::Media(kind))),
         None => Ok(Some(GameFile::Other)),
     }
+}
+
+/// The type whose default file is at `path`.
+pub fn default_of(path: &str, types: &[FileType]) -> Option<&'static str> {
+    types
+        .iter()
+        .filter(|ty| ty.defaulted)
+        .map(|ty| ty.table)
+        .chain([SETTINGS])
+        .find(|table| default_file(table) == path)
 }
 
 fn content_named(
@@ -345,6 +375,9 @@ fn walk(
             Ok(None) if entry.dir => walk(folder, &path, types, listing, errors),
             Ok(None) => {}
             Ok(Some(GameFile::Settings)) => listing.settings = true,
+            Ok(Some(GameFile::Default(table))) => {
+                listing.defaults.insert(table);
+            }
             Ok(Some(GameFile::Note)) => listing.notes.push(path),
             Ok(Some(GameFile::Other)) => listing.other.push(path),
             Ok(Some(GameFile::Media(_))) => listing.media.push(path),

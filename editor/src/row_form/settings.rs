@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use engine::core::content::SETTINGS_FILE;
 use engine::systems::GameSettings;
 use ui::egui::Ui;
@@ -12,7 +14,8 @@ pub(crate) fn show_game(editor: &mut Editor, ui: &mut Ui) {
     let Some(mut value) = editor
         .project
         .as_ref()
-        .and_then(|project| project.files.json_owned(SETTINGS_FILE))
+        .and_then(|project| project.laid_json(SETTINGS_FILE))
+        .map(Arc::unwrap_or_clone)
     else {
         return;
     };
@@ -43,9 +46,11 @@ pub(crate) fn show_game(editor: &mut Editor, ui: &mut Ui) {
     };
     if changed.is_some() {
         let mut edit = ContentEdit::new("Edit the game");
-        edit.write_json(SETTINGS_FILE, &value);
-        if let Some(project) = editor.project.as_ref()
-            && let Ok(before) = project.settings()
+        let Some(project) = editor.project.as_ref() else {
+            return;
+        };
+        edit.write_laid(project, SETTINGS_FILE, &value);
+        if let Ok(before) = project.settings()
             && let Ok(after) = project.reader().from_json::<GameSettings>(&value)
         {
             let times = |settings: &GameSettings| {

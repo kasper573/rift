@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentFile, ContentId, NamedContent, Nearby, RowCheck};
+use crate::core::content::{Content, ContentFile, ContentId, NamedContent, RowCheck};
 use crate::systems::item::{ItemId, Wear};
 
 pub type StanceId = ContentId<StanceDef>;
@@ -101,16 +101,6 @@ impl HandIndex {
 
 impl ContentFile for StanceDef {
     const TABLE: &'static str = "stance";
-
-    fn fresh(near: &Nearby) -> Result<StanceDef, String> {
-        Ok(StanceDef {
-            name: near.name(),
-            hands: HandCount(1),
-            hand: HandRole::Main,
-            prop: PropHand::First,
-            paired: Vec::new(),
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 64);

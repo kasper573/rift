@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::SchemaMark;
 use super::files::{bundle_of, name_of, table_of};
-use super::identity::FileNames;
+use super::identity::{FileNames, Header};
 use super::report::ContentProblem;
 use super::saved::MissingFile;
 use super::table::{Content, ContentFile};
@@ -344,7 +344,8 @@ impl ContentScope {
             || (self.tables.len() == other.tables.len()
                 && self.tables.iter().all(|(row_type, table)| {
                     other.tables.get(row_type).is_some_and(|other| {
-                        Arc::ptr_eq(&table.files, &other.files) || table.files == other.files
+                        Arc::ptr_eq(&table.files, &other.files)
+                            || table.files.same_ids(&other.files)
                     })
                 }))
     }
@@ -371,9 +372,14 @@ impl ContentScope {
         self.files_named(table_of(path)?)?.identity_at(path)
     }
 
-    /// This scope, each content file of `files` in it going by the identity beside it, or by its
-    /// path where there is none.
-    pub(super) fn restating(&self, files: &[(String, Option<String>)]) -> ContentScope {
+    /// What the content file at `path` states beside its type's own fields.
+    pub(super) fn header_at(&self, path: &str) -> Option<Header> {
+        let files = self.files_named(table_of(path)?)?;
+        Some(files.header_at(path))
+    }
+
+    /// This scope, each content file of `files` in it with the header beside it.
+    pub(super) fn restating(&self, files: &[(String, Header)]) -> ContentScope {
         let mut scope = self.clone();
         for table in Arc::make_mut(&mut scope.tables).values_mut() {
             if files

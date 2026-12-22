@@ -4,6 +4,8 @@ use jsonc_parser::ast::Value;
 use jsonc_parser::common::Ranged;
 use jsonc_parser::{CollectOptions, ParseOptions, parse_to_ast};
 
+use super::report::ErrorPlace;
+
 /// Where each value and key of a JSON file sits, by JSON pointer. A file is only indexed once a
 /// place in it is asked for, which only a problem in it does.
 pub struct JsonIndex {
@@ -19,6 +21,17 @@ pub struct IndexedValue {
     pub column: usize,
     pub string: Option<String>,
     pub key: bool,
+}
+
+impl IndexedValue {
+    /// Where in its file it is, as a problem with it is placed.
+    pub(super) fn place(&self) -> ErrorPlace {
+        ErrorPlace::Json {
+            line: self.line,
+            column: self.column,
+            pointer: self.pointer.clone(),
+        }
+    }
 }
 
 impl JsonIndex {

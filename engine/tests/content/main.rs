@@ -1,4 +1,5 @@
 mod areas;
+mod based;
 mod blueprints;
 mod card_style;
 mod character_select;
@@ -12,6 +13,7 @@ mod media;
 mod messages;
 mod model;
 mod names;
+mod needed;
 mod pictures;
 mod rarity;
 mod reader;

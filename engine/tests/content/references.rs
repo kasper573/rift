@@ -51,6 +51,50 @@ fn a_reference_is_placed_where_it_is_read_even_around_a_hole_with_no_default() {
     }
 }
 
+/// A file names what it says itself: what it takes from another file is named there, and only
+/// there.
+#[test]
+fn a_reference_is_told_once_at_the_file_that_says_it() {
+    let (wolf, dire) = (path("npc", "wolf"), path("npc", "dire_wolf"));
+    let area = fields_file(&path("area", "start"));
+    let default = "starter/default.area.json";
+    let named = |file: &str, dire_wolf: serde_json::Value| -> Vec<(String, String)> {
+        let game = game()
+            .npc("wolf", 10.0, json!([]))
+            .row("npc", "dire_wolf", dire_wolf)
+            .edit("area", "start", |start| {
+                start.as_object_mut().expect("fields").remove("climate");
+            });
+        let (reader, text) = read_with_text(game, file);
+        registry()
+            .references(&reader, file, &text)
+            .into_iter()
+            .map(|reference| (reference.pointer, reference.value))
+            .collect()
+    };
+    let of = |pointer: &str, value: &str| (pointer.to_owned(), value.to_owned());
+
+    let based = json!({ "based_on": wolf, "name": "Dire wolf" });
+    assert_eq!(named(&dire, based.clone()), [of("/based_on", &wolf)]);
+    assert!(named(&wolf, based.clone()).contains(&of("/appearance/model", &path("model", "wolf"))));
+    let climate = of("/climate", &path("climate", "start"));
+    assert!(!named(&area, based.clone()).contains(&climate));
+    assert!(named(default, based).contains(&climate));
+
+    let astray = json!({
+        "based_on": "gone.npc.json", "name": "Dire wolf",
+        "appearance": { "model": path("model", "wolf") },
+    });
+    assert_eq!(
+        named(&dire, astray),
+        [
+            of("/based_on", "gone.npc.json"),
+            of("/appearance/model", &path("model", "wolf"))
+        ],
+        "one based on nothing the folder holds still names what it says"
+    );
+}
+
 fn read_with_text(game: testkit::Game, file: &str) -> (FolderReader, String) {
     let folder = game.folder();
     let text = String::from_utf8(folder.files[file].to_vec()).expect("a text file");

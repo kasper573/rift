@@ -1,0 +1,21 @@
+{
+  "name": "Common",
+  "rank": 1,
+  "gradient": {
+    "from": [
+      150,
+      156,
+      164
+    ],
+    "to": [
+      118,
+      124,
+      132
+    ]
+  },
+  "dropped": {
+    "named": {
+      "type": "on_key"
+    }
+  }
+}

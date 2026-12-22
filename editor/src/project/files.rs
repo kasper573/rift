@@ -793,11 +793,15 @@ pub fn bundle_of(file: &str) -> Option<(&str, &str)> {
     files::bundle_of(file, &BUNDLES)
 }
 
-/// The path of the content file that `file` is, or is a part of; `None` for the settings.
+/// The path of the content file that `file` is, or is a part of; `None` for the settings, and for
+/// a default file, which is no content of its own.
 pub(crate) fn content_holding(file: &str) -> Option<&str> {
     match bundle_of(file) {
         Some((bundle, _)) => Some(bundle),
-        None => (file != SETTINGS_FILE && json_table(file)).then_some(file),
+        None => {
+            (file != SETTINGS_FILE && json_table(file) && registry().default_of(file).is_none())
+                .then_some(file)
+        }
     }
 }
 

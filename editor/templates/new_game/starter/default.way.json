@@ -1,0 +1,5 @@
+{
+  "terrain": "grass.terrain.json",
+  "steepest": 30.0,
+  "shoulder": 1.0
+}

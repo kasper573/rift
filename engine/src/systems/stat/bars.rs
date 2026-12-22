@@ -15,6 +15,7 @@ use crate::systems::shield;
 /// How the game colours the bars of vitals.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct VitalBarStyles {
     /// The player's own bars, under its skill slots and on its character's plate.
     pub own: VitalBarColors,
@@ -75,6 +76,7 @@ pub enum PlateRelation {
 /// The colours of one set of bars, each shaded from its top edge to its bottom one.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct VitalBarColors {
     pub health: ColorGradient,
     pub mana: ColorGradient,

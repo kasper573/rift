@@ -52,7 +52,7 @@ use serde::{Deserialize, Serialize};
 use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{ContentFile, ContentId, Nearby};
+use crate::core::content::{ContentFile, ContentId};
 
 /// The output an effect takes when nothing else is said.
 pub const NEXT: &str = "next";
@@ -133,10 +133,6 @@ impl ScriptDef {
 impl ContentFile for ScriptDef {
     const TABLE: &'static str = "script";
     const SAVED: bool = true;
-
-    fn fresh(_: &Nearby) -> Result<ScriptDef, String> {
-        Ok(ScriptDef::running_on(RunnerKind::ANY))
-    }
 }
 
 pub type ScriptId = ContentId<ScriptDef>;

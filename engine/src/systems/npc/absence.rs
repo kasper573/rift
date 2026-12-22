@@ -61,6 +61,7 @@ pub struct AbsenceNotice {
 /// The sign a game stands for its away npcs, and from how far any of their signs is read.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct AbsenceSign {
     pub prop: PropId,
     pub reach: Meters,
@@ -89,18 +90,21 @@ impl Absence {
     }
 
     /// Holds its spans to the game's times of day, each listed once, and every notice to a sign
-    /// to stand for it and a reach to be read from.
+    /// to stand for it and a reach to be read from. What rests on the game's settings is left out
+    /// where they didn't load.
     pub fn check(
         &self,
         pointer: &str,
-        daylight: Option<&DayCycle>,
-        sign: Option<AbsenceSign>,
+        settings: Option<&GameSettings>,
         talked_to: bool,
         cx: &mut RowCheck,
     ) {
         for (index, span) in self.spans.iter().enumerate() {
             let at = format!("{pointer}/spans/{index}");
-            DayCycle::check_named(daylight, format!("{at}/time"), &span.time, cx);
+            if let Some(settings) = settings {
+                let daylight = settings.daylight.as_ref();
+                DayCycle::check_named(daylight, format!("{at}/time"), &span.time, cx);
+            }
             if self.spans[..index]
                 .iter()
                 .any(|other| other.time == span.time)
@@ -112,9 +116,10 @@ impl Absence {
                     "each time of day once",
                 );
             }
-            let Some(notice) = &span.notice else {
+            let (Some(notice), Some(settings)) = (&span.notice, settings) else {
                 continue;
             };
+            let sign = settings.absence_sign;
             if notice.sign.is_none() && sign.is_none() {
                 cx.error(
                     format!("{at}/notice"),

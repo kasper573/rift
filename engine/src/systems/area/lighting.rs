@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{ContentFile, ContentId, Loading, Nearby, RowCheck, serial};
+use crate::core::content::{ContentFile, ContentId, Loading, RowCheck, serial};
 use crate::core::math::{Pos, Rgb};
 use crate::core::render::camera::Tone;
 use crate::core::render::world::sky::Sky;
@@ -127,13 +127,6 @@ impl Grade {
 
 impl ContentFile for LightingDef {
     const TABLE: &'static str = "lighting";
-
-    fn fresh(near: &Nearby) -> Result<LightingDef, String> {
-        Ok(LightingDef {
-            name: near.name(),
-            ..LightingDef::day()
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

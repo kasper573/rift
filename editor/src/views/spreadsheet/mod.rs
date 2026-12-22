@@ -498,7 +498,7 @@ fn rows_of(editor: &Editor, table: &str) -> Vec<SpreadsheetRow> {
         return Vec::new();
     };
     if let SheetRows::Fixed { file, field } = SheetRows::of(editor, table) {
-        let Some(value) = project.files.json(&fields_file(&file)) else {
+        let Some(value) = project.laid_json(&file) else {
             return Vec::new();
         };
         let entries = value.get(&field).and_then(Value::as_object);
@@ -532,7 +532,7 @@ fn rows_of(editor: &Editor, table: &str) -> Vec<SpreadsheetRow> {
 
 /// The row of the file of `table` at `key`, when its fields read as JSON.
 fn file_row(project: &Project, table: &str, key: String) -> Option<SpreadsheetRow> {
-    let value = project.files.json(&fields_file(&key))?;
+    let value = project.laid_json(&key)?;
     let read = if registry().holds_modules(table) {
         project.reader().modules_in(table, &value)
     } else {
@@ -1480,8 +1480,10 @@ fn write_cells(
         files.insert(row.file.clone(), whole);
     }
     let mut edit = ContentEdit::new(label);
-    for (file, fields) in &files {
-        edit.write_json(fields_file(file), fields);
+    if let Some(project) = editor.project.as_ref() {
+        for (file, fields) in &files {
+            edit.write_laid(project, file, fields);
+        }
     }
     editor.apply(edit);
 }

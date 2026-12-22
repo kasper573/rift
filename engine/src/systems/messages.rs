@@ -16,12 +16,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentFolder, Fixture, FolderReader, LoadStep, Loading, Nearby, RowCheck,
+    Content, ContentFile, ContentFolder, Fixture, FolderReader, LoadStep, Loading, RowCheck,
+    content_path,
 };
 use crate::core::text::{LineText, SpanText};
 use crate::systems::input::map::InputAction;
 
-/// The catalog every game provides at `fixtures/game.messages.json`.
+/// The catalog every game keeps at its root, laid over what the starter's says.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::VariantArray)]
 #[strum(serialize_all = "snake_case")]
 pub enum MessagesFixture {
@@ -32,6 +33,10 @@ impl Fixture for MessagesFixture {
     type Row = Messages;
     const FOLDER: Option<&'static str> = None;
     const WHOLE_TABLE: bool = true;
+
+    fn path(self) -> String {
+        content_path("", self.name(), Messages::TABLE, Messages::SHAPE)
+    }
 }
 
 /// Registers the catalog and makes the one a game loads, in its locale, what
@@ -121,31 +126,6 @@ pub struct Phrase {
 }
 
 impl Phrase {
-    /// A message named `field` that says its name and shows each of its `arguments`.
-    pub fn placeholder(
-        field: &str,
-        arguments: &[(&str, &[ArgumentKind])],
-    ) -> Result<Phrase, String> {
-        let named = field.replace('_', " ");
-        let shown: Vec<String> = arguments
-            .iter()
-            .map(|(arg, uses)| {
-                if uses.contains(&ArgumentKind::Value) {
-                    format!("{{{arg}}}")
-                } else {
-                    format!("{{{arg}, number}}")
-                }
-            })
-            .collect();
-        Phrase::try_from(
-            [named]
-                .into_iter()
-                .chain(shown)
-                .collect::<Vec<_>>()
-                .join(" "),
-        )
-    }
-
     /// What a message that takes no argument says.
     pub fn text(&self) -> &str {
         self.plain.as_deref().unwrap_or(&self.source)
@@ -300,9 +280,6 @@ impl JsonSchema for Phrase {
 pub trait Section: Sized {
     fn check(&self, at: &str, cx: &mut RowCheck);
     fn localize(&mut self, locale: &Locale);
-    /// Every message saying its own name and the arguments it takes: the placeholder a designer
-    /// writes the game's words over.
-    fn fresh() -> Result<Self, String>;
 }
 
 /// What an argument of a message holds, and so how the message may use it.
@@ -524,6 +501,7 @@ macro_rules! messages {
         $(#[$meta])*
         #[derive(schemars::JsonSchema, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
         #[serde(deny_unknown_fields)]
+        #[schemars(transform = $crate::core::content::laid_as_group)]
         pub struct $name {
             $(
                 $(#[$field_meta])*
@@ -571,33 +549,6 @@ macro_rules! messages {
 
             fn localize(&mut self, locale: &$crate::systems::messages::Locale) {
                 $(self.$field.localize(locale);)*
-            }
-
-            fn fresh() -> Result<$name, String> {
-                Ok($name {
-                    $(
-                        $field: $crate::systems::messages::Phrase::placeholder(
-                            stringify!($field),
-                            &[
-                                $($((
-                                    stringify!($arg),
-                                    <$crate::systems::messages::$kind as
-                                        $crate::systems::messages::ArgumentKindOf>::USES,
-                                )),+)?
-                                $($((
-                                    stringify!($rich),
-                                    <$crate::systems::messages::$rich_kind as
-                                        $crate::systems::messages::ArgumentKindOf>::USES,
-                                )),+)?
-                                $($((
-                                    stringify!($part),
-                                    <$crate::systems::messages::Line as
-                                        $crate::systems::messages::ArgumentKindOf>::USES,
-                                )),+)?
-                            ],
-                        )?,
-                    )*
-                })
             }
         }
     };
@@ -664,13 +615,6 @@ macro_rules! catalog {
                 let locale = self.locale.clone();
                 $(Section::localize(&mut self.$section, &locale);)+
             }
-
-            fn sections_fresh() -> Result<Messages, String> {
-                Ok(Messages {
-                    locale: Locale::default(),
-                    $($section: Section::fresh()?,)+
-                })
-            }
         }
     };
 }
@@ -726,10 +670,7 @@ catalog! {
 
 impl ContentFile for Messages {
     const TABLE: &'static str = "messages";
-
-    fn fresh(_: &Nearby) -> Result<Messages, String> {
-        Messages::sections_fresh()
-    }
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         self.sections_check(cx);

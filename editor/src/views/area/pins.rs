@@ -227,9 +227,9 @@ pub(crate) fn pins_shown(editor: &Editor, frame: &AreaFrame) -> Vec<(egui::Rect,
 
 pub(crate) fn open_pin(editor: &mut Editor, pin: PinHit) {
     match pin {
-        PinHit::InitialSpawn => {
-            editor.toast("The game's spawn: set in game.config.json; drag the pin to move it")
-        }
+        PinHit::InitialSpawn => editor.toast(format!(
+            "The game's spawn: set in {SETTINGS_FILE}; drag the pin to move it"
+        )),
         PinHit::Place { file, pointer } => {
             if let Some((table, key)) = content_of(&file) {
                 let (table, key) = (table.to_owned(), key.to_owned());

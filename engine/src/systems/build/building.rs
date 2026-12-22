@@ -18,8 +18,8 @@ use super::{
 };
 use crate::core::carve::CarveAxis;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentScope, Loading, NamedContent, Nearby, RowCheck, serial,
-    with_content,
+    Content, ContentFile, ContentId, ContentScope, Loading, NamedContent, RowCheck, SchemaMark,
+    serial, with_content,
 };
 use crate::core::ground::{ClimbEnd, ClimbLine, Deck, UpperFloor};
 use crate::core::ground::{Groundwork, Heightfield, LaysGroundwork};
@@ -28,9 +28,7 @@ use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::area::automatic::{AutomaticPiece, Skip};
 use crate::systems::area::lighting::LightingId;
-use crate::systems::area::prop::{
-    OpeningPasses, PropDef, PropId, PropPlacement, StrewId, StrewOf, Strewn,
-};
+use crate::systems::area::prop::{OpeningPasses, PropId, PropPlacement, StrewId, StrewOf, Strewn};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sixteenth;
 use crate::systems::area::sky::SkyCondition;
@@ -65,6 +63,7 @@ pub const DRESSING_REACH: Meters = Meters(16.0);
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingStyleDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
     /// The outer wall of each storey from the ground up; the last holds for every storey above.
     pub walls: Vec<WallId>,
@@ -98,6 +97,7 @@ pub struct BuildingStyleDef {
 /// rooms, 0 not at all to 1 as under the open sky.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Indoors {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lighting: Option<LightingId>,
@@ -122,6 +122,7 @@ impl Default for Indoors {
 /// foot `up` from the floor, on every storey from the `from`th up.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct SpacedOpenings {
     pub prop: PropId,
     pub every: Meters,
@@ -159,25 +160,8 @@ pub enum DressedBy {
 
 impl ContentFile for BuildingStyleDef {
     const TABLE: &'static str = "building_style";
-
-    fn fresh(near: &Nearby) -> Result<BuildingStyleDef, String> {
-        let wall = near.file()?;
-        Ok(BuildingStyleDef {
-            name: near.name(),
-            walls: vec![wall],
-            inner: wall,
-            floor: near.file()?,
-            roof: near.file()?,
-            door: near.file_where("a prop that is an opening", |prop: &PropDef| {
-                prop.opening.is_some()
-            })?,
-            flight: None,
-            windows: None,
-            indoors: Indoors::default(),
-            bars_mounts: Vec::new(),
-            dressing: Vec::new(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

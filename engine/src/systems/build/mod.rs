@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading,
-    NamedContent, Nearby, RowCheck, serial,
+    NamedContent, RowCheck, SchemaMark, serial,
 };
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::actor::skeleton::{Declared, MoveName};
@@ -121,9 +121,12 @@ pub const FARTHEST_SPACING: Meters = Meters(256.0);
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
     pub height: Meters,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub thick: Meters,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: WallLook,
     #[schemars(extend("default" = WallStops::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
@@ -262,23 +265,8 @@ impl WallLook {
 
 impl ContentFile for WallDef {
     const TABLE: &'static str = "wall";
-
-    fn fresh(near: &Nearby) -> Result<WallDef, String> {
-        Ok(WallDef {
-            name: near.name(),
-            height: Meters(3.0),
-            thick: Meters(0.3),
-            look: WallLook::Faced(FacedWall {
-                material: near.file()?,
-                tile: Meters(2.0),
-                cap: None,
-                frame: None,
-            }),
-            stops: WallStops::default(),
-            gate: None,
-            top: WallCrest::default(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
@@ -349,7 +337,9 @@ impl NamedContent for WallDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: FloorLook,
     /// What holds its edge. The edge hangs free without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -405,6 +395,7 @@ pub struct FloorPosts {
 /// the edge where the drop is too high to step down.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct FloorEdge {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wall: Option<WallId>,
@@ -472,22 +463,8 @@ impl FloorDef {
 
 impl ContentFile for FloorDef {
     const TABLE: &'static str = "floor";
-
-    fn fresh(near: &Nearby) -> Result<FloorDef, String> {
-        Ok(FloorDef {
-            name: near.name(),
-            look: FloorLook::Slab {
-                material: near.file()?,
-                tile: Meters(2.0),
-                thick: Meters(0.2),
-                surface: near.file()?,
-                posts: None,
-                ground: None,
-            },
-            edge: None,
-            skirt: Meters(0.0),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
@@ -606,20 +583,6 @@ impl ClimbDef {
 
 impl ContentFile for ClimbDef {
     const TABLE: &'static str = "climb";
-
-    fn fresh(near: &Nearby) -> Result<ClimbDef, String> {
-        Ok(ClimbDef {
-            name: near.name(),
-            gait: ClimbGait::Walked,
-            look: ClimbLook::Steps {
-                material: near.file()?,
-                tile: Meters(2.0),
-                rise: Meters(0.18),
-                going: Meters(0.3),
-                width: Meters(1.2),
-            },
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
@@ -801,27 +764,6 @@ impl RoofDef {
 
 impl ContentFile for RoofDef {
     const TABLE: &'static str = "roof";
-
-    fn fresh(near: &Nearby) -> Result<RoofDef, String> {
-        Ok(RoofDef {
-            name: near.name(),
-            shape: RoofShape::Gable {
-                height: Meters(2.5),
-                span: None,
-            },
-            eaves: Meters(0.4),
-            verge: Meters(0.2),
-            cover: RoofCover::Sheet {
-                material: near.file()?,
-                tile: Meters(2.0),
-                thick: Meters(0.1),
-            },
-            flare: None,
-            trim: None,
-            gable: None,
-            posts: None,
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

@@ -1,0 +1,18 @@
+{
+  "spells": [
+    {
+      "name": "Always",
+      "weather": {
+        "wind": {
+          "direction": 240.0,
+          "strength": 0.35
+        }
+      },
+      "lasts": {
+        "shortest": 3600.0,
+        "longest": 3600.0
+      }
+    }
+  ],
+  "turns": 60.0
+}

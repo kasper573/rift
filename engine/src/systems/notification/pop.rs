@@ -13,7 +13,7 @@ use ui::raster::{Stretch, raster_line};
 
 use super::{Notification, NotificationKind, NotificationSent};
 use crate::core::content::fixture::FixtureLock;
-use crate::core::content::{Content, Fixture, ImageRef, Nearby, RowCheck};
+use crate::core::content::{Content, Fixture, ImageRef, RowCheck};
 use crate::core::gui;
 use crate::core::math::{Rgb, Rgba, Rng};
 use crate::core::render::camera;
@@ -116,6 +116,7 @@ pub struct PoppedBlow {
 /// How the game draws the number a blow pops, by whom it struck.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct DamageNotificationStyles {
     /// For a blow that struck someone the player's character is an enemy of.
     pub damage_to_enemies: DamageStyles,
@@ -144,6 +145,7 @@ impl DamageNotificationStyles {
 /// amount up to the next one's, so every amount has one style and no two share one.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(transparent)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct DamageStyles(pub Vec<DamageStyle>);
 
 impl DamageStyles {
@@ -205,10 +207,6 @@ impl Fixture for PopShader {
 
     fn locks(self) -> Vec<FixtureLock> {
         VfxShaderDef::fixture_locks(Stage::TEXT, &self.params())
-    }
-
-    fn fresh(self, near: &Nearby) -> Result<VfxShaderDef, String> {
-        VfxShaderDef::fixture_fresh(near, Stage::TEXT, self.params())
     }
 }
 

@@ -37,6 +37,7 @@ use crate::systems::liquid::shown::ShownLiquids;
 /// churns it less, by the square of its speed, so a wader leaves a lace and a hull a wake.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Ripples {
     pub speed: MetersPerSec,
     pub lasts: Seconds,
@@ -50,6 +51,7 @@ pub struct Ripples {
 /// full one as flesh that wide come into the liquid.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct RippleSource {
     pub every: Seconds,
     #[schemars(extend("default" = 0.0))]

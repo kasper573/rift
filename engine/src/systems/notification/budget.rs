@@ -11,6 +11,7 @@ use crate::systems::GameSettings;
 /// a flood can't bury what matters.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct NotificationBudget {
     /// How many notifications a player can be told in a burst, from rest.
     pub burst: f32,

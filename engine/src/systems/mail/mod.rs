@@ -191,6 +191,7 @@ impl LetterTexts {
 /// How a game has letters work. A game without it has none.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct MailSettings {
     /// How many letters from players an inbox holds. Letters from the system are not counted.
     pub inbox: u32,

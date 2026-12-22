@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::content::SchemaMark;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    Nearby, serial,
+    serial,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::script::{
@@ -56,7 +56,9 @@ pub fn register(app: &mut App) {
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShopDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub title: String,
     pub mark: AttentionId,
     /// How many of the wares a player last sold here they may buy back; without any, nothing
@@ -69,6 +71,8 @@ pub struct ShopDef {
 }
 
 impl NamedContent for ShopDef {
+    const NAME: &'static str = "title";
+
     fn shown_name(&self) -> &str {
         &self.title
     }
@@ -77,15 +81,8 @@ impl NamedContent for ShopDef {
 impl ContentFile for ShopDef {
     const TABLE: &'static str = "shop";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<ShopDef, String> {
-        Ok(ShopDef {
-            title: near.name(),
-            mark: near.file()?,
-            buys_back: 0,
-            modules: Vec::new(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 }
 
 impl ModuleSet for ShopDef {
@@ -1101,6 +1098,9 @@ trade_events!(Bought, Sold);
 
 /// What a whole game must do with its shops: open every one.
 pub fn check_reached(loading: &mut Loading) {
+    if loading.making() {
+        return;
+    }
     let content = loading.content();
     let scripts = content.built::<Scripts>();
     let opened: Vec<ShopId> = scripts

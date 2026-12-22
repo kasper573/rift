@@ -19,7 +19,7 @@ use crate::core::audio::output::AudioOutput;
 use crate::core::budget::{Held, Pool};
 use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, FileShape, FileWriter, Nearby, PartSpec, Parts,
+    Bundle, Content, ContentFile, ContentId, FileShape, FileWriter, PartSpec, Parts,
 };
 use crate::core::geometry::TurnedBox;
 use crate::core::math::{Pos, Rect, Rng, Size};
@@ -66,6 +66,7 @@ impl Plugin for SfxPlugin {
 pub type SfxId = ContentId<SfxDef>;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SfxDef {
     #[serde(skip)]
     pub file: AudioRef,
@@ -84,15 +85,7 @@ pub const SFX_CLIP: PartSpec = PartSpec::File {
 impl ContentFile for SfxDef {
     const TABLE: &'static str = "sfx";
     const SHAPE: FileShape = FileShape::Bundle;
-
-    fn fresh(_: &Nearby) -> Result<SfxDef, String> {
-        Ok(SfxDef {
-            file: AudioRef::default(),
-            lasts: Seconds::default(),
-            volume: SfxScalar::default(),
-            pitch: SfxScalar::default(),
-        })
-    }
+    const DEFAULTED: bool = true;
 }
 
 impl Bundle for SfxDef {

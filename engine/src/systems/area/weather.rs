@@ -8,8 +8,8 @@ use bevy::prelude::*;
 
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    AudioRef, Content, ContentFile, ContentId, ContentProblem, ImageRef, Nearby, RowCheck,
-    SchemaMark, nearest, serial,
+    AudioRef, Content, ContentFile, ContentId, ContentProblem, ImageRef, RowCheck, SchemaMark,
+    nearest, serial,
 };
 use crate::core::ground::{Air, AirWarmth};
 use crate::core::math::{Pos, Rect, Rgb, Rng, Within};
@@ -76,6 +76,7 @@ pub struct Weather {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClimateDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
     pub spells: Vec<Spell>,
     pub turns: Seconds,
@@ -102,6 +103,7 @@ pub struct ClimateDef {
 /// say, by how hard it snows.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Snowfall {
     pub shader: VfxShaderId,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -137,6 +139,7 @@ impl Snowfall {
 /// as it is without them; and sounding as `sounds` say.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Rainfall {
     pub shader: VfxShaderId,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -157,6 +160,7 @@ pub struct Rainfall {
 /// thunder following.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Lightning {
     pub flash: f32,
     pub thunder: Thunder,
@@ -329,6 +333,7 @@ pub struct SpellCourse {
 /// `day_length` of real time from then on, through its `times` in their order.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct DayCycle {
     pub day_length: Seconds,
     pub start: HourOfDay,
@@ -992,13 +997,8 @@ impl Weather {
 
 impl ContentFile for ClimateDef {
     const TABLE: &'static str = "climate";
-
-    fn fresh(near: &Nearby) -> Result<ClimateDef, String> {
-        Ok(ClimateDef {
-            name: near.name(),
-            ..ClimateDef::always(Weather::breezy())
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

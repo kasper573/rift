@@ -240,6 +240,7 @@ impl Staging {
 /// How the camera frames the world.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CameraFraming {
     /// How much of the world the camera takes in, top to bottom.
     pub fov: Degrees,
@@ -268,6 +269,7 @@ pub struct CameraFraming {
 /// The camera's distances along its pitch line, nearest first; it is brought home to the middle.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Zooms {
     pub close: Meters,
     pub middle: Meters,
@@ -277,6 +279,7 @@ pub struct Zooms {
 /// How the world's picture is finished.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct PictureGrade {
     /// How much of the light blooms over its rim, so what the light catches glows softly into the
     /// shade around it.

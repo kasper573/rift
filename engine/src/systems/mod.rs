@@ -86,7 +86,7 @@ use crate::core::card::{CardHandling, CardStyleDef, CardStyleFixture};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{
     Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, LoadPurpose,
-    LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SettingsFile,
+    LoadReport, Loading, MODULES, RowCheck, SETTINGS_FILE, SchemaMark, SettingsFile,
 };
 use crate::core::gui::GuiPlugin;
 use crate::core::interpolate::SnapshotPlugin;
@@ -254,10 +254,14 @@ pub struct WorldArea(pub AreaId);
 #[derive(JsonSchema, Resource, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameSettings {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub content_version: ContentVersion,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub initial_spawn: area::Place,
     /// What every new character starts as.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub character: CharacterDefId,
     /// Without one the game has no clock: every area's light stands as authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -341,6 +345,7 @@ pub struct GameSettings {
 /// How much a character keeps.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SlotCounts {
     /// Stacks of items in a bag.
     pub bag: u32,
@@ -354,6 +359,7 @@ pub struct SlotCounts {
 /// npcs hostile to them.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SideRelations {
     /// Characters to each other.
     pub characters: combat::Regard,
@@ -369,6 +375,7 @@ pub struct SideRelations {
 /// stays at least a glance before a newer one in its place replaces it.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ReadingPace {
     pub glance: Seconds,
     pub per_word: Seconds,
@@ -384,6 +391,7 @@ impl ReadingPace {
 /// How the notices that aren't read move, and how many reach a player.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct NoticeSettings {
     /// How long a number bursting out of an actor flies before it is gone.
     pub pops_last: Seconds,
@@ -399,6 +407,7 @@ pub struct NoticeSettings {
 /// What becomes of items on the ground.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct DroppedItems {
     /// How long an item lies on the ground, unless what dropped it says otherwise.
     pub last: Seconds,
@@ -813,39 +822,30 @@ pub fn load_content(
     outcome: &str,
     purpose: LoadPurpose,
 ) -> Result<Content, LoadReport> {
-    load_through(registry(), folder, outcome, purpose)
+    crate::core::content::load(
+        registry(),
+        folder,
+        crate::core::content::version::build(),
+        outcome,
+        purpose,
+    )
 }
 
-/// Loads a game still being made, through `making_registry`, for `purpose`: again, where
-/// `earlier` is what an earlier load of the same folder made, taking in what still holds alike.
+/// Loads a game for whoever is making it, for `purpose`: again, where `earlier` is what an earlier
+/// load of the same folder made, taking in what still holds alike.
 pub fn load_making(
     folder: std::sync::Arc<dyn ContentFolder>,
     outcome: &str,
     purpose: LoadPurpose,
     earlier: Option<Content>,
 ) -> Result<Content, LoadReport> {
-    crate::core::content::load_again(
-        making_registry(),
+    crate::core::content::load_making(
+        registry(),
         folder,
         crate::core::content::version::build(),
         outcome,
         purpose,
         earlier,
-    )
-}
-
-fn load_through(
-    registry: &ContentRegistry,
-    folder: std::sync::Arc<dyn ContentFolder>,
-    outcome: &str,
-    purpose: LoadPurpose,
-) -> Result<Content, LoadReport> {
-    crate::core::content::load(
-        registry,
-        folder,
-        crate::core::content::version::build(),
-        outcome,
-        purpose,
     )
 }
 
@@ -885,18 +885,7 @@ pub fn registry() -> &'static ContentRegistry {
     &REGISTRY
 }
 
-/// A game being made: all a whole game is, but that its quests and shops may still be out of a
-/// character's reach, as one is made before the scripts that offer or open it can name it.
-pub fn making_registry() -> &'static ContentRegistry {
-    static REGISTRY: std::sync::LazyLock<ContentRegistry> = std::sync::LazyLock::new(|| {
-        let mut registry = settled_tables();
-        registry.require_fixtures();
-        registry
-    });
-    &REGISTRY
-}
-
-/// Every table a game is made of, and the settings its `game.config.json` holds: a folder of only some of
+/// Every table a game is made of, and its settings: a folder of only some of
 /// a game's rows, set up to be played, loads through this.
 pub fn settled_tables() -> ContentRegistry {
     use crate::core::content::LoadStep;

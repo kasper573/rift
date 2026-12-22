@@ -8,9 +8,7 @@ use std::collections::BTreeMap;
 
 use crate::core::content::media::{GltfInfos, ImageSizes};
 use crate::core::content::{AudioRef, ImageRef};
-use crate::core::content::{
-    ContentFile, ContentId, Loading, NamedContent, Nearby, RowCheck, serial,
-};
+use crate::core::content::{ContentFile, ContentId, Loading, NamedContent, RowCheck, serial};
 use crate::core::ground::{GroveField, Groves};
 use crate::core::math::Rgba;
 use crate::core::render::world::terrain::{GROUND_PICTURE, Mottle, WetLook};
@@ -26,13 +24,16 @@ pub type SurfaceId = ContentId<SurfaceDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub color: Rgba,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<GroundPicture>,
     /// How its colour strays over the ground in broad patches; one tone everywhere without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mottle: Option<Mottle>,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub surface: SurfaceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<GroundSounds>,
@@ -63,6 +64,7 @@ pub struct TerrainDef {
 /// terrain covers, so the sounds of one terrain give way to the next's over the ground between.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct GroundSounds {
     pub reach: Meters,
     pub channels: Vec<GroundSound>,
@@ -86,6 +88,7 @@ pub struct GroundSound {
 /// into the terrain's colour: the cracks of dry earth, the ripples of sand.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct GroundPicture {
     pub image: ImageRef,
     pub tile: Meters,
@@ -245,6 +248,7 @@ pub const MAX_STAND_DENSITY: f32 = 0.25;
 /// laid out from `seed`, so a designer can turn the seed until the scatter pleases.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Cover {
     pub shader: VfxShaderId,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -358,23 +362,8 @@ impl NamedContent for TerrainDef {
 
 impl ContentFile for TerrainDef {
     const TABLE: &'static str = "terrain";
-
-    fn fresh(near: &Nearby) -> Result<TerrainDef, String> {
-        Ok(TerrainDef {
-            name: near.name(),
-            color: Rgba::from([106, 143, 59, 255]),
-            picture: None,
-            mottle: None,
-            surface: near.file()?,
-            sounds: None,
-            walk: Walk::Walkable,
-            silt: 0.0,
-            cover: None,
-            stands: Vec::new(),
-            groves: None,
-            wet: None,
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
@@ -673,13 +662,6 @@ impl NamedContent for SurfaceDef {
 
 impl ContentFile for SurfaceDef {
     const TABLE: &'static str = "surface";
-
-    fn fresh(near: &Nearby) -> Result<SurfaceDef, String> {
-        Ok(SurfaceDef {
-            name: near.name(),
-            footstep: near.file()?,
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

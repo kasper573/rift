@@ -25,6 +25,7 @@ use crate::core::units::{Degrees, Meters, Seconds};
 /// How strong the world's lights are.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct LightLook {
     /// The sun's illuminance in lux: with the camera's exposure, a white face square to the sun
     /// is lit to the top of the screen's range.

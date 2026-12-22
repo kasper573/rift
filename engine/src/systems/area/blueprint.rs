@@ -15,7 +15,7 @@ use crate::core::content::load::{ParseError, parse_value, shape_problem};
 use crate::core::content::locate::{escape, unescape};
 use crate::core::content::{
     Bundle, CONFIG_FILE, Content, ContentFile, ContentId, ContentProblem, ContentScope, FileShape,
-    FileWriter, Nearby, PartSpec, Parts, RowCheck, serial, with_content,
+    FileWriter, PartSpec, Parts, RowCheck, serial, with_content,
 };
 use crate::core::ground::GroundSize;
 use crate::core::math::{Pos, Rect};
@@ -45,6 +45,7 @@ pub const MAX_VARIABLES: usize = 32;
 pub struct BlueprintDef {
     pub size: GroundSize,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(transform = crate::core::content::laid_as_value)]
     pub variables: BTreeMap<String, Variable>,
     #[serde(skip)]
     pub scene: Arc<Vec<SceneNode>>,
@@ -53,17 +54,7 @@ pub struct BlueprintDef {
 impl ContentFile for BlueprintDef {
     const TABLE: &'static str = "blueprint";
     const SHAPE: FileShape = FileShape::Bundle;
-
-    fn fresh(_: &Nearby) -> Result<BlueprintDef, String> {
-        Ok(BlueprintDef {
-            size: GroundSize {
-                width: 4,
-                height: 4,
-            },
-            variables: BTreeMap::new(),
-            scene: Arc::default(),
-        })
-    }
+    const BASED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         self.size.check("/size", 1, cx);

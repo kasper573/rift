@@ -485,7 +485,6 @@ fn game() -> Content {
                 "title": "Tusks",
                 "category": "Errands",
                 "blurb": "Bring tusks.",
-                "xp": 10,
                 "modules": [
                     { "type": "hold", "item": "tusk.item.json", "count": 5 },
                     { "type": "hand_in", "items": [{ "item": "tusk.item.json", "count": 5 }] },

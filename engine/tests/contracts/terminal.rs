@@ -271,6 +271,53 @@ fn what_is_said_aloud_reaches_a_terminal_with_who_said_it_and_a_scripts_words_on
     );
 }
 
+/// A command based on one for a role is for that role, or for whom its own file says: a file that
+/// names no role lets nobody send it, and none can open to everyone what the base keeps.
+#[test]
+fn a_command_based_on_one_for_a_role_opens_to_nobody_its_own_file_does_not_name() {
+    let kept = |own: serde_json::Value| {
+        let mut leap = json!({ "based_on": path("command", "warp") });
+        for (field, value) in own.as_object().expect("fields") {
+            leap[field] = value.clone();
+        }
+        game()
+            .row(
+                "role",
+                "keeper",
+                json!({ "name": "Keeper", "claim": "/realm/roles", "value": "keeper" }),
+            )
+            .edit("command", "warp", |warp| {
+                warp["roles"] = json!([path("role", "keeper")]);
+            })
+            .row("command", "leap", leap)
+    };
+    let sent_by = |own: serde_json::Value| {
+        let content = kept(own).load();
+        let mut sim = serving(content.clone(), "camp");
+        let claims = [json!({ "realm": { "roles": ["keeper"] } }), json!({})];
+        [1, 2].map(|player| {
+            sim.join(player);
+            let conn = sim.conn(player);
+            let account = account(&content, &claims[player as usize - 1]);
+            sim.world.entity_mut(conn).insert(account);
+            offered(&mut sim, player, "/").contains(&"leap ".to_owned())
+        })
+    };
+    assert_eq!(sent_by(json!({})), [true, false], "its base's role");
+    assert_eq!(sent_by(json!({ "roles": [] })), [false, false], "nobody");
+
+    let report = kept(json!({ "roles": null }))
+        .try_load()
+        .err()
+        .expect("refused");
+    let rules: Vec<_> = report
+        .errors
+        .iter()
+        .map(|error| (error.file.as_str(), error.problem.rule))
+        .collect();
+    assert_eq!(rules, [("leap.command.json", "taken off")], "{report}");
+}
+
 #[test]
 fn a_command_is_for_the_roles_it_names_which_an_account_holds_by_what_its_token_claims() {
     let content = game()

@@ -1,17 +1,43 @@
-//! What saves name content by. A file's identity is the path it was made at, which it keeps when
+//! What the loader reads of a content file beside its type's own fields: what saves name it by, and
+//! the file it is based on. A file's identity is the path it was made at, which it keeps when
 //! it moves, so what a player holds of it stays theirs under its new name. Content itself names a
 //! file by where it is.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use super::files::fields_file;
 use super::load::{ContentFolder, ParseError};
 use super::mark::SchemaMark;
+
+/// What a content file states beside its type's own fields.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Header {
+    pub id: Option<String>,
+    /// The path of the file it holds only what differs from.
+    pub based_on: Option<String>,
+}
+
+/// Which parts of a header the files of a type may state.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Heads {
+    pub id: bool,
+    pub based_on: bool,
+}
+
+impl Heads {
+    pub fn any(self) -> bool {
+        self.id || self.based_on
+    }
+}
+
+/// The keys of a header, as a file states them.
+pub(super) const ID: &str = "id";
+pub const BASED_ON: &str = "based_on";
 
 /// The files of one type: the path of each, and its identity. A file's id is its place among the
 /// identities, sorted bytewise, so no id changes as a file moves and keeps its identity.
@@ -25,20 +51,26 @@ pub struct FileNames {
     places: Vec<u32>,
     /// By id.
     identities: Arc<Vec<String>>,
+    /// What each file based on another states it is based on, by its path.
+    bases: Arc<BTreeMap<String, String>>,
 }
 
 impl FileNames {
     /// The files at `paths`, each made where it is.
     pub fn of_paths(paths: impl IntoIterator<Item = String>) -> FileNames {
-        FileNames::new(paths.into_iter().map(|path| (path, None)))
+        FileNames::new(paths.into_iter().map(|path| (path, Header::default())))
     }
 
-    /// The files at each path, with the identity each states.
-    pub fn new(files: impl IntoIterator<Item = (String, Option<String>)>) -> FileNames {
+    /// The files at each path, with the header each states.
+    pub fn new(files: impl IntoIterator<Item = (String, Header)>) -> FileNames {
+        let mut bases = BTreeMap::new();
         let mut files: Vec<(String, String)> = files
             .into_iter()
-            .map(|(path, id)| {
-                let identity = id.unwrap_or_else(|| path.clone());
+            .map(|(path, header)| {
+                if let Some(base) = header.based_on {
+                    bases.insert(path.clone(), base);
+                }
+                let identity = header.id.unwrap_or_else(|| path.clone());
                 (path, identity)
             })
             .collect();
@@ -59,7 +91,26 @@ impl FileNames {
             ids,
             places,
             identities: Arc::new(identities),
+            bases: Arc::new(bases),
         }
+    }
+
+    /// Whether every id stands for the same file in both, whatever each file is based on.
+    pub(super) fn same_ids(&self, other: &FileNames) -> bool {
+        self.paths == other.paths && self.identities == other.identities && self.ids == other.ids
+    }
+
+    /// The path the file at `path` states it is based on.
+    pub fn base_of(&self, path: &str) -> Option<&str> {
+        self.bases.get(path).map(String::as_str)
+    }
+
+    /// The path of every file based on the one at `path`.
+    pub fn based_on<'n>(&'n self, path: &'n str) -> impl Iterator<Item = &'n str> {
+        self.bases
+            .iter()
+            .filter(move |(_, base)| *base == path)
+            .map(|(file, _)| file.as_str())
     }
 
     pub fn len(&self) -> usize {
@@ -102,21 +153,27 @@ impl FileNames {
         self.identity(self.id_at(path)?)
     }
 
-    /// These files and one made at `path`, where none of them is.
-    pub(super) fn with(&self, path: &str) -> FileNames {
-        FileNames::new(self.stated().chain([(path.to_owned(), None)]))
+    /// What the file at `path` states, its identity left out where that is its path.
+    pub(super) fn header_at(&self, path: &str) -> Header {
+        let identity = self.identity_at(path);
+        Header {
+            id: identity.and_then(|identity| stated(path, identity)),
+            based_on: self.base_of(path).map(str::to_owned),
+        }
     }
 
-    /// These files, each of `files` among them stating the identity beside it in place of its own.
-    pub(super) fn restating(&self, files: &[(String, Option<String>)]) -> FileNames {
-        let files: HashMap<&String, &Option<String>> =
-            files.iter().map(|(path, id)| (path, id)).collect();
-        FileNames::new(self.stated().map(|(path, identity)| {
-            let id = match files.get(&path) {
-                Some(id) => (*id).clone(),
-                None => identity,
-            };
-            (path, id)
+    /// These files and one made at `path`, where none of them is.
+    pub(super) fn with(&self, path: &str) -> FileNames {
+        FileNames::new(self.stated().chain([(path.to_owned(), Header::default())]))
+    }
+
+    /// These files, each of `files` among them stating the header beside it in place of its own.
+    pub(super) fn restating(&self, files: &[(String, Header)]) -> FileNames {
+        let files: HashMap<&String, &Header> =
+            files.iter().map(|(path, header)| (path, header)).collect();
+        FileNames::new(self.stated().map(|(path, stated)| {
+            let header = files.get(&path).map_or(stated, |header| (*header).clone());
+            (path, header)
         }))
     }
 
@@ -166,10 +223,13 @@ impl FileNames {
             .expect("a free identity")
     }
 
-    fn stated(&self) -> impl Iterator<Item = (String, Option<String>)> + '_ {
+    fn stated(&self) -> impl Iterator<Item = (String, Header)> + '_ {
         self.paths.iter().zip(&self.ids).map(|(path, &id)| {
-            let identity = self.identities[id as usize].clone();
-            (path.clone(), Some(identity))
+            let header = Header {
+                id: Some(self.identities[id as usize].clone()),
+                based_on: self.bases.get(path).cloned(),
+            };
+            (path.clone(), header)
         })
     }
 }
@@ -180,10 +240,14 @@ fn found(sorted: &[String], name: &str) -> Option<usize> {
         .ok()
 }
 
-/// A content file's fields as they are kept: its type's own, and the identity of a file whose
-/// type saves name, where that is not the path it is at.
+/// A content file's fields as they are kept: its type's own, the file of the type it holds only
+/// what differs from, and the identity of a file whose type saves name, where that is not the path
+/// it is at.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 pub struct Filed<Own> {
+    #[schemars(transform = SchemaMark::Base.with(true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    based_on: Option<String>,
     #[schemars(transform = SchemaMark::Identity.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     id: Option<String>,
@@ -192,48 +256,94 @@ pub struct Filed<Own> {
 }
 
 impl<Own> Filed<Own> {
-    /// The fields `own` of the content file at `path`, which goes by `identity`.
-    pub(super) fn of(path: &str, identity: &str, own: Own) -> Filed<Own> {
+    /// The fields `own` of the content file at `path`, which goes by `identity`, based on the file
+    /// at `based_on`.
+    pub(super) fn of(path: &str, identity: &str, based_on: Option<String>, own: Own) -> Filed<Own> {
         Filed {
+            based_on,
             id: stated(path, identity),
             own,
         }
     }
 
-    /// Fields that state no identity.
+    /// The fields `own` of a file that states `header`.
+    pub(super) fn headed(header: Header, own: Own) -> Filed<Own> {
+        Filed {
+            based_on: header.based_on,
+            id: header.id,
+            own,
+        }
+    }
+
+    /// Fields that state no header.
     pub(super) fn unstated(own: Own) -> Filed<Own> {
-        Filed { id: None, own }
+        Filed {
+            based_on: None,
+            id: None,
+            own,
+        }
     }
 
     /// `own` as the fields of the same file.
     pub fn with_own<T>(self, own: T) -> Filed<T> {
-        Filed { id: self.id, own }
+        Filed {
+            based_on: self.based_on,
+            id: self.id,
+            own,
+        }
+    }
+
+    /// What the file states beside its type's own fields.
+    pub fn header(&self) -> Header {
+        Header {
+            id: self.id.clone(),
+            based_on: self.based_on.clone(),
+        }
+    }
+
+    /// The same fields of a file based on the one at `path`, or on none.
+    pub fn based_on(self, path: Option<String>) -> Filed<Own> {
+        Filed {
+            based_on: path,
+            ..self
+        }
     }
 }
 
-/// `value`, the fields of a file whose type saves name, parted into the identity it states and its
-/// type's own fields: none where it states none, and so is all its type's own.
-pub(super) fn apart(value: &Value) -> Result<Option<Filed<Value>>, ParseError> {
-    if !value.is_object() {
-        return Ok(None);
+/// `value`, the fields of a file whose type may state `heads`, parted into its header and its
+/// type's own fields: all its type's own where it is no object.
+pub(super) fn apart(value: Value, heads: Heads) -> Result<Filed<Value>, ParseError> {
+    let heads_stated = value.as_object().is_some_and(|fields| {
+        heads.any() && (fields.contains_key(ID) || fields.contains_key(BASED_ON))
+    });
+    if !heads_stated {
+        return Ok(Filed::unstated(value));
     }
-    let header: Header = serde_path_to_error::deserialize(value)?;
-    if header.id.is_none() {
-        return Ok(None);
+    let mut filed: Filed<Map<String, Value>> = serde_path_to_error::deserialize(&value)?;
+    let mut own = std::mem::take(&mut filed.own);
+    // A key the type's files can't state is left among its own fields, which refuse it.
+    if !heads.id
+        && let Some(id) = filed.id.take()
+    {
+        own.insert(ID.to_owned(), Value::String(id));
     }
-    let mut filed: Filed<Map<String, Value>> = serde_path_to_error::deserialize(value)?;
-    let own = Value::Object(std::mem::take(&mut filed.own));
-    Ok(Some(filed.with_own(own)))
+    if !heads.based_on
+        && let Some(base) = filed.based_on.take()
+    {
+        own.insert(BASED_ON.to_owned(), Value::String(base));
+    }
+    Ok(filed.with_own(Value::Object(own)))
 }
 
 /// `fields`, the bytes of the fields file of the content at `path`, stating that it goes by
 /// `identity`, and nothing else in them changed: none when they are no JSON object.
 pub fn identified(fields: &[u8], path: &str, identity: &str) -> Option<Vec<u8>> {
-    let filed: Filed<Map<String, Value>> = serde_json::from_slice(fields).ok()?;
+    let mut filed: Filed<Map<String, Value>> = serde_json::from_slice(fields).ok()?;
     if filed.id == stated(path, identity) {
         return Some(fields.to_vec());
     }
-    let mut bytes = serde_json::to_vec_pretty(&Filed::of(path, identity, filed.own)).ok()?;
+    filed.id = stated(path, identity);
+    let mut bytes = serde_json::to_vec_pretty(&filed).ok()?;
     bytes.push(b'\n');
     Some(bytes)
 }
@@ -243,25 +353,29 @@ fn stated(path: &str, identity: &str) -> Option<String> {
     (identity != path).then(|| identity.to_owned())
 }
 
-/// The identity the content file at `path` states. One that doesn't read states none: reading it as
-/// its type tells what is wrong with it.
-pub(super) fn read_identity(folder: &dyn ContentFolder, path: &str) -> Option<String> {
-    let bytes = folder.read(&fields_file(path)).ok()?;
+/// What the content file at `path` states beside its type's own fields. One that doesn't read
+/// states nothing: reading it as its type tells what is wrong with it.
+pub(super) fn read_header(folder: &dyn ContentFolder, path: &str) -> Header {
+    let Ok(bytes) = folder.read(&fields_file(path)) else {
+        return Header::default();
+    };
     // A name stated twice is the last one, as the file's fields are read.
-    let header: Header = serde_json::from_slice(&bytes)
-        .or_else(|_| Header::deserialize(serde_json::from_slice::<Value>(&bytes)?))
-        .ok()?;
-    header.id.flatten()
+    let read = serde_json::from_slice(&bytes)
+        .or_else(|_| HeaderRow::deserialize(serde_json::from_slice::<Value>(&bytes)?));
+    read.map_or_else(
+        |_| Header::default(),
+        |row| Header {
+            id: row.id,
+            based_on: row.based_on,
+        },
+    )
 }
 
-/// Only the identity of a fields file, all else it holds read past.
+/// Only the header of a fields file, all else it holds read past.
 #[derive(Deserialize)]
-struct Header {
-    #[serde(default, deserialize_with = "present")]
-    id: Option<Option<String>>,
-}
-
-/// Tells a field that is `null` from one left out.
-fn present<'de, D: Deserializer<'de>>(field: D) -> Result<Option<Option<String>>, D::Error> {
-    Deserialize::deserialize(field).map(Some)
+struct HeaderRow {
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    based_on: Option<String>,
 }

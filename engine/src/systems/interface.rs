@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::audio::playback::{PlaySfx, SfxDef, SfxPlace};
 use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentFile, ContentId, Fixture, Nearby};
+use crate::core::content::{Content, ContentFile, ContentId, Fixture};
 use crate::core::text::{LineText, SpanText};
 use crate::systems::messages::messages;
 
@@ -19,13 +19,6 @@ pub struct CursorDef {
 
 impl ContentFile for CursorDef {
     const TABLE: &'static str = "cursor";
-
-    fn fresh(near: &Nearby) -> Result<CursorDef, String> {
-        Ok(CursorDef {
-            image: near.image()?,
-            hotspot: Hotspot { x: 0, y: 0 },
-        })
-    }
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,12 +61,6 @@ pub struct InterfaceIconDef {
 
 impl ContentFile for InterfaceIconDef {
     const TABLE: &'static str = "interface_icon";
-
-    fn fresh(near: &Nearby) -> Result<InterfaceIconDef, String> {
-        Ok(InterfaceIconDef {
-            image: near.image()?,
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::VariantArray)]

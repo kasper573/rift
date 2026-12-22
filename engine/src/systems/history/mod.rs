@@ -21,6 +21,7 @@ use crate::systems::visibility;
 /// How a character's history is kept.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct HistorySettings {
     /// How soon after each other like entries of a character's history count as one, a run of loot
     /// or kills read as a tally.

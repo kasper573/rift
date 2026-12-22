@@ -53,6 +53,10 @@ fn a_first_visit_fetches_everything_content_names_keeping_only_it_and_a_later_vi
     let fetched: HashSet<&str> = synced.files.iter().map(|file| file.path.as_str()).collect();
     assert!(fetched.contains(slash_clip().as_str()), "{fetched:?}");
     assert!(
+        fetched.contains("starter/default.sfx.json"),
+        "what the game's files start from comes with them: {fetched:?}"
+    );
+    assert!(
         fetched.iter().all(|path| !path.starts_with("downloads/")),
         "media nothing names is never fetched: {fetched:?}"
     );

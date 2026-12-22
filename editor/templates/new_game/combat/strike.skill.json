@@ -4,10 +4,6 @@
   "types": [
     "combat/attack.skill_type.json"
   ],
-  "target": {
-    "type": "single",
-    "affects": "enemy"
-  },
   "basic_attack": true,
   "levels": [
     {

@@ -53,6 +53,7 @@ impl EventDef for Started {
 /// A place in the game: a point of an area.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq)]
 #[schemars(from = "PlaceRow", into = "PlaceRow", inline)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Place {
     pub area: AreaId,
     pub at: Pos<Meters>,

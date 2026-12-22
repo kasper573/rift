@@ -2,7 +2,7 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentFile, ContentId, NamedContent, Nearby, RowCheck};
+use crate::core::content::{Content, ContentFile, ContentId, NamedContent, RowCheck};
 use crate::core::text::LineText;
 use crate::systems::item::ItemKind;
 use crate::systems::messages;
@@ -19,10 +19,6 @@ pub struct EquipmentCategoryDef {
 
 impl ContentFile for EquipmentCategoryDef {
     const TABLE: &'static str = "equipment_category";
-
-    fn fresh(near: &Nearby) -> Result<EquipmentCategoryDef, String> {
-        Ok(EquipmentCategoryDef { name: near.name() })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 64);

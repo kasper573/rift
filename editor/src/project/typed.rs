@@ -3,11 +3,12 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use engine::core::content::{
-    AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, ReadRow, SETTINGS_FILE,
-    Unreadable,
+    AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, ReadRow, SETTINGS,
+    SETTINGS_FILE, Unreadable, default_file, fields_file, table_of,
 };
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
+use serde_json::Value;
 
 use super::files::{FileStamp, ProjectFiles};
 
@@ -55,17 +56,20 @@ static READING: WorkKind = WorkKind::new("Reading files", WorkStep::Loading);
 
 type Read = Result<Arc<dyn Any + Send + Sync>, Arc<Unreadable>>;
 
+/// A file a read depends on, and its version: none where there was no such file.
+type ReadFile = (String, Option<FileStamp>);
+
 /// A read, and the version of every file it was read from.
 struct Kept {
     read: Read,
-    from: Vec<(String, FileStamp)>,
+    from: Vec<ReadFile>,
 }
 
 impl Kept {
     fn holds(&self, files: &ProjectFiles) -> bool {
         self.from
             .iter()
-            .all(|(file, stamp)| files.stamp_of(file) == Some(*stamp))
+            .all(|(file, stamp)| files.stamp_of(file) == *stamp)
     }
 }
 
@@ -102,7 +106,7 @@ impl TypedFiles {
                     key,
                     Kept {
                         read: read.clone(),
-                        from: stamps_of(files, path),
+                        from: stamps_of(&typed.reader, files, path),
                     },
                 );
                 return Some(read);
@@ -130,6 +134,15 @@ impl TypedFiles {
         self.read_as(files, SETTINGS_FILE, FolderReader::settings::<GameSettings>)
     }
 
+    /// The fields of the content file at `path`, or of the settings, laid over what is under them,
+    /// where they lay.
+    pub(super) fn laid_json(&self, files: &ProjectFiles, path: &str) -> Option<Arc<Value>> {
+        self.read_as(files, path, |reader| {
+            reader.laid_json(path).ok_or_else(Vec::new)
+        })
+        .ok()
+    }
+
     fn read_as<T: Any + Send + Sync>(
         &self,
         files: &ProjectFiles,
@@ -143,7 +156,7 @@ impl TypedFiles {
                     .read_loaded(files, key.0, path)
                     .unwrap_or_else(|| Kept {
                         read: kept_read(read(&typed.reader)),
-                        from: stamps_of(files, path),
+                        from: stamps_of(&typed.reader, files, path),
                     });
                 typed.read.insert(key.clone(), kept);
             }
@@ -168,7 +181,7 @@ impl TypedFiles {
     pub(super) fn keep(&self, files: &ProjectFiles, rows: Vec<ReadRow>) {
         self.with(files, |typed| {
             for row in rows {
-                let from = stamps_of(files, &row.path);
+                let from = stamps_of(&typed.reader, files, &row.path);
                 typed.read.entry((row.row_type, row.path)).or_insert(Kept {
                     read: Ok(row.row),
                     from,
@@ -211,7 +224,7 @@ impl TypedFiles {
                         (reader, read)
                     }
                     None => (
-                        FolderReader::new(systems::making_registry(), folder),
+                        FolderReader::new(systems::registry(), folder),
                         HashMap::new(),
                     ),
                 };
@@ -243,8 +256,8 @@ impl Typed {
     fn read_loaded(&self, files: &ProjectFiles, row_type: TypeId, path: &str) -> Option<Kept> {
         let loaded = self.loaded.as_ref().filter(|loaded| loaded.same_ids)?;
         let row = loaded.content.read_row(row_type, path)?;
-        let from = stamps_of(files, path);
-        (stamps_of(&loaded.files, path) == from).then_some(Kept {
+        let from = stamps_of(&self.reader, files, path);
+        (stamps_of(&self.reader, &loaded.files, path) == from).then_some(Kept {
             read: Ok(row),
             from,
         })
@@ -277,11 +290,23 @@ fn kept_read<T: Any + Send + Sync>(read: Result<T, Unreadable>) -> Read {
     }
 }
 
-/// The version of every file the content at `path` is read from.
-fn stamps_of(files: &ProjectFiles, path: &str) -> Vec<(String, FileStamp)> {
+/// The version of every file the content at `path` is read from, those it is laid over among them.
+fn stamps_of(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<ReadFile> {
+    let table = match path {
+        SETTINGS_FILE => Some(SETTINGS),
+        path => table_of(path),
+    };
+    let base = table
+        .and_then(|table| reader.scope().files_named(table))
+        .and_then(|names| names.base_of(path));
     files
         .files_of(path)
         .into_iter()
-        .filter_map(|file| Some((file.clone(), files.stamp_of(&file)?)))
+        .chain(base.map(fields_file))
+        .chain(table.map(default_file))
+        .map(|file| {
+            let stamp = files.stamp_of(&file);
+            (file, stamp)
+        })
         .collect()
 }

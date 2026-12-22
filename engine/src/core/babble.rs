@@ -11,7 +11,7 @@ use crate::core::audio::playback::{HushVoice, PlayClip, SfxPlace, SfxTune};
 use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, ErrorPlace,
-    FileShape, FileWriter, MISSING_FILE, Nearby, PartSpec, Parts, RowCheck,
+    FileShape, FileWriter, MISSING_FILE, PartSpec, Parts, RowCheck,
 };
 use crate::core::math::Rng;
 use crate::core::text::{
@@ -31,6 +31,7 @@ const VOWELS: [char; 5] = ['a', 'e', 'i', 'o', 'u'];
 /// spoken on across a voice's range.
 #[derive(JsonSchema, Resource, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Speech {
     pub gaps: SpeechGaps,
     /// How far a question's last word climbs by its end.
@@ -46,6 +47,7 @@ pub struct Speech {
 /// The pauses after a word, a clause and a sentence.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SpeechGaps {
     pub word: Seconds,
     pub clause: Seconds,
@@ -55,6 +57,7 @@ pub struct SpeechGaps {
 /// How a way of speaking moves a voice: its pitch by `lift`, its loudness `loudness` times.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct VoiceShift {
     pub lift: Semitones,
     pub loudness: f32,
@@ -70,15 +73,6 @@ pub struct BabbleDef {
 
 impl ContentFile for BabbleDef {
     const TABLE: &'static str = "babble";
-
-    fn fresh(near: &Nearby) -> Result<BabbleDef, String> {
-        Ok(BabbleDef {
-            babble_bank: near.file()?,
-            pitch: PlaybackRate(1.0),
-            range: Semitones(1.0),
-            pace: Hertz(11.0),
-        })
-    }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -104,13 +98,6 @@ pub const BABBLE_LETTERS: PartSpec = PartSpec::Keyed {
 impl ContentFile for BabbleBankDef {
     const TABLE: &'static str = "babble_bank";
     const SHAPE: FileShape = FileShape::Bundle;
-
-    fn fresh(_: &Nearby) -> Result<BabbleBankDef, String> {
-        Ok(BabbleBankDef {
-            letters: Vec::new(),
-            volume: 1.0,
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range("/volume", self.volume, 0.0, 4.0, "a volume");

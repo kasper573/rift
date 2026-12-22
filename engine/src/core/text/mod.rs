@@ -172,6 +172,7 @@ pub struct CharactersPerSecond(pub f32);
 /// own, distances in points.
 #[derive(JsonSchema, Resource, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Lettering {
     pub whisper: WhisperLettering,
     pub shout_size: f32,
@@ -187,6 +188,7 @@ pub struct Lettering {
 
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct WhisperLettering {
     pub size: f32,
     pub opacity: f32,
@@ -195,6 +197,7 @@ pub struct WhisperLettering {
 /// A key cap's letters, and the room around the cap in ems of the text.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CapLettering {
     pub size: f32,
     pub room: f32,
@@ -203,6 +206,7 @@ pub struct CapLettering {
 /// How a shaking word trembles across and down.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ShakeLettering {
     pub across: Swing,
     pub down: Swing,
@@ -212,6 +216,7 @@ pub struct ShakeLettering {
 /// `step` further round than the one before.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Swing {
     pub rate: RadiansPerSec,
     pub step: Radians,
@@ -222,6 +227,7 @@ pub struct Swing {
 /// slowest and fastest, a slow span's characters each taking `slow_by` times as long.
 #[derive(JsonSchema, Resource, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Typing {
     pub pace: CharactersPerSecond,
     pub slowest: CharactersPerSecond,

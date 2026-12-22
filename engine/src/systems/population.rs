@@ -16,7 +16,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
-use crate::core::content::{Content, ContentFile, ContentId, Nearby, RowCheck, SchemaMark, serial};
+use crate::core::content::{Content, ContentFile, ContentId, RowCheck, SchemaMark, serial};
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
@@ -122,16 +122,6 @@ impl ShareAt {
 
 impl ContentFile for PopulationDef {
     const TABLE: &'static str = "population";
-
-    fn fresh(near: &Nearby) -> Result<PopulationDef, String> {
-        Ok(PopulationDef {
-            name: near.name(),
-            spawns: vec![SpawnShare::of(Spawns::Npc { npc: near.file()? })],
-            lives_on: None,
-            per_square_km: PerSquareKm(0.0),
-            respawn: None,
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

@@ -17,6 +17,7 @@ use crate::core::units::Meters;
 /// it across a further `rim` of the ground, all of it laid out from `seed`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Groves {
     pub across: Meters,
     pub open: f32,

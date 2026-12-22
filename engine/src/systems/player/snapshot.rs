@@ -351,6 +351,7 @@ pub struct SnapshotCooldown {
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct SnapshotSpot {
     pub x: f64,
     pub y: f64,

@@ -7,10 +7,8 @@ use crate::core::audio::playback::SfxId;
 use crate::core::card::CardStyleId;
 use crate::core::content::media::ImageSizes;
 use crate::core::content::serial;
-use crate::core::content::{
-    ContentFile, ContentId, ImageRef, Loading, NamedContent, Nearby, RowCheck,
-};
-use crate::core::math::{ColorGradient, Rgb};
+use crate::core::content::{ContentFile, ContentId, ImageRef, Loading, NamedContent, RowCheck};
+use crate::core::math::ColorGradient;
 use crate::core::units::Seconds;
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
 
@@ -86,32 +84,6 @@ pub struct RarityRank(pub u32);
 
 impl ContentFile for ItemRarityDef {
     const TABLE: &'static str = "item_rarity";
-
-    fn fresh(near: &Nearby) -> Result<ItemRarityDef, String> {
-        let above_all = near
-            .all::<ItemRarityDef>()
-            .iter()
-            .map(|rarity| rarity.rank.0)
-            .max()
-            .map_or(1, |highest| highest.saturating_add(1));
-        Ok(ItemRarityDef {
-            name: near.name(),
-            rank: RarityRank(above_all),
-            icon: None,
-            gradient: ColorGradient {
-                from: Rgb::WHITE,
-                to: Rgb::WHITE,
-            },
-            card_style: None,
-            dropped: DroppedRarity {
-                named: DropNaming::OnKey,
-                vfx: None,
-                landing_vfx: None,
-                sfx: None,
-                on_minimap: false,
-            },
-        })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

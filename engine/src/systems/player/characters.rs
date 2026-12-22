@@ -44,6 +44,7 @@ pub fn character_route(id: &CharacterId) -> String {
 /// What a game asks of its players' characters.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CharacterSettings {
     pub name: CharacterNameRules,
 }

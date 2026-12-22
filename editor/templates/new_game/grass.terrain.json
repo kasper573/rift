@@ -6,6 +6,5 @@
     56,
     255
   ],
-  "surface": "grass.surface.json",
-  "walk": "walkable"
+  "surface": "grass.surface.json"
 }

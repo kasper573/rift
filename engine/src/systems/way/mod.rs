@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    ContentFile, ContentId, ContentRegistry, LoadStep, Loading, NamedContent, Nearby, RowCheck,
+    ContentFile, ContentId, ContentRegistry, LoadStep, Loading, NamedContent, RowCheck, SchemaMark,
     serial,
 };
 use crate::core::ground::GROUNDWORK_REACH;
@@ -39,8 +39,10 @@ pub const MAX_WAY_POINTS: usize = 512;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WayDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
     /// How wide it is, where a way of it doesn't say.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub width: Meters,
     /// The terrain laid under it.
     pub terrain: TerrainId,
@@ -66,20 +68,8 @@ pub struct WayDef {
 
 impl ContentFile for WayDef {
     const TABLE: &'static str = "way";
-
-    fn fresh(near: &Nearby) -> Result<WayDef, String> {
-        Ok(WayDef {
-            name: near.name(),
-            width: Meters(3.0),
-            terrain: near.file()?,
-            steepest: Degrees(8.0),
-            shoulder: Meters(2.0),
-            edges: Vec::new(),
-            steps: None,
-            deck: None,
-            ford: Meters(0.0),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::content::{ContentFile, Fixture, NamedContent, Nearby, RowCheck};
+use crate::core::content::{ContentFile, Fixture, NamedContent, RowCheck};
 use crate::core::math::Rgb;
 use crate::systems::chat::ChatSaid;
 use crate::systems::player::PlayedBy;
@@ -70,13 +70,6 @@ pub struct ChatChannelDef {
 
 impl ContentFile for ChatChannelDef {
     const TABLE: &'static str = "chat_channel";
-
-    fn fresh(near: &Nearby) -> Result<ChatChannelDef, String> {
-        Ok(ChatChannelDef {
-            name: near.name(),
-            color: Rgb::WHITE,
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, MOST_NAME);

@@ -38,9 +38,9 @@ pub fn compute(registry: &ContentRegistry) -> ContentVersion {
 
 /// The hash of a shape as it reads with every reference written out where it is used, so neither
 /// what a definition is called nor field order in Rust, a doc comment or an editor hint moves it:
-/// keys sorted, prose and `x-` markers dropped. A definition's hash is worked out once and stands
-/// for it wherever it is used; a reference back into a definition it lies within is hashed as how
-/// many definitions out it leads.
+/// keys sorted, prose and `x-` markers dropped, all but those that say how files are laid over one
+/// another. A definition's hash is worked out once and stands for it wherever it is used; a
+/// reference back into a definition it lies within is hashed as how many definitions out it leads.
 #[derive(Default)]
 struct Hashing {
     known: HashMap<*const Value, blake3::Hash>,
@@ -62,7 +62,7 @@ impl Hashing {
                         !matches!(
                             key.as_str(),
                             "title" | "description" | "$schema" | DEFINITIONS
-                        ) && SchemaMark::of_key(key).is_none()
+                        ) && SchemaMark::of_key(key).is_none_or(SchemaMark::of_laying)
                     })
                     .collect();
                 keys.sort_unstable();

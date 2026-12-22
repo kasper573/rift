@@ -173,7 +173,11 @@ fn an_edit_to_a_field_the_rows_hold_apart_sets_it_in_every_row_unless_it_holds_m
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
         .npc("wolf", 10.0, json!([]))
-        .npc("bear", 10.0, json!([]))
+        .row(
+            "npc",
+            "bear",
+            json!({ "based_on": path("npc", "wolf"), "name": "Bear" }),
+        )
         .equipment(
             "cap",
             json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" } }),
@@ -227,6 +231,11 @@ fn an_edit_to_a_field_the_rows_hold_apart_sets_it_in_every_row_unless_it_holds_m
             .unwrap_or_else(|error| panic!("{key} reads as an npc: {error:?}"));
         assert_eq!(npc.name, "1234", "{key}");
     }
+    assert_eq!(
+        support::files(&mut editor).json_owned("bear.npc.json"),
+        Some(json!({ "based_on": path("npc", "wolf"), "name": "1234" })),
+        "a file based on another is written what was set in it and nothing more"
+    );
     let items_after: Vec<_> = items
         .iter()
         .map(|key| editor.fields_json(key).expect("the item"))

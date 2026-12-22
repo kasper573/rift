@@ -1,9 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{
-    ContentFile, ContentId, ImageRef, NamedContent, Nearby, RowCheck, serial,
-};
+use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, RowCheck, serial};
 
 pub type DamageTypeId = ContentId<DamageTypeDef>;
 
@@ -23,14 +21,6 @@ pub struct DamageTypeDef {
 impl ContentFile for DamageTypeDef {
     const TABLE: &'static str = "damage_type";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<DamageTypeDef, String> {
-        Ok(DamageTypeDef {
-            name: near.name(),
-            icon: near.image()?,
-            armor: false,
-        })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

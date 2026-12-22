@@ -116,6 +116,7 @@ impl Plugin for WorldRenderPlugin {
 /// how what hides the player clears away.
 #[derive(Resource, JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Look {
     pub camera: CameraFraming,
     pub picture: PictureGrade,

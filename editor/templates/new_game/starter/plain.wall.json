@@ -1,0 +1,9 @@
+{
+  "name": "Plain wall",
+  "thick": 0.2,
+  "look": {
+    "type": "faced",
+    "material": "starter/plain.prop_material.json",
+    "tile": 2.0
+  }
+}

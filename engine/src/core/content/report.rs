@@ -20,9 +20,21 @@ pub struct ContentProblem {
     pub nearest: Option<String>,
     /// A point of the ground where what is wrong would be fine, when the rule knows one.
     pub spot: Option<Pos<Meters>>,
-    /// Whether the game loads with it: something wrong with the world the files make, which
-    /// its designer mends there, and which a game is held to all the same.
-    pub flaw: bool,
+    pub weight: Weight,
+}
+
+/// What a problem keeps from happening. A game is held to be without any of them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Weight {
+    /// The game doesn't load, and no edit may bring it.
+    #[default]
+    Refused,
+    /// The game doesn't start for want of a value that is still to be stated, though it can be
+    /// worked on.
+    Gap,
+    /// The game loads with it: something wrong with the world the files make, which its designer
+    /// mends there.
+    Flaw,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -101,13 +113,24 @@ impl ContentProblem {
             expected: expected.to_string(),
             nearest: None,
             spot: None,
-            flaw: false,
+            weight: Weight::Refused,
         }
     }
 
     /// The problem as one the game loads with.
     pub fn flaw(self) -> ContentProblem {
-        ContentProblem { flaw: true, ..self }
+        ContentProblem {
+            weight: Weight::Flaw,
+            ..self
+        }
+    }
+
+    /// The problem as a value still to be stated.
+    pub fn gap(self) -> ContentProblem {
+        ContentProblem {
+            weight: Weight::Gap,
+            ..self
+        }
     }
 
     pub fn near(self, nearest: Option<String>) -> ContentProblem {

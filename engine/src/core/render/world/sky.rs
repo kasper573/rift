@@ -89,6 +89,7 @@ const SKY_RESTED: u8 = 30;
 /// How the air over the world looks, and how it and the sun light it through the day.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SkyLook {
     /// How many metres of air a metre of the world stands for: enough that the sky's horizon
     /// shows its haze band from the heights the camera stands at, and no more, so what stands

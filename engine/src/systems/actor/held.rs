@@ -31,6 +31,7 @@ pub struct Held {
 /// A prop a body holds in its first hand that is no item of its own, sitting there as its grip says.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct ToolInHand {
     pub prop: PropId,
     #[schemars(extend("default" = Grip::default()))]

@@ -179,6 +179,7 @@ pub struct RegionKey(pub String);
 /// through. Only names follow it; it takes nobody anywhere.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct AreaParent {
     pub area: AreaId,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -25,8 +25,7 @@ use serde::{Deserialize, Serialize};
 use snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, KeptAside, SavedCharacter};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, Nearby, RowCheck,
-    Unreadable,
+    Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, RowCheck, Unreadable,
 };
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
@@ -214,14 +213,6 @@ pub struct CharacterDef {
 
 impl ContentFile for CharacterDef {
     const TABLE: &'static str = "character";
-
-    fn fresh(near: &Nearby) -> Result<CharacterDef, String> {
-        Ok(CharacterDef {
-            classes: vec![near.file()?],
-            stats: Stats::default(),
-            modules: Vec::new(),
-        })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.count("/classes", self.classes.len(), 1, 16, "classes");

@@ -27,7 +27,8 @@ use strum::{IntoStaticStr, VariantArray};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::ImageRef;
 use crate::core::content::{
-    Content, ContentFile, ContentId, Loading, ModuleRule, ModuleSet, NamedContent, Nearby, RowCheck,
+    Content, ContentFile, ContentId, Loading, ModuleRule, ModuleSet, NamedContent, RowCheck,
+    SchemaMark,
 };
 use crate::core::math::Rgb;
 use crate::core::script::{RunnerKind, ScriptModule, ScriptedRow};
@@ -73,9 +74,13 @@ pub fn check_vfx(loading: &mut Loading) {
 /// says how it looks and sounds coming, staying and going, and its script says what it does while
 /// it holds.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StatusEffectDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub category: StatusCategory,
     /// What kinds of status this is: what its tooltip shows, and what a cure, a count or a ward
     /// can single out.
@@ -122,6 +127,7 @@ pub enum StatusCategory {
 /// What a status shows or plays coming, staying and going.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Phased<T> {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_activate: Option<T>,
@@ -496,20 +502,8 @@ impl<T> Phased<T> {
 impl ContentFile for StatusEffectDef {
     const TABLE: &'static str = "status_effect";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<StatusEffectDef, String> {
-        Ok(StatusEffectDef {
-            name: near.name(),
-            icon: near.image()?,
-            category: StatusCategory::Buff,
-            types: Vec::new(),
-            description: String::new(),
-            vfx: Phased::default(),
-            sfx: Phased::default(),
-            pop_color: Some(Rgb::WHITE),
-            modules: Vec::new(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

@@ -253,14 +253,16 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
         if table == ItemDef::TABLE
             && let Some(project) = editor.project.as_ref()
             && let Ok(item) = reader.row_from_json::<ItemDef>(&value)
-            && make::usable_without_used(project, &reader, &item.own)
+            && make::usable_without_used(project, &reader, &item)
         {
             match with_used_script(&mut edit, project, key, &value) {
                 Ok(with) => value = with,
                 Err(error) => editor.toast(error),
             }
         }
-        edit.write_json(&file, &value);
+        if let Some(project) = editor.project.as_ref() {
+            edit.write_laid(project, key, &value);
+        }
         editor.apply(edit);
     }
     for action in actions {

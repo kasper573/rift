@@ -94,6 +94,7 @@ pub const BROAD_SWING: f32 = 1.4;
 /// they thicken with the weather.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CloudLook {
     /// The height the field of cloud lies at.
     pub height: Meters,

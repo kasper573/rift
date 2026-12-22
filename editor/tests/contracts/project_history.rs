@@ -46,7 +46,7 @@ fn the_saved_step_and_the_unsaved_files_follow_edits_saves_undo_and_changes_on_d
     let mut outside = project
         .files
         .json_owned(SETTINGS_FILE)
-        .expect("game.config.json");
+        .expect("the settings");
     outside["name"] = "Outside".into();
     std::fs::write(folder.join(SETTINGS_FILE), &*json_bytes(&outside)).expect("writes outside");
     let changes = project.outside_changes(FolderChange::Unknown);
@@ -144,7 +144,7 @@ fn rename(project: &Project, name: &str) -> ContentEdit {
     let mut game = project
         .files
         .json_owned(SETTINGS_FILE)
-        .expect("game.config.json");
+        .expect("the settings");
     game["name"] = name.into();
     ContentEdit {
         label: format!("rename to {name}"),

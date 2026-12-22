@@ -7,11 +7,11 @@ use engine::core::babble::BABBLE_LETTERS;
 use engine::core::content::{ContentFile, fields_file};
 use engine::core::vfx::VfxDef;
 use engine::field;
-use engine::systems::actor::ModelDef;
 use engine::systems::area::stages::PROP;
 use engine::systems::liquid::stage::LIQUID;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
+use engine::systems::skill::SkillDef;
 use serde_json::{Value, json};
 use testkit::{Game, path, png};
 
@@ -89,37 +89,9 @@ fn an_edit_the_loader_would_refuse_is_refused_and_changes_nothing() {
 }
 
 #[test]
-fn a_new_file_of_any_type_names_the_content_nearest_it_and_holds_as_it_is() {
+fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_rest() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let orc = camp().folder();
-    let game = orc
-        .files
-        .iter()
-        .filter(|(file, _)| {
-            **file == path("model", "orc")
-                || file.starts_with(&format!("{}/", path("model_part", "orc")))
-        })
-        .fold(camp(), |game, (file, bytes)| {
-            game.file(
-                &format!("wilds/{}", file.replace("orc", "wolf")),
-                bytes.to_vec(),
-            )
-        });
-    let game = game
-        .file("wilds/wind.wav", testkit::wav())
-        .babble("low")
-        .skeleton_of(
-            "wilds/built",
-            &testkit::rig_clips(),
-            json!({ "builds": ["tall", "short"] }),
-        )
-        .model_part("wilds/cloak", "wilds/built")
-        .skeleton_of(
-            "wilds/kin/draft",
-            &testkit::rig_clips(),
-            json!({ "rig": { "files": [] } }),
-        );
-    let mut editor = support::open(game, &scratch);
+    let mut editor = support::open(camp(), &scratch);
     let tables: Vec<String> = editor
         .shapes
         .order
@@ -128,58 +100,49 @@ fn a_new_file_of_any_type_names_the_content_nearest_it_and_holds_as_it_is() {
         .cloned()
         .collect();
 
-    let mut taken_back = Vec::new();
+    let mut wrong = Vec::new();
     for table in &tables {
         let made = rows::new_file(&mut editor, "wilds", table)
             .unwrap_or_else(|refused| panic!("{table}: {refused}"));
 
-        support::settled(&mut editor);
-        let project = editor.project.as_mut().expect("a project");
-        if let Some(refused) = project.take_refused() {
-            taken_back.push(format!("{table}: {}", refused.refusal.sentence()));
-            continue;
+        let held = files(&mut editor)
+            .json(&fields_file(&made))
+            .expect("the new file");
+        let held: Vec<&String> = held.as_object().expect("fields").keys().collect();
+        let named: Vec<&str> = registry().name_field(table).into_iter().collect();
+        if held != named && table != SkillDef::TABLE {
+            wrong.push(format!("{table} says {held:?}"));
         }
-        let errors = project.reader().check(std::slice::from_ref(&made)).errors;
-        assert!(errors.is_empty(), "{table}: {errors:?}");
+        let project = editor.project.as_mut().expect("a project");
+        project.settle();
+        if let Some(refused) = project.take_refused() {
+            wrong.push(format!("{table}: {}", refused.refusal.sentence()));
+        }
+        if let Some(report) = &project.report {
+            wrong.push(format!("{table}: {report}"));
+        }
     }
-    assert!(taken_back.is_empty(), "taken back: {taken_back:#?}");
-    let made = editor
-        .read::<NpcDef>("wilds/npc.npc.json")
-        .expect("a project")
-        .expect("a new npc");
-    let reader = editor.reader().expect("a reader");
-    assert_eq!(
-        reader.path_of(made.appearance.own().expect("its own look").model),
-        Some(format!("wilds/{}", path("model", "wolf")).as_str())
-    );
-
-    let made = rows::new_file(&mut editor, "wilds/kin", ModelDef::TABLE).expect("a new model");
-    support::settled(&mut editor);
-    let project = editor.project.as_mut().expect("a project");
-    let taken_back = project.take_refused().map(|taken| taken.refusal.sentence());
-    assert!(taken_back.is_none(), "taken back: {taken_back:?}");
-    let model = editor
-        .read::<ModelDef>(&made)
-        .expect("a project")
-        .expect("the model reads");
-    let reader = editor.reader().expect("a reader");
-    assert_eq!(
-        (
-            reader.path_of(model.skeleton),
-            model.build.as_ref().map(|build| build.as_str())
-        ),
-        (Some(path("skeleton", "wilds/built").as_str()), Some("tall")),
-        "a new model wears the nearest finished skeleton, not the nearer one with no rig yet, in \
-         its first build"
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    let project = editor.project.as_ref().expect("a project");
+    let lacking = |table: &str| {
+        project
+            .gaps
+            .iter()
+            .any(|gap| gap.file == path(table, &format!("wilds/{table}")))
+    };
+    assert!(lacking(NpcDef::TABLE), "{:?}", project.gaps);
+    let made = editor.read::<NpcDef>(&path(NpcDef::TABLE, "wilds/npc"));
+    assert!(
+        made.expect("a project").is_err(),
+        "it reads as no npc until it says the rest"
     );
 }
 
 #[test]
 fn a_vfx_layer_switched_to_any_of_its_kinds_holds_as_it_is() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp(), &scratch);
-    let vfx = rows::new_file(&mut editor, "icons", VfxDef::TABLE).expect("a vfx");
-    support::settled(&mut editor);
+    let mut editor = support::open(camp().vfx("spark"), &scratch);
+    let vfx = path("vfx", "spark");
     let project = editor.project.as_ref().expect("a project");
     let root = editor.shapes.shape_of(VfxDef::TABLE);
     let layers = schema::properties(root)

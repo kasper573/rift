@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    Nearby, RowCheck, SchemaMark,
+    RowCheck, SchemaMark,
 };
 use crate::core::math::{Pos, Rng};
 use crate::core::script::Value;
@@ -122,21 +122,6 @@ pub enum ResourceModule {
 
 impl ContentFile for ResourceDef {
     const TABLE: &'static str = "resource";
-
-    fn fresh(near: &Nearby) -> Result<ResourceDef, String> {
-        Ok(ResourceDef {
-            name: near.name(),
-            look: near.file()?,
-            quantity: 1,
-            max_occupants: 1,
-            tool: near.file()?,
-            spends: Vec::new(),
-            reach: None,
-            takes: Seconds(1.0),
-            drops: vec![DropRow::of(near.file()?)],
-            modules: Vec::new(),
-        })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.at_least("/quantity", self.quantity, 1, "extractions");

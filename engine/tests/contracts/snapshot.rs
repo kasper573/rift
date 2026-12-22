@@ -424,7 +424,6 @@ fn returning_to(area: &str) -> Sim {
                 "title": "An errand",
                 "category": "Errands",
                 "blurb": "Bring five tusks, and the chief down.",
-                "xp": 120,
                 "modules": [
                     { "type": "hold", "item": "tusk.item.json", "count": 5 },
                     { "type": "defeat", "npc": "chief.npc.json", "count": 1 },
@@ -437,7 +436,6 @@ fn returning_to(area: &str) -> Sim {
                 "title": "A letter",
                 "category": "Errands",
                 "blurb": "Hold on to this.",
-                "xp": 40,
                 "modules": [
                     { "type": "hold", "item": "bone.item.json", "count": 1 },
                     { "type": "hand_over", "text": ["Here."] },

@@ -10,7 +10,7 @@ use ui::{dialog, dusk, ink};
 
 use super::{CastAim, Rank, SkillId, Targeting, UseSkillRequest, casting};
 use crate::core::content::fixture::FixtureLock;
-use crate::core::content::{Content, Fixture, Loading, Nearby};
+use crate::core::content::{Content, Fixture, Loading};
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::render::Pointed;
 use crate::core::text::LineText;
@@ -58,10 +58,6 @@ impl Fixture for AimVfx {
 
     fn locks(self) -> Vec<FixtureLock> {
         VfxDef::fixture_locks(&self.params())
-    }
-
-    fn fresh(self, near: &Nearby) -> Result<VfxDef, String> {
-        VfxDef::fixture_fresh(near, self.params())
     }
 }
 

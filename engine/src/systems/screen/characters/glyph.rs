@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentFile, Fixture, ImageRef, Nearby, RowCheck};
+use crate::core::content::{Content, ContentFile, Fixture, ImageRef, RowCheck};
 use crate::core::math::{Pos, Rgb};
 use crate::core::render::{RenderOrigin, ground_height};
 use crate::core::units::{DegreesPerSec, Meters, Seconds};
@@ -111,31 +111,6 @@ pub struct GlyphMotes {
 
 impl ContentFile for GlyphDef {
     const TABLE: &'static str = "glyph";
-
-    fn fresh(near: &Nearby) -> Result<GlyphDef, String> {
-        let shown = GlyphStrengths {
-            free: 0.2,
-            pointed: 0.6,
-            chosen: 1.0,
-        };
-        Ok(GlyphDef {
-            size: Meters(1.5),
-            layers: vec![GlyphLayer {
-                picture: near.image()?,
-                color: Rgb::WHITE,
-                glow: 1.0,
-                spin: DegreesPerSec(0.0),
-                pulse: 0.0,
-                phase: 0.0,
-                shown,
-            }],
-            motes: None,
-            breath: Seconds(3.0),
-            ease: Seconds(0.3),
-            grow: Seconds(0.5),
-            unchosen_size: 0.9,
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.range("/size", self.size.0, 0.1, 20.0, "meters");

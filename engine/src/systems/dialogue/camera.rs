@@ -23,6 +23,7 @@ use crate::systems::screen::ClientScreen;
 /// How the camera frames a conversation.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct DialogueShots {
     pub shoulder: ShoulderShot,
     pub participants: ParticipantsShot,
@@ -31,6 +32,7 @@ pub struct DialogueShots {
 /// Where the camera stands by whoever it looks past, in their heights, and where it aims.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ShoulderShot {
     /// How far behind them.
     pub back: f32,
@@ -44,6 +46,7 @@ pub struct ShoulderShot {
 
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ParticipantsShot {
     /// How far round from straight in front of the player the camera stands.
     pub angle: Degrees,

@@ -13,7 +13,7 @@ use super::InputMessages;
 use super::scope;
 use crate::core::content::SchemaMark;
 use crate::core::content::fixture::FixtureLock;
-use crate::core::content::{Content, ContentFile, Fixture, Nearby, RowCheck, serial};
+use crate::core::content::{Content, ContentFile, Fixture, RowCheck, serial};
 use crate::core::text::{
     InputRef, KeyNames, PluggedSpan, SpanDef, SpanKinds, SpanText, TextKey, TextPiece,
 };
@@ -153,22 +153,6 @@ impl Fixture for InputFixture {
             })
             .collect()
     }
-
-    fn fresh(self, _: &Nearby) -> Result<InputDef, String> {
-        Ok(InputDef {
-            actions: InputAction::VARIANTS
-                .iter()
-                .map(|&action| {
-                    let label = <&'static str>::from(action).replace('_', " ");
-                    let bound = BoundAction {
-                        label,
-                        bindings: Vec::new(),
-                    };
-                    (action, bound)
-                })
-                .collect(),
-        })
-    }
 }
 
 impl InputAction {
@@ -260,10 +244,6 @@ pub struct BoundAction {
 
 impl ContentFile for InputDef {
     const TABLE: &'static str = "input";
-
-    fn fresh(near: &Nearby) -> Result<InputDef, String> {
-        InputFixture::Game.fresh(near)
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         for &action in InputAction::VARIANTS {

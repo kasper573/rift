@@ -16,7 +16,9 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentProblem, Loading, SETTINGS_FILE, SavedList};
+use crate::core::content::{
+    Content, ContentProblem, Loading, SETTINGS_FILE, SavedList, SchemaMark,
+};
 use crate::core::script::{self, OwnerRow, Scripts};
 use crate::core::store::{Record, RecordId};
 use crate::core::text::LineText;
@@ -155,9 +157,11 @@ pub fn register(app: &mut App) {
 /// How a game's market works. A game without it has none.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct MarketSettings {
     /// The item a new listing's first price row starts on. A listing's goods and price may hold any
     /// items that can change hands.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub default_currency: ItemId,
     /// How many different items a listing's goods may hold.
     pub max_goods_items: u32,
@@ -166,6 +170,7 @@ pub struct MarketSettings {
     /// The lengths a seller may choose from.
     pub durations: Vec<Seconds>,
     /// The item the deposit is paid in.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub deposit_currency: ItemId,
     /// How many of the deposit currency a listing costs, kept by the market unless the listing
     /// is taken.

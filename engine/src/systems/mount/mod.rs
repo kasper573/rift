@@ -21,7 +21,7 @@ use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
 
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    Nearby, RowCheck,
+    RowCheck,
 };
 use crate::core::math::Pos;
 use crate::core::script::{OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts};
@@ -30,7 +30,7 @@ use crate::core::tick::{Cached, Planner};
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds, Storey};
 use crate::systems::actor::model::{ActorModel, ModelId};
-use crate::systems::actor::skeleton::{self, Declared, JointName, MoveName, SkeletonDef};
+use crate::systems::actor::skeleton::{Declared, JointName, MoveName};
 use crate::systems::actor::{Appearance, Hitbox, playing};
 use crate::systems::area::Place;
 use crate::systems::area::{self, AreaId, AreaTag, AreaWalk};
@@ -179,27 +179,6 @@ pub enum MountModule {
 
 impl ContentFile for MountDef {
     const TABLE: &'static str = "mount";
-
-    fn fresh(near: &Nearby) -> Result<MountDef, String> {
-        const JOINTED: &str = "a model whose skeleton names a hand's joint";
-        let look: ModelId = near.file()?;
-        let skeleton: SkeletonDef = near.read(near.read(look)?.skeleton)?;
-        let joint = skeleton.hands.first().map(|hand| hand.joint.clone());
-        Ok(MountDef {
-            name: near.name(),
-            look,
-            travels: Travels::Riding,
-            reach: Meters(3.0),
-            rider: MountSeat {
-                joint: joint.ok_or_else(|| format!("it needs {JOINTED}: make one first"))?,
-                rides: skeleton::nearest_move(near)?,
-                may: Vec::new(),
-            },
-            barred: BarredAct::Refuse,
-            gear: Vec::new(),
-            modules: Vec::new(),
-        })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use editor::app::Editor;
 use editor::content_tree;
 use editor::modal::ModalDialog;
@@ -10,9 +12,8 @@ use editor::tabs::EditorTab;
 use editor::tree::TreeRow;
 use editor::user::{TreeView, UserFolder};
 use editor::views::area::{nodes, pins};
-use engine::core::content::{FIXTURES_DIR, parent_of, table_of};
+use engine::core::content::{FIXTURES_DIR, SETTINGS_FILE, parent_of, table_of};
 use engine::systems::area::AreaModule;
-use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use serde_json::json;
 use testkit::{Game, path, png};
@@ -157,9 +158,9 @@ fn searching_or_showing_some_kinds_narrows_the_tree_to_them() {
     let shown = content_tree::listed(&editor, "");
     assert!(shown.iter().all(|(path, _)| path != "icons"));
     assert!(
-        shown
-            .iter()
-            .all(|(path, row)| row.folder || table_of(path) == Some("npc")),
+        shown.iter().all(|(path, row)| row.folder
+            || path == SETTINGS_FILE
+            || table_of(path) == Some("npc")),
         "{:?}",
         names(&shown)
     );
@@ -191,9 +192,13 @@ fn a_missing_fixture_shows_where_it_belongs_and_making_it_writes_its_default() {
         })
         .cloned()
         .collect();
-    let game = gone.iter().fold(game, |game, file| game.remove(file));
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open_as_is(game, &scratch);
+    let folder = scratch.path().join("game");
+    game.write_to(&folder);
+    for file in gone {
+        std::fs::remove_file(folder.join(file)).expect("removed");
+    }
+    let mut editor = support::reopen(&scratch);
 
     for fixture in &fixtures {
         let listed = content_tree::listed(&editor, parent_of(fixture));
@@ -207,10 +212,22 @@ fn a_missing_fixture_shows_where_it_belongs_and_making_it_writes_its_default() {
     for fixture in &fixtures {
         rows::make_fixture(&mut editor, fixture).expect("made");
     }
-    let project = support::settled(&mut editor);
+    editor.finish_busy();
+    let project = editor.project.as_mut().expect("a project");
+    project.settle();
     for fixture in &fixtures {
         assert!(project.files.index().is_content(fixture), "{fixture}");
     }
+    let report = project
+        .report
+        .as_ref()
+        .expect("a new file is still to be filled in");
+    let rules: BTreeSet<&str> = report
+        .errors
+        .iter()
+        .map(|error| error.problem.rule)
+        .collect();
+    assert_eq!(rules, BTreeSet::from(["needed"]), "{report}");
 }
 
 #[test]
@@ -228,8 +245,8 @@ fn new_makes_the_type_at_once_numbered_past_a_taken_name_with_its_name_up_for_ty
     assert_eq!(editor.content_tree.tree.renaming(), Some(made));
     rows::rename(&mut editor, made, "frost_wolf").expect("named");
     let wolf = "icons/frost_wolf.npc.json";
-    let named = editor.read::<NpcDef>(wolf).expect("a project");
-    assert_eq!(named.expect("an npc").name, "Frost wolf");
+    let named = support::files(&mut editor).json(wolf).expect("an npc");
+    assert_eq!(*named, json!({ "name": "Frost wolf" }));
     editor.undo();
     assert!(!support::files(&mut editor).contains(wolf));
     assert!(!support::files(&mut editor).contains(made));

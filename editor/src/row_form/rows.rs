@@ -7,7 +7,7 @@ use ui::sheet;
 use ui::theme;
 
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{MODULES, ModuleRule, fields_file};
+use engine::core::content::{MODULES, ModuleRule};
 use engine::core::script::ListedScriptModule;
 use engine::core::script::ScriptModule;
 use engine::systems::registry;
@@ -287,8 +287,10 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
     }
     if !edits.is_empty() {
         let mut edit = ContentEdit::new(format!("Edit {} {table} rows", edits.len()));
-        for (key, value) in &edits {
-            edit.write_json(fields_file(key), value);
+        if let Some(project) = editor.project.as_ref() {
+            for (key, value) in &edits {
+                edit.write_laid(project, key, value);
+            }
         }
         editor.apply(edit);
     }

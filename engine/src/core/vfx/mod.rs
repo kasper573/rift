@@ -35,7 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentRegistry, Fixture, LoadStep, Loading, NamedContent,
-    Nearby, RowCheck, serial,
+    RowCheck, serial,
 };
 use crate::core::geometry::PlacedShape;
 use crate::core::math::{Pos, Rgba};
@@ -74,9 +74,11 @@ pub fn content(registry: &mut ContentRegistry) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<VfxParam>,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub layers: Vec<VfxLayer>,
     /// The point of the thing the vfx plays on, by the name its model gives one of its nodes,
     /// where layers anchored at the socket stand: the head of a torch in a hand, the wick of a
@@ -323,36 +325,8 @@ impl NamedContent for VfxDef {
 
 impl ContentFile for VfxDef {
     const TABLE: &'static str = "vfx";
-
-    fn fresh(near: &Nearby) -> Result<VfxDef, String> {
-        let light = LightLayer {
-            color: VfxColor {
-                color: ColorFill::Value(Rgba::WHITE),
-                brightness: 1.0,
-                alpha: 1.0,
-            },
-            intensity: VfxTrack {
-                keys: vec![(0.0, 1.0), (1.0, 0.0)],
-                ease: VfxEase::Linear,
-            },
-            radius: Meters(4.0),
-            flicker: 0.0,
-            shadows_from: None,
-            aura: None,
-            place: LayerPlace::default(),
-            run: LayerRun {
-                delay: Seconds(0.0),
-                duration: Seconds(1.0),
-            },
-        };
-        Ok(VfxDef {
-            name: near.name(),
-            params: Vec::new(),
-            layers: vec![VfxLayer::Light(light)],
-            socket: None,
-            on_actors_inside: None,
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);
@@ -398,14 +372,6 @@ impl VfxDef {
                 )
             })
             .collect()
-    }
-
-    /// What a designer's fixture vfx holds where it is missing: a fresh vfx declaring `params`.
-    pub fn fixture_fresh(near: &Nearby, params: Vec<VfxParam>) -> Result<VfxDef, String> {
-        Ok(VfxDef {
-            params,
-            ..VfxDef::fresh(near)?
-        })
     }
 }
 

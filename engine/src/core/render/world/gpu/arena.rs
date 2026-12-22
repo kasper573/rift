@@ -641,6 +641,7 @@ pub struct DressedProp {
 /// colour wheel.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct ColorVariety {
     #[serde(default)]
     pub brightness: f32,

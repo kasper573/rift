@@ -146,6 +146,29 @@ fn a_game_saying_all_its_files_leave_out_is_the_same_game() {
     assert_eq!(defined_otherwise(&left_out, &said), names([]));
 }
 
+/// Where a value is said is no part of what the game holds, so it is told apart from it.
+#[test]
+fn a_value_moved_to_what_every_file_of_the_type_starts_from_is_the_same_game() {
+    let own = game();
+    let moved = game().edit("npc", "brute", |brute| {
+        brute.as_object_mut().expect("fields").remove("leash");
+    });
+    let (before, after) = (dump_of(&own), dump_of(&moved));
+
+    assert_eq!(defined_otherwise(&before, &after), names([]));
+    let said = |dump: &Dump| {
+        let brute = &dump[&format!("stated/{}", path("npc", "brute"))];
+        let brute: BTreeMap<String, String> = serde_json::from_str(brute).expect("json");
+        [brute["/leash"].clone(), brute["/name"].clone()]
+    };
+    assert_eq!(said(&before), ["own", "own"]);
+    assert_eq!(said(&after), ["default", "own"]);
+    assert!(
+        !before.keys().any(|file| file.contains("starter/default.")),
+        "a file others start from is no definition"
+    );
+}
+
 #[test]
 fn a_change_to_content_is_found_in_what_is_built_of_it_alone() {
     let hero = path("model", "hero");
@@ -434,10 +457,11 @@ fn differing(before: &Dump, after: &Dump) -> BTreeSet<String> {
 }
 
 /// The files [`differing`] tells but for what the engine builds, which follows what it is built of:
-/// the definitions, and the bytes of every other file.
+/// the definitions, and the bytes of every other file. Which file says a value is left out too.
 fn defined_otherwise(before: &Dump, after: &Dump) -> BTreeSet<String> {
     differing(before, after)
         .into_iter()
+        .filter(|file| !file.starts_with("stated/"))
         .filter(|file| !file.starts_with("built/") || file == FILES)
         .collect()
 }

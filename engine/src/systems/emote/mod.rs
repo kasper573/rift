@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ImageRef, Loading, NamedContent, Nearby, RowCheck,
+    Content, ContentFile, ContentId, ImageRef, Loading, NamedContent, RowCheck,
 };
 use crate::core::text::LineText;
 use crate::systems::actor::skeleton::{Declared, GestureName};
@@ -153,14 +153,6 @@ pub fn check_all(loading: &mut Loading) {
 
 impl ContentFile for EmoteDef {
     const TABLE: &'static str = "emote";
-
-    fn fresh(near: &Nearby) -> Result<EmoteDef, String> {
-        Ok(EmoteDef {
-            name: near.name(),
-            icon: near.image()?,
-            does: EmoteMotion::Pose(Pose::Sit),
-        })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 24);

@@ -10,7 +10,7 @@ use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::soundscape::{
     SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
-use crate::core::content::{AudioRef, Content, ContentFile, ContentId, Nearby, RowCheck, serial};
+use crate::core::content::{AudioRef, Content, ContentFile, ContentId, RowCheck, serial};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 use crate::systems::area::Area;
@@ -60,20 +60,6 @@ pub struct SoundChannel {
 
 impl ContentFile for SoundscapeDef {
     const TABLE: &'static str = "soundscape";
-
-    fn fresh(near: &Nearby) -> Result<SoundscapeDef, String> {
-        Ok(SoundscapeDef {
-            name: near.name(),
-            channels: vec![SoundChannel {
-                channel: 1,
-                file: near.audio()?,
-                volume: 1.0,
-                pan: 0.0,
-                category: AudioCategory::Ambience,
-                when: None,
-            }],
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);

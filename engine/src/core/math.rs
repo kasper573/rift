@@ -178,6 +178,7 @@ impl From<Rgb> for egui::Color32 {
 /// Two colours a thing is shaded between.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct ColorGradient {
     pub from: Rgb,
     pub to: Rgb,

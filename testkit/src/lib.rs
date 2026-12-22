@@ -7,6 +7,7 @@
 mod art;
 mod bag;
 mod crowd;
+mod defaults;
 mod fixtures;
 mod game;
 mod notices;
@@ -23,10 +24,11 @@ pub use art::{
 };
 pub use bag::saved_bag;
 pub use crowd::{crowd, wide_crowd};
+pub use defaults::{look, speech, typing};
 pub use game::{
     APEX, BODY, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, TURF, WALK_PACE,
-    box_border, clip, clip_on, look, part_file, path, rig_clips, rig_file, speech, stats,
-    still_liquid, strewn_over, typing,
+    box_border, clip, clip_on, part_file, path, rig_clips, rig_file, stats, still_liquid,
+    strewn_over,
 };
 pub use players::{confer, saved_as};
 pub use script::{dialogue, hunting, said};

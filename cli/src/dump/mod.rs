@@ -1,7 +1,8 @@
 //! What a game holds once loaded, written so that two games compare value for value.
 //!
 //! A dump is a folder: `dump.json` says what was dumped, `definitions/` holds every loaded
-//! definition, and `built/` what the engine makes of them. A definition is kept under its path in
+//! definition, `stated/` which file states each of its values, and `built/` what the engine makes of
+//! them. A definition is kept under its path in
 //! the game folder, ending in `.json` once: `items/sword.item.json` for a file,
 //! `props/crate.prop.json` for the fields of a bundle, and `yard.area/scene.json` for a part of
 //! one that is itself JSON. `built/files.json` tells the bytes of every other file of the game, such
@@ -17,10 +18,12 @@ pub use built::LatticeSide;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use engine::core::content::{
-    AnyTable, CONFIG_FILE, Content, ContentScope, FileWriter, Filed, LoadPurpose, SETTINGS_FILE,
-    fields_file, table_of, version, with_content, write_into,
+    AnyTable, CONFIG_FILE, Content, ContentScope, FileWriter, Filed, FilesystemFolder,
+    FolderReader, Layer, LoadPurpose, SETTINGS, SETTINGS_FILE, fields_file, table_of, version,
+    with_content, write_laid,
 };
 use engine::systems::area::AreaDef;
 use engine::systems::worlds::Worlds;
@@ -47,6 +50,10 @@ pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
     let count = definitions.len();
     let dumped: BTreeSet<String> = definitions.iter().map(|(path, _)| path.clone()).collect();
     let defined = |file: &str| {
+        // What a default file states is in every definition that takes it.
+        if registry().default_of(file).is_some() {
+            return true;
+        }
         let shape = shapes.of(file);
         shape.is_some_and(|(_, path)| dumped.contains(&path))
     };
@@ -54,6 +61,13 @@ pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
         .into_par_iter()
         .try_for_each(|(path, definition)| {
             canonical::write(&out.join("definitions").join(path), &definition)
+        })
+        .and_then(|()| {
+            stated(&content, game)
+                .into_par_iter()
+                .try_for_each(|(path, values)| {
+                    canonical::write(&out.join("stated").join(path), &values)
+                })
         })
         .and_then(|()| {
             with_content(ContentScope::of(&content), || {
@@ -167,7 +181,7 @@ impl Shapes {
 /// Every definition `content` holds, by the path it is dumped at, with nothing left out.
 fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)>, String> {
     let mut writer = FileWriter::in_memory().only(|file| file.ends_with(".json"));
-    write_into(registry(), content, &mut writer).map_err(|error| error.to_string())?;
+    write_laid(registry(), content, &mut writer).map_err(|error| error.to_string())?;
     writer
         .into_files()
         .into_par_iter()
@@ -188,6 +202,32 @@ fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)
                 whole(&fields)?
             };
             Ok((path, definition))
+        })
+        .collect()
+}
+
+/// Which file states each value of every content file and of the settings, as the game folder `game`
+/// has them: the thing's own, the one it is based on or its kind's default. By the path its
+/// definition is dumped at.
+fn stated(content: &Content, game: &Path) -> Vec<(String, BTreeMap<String, Layer>)> {
+    let folder = Arc::new(FilesystemFolder(game.to_path_buf()));
+    let reader = FolderReader::new(registry(), folder);
+    let mut things = vec![(SETTINGS, SETTINGS_FILE.to_owned())];
+    for table in registry().table_names() {
+        let paths = content.table_named(table).map_or(&[][..], AnyTable::paths);
+        things.extend(paths.iter().map(|path| (table, path.clone())));
+    }
+    things
+        .into_par_iter()
+        .filter_map(|(table, path)| {
+            let laid = reader.laid(&path)?;
+            let values = registry().lays(table)?.values(laid.fields.as_object()?);
+            let stated = values.into_iter().map(|pointer| {
+                let layer = laid.from.of(&pointer);
+                (pointer, layer)
+            });
+            let named = path.strip_suffix(".json").unwrap_or(&path);
+            Some((format!("{named}.json"), stated.collect()))
         })
         .collect()
 }

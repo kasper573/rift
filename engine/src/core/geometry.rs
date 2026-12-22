@@ -4,6 +4,7 @@ use bevy::math::DVec2;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::content::SchemaMark;
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::{Degrees, MeterPos, Meters, Radians};
 
@@ -74,8 +75,11 @@ pub fn corners(rect: Rect<Meters>) -> [Pos<Meters>; 4] {
 /// position and `height` tall.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Capsule {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub radius: Meters,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub height: Meters,
 }
 

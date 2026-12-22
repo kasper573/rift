@@ -10,10 +10,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{ContentFile, ContentId, ImageRef, Loading, Nearby, RowCheck, serial};
+use crate::core::content::{ContentFile, ContentId, ImageRef, Loading, RowCheck, serial};
 use crate::core::math::ColorGradient;
 use crate::core::units::Meters;
-use crate::core::vfx::VfxShaderDef;
 use crate::core::vfx::{ParamValue, VfxShaderId};
 
 pub type PropMaterialId = ContentId<PropMaterialDef>;
@@ -40,6 +39,7 @@ pub struct PropMaterialDef {
     pub shader: Option<VfxShaderId>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
+    #[schemars(transform = crate::core::content::laid_as_value)]
     pub params: BTreeMap<String, ParamValue>,
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
@@ -63,6 +63,7 @@ pub struct PropMaterialDef {
 /// which `mottle` picks between `colors` at each point, black for its `from`.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PropWear {
     pub mask: ImageRef,
     pub mottle: ImageRef,
@@ -71,27 +72,12 @@ pub struct PropWear {
 
 impl ContentFile for PropMaterialDef {
     const TABLE: &'static str = "prop_material";
-
-    fn fresh(near: &Nearby) -> Result<PropMaterialDef, String> {
-        Ok(PropMaterialDef {
-            color: None,
-            normal: None,
-            shader: Some(
-                near.file_where("a shader of the prop stage", |shader: &VfxShaderDef| {
-                    shader.stage == PROP
-                })?,
-            ),
-            params: BTreeMap::new(),
-            translucency: 0.0,
-            overhang: Meters(0.0),
-            wear: None,
-            shadow: true,
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         if self.color.is_none() && self.normal.is_none() && self.shader.is_none() && self.shadow {
-            cx.error(
+            cx.flaw(
                 "",
                 "a material that changes nothing",
                 "no picture, no shader and a shadow",

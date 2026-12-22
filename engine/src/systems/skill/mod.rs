@@ -35,7 +35,7 @@ use crate::core::card::CardStyleId;
 use crate::core::content::ImageRef;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    Nearby, RowCheck, serial,
+    RowCheck, SchemaMark, serial,
 };
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::Pos;
@@ -387,6 +387,7 @@ pub type SkillId = ContentId<SkillDef>;
 /// `move` over and over, under a bar that fills. Nothing is spent until the time is up, so a cast
 /// cut short before then costs nothing.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct CastTime {
     pub seconds: Seconds,
     pub r#move: MoveName,
@@ -397,8 +398,11 @@ pub struct CastTime {
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SkillDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
     #[schemars(extend("default" = SkillKind::default()))]
     #[serde(default, skip_serializing_if = "SkillKind::is_active")]
@@ -428,6 +432,7 @@ pub struct SkillDef {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub basic_attack: bool,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub levels: Vec<SkillLevel>,
     /// The recipes whoever knows the skill masters, for as long as they know it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -442,34 +447,8 @@ pub struct SkillDef {
 impl ContentFile for SkillDef {
     const TABLE: &'static str = "skill";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<SkillDef, String> {
-        let first = SkillLevel {
-            cost: SkillPoints(1),
-            stats: BTreeMap::new(),
-        };
-        Ok(SkillDef {
-            name: near.name(),
-            icon: near.image()?,
-            kind: SkillKind::Active,
-            types: Vec::new(),
-            sfx: None,
-            target: Targeting::Single {
-                affects: Affects::Enemy,
-                range: None,
-            },
-            cooldown: Seconds(0.0),
-            cast_time: None,
-            requires: None,
-            equipment_categories: Vec::new(),
-            cost: Vec::new(),
-            basic_attack: false,
-            levels: vec![first],
-            masteries: Vec::new(),
-            card_style: None,
-            modules: Vec::new(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

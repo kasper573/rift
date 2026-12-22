@@ -9,7 +9,7 @@ use unicode_security::MixedScript;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::test_character::TestCharacterDef;
-use crate::core::content::{Content, ContentFile, ContentId, Nearby, RowCheck};
+use crate::core::content::{Content, ContentFile, ContentId, RowCheck};
 use crate::systems::npc::NpcDef;
 
 pub type WordListId = ContentId<WordListDef>;
@@ -24,10 +24,6 @@ pub struct WordListDef {
 
 impl ContentFile for WordListDef {
     const TABLE: &'static str = "word_list";
-
-    fn fresh(_: &Nearby) -> Result<WordListDef, String> {
-        Ok(WordListDef { words: Vec::new() })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         for (index, word) in self.words.iter().enumerate() {
@@ -46,6 +42,7 @@ impl ContentFile for WordListDef {
 /// What a game asks of a character's name.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CharacterNameRules {
     /// The fewest letters a name has, counted as a reader counts them.
     pub min: u32,

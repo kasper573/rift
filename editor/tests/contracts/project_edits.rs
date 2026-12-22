@@ -1,7 +1,15 @@
+use std::sync::Arc;
+
 use editor::app::Editor;
+use editor::modal::ModalDialog;
 use editor::project::{ContentEdit, ProjectFiles, json_bytes};
 use editor::rows;
-use engine::core::content::fields_file;
+use editor::views::area::problems;
+use engine::core::content::{LoadPurpose, fields_file};
+use engine::systems;
+use engine::systems::area::AreaDef;
+use engine::systems::npc::NpcDef;
+use engine::systems::stat::StatKind;
 use serde_json::{Value, json};
 use testkit::path;
 
@@ -57,6 +65,135 @@ fn edits_to_one_file_each_land_on_the_last_and_one_finding_no_place_writes_nothi
         edit.remove(FILE);
         assert!(edit.update_json(&files, FILE, |_| Some(())).is_none());
     }
+}
+
+/// A game holding an orc in its area, a chief based on the orc, and what the area's scene says.
+fn camp() -> testkit::Game {
+    support::game()
+        .npc("orc", 10.0, json!([]))
+        .row(
+            "npc",
+            "chief",
+            json!({ "based_on": path("npc", "orc"), "name": "Chief" }),
+        )
+        .edit_scene("area", support::AREA, |scene| {
+            *scene = json!([
+                { "type": "resident", "npc": path("npc", "orc"), "at": { "x": 4.0, "y": 4.0 } },
+                { "type": "resident", "npc": path("npc", "chief"), "at": { "x": 5.0, "y": 4.0 } },
+            ]);
+        })
+}
+
+fn fields(editor: &mut Editor, path: &str) -> Value {
+    let fields = support::files(editor).json(&fields_file(path));
+    (*fields.unwrap_or_else(|| panic!("{path} is there"))).clone()
+}
+
+fn change(editor: &mut Editor, path: &str, change: impl FnOnce(&mut Value)) -> Result<(), String> {
+    let files = support::files(editor).clone();
+    let mut edit = ContentEdit::new(format!("Change {path}"));
+    edit.update_json(&files, &fields_file(path), |fields| {
+        change(fields);
+        Some(())
+    })
+    .expect("the file is there");
+    editor.try_apply(edit)
+}
+
+fn problems(editor: &Editor) -> Vec<String> {
+    problems::all(editor)
+        .into_iter()
+        .map(|problem| problem.text)
+        .collect()
+}
+
+/// An area holds a creature that loses its look: the edit stays and is listed, the area stands as
+/// it did, and all of the game but playing it goes on.
+#[test]
+fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to_work_on() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let orc = path("npc", "orc");
+    let look = fields(&mut editor, &orc)["appearance"].clone();
+    let area = support::area();
+    let standing = |editor: &mut Editor| {
+        let read = editor.read::<AreaDef>(&area).expect("a project");
+        assert_eq!(read.expect("the area reads").scene.len(), 2);
+        let playable = systems::load_content(
+            Arc::new(support::files(editor).clone()),
+            "it can't be played",
+            LoadPurpose::Play,
+        );
+        playable.map(|_| ()).map_err(|report| {
+            let errors = report.errors.iter();
+            errors.map(|error| error.file.clone()).collect::<Vec<_>>()
+        })
+    };
+    let lost = |editor: &mut Editor| {
+        change(editor, &orc, |orc| {
+            orc.as_object_mut().expect("fields").remove("appearance");
+        })
+        .expect("written")
+    };
+
+    lost(&mut editor);
+    let project = editor.project.as_mut().expect("a project");
+    project.settle();
+    assert!(project.take_refused().is_none() && project.loads());
+    let listed = problems(&editor);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].contains("orc has no appearance"), "{listed:?}");
+    assert_eq!(standing(&mut editor), Err(vec![orc.clone()]));
+
+    change(&mut editor, &area, |area| area["max_slope"] = json!(30.0)).expect("written");
+    support::settled(&mut editor);
+    let refused = change(&mut editor, &orc, |orc| orc["leash"] = json!("far")).expect_err("wrong");
+    assert!(refused.contains("wrong type"), "{refused}");
+    let project = editor.project.as_mut().expect("a project");
+    assert!(project.save().is_ok());
+    drop(editor);
+
+    let mut editor = support::reopen(&scratch);
+    assert_eq!(problems(&editor).len(), 1, "opened anew it is as it was");
+    assert_eq!(standing(&mut editor), Err(vec![orc.clone()]));
+    change(&mut editor, &orc, |orc| orc["appearance"] = look).expect("written");
+    support::settled(&mut editor);
+    assert_eq!(problems(&editor), Vec::<String>::new());
+    assert_eq!(standing(&mut editor), Ok(()));
+}
+
+/// What a thing takes from its base follows the base through a rename, and becomes its own once
+/// the base goes.
+#[test]
+fn a_base_renamed_is_followed_and_a_base_deleted_leaves_what_it_said() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let (orc, chief) = (path("npc", "orc"), path("npc", "chief"));
+    let laid = |editor: &mut Editor| {
+        let chief = editor.read::<NpcDef>(&chief).expect("a project");
+        let chief = chief.expect("the chief reads");
+        (chief.name.clone(), chief.stats.get(StatKind::Health))
+    };
+    let was = laid(&mut editor);
+
+    rows::rename(&mut editor, &orc, "ork").expect("renamed");
+    support::settled(&mut editor);
+    assert_eq!(
+        fields(&mut editor, &chief),
+        json!({ "based_on": path("npc", "ork"), "name": "Chief" })
+    );
+    assert_eq!(laid(&mut editor), was);
+
+    rows::delete_dialog(&mut editor, vec![path("npc", "ork")]);
+    editor.finish_busy();
+    let Some(ModalDialog::Delete(dialog)) = editor.dialogs.pop() else {
+        panic!("the dialog asks what becomes of the orc in the area");
+    };
+    support::delete(&mut editor, dialog).expect("deleted");
+    support::settled(&mut editor);
+    let alone = fields(&mut editor, &chief);
+    assert_eq!(alone.get("based_on"), None, "{alone}");
+    assert_eq!(laid(&mut editor), was);
 }
 
 #[test]

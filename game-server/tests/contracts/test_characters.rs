@@ -94,6 +94,12 @@ async fn a_posted_character_is_held_to_what_a_file_is() {
             json!([{ "slot": 0, "item": path("item", "token") }]),
             "missing file",
         ),
+        (
+            "a file things start from, which is none itself",
+            "bag",
+            json!([{ "slot": 0, "item": "starter/default.item.json" }]),
+            "missing file",
+        ),
         ("a field it has not", "admin", json!(true), "unknown field"),
     ] {
         let mut asked = hero();

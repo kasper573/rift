@@ -11,7 +11,6 @@ use serde::de::DeserializeOwned;
 
 use super::check::RowCheck;
 use super::files::{FileShape, GameFiles};
-use super::fresh::Nearby;
 use super::id::{ContentId, ScopeTable, ScopeTables};
 use super::identity::FileNames;
 
@@ -27,11 +26,10 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     /// Whether what players keep names files of this type. Only such a file has an identity
     /// apart from its path, and only such a file can a save name at all.
     const SAVED: bool = false;
-
-    /// What a file of this type holds when a designer makes one at the place `near` tells: the
-    /// least that loads, naming the nearest files and media wherever it must name some. Says why
-    /// when the game holds nothing it must name.
-    fn fresh(near: &Nearby) -> Result<Self, String>;
+    /// Whether a file may be based on another of this type, stating only what differs.
+    const BASED: bool = false;
+    /// Whether the type has a default file, which states what every file of it starts from.
+    const DEFAULTED: bool = false;
 
     fn check(&self, _cx: &mut RowCheck) {}
 
@@ -43,6 +41,9 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
 /// A type of content file that carries a name: the one a player reads it by, or for content no
 /// player sees, the one a designer knows it by.
 pub trait NamedContent: ContentFile {
+    /// The field that holds the name.
+    const NAME: &'static str = "name";
+
     fn shown_name(&self) -> &str;
 }
 
@@ -158,6 +159,11 @@ impl<Row: ContentFile> Table<Row> {
 
     pub fn id_of(&self, path: &str) -> Option<ContentId<Row>> {
         self.files.id_at(path).map(ContentId::new)
+    }
+
+    /// The file the file of `id` is based on.
+    pub fn based_on(&self, id: ContentId<Row>) -> Option<ContentId<Row>> {
+        self.id_of(self.files.base_of(self.path(id))?)
     }
 }
 

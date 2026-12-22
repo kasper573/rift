@@ -21,14 +21,11 @@ use bevy_terminal::{COMMAND_PREFIX, TerminalCommanded};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, Nearby, SchemaMark,
-};
+use crate::core::content::{Content, ContentFile, ContentId, ContentProblem, Loading, SchemaMark};
 use crate::core::script::compile::compile_row;
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault};
 use crate::core::script::{
-    EffectCall, EventKind, Expr, Instances, Owner, OwnerRow, RunnerKind, ScriptDef, ScriptId,
-    ScriptModule,
+    EffectCall, EventKind, Expr, Instances, Owner, OwnerRow, RunnerKind, ScriptId, ScriptModule,
 };
 use crate::core::text::LineText;
 use crate::core::time::WallClock;
@@ -77,9 +74,11 @@ messages! {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalCommandDef {
-    /// The roles that may send the command, any one of them; without any, everyone may.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<RoleId>,
+    /// The roles that may send the command, any one of them. Left out, everyone may, and with none
+    /// in the list nobody.
+    #[schemars(with = "Vec<RoleId>", transform = SchemaMark::Kept.with(true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub roles: Option<Vec<RoleId>>,
     /// What must hold of whoever sends it. A command refused for it starts no cooldown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<Expr>,
@@ -110,28 +109,7 @@ pub type TerminalCommandId = ContentId<TerminalCommandDef>;
 impl ContentFile for TerminalCommandDef {
     const TABLE: &'static str = "command";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<TerminalCommandDef, String> {
-        let script = near.file_where("a script run by commands", |script: &ScriptDef| {
-            script.runs_on == COMMAND_RUNNER
-        })?;
-        let inputs = near
-            .read(script)?
-            .variables
-            .into_iter()
-            .map(|(name, variable)| CommandInputDef {
-                name,
-                optional: variable.default.is_some(),
-            })
-            .collect();
-        Ok(TerminalCommandDef {
-            roles: Vec::new(),
-            requires: None,
-            cooldown: Seconds(0.0),
-            script,
-            inputs,
-        })
-    }
+    const BASED: bool = true;
 }
 
 impl TerminalCommandId {
@@ -185,8 +163,8 @@ pub fn allowed(world: &World, conn: Entity) -> Vec<TerminalCommandId> {
     let mut commands: Vec<TerminalCommandId> = content
         .ids::<TerminalCommandDef>()
         .filter(|command| {
-            let roles = &command.get(content).roles;
-            account.map_or(roles.is_empty(), |account| account.holds_any(roles))
+            let roles = command.get(content).roles.as_ref();
+            roles.is_none_or(|roles| account.is_some_and(|account| account.holds_any(roles)))
         })
         .collect();
     commands.sort_by(|a, b| a.name(content).cmp(b.name(content)));

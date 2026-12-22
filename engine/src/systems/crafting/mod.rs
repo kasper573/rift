@@ -16,8 +16,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, Nearby,
-    RowCheck, SchemaMark, id, serial,
+    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, RowCheck,
+    SchemaMark, id, serial,
 };
 use crate::core::math::Rng;
 use crate::core::script::{
@@ -32,7 +32,7 @@ use crate::core::units::{Percent, PlaybackRate, Seconds};
 use crate::systems::actor::HandsAtWork;
 use crate::systems::actor::held::ToolInHand;
 use crate::systems::actor::playing::{self, Motion};
-use crate::systems::actor::skeleton::{self, Declared, MoveName};
+use crate::systems::actor::skeleton::{Declared, MoveName};
 use crate::systems::aim as effects;
 use crate::systems::aim::Reaching;
 use crate::systems::attention::AttentionId;
@@ -119,6 +119,7 @@ pub fn register(app: &mut App) {
 
 /// Recipes kept together, for scripts to open crafting prompts from.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RecipeBookDef {
     pub mark: AttentionId,
     /// The move a crafter makes over and over while a craft of the book is under way, unless its
@@ -199,16 +200,8 @@ pub enum RecipeBookModule {
 impl ContentFile for RecipeBookDef {
     const TABLE: &'static str = "recipe_book";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<RecipeBookDef, String> {
-        Ok(RecipeBookDef {
-            mark: near.file()?,
-            work: skeleton::nearest_move(near)?,
-            tool: None,
-            recipes: Vec::new(),
-            modules: Vec::new(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         for (index, recipe) in self.recipes.iter().enumerate() {
@@ -1190,6 +1183,9 @@ impl EventDef for ItemCrafted {
 
 /// What a whole game must do with its recipe books: open every one.
 pub fn check_reached(loading: &mut Loading) {
+    if loading.making() {
+        return;
+    }
     let content = loading.content();
     let scripts = content.built::<Scripts>();
     let opened: Vec<RecipeBookId> = scripts

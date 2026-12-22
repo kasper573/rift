@@ -116,6 +116,7 @@ pub enum AcceptsRequestsFrom {
 /// How a game has requests between its players work.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct RequestSettings {
     /// How long a request's card stays on the HUD of the player asked.
     pub card_shows: Seconds,

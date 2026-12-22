@@ -17,7 +17,7 @@ use bevy_egui::{
     EguiContext, EguiPlugin, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext,
 };
 use engine::core::content::{
-    Content, ContentFile, ContentProblem, FolderReader, Unreadable, fields_file, version,
+    Content, ContentFile, ContentProblem, FolderReader, Unreadable, version,
 };
 use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
@@ -1080,11 +1080,12 @@ impl Editor {
         self.write_content_as(edit, path, &changed)
     }
 
-    /// The fields of the content file at `path` as raw JSON, as the editor holds them now: for
+    /// The fields of the content file at `path`, laid over what is under them, as raw JSON: for
     /// the forms that walk a file by its type's schema, which know no field by name. Code that
     /// names a field reads the file as its type with `read`.
     pub fn fields_json(&self, path: &str) -> Option<Value> {
-        self.project.as_ref()?.files.json_owned(&fields_file(path))
+        let fields = self.project.as_ref()?.laid_json(path)?;
+        Some(Arc::unwrap_or_clone(fields))
     }
 
     pub fn thumb(&mut self, ctx: &egui::Context, path: &str) -> Option<Thumbnail> {

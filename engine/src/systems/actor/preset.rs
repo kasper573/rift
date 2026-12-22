@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::appearance::{self, Appearance};
 use super::model::{self, ActorModel};
-use crate::core::content::{Content, ContentFile, ContentId, Loading, Nearby, RowCheck};
+use crate::core::content::{Content, ContentFile, ContentId, Loading, RowCheck};
 
 pub type ModelPresetId = ContentId<ModelPresetDef>;
 
@@ -18,10 +18,6 @@ pub struct ModelPresetDef(pub Appearance);
 impl ContentFile for ModelPresetDef {
     const TABLE: &'static str = "model_preset";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<ModelPresetDef, String> {
-        Ok(ModelPresetDef(Appearance::of(near.file()?)))
-    }
 }
 
 /// Every preset's parts and colours fit its model, and every part has a mesh.

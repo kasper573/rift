@@ -51,6 +51,13 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
                 "missing file",
                 Some("\"hero.character.json\""),
             ),
+            ("apprentice.class.json", json(1, 1, "/icon"), "needed", None),
+            (
+                "apprentice.class.json",
+                json(1, 1, "/preset"),
+                "needed",
+                None
+            ),
             (
                 "apprentice.class.json",
                 json(1, 11, "/name"),
@@ -81,7 +88,7 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
     );
     let text = report.to_string();
     for at in [
-        "fixtures/game.config.json:8:16  /character",
+        "game.settings.json:8:16  /character",
         "cove.area/paint/0_0_0.png  whole file",
         "nearest   \"icons/hero.png\"",
     ] {
@@ -491,7 +498,7 @@ fn a_game_file_that_does_not_parse_is_refused_at_its_field() {
             "a test character the rules about every character read",
             unread_character,
             path("test_character", "nameless"),
-            "missing field",
+            "needed",
         ),
     ] {
         let report = game.try_load().err().expect("refused");
@@ -977,8 +984,7 @@ fn content_that_pays_out_items_needs_mail_for_what_a_bag_has_no_room_for() {
         game()
             .edit_settings(|settings| {
                 if !mail {
-                    let settings = settings.as_object_mut().expect("settings");
-                    settings.remove("mail");
+                    settings["mail"] = json!(null);
                 }
             })
             .item("ore", json!({ "kind": { "type": "resource" } }))

@@ -34,7 +34,7 @@ use crate::core::card::CardStyleId;
 use crate::core::content::ImageRef;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Fixture, Loading, ModuleRule, ModuleSet,
-    NamedContent, Nearby, RowCheck,
+    NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::math::Rng;
 use crate::core::script::ChoiceReveal;
@@ -279,12 +279,16 @@ pub fn register(app: &mut App) {
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct QuestDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub title: String,
     pub category: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub blurb: String,
     /// A picture of the quest, of any size and in any colours: the log prints it in ink beside
     /// what it says of the quest, and reads best of one taller than it is wide.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub art: ImageRef,
     /// What the quest's card is drawn in. Left out, the game's default card style.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -298,29 +302,13 @@ pub struct QuestDef {
 impl ContentFile for QuestDef {
     const TABLE: &'static str = "quest";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<QuestDef, String> {
-        Ok(QuestDef {
-            title: near.name(),
-            category: String::new(),
-            blurb: String::new(),
-            art: near.image()?,
-            card_style: None,
-            reveal: Vec::new(),
-            modules: vec![
-                QuestModule::Objective(Objective::Task {
-                    task: "task".to_owned(),
-                    label: "See it through".to_owned(),
-                }),
-                QuestModule::HandOver {
-                    text: vec![ScriptSpan::plain("It's done.")],
-                },
-            ],
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 }
 
 impl NamedContent for QuestDef {
+    const NAME: &'static str = "title";
+
     fn shown_name(&self) -> &str {
         &self.title
     }
@@ -1449,6 +1437,9 @@ pub fn check_all(loading: &mut Loading) {
 /// What a whole game must do with its quests: offer and take back every one, from an owner
 /// placed somewhere.
 pub fn check_reached(loading: &mut Loading) {
+    if loading.making() {
+        return;
+    }
     let content = loading.content();
     let scripts = content.built::<Scripts>();
     check_parties(loading, scripts, content.built::<Parties>());

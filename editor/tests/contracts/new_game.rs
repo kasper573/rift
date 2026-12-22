@@ -3,6 +3,7 @@ use std::path::Path;
 use editor::busy::Progress;
 use editor::templates;
 use engine::core::content::SETTINGS_FILE;
+use serde_json::Value;
 use walkdir::WalkDir;
 
 use crate::support::{game_folder, game_name};
@@ -23,6 +24,13 @@ fn new_game_from_a_game_copies_its_whole_folder_but_what_is_hidden() {
 
     assert_eq!(game_name(&copy), "Coral Bay");
     assert_eq!(game_name(&source), "Test", "the source keeps its name");
+    let mut settings = own_settings(&source);
+    settings["name"] = "Coral Bay".into();
+    assert_eq!(
+        own_settings(&copy),
+        settings,
+        "what the settings leave to their default file stays left to it"
+    );
     let mut expected = walk(&source);
     expected.retain(|path| !path.starts_with(".git/"));
     assert!(expected.contains(&"plans.md".to_owned()));
@@ -98,6 +106,11 @@ fn a_folder_not_empty_or_a_source_or_template_not_there_is_refused_and_the_disk_
         assert!(!scratch.path().join("nowhere").exists());
         assert!(!scratch.path().join("unknown").exists());
     }
+}
+
+fn own_settings(folder: &Path) -> Value {
+    let bytes = std::fs::read(folder.join(SETTINGS_FILE)).expect("the settings");
+    serde_json::from_slice(&bytes).expect("json")
 }
 
 fn walk(folder: &Path) -> Vec<String> {

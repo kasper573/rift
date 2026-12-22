@@ -26,6 +26,9 @@ pub enum SchemaMark {
     Asset,
     /// A script's assignment to a variable.
     Assignment,
+    /// The file of its own type a file holds only what differs from, kept beside its type's own
+    /// fields.
+    Base,
     /// What a field left blank stands for, in words.
     Blank,
     /// The name of one of a skeleton's builds.
@@ -38,6 +41,9 @@ pub enum SchemaMark {
     Count,
     /// The times a day is divided into, which begin and end at one another.
     DayTimes,
+    /// A field only the thing a file describes, or what it is based on, can state: no default file
+    /// may.
+    Essential,
     /// The arrow a flow takes when its step fails.
     Fails,
     /// A map whose keys are fixed: none is added, removed or renamed.
@@ -50,6 +56,11 @@ pub enum SchemaMark {
     Identity,
     /// The name of one of a skeleton's joints.
     Joint,
+    /// How an object is laid over the one below it, as [`super::How`] words it.
+    Lays,
+    /// A field a file may say otherwise than what it is laid over and never take away, as whatever
+    /// lacks it is open to more than what holds it.
+    Kept,
     /// The key of one of a skeleton's look options.
     LookOption,
     /// The name of one of a skeleton's moves.
@@ -109,12 +120,23 @@ impl SchemaMark {
             .find(|mark| mark.key() == key)
     }
 
-    /// The first mark `schema` carries.
+    /// The first mark `schema` carries that tells what a value is. Those of laying tell how files
+    /// make one, whatever it is.
     pub fn first_on(schema: &Value) -> Option<SchemaMark> {
         schema
             .as_object()?
             .keys()
-            .find_map(|key| SchemaMark::of_key(key))
+            .filter_map(|key| SchemaMark::of_key(key))
+            .find(|mark| !mark.of_laying())
+    }
+
+    /// Whether the mark says how a file is laid over others, which changes what a file means and
+    /// not only how it is edited.
+    pub(super) fn of_laying(self) -> bool {
+        matches!(
+            self,
+            SchemaMark::Lays | SchemaMark::Essential | SchemaMark::Kept
+        )
     }
 
     /// What `schema` holds under the mark.

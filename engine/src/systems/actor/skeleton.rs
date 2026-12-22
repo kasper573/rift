@@ -17,8 +17,7 @@ use crate::core::content::ModelRef;
 use crate::core::content::SchemaMark;
 use crate::core::content::gltf::Misfit;
 use crate::core::content::{
-    ContentFile, ContentId, ContentProblem, ModuleRule, ModuleSet, NamedContent, Nearby, RowCheck,
-    serial,
+    ContentFile, ContentId, ContentProblem, ModuleRule, ModuleSet, NamedContent, RowCheck, serial,
 };
 use crate::core::math::{Rgb, Rng, smoothstep};
 use crate::core::render::ClipTurn;
@@ -212,6 +211,7 @@ pub struct Swatch {
     NameKind::Tint.set_on(&mut names);
     schema.insert("propertyNames".to_owned(), names.into());
 })]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Colours(pub BTreeMap<TintName, Rgb>);
 
 impl Colours {
@@ -1009,39 +1009,6 @@ pub fn misfit_problem(file: &str, rig: &str, misfit: &Misfit) -> ContentProblem 
 
 impl ContentFile for SkeletonDef {
     const TABLE: &'static str = "skeleton";
-
-    fn fresh(near: &Nearby) -> Result<SkeletonDef, String> {
-        Ok(SkeletonDef {
-            name: near.name(),
-            rig: Rig::default(),
-            sources: Vec::new(),
-            hands: Vec::new(),
-            groups: BTreeMap::new(),
-            builds: Vec::new(),
-            regions: Vec::new(),
-            portrait: Vec::new(),
-            slots: Vec::new(),
-            slot_labels: BTreeMap::new(),
-            tints: Vec::new(),
-            base: ClipSet::default(),
-            stances: Vec::new(),
-            build_sets: BTreeMap::new(),
-            cues: Vec::new(),
-            paces: Vec::new(),
-            layers: Vec::new(),
-            easing: BodyEasing {
-                turn: Seconds(0.0),
-                crossfade: Seconds(0.0),
-                rest: Seconds(0.0),
-                shift: Seconds(0.0),
-                clasp: Seconds(0.0),
-                curve: BlendCurve::Even,
-            },
-            loop_start: LoopStart::AtStart,
-            modules: Vec::new(),
-            look: Vec::new(),
-        })
-    }
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 64);
@@ -1941,16 +1908,6 @@ fn clip_pointer(entry: &str, clip: &ClipRef) -> String {
 pub struct Declared {
     pub moves: BTreeSet<MoveName>,
     pub gestures: BTreeSet<GestureName>,
-}
-
-/// A move for a file made fresh to name: the first of the nearest skeleton that declares any.
-pub fn nearest_move(near: &Nearby) -> Result<MoveName, String> {
-    const MOVING: &str = "a skeleton whose sets declare a move";
-    let moving = near.file_where(MOVING, |skeleton: &SkeletonDef| {
-        skeleton.moves().next().is_some()
-    })?;
-    let first = near.read(moving)?.moves().next().cloned();
-    first.ok_or_else(|| format!("it needs {MOVING}: make one first"))
 }
 
 fn fallen_back((cell, naming): (&ClipCell, Naming)) -> (&ClipCell, Naming) {

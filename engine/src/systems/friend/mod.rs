@@ -123,6 +123,7 @@ pub fn register(app: &mut App) {
 /// How a game has friends work. A game without it has no friends.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct FriendSettings {
     /// How many friends an account's list holds, counting those it has asked and waits for.
     pub most: u32,

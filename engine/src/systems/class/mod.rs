@@ -23,7 +23,7 @@ use ui::egui;
 use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
 use crate::core::content::{
-    Content, ContentFile, ContentId, Fixture, Loading, NamedContent, Nearby, RowCheck,
+    Content, ContentFile, ContentId, Fixture, Loading, NamedContent, RowCheck,
 };
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, ValueType};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances};
@@ -49,13 +49,17 @@ pub fn register(app: &mut App) {
 pub type ClassId = ContentId<ClassDef>;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClassDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub flavour: String,
     /// The look a new character of the class starts in.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub preset: ModelPresetId,
     /// What a new character of the class has on when it is made: at most one item a slot or a
     /// hand, each with a look on the preset's skeleton.
@@ -103,24 +107,8 @@ impl ClassDef {
 impl ContentFile for ClassDef {
     const TABLE: &'static str = "class";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<ClassDef, String> {
-        let first = ClassLevel {
-            xp: 0,
-            stats: Stats::default(),
-            skill_points: SkillPoints(1),
-        };
-        Ok(ClassDef {
-            name: near.name(),
-            icon: near.image()?,
-            flavour: String::new(),
-            preset: near.file()?,
-            starting_items: Vec::new(),
-            levels: vec![first],
-            tree: SkillTree::default(),
-            backdrop: None,
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

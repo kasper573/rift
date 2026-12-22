@@ -1995,7 +1995,6 @@ fn a_props_material_draws_in_pictures_its_model_can_lay_or_by_a_prop_stage_shade
         )
     };
     let cases = [
-        ("a material that changes nothing", json!({})),
         (
             "a value with no shader to fill",
             json!({ "color": "pictures/paint.png", "params": { "glow": 1.0 } }),
@@ -2013,6 +2012,10 @@ fn a_props_material_draws_in_pictures_its_model_can_lay_or_by_a_prop_stage_shade
         let report = painted(material.clone()).try_load().err().expect("refused");
         assert!(rules(&report).contains(&rule), "{material}: {report}");
     }
+    assert_eq!(
+        painted(json!({})).flaws(),
+        ["a material that changes nothing"]
+    );
     for material in [
         json!({ "color": "pictures/paint.png" }),
         json!({ "color": "pictures/paint.png", "shader": path("vfx_shader", "bark") }),

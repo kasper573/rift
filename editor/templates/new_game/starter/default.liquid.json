@@ -1,0 +1,9 @@
+{
+  "surface": "grass.surface.json",
+  "footing": {
+    "type": "waded",
+    "slowest": 0.5,
+    "deepest": 1.0,
+    "too_deep": 1.5
+  }
+}

@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::support::game;
 
-const CATALOG: &str = "fixtures/game.messages.json";
+const CATALOG: &str = "game.messages.json";
 
 #[test]
 fn the_catalog_holds_each_message_to_icu_and_to_the_arguments_it_takes() {
@@ -58,9 +58,11 @@ fn the_catalog_holds_each_message_to_icu_and_to_the_arguments_it_takes() {
     for case in cases {
         let report = game()
             .edit_messages(|catalog| {
-                *catalog
-                    .pointer_mut(case.pointer)
-                    .expect("the catalog has the message") = case.set.clone()
+                let (section, message) = match case.pointer[1..].split_once('/') {
+                    Some((section, message)) => (&mut catalog[section], message),
+                    None => (catalog, &case.pointer[1..]),
+                };
+                section[message] = case.set.clone();
             })
             .try_load()
             .err()

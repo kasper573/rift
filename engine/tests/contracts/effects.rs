@@ -621,9 +621,9 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
         ),
         (
             "a catalogue without one of the words for blows",
-            "missing field",
+            "default",
             Box::new(|game: Game| {
-                game.edit_messages(|messages| {
+                game.edit_default("messages", |messages| {
                     messages["combat"]
                         .as_object_mut()
                         .expect("the section")
@@ -635,7 +635,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
             "a style for blows that starts no higher than the one before it",
             "out of order",
             Box::new(|game: Game| {
-                game.edit_settings(|settings| {
+                game.edit_default("settings", |settings| {
                     settings["damage_notification_styles"]["damage_to_enemies"][1]["from"] =
                         json!(0.0);
                 })

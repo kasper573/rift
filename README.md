@@ -100,11 +100,13 @@ rift dump --compare <before> <after> [--map <file>] [--allowed <file>]
 
 `rift dump` loads the game whole, as `rift check` does, and writes what it holds into the empty folder
 `<out>`: `dump.json` says what was dumped, `definitions/` holds every content file under its path in
-the game folder, and `built/` what the engine makes of them, with the size and BLAKE3 hash of every
-other file of the game (pictures, sounds, models, painted ground, notes) in `built/files.json`. Files
-and folders whose name starts with a dot are left out. A definition says every field its file leaves
-out, and is written in one form (keys sorted, each number in its shortest text), so two games that
-hold the same are equal byte for byte however their files put it.
+the game folder, `stated/` tells for each value of each whether the thing's own file, the one it is
+based on or its kind's default file states it, and `built/` holds what the engine makes of them, with
+the size and BLAKE3 hash of every other file of the game (pictures, sounds, models, painted ground,
+notes) in `built/files.json`. Files and folders whose name starts with a dot are left out. A definition says every field its file leaves
+out, whichever file states it, and is written in one form (keys sorted, each number in its shortest
+text), so two games that hold the same have equal definitions byte for byte however their files put
+it. A default file is no definition, and a comparison leaves `stated/` out.
 
 What grows and where bodies walk is told of 64 metre tiles of each area: every tile something stands
 on, and up to `<side>` × `<side>` spread evenly over the area, 32 unless given. An area of no more tiles
@@ -540,9 +542,9 @@ drives them to read.
 
 A game is a folder of folders, arranged however the game likes, in which each file says what it is
 by its name: `fire_priestess.npc.json` is an npc, and the folder `emberfall_shrine.area/` is an area
-whose scene and grids are its parts. The game's settings are `fixtures/game.config.json`, and the content
-the engine itself asks for has fixed places under `fixtures/`; everything else is found by its path,
-so folders only organize. What players keep names a file by the path it was made at, which the file
+whose scene and grids are its parts. The game's settings are `game.settings.json` and what it says to
+its players `game.messages.json`, and the content the engine itself asks for has fixed places under
+`fixtures/`; everything else is found by its path, so folders only organize. What players keep names a file by the path it was made at, which the file
 states as its `id` once it is anywhere else: the editor writes it as it moves or renames a file, so
 what a player holds of it stays theirs, and no two files go by one. The server loads the folder at start and serves it; clients sync it and keep
 it on the device; the same binaries run any folder that fits their build.
@@ -551,6 +553,16 @@ The editor edits the folder in place, with undo across every file, and plays it 
 binaries it finds beside itself (or in the folder its settings name). Art comes in as glTF: drop a
 `.glb` onto a model or a prop, and the editor keeps the cues and footprint that still fit the new rig,
 and watches the file for changes.
+
+A file holds only what is special about its thing. What every npc starts from is stated once, in
+`starter/default.npc.json`, and so for each kind that has such a default file, and for the settings and
+the messages (`starter/default.settings.json`, `starter/default.messages.json`). A thing may also be
+based on another of its kind, naming its path as `based_on`, and then states only what differs from
+that one, which itself is based on nothing. The three are laid over one another: a group of fields,
+such as an npc's stats, field by field, and any other value whole. `null` takes a value away. What only
+the thing itself can say, such as its name and its look, no default file may state: a thing that lacks
+it keeps the game from starting, and the load names every one. The editor opens such a game all the
+same.
 
 A content deploy needs no client build: the server restarts on the new folder, and players reconnect,
 sync the changed files and rejoin.

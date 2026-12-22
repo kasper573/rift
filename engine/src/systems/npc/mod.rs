@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::babble::{BabbleId, Babbler};
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    Nearby, RowCheck, SchemaMark,
+    RowCheck, SchemaMark,
 };
 use crate::core::math::Rect;
 use crate::core::script::condition::CompiledCondition;
@@ -84,13 +84,11 @@ pub fn check_all(loading: &mut Loading) {
             appearance::check(&content, def.look(&content), "/appearance", &mut check);
         }
         check_held(&content, loading, id, def, &mut check);
-        let settings = content.try_built::<GameSettings>();
         for (index, module) in def.modules.iter().enumerate() {
             if let NpcModule::Absence(absence) = module {
                 absence.check(
                     &format!("/modules/{index}"),
-                    settings.and_then(|settings| settings.daylight.as_ref()),
-                    settings.and_then(|settings| settings.absence_sign),
+                    content.try_built::<GameSettings>(),
                     Interactive::of(scripts.of(OwnerRow::of_row(id))).is_some(),
                     &mut check,
                 );
@@ -248,8 +246,11 @@ struct Approached {
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct NpcDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub appearance: LookSource,
     pub stats: Stats,
     #[schemars(transform = SchemaMark::Usage.with("the skill a click on a target uses"))]
@@ -288,21 +289,8 @@ pub struct NpcSkill {
 impl ContentFile for NpcDef {
     const TABLE: &'static str = "npc";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<NpcDef, String> {
-        Ok(NpcDef {
-            name: near.name(),
-            appearance: LookSource::Own(Appearance::of(near.file()?)),
-            stats: Stats::default(),
-            basic_attack: None,
-            skills: Vec::new(),
-            held: Vec::new(),
-            modules: Vec::new(),
-            leash: Meters(0.0),
-            climbs: false,
-            attitude: Attitude::Friendly,
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
         self.stats.check_base("/stats", check);

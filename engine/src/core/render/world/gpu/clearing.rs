@@ -46,6 +46,7 @@ pub struct BodySpan {
 /// How what hides the camera's subject clears away.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ClearingLook {
     /// How long what the picture takes away of a building takes to fade out, or back in: its
     /// top as the subject goes in, and whoever steps where the picture doesn't show.

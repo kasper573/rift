@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentFile, ContentId, NamedContent, Nearby};
+use crate::core::content::{Content, ContentFile, ContentId, NamedContent};
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Value, ValueType};
 use crate::core::script::{EffectCall, Expr};
 use crate::core::time::{GameDay, UnixMillis, WallClock};
@@ -30,17 +30,11 @@ pub struct MemoryDef {
 impl ContentFile for MemoryDef {
     const TABLE: &'static str = "memory";
     const SAVED: bool = true;
-
-    fn fresh(near: &Nearby) -> Result<MemoryDef, String> {
-        Ok(MemoryDef {
-            label: near.name(),
-            ty: ValueType::Boolean,
-            resets: Resets::Never,
-        })
-    }
 }
 
 impl NamedContent for MemoryDef {
+    const NAME: &'static str = "label";
+
     fn shown_name(&self) -> &str {
         &self.label
     }

@@ -55,6 +55,7 @@ pub struct GroundLayer {
 /// picture's every repeat, whether it is seen from a stride off or across a valley.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Mottle {
     pub across: Meters,
     pub strength: f32,
@@ -65,6 +66,7 @@ pub struct Mottle {
 /// own look and this as it lies wet.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct WetLook {
     pub darkening: f32,
     pub roughness: f32,

@@ -15,7 +15,7 @@ use super::{ParamValue, Stage, Stages};
 use crate::core::content::fixture::FixtureLock;
 use crate::core::content::{
     Bundle, ContentFile, ContentId, ContentProblem, ErrorPlace, FileShape, FileWriter, Loading,
-    NamedContent, Nearby, PartSpec, Parts, RowCheck,
+    NamedContent, PartSpec, Parts, RowCheck,
 };
 use crate::core::math::Rgba;
 use crate::core::render::origin::ORIGIN_REACH;
@@ -278,20 +278,6 @@ impl VfxShaderDef {
             .collect()
     }
 
-    /// What a designer's fixture shader holds where it is missing: a fresh shader that runs on
-    /// `stage` and reads `params`.
-    pub fn fixture_fresh(
-        near: &Nearby,
-        stage: Stage,
-        params: Vec<ShaderParam>,
-    ) -> Result<VfxShaderDef, String> {
-        Ok(VfxShaderDef {
-            stage,
-            params,
-            ..VfxShaderDef::fresh(near)?
-        })
-    }
-
     pub fn param(&self, name: &str) -> Option<&ShaderParam> {
         self.params.iter().find(|param| param.name == name)
     }
@@ -443,14 +429,6 @@ impl NamedContent for VfxShaderDef {
 impl ContentFile for VfxShaderDef {
     const TABLE: &'static str = "vfx_shader";
     const SHAPE: FileShape = FileShape::Bundle;
-
-    fn fresh(near: &Nearby) -> Result<VfxShaderDef, String> {
-        Ok(VfxShaderDef {
-            name: near.name(),
-            stage: Stage::EFFECT,
-            params: Vec::new(),
-        })
-    }
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);

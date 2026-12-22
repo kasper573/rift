@@ -15,7 +15,7 @@ use crate::core::content::ImageRef;
 use crate::core::content::gltf;
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    Content, ContentFile, ContentId, FileHashes, Loading, Nearby, RowCheck, serial,
+    Content, ContentFile, ContentId, FileHashes, Loading, RowCheck, SchemaMark, serial,
 };
 use crate::core::render::world::paint::{Paint, PaintLayer};
 
@@ -27,7 +27,9 @@ pub type MaterialId = ContentId<MaterialDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub skeleton: SkeletonId,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub base: ImageRef,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<MaterialMask>,
@@ -109,14 +111,8 @@ impl MaterialDef {
 
 impl ContentFile for MaterialDef {
     const TABLE: &'static str = "material";
-
-    fn fresh(near: &Nearby) -> Result<MaterialDef, String> {
-        Ok(MaterialDef {
-            skeleton: near.file()?,
-            base: near.image()?,
-            masks: Vec::new(),
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         let mut painted = BTreeSet::new();

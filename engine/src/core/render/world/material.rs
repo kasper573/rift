@@ -184,6 +184,7 @@ pub(super) fn embedded(shader: &str) -> ShaderRef {
 /// How every surface of the world takes the light.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SurfaceFinish {
     /// How rough every surface is, and how much light it reflects head-on: a rough dielectric
     /// keeps a faint sheen where a face turns toward the light or away from the eye.

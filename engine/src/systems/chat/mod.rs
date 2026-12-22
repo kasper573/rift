@@ -92,6 +92,7 @@ pub fn register(app: &mut App) {
 /// same one of them, so a reader tells one speaker's lines from the next one's.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ChatSettings {
     pub lines: u32,
     pub within: Seconds,

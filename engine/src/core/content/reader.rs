@@ -1,20 +1,27 @@
 use std::any::Any;
+use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::sync::{Arc, OnceLock};
 
-use super::files::{Listing, fields_file, list_files, relist_bundles, table_of};
-use super::fresh::Nearby;
-use super::id::{ContentId, ContentScope, with_content};
-use super::identity::{Filed, read_identity};
-use super::load::{
-    CheckedFiles, ContentFolder, ContentRegistry, FileWriter, SettingsFile, TableLoader, Unvouched,
-    check_files, listing_scope, parse_file, parse_row, parse_settings, parse_value, saved_files,
-    write_fields,
-};
-use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE};
-use super::table::ContentFile;
 use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+
+use super::based::{Laid, Layer, Sources};
+use super::files::{
+    Listing, SETTINGS, SETTINGS_FILE, default_file, fields_file, list_files, relist_bundles,
+    table_of,
+};
+use super::id::{ContentId, ContentScope, with_content};
+use super::identity::{Filed, Header, Heads, apart, read_header};
+use super::layers::{LayerFile, Layers, Under};
+use super::load::{
+    CheckedFiles, ContentFolder, ContentRegistry, FileWriter, Laying, ParsedFile, Reads, Reference,
+    SettingsFile, Stated, States, TableLoader, Unvouched, check_files, contents_of, headed_files,
+    listing_scope, parse_settings, parse_value,
+};
+use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
+use super::table::ContentFile;
 
 /// A game folder read one content file at a time, each exactly as the loader reads it, against
 /// every path the folder holds: how a tool that edits a file reads it, and writes it back as the
@@ -41,13 +48,34 @@ pub struct WrittenFiles {
     pub removed: Vec<String>,
 }
 
+/// A thing as its files are laid over one another, whether or not it has every value it needs.
+#[derive(Clone, Debug)]
+pub struct LaidThing {
+    pub header: Header,
+    /// Its type's own fields.
+    pub fields: Value,
+    /// Which of its files states each.
+    pub from: Sources,
+    /// What it still lacks, told once at the file it is missing in.
+    pub gaps: Vec<LoadError>,
+}
+
+/// How a value of a default file is used.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DefaultUse {
+    /// How many files of the type take it.
+    pub taken: usize,
+    /// How many state their own, or take one from what they are based on.
+    pub own: usize,
+}
+
 /// A file that can't be read as its type: its errors, as loading the folder would report them.
 pub type Unreadable = Vec<LoadError>;
 
 impl FolderReader {
     pub fn new(registry: &'static ContentRegistry, folder: Arc<dyn ContentFolder>) -> FolderReader {
         FolderReader::listing(registry, folder.clone(), |path| {
-            read_identity(folder.as_ref(), path)
+            read_header(folder.as_ref(), path)
         })
     }
 
@@ -56,10 +84,11 @@ impl FolderReader {
     pub fn listed_again(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
         let changed: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
         FolderReader::listing(self.registry, folder.clone(), |path| {
-            let known = self.listed.scope.identity_at(path);
-            match known.filter(|_| !changed.contains(fields_file(path).as_str())) {
-                Some(identity) => Some(identity.to_owned()),
-                None => read_identity(folder.as_ref(), path),
+            let known = self.listed.scope.header_at(path);
+            let changed = changed.contains(fields_file(path).as_str());
+            match known.filter(|_| !changed && self.listed.scope.identity_at(path).is_some()) {
+                Some(header) => header,
+                None => read_header(folder.as_ref(), path),
             }
         })
     }
@@ -69,17 +98,17 @@ impl FolderReader {
     fn listing(
         registry: &'static ContentRegistry,
         folder: Arc<dyn ContentFolder>,
-        identity: impl Fn(&str) -> Option<String>,
+        header: impl Fn(&str) -> Header,
     ) -> FolderReader {
         let (listing, errors) = list_files(folder.as_ref(), &registry.file_types());
-        let identities = saved_files(registry, &listing)
+        let headers = headed_files(registry, &listing)
             .into_iter()
             .map(|path| {
-                let id = identity(&path);
-                (path, id)
+                let header = header(&path);
+                (path, header)
             })
             .collect();
-        let scope = listing_scope(registry, &listing, identities);
+        let scope = listing_scope(registry, &listing, headers);
         FolderReader {
             registry,
             folder,
@@ -113,20 +142,20 @@ impl FolderReader {
     }
 
     /// The scope of this reader's paths once the files at `changed` hold what `folder` does, where
-    /// that changes what any of them goes by.
+    /// that changes the header of any of them.
     fn restated(&self, folder: &dyn ContentFolder, changed: &[String]) -> Option<ContentScope> {
         let scope = &self.listed.scope;
-        let restated: Vec<(String, Option<String>)> = changed
+        let restated: Vec<(String, Header)> = changed
             .iter()
             .filter_map(|file| {
                 let path = self.listed.listing.bundle_holding(file).unwrap_or(file);
-                let saved = table_of(path).is_some_and(|table| self.registry.saved(table));
-                let identity = scope.identity_at(path).filter(|_| saved)?;
-                if fields_file(path) != *file {
+                let loader = self.registry.loader_named(table_of(path)?)?;
+                if !loader.heads().any() || fields_file(path) != *file {
                     return None;
                 }
-                let id = read_identity(folder, path);
-                (id.as_deref().unwrap_or(path) != identity).then(|| (path.to_owned(), id))
+                let known = scope.header_at(path)?;
+                let header = read_header(folder, path);
+                (header != known).then(|| (path.to_owned(), header))
             })
             .collect();
         (!restated.is_empty()).then(|| scope.restating(&restated))
@@ -210,15 +239,7 @@ impl FolderReader {
         if self.listed.scope.id_of::<Row>(path).is_none() || scope.id_of::<Row>(path).is_none() {
             return Err(vec![missing(path, Row::TABLE)]);
         }
-        let parsed = parse_file(
-            self.registry,
-            loader,
-            &self.folder,
-            &self.listed.listing,
-            scope,
-            self.rechecks(loader.name(), path),
-            path,
-        );
+        let parsed = self.parse_in(loader, path, scope);
         whole(parsed.row, parsed.errors, path)
     }
 
@@ -228,12 +249,18 @@ impl FolderReader {
         self.within(|| parse_value::<T>(json).map_err(|error| error.to_string()))
     }
 
-    /// `json`, the fields of a content file, read as its row beside the identity it states.
-    pub fn row_from_json<Row: ContentFile>(
-        &self,
-        json: &serde_json::Value,
-    ) -> Result<Filed<Row>, String> {
-        self.within(|| parse_row::<Row>(json).map_err(|error| error.to_string()))
+    /// `json`, the fields of a content file laid whole, read as its row.
+    pub fn row_from_json<Row: ContentFile>(&self, json: &Value) -> Result<Row, String> {
+        let heads = Heads {
+            id: Row::SAVED,
+            based_on: Row::BASED,
+        };
+        self.within(|| {
+            let own = apart(json.clone(), heads)
+                .map_err(|error| error.to_string())?
+                .own;
+            parse_value::<Row>(&own).map_err(|error| error.to_string())
+        })
     }
 
     /// The id of type `T` that the file at `path` stands for among the folder's paths.
@@ -271,7 +298,7 @@ impl FolderReader {
     /// The game's settings, when they read whole.
     pub fn settings<G: SettingsFile>(&self) -> Result<G, Unreadable> {
         let parsed = parse_settings(self.registry, self.folder.as_ref(), &self.listed.scope);
-        whole(parsed.row, parsed.errors, super::SETTINGS_FILE)
+        whole(parsed.row, parsed.errors, SETTINGS_FILE)
     }
 
     /// Every file `row` is kept in as the content file at `path`, by its path from the game
@@ -281,7 +308,9 @@ impl FolderReader {
         let loader = self.registry.loader_of::<Row>().ok_or_else(|| {
             io::Error::other(format!("no {} files in this game's registry", Row::TABLE))
         })?;
-        let files = self.write_with(|writer| loader.write_row(row, path, writer))?;
+        let files = self.write_own(loader, FileWriter::in_memory(), |states, writer| {
+            loader.write_row(row, path, states, writer)
+        })?;
         let removed = self.parts_left(loader, path, &files);
         Ok(WrittenFiles { files, removed })
     }
@@ -300,13 +329,11 @@ impl FolderReader {
             io::Error::other(format!("no {} files in this game's registry", Row::TABLE))
         })?;
         let wanted = Arc::new(wanted);
-        let files = with_content(self.listed.scope.clone(), || {
-            let taken = wanted.clone();
-            let mut writer = FileWriter::in_memory().only(move |file| taken(file));
-            loader.write_row(row, path, &mut writer)?;
-            Ok::<_, io::Error>(writer.into_files())
-        })
-        .0?;
+        let taken = wanted.clone();
+        let writer = FileWriter::in_memory().only(move |file| taken(file));
+        let files = self.write_own(loader, writer, |states, writer| {
+            loader.write_row(row, path, states, writer)
+        })?;
         let removed = self
             .parts_left(loader, path, &files)
             .into_iter()
@@ -323,8 +350,14 @@ impl FolderReader {
         path: &str,
         row: &Row,
     ) -> io::Result<(String, Vec<u8>)> {
+        let loader = self.registry.loader_of::<Row>().ok_or_else(|| {
+            io::Error::other(format!("no {} files in this game's registry", Row::TABLE))
+        })?;
         let file = fields_file(path);
-        let mut files = self.write_with(|writer| write_fields(row, path, writer))?;
+        let writer = FileWriter::in_memory();
+        let mut files = self.write_own(loader, writer, |states, writer| {
+            loader.write_fields(row, path, states, writer)
+        })?;
         let bytes = files
             .remove(&file)
             .ok_or_else(|| io::Error::other(format!("{file} was not written")))?;
@@ -343,22 +376,64 @@ impl FolderReader {
             .and_then(|table| self.registry.loader_named(table))
             .ok_or_else(|| format!("{path} is no content file this game registers"))?;
         let scope = self.listed.scope.renaming(renames);
-        let parsed = parse_file(
-            self.registry,
-            loader,
-            &self.folder,
-            &self.listed.listing,
-            &scope,
-            self.rechecks(loader.name(), path),
-            path,
-        );
+        let parsed = self.parse_in(loader, path, &scope);
+        if parsed.gapped {
+            return Ok(self.repointed(path, renames));
+        }
         let row = read_whole(parsed.row, parsed.errors, path).map_err(|errors| told(&errors))?;
-        let files = write_in(&scope, |writer| {
-            loader.write_row(row.as_ref(), path, writer)
+        let stated = |laying: &dyn Laying, path: &str| {
+            let own = Arc::new(LayerFile::read(
+                self.folder.as_ref(),
+                &fields_file(path),
+                laying.heads(),
+            ));
+            Stated::of(&self.layers_in(loader, path, own, &scope).ok()?, laying)
+        };
+        let files = write_in(&scope, FileWriter::in_memory(), |writer| {
+            loader.write_row(row.as_ref(), path, &States::Own(&stated), writer)
         })
         .map_err(|error| error.to_string())?;
         let removed = self.parts_left(loader, path, &files);
         Ok(WrittenFiles { files, removed })
+    }
+
+    /// [`FolderReader::rewritten`] of what no type reads whole, a default file or a thing that
+    /// lacks a value: each reference written anew where it stands.
+    fn repointed(&self, path: &str, renames: &BTreeMap<String, String>) -> WrittenFiles {
+        let parts = self.listed.listing.parts.get(path);
+        let files = match parts {
+            Some(parts) => parts.iter().map(|part| format!("{path}/{part}")).collect(),
+            None => vec![path.to_owned()],
+        };
+        let written = files.into_iter().filter_map(|file| {
+            if !self.registry.names_content(&file) {
+                return None;
+            }
+            let text = String::from_utf8(self.folder.read(&file).ok()?).ok()?;
+            let mut value: Value = serde_json::from_str(&text).ok()?;
+            let mut references = self.registry.references(self, &file, &text);
+            // A key renamed moves all it holds, so what lies deepest is rewritten first.
+            references.sort_by_key(|reference| Reverse(reference.pointer.matches('/').count()));
+            for reference in &references {
+                if let Some(to) = renames.get(&reference.value) {
+                    renamed_at(&mut value, reference, to);
+                }
+            }
+            Some((file, json_bytes(&value)?))
+        });
+        WrittenFiles {
+            files: written.collect(),
+            removed: Vec::new(),
+        }
+    }
+
+    /// The default file at `path` once every path `renames` names as a key is written as its value.
+    pub fn rewritten_default(
+        &self,
+        path: &str,
+        renames: &BTreeMap<String, String>,
+    ) -> BTreeMap<String, Vec<u8>> {
+        self.repointed(path, renames).files
     }
 
     /// The game's settings file once every path `renames` names as a key is written as its
@@ -373,10 +448,12 @@ impl FolderReader {
             .ok_or("no settings in this game's registry")?;
         let scope = self.listed.scope.renaming(renames);
         let parsed = parse_settings(self.registry, self.folder.as_ref(), &scope);
-        let settings = read_whole(parsed.row, parsed.errors, super::SETTINGS_FILE)
-            .map_err(|errors| told(&errors))?;
-        write_in(&scope, |writer| {
-            loader.write_value(settings.as_ref(), writer)
+        let settings =
+            read_whole(parsed.row, parsed.errors, SETTINGS_FILE).map_err(|errors| told(&errors))?;
+        let stated =
+            |laying: &dyn Laying, _: &str| Stated::of(&self.settings_layers(laying), laying);
+        write_in(&scope, FileWriter::in_memory(), |writer| {
+            loader.write_value(settings.as_ref(), &States::Own(&stated), writer)
         })
         .map_err(|error| error.to_string())
     }
@@ -389,7 +466,15 @@ impl FolderReader {
             .registry
             .settings_loader()
             .ok_or_else(|| io::Error::other("no settings in this game's registry"))?;
-        self.write_with(|writer| loader.write_value(settings, writer))
+        let scope = &self.listed.scope;
+        let stated = |laying: &dyn Laying, _: &str| {
+            let read = parse_settings(self.registry, self.folder.as_ref(), scope).row;
+            let before = read.and_then(|read| loader.to_json(read.as_ref()).ok());
+            self.changing(&self.settings_layers(laying), laying, before)
+        };
+        write_in(scope, FileWriter::in_memory(), |writer| {
+            loader.write_value(settings, &States::Own(&stated), writer)
+        })
     }
 
     /// What `read` makes of JSON with its references resolved among the folder's paths, refused
@@ -401,6 +486,17 @@ impl FolderReader {
             Some(problem) => Err(problem.to_string()),
             None => Ok(read),
         }
+    }
+
+    /// Every content file, and the settings, that is read from `file`: the one it is, or is a part
+    /// of, and all laid over it.
+    pub fn read_from(&self, file: &str) -> Vec<String> {
+        contents_of(
+            self.registry,
+            &self.listed.listing,
+            &self.listed.scope,
+            file,
+        )
     }
 
     /// The paths every reference read here resolves among.
@@ -426,29 +522,258 @@ impl FolderReader {
         super::media::image_size(path, None, &bytes)
     }
 
-    /// The files a fresh content file of `table` at `path` is kept in, written as the game writes
-    /// them.
-    pub fn fresh(&self, table: &str, path: &str) -> Result<BTreeMap<String, Vec<u8>>, String> {
-        let loader = self
-            .registry
-            .loader_named(table)
-            .ok_or_else(|| format!("no {table} files in this game's registry"))?;
-        let row = self
-            .registry
-            .fresh_row(loader, path, &Nearby::new(self, path))?;
-        self.write_with(|writer| loader.write_row(row.as_ref(), path, writer))
-            .map_err(|error| error.to_string())
+    /// Every type that has a default file, the game's settings among them.
+    pub fn defaulted(&self) -> Vec<&'static str> {
+        self.registry.defaulted()
     }
 
-    pub(super) fn media(&self) -> &[String] {
-        &self.listed.listing.media
+    /// The thing at `path`, or the game's settings, laid whole or not: none where its file, or what
+    /// it is based on, doesn't read.
+    pub fn laid(&self, path: &str) -> Option<LaidThing> {
+        let (laying, layers) = self.layers_at(path)?;
+        let name = match laying.name() {
+            SETTINGS => "The game".to_owned(),
+            table => self.registry.called(table, path, &layers.value),
+        };
+        let (lacks, _) = layers.lacks(laying);
+        let gaps = lacks
+            .into_iter()
+            .filter_map(|lack| {
+                let problem = lack.problem(&name, laying.heads().based_on)?;
+                let (file, at) = layers.place(&lack.pointer);
+                (problem.weight == Weight::Gap).then(|| LoadError {
+                    file: file.to_owned(),
+                    at,
+                    problem,
+                })
+            })
+            .collect();
+        Some(LaidThing {
+            header: layers.own.header.clone(),
+            fields: layers.value,
+            from: layers.from,
+            gaps,
+        })
     }
 
-    fn write_with(
+    /// The fields of the thing at `path`, or of the game's settings, laid whole or not, as a file
+    /// that stated each of them would hold them.
+    pub fn laid_json(&self, path: &str) -> Option<Value> {
+        let (_, layers) = self.layers_at(path)?;
+        let header = layers.own.header.clone();
+        if header == Header::default() {
+            return Some(layers.value);
+        }
+        serde_json::to_value(Filed::headed(header, layers.value)).ok()
+    }
+
+    /// What the file of the thing at `path`, or of the game's settings, states once the thing is
+    /// laid as `after`, its type's own fields: what it stated, and what changed.
+    pub fn stating(&self, path: &str, after: &Value) -> Option<Vec<u8>> {
+        let (laying, layers) = self.layers_at(path)?;
+        let own = match (&layers.value, after) {
+            (Value::Object(before), Value::Object(after)) if laying.laid() => {
+                let own = layers.own.fields()?;
+                let lower = layers.lower(laying);
+                let lays = laying.lays();
+                Value::Object(lays.own_after(own, &lower.value, Some(before), after))
+            }
+            _ => after.clone(),
+        };
+        self.headed(path, layers.own.header.based_on.clone(), own)
+    }
+
+    /// The file of the thing at `path` once it is based on the thing at `base`, laid as it is now:
+    /// none where the base holds what no file may take away and the thing lacks it.
+    pub fn based_on(&self, path: &str, base: &str) -> Option<Vec<u8>> {
+        let (laying, layers) = self.layers_at(path)?;
+        let under = LayerFile::read(self.folder.as_ref(), &fields_file(base), laying.heads());
+        let base_layers = Layers::of(laying, layers.default.clone(), None, Arc::new(under));
+        let laid = laid_of(&layers)?;
+        let own = laying.lays().based_on(&laid, &laid_of(&base_layers)?)?;
+        self.headed(path, Some(base.to_owned()), Value::Object(own))
+    }
+
+    /// The file of the thing at `path` once it is based on nothing, laid as it is now.
+    pub fn alone(&self, path: &str) -> Option<Vec<u8>> {
+        let (laying, layers) = self.layers_at(path)?;
+        let nothing = Map::new();
+        let default = layers.default.as_ref().and_then(|file| file.fields());
+        let laid = laid_of(&layers)?;
+        let own = laying.lays().alone(&laid, default.unwrap_or(&nothing));
+        self.headed(path, None, Value::Object(own))
+    }
+
+    /// The default file of the type `table` with each value it lacks as `other`, the bytes of
+    /// another default file of the type, states it.
+    pub fn completed_default(&self, table: &str, other: &[u8]) -> Option<Vec<u8>> {
+        let laying = self.registry.laying(table)?;
+        let mine = LayerFile::read(self.folder.as_ref(), &default_file(table), Heads::default());
+        let other: Map<String, Value> = serde_json::from_slice(other).ok()?;
+        let nothing = Map::new();
+        let whole = laying
+            .lays()
+            .completed(mine.fields().unwrap_or(&nothing), &other);
+        json_bytes(&Value::Object(whole))
+    }
+
+    /// How many files of the type `table` take the value at each of `pointers` of its default file,
+    /// and how many state another.
+    pub fn default_uses(&self, table: &str, pointers: &[String]) -> Vec<DefaultUse> {
+        let mut uses = vec![DefaultUse::default(); pointers.len()];
+        let paths = match table {
+            SETTINGS => vec![SETTINGS_FILE.to_owned()],
+            _ => self.listed.listing.paths_of(table),
+        };
+        for (_, layers) in paths.iter().filter_map(|path| self.layers_at(path)) {
+            for (pointer, uses) in pointers.iter().zip(&mut uses) {
+                let taken = layers.from.taken_off(pointer).is_none()
+                    && layers.from.of(pointer) == Layer::Default;
+                if taken {
+                    uses.taken += 1;
+                } else {
+                    uses.own += 1;
+                }
+            }
+        }
+        uses
+    }
+
+    /// The file of a new thing at `path` of the type `table` called `name`: its name and nothing
+    /// else, in the field its type keeps one in.
+    pub fn new_thing(&self, table: &str, path: &str, name: &str) -> Option<Vec<u8>> {
+        let mut own = Map::new();
+        if let Some(field) = self.registry.name_field(table) {
+            own.insert(field.to_owned(), Value::String(name.to_owned()));
+        }
+        let identity = self.listed.scope.files_named(table)?.free_identity(path);
+        json_of_filed(&Filed::of(path, &identity, None, Value::Object(own)))
+    }
+
+    /// The files under the settings or the thing at `path`, laid with it.
+    fn layers_at(&self, path: &str) -> Option<(&dyn Laying, Layers)> {
+        if path == SETTINGS_FILE {
+            let laying = self.registry.laying(SETTINGS)?;
+            let layers = self.settings_layers(laying);
+            return layers.own.own.is_some().then_some((laying, layers));
+        }
+        let loader = self.registry.loader_named(table_of(path)?)?;
+        let own = LayerFile::read(self.folder.as_ref(), &fields_file(path), loader.heads());
+        own.own.as_ref()?;
+        let layers = self.layers(loader, path, Arc::new(own))?;
+        Some((loader as &dyn Laying, layers))
+    }
+
+    fn settings_layers(&self, laying: &dyn Laying) -> Layers {
+        let own = LayerFile::read(self.folder.as_ref(), SETTINGS_FILE, laying.heads());
+        Layers::of(laying, self.default_layer(laying), None, Arc::new(own))
+    }
+
+    /// The default file of the type `laying` reads.
+    pub(super) fn default_layer(&self, laying: &dyn Laying) -> Option<Arc<LayerFile>> {
+        let file = default_file(laying.name());
+        let there = laying.defaulted() && self.listed.listing.defaults.contains(laying.name());
+        there.then(|| {
+            Arc::new(LayerFile::read(
+                self.folder.as_ref(),
+                &file,
+                Heads::default(),
+            ))
+        })
+    }
+
+    /// `own`, the file of the thing at `path`, laid over what is under it.
+    pub(super) fn layers(
         &self,
-        write: impl FnOnce(&mut FileWriter) -> io::Result<()>,
+        loader: &dyn TableLoader,
+        path: &str,
+        own: Arc<LayerFile>,
+    ) -> Option<Layers> {
+        self.layers_in(loader, path, own, &self.listed.scope).ok()
+    }
+
+    fn layers_in(
+        &self,
+        loader: &dyn TableLoader,
+        path: &str,
+        own: Arc<LayerFile>,
+        scope: &ContentScope,
+    ) -> Result<Layers, Option<Box<LoadError>>> {
+        self.under(loader, path, scope)
+            .lay(loader, scope, path, own)
+    }
+
+    fn under(&self, loader: &dyn TableLoader, path: &str, scope: &ContentScope) -> Under {
+        Under::of(
+            self.folder.as_ref(),
+            &self.listed.listing,
+            scope,
+            [(loader, path)],
+        )
+    }
+
+    fn parse_in(&self, loader: &dyn TableLoader, path: &str, scope: &ContentScope) -> ParsedFile {
+        let reads = Reads {
+            registry: self.registry,
+            root: &self.folder,
+            listing: &self.listed.listing,
+            scope,
+            under: &self.under(loader, path, scope),
+        };
+        reads.file(loader, self.rechecks(loader.name(), path), path)
+    }
+
+    /// What `layers` state, for a file about to be written with other fields than those it reads
+    /// as, `before`.
+    fn changing(
+        &self,
+        layers: &Layers,
+        laying: &dyn Laying,
+        before: Option<Value>,
+    ) -> Option<Stated> {
+        let nothing = Map::new();
+        Some(Stated {
+            header: layers.own.header.clone(),
+            own: layers.own.fields().unwrap_or(&nothing).clone(),
+            lower: layers.lower(laying),
+            before: before.and_then(|before| match before {
+                Value::Object(before) => Some(before),
+                _ => None,
+            }),
+            unchanged: false,
+        })
+    }
+
+    /// `own`, the type's own fields of the thing at `path`, as the bytes of its file, based on the
+    /// thing at `base` and going by the identity it goes by.
+    fn headed(&self, path: &str, base: Option<String>, own: Value) -> Option<Vec<u8>> {
+        let heads = table_of(path).and_then(|table| self.registry.laying(table));
+        if path == SETTINGS_FILE || !heads.is_some_and(|laying| laying.heads().any()) {
+            return json_bytes(&own);
+        }
+        let identity = self.listed.scope.identity_at(path)?;
+        json_of_filed(&Filed::of(path, identity, base, own))
+    }
+
+    /// The files `write` writes of a content file, its fields stating what they stated and what
+    /// changed.
+    fn write_own(
+        &self,
+        loader: &dyn TableLoader,
+        writer: FileWriter,
+        write: impl FnOnce(&States, &mut FileWriter) -> io::Result<()>,
     ) -> io::Result<BTreeMap<String, Vec<u8>>> {
-        write_in(&self.listed.scope, write)
+        let scope = &self.listed.scope;
+        let stated = |laying: &dyn Laying, path: &str| {
+            let file = LayerFile::read(self.folder.as_ref(), &fields_file(path), laying.heads());
+            let before = file.own.is_some().then(|| {
+                let row = self.parse_in(loader, path, scope).row?;
+                with_content(scope.clone(), || loader.to_json(row.as_ref()).ok()).0
+            });
+            let layers = self.layers(loader, path, Arc::new(file))?;
+            self.changing(&layers, laying, before.flatten())
+        };
+        write_in(scope, writer, |writer| write(&States::Own(&stated), writer))
     }
 
     /// The parts the folder holds for the content file at `path` that `files` no longer writes.
@@ -472,11 +797,50 @@ impl FolderReader {
     }
 }
 
+/// Writes `to` where `value` holds `reference`: the string there, or the key it is.
+fn renamed_at(value: &mut Value, reference: &Reference, to: &str) {
+    if !reference.key {
+        if let Some(named) = value.pointer_mut(&reference.pointer) {
+            *named = Value::String(to.to_owned());
+        }
+        return;
+    }
+    let Some((map, _)) = reference.pointer.rsplit_once('/') else {
+        return;
+    };
+    if let Some(Value::Object(entries)) = value.pointer_mut(map) {
+        *entries = std::mem::take(entries)
+            .into_iter()
+            .map(|(key, held)| {
+                let named = key == reference.value;
+                (if named { to.to_owned() } else { key }, held)
+            })
+            .collect();
+    }
+}
+
+fn json_bytes(value: &Value) -> Option<Vec<u8>> {
+    let mut bytes = serde_json::to_vec_pretty(value).ok()?;
+    bytes.push(b'\n');
+    Some(bytes)
+}
+
+fn json_of_filed(filed: &Filed<Value>) -> Option<Vec<u8>> {
+    json_bytes(&serde_json::to_value(filed).ok()?)
+}
+
+fn laid_of(layers: &Layers) -> Option<Laid> {
+    Some(Laid {
+        value: layers.value.as_object()?.clone(),
+        from: layers.from.clone(),
+    })
+}
+
 fn write_in(
     scope: &ContentScope,
+    mut writer: FileWriter,
     write: impl FnOnce(&mut FileWriter) -> io::Result<()>,
 ) -> io::Result<BTreeMap<String, Vec<u8>>> {
-    let mut writer = FileWriter::in_memory();
     with_content(scope.clone(), || write(&mut writer)).0?;
     Ok(writer.into_files())
 }
@@ -540,8 +904,10 @@ impl FolderReader {
     /// Whether a read holds the content file at `path` of `table` to the thorough checks, as a
     /// check load would.
     fn rechecks(&self, table: &str, path: &str) -> bool {
+        let files = self.listed.scope.files_named(table);
+        let base = files.and_then(|files| files.base_of(path));
         self.unvouched
             .get_or_init(|| Unvouched::of_in_turn(self.folder.as_ref(), &self.listed.listing))
-            .reach(&self.listed.listing, table, path)
+            .reach(&self.listed.listing, table, path, base)
     }
 }

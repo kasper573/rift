@@ -29,6 +29,7 @@ pub struct NodeKey(pub String);
 
 #[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
 #[serde(transparent)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct SkillTree(pub BTreeMap<NodeKey, SkillNode>);
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -68,6 +69,7 @@ pub struct CanvasPoint {
 /// convention the designer draws around the nodes.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct TreeBackdrop {
     pub image: ImageRef,
     pub frame: CanvasRect,

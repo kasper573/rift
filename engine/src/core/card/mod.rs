@@ -6,9 +6,7 @@ use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 use ui::{card, sheet};
 
-use crate::core::content::{
-    Content, ContentFile, ContentId, Fixture, ImageRef, Nearby, RowCheck, serial,
-};
+use crate::core::content::{Content, ContentFile, ContentId, Fixture, ImageRef, RowCheck, serial};
 use crate::core::math::{ColorGradient, Rgb};
 use crate::core::units::{Degrees, Seconds};
 
@@ -247,28 +245,6 @@ pub enum CardHalo {
 impl ContentFile for CardStyleDef {
     const TABLE: &'static str = "card_style";
 
-    fn fresh(_: &Nearby) -> Result<CardStyleDef, String> {
-        Ok(CardStyleDef {
-            ground: ColorGradient {
-                from: Rgb::WHITE,
-                to: Rgb::WHITE,
-            },
-            gradient: None,
-            icon: None,
-            label: None,
-            border: CardBorder::default(),
-            corners: CardCorners::default(),
-            crest: CardCrest::default(),
-            name_band: CardNameBand::default(),
-            label_line: CardLabelLine::default(),
-            art: CardArt::default(),
-            material: CardMaterial::default(),
-            paper: CardPaper::default(),
-            dividers: CardDividers::default(),
-            halo: CardHalo::default(),
-        })
-    }
-
     fn check(&self, check: &mut RowCheck) {
         if let Some(label) = &self.label {
             check.text("/label", label, 1, MOST_LABEL);
@@ -302,6 +278,7 @@ impl ContentFile for CardStyleDef {
 /// How every card answers the pointer, and the lamp that lights it.
 #[derive(Resource, JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CardHandling {
     /// How far a card is turned when the pointer is at its edge.
     pub tilt: Degrees,
@@ -317,6 +294,7 @@ pub struct CardHandling {
 /// highlight moves only as a card does.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CardLamp {
     /// Where over the window it hangs, as shares of the window's width and height from its top
     /// left corner.

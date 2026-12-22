@@ -326,11 +326,15 @@ pub fn time_share(world: &World, time: &TimeOfDayName) -> f32 {
     daylight(world).map_or(0.0, |cycle| cycle.share(time, hour(world)))
 }
 
-/// `time` when it is one of the game's times of day, for a query to hold on to.
+/// `time` when it is one of the game's times of day, for a query to hold on to; any time where the
+/// game's settings didn't load.
 pub fn known_time(content: &Content, time: &TimeOfDayName) -> Result<TimeOfDayName, ScriptFault> {
-    let names: Vec<&String> = content
-        .try_built::<GameSettings>()
-        .and_then(|settings| settings.daylight.as_ref())
+    let Some(settings) = content.try_built::<GameSettings>() else {
+        return Ok(time.clone());
+    };
+    let names: Vec<&String> = settings
+        .daylight
+        .as_ref()
         .into_iter()
         .flat_map(|cycle| &cycle.times)
         .map(|time| &time.name.0)

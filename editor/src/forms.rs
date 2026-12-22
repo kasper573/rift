@@ -1827,7 +1827,7 @@ pub fn of_row<Row: ContentFile>(
         form::hint(ui, "shows once the row reads");
         return FormChange::default();
     };
-    let changed = edit(ui, cx, &mut row.own);
+    let changed = edit(ui, cx, &mut row);
     if !changed.is_some() {
         return changed;
     }

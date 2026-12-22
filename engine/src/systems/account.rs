@@ -2,7 +2,7 @@ use bevy_ecs::component::Component;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentFile, ContentId, NamedContent, Nearby};
+use crate::core::content::{Content, ContentFile, ContentId, NamedContent};
 use crate::core::net::auth::TokenClaims;
 
 #[derive(Component, Clone, Debug, PartialEq, Eq)]
@@ -34,9 +34,9 @@ impl AccountIdentity {
         }
     }
 
-    /// Whether the account may do what only `roles` may: anything, when no role is asked.
+    /// Whether the account holds any of `roles`.
     pub fn holds_any(&self, roles: &[RoleId]) -> bool {
-        roles.is_empty() || roles.iter().any(|role| self.roles.contains(role))
+        roles.iter().any(|role| self.roles.contains(role))
     }
 }
 
@@ -57,14 +57,6 @@ pub type RoleId = ContentId<RoleDef>;
 
 impl ContentFile for RoleDef {
     const TABLE: &'static str = "role";
-
-    fn fresh(near: &Nearby) -> Result<RoleDef, String> {
-        Ok(RoleDef {
-            name: near.name(),
-            claim: "/roles".to_owned(),
-            value: near.name().to_lowercase(),
-        })
-    }
 }
 
 impl NamedContent for RoleDef {

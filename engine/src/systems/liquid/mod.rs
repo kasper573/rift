@@ -9,12 +9,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    AudioRef, ContentFile, ContentId, ContentRegistry, LoadStep, Loading, NamedContent, Nearby,
-    RowCheck, SchemaMark, serial,
+    AudioRef, ContentFile, ContentId, ContentRegistry, LoadStep, Loading, NamedContent, RowCheck,
+    SchemaMark, serial,
 };
 use crate::core::math::Rgb;
 use crate::core::units::{Celsius, Meters, MetersPerSec, Seconds};
-use crate::core::vfx::{ParamValue, SiteKind, VfxId, VfxShaderDef, VfxShaderId, check_played};
+use crate::core::vfx::{ParamValue, SiteKind, VfxId, VfxShaderId, check_played};
 use crate::systems::area::terrain::SurfaceId;
 use crate::systems::status::StatusEffectId;
 
@@ -37,7 +37,9 @@ pub type LiquidId = ContentId<LiquidDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiquidDef {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: LiquidLook,
     /// What a step in it sounds like.
     pub surface: SurfaceId,
@@ -81,6 +83,7 @@ pub struct LiquidDef {
 /// surface, with the parameters the liquid fills it with.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct LiquidLook {
     /// How deep a white bed still shows through it, looking straight down under a noon sun.
     pub clarity: Meters,
@@ -130,6 +133,7 @@ pub enum Footing {
 /// stands in it along at `carries` of that.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct LiquidFlow {
     pub pace: MetersPerSec,
     #[schemars(extend("default" = 0.0))]
@@ -167,6 +171,7 @@ pub enum SnowOn {
 /// The liquid a liquid lies as where the air over it is colder than `below`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Freezes {
     pub below: Celsius,
     pub into: LiquidId,
@@ -188,6 +193,7 @@ pub struct Immersion {
 /// within `reach` of it.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct LiquidSounds {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub still: Option<AudioRef>,
@@ -273,38 +279,8 @@ impl SnowOn {
 
 impl ContentFile for LiquidDef {
     const TABLE: &'static str = "liquid";
-
-    fn fresh(near: &Nearby) -> Result<LiquidDef, String> {
-        Ok(LiquidDef {
-            name: near.name(),
-            look: LiquidLook {
-                clarity: Meters(6.0),
-                depths: Rgb([22, 74, 112]),
-                murk: 0.25,
-                glow: None,
-                shader: near
-                    .file_where("a shader of the liquid stage", |shader: &VfxShaderDef| {
-                        shader.stage == LIQUID
-                    })?,
-                params: BTreeMap::new(),
-            },
-            surface: near.file()?,
-            viscosity: 0.0,
-            footing: Footing::Waded {
-                slowest: 0.5,
-                deepest: Meters(1.0),
-                too_deep: Meters(1.4),
-            },
-            flow: None,
-            ripples: None,
-            rain: RainOn::Rings,
-            snow: SnowOn::Melts,
-            freezes: None,
-            carries: Vec::new(),
-            sounds: None,
-            floats: true,
-        })
-    }
+    const BASED: bool = true;
+    const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
         cx.text("/name", &self.name, 1, 60);
