@@ -17,6 +17,7 @@ pub struct ModelPresetDef(pub Appearance);
 
 impl ContentFile for ModelPresetDef {
     const TABLE: &'static str = "model_preset";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<ModelPresetDef, String> {
         Ok(ModelPresetDef(Appearance::of(near.file()?)))

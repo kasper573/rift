@@ -2,7 +2,7 @@ use bevy_ecs::message::MessageCursor;
 use bevy_ecs::prelude::*;
 use bevy_replication::ToClient;
 use engine::core::content::{Content, ContentScope, Fixture, ImageRef};
-use engine::core::store::RecordRow;
+use engine::core::store::{RecordRow, push};
 use engine::core::time::UnixMillis;
 use engine::systems::account::AccountId;
 use engine::systems::friend::{self, AskFriendship};
@@ -20,6 +20,7 @@ use engine::systems::player::{self};
 use engine::systems::save::SavedCharacter;
 use engine::systems::save::load;
 use engine::systems::social_request::RequestAnswer;
+use engine::systems::society::Society;
 use serde_json::json;
 use testkit::{Game, Map};
 
@@ -286,7 +287,15 @@ fn messages_wait_for_whoever_is_gone_and_are_kept_from_one_server_to_the_next() 
     );
     assert!(report.outcome.is_ok());
 
-    let mut next = Server::saving(&content, &saves, vec![friend::request_source()]);
+    let renamed = game().rename("item", "lure", "bait").load();
+    let bait = item(&renamed, "bait");
+    let kinds = Society::record_kinds(&renamed);
+    let (pushed, _) = saves
+        .runtime
+        .block_on(push::plan(&saves.store, &kinds))
+        .expect("the store is read");
+    assert_eq!(pushed, [], "a renamed file takes nothing from any record");
+    let mut next = Server::saving(&renamed, &saves, vec![friend::request_source()]);
     next.sign_in(2, "Hale", "forest");
     let inbox = whole_inbox(&mut next, 2);
     let titles: Vec<&str> = inbox.rows.iter().map(|row| row.title.as_str()).collect();
@@ -294,7 +303,11 @@ fn messages_wait_for_whoever_is_gone_and_are_kept_from_one_server_to_the_next() 
         (titles, inbox.held, inbox.unread()),
         (vec!["And this", "For later"], 2, 2)
     );
-    assert_eq!(inbox.rows[1].attached, [lure(2)], "with what was attached");
+    assert_eq!(
+        inbox.rows[1].attached,
+        [bait(2)],
+        "with what was attached, by its new name"
+    );
     next.send(2, OpenLetter(inbox.rows[1].id));
     next.send(2, DeleteLetter(inbox.rows[0].id));
     next.send(
@@ -345,7 +358,7 @@ fn what_a_bag_has_no_room_for_as_its_character_comes_back_is_sent_by_the_game() 
         },
         told: Vec::new(),
     };
-    let saved = RecordRow::of(&wren, &ContentScope::of(&before)).body;
+    let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
     let smaller = || game().edit_settings(|settings| settings["slots"]["bag"] = json!(2));
     let content = smaller().load();
     let loaded = load::load(&content, &saved).expect("she loads");

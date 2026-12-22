@@ -44,6 +44,7 @@ impl SkillSet {
 
 impl ContentFile for SkillTypeDef {
     const TABLE: &'static str = "skill_type";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<SkillTypeDef, String> {
         Ok(SkillTypeDef {

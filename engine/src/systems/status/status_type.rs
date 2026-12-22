@@ -19,6 +19,7 @@ pub struct StatusTypeDef {
 
 impl ContentFile for StatusTypeDef {
     const TABLE: &'static str = "status_type";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<StatusTypeDef, String> {
         Ok(StatusTypeDef {

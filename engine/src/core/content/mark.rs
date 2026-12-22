@@ -46,6 +46,8 @@ pub enum SchemaMark {
     Gesture,
     /// The name of one of a skeleton's groups.
     Group,
+    /// What saves name a file by once it has moved, kept beside its type's own fields.
+    Identity,
     /// The name of one of a skeleton's joints.
     Joint,
     /// The key of one of a skeleton's look options.

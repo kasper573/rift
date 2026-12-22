@@ -12,7 +12,8 @@ use serde::de::DeserializeOwned;
 use super::check::RowCheck;
 use super::files::{FileShape, GameFiles};
 use super::fresh::Nearby;
-use super::id::{ContentId, ScopePaths};
+use super::id::{ContentId, ScopeTable, ScopeTables};
+use super::identity::FileNames;
 
 /// A type of content file: what its files hold, named `<name>.<TABLE>.json`, or kept as bundles
 /// `<name>.<TABLE>/` when the type implements `Bundle`.
@@ -23,6 +24,9 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     /// Whether every file is in use by being there, offered to pick from rather than named by
     /// another file.
     const PICKED_FROM_TABLE: bool = false;
+    /// Whether what players keep names files of this type. Only such a file has an identity
+    /// apart from its path, and only such a file can a save name at all.
+    const SAVED: bool = false;
 
     /// What a file of this type holds when a designer makes one at the place `near` tells: the
     /// least that loads, naming the nearest files and media wherever it must name some. Says why
@@ -69,29 +73,26 @@ pub enum ModuleRule {
     AnyNumber,
 }
 
-/// The path of every file of one type, sorted bytewise, and the files that parsed. A path without a
-/// file failed to load; it keeps its index so references to it still resolve while the loader
-/// collects errors.
+/// The names of every file of one type, and by id the files that parsed. A file that failed to load
+/// keeps its id, so references to it still resolve while the loader collects errors.
 pub struct Table<Row> {
-    paths: Vec<String>,
+    files: Arc<FileNames>,
     rows: Vec<Option<Arc<Row>>>,
 }
 
 impl<Row: ContentFile> Table<Row> {
     pub fn new(rows: Vec<(String, Row)>) -> Table<Row> {
-        let paths = rows.iter().map(|(path, _)| path.clone()).collect();
-        let mut table = Table::of_paths(paths);
+        let paths = rows.iter().map(|(path, _)| path.clone());
+        let mut table = Table::of_files(Arc::new(FileNames::of_paths(paths)));
         for (path, row) in rows {
             table.insert(&path, row);
         }
         table
     }
 
-    pub fn of_paths(mut paths: Vec<String>) -> Table<Row> {
-        paths.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
-        paths.dedup();
-        let rows = paths.iter().map(|_| None).collect();
-        Table { paths, rows }
+    pub fn of_files(files: Arc<FileNames>) -> Table<Row> {
+        let rows = (0..files.len()).map(|_| None).collect();
+        Table { files, rows }
     }
 
     pub fn insert(&mut self, path: &str, row: Row) {
@@ -100,11 +101,10 @@ impl<Row: ContentFile> Table<Row> {
 
     /// Holds `row` as the row of the file at `path`, shared with whatever else holds it.
     pub fn keep(&mut self, path: &str, row: Arc<Row>) {
-        let index = self
-            .paths
-            .binary_search_by(|candidate| candidate.as_bytes().cmp(path.as_bytes()))
-            .unwrap_or_else(|_| panic!("{} has no file {path:?}", Row::TABLE));
-        self.rows[index] = Some(row);
+        let id = self
+            .id_of(path)
+            .unwrap_or_else(|| panic!("{} has no file {path:?}", Row::TABLE));
+        self.rows[id.index()] = Some(row);
     }
 
     pub fn ids(&self) -> impl ExactSizeIterator<Item = ContentId<Row>> + Clone + '_ {
@@ -121,8 +121,9 @@ impl<Row: ContentFile> Table<Row> {
         self.rows.iter().flatten().map(Arc::as_ref)
     }
 
+    /// Every path, sorted bytewise.
     pub fn paths(&self) -> &[String] {
-        &self.paths
+        self.files.paths()
     }
 
     pub fn len(&self) -> usize {
@@ -143,19 +144,29 @@ impl<Row: ContentFile> Table<Row> {
     }
 
     pub fn path(&self, id: ContentId<Row>) -> &str {
-        &self.paths[id.index()]
+        self.files
+            .path(id.raw())
+            .unwrap_or_else(|| panic!("{} has no id {}", Row::TABLE, id.raw()))
+    }
+
+    /// What saves name the file by.
+    pub fn identity(&self, id: ContentId<Row>) -> &str {
+        self.files
+            .identity(id.raw())
+            .unwrap_or_else(|| panic!("{} has no id {}", Row::TABLE, id.raw()))
     }
 
     pub fn id_of(&self, path: &str) -> Option<ContentId<Row>> {
-        self.paths
-            .binary_search_by(|candidate| candidate.as_bytes().cmp(path.as_bytes()))
-            .ok()
-            .map(|index| ContentId::new(index as u32))
+        self.files.id_at(path).map(ContentId::new)
     }
 }
 
 pub trait AnyTable: Any + Send + Sync {
     fn name(&self) -> &'static str;
+    /// Whether saves name files of the type.
+    fn saved(&self) -> bool;
+    fn files(&self) -> &Arc<FileNames>;
+    /// Every path, sorted bytewise.
     fn paths(&self) -> &[String];
     /// The raw id of the file at `path`, for code that names a table only by its name.
     fn raw_of(&self, path: &str) -> Option<u32>;
@@ -180,8 +191,16 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
         Row::TABLE
     }
 
+    fn saved(&self) -> bool {
+        Row::SAVED
+    }
+
+    fn files(&self) -> &Arc<FileNames> {
+        &self.files
+    }
+
     fn paths(&self) -> &[String] {
-        &self.paths
+        self.files.paths()
     }
 
     fn raw_of(&self, path: &str) -> Option<u32> {
@@ -193,12 +212,11 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
     }
 
     fn read_rows(&self) -> Vec<ReadRow> {
-        self.paths
-            .iter()
+        self.ids()
             .zip(&self.rows)
-            .filter_map(|(path, row)| {
+            .filter_map(|(id, row)| {
                 Some(ReadRow {
-                    path: path.clone(),
+                    path: self.path(id).to_owned(),
                     row_type: TypeId::of::<Row>(),
                     row: row.clone()?,
                 })
@@ -213,12 +231,11 @@ impl<Row: ContentFile> AnyTable for Table<Row> {
 
     fn without(&self, paths: &HashSet<&str>) -> Arc<dyn AnyTable> {
         Arc::new(Table::<Row> {
-            paths: self.paths.clone(),
+            files: self.files.clone(),
             rows: self
-                .paths
-                .iter()
+                .ids()
                 .zip(&self.rows)
-                .map(|(path, row)| row.clone().filter(|_| !paths.contains(path.as_str())))
+                .map(|(id, row)| row.clone().filter(|_| !paths.contains(self.path(id))))
                 .collect(),
         })
     }
@@ -230,8 +247,10 @@ type Built = HashMap<TypeId, Arc<dyn Any + Send + Sync>, NoOpHash>;
 struct Loaded {
     tables: Tables,
     built: Built,
-    /// Every table's paths, gathered once for every scope that resolves against this content.
-    scope: OnceLock<Arc<ScopePaths>>,
+    /// Every table's names, gathered once for every scope that resolves against this content.
+    scope: OnceLock<Arc<ScopeTables>>,
+    /// Those of the tables saves name.
+    saved: OnceLock<Arc<ScopeTables>>,
 }
 
 /// Every table of one content folder plus what the loader built from them (areas, models, compiled
@@ -273,6 +292,7 @@ impl Content {
             tables: self.0.tables.clone(),
             built,
             scope: self.0.scope.clone(),
+            saved: self.0.saved.clone(),
         }))
     }
 
@@ -322,17 +342,33 @@ impl Content {
             .map(|table| table.as_ref())
     }
 
-    pub(super) fn scope_paths(&self) -> Arc<ScopePaths> {
+    pub(super) fn scope_tables(&self) -> Arc<ScopeTables> {
         self.0
             .scope
-            .get_or_init(|| {
-                Arc::new(
-                    self.tables()
-                        .map(|(id, table)| (id, (table.name(), Arc::new(table.paths().to_vec()))))
-                        .collect(),
-                )
-            })
+            .get_or_init(|| self.names_where(|_| true))
             .clone()
+    }
+
+    pub(super) fn saved_tables(&self) -> Arc<ScopeTables> {
+        self.0
+            .saved
+            .get_or_init(|| self.names_where(AnyTable::saved))
+            .clone()
+    }
+
+    fn names_where(&self, keep: impl Fn(&dyn AnyTable) -> bool) -> Arc<ScopeTables> {
+        Arc::new(
+            self.tables()
+                .filter(|(_, table)| keep(*table))
+                .map(|(row_type, table)| {
+                    let named = ScopeTable {
+                        name: table.name(),
+                        files: table.files().clone(),
+                    };
+                    (row_type, named)
+                })
+                .collect(),
+        )
     }
 
     pub(super) fn tables(&self) -> impl Iterator<Item = (TypeId, &dyn AnyTable)> {
@@ -391,6 +427,7 @@ impl ContentBuilder {
             tables: self.tables.clone(),
             built: self.built.clone(),
             scope: OnceLock::new(),
+            saved: OnceLock::new(),
         }))
     }
 }

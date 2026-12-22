@@ -1286,7 +1286,7 @@ fn write_step(
                     key,
                     subject,
                     DialogueView {
-                        script: &procedure.label,
+                        script: &procedure.identity,
                         camera: procedure.camera,
                         node: procedure.name(node),
                         lines,
@@ -1757,7 +1757,7 @@ fn peek_dialogues(
         }
         match procedure.step(node) {
             Step::Dialogue { .. } => {
-                found.push((procedure.label.clone(), procedure.name(node).to_owned()))
+                found.push((procedure.identity.clone(), procedure.name(node).to_owned()))
             }
             Step::Return { .. } => {}
             Step::If { test, yes, no } => {

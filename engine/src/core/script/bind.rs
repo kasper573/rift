@@ -5,7 +5,8 @@ use super::compile::{OwnerRow, Procedure, Scripts, compile_nodes, compile_row};
 use super::vocabulary::Vocabulary;
 use super::{Instances, Owner, RunnerKind, ScriptError, ScriptModule};
 use crate::core::content::{
-    Content, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading, ModuleSet, fields_file,
+    Content, ContentId, ContentProblem, ContentRegistry, ContentScope, LoadStep, Loading,
+    ModuleSet, fields_file,
 };
 use bevy_ecs::prelude::World;
 
@@ -127,10 +128,24 @@ impl Bind {
 /// What a script's owner is called in errors: the file, and the object within it when there is one.
 pub fn owner_label(path: &str, object: Option<&str>) -> String {
     match object {
-        Some(object) => format!("{path} › {object}"),
+        Some(object) => format!("{path}{OF_ROW}{object}"),
         None => path.to_owned(),
     }
 }
+
+/// What saves call the scripts content calls `label`, a script file or an object of a row: the
+/// file by its identity.
+pub fn saved_label(content: &Content, label: &str) -> String {
+    let (path, object) = match label.split_once(OF_ROW) {
+        Some((path, object)) => (path, Some(object)),
+        None => (label, None),
+    };
+    let scope = ContentScope::of(content);
+    owner_label(scope.identity_at(path).unwrap_or(path), object)
+}
+
+/// Parts a row's path from the object of it a label names.
+const OF_ROW: &str = " › ";
 
 /// Where the scripts of `row` are written.
 pub fn owner_site(content: &Content, row: OwnerRow) -> ScriptSite {

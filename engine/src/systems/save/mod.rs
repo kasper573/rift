@@ -197,7 +197,7 @@ impl Checkpoints {
             link: Some(StoreLink {
                 store,
                 runtime,
-                scope: ContentScope::of(content),
+                scope: ContentScope::saves(content),
                 told_after: content.built::<GameSettings>().unsaved_told_after,
                 results,
                 written,

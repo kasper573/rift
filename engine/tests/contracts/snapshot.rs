@@ -240,7 +240,7 @@ fn a_character_keeps_everything_across_a_warp_and_across_being_saved() {
         "history crosses a warp"
     );
     let snapshot = CharacterSnapshot::of_live(&forest.world, arrived).expect("a character");
-    let scope = ContentScope::of(&content);
+    let scope = ContentScope::saves(&content);
     let (written, _) = with_content(scope.clone(), || serde_json::to_string(&snapshot));
     let written = written.expect("a snapshot is written");
     let (read, _) = with_content(scope, || {

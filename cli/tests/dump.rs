@@ -108,6 +108,12 @@ fn a_definition_says_all_its_file_leaves_out_in_one_form() {
         dumped[&definition("damage_type", "venom")],
         "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"name\": \"Venom\"\n}\n"
     );
+    let moved = dump_of(&game().rename("damage_type", "venom", "poison"));
+    assert_eq!(
+        moved[&definition("damage_type", "poison")],
+        "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"id\": \"venom.damage_type.json\",\n  \"name\": \"Venom\"\n}\n",
+        "and what a moved one is known by"
+    );
     let leap: Value = serde_json::from_str(&dumped[&definition("script", "leap")]).expect("json");
     let jump = &leap["nodes"]["jump"];
     assert_eq!(jump["by"]["travel"]["seconds"], json!(0.55));

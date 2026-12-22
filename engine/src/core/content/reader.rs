@@ -6,9 +6,11 @@ use std::sync::{Arc, OnceLock};
 use super::files::{Listing, fields_file, list_files, relist_bundles, table_of};
 use super::fresh::Nearby;
 use super::id::{ContentId, ContentScope, with_content};
+use super::identity::{Filed, read_identity};
 use super::load::{
     CheckedFiles, ContentFolder, ContentRegistry, FileWriter, SettingsFile, TableLoader, Unvouched,
-    check_files, listing_scope, parse_file, parse_settings, parse_value, write_fields,
+    check_files, listing_scope, parse_file, parse_row, parse_settings, parse_value, saved_files,
+    write_fields,
 };
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE};
 use super::table::ContentFile;
@@ -44,8 +46,40 @@ pub type Unreadable = Vec<LoadError>;
 
 impl FolderReader {
     pub fn new(registry: &'static ContentRegistry, folder: Arc<dyn ContentFolder>) -> FolderReader {
+        FolderReader::listing(registry, folder.clone(), |path| {
+            read_identity(folder.as_ref(), path)
+        })
+    }
+
+    /// What reads `folder`, which holds this reader's folder's files but for those at `changed`:
+    /// listed afresh, and only those of its files read again for what they go by.
+    pub fn listed_again(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
+        let changed: BTreeSet<&str> = changed.iter().map(String::as_str).collect();
+        FolderReader::listing(self.registry, folder.clone(), |path| {
+            let known = self.listed.scope.identity_at(path);
+            match known.filter(|_| !changed.contains(fields_file(path).as_str())) {
+                Some(identity) => Some(identity.to_owned()),
+                None => read_identity(folder.as_ref(), path),
+            }
+        })
+    }
+
+    // The files are read in turn on this thread: a reader may be made behind a lock the workers
+    // of a parallel load wait on, where work handed to those workers would never run.
+    fn listing(
+        registry: &'static ContentRegistry,
+        folder: Arc<dyn ContentFolder>,
+        identity: impl Fn(&str) -> Option<String>,
+    ) -> FolderReader {
         let (listing, errors) = list_files(folder.as_ref(), &registry.file_types());
-        let scope = listing_scope(registry, &listing);
+        let identities = saved_files(registry, &listing)
+            .into_iter()
+            .map(|path| {
+                let id = identity(&path);
+                (path, id)
+            })
+            .collect();
+        let scope = listing_scope(registry, &listing, identities);
         FolderReader {
             registry,
             folder,
@@ -58,16 +92,44 @@ impl FolderReader {
         }
     }
 
-    /// What reads `folder`, which holds the very paths this reader's folder holds with other bytes,
-    /// without listing it again: listing a whole folder costs far more than an edit to a file's
-    /// fields does.
-    pub fn rereading(&self, folder: Arc<dyn ContentFolder>) -> FolderReader {
+    /// What reads `folder`, which holds the very paths this reader's folder holds with other bytes
+    /// at `changed`, without listing it again: listing a whole folder costs far more than an edit
+    /// to a file's fields does.
+    pub fn rereading(&self, folder: Arc<dyn ContentFolder>, changed: &[String]) -> FolderReader {
+        let listed = match self.restated(folder.as_ref(), changed) {
+            Some(scope) => Arc::new(Listed {
+                listing: self.listed.listing.clone(),
+                errors: self.listed.errors.clone(),
+                scope,
+            }),
+            None => self.listed.clone(),
+        };
         FolderReader {
             registry: self.registry,
             folder,
-            listed: self.listed.clone(),
+            listed,
             unvouched: OnceLock::new(),
         }
+    }
+
+    /// The scope of this reader's paths once the files at `changed` hold what `folder` does, where
+    /// that changes what any of them goes by.
+    fn restated(&self, folder: &dyn ContentFolder, changed: &[String]) -> Option<ContentScope> {
+        let scope = &self.listed.scope;
+        let restated: Vec<(String, Option<String>)> = changed
+            .iter()
+            .filter_map(|file| {
+                let path = self.listed.listing.bundle_holding(file).unwrap_or(file);
+                let saved = table_of(path).is_some_and(|table| self.registry.saved(table));
+                let identity = scope.identity_at(path).filter(|_| saved)?;
+                if fields_file(path) != *file {
+                    return None;
+                }
+                let id = read_identity(folder, path);
+                (id.as_deref().unwrap_or(path) != identity).then(|| (path.to_owned(), id))
+            })
+            .collect();
+        (!restated.is_empty()).then(|| scope.restating(&restated))
     }
 
     /// What reads `folder`, which holds this reader's folder's paths but for the parts of bundles
@@ -98,13 +160,16 @@ impl FolderReader {
             &bundles,
             &self.registry.file_types(),
         );
+        let scope = self
+            .restated(folder.as_ref(), changed)
+            .unwrap_or_else(|| self.listed.scope.clone());
         Some(FolderReader {
             registry: self.registry,
             folder,
             listed: Arc::new(Listed {
                 listing: Arc::new(listing),
                 errors,
-                scope: self.listed.scope.clone(),
+                scope,
             }),
             unvouched: OnceLock::new(),
         })
@@ -161,6 +226,14 @@ impl FolderReader {
     /// about to be made, or a value kept apart from the files.
     pub fn from_json<T: DeserializeOwned>(&self, json: &serde_json::Value) -> Result<T, String> {
         self.within(|| parse_value::<T>(json).map_err(|error| error.to_string()))
+    }
+
+    /// `json`, the fields of a content file, read as its row beside the identity it states.
+    pub fn row_from_json<Row: ContentFile>(
+        &self,
+        json: &serde_json::Value,
+    ) -> Result<Filed<Row>, String> {
+        self.within(|| parse_row::<Row>(json).map_err(|error| error.to_string()))
     }
 
     /// The id of type `T` that the file at `path` stands for among the folder's paths.

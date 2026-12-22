@@ -25,7 +25,8 @@ use engine::systems::launch::{
     SERVER_ENV_PREFIX, ServerConfig, ServerReady, TEST_CHARACTER_ROUTE, TestCharacterRequest,
     fake_token,
 };
-use engine::systems::player::snapshot::{CharacterSnapshot, CharacterStart};
+use engine::systems::player::snapshot::CharacterStart;
+use engine::systems::player::test_character::TestCharacterDef;
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use tempfile::TempDir;
 use ui::controls::{self, Pill};
@@ -660,11 +661,11 @@ pub fn test_characters(editor: &Editor) -> Vec<TestCharacter> {
     });
     let mut characters: Vec<TestCharacter> = project
         .files
-        .paths_of(CharacterSnapshot::TABLE)
+        .paths_of(TestCharacterDef::TABLE)
         .iter()
         .filter_map(|file| {
             let key = file.as_str();
-            let snapshot = project.read::<CharacterSnapshot>(key).ok()?;
+            let snapshot = project.read::<TestCharacterDef>(key).ok()?;
             let level = content
                 .as_ref()
                 .and_then(|content| {
@@ -694,8 +695,8 @@ pub fn test_characters(editor: &Editor) -> Vec<TestCharacter> {
 /// Opens the picked test character, or makes one in the game folder when there is none.
 pub(crate) fn edit_test_characters(editor: &mut Editor) {
     match current_character(editor) {
-        Some(key) => editor.open_row(CharacterSnapshot::TABLE, &key),
-        None => content_tree::new_file(editor, "", CharacterSnapshot::TABLE),
+        Some(key) => editor.open_row(TestCharacterDef::TABLE, &key),
+        None => content_tree::new_file(editor, "", TestCharacterDef::TABLE),
     }
 }
 
@@ -1021,20 +1022,18 @@ fn hand_over(
     character: &str,
     start: Option<Place>,
 ) -> Result<(), String> {
+    let content = content.ok_or("the game is not loaded")?;
+    let played = content
+        .by_path::<TestCharacterDef>(character)
+        .ok_or_else(|| format!("no test character {character}"))?;
     let request = TestCharacterRequest {
-        test_character: character.to_owned(),
-        start: start.filter(|_| content.is_some()),
+        test_character: played.get(content).clone(),
+        start,
     };
-    let body = match content {
-        Some(content) => {
-            with_content(ContentScope::of(content), || {
-                serde_json::to_string(&request)
-            })
-            .0
-        }
-        None => serde_json::to_string(&request),
-    }
-    .map_err(|error| error.to_string())?;
+    let (body, _) = with_content(ContentScope::of(content), || {
+        serde_json::to_string(&request)
+    });
+    let body = body.map_err(|error| error.to_string())?;
     let response = ureq::post(format!("http://{LOCALHOST}:{http}{TEST_CHARACTER_ROUTE}"))
         .header("Authorization", fake_token(character))
         .send(body.as_bytes());

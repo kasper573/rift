@@ -495,6 +495,7 @@ impl<T> Phased<T> {
 
 impl ContentFile for StatusEffectDef {
     const TABLE: &'static str = "status_effect";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<StatusEffectDef, String> {
         Ok(StatusEffectDef {

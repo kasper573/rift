@@ -811,6 +811,7 @@ fn usage_detail(project: &Project, file: &str, pointer: &str) -> String {
     ) else {
         return String::new();
     };
+    let row = registry().own_fields(table, &row);
     let parent = pointer
         .rsplit_once('/')
         .map(|(parent, _)| parent)

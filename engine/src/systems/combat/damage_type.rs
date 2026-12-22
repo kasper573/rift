@@ -22,6 +22,7 @@ pub struct DamageTypeDef {
 
 impl ContentFile for DamageTypeDef {
     const TABLE: &'static str = "damage_type";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<DamageTypeDef, String> {
         Ok(DamageTypeDef {

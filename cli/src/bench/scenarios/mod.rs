@@ -15,7 +15,7 @@ use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::input::map::InputAction;
 use engine::systems::mount::{MountId, Travels};
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use serde::{Deserialize, Serialize};
 
 use super::places;
@@ -38,7 +38,7 @@ pub struct ScenarioSlots {
     /// Ground a walk from home ends at, far enough off that new ground comes into view.
     pub walk_to: Option<Pos<Meters>>,
     /// The test character the scenarios play, else the game's first.
-    pub character: Option<ContentId<CharacterSnapshot>>,
+    pub character: Option<ContentId<TestCharacterDef>>,
     /// A high place the view takes in the most land from, else the highest walkable ground of
     /// home's area.
     pub lookout: Option<Place>,

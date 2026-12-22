@@ -1,4 +1,5 @@
 use std::any::{Any, TypeId};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Display;
 use std::io;
@@ -9,8 +10,8 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use rayon::prelude::*;
-use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
+use schemars::{JsonSchema, Schema};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -23,8 +24,12 @@ use super::files::{
 };
 use super::fixture::{Fixture, FixtureIds, FixtureLock};
 use super::fresh::Nearby;
-use super::id::{ContentId, ContentScope, Leaf, LeafKind, nearest, with_content};
+use super::id::{
+    ContentId, ContentScope, Leaf, LeafKind, ScopeTable, in_scope, nearest, with_content,
+};
+use super::identity::{FileNames, Filed, apart, read_identity};
 use super::locate::{IndexedValue, JsonIndex, escape};
+use super::mark::SchemaMark;
 use super::reader::FolderReader;
 use super::report::{ContentProblem, ErrorPlace, LoadError, LoadReport, VERSION_RULE, article};
 use super::serial::TypeTag;
@@ -126,6 +131,27 @@ pub struct TableShape {
     pub closed: bool,
 }
 
+impl TableShape {
+    /// The shape of the fields that are the type's own: all but the identity a file saves name may
+    /// state.
+    pub fn own_shape(&self) -> serde_json::Value {
+        match Schema::try_from(self.shape.clone()) {
+            Ok(shape) => without_identity(shape).to_value(),
+            Err(_) => self.shape.clone(),
+        }
+    }
+}
+
+fn without_identity(mut shape: Schema) -> Schema {
+    let properties = shape
+        .get_mut("properties")
+        .and_then(serde_json::Value::as_object_mut);
+    if let Some(properties) = properties {
+        properties.retain(|_, property| !SchemaMark::Identity.is_on(property));
+    }
+    shape
+}
+
 /// What the entries of a JSON list field are called in shape errors: a list of `field` whose
 /// entry names an unknown variant reports `rule`, and asks for `expected` in its place.
 #[derive(Clone, Copy, Debug)]
@@ -161,15 +187,17 @@ impl ModuleSetOf {
                 parsed.ok().map(|module| Row::rule(&module))
             },
             read: |json| {
-                let row = parse_value::<Row>(json).map_err(|error| error.to_string())?;
-                row.modules()
+                let filed = parse_row::<Row>(json).map_err(|error| error.to_string())?;
+                filed
+                    .own
+                    .modules()
                     .iter()
                     .map(|module| super::serial::json_of(module).map_err(|e| e.to_string()))
                     .collect()
             },
             write: |json, modules| {
-                let mut row = parse_value::<Row>(json).map_err(|error| error.to_string())?;
-                *row.modules_mut() = modules
+                let mut filed = parse_row::<Row>(json).map_err(|error| error.to_string())?;
+                *filed.own.modules_mut() = modules
                     .iter()
                     .enumerate()
                     .map(|(index, module)| {
@@ -178,7 +206,7 @@ impl ModuleSetOf {
                         })
                     })
                     .collect::<Result<_, _>>()?;
-                super::serial::json_of(&row).map_err(|error| error.to_string())
+                super::serial::json_of(&filed).map_err(|error| error.to_string())
             },
         }
     }
@@ -243,9 +271,8 @@ impl ContentRegistry {
         self.named.push((
             Row::TABLE,
             |json| {
-                let (parsed, _) =
-                    with_content(ContentScope::new(), || parse_value::<Row>(json).ok());
-                parsed.map(|row| row.shown_name().to_owned())
+                let (parsed, _) = with_content(ContentScope::new(), || parse_row::<Row>(json).ok());
+                parsed.map(|filed| filed.own.shown_name().to_owned())
             },
             |content| {
                 content
@@ -256,6 +283,20 @@ impl ContentRegistry {
             },
         ));
         self
+    }
+
+    /// The fields of `row`, a file of `table` as JSON, that are its type's own: all but the
+    /// identity a file saves name may state.
+    pub fn own_fields<'r>(
+        &self,
+        table: &str,
+        row: &'r serde_json::Value,
+    ) -> Cow<'r, serde_json::Value> {
+        let filed = self.saved(table).then(|| apart(row).ok().flatten());
+        match filed.flatten() {
+            Some(filed) => Cow::Owned(filed.own),
+            None => Cow::Borrowed(row),
+        }
     }
 
     /// The name `row`, a file of `table` as JSON, shows, when its type carries one and it reads.
@@ -475,6 +516,11 @@ impl ContentRegistry {
         self.rows
             .iter()
             .any(|row| row.name() == table && row.picked_from_table())
+    }
+
+    /// Whether saves name files of the type, as `ContentFile::SAVED` declares.
+    pub fn saved(&self, table: &str) -> bool {
+        self.loader_named(table).is_some_and(TableLoader::saved)
     }
 
     /// Whether code names the content file at `path` through a fixture, which keeps it where the
@@ -1452,7 +1498,12 @@ impl Loading {
     /// Parses every content file, or only the content in `only` and the settings when it holds
     /// them.
     fn parse(&mut self, registry: &ContentRegistry, only: Option<&HashSet<String>>) {
-        let scope = listing_scope(registry, &self.listing);
+        let folder = self.folder.clone();
+        let identities = self.each(saved_files(registry, &self.listing), |path| {
+            let id = read_identity(folder.as_ref(), &path);
+            (path, id)
+        });
+        let scope = listing_scope(registry, &self.listing, identities);
         self.parse_in(registry, only, &scope);
     }
 
@@ -1486,7 +1537,7 @@ impl Loading {
             .collect();
         let root = self.folder.clone();
         let listing = self.listing.clone();
-        let kept = KeptRows::of(self);
+        let kept = KeptRows::of(self, scope);
         let read: Vec<(usize, String, FileRead)> = self.each(jobs, |(index, path, thorough)| {
             let loader = registry.row_loaders()[index].as_ref();
             let read = match kept.as_ref().and_then(|kept| kept.row(loader, &path)) {
@@ -1538,15 +1589,17 @@ impl Loading {
             }
         }
         for (loader, rows) in registry.row_loaders().iter().zip(rows) {
-            loader.finish(
-                self.listing.paths_of(loader.name()),
-                rows,
-                &mut self.builder,
-            );
+            let files = scope
+                .files_of_type(loader.row_type())
+                .cloned()
+                .unwrap_or_default();
+            loader.finish(files, rows, &mut self.builder);
         }
+        self.check_identities(registry, only, scope);
         if only.is_none() {
             self.builder.built(RowsRead {
                 listing: self.listing.clone(),
+                scope: scope.paths_only(),
                 named,
             });
         }
@@ -1583,6 +1636,34 @@ impl Loading {
             None => {}
         }
         self.snapshot = None;
+    }
+
+    /// No two files of a type go by one identity: a save naming it would name either.
+    fn check_identities(
+        &mut self,
+        registry: &ContentRegistry,
+        only: Option<&HashSet<String>>,
+        scope: &ContentScope,
+    ) {
+        for loader in registry.row_loaders() {
+            let Some(files) = scope.files_of_type(loader.row_type()) else {
+                continue;
+            };
+            let clashing = files.clashing().into_iter();
+            for path in clashing.filter(|path| only.is_none_or(|only| only.contains(*path))) {
+                let identity = files.identity_at(path).unwrap_or(path);
+                let problem = ContentProblem::new(
+                    "identity",
+                    format!("{identity:?} is also {}", files.sharing(path).join(", ")),
+                    "one thing with it",
+                );
+                if identity == path {
+                    self.file_error(fields_file(path), ErrorPlace::WholeFile, problem);
+                } else {
+                    self.json_error(fields_file(path), "/id", problem);
+                }
+            }
+        }
     }
 
     fn check_rows(&mut self, registry: &ContentRegistry) {
@@ -1904,7 +1985,6 @@ struct RowNamed {
     files: Vec<FileKey>,
 }
 
-/// Built into content a load made: the listing it read its rows in, and what each row named.
 /// The listing of a folder whose paths the folder tells apart, kept for the next load of the
 /// same paths.
 struct ListedPaths {
@@ -1913,14 +1993,17 @@ struct ListedPaths {
     errors: Vec<LoadError>,
 }
 
+/// Built into content a load made: the listing and the scope it read its rows in, and what each
+/// row named.
 struct RowsRead {
     listing: Arc<Listing>,
+    scope: ContentScope,
     named: HashMap<FileKey, RowNamed>,
 }
 
 /// The rows a load takes in from the content an earlier thorough load made, every rule held:
-/// those of every file the folder vouches for, read in the same listing, so every reference in
-/// them still names what it named.
+/// those of every file the folder vouches for, read among the same files by the same ids, so
+/// every reference in them still names what it named.
 struct KeptRows {
     earlier: Content,
     /// Every row with a file the folder doesn't vouch for.
@@ -1928,11 +2011,10 @@ struct KeptRows {
 }
 
 impl KeptRows {
-    fn of(loading: &Loading) -> Option<KeptRows> {
+    fn of(loading: &Loading, scope: &ContentScope) -> Option<KeptRows> {
         let earlier = loading.passed_earlier()?;
         let read = earlier.try_built::<RowsRead>()?;
-        let alike = read.listing.content == loading.listing.content
-            && read.listing.media == loading.listing.media;
+        let alike = read.scope.same_ids(scope) && read.listing.media == loading.listing.media;
         alike.then(|| KeptRows {
             earlier: earlier.clone(),
             unvouched: loading
@@ -1997,19 +2079,38 @@ struct ReadFile {
 }
 
 /// The scope of every content and media path `listing` holds, which the files it lists are read
-/// in.
-pub(super) fn listing_scope(registry: &ContentRegistry, listing: &Listing) -> ContentScope {
+/// in, each going by the identity `identities` gives for it, or by its path.
+pub(super) fn listing_scope(
+    registry: &ContentRegistry,
+    listing: &Listing,
+    identities: Vec<(String, Option<String>)>,
+) -> ContentScope {
+    let mut stated: HashMap<String, Option<String>> = identities.into_iter().collect();
     let mut scope = ContentScope::new();
     for loader in registry.row_loaders() {
-        scope.table_by_type(
-            loader.row_type(),
-            loader.name(),
-            listing.paths_of(loader.name()),
-        );
+        let files = listing.paths_of(loader.name()).into_iter().map(|path| {
+            let id = stated.remove(&path).flatten();
+            (path, id)
+        });
+        let table = ScopeTable {
+            name: loader.name(),
+            files: Arc::new(FileNames::new(files)),
+        };
+        scope.insert_table(loader.row_type(), table);
     }
     scope.media(listing.media.clone());
     scope.bundles(registry.bundle_tables());
     scope
+}
+
+/// Every content file `listing` holds of a type saves name: those that may state an identity.
+pub(super) fn saved_files(registry: &ContentRegistry, listing: &Listing) -> Vec<String> {
+    registry
+        .row_loaders()
+        .iter()
+        .filter(|loader| loader.saved())
+        .flat_map(|loader| listing.paths_of(loader.name()))
+        .collect()
 }
 
 /// The content file at `path` read and parsed by `loader`, with the parts of its bundle.
@@ -2481,11 +2582,12 @@ pub(super) trait TableLoader: Send + Sync {
     fn part_shapes(&self, settings: &SchemaSettings) -> BTreeMap<String, serde_json::Value>;
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value;
     fn picked_from_table(&self) -> bool;
+    fn saved(&self) -> bool;
     fn parse_value(&self, value: &serde_json::Value) -> ParseResult;
     fn read_parts(&self, row: &mut (dyn Any + Send + Sync), parts: &mut Parts);
     fn finish(
         &self,
-        keys: Vec<String>,
+        files: Arc<FileNames>,
         rows: Vec<(String, LoadedRow)>,
         builder: &mut ContentBuilder,
     );
@@ -2509,13 +2611,20 @@ fn shape_of<T: JsonSchema>(settings: &SchemaSettings) -> serde_json::Value {
         .to_value()
 }
 
-/// Writes the fields of `row`, the content file at `path`, into the file that keeps them.
+/// Writes the fields of `row`, the content file at `path`, into the file that keeps them, stating
+/// the identity it goes by in the scope written in, where that is not the path it is written for.
 pub(super) fn write_fields<Row: Serialize>(
     row: &Row,
     path: &str,
     writer: &mut FileWriter,
 ) -> io::Result<()> {
-    writer.json(&fields_file(path), row)
+    let filed = in_scope(|scope| {
+        let identity = scope.identity_at(path)?;
+        Some(Filed::of(&scope.written(path), identity, row))
+    })
+    .flatten()
+    .unwrap_or(Filed::unstated(row));
+    writer.json(&fields_file(path), &filed)
 }
 
 struct RowLoader<Row> {
@@ -2567,15 +2676,23 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
     }
 
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value {
-        shape_of::<Row>(settings)
+        if Row::SAVED {
+            shape_of::<Filed<Row>>(settings)
+        } else {
+            shape_of::<Row>(settings)
+        }
     }
 
     fn picked_from_table(&self) -> bool {
         Row::PICKED_FROM_TABLE
     }
 
+    fn saved(&self) -> bool {
+        Row::SAVED
+    }
+
     fn parse_value(&self, value: &serde_json::Value) -> ParseResult {
-        parse_value::<Row>(value).map(|row| {
+        parse_row::<Row>(value).map(|Filed { own: row, .. }| {
             row.read_held();
             Box::new(row) as Box<dyn Any + Send + Sync>
         })
@@ -2592,11 +2709,11 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
 
     fn finish(
         &self,
-        paths: Vec<String>,
+        files: Arc<FileNames>,
         rows: Vec<(String, LoadedRow)>,
         builder: &mut ContentBuilder,
     ) {
-        let mut table = Table::<Row>::of_paths(paths);
+        let mut table = Table::<Row>::of_files(files);
         for (path, row) in rows {
             let row = match row {
                 LoadedRow::Parsed(row) => Arc::new(
@@ -2647,6 +2764,20 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
 
 fn no_modules(table: &str) -> String {
     format!("{} {table} files hold no modules", article(table))
+}
+
+/// `value`, the fields of a file of the type, as its row beside the identity it states.
+pub(super) fn parse_row<Row: ContentFile>(
+    value: &serde_json::Value,
+) -> Result<Filed<Row>, ParseError> {
+    let filed = if Row::SAVED { apart(value)? } else { None };
+    match filed {
+        Some(filed) => {
+            let row = parse_value(&filed.own)?;
+            Ok(filed.with_own(row))
+        }
+        None => Ok(Filed::unstated(parse_value(value)?)),
+    }
 }
 
 // Tracking the path of every value read makes each read about half as slow again, so a read is

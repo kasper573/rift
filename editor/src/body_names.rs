@@ -15,7 +15,7 @@ use engine::systems::actor::{Motion, Pose};
 use engine::systems::class::ClassDef;
 use engine::systems::item::{ItemDef, Wear};
 use engine::systems::npc::NpcDef;
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 
 /// The kind of name a field of `schema` holds, by the marker its schema carries.
 pub(crate) fn kind_of_schema(schema: &serde_json::Value) -> Option<NameKind> {
@@ -287,9 +287,9 @@ fn skeleton_of(content: &Content, (table, key): (&str, &str), path: &str) -> Opt
                 .look(content)
                 .model,
         )),
-        CharacterSnapshot::TABLE => Some(model_skeleton(
+        TestCharacterDef::TABLE => Some(model_skeleton(
             content
-                .by_path::<CharacterSnapshot>(key)?
+                .by_path::<TestCharacterDef>(key)?
                 .get(content)
                 .appearance
                 .resolve(content)

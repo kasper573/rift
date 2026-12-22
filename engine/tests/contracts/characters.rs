@@ -283,7 +283,10 @@ impl Desk {
 
     /// The look the hero class starts a character in.
     fn preset(&self) -> engine::systems::actor::Appearance {
-        let hero = self.content.declared::<ClassDef>("hero").expect("declared");
+        let hero = self
+            .content
+            .declared::<ClassDef>("knight")
+            .expect("declared");
         hero.get(&self.content).preset.get(&self.content).0.clone()
     }
 }
@@ -309,6 +312,7 @@ fn game() -> Game {
                 "levels": [{ "xp": 0, "skill_points": 1 }],
             }),
         )
+        .rename("class", "hero", "knight")
 }
 
 fn account(name: &str) -> AccountId {

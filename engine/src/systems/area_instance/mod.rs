@@ -42,7 +42,6 @@ use crate::systems::notification::{self, Notification};
 use crate::systems::npc::{Npc, NpcId};
 use crate::systems::party::CharacterParties;
 use crate::systems::player::session;
-use crate::systems::player::snapshot::{self, CharacterSnapshot};
 use crate::systems::player::{self, RequestNeeds};
 use crate::systems::region::Whereabouts;
 use crate::systems::reward::{self, Reward, Rolled};
@@ -1012,25 +1011,21 @@ pub(crate) fn keep(settling: &mut Settling, content: &Content) {
     }
 }
 
-/// Nobody starts inside an instanced area.
-pub fn check_all(loading: &mut Loading, content: &Content, settings: &GameSettings) {
-    let instanced = |place: Place| place.area.get(content).instance.is_some();
-    let starts_inside = |place: Place| {
+/// What is wrong with starting at `place`, where it lies inside an instanced area: nobody starts in
+/// one.
+pub fn starts_inside(content: &Content, place: Place) -> Option<ContentProblem> {
+    place.area.get(content).instance.is_some().then(|| {
         ContentProblem::new(
             "starts in an instance",
             place.area.path(content),
             "a start in an area everyone shares",
         )
-    };
-    if instanced(settings.initial_spawn) {
-        let problem = starts_inside(settings.initial_spawn);
+    })
+}
+
+pub fn check_all(loading: &mut Loading, content: &Content, settings: &GameSettings) {
+    if let Some(problem) = starts_inside(content, settings.initial_spawn) {
         loading.json_error(SETTINGS_FILE, "/initial_spawn", problem);
-    }
-    for (character, snapshot) in loading.rows::<CharacterSnapshot>(content) {
-        let start = snapshot::start_of(content, snapshot);
-        if instanced(start) {
-            loading.json_error(character.path(content), "/start", starts_inside(start));
-        }
     }
 }
 

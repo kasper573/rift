@@ -14,7 +14,7 @@ use engine::systems::launch::{
     TestCharacterRequest,
 };
 use engine::systems::player::characters::{AttemptKey, CHARACTERS_ROUTE, CreateCharacter};
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::{ProbeFrameQuestion, ProbeSnapshot};
 use engine::systems::staging::{STAGING_ROUTE, Staging};
 use engine::systems::{GameSettings, settings};
@@ -54,7 +54,7 @@ impl Playtest {
     pub fn start(
         game: &Path,
         content: &Content,
-        character: Option<ContentId<CharacterSnapshot>>,
+        character: Option<ContentId<TestCharacterDef>>,
         video: VideoPreferences,
         profile: &Path,
         freeing: Freeing,
@@ -64,10 +64,10 @@ impl Playtest {
         let server = GameServer::start(&binaries::beside(GAME_SERVER), freeing, |run| {
             bench_config(game, run)
         });
-        match character.or_else(|| content.ids::<CharacterSnapshot>().next()) {
+        match character.or_else(|| content.ids::<TestCharacterDef>().next()) {
             Some(character) => {
                 let request = TestCharacterRequest {
-                    test_character: character.path(content).to_owned(),
+                    test_character: character.get(content).clone(),
                     start: Some(content.built::<GameSettings>().initial_spawn),
                 };
                 post(&server, content, TEST_CHARACTER_ROUTE, &request).map_err(|problem| {

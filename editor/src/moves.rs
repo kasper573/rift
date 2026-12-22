@@ -1,6 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
-use engine::core::content::{FIXTURES_DIR, SETTINGS_FILE, name_of, numbered, parent_of};
+use engine::core::content::{
+    ContentScope, FIXTURES_DIR, SETTINGS_FILE, fields_file, identified, name_of, numbered,
+    parent_of, table_of,
+};
 use engine::systems::registry;
 
 use crate::app::Editor;
@@ -130,6 +133,7 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Plan
     let mut edit = ContentEdit::new(label);
     let named = named_inside(&project.usages, moves);
     let files_rewritten = rewrite_named(project, &mut edit, &named)?;
+    let reader = project.reader();
     for step in moves {
         let entries: Vec<String> = files
             .entries()
@@ -145,6 +149,12 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Plan
             } else {
                 step.moved(&entry).expect("inside")
             };
+            let bytes = match content_of(&entry).zip(content_of(&moved)) {
+                Some(((_, from), (_, to))) if fields_file(from) == entry => {
+                    known_as(&bytes, to, reader.scope().identity_at(from))
+                }
+                _ => bytes,
+            };
             edit.remove(entry);
             edit.write(moved, bytes);
         }
@@ -155,6 +165,15 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Plan
         rewritten: named.len(),
         files_rewritten,
     })
+}
+
+/// `fields`, those of the content that moves to `path`, stating the `identity` it had where it was.
+fn known_as(fields: &FileBytes, path: &str, identity: Option<&str>) -> FileBytes {
+    let saved = table_of(path).is_some_and(|table| registry().saved(table));
+    identity
+        .filter(|_| saved)
+        .and_then(|identity| identified(fields, path, identity))
+        .map_or_else(|| fields.clone(), FileBytes::from)
 }
 
 /// Points every reference to a path that moved on disk at where its file is now, as one step,
@@ -190,9 +209,33 @@ fn repoint_settled(editor: &mut Editor, moved: &[MovedOutside]) -> Result<usize,
     };
     let mut edit = ContentEdit::new(label);
     rewrite_named(project, &mut edit, &named)?;
+    for step in moved {
+        keep_identity(project, &mut edit, step);
+    }
     let count = named.len();
     editor.try_apply(edit)?;
     Ok(count)
+}
+
+/// Writes into the content `step` moved on disk what saves know it by, as the content loaded last
+/// tells, where the file came along stating nothing.
+fn keep_identity(project: &Project, edit: &mut ContentEdit, step: &MovedOutside) {
+    let to = step.to.as_str();
+    if project.reader().scope().identity_at(to) != Some(to) {
+        return;
+    }
+    let loaded = project.content.as_ref().map(ContentScope::of);
+    let identity = loaded
+        .as_ref()
+        .and_then(|loaded| loaded.identity_at(&step.from))
+        .unwrap_or(&step.from);
+    let file = fields_file(to);
+    if let Some(fields) = edit.pending_bytes(&project.files, &file) {
+        let known = known_as(&fields, to, Some(identity));
+        if known[..] != fields[..] {
+            edit.write(file, known);
+        }
+    }
 }
 
 /// The open folder with every pending load taken in, so its usages name what the files name now

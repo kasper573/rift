@@ -28,7 +28,7 @@ use crate::systems::liquid::LiquidId;
 use crate::systems::mount::{self, MountDef, MountId, MountKind};
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::{NpcDef, NpcId};
-use crate::systems::player::snapshot::CharacterSnapshot;
+use crate::systems::player::test_character::TestCharacterDef;
 use crate::systems::population::Spawns;
 use crate::systems::region::RegionId;
 use crate::systems::skill::{SkillDef, SkillId, Targeting};
@@ -208,7 +208,7 @@ pub struct ProbeGame {
     /// Where the game starts a new player.
     pub initial_spawn: Place,
     /// The characters a game server that hands out test characters plays.
-    pub test_characters: Vec<ContentId<CharacterSnapshot>>,
+    pub test_characters: Vec<ContentId<TestCharacterDef>>,
     /// How far apart bodies keep on the ground.
     pub spacing: Meters,
     /// How far from where a walker stands, in a straight line, any walk may be headed.
@@ -553,7 +553,7 @@ fn game(content: &Content) -> ProbeGame {
     let inputs = InputMap::new(content);
     ProbeGame {
         initial_spawn: content.built::<GameSettings>().initial_spawn,
-        test_characters: content.ids::<CharacterSnapshot>().collect(),
+        test_characters: content.ids::<TestCharacterDef>().collect(),
         spacing: Bodies::of(content)
             .expect("a game that loaded knows its bodies")
             .spacing(),

@@ -968,8 +968,8 @@ pub fn tables() -> ContentRegistry {
         .file::<player::names::WordListDef>()
         .file::<screen::characters::glyph::GlyphDef>()
         .modules::<player::CharacterDef>()
-        .file::<player::snapshot::CharacterSnapshot>()
-        .named::<player::snapshot::CharacterSnapshot>()
+        .file::<player::test_character::TestCharacterDef>()
+        .named::<player::test_character::TestCharacterDef>()
         .file::<crafting::RecipeBookDef>()
         .modules::<crafting::RecipeBookDef>()
         .file::<quest::QuestDef>()
@@ -1038,7 +1038,7 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, status::check_vfx)
         .hook(LoadStep::Across, actor::model::check_vfx)
         .hook(LoadStep::Across, skill::aim::check_vfx)
-        .hook(LoadStep::Across, player::snapshot::check_all);
+        .hook(LoadStep::Across, player::test_character::check_all);
     registry
 }
 

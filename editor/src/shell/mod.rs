@@ -22,7 +22,7 @@ use engine::systems::class::ClassDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
 use engine::systems::npc::NpcDef;
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use ui::controls::{self, Pill};
 use ui::egui::text::{LayoutJob, TextFormat};
 use ui::egui::{Align, Context, Layout};
@@ -623,7 +623,7 @@ impl TabViewer for Viewer<'_> {
                     .show(ui, |ui| {
                         ui.set_min_size(ui.available_size());
                         match tab {
-                            EditorTab::Row { table, key } if table == CharacterSnapshot::TABLE => {
+                            EditorTab::Row { table, key } if table == TestCharacterDef::TABLE => {
                                 character::show(self.editor, ui, key)
                             }
                             EditorTab::Row { table, key } if table == VfxDef::TABLE => {

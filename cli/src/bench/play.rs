@@ -17,6 +17,7 @@ use engine::systems::item::{
 use engine::systems::movement::{MoveRequest, MoveSeq, Position};
 use engine::systems::npc::Npc;
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, start_of};
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::player::{AreaDrawn, ArrivalHold, ClientId, Players, RespawnRequest};
 use engine::systems::reach::ReachIntent;
 use engine::systems::skill::{
@@ -73,10 +74,12 @@ impl Role {
 /// The game's test characters, with where each starts.
 pub fn characters(content: &Content) -> Vec<(CharacterSnapshot, Place)> {
     content
-        .table::<CharacterSnapshot>()
-        .ids()
-        .map(|id| id.get(content))
-        .map(|snapshot| (snapshot.clone(), start_of(content, snapshot)))
+        .ids::<TestCharacterDef>()
+        .map(|id| id.get(content).snapshot(content))
+        .map(|snapshot| {
+            let start = start_of(content, &snapshot);
+            (snapshot, start)
+        })
         .collect()
 }
 

@@ -6,6 +6,7 @@ pub mod fixture;
 pub mod fresh;
 pub mod gltf;
 pub mod id;
+pub mod identity;
 pub mod load;
 pub mod locate;
 pub mod mark;
@@ -34,6 +35,7 @@ pub use fresh::Nearby;
 pub use id::{
     ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,
 };
+pub use identity::{FileNames, Filed, identified};
 pub use load::{
     BundlePartLists, CheckedFiles, ContentFolder, ContentRegistry, FileHash, FileHashes,
     FileVersion, FileWriter, FilesystemFolder, FolderEntry, JsonPart, LoadFlaws, LoadPurpose,

@@ -4,6 +4,7 @@ mod card_style;
 mod character_select;
 mod class;
 mod files;
+mod identity;
 mod image;
 mod load_errors;
 mod look;

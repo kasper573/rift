@@ -1815,7 +1815,7 @@ pub(crate) fn inline_fields_of<T: Serialize + DeserializeOwned>(
 
 /// The file `value` edited as the `Row` it reads as, by an editor of a part of it: a row that
 /// doesn't read shows a hint instead, its form saying why.
-pub fn of_row<Row: Serialize + DeserializeOwned>(
+pub fn of_row<Row: ContentFile>(
     ui: &mut Ui,
     cx: &mut FormCx,
     value: &mut Value,
@@ -1823,11 +1823,11 @@ pub fn of_row<Row: Serialize + DeserializeOwned>(
     edit: impl FnOnce(&mut Ui, &mut FormCx, &mut Row) -> FormChange,
 ) -> FormChange {
     let reader = cx.project.reader();
-    let Ok(mut row) = reader.from_json::<Row>(value) else {
+    let Ok(mut row) = reader.row_from_json::<Row>(value) else {
         form::hint(ui, "shows once the row reads");
         return FormChange::default();
     };
-    let changed = edit(ui, cx, &mut row);
+    let changed = edit(ui, cx, &mut row.own);
     if !changed.is_some() {
         return changed;
     }

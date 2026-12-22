@@ -504,10 +504,11 @@ impl AccountCharacters {
             kind: SavedCharacter::KIND,
             id: RecordId(id.as_str().to_owned()),
         }];
+        let scope = self.saves();
         changes.extend(
             claims
                 .iter()
-                .filter_map(|body| store::read::<CharacterNameClaim>(body, &self.scope()).ok())
+                .filter_map(|body| store::read::<CharacterNameClaim>(body, &scope).ok())
                 .filter(|claim| claim.character == *id)
                 .map(|claim| RecordChange::Remove {
                     kind: CharacterNameClaim::KIND,
@@ -571,6 +572,11 @@ impl AccountCharacters {
         ContentScope::of(&self.content)
     }
 
+    /// What the characters are kept in: the files each names by their identities.
+    fn saves(&self) -> ContentScope {
+        ContentScope::saves(&self.content)
+    }
+
     /// `answer` as the server sends it.
     pub fn written<T: Serialize>(&self, answer: &T) -> String {
         with_content(self.scope(), || serde_json::to_string(answer))
@@ -625,7 +631,7 @@ impl AccountCharacters {
             account: account.clone(),
             character: saved.id.clone(),
         };
-        let scope = self.scope();
+        let scope = self.saves();
         let written = self
             .store
             .write(vec![

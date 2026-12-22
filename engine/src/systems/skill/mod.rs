@@ -441,6 +441,7 @@ pub struct SkillDef {
 
 impl ContentFile for SkillDef {
     const TABLE: &'static str = "skill";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<SkillDef, String> {
         let first = SkillLevel {

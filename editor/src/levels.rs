@@ -6,6 +6,7 @@ use ui::panel;
 use ui::sheet;
 use ui::theme;
 
+use engine::core::content::ContentFile;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -36,7 +37,7 @@ pub trait Level: JsonSchema + Serialize + DeserializeOwned + 'static {
 
 /// The cards of the levels of the row `value` read as its type, which `levels` finds at `path` in
 /// it, each with a `note` beside its title, which sees every level in turn.
-pub(crate) fn row_cards<Row: Serialize + DeserializeOwned, L: Level>(
+pub(crate) fn row_cards<Row: ContentFile, L: Level>(
     ui: &mut Ui,
     cx: &mut FormCx,
     value: &mut Value,

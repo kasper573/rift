@@ -938,6 +938,7 @@ pub struct ItemDef {
 
 impl ContentFile for ItemDef {
     const TABLE: &'static str = "item";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<ItemDef, String> {
         let sound = near.file()?;

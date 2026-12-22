@@ -45,6 +45,7 @@ use engine::systems::memory::{self, Memory, MemoryDef};
 use engine::systems::notification::NotificationSent;
 use engine::systems::npc::{self, Npc, NpcId};
 use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::player::{AreaDrawn, ClientId, Xp};
 use engine::systems::quest::{
     ActiveQuest, FinishedQuest, QuestDef, QuestId, QuestLog, QuestResult,
@@ -181,7 +182,7 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
         .and_then(|project| project.content.clone())
         .map(|content| {
             content
-                .ids::<CharacterSnapshot>()
+                .ids::<TestCharacterDef>()
                 .map(|id| (id.path(&content).to_owned(), id.get(&content).name.clone()))
                 .collect()
         })
@@ -1229,7 +1230,8 @@ fn snapshot_for(
         ));
     };
     reader
-        .read_in(key, &ContentScope::of(content))
+        .read_in::<TestCharacterDef>(key, &ContentScope::of(content))
+        .map(|character| character.snapshot(content))
         .map_err(|_| format!("test character {} does not read", shown_path(key)))
 }
 

@@ -52,7 +52,10 @@ impl SchemaShapes {
             tables: shapes
                 .tables
                 .into_iter()
-                .map(|table| (table.table.clone(), table))
+                .map(|mut table| {
+                    table.shape = table.own_shape();
+                    (table.table.clone(), table)
+                })
                 .collect(),
             settings: shapes.settings.unwrap_or_default(),
             scene_module: engine::core::content::load::shape_settings()

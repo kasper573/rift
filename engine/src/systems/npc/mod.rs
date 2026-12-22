@@ -287,6 +287,7 @@ pub struct NpcSkill {
 
 impl ContentFile for NpcDef {
     const TABLE: &'static str = "npc";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<NpcDef, String> {
         Ok(NpcDef {

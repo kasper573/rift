@@ -29,6 +29,7 @@ pub struct MemoryDef {
 
 impl ContentFile for MemoryDef {
     const TABLE: &'static str = "memory";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<MemoryDef, String> {
         Ok(MemoryDef {

@@ -7,7 +7,7 @@ use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::input::map::InputDef;
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use ui::egui_dock;
 use ui::egui_dock::DockState;
 use ui::glyph::Mark;
@@ -52,7 +52,7 @@ pub enum DockRequest {
 impl EditorTab {
     pub fn title(&self) -> String {
         match self {
-            EditorTab::Row { table, .. } if table == CharacterSnapshot::TABLE => {
+            EditorTab::Row { table, .. } if table == TestCharacterDef::TABLE => {
                 "Test characters".to_owned()
             }
             EditorTab::Row { key, .. }

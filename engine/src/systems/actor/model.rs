@@ -89,6 +89,7 @@ pub fn check_vfx(loading: &mut Loading) {
 
 impl ContentFile for ModelDef {
     const TABLE: &'static str = "model";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<ModelDef, String> {
         let repeated = repeated_moves(

@@ -31,7 +31,7 @@ use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
     FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NamedContent,
-    ReadRow, SETTINGS_FILE, Unreadable, parent_of, table_of,
+    ReadRow, SETTINGS_FILE, Unreadable, fields_file, identified, parent_of, table_of,
 };
 use engine::core::par;
 use engine::core::script::Expr;
@@ -48,7 +48,7 @@ use engine::systems::requirement::{self, ConditionNames};
 use engine::systems::status::{StatusEffectId, StatusTypeId};
 use engine::systems::{self, GameSettings, messages};
 
-use self::files::{Vouched, content_holding};
+use self::files::{Vouched, content_holding, content_of};
 use self::journal::RecoveryJournalFile;
 use self::watch::FolderChange;
 use crate::busy::Progress;
@@ -559,12 +559,14 @@ impl Project {
     /// What reads `files`, the project's files as an edit would leave them.
     fn reader_of(&self, files: &ProjectFiles) -> FolderReader {
         let folder = Arc::new(files.clone());
+        let changed = files.changed_since(&self.files);
+        let reader = self.reader();
         if files.paths_revision() == self.files.paths_revision() {
-            return self.reader().rereading(folder);
+            return reader.rereading(folder, &changed);
         }
-        self.reader()
-            .relisting(folder.clone(), &files.changed_since(&self.files))
-            .unwrap_or_else(|| FolderReader::new(systems::making_registry(), folder))
+        reader
+            .relisting(folder.clone(), &changed)
+            .unwrap_or_else(|| reader.listed_again(folder, &changed))
     }
 
     /// What finds, on any thread, what keeps the game from being played as it is now, though it
@@ -834,6 +836,7 @@ impl Project {
         for scene in &scenes {
             self.check_scene(scene)?;
         }
+        self.identify_made(&mut changes);
         let filled = self.filled_folders(&changes);
         changes.extend(filled.into_iter().map(|entry| FileChange {
             file: entry,
@@ -885,6 +888,51 @@ impl Project {
             touched,
             known,
         }))
+    }
+
+    /// Gives each content file `changes` makes an identity of its own where the one it has is
+    /// another file's: a file made where another was made, or copied with what it goes by. What a
+    /// player holds of the other file stays that file.
+    fn identify_made(&self, changes: &mut [FileChange]) {
+        let made: Vec<(usize, String)> = changes
+            .iter()
+            .enumerate()
+            .filter(|(_, change)| change.bytes.is_some() && !self.files.contains(&change.file))
+            .filter_map(|(at, change)| {
+                let (table, path) = content_of(&change.file)?;
+                let named = systems::registry().saved(table) && fields_file(path) == change.file;
+                named.then(|| (at, path.to_owned()))
+            })
+            .collect();
+        if made.is_empty() {
+            return;
+        }
+        let mut reader = self.reader_of(&self.files.with(changes));
+        // One that states what it goes by moved here with it, so one that states nothing yields.
+        let (stating, silent): (Vec<_>, Vec<_>) = made
+            .into_iter()
+            .partition(|(_, path)| reader.scope().identity_at(path) != Some(path.as_str()));
+        for (at, path) in silent.into_iter().chain(stating) {
+            let Some(names) = table_of(&path).and_then(|table| reader.scope().files_named(table))
+            else {
+                continue;
+            };
+            if names.sharing(&path).is_empty() {
+                continue;
+            }
+            let identity = names.free_identity(&path);
+            let change = &mut changes[at];
+            let Some(bytes) = change
+                .bytes
+                .as_ref()
+                .and_then(|bytes| identified(bytes, &path, &identity))
+            else {
+                continue;
+            };
+            change.bytes = Some(FileBytes::from(bytes));
+            let file = change.file.clone();
+            reader = reader.rereading(Arc::new(self.files.with(changes)), &[file]);
+        }
     }
 
     /// Takes in `checked`, unless it brings problems into the files it touches that they did not
@@ -958,7 +1006,6 @@ impl Project {
                     before: self.files.same_as(&file).unwrap_or_default(),
                     after: next.same_as(&file).unwrap_or_default(),
                     scope: scene.scope.clone(),
-                    paths_revision: next.paths_revision(),
                 }
             })
             .collect();
@@ -1047,7 +1094,7 @@ impl Project {
         let mut made = Vec::new();
         for scene in scenes.iter_mut() {
             let read = crate::views::area::nodes::bundle_in(self, &scene.bundle)?;
-            let ops = if scene.paths_revision == self.files.paths_revision() {
+            let ops = if scene.scope.same_ids(reader.scope()) {
                 scene.ops.clone()
             } else {
                 scene_files::rescoped_ops(
@@ -1071,7 +1118,6 @@ impl Project {
             );
             made.push((scene, back, changed));
         }
-        let paths_revision = next.paths_revision();
         let editor_only = changes.is_empty()
             && made
                 .iter()
@@ -1080,7 +1126,6 @@ impl Project {
         for (scene, back, changed) in made {
             scene.ops = back;
             scene.scope = reader.scope().clone();
-            scene.paths_revision = paths_revision;
             kept.push(SceneChange {
                 bundle: scene.bundle.clone(),
                 scene: changed,

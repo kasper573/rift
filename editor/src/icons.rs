@@ -41,7 +41,7 @@ use engine::systems::notification::NotificationDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::CharacterDef;
 use engine::systems::player::names::WordListDef;
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::population::PopulationDef;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
@@ -193,7 +193,7 @@ impl KindFamily {
             | SpawnableDef::TABLE => KindFamily::World,
             NpcDef::TABLE
             | CharacterDef::TABLE
-            | CharacterSnapshot::TABLE
+            | TestCharacterDef::TABLE
             | WordListDef::TABLE
             | ClassDef::TABLE
             | ModelDef::TABLE
@@ -271,7 +271,7 @@ pub fn of_table(table: &str) -> KindIcon {
         LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
         CharacterDef::TABLE => KindIcon::plain(phosphor::USER).unpictured(),
-        CharacterSnapshot::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
+        TestCharacterDef::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
         WordListDef::TABLE => KindIcon::plain(phosphor::PROHIBIT).unpictured(),
         GlyphDef::TABLE => KindIcon::plain(phosphor::CIRCLE_DASHED).unpictured(),

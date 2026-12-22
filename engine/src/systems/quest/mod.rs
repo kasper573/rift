@@ -297,6 +297,7 @@ pub struct QuestDef {
 
 impl ContentFile for QuestDef {
     const TABLE: &'static str = "quest";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<QuestDef, String> {
         Ok(QuestDef {

@@ -661,6 +661,38 @@ impl Game {
         self
     }
 
+    /// The file of type `table` declared as `from` moved to where one declared as `to` is, as an
+    /// editor moves it: everything naming it follows, and it states the path it was made at.
+    pub fn rename(mut self, table: &str, from: &str, to: &str) -> Game {
+        let (from, to) = (path(table, from), path(table, to));
+        let quoted = |path: &str| format!("\"{path}\"");
+        let repointed = |json: &str| json.replace(&quoted(&from), &quoted(&to));
+        let inside = format!("{from}/");
+        self.files = std::mem::take(&mut self.files)
+            .into_iter()
+            .map(|(file, bytes)| {
+                let bytes = match std::str::from_utf8(&bytes) {
+                    Ok(json) if file.ends_with(".json") => repointed(json).into_bytes().into(),
+                    _ => bytes,
+                };
+                match file.strip_prefix(&inside) {
+                    Some(part) => (format!("{to}/{part}"), bytes),
+                    None if file == from => (to.clone(), bytes),
+                    None => (file, bytes),
+                }
+            })
+            .collect();
+        self.settings = self.settings.map(|settings| {
+            serde_json::from_str(&repointed(&settings.to_string())).expect("settings")
+        });
+        let made_at = from;
+        self.edit(table, name_of(&to), |row| {
+            if row.get("id").is_none() {
+                row["id"] = json!(made_at);
+            }
+        })
+    }
+
     /// A character of `health`, drawn with a model of its own of the same name, that does only what
     /// its `modules` make it do.
     pub fn npc(self, name: &str, health: f32, modules: Value) -> Game {

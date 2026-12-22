@@ -24,9 +24,10 @@ use engine::systems::class::{ClassDef, NodeKey, SkillTree};
 use engine::systems::item::{ItemDef, ItemStack};
 use engine::systems::memory::MemoryDef;
 use engine::systems::player::snapshot::{
-    AtInitialSpawn, BagEntry, CharacterSnapshot, CharacterStart, MemoryValue, QuestState,
-    SnapshotMemory, SnapshotQuest, SnapshotSkill, SnapshotSlot,
+    AtInitialSpawn, BagEntry, CharacterStart, MemoryValue, QuestState, SnapshotMemory,
+    SnapshotQuest, SnapshotSkill, SnapshotSlot,
 };
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::{
     Objective, Parties, QuestDef, QuestId, QuestLog, QuestModule, QuestParty, QuestResult,
 };
@@ -155,7 +156,7 @@ impl Sheet<'_> {
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let (Some(character), Some(reader)) = (
-        super::read_shown::<CharacterSnapshot>(editor, ui, key),
+        super::read_shown::<TestCharacterDef>(editor, ui, key),
         editor.reader(),
     ) else {
         return;
@@ -166,9 +167,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         key,
     };
     let shapes = editor.shapes;
-    let root = shapes.shape_of(CharacterSnapshot::TABLE);
+    let root = shapes.shape_of(TestCharacterDef::TABLE);
     let section = editor.views.character.section;
-    let characters = reader.paths_of::<CharacterSnapshot>().to_vec();
+    let characters = reader.paths_of::<TestCharacterDef>().to_vec();
     let mut switch: Option<String> = None;
     let mut changed = FormChange::default();
     let mut label = String::new();
@@ -248,7 +249,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             } = editor;
             let project = project.as_ref().expect("a project");
             let mut cx = FormCx::new(project, root, shapes, form, &mut actions)
-                .editing(CharacterSnapshot::TABLE, Some(key));
+                .editing(TestCharacterDef::TABLE, Some(key));
             let character = &mut character;
             ui.push_id(("character", key), |ui| {
                 if section == CharacterSection::Appearance {
@@ -272,7 +273,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                                         &mut cx,
                                         "Stats",
                                         &mut character.stats,
-                                        field!(CharacterSnapshot, stats),
+                                        field!(TestCharacterDef, stats),
                                     ),
                                     CharacterSection::Bag => bag(ui, &mut cx, &sheet, character),
                                     CharacterSection::Equipment => {
@@ -313,35 +314,35 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                                         &mut cx,
                                         "Recipe masteries",
                                         &mut character.recipe_masteries,
-                                        field!(CharacterSnapshot, recipe_masteries),
+                                        field!(TestCharacterDef, recipe_masteries),
                                     ),
                                     CharacterSection::Statuses => section_of(
                                         ui,
                                         &mut cx,
                                         "Statuses",
                                         &mut character.statuses,
-                                        field!(CharacterSnapshot, statuses),
+                                        field!(TestCharacterDef, statuses),
                                     ),
                                     CharacterSection::Cooldowns => section_of(
                                         ui,
                                         &mut cx,
                                         "Cooldowns",
                                         &mut character.cooldowns,
-                                        field!(CharacterSnapshot, cooldowns),
+                                        field!(TestCharacterDef, cooldowns),
                                     ),
                                     CharacterSection::LinesHeard => section_of(
                                         ui,
                                         &mut cx,
                                         "Lines heard",
                                         &mut character.lines_heard,
-                                        field!(CharacterSnapshot, lines_heard),
+                                        field!(TestCharacterDef, lines_heard),
                                     ),
                                     CharacterSection::Shops => section_of(
                                         ui,
                                         &mut cx,
                                         "Shops",
                                         &mut character.shops,
-                                        field!(CharacterSnapshot, shops),
+                                        field!(TestCharacterDef, shops),
                                     ),
                                 };
                                 changed |= result;
@@ -356,7 +357,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.vertical(|ui| {
             ui.set_width(preview_width);
             sheet::section(ui, "preview");
-            row_form::preview::show(editor, ui, CharacterSnapshot::TABLE, key);
+            row_form::preview::show(editor, ui, TestCharacterDef::TABLE, key);
         });
     });
     editor.status.left.push(format!(
@@ -394,10 +395,10 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         editor.write_content_as(ContentEdit::new(label).merging(), key, &character);
     }
     for action in actions {
-        row_form::act(editor, action, CharacterSnapshot::TABLE, key);
+        row_form::act(editor, action, TestCharacterDef::TABLE, key);
     }
     if let Some(other) = switch {
-        editor.open_row(CharacterSnapshot::TABLE, &other);
+        editor.open_row(TestCharacterDef::TABLE, &other);
     }
 }
 
@@ -405,14 +406,14 @@ fn identity(
     ui: &mut Ui,
     cx: &mut FormCx,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
 ) -> FormChange {
     let mut changed = FormChange::default();
     let classes = sheet.reader.paths_of::<ClassDef>();
     let level = level_of(cx, sheet, character);
     card(ui, "Identity", |ui| {
         form::kv(ui, "name", |ui| {
-            changed |= forms::of_type(ui, cx, &mut character.name, field!(CharacterSnapshot, name));
+            changed |= forms::of_type(ui, cx, &mut character.name, field!(TestCharacterDef, name));
         });
         form::kv(ui, "class", |ui| {
             let current = sheet.path_of(character.class);
@@ -430,13 +431,13 @@ fn identity(
                 && let Some(class) = sheet.reader.id_of(&picked)
             {
                 character.class = class;
-                changed = FormChange::at(field!(CharacterSnapshot, class));
+                changed = FormChange::at(field!(TestCharacterDef, class));
             }
         });
         form::kv(ui, "xp", |ui| {
             let level = format!("level {level}");
             if NumberField::new(&mut character.xp).unit(&level).show(ui) {
-                changed = FormChange::at(field!(CharacterSnapshot, xp));
+                changed = FormChange::at(field!(TestCharacterDef, xp));
             }
         });
     });
@@ -449,7 +450,7 @@ fn appearance(
     ui: &mut Ui,
     project: &Project,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
     views: &mut EditorViews,
 ) -> FormChange {
     ui.horizontal(|ui| {
@@ -467,7 +468,7 @@ fn appearance(
         sheet.key,
         source,
     ) {
-        FormChange::at(field!(CharacterSnapshot, appearance))
+        FormChange::at(field!(TestCharacterDef, appearance))
     } else {
         FormChange::default()
     }
@@ -489,7 +490,7 @@ fn bag(
     ui: &mut Ui,
     cx: &mut FormCx,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
 ) -> FormChange {
     let mut changed = FormChange::default();
     let first_item = sheet
@@ -500,7 +501,7 @@ fn bag(
     let mut remove = None;
     card(ui, "Bag", |ui| {
         for (index, stack) in character.bag.iter_mut().enumerate() {
-            let path = format!("{}/{index}", field!(CharacterSnapshot, bag));
+            let path = format!("{}/{index}", field!(TestCharacterDef, bag));
             ui.horizontal(|ui| {
                 if controls::remove(ui, "Remove").clicked() {
                     remove = Some(index);
@@ -542,12 +543,12 @@ fn bag(
             && let Some(item) = first_item
         {
             character.carry(ItemStack::new(item, 1));
-            changed = FormChange::at(field!(CharacterSnapshot, bag));
+            changed = FormChange::at(field!(TestCharacterDef, bag));
         }
     });
     if let Some(index) = remove {
         character.bag.remove(index);
-        changed = FormChange::at(field!(CharacterSnapshot, bag));
+        changed = FormChange::at(field!(TestCharacterDef, bag));
     }
     changed
 }
@@ -556,7 +557,7 @@ fn equipment(
     ui: &mut Ui,
     cx: &mut FormCx,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
 ) -> FormChange {
     let mut changed = FormChange::default();
     let wearable: Vec<String> = sheet
@@ -570,7 +571,7 @@ fn equipment(
         })
         .cloned()
         .collect();
-    let path = field!(CharacterSnapshot, equipped);
+    let path = field!(TestCharacterDef, equipped);
     let mut remove = None;
     card(ui, "Equipment", |ui| {
         for (index, worn) in character.equipped.iter_mut().enumerate() {
@@ -622,7 +623,7 @@ fn skills(
     ui: &mut Ui,
     cx: &mut FormCx,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
 ) -> FormChange {
     let mut changed = FormChange::default();
     let class = sheet.read(cx, character.class);
@@ -636,7 +637,7 @@ fn skills(
     let mut spent = 0;
     card(ui, "Skills", |ui| {
         for (index, learned) in character.skills.iter_mut().enumerate() {
-            let path = format!("{}/{index}", field!(CharacterSnapshot, skills));
+            let path = format!("{}/{index}", field!(TestCharacterDef, skills));
             let skill = tree
                 .node(learned.node.0.as_str())
                 .and_then(|node| sheet.read(cx, node.skill));
@@ -685,7 +686,7 @@ fn skills(
                 node: NodeKey(node.0.clone()),
                 rank: Rank::FIRST,
             });
-            changed = FormChange::at(field!(CharacterSnapshot, skills));
+            changed = FormChange::at(field!(TestCharacterDef, skills));
         }
         let line = format!("{spent} of {granted} points spent");
         if spent > granted {
@@ -698,19 +699,19 @@ fn skills(
     });
     if let Some(index) = remove {
         character.skills.remove(index);
-        changed = FormChange::at(field!(CharacterSnapshot, skills));
+        changed = FormChange::at(field!(TestCharacterDef, skills));
     }
     changed
 }
 
-fn hotbar(ui: &mut Ui, cx: &mut FormCx, character: &mut CharacterSnapshot) -> FormChange {
+fn hotbar(ui: &mut Ui, cx: &mut FormCx, character: &mut TestCharacterDef) -> FormChange {
     let mut changed = FormChange::default();
     let mut remove = None;
     panel::tile(false).show(ui, |ui| {
         ui.set_width(HOTBAR_COLUMN);
         panel::title(ui, "Hotbar");
         form::kv(ui, "basic attack", |ui| {
-            let path = field!(CharacterSnapshot, basic_attack);
+            let path = field!(TestCharacterDef, basic_attack);
             if picker::maybe_content(ui, cx, &mut character.basic_attack, path) {
                 changed = FormChange::at(path);
             }
@@ -722,7 +723,7 @@ fn hotbar(ui: &mut Ui, cx: &mut FormCx, character: &mut CharacterSnapshot) -> Fo
             .settings()
             .map_or(u32::MAX, |settings| settings.slots.hotbar.saturating_sub(1));
         for (index, entry) in character.hotbar.iter_mut().enumerate() {
-            let path = format!("{}/{index}", field!(CharacterSnapshot, hotbar));
+            let path = format!("{}/{index}", field!(TestCharacterDef, hotbar));
             ui.horizontal(|ui| {
                 if controls::remove(ui, "Empty the slot").clicked() {
                     remove = Some(index);
@@ -760,12 +761,12 @@ fn hotbar(ui: &mut Ui, cx: &mut FormCx, character: &mut CharacterSnapshot) -> Fo
                 slot: HotbarSlot(next),
                 entry: HotbarEntry::Empty,
             });
-            changed = FormChange::at(field!(CharacterSnapshot, hotbar));
+            changed = FormChange::at(field!(TestCharacterDef, hotbar));
         }
     });
     if let Some(index) = remove {
         character.hotbar.remove(index);
-        changed = FormChange::at(field!(CharacterSnapshot, hotbar));
+        changed = FormChange::at(field!(TestCharacterDef, hotbar));
     }
     changed
 }
@@ -807,7 +808,7 @@ fn start(
     ui: &mut Ui,
     cx: &mut FormCx,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
     arts: &mut AreaThumbnails,
     pick: &mut Option<PlacePick>,
 ) -> FormChange {
@@ -818,7 +819,7 @@ fn start(
             settings.initial_spawn.at,
         )
     });
-    let path = field!(CharacterSnapshot, start);
+    let path = field!(TestCharacterDef, start);
     let (at_spawn, area_key, at) = match character.start {
         CharacterStart::InitialSpawn(_) => {
             let (area, at) = spawn.clone().unwrap_or_default();
@@ -921,7 +922,7 @@ fn start(
     changed
 }
 
-fn areas_known(ui: &mut Ui, sheet: &Sheet, character: &mut CharacterSnapshot) -> FormChange {
+fn areas_known(ui: &mut Ui, sheet: &Sheet, character: &mut TestCharacterDef) -> FormChange {
     let mut changed = FormChange::default();
     let unknown: Vec<&String> = sheet
         .reader
@@ -968,11 +969,11 @@ fn areas_known(ui: &mut Ui, sheet: &Sheet, character: &mut CharacterSnapshot) ->
     });
     if let Some(index) = remove {
         character.known_areas.remove(index);
-        changed = FormChange::at(field!(CharacterSnapshot, known_areas));
+        changed = FormChange::at(field!(TestCharacterDef, known_areas));
     }
     if let Some(area) = add {
         character.known_areas.push(area);
-        changed = FormChange::at(field!(CharacterSnapshot, known_areas));
+        changed = FormChange::at(field!(TestCharacterDef, known_areas));
     }
     changed
 }
@@ -1079,7 +1080,7 @@ fn quests(
     ui: &mut Ui,
     cx: &mut FormCx,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
     view: &mut CharacterView,
     label: &mut String,
 ) -> FormChange {
@@ -1162,7 +1163,7 @@ fn quests(
                                 });
                             if picked != standing {
                                 set_standing(character, quest, picked);
-                                changed = FormChange::at(field!(CharacterSnapshot, quests));
+                                changed = FormChange::at(field!(TestCharacterDef, quests));
                             }
                         });
                     });
@@ -1183,7 +1184,7 @@ fn quests(
                                 {
                                     entry.progress.resize(objectives.len(), 0);
                                     entry.progress[i] = draft;
-                                    changed = FormChange::at(field!(CharacterSnapshot, quests));
+                                    changed = FormChange::at(field!(TestCharacterDef, quests));
                                 }
                             });
                         }
@@ -1273,7 +1274,7 @@ fn quests(
             moment.label()
         );
         apply_moment(cx, sheet, character, quest, moment, parties.as_ref());
-        changed = FormChange::at(field!(CharacterSnapshot, quests));
+        changed = FormChange::at(field!(TestCharacterDef, quests));
     }
     changed
 }
@@ -1288,7 +1289,7 @@ fn giver_of<'p>(
     parties.giver(content.by_path::<QuestDef>(&sheet.path_of(quest))?)
 }
 
-fn set_standing(character: &mut CharacterSnapshot, quest: QuestId, standing: QuestStanding) {
+fn set_standing(character: &mut TestCharacterDef, quest: QuestId, standing: QuestStanding) {
     character.quests.retain(|entry| entry.quest != quest);
     if let Some(state) = standing.state() {
         character.quests.push(SnapshotQuest::of(quest, state));
@@ -1386,7 +1387,7 @@ impl Moment {
 fn apply_moment(
     cx: &FormCx,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
     quest: QuestId,
     moment: Moment,
     parties: Option<&(Content, Parties)>,
@@ -1430,7 +1431,7 @@ fn apply_moment(
     }
 }
 
-fn give(character: &mut CharacterSnapshot, item: ContentId<ItemDef>, count: u32) {
+fn give(character: &mut TestCharacterDef, item: ContentId<ItemDef>, count: u32) {
     match character.bag.iter_mut().find(|stack| stack.item == item) {
         Some(stack) => stack.count = stack.count.max(count),
         None => character.carry(ItemStack::new(item, count)),
@@ -1441,7 +1442,7 @@ fn memories(
     ui: &mut Ui,
     cx: &mut FormCx,
     sheet: &Sheet,
-    character: &mut CharacterSnapshot,
+    character: &mut TestCharacterDef,
     view: &mut CharacterView,
 ) -> FormChange {
     let mut changed = FormChange::default();
@@ -1569,7 +1570,7 @@ fn memories(
                 ago: Seconds(0.0),
             });
         }
-        changed = FormChange::at(field!(CharacterSnapshot, memories));
+        changed = FormChange::at(field!(TestCharacterDef, memories));
     }
     changed
 }
@@ -1582,7 +1583,7 @@ fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
     });
 }
 
-fn level_of(cx: &FormCx, sheet: &Sheet, character: &CharacterSnapshot) -> u32 {
+fn level_of(cx: &FormCx, sheet: &Sheet, character: &TestCharacterDef) -> u32 {
     sheet
         .read(cx, character.class)
         .map_or(0, |class| class.level_at(character.xp))
@@ -1590,7 +1591,7 @@ fn level_of(cx: &FormCx, sheet: &Sheet, character: &CharacterSnapshot) -> u32 {
 
 pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let (Some(Ok(character)), Some(reader), Some(project)) = (
-        editor.read::<CharacterSnapshot>(key),
+        editor.read::<TestCharacterDef>(key),
         editor.reader(),
         editor.project.as_ref(),
     ) else {
@@ -1675,7 +1676,7 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
             row_form::act(
                 editor,
                 FormAction::RowAction(BrowserAction::Duplicate),
-                CharacterSnapshot::TABLE,
+                TestCharacterDef::TABLE,
                 key,
             );
         }

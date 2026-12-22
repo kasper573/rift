@@ -76,6 +76,7 @@ impl NamedContent for ShopDef {
 
 impl ContentFile for ShopDef {
     const TABLE: &'static str = "shop";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<ShopDef, String> {
         Ok(ShopDef {

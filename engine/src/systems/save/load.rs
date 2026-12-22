@@ -31,7 +31,7 @@ pub struct LoadedCharacter {
 /// game no longer has is set aside, and what no longer fits is put right. Refused when it is not
 /// a record this build reads whole, or names something no character is without.
 pub fn load(content: &Content, body: &str) -> Result<LoadedCharacter, RecordStoreProblem> {
-    let scope = ContentScope::of(content);
+    let scope = ContentScope::saves(content);
     let mut saved: SavedCharacter = store::read(body, &scope.clone().setting_aside())?;
     let character = &mut saved.character;
     let mut changes = gone(character);
@@ -182,7 +182,7 @@ fn refit_bag(content: &Content, character: &mut CharacterSnapshot) -> Vec<GameCh
         return Vec::new();
     }
     let stacks = over.len() as u32;
-    let scope = ContentScope::of(content);
+    let scope = ContentScope::saves(content);
     for stack in over {
         let (entry, _) = with_content(scope.clone(), || serial::json_of(&stack));
         character

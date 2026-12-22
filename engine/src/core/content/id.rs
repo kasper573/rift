@@ -16,13 +16,14 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use super::SchemaMark;
 use super::files::{bundle_of, name_of, table_of};
+use super::identity::FileNames;
 use super::report::ContentProblem;
 use super::saved::MissingFile;
 use super::table::{Content, ContentFile};
 
-/// In files the path of a content file from the game folder, in memory and on the wire the index
-/// among its type's paths sorted bytewise, so an id is valid only within the `Content` it was
-/// resolved against.
+/// In content the path of a content file from the game folder, in saves the file's identity, and in
+/// memory and on the wire its index among its type's identities sorted bytewise, so an id is valid
+/// only within the `Content` it was resolved against.
 pub struct ContentId<Row>(u32, PhantomData<fn() -> Row>);
 
 impl<Row> ContentId<Row> {
@@ -46,6 +47,11 @@ impl<Row: ContentFile> ContentId<Row> {
 
     pub fn path(self, content: &Content) -> &str {
         content.table::<Row>().path(self)
+    }
+
+    /// What saves name the file by, whatever path it has moved to since it was made.
+    pub fn identity(self, content: &Content) -> &str {
+        content.table::<Row>().identity(self)
     }
 
     /// The name the file goes by: its file name before the first dot.
@@ -94,7 +100,7 @@ impl<Row: ContentFile> fmt::Debug for ContentId<Row> {
             scope
                 .borrow()
                 .as_ref()
-                .and_then(|scope| scope.path::<Row>(self.0))
+                .and_then(|scope| scope.name::<Row>(self.0))
         }) {
             Some(path) => f.write_str(&path),
             None => write!(f, "{}#{}", Row::TABLE, self.0),
@@ -127,12 +133,12 @@ impl<Row: ContentFile> Serialize for ContentId<Row> {
             scope
                 .borrow()
                 .as_ref()
-                .and_then(|scope| scope.path::<Row>(self.0))
+                .and_then(|scope| scope.name::<Row>(self.0))
         });
         match path {
             Some(path) => serializer.serialize_str(&path),
             None => Err(serde::ser::Error::custom(format!(
-                "a {} id is written as its path only inside with_content",
+                "a {} id is written as a name only inside a scope that names its type",
                 Row::TABLE
             ))),
         }
@@ -157,7 +163,7 @@ impl<'de, Row: ContentFile> Deserialize<'de> for ContentId<Row> {
             let mut scope = scope.borrow_mut();
             let Some(scope) = scope.as_mut() else {
                 return Err(de::Error::custom(format!(
-                    "a {} path is read only inside with_content",
+                    "the name of a {} is read only inside with_content",
                     Row::TABLE
                 )));
             };
@@ -256,13 +262,28 @@ impl std::fmt::Debug for Among {
     }
 }
 
-pub(super) type ScopePaths = HashMap<TypeId, (&'static str, Arc<Vec<String>>), NoOpHash>;
+/// The files of one type a scope resolves names among.
+#[derive(Clone)]
+pub(super) struct ScopeTable {
+    pub name: &'static str,
+    pub files: Arc<FileNames>,
+}
 
-/// Resolves paths while reading and collects every reference it met, so one parse reports every
-/// dangling reference instead of stopping at the first.
+pub(super) type ScopeTables = HashMap<TypeId, ScopeTable, NoOpHash>;
+
+/// What a scope names a content file by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NamedBy {
+    Path,
+    Identity,
+}
+
+/// Resolves the names of content files while reading and collects every reference it met, so one
+/// parse reports every dangling reference instead of stopping at the first.
 #[derive(Clone)]
 pub struct ContentScope {
-    paths: Arc<ScopePaths>,
+    tables: Arc<ScopeTables>,
+    named_by: NamedBy,
     media: Option<Arc<Vec<String>>>,
     bundles: Arc<[&'static str]>,
     renames: Option<Arc<BTreeMap<String, String>>>,
@@ -272,19 +293,24 @@ pub struct ContentScope {
 
 impl ContentScope {
     pub fn new() -> ContentScope {
-        ContentScope {
-            paths: Arc::new(HashMap::default()),
-            media: None,
-            bundles: Arc::new([]),
-            renames: None,
-            sets_aside: false,
-            leaves: Vec::new(),
-        }
+        ContentScope::naming(Arc::new(HashMap::default()), NamedBy::Path)
     }
 
+    /// The scope content is read and written in, naming each file by its path.
     pub fn of(content: &Content) -> ContentScope {
+        ContentScope::naming(content.scope_tables(), NamedBy::Path)
+    }
+
+    /// The scope saves are read and written in, naming each file by its identity: only files of
+    /// the types saves name, so a save naming any other names nothing.
+    pub fn saves(content: &Content) -> ContentScope {
+        ContentScope::naming(content.saved_tables(), NamedBy::Identity)
+    }
+
+    fn naming(tables: Arc<ScopeTables>, named_by: NamedBy) -> ContentScope {
         ContentScope {
-            paths: content.scope_paths(),
+            tables,
+            named_by,
             media: None,
             bundles: Arc::new([]),
             renames: None,
@@ -303,28 +329,61 @@ impl ContentScope {
 
     /// Whether the scope's game has the file `id` stands for.
     pub fn holds<Row: ContentFile>(&self, id: ContentId<Row>) -> bool {
-        id.index() < self.paths_of::<Row>().len()
+        self.files_of::<Row>()
+            .is_some_and(|files| id.index() < files.len())
     }
 
-    /// The paths this scope resolves content among, with no media checked against them.
+    /// The files this scope resolves content among, with no media checked against them.
     pub fn paths_only(&self) -> ContentScope {
-        ContentScope {
-            paths: self.paths.clone(),
-            ..ContentScope::new()
+        ContentScope::naming(self.tables.clone(), self.named_by)
+    }
+
+    /// Whether every id stands for the same file in this scope as in `other`.
+    pub fn same_ids(&self, other: &ContentScope) -> bool {
+        Arc::ptr_eq(&self.tables, &other.tables)
+            || (self.tables.len() == other.tables.len()
+                && self.tables.iter().all(|(row_type, table)| {
+                    other.tables.get(row_type).is_some_and(|other| {
+                        Arc::ptr_eq(&table.files, &other.files) || table.files == other.files
+                    })
+                }))
+    }
+
+    pub(super) fn insert_table(&mut self, row_type: TypeId, table: ScopeTable) {
+        Arc::make_mut(&mut self.tables).insert(row_type, table);
+    }
+
+    /// The names of the files of the type `row_type`.
+    pub(super) fn files_of_type(&self, row_type: TypeId) -> Option<&Arc<FileNames>> {
+        self.tables.get(&row_type).map(|table| &table.files)
+    }
+
+    /// The names of the files of the type named `table`.
+    pub fn files_named(&self, table: &str) -> Option<&Arc<FileNames>> {
+        self.tables
+            .values()
+            .find(|known| known.name == table)
+            .map(|known| &known.files)
+    }
+
+    /// What saves name the content file at `path` by.
+    pub fn identity_at(&self, path: &str) -> Option<&str> {
+        self.files_named(table_of(path)?)?.identity_at(path)
+    }
+
+    /// This scope, each content file of `files` in it going by the identity beside it, or by its
+    /// path where there is none.
+    pub(super) fn restating(&self, files: &[(String, Option<String>)]) -> ContentScope {
+        let mut scope = self.clone();
+        for table in Arc::make_mut(&mut scope.tables).values_mut() {
+            if files
+                .iter()
+                .any(|(path, _)| table_of(path) == Some(table.name))
+            {
+                table.files = Arc::new(table.files.restating(files));
+            }
         }
-    }
-
-    pub fn table<Row: ContentFile>(&mut self, paths: Vec<String>) {
-        Arc::make_mut(&mut self.paths).insert(TypeId::of::<Row>(), (Row::TABLE, Arc::new(paths)));
-    }
-
-    pub(super) fn table_by_type(
-        &mut self,
-        type_id: TypeId,
-        name: &'static str,
-        paths: Vec<String>,
-    ) {
-        Arc::make_mut(&mut self.paths).insert(type_id, (name, Arc::new(paths)));
+        scope
     }
 
     /// This scope with every path `renames` names as a key written as its value: the files and
@@ -334,15 +393,18 @@ impl ContentScope {
         let mut scope = self.clone();
         for from in renames.keys() {
             let table = table_of(from);
-            let paths = Arc::make_mut(&mut scope.paths)
+            let files = Arc::make_mut(&mut scope.tables)
                 .values_mut()
-                .find(|(name, _)| Some(*name) == table)
-                .map(|(_, paths)| Arc::make_mut(paths))
-                .or_else(|| scope.media.as_mut().map(Arc::make_mut));
-            if let Some(paths) = paths
-                && let Err(at) = paths.binary_search_by(|path| path.as_bytes().cmp(from.as_bytes()))
+                .find(|known| Some(known.name) == table)
+                .map(|known| &mut known.files);
+            if let Some(files) = files {
+                if files.id_at(from).is_none() {
+                    *files = Arc::new(files.with(from));
+                }
+            } else if let Some(media) = scope.media.as_mut().map(Arc::make_mut)
+                && let Err(at) = media.binary_search(from)
             {
-                paths.insert(at, from.clone());
+                media.insert(at, from.clone());
             }
         }
         scope.renames = Some(Arc::new(renames.clone()));
@@ -392,69 +454,71 @@ impl ContentScope {
         });
     }
 
-    /// The path `id` stands for in this scope.
+    /// The path of the file `id` stands for in this scope.
     pub fn path_of<Row: ContentFile>(&self, id: ContentId<Row>) -> Option<&str> {
-        self.paths_of::<Row>().get(id.index()).map(String::as_str)
+        self.files_of::<Row>()?.path(id.raw())
     }
 
-    /// The id `path` resolves to in this scope, when a file of the type is there.
+    /// The id of the file at `path` in this scope, when a file of the type is there.
     pub fn id_of<Row: ContentFile>(&self, path: &str) -> Option<ContentId<Row>> {
-        self.paths_of::<Row>()
-            .binary_search_by(|candidate| candidate.as_bytes().cmp(path.as_bytes()))
-            .ok()
-            .map(|index| ContentId::new(index as u32))
+        self.files_of::<Row>()?.id_at(path).map(ContentId::new)
     }
 
     /// Every path of a file of the type named `table`, sorted bytewise.
     pub fn paths_named(&self, table: &str) -> &[String] {
-        self.paths
-            .values()
-            .find(|(name, _)| *name == table)
-            .map_or(&[][..], |(_, paths)| paths.as_slice())
+        self.files_named(table)
+            .map_or(&[][..], |files| files.paths().as_slice())
     }
 
-    /// Every path of a file of the type, sorted bytewise, so each one's index is its id.
+    /// Every path of a file of the type, sorted bytewise.
     pub fn paths_of<Row: ContentFile>(&self) -> &[String] {
-        self.paths
-            .get(&TypeId::of::<Row>())
-            .map_or(&[][..], |(_, paths)| paths.as_slice())
+        self.files_of::<Row>()
+            .map_or(&[][..], |files| files.paths().as_slice())
     }
 
-    fn path<Row: ContentFile>(&self, index: u32) -> Option<String> {
-        let path = self
-            .paths
-            .get(&TypeId::of::<Row>())?
-            .1
-            .get(index as usize)?;
-        Some(self.written(path))
+    fn files_of<Row: ContentFile>(&self) -> Option<&Arc<FileNames>> {
+        self.files_of_type(TypeId::of::<Row>())
     }
 
-    fn written(&self, path: &str) -> String {
+    /// What `id` is written as in this scope.
+    fn name<Row: ContentFile>(&self, id: u32) -> Option<String> {
+        let files = self.files_of::<Row>()?;
+        match self.named_by {
+            NamedBy::Path => files.path(id).map(|path| self.written(path)),
+            NamedBy::Identity => files.identity(id).map(str::to_owned),
+        }
+    }
+
+    pub(super) fn written(&self, path: &str) -> String {
         self.renames
             .as_ref()
             .and_then(|renames| renames.get(path))
             .map_or_else(|| path.to_owned(), Clone::clone)
     }
 
-    fn resolve<Row: ContentFile>(&mut self, path: String) -> ContentId<Row> {
-        let paths = self.paths.get(&TypeId::of::<Row>()).map(|(_, paths)| paths);
-        let found = paths.and_then(|paths| {
-            paths
-                .binary_search_by(|candidate| candidate.as_bytes().cmp(path.as_bytes()))
-                .ok()
+    fn resolve<Row: ContentFile>(&mut self, name: String) -> ContentId<Row> {
+        let files = self.files_of::<Row>();
+        let found = files.and_then(|files| match self.named_by {
+            NamedBy::Path => files.id_at(&name),
+            NamedBy::Identity => files.id_known_as(&name),
         });
         let (id, problem) = match found {
-            Some(index) => (ContentId::new(index as u32), None),
+            Some(id) => (ContentId::new(id), None),
             None => (
                 ContentId::new(u32::MAX),
                 Some(LeafProblem::Unknown {
-                    among: paths.map(|paths| Among(paths.clone())),
+                    among: files.map(|files| {
+                        Among(match self.named_by {
+                            NamedBy::Path => files.paths().clone(),
+                            NamedBy::Identity => files.identities().clone(),
+                        })
+                    }),
                 }),
             ),
         };
         self.leaves.push(Leaf {
             kind: LeafKind::Row(Row::TABLE),
-            value: path,
+            value: name,
             problem,
         });
         id

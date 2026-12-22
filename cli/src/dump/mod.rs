@@ -19,8 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use engine::core::content::{
-    AnyTable, CONFIG_FILE, Content, ContentScope, FileWriter, LoadPurpose, SETTINGS_FILE, version,
-    with_content, write_into,
+    AnyTable, CONFIG_FILE, Content, ContentScope, FileWriter, Filed, LoadPurpose, SETTINGS_FILE,
+    fields_file, table_of, version, with_content, write_into,
 };
 use engine::systems::area::AreaDef;
 use engine::systems::worlds::Worlds;
@@ -128,7 +128,7 @@ impl Shapes {
         let mut kinds = BTreeMap::new();
         let mut parts = BTreeMap::new();
         for kind in &shapes.tables {
-            kinds.insert(kind.table.clone(), read(&kind.table, &kind.shape)?);
+            kinds.insert(kind.table.clone(), read(&kind.table, &kind.own_shape())?);
             for (part, schema) in &kind.part_shapes {
                 let name = format!("{} {part}", kind.table);
                 parts.insert((kind.table.clone(), part.clone()), read(&name, schema)?);
@@ -147,7 +147,7 @@ impl Shapes {
 
     /// The shape of what `file` of the game holds, and the path its definition is dumped at.
     fn of(&self, file: &str) -> Option<(&Shape, String)> {
-        let kind = |path| engine::core::content::table_of(path);
+        let kind = |path| table_of(path);
         if file == SETTINGS_FILE {
             return Some((&self.settings, file.to_owned()));
         }
@@ -177,12 +177,27 @@ fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)
                 .ok_or_else(|| format!("{file}: its kind states no shape"))?;
             let fields: Value =
                 serde_json::from_slice(&bytes).map_err(|error| format!("{file}: {error}"))?;
-            let whole = shape
-                .whole(&fields)
-                .map_err(|problem| told(&file, &problem))?;
-            Ok((path, whole))
+            let whole = |own: &Value| shape.whole(own).map_err(|problem| told(&file, &problem));
+            let definition = if states_identity(&file) {
+                let filed = Filed::<Value>::deserialize(fields)
+                    .map_err(|error| format!("{file}: {error}"))?;
+                let own = whole(&filed.own)?;
+                serde_json::to_value(filed.with_own(own))
+                    .map_err(|error| format!("{file}: {error}"))?
+            } else {
+                whole(&fields)?
+            };
+            Ok((path, definition))
         })
         .collect()
+}
+
+/// Whether `file` may state what saves know its definition by beside the definition's own fields.
+fn states_identity(file: &str) -> bool {
+    let path = registry()
+        .bundle_of(file)
+        .map_or(file, |(bundle, _)| bundle);
+    fields_file(path) == file && table_of(path).is_some_and(|table| registry().saved(table))
 }
 
 fn told(name: &str, misshapen: &Misshapen) -> String {

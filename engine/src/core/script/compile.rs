@@ -18,7 +18,7 @@ use super::vocabulary::Vocabulary;
 use super::{
     Arrow, DialogueCamera, EventKind, Fill, PlaceValue, Reach, ReachDef, Run, RunnerKind,
     ScriptEffect, ScriptError, ScriptEvent, ScriptFault, ScriptId, ScriptModule, VarValue,
-    Variable, VariableType,
+    Variable, VariableType, saved_label,
 };
 use crate::core::audio::playback::{SfxDef, SfxId};
 use crate::core::content::id::nearest;
@@ -157,6 +157,8 @@ pub struct Procedure {
     pub id: ProcedureId,
     pub owner: RunnerKind,
     pub label: String,
+    /// What saves call it by.
+    pub identity: String,
     pub camera: DialogueCamera,
     pub names: Vec<String>,
     pub steps: Vec<Step>,
@@ -494,6 +496,7 @@ fn compile_source<'c>(
                 locals: slots(&def.locals),
                 nodes: &def.nodes,
                 label: script.path(content).to_owned(),
+                identity: script.identity(content).to_owned(),
                 camera: def.camera,
             },
             file: Some(script.path(content).to_owned()),
@@ -523,6 +526,7 @@ pub fn compile_nodes<'c>(
                 locals: Vec::new(),
                 nodes,
                 label: label.to_owned(),
+                identity: saved_label(content, label),
                 camera: DialogueCamera::default(),
             },
             file: None,
@@ -669,7 +673,7 @@ fn compile_written<'c>(
         content,
         owner,
         row,
-        label: source.label.clone(),
+        identity: source.identity.clone(),
         variables,
         state: source.state.clone(),
         locals: source.locals.clone(),
@@ -1104,6 +1108,7 @@ fn compile_written<'c>(
         id: ProcedureId(NEXT_PROCEDURE.fetch_add(1, Ordering::Relaxed)),
         owner,
         label: source.label,
+        identity: source.identity,
         camera: source.camera,
         names: names.iter().map(|name| (*name).to_owned()).collect(),
         steps,
@@ -1123,6 +1128,7 @@ struct Source<'c> {
     locals: Vec<(&'c str, ValueType)>,
     nodes: &'c BTreeMap<String, Node>,
     label: String,
+    identity: String,
     camera: DialogueCamera,
 }
 
@@ -1394,7 +1400,7 @@ pub struct Compiler<'c> {
     pub content: &'c Content,
     owner: RunnerKind,
     row: Option<OwnerRow>,
-    label: String,
+    identity: String,
     variables: HashMap<&'c str, (VariableType, Option<Bound<'c>>)>,
     state: Vec<(&'c str, ValueType)>,
     locals: Vec<(&'c str, ValueType)>,
@@ -1417,7 +1423,7 @@ impl<'c> Compiler<'c> {
             content,
             owner: RunnerKind::ANY,
             row: None,
-            label: "condition".to_owned(),
+            identity: "condition".to_owned(),
             variables: HashMap::new(),
             state: Vec::new(),
             locals: Vec::new(),
@@ -1441,8 +1447,9 @@ impl<'c> Compiler<'c> {
         self.row
     }
 
-    pub fn label(&self) -> &str {
-        &self.label
+    /// What saves call the script being compiled by.
+    pub fn identity(&self) -> &str {
+        &self.identity
     }
 
     /// How the dialogue of the script being compiled is seen.

@@ -20,7 +20,7 @@ use engine::systems::area::{self, Place};
 use engine::systems::input::camera::DRAG_TURN;
 use engine::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use engine::systems::input::scope::InputScope;
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::{
     ProbeFrameQuestion, ProbeFrames, ProbeGlance, ProbeInputSeen, ProbeMeasures, ProbeShown,
     ProbeSnapshot, ProbeUiElement, ProbeView,
@@ -57,7 +57,7 @@ impl Driver {
     pub fn start(
         game: &Path,
         content: &Content,
-        character: Option<ContentId<CharacterSnapshot>>,
+        character: Option<ContentId<TestCharacterDef>>,
         video: VideoPreset,
         profile: &Path,
         steps: &Path,

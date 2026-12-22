@@ -17,7 +17,8 @@ pub mod vocabulary;
 mod words;
 
 pub use bind::{
-    Bind, Binder, ScriptSite, ScriptedRow, owner_label, owner_name, owner_site, spawn_world_owners,
+    Bind, Binder, ScriptSite, ScriptedRow, owner_label, owner_name, owner_site, saved_label,
+    spawn_world_owners,
 };
 pub use compile::{
     Answered, Compiler, EffectCall, EffectLook, EffectStep, Eval, OwnerRow, Procedure, Reached,
@@ -131,6 +132,7 @@ impl ScriptDef {
 
 impl ContentFile for ScriptDef {
     const TABLE: &'static str = "script";
+    const SAVED: bool = true;
 
     fn fresh(_: &Nearby) -> Result<ScriptDef, String> {
         Ok(ScriptDef::running_on(RunnerKind::ANY))

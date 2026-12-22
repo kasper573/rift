@@ -530,6 +530,8 @@ fn a_file_moved_on_disk_breaks_what_names_it_until_it_is_pointed_there_in_one_st
         .moved_outside
         .clone();
     assert_eq!(moves::repoint(&mut editor, &found), Ok(()));
+    let fields = support::files(&mut editor).json(&moved).expect("the orc");
+    assert_eq!(fields["id"], json!(orc), "saves know it as they did");
     assert_eq!(support::residents(&mut editor), [moved]);
     assert!(support::settled(&mut editor).moved_outside.is_empty());
     editor.undo();

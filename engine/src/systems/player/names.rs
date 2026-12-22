@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use unicode_security::MixedScript;
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::snapshot::CharacterSnapshot;
+use super::test_character::TestCharacterDef;
 use crate::core::content::{Content, ContentFile, ContentId, Nearby, RowCheck};
 use crate::systems::npc::NpcDef;
 
@@ -164,7 +164,7 @@ fn reserved(content: &Content) -> impl Iterator<Item = &str> {
         .ids::<NpcDef>()
         .map(|npc| npc.get(content).name.as_str());
     let tests = content
-        .ids::<CharacterSnapshot>()
+        .ids::<TestCharacterDef>()
         .map(|character| character.get(content).name.as_str());
     npcs.chain(tests)
 }

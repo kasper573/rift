@@ -258,11 +258,16 @@ fn a_listing_nobody_buys_goes_back_to_its_seller_wherever_they_are() {
     );
     assert!(report.outcome.is_ok());
 
-    let mut next = Host::new(Server::saving(&content, &saves, request_sources()));
+    let renamed = game().rename("item", "sword", "blade").load();
+    let mut next = Host::new(Server::saving(&renamed, &saves, request_sources()));
     let hale = next.server.sign_in(2, "Hale", "village");
     next.open(hale);
-    next.search(2, "sword");
-    assert_eq!(next.results(2).len(), 1, "listings outlive their server");
+    next.search(2, "blade");
+    assert_eq!(
+        next.results(2).len(),
+        1,
+        "listings outlive their server, and what they offer its name"
+    );
     next.server.later(3700.0);
     next.server.sign_in(1, "Wren", "village");
     next.server.step();
@@ -270,7 +275,7 @@ fn a_listing_nobody_buys_goes_back_to_its_seller_wherever_they_are() {
     let inbox = next.inbox(1);
     assert_eq!(
         (
-            next.results_after_search(2, "sword"),
+            next.results_after_search(2, "blade"),
             inbox
                 .rows
                 .first()
@@ -280,7 +285,7 @@ fn a_listing_nobody_buys_goes_back_to_its_seller_wherever_they_are() {
             0,
             Some((
                 "Back from the market".to_owned(),
-                vec![next.stack("sword", 1)]
+                vec![next.stack("blade", 1)]
             ))
         ),
         "a listing whose time is up goes back to its seller, by message while they are away"

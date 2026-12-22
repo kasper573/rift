@@ -2,9 +2,9 @@ mod transport;
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::SocketAddr;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::mpsc::{Receiver, Sender, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant, SystemTime};
 
 use axum::extract::State;
@@ -15,13 +15,9 @@ use bevy_app::App;
 use bevy_ecs::prelude::*;
 use bevy_replication::ClientLink;
 use engine::core::budget;
-use engine::core::content::id::Leaf;
 use engine::core::content::sync::{FILES, MANIFEST, ServedContent, well_formed_hash};
-use engine::core::content::{
-    Content, ContentScope, FilesystemFolder, LoadPurpose, version, with_content,
-};
+use engine::core::content::{Content, FilesystemFolder, LoadPurpose, version};
 use engine::core::math::Rng;
-use engine::core::net::auth::TokenClaims;
 use engine::core::net::transport::{STREAM, token_text};
 use engine::core::os::StdinClosed;
 use engine::core::store::{RecordStore, RecordStoreProblem};
@@ -31,31 +27,29 @@ use engine::core::time::{
 use engine::core::timeline;
 use engine::core::units::HourOfDay;
 use engine::systems::account::{AccountId, AccountIdentity};
-use engine::systems::area::{self, AreaDef, AreaId, character_select, transition};
+use engine::systems::area::{AreaDef, AreaId, character_select, transition};
 use engine::systems::area_instance::AreaInstanceWorld;
 use engine::systems::launch::{
     AuthMode, BUILD_INFO_FLAG, BuildInfo, LaunchSettings, ReadyLine, SERVER_ENV_PREFIX,
-    ServerConfig, ServerDaylight, ServerReady, TEST_CHARACTER_ROUTE, TICK_METRIC,
-    TestCharacterRequest, build_info_line,
+    ServerConfig, ServerDaylight, ServerReady, TICK_METRIC, build_info_line,
 };
 use engine::systems::player::characters::{
     AccountCharacters, CHARACTER_NAME_ROUTE, CHARACTERS_ROUTE, CharacterId, CharacterInWorld,
     CharacterNameAsked, CreateCharacter, DeleteCharacter, DeleteRefusal, OnlineCharacters,
     PendingSessions, SavedAs, SessionCharacter, SessionRefusal, SessionRequest, SessionTicket,
 };
-use engine::systems::player::snapshot::{
-    self, CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin,
-};
+use engine::systems::player::snapshot::{CharacterStart, JoinAs, JoinOrigin};
 use engine::systems::player::{self, ClientId, Players, SpawnPolicy, SpawnRules};
 use engine::systems::save::load::{self, LoadedCharacter};
 use engine::systems::save::{self, Checkpoints, GameChange, Returned};
 use engine::systems::society::{ServerSociety, Society};
-use engine::systems::staging::{self, STAGING_ROUTE, Staging};
+use engine::systems::staging;
 use engine::systems::worlds::{self, AboveWorlds, WorldName, Worlds};
 use engine::systems::{GameSettings, TICK_HZ, load_content, run_day, server_app, start_server};
+use game_server::asking::{Auth, parse_in};
+use game_server::test_characters::{self, StageAsked, TestCharacters};
 use metrics::{counter, gauge, histogram};
 use renet2::{DisconnectReason, ServerEvent};
-use serde::de::DeserializeOwned;
 use transport::{TOKEN_LIFETIME, TokenMinter, UdpTransport};
 
 service::heap_profiling!();
@@ -159,15 +153,12 @@ fn main() {
         sessions: sessions.clone(),
         minter,
         auth: match config.auth {
-            AuthMode::Oidc => Auth::Oidc(verifier(launch.get(oidc::ENV_PREFIX))),
+            AuthMode::Oidc => Auth::oidc(launch.get(oidc::ENV_PREFIX)),
             AuthMode::Fake => Auth::Fake,
         },
-        test_characters: config.test_characters.then(|| TestCharacters {
-            content: content.clone(),
-            pending: Arc::default(),
-            online: online.clone(),
-            stages: stage_sender,
-        }),
+        test_characters: config
+            .test_characters
+            .then(|| TestCharacters::new(online.clone(), stage_sender)),
         served: Arc::new(served),
         content: content.clone(),
         characters: AccountCharacters::new(
@@ -652,13 +643,6 @@ fn record_saving_metrics(checkpoints: &mut Checkpoints) {
     }
 }
 
-/// A scene asked for the character of `account`, and where to tell how it went.
-struct StageAsked {
-    account: AccountId,
-    staging: Staging,
-    answer: tokio::sync::oneshot::Sender<Result<(), String>>,
-}
-
 fn stage(
     worlds: &mut AreaWorlds,
     conns: &HashMap<u64, Conn>,
@@ -877,35 +861,6 @@ fn saved_character(loaded: LoadedCharacter) -> (JoinAs, Vec<GameChange>) {
 }
 
 #[derive(Clone)]
-struct TestCharacters {
-    content: Content,
-    pending: Arc<Mutex<HashMap<AccountId, JoinAs>>>,
-    online: OnlineCharacters,
-    stages: Sender<StageAsked>,
-}
-
-impl TestCharacters {
-    fn take(&self, account: &AccountId) -> Option<JoinAs> {
-        self.pending.lock().expect("pending lock").remove(account)
-    }
-
-    /// The name of the test character staged for `account`, waiting for it to join.
-    fn staged(&self, account: &AccountId) -> Option<String> {
-        self.pending
-            .lock()
-            .expect("pending lock")
-            .get(account)
-            .map(|join_as| join_as.snapshot.name.clone())
-    }
-}
-
-#[derive(Clone)]
-enum Auth {
-    Oidc(Arc<Mutex<oidc::TokenVerifier>>),
-    Fake,
-}
-
-#[derive(Clone)]
 struct Http {
     sessions: PendingSessions,
     minter: TokenMinter,
@@ -923,7 +878,7 @@ async fn serve_http(
     http: Http,
     metrics: service::PrometheusHandle,
 ) {
-    let mut router = axum::Router::new()
+    let router = axum::Router::new()
         .route("/session", post(session))
         .route(CHARACTERS_ROUTE, get(characters).post(create_character))
         .route(CHARACTER_NAME_ROUTE, post(character_name))
@@ -935,12 +890,12 @@ async fn serve_http(
         .route(service::GAME_INFO_ROUTE, get(game))
         .route(MANIFEST, get(manifest))
         .route(&format!("{FILES}{{hash}}"), get(content_file));
-    if http.test_characters.is_some() {
-        router = router
-            .route(TEST_CHARACTER_ROUTE, post(test_character))
-            .route(STAGING_ROUTE, post(stage_scene));
-    }
-    let router = service::track(router.with_state(http), metrics);
+    let handed_out = test_characters::routes(
+        http.test_characters.clone(),
+        http.auth.clone(),
+        http.content.clone(),
+    );
+    let router = service::track(router.with_state(http).merge(handed_out), metrics);
     axum::serve(listener, router).await.expect("axum serves");
 }
 
@@ -987,7 +942,7 @@ async fn content_file(
 }
 
 async fn session(State(http): State<Http>, headers: HeaderMap, body: String) -> Response {
-    let identity = match resolve(&http, &headers) {
+    let identity = match http.auth.identity(&http.content, &headers) {
         Ok(identity) => identity,
         Err(status) => return status.into_response(),
     };
@@ -1047,7 +1002,7 @@ async fn session(State(http): State<Http>, headers: HeaderMap, body: String) -> 
 
 /// The account's characters, the last played first.
 async fn characters(State(http): State<Http>, headers: HeaderMap) -> Response {
-    let identity = match resolve(&http, &headers) {
+    let identity = match http.auth.identity(&http.content, &headers) {
         Ok(identity) => identity,
         Err(status) => return status.into_response(),
     };
@@ -1063,7 +1018,7 @@ async fn characters(State(http): State<Http>, headers: HeaderMap) -> Response {
 }
 
 async fn create_character(State(http): State<Http>, headers: HeaderMap, body: String) -> Response {
-    let identity = match resolve(&http, &headers) {
+    let identity = match http.auth.identity(&http.content, &headers) {
         Ok(identity) => identity,
         Err(status) => return status.into_response(),
     };
@@ -1080,7 +1035,7 @@ async fn create_character(State(http): State<Http>, headers: HeaderMap, body: St
 }
 
 async fn character_name(State(http): State<Http>, headers: HeaderMap, body: String) -> Response {
-    if let Err(status) = resolve(&http, &headers) {
+    if let Err(status) = http.auth.identity(&http.content, &headers) {
         return status.into_response();
     }
     let asked: CharacterNameAsked = match serde_json::from_str(&body) {
@@ -1099,7 +1054,7 @@ async fn delete_character(
     headers: HeaderMap,
     body: String,
 ) -> Response {
-    let identity = match resolve(&http, &headers) {
+    let identity = match http.auth.identity(&http.content, &headers) {
         Ok(identity) => identity,
         Err(status) => return status.into_response(),
     };
@@ -1160,130 +1115,10 @@ const SIGN_INS: &str = "rift_sign_ins_total";
 /// What a sign-in is told when what is saved of its account cannot be read.
 const RECORDS_UNREACHABLE: &str = "the game cannot reach its records";
 
-async fn test_character(State(http): State<Http>, headers: HeaderMap, body: String) -> Response {
-    let Some(characters) = http.test_characters.as_ref() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let identity = match resolve(&http, &headers) {
-        Ok(identity) => identity,
-        Err(status) => return status.into_response(),
-    };
-    let content = &characters.content;
-    let request = match parse_in::<TestCharacterRequest>(content, &body) {
-        Ok(request) => request,
-        Err(rejection) => return rejection.into_response(),
-    };
-    let Some(character) = content.by_path::<CharacterSnapshot>(&request.test_character) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            format!("no test character `{}`", request.test_character),
-        )
-            .into_response();
-    };
-    let start = request
-        .start
-        .unwrap_or_else(|| snapshot::start_of(content, character.get(content)));
-    if let Err(problem) = area::check_place(content, start) {
-        return (StatusCode::BAD_REQUEST, format!("bad start: {problem}")).into_response();
-    }
-    if start.area.get(content).instance.is_some() {
-        let refusal = "bad start: an instanced area is entered through what lets players in";
-        return (StatusCode::BAD_REQUEST, refusal).into_response();
-    }
-    if characters.online.of(&identity.id).is_some() {
-        return (StatusCode::CONFLICT, "already in a world").into_response();
-    }
-    characters.pending.lock().expect("pending lock").insert(
-        identity.id,
-        JoinAs {
-            snapshot: character.get(content).clone(),
-            start,
-            origin: JoinOrigin::Staged,
-        },
-    );
-    StatusCode::NO_CONTENT.into_response()
-}
-
-async fn stage_scene(State(http): State<Http>, headers: HeaderMap, body: String) -> Response {
-    let Some(characters) = http.test_characters.as_ref() else {
-        return StatusCode::NOT_FOUND.into_response();
-    };
-    let identity = match resolve(&http, &headers) {
-        Ok(identity) => identity,
-        Err(status) => return status.into_response(),
-    };
-    let staging = match parse_in::<Staging>(&characters.content, &body) {
-        Ok(staging) => staging,
-        Err(rejection) => return rejection.into_response(),
-    };
-    let (answer, staged) = tokio::sync::oneshot::channel();
-    let asked = StageAsked {
-        account: identity.id,
-        staging,
-        answer,
-    };
-    if characters.stages.send(asked).is_err() {
-        return StatusCode::SERVICE_UNAVAILABLE.into_response();
-    }
-    match staged.await {
-        Ok(Ok(())) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Err(problem)) => (StatusCode::CONFLICT, problem).into_response(),
-        Err(_) => StatusCode::SERVICE_UNAVAILABLE.into_response(),
-    }
-}
-
-fn parse_in<T: DeserializeOwned>(content: &Content, body: &str) -> Result<T, (StatusCode, String)> {
-    let (parsed, scope) = with_content(ContentScope::of(content), || {
-        serde_json::from_str::<T>(body)
-    });
-    let parsed = parsed.map_err(|error| (StatusCode::BAD_REQUEST, error.to_string()))?;
-    match scope.leaves().iter().find_map(Leaf::reported) {
-        Some(problem) => Err((StatusCode::BAD_REQUEST, problem.to_string())),
-        None => Ok(parsed),
-    }
-}
-
-fn resolve(http: &Http, headers: &HeaderMap) -> Result<AccountIdentity, StatusCode> {
-    let authorization = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default();
-    let token = authorization
-        .strip_prefix("Bearer ")
-        .unwrap_or(authorization);
-    let claims = match &http.auth {
-        Auth::Oidc(verifier) => verifier
-            .lock()
-            .expect("verifier lock")
-            .verify::<TokenClaims>(token)
-            .ok(),
-        Auth::Fake => TokenClaims::read_unverified(token),
-    }
-    .filter(|claims| !claims.sub.is_empty())
-    .ok_or(StatusCode::UNAUTHORIZED)?;
-    Ok(AccountIdentity::of(&http.content, claims))
-}
-
 async fn health(State(http): State<Http>) -> Response {
-    let ready = match &http.auth {
-        Auth::Oidc(verifier) => verifier.lock().expect("verifier lock").ready(),
-        Auth::Fake => true,
-    };
-    if ready {
+    if http.auth.ready() {
         "ok".into_response()
     } else {
         (StatusCode::SERVICE_UNAVAILABLE, "auth keys unavailable").into_response()
     }
-}
-
-fn verifier(settings: oidc::TokenCheckSettings) -> Arc<Mutex<oidc::TokenVerifier>> {
-    let mut verifier = oidc::TokenVerifier::new(settings);
-    match verifier.warm() {
-        Ok(()) => println!("auth enabled, issuer {}", verifier.issuer()),
-        Err(error) => println!(
-            "auth enabled, issuer {} (jwks warm-up failed: {error})",
-            verifier.issuer()
-        ),
-    }
-    Arc::new(Mutex::new(verifier))
 }

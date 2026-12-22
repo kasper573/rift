@@ -304,6 +304,7 @@ pub struct AreaDef {
 impl ContentFile for AreaDef {
     const TABLE: &'static str = "area";
     const SHAPE: FileShape = FileShape::Bundle;
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<AreaDef, String> {
         let size = GroundSize {

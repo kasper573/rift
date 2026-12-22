@@ -4406,7 +4406,9 @@ dependencies = [
  "serde",
  "serde_json",
  "service",
+ "testkit",
  "tokio",
+ "tower",
 ]
 
 [[package]]

@@ -26,7 +26,8 @@ use engine::systems::item::{ItemDef, ItemKind, ItemModule, Wear};
 use engine::systems::memory::{MemoryDef, Resets};
 use engine::systems::notification::{NotificationDef, NotificationDefKind};
 use engine::systems::npc::NpcDef;
-use engine::systems::player::snapshot::{CharacterSnapshot, CharacterStart};
+use engine::systems::player::snapshot::CharacterStart;
+use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
 use testkit::{BODY, GEAR, Game, Map, path};
 
@@ -151,7 +152,7 @@ fn a_test_character_set_up_for_a_quest_moment_starts_beside_whom_it_is_with() {
         support::files(&mut editor);
 
         let character = editor
-            .read::<CharacterSnapshot>(&tester)
+            .read::<TestCharacterDef>(&tester)
             .expect("a project")
             .expect("the test character reads");
         let CharacterStart::At(start) = character.start else {
@@ -285,7 +286,7 @@ fn a_spreadsheet_names_each_row_by_its_file_and_a_cell_is_edited_from_the_keyboa
         "{drawn:?}"
     );
     let character = editor
-        .read::<CharacterSnapshot>(&juno)
+        .read::<TestCharacterDef>(&juno)
         .expect("a project")
         .expect("the test character reads");
     let reader = editor.reader().expect("a project");
@@ -446,7 +447,7 @@ fn a_cells_picker_makes_a_new_file_beside_the_row_and_names_it_in_the_cell() {
     }
 
     let character = editor
-        .read::<CharacterSnapshot>(&juno)
+        .read::<TestCharacterDef>(&juno)
         .expect("a project")
         .expect("the test character reads");
     let reader = editor.reader().expect("a project");

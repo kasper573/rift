@@ -252,8 +252,8 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, wide: bool
         let mut edit = ContentEdit::new(label);
         if table == ItemDef::TABLE
             && let Some(project) = editor.project.as_ref()
-            && let Ok(item) = reader.from_json::<ItemDef>(&value)
-            && make::usable_without_used(project, &reader, &item)
+            && let Ok(item) = reader.row_from_json::<ItemDef>(&value)
+            && make::usable_without_used(project, &reader, &item.own)
         {
             match with_used_script(&mut edit, project, key, &value) {
                 Ok(with) => value = with,

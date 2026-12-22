@@ -5,23 +5,21 @@ use super::ops::SceneOp;
 use crate::project::FileStamp;
 
 /// What a step of the history did to one scene: the changes that take it back while the step
-/// stands, or that make it again once it is undone, their ids among the paths of `scope`, which
-/// the files stood at as of `paths_revision`; and what the scene file held the same as before the
-/// step and after it.
+/// stands, or that make it again once it is undone, their ids among the files of `scope`; and what
+/// the scene file held the same as before the step and after it.
 #[derive(Clone)]
 pub struct SceneStep {
     pub bundle: String,
     pub ops: Vec<SceneOp>,
     pub scope: ContentScope,
-    pub paths_revision: u64,
     pub before: FileStamp,
     pub after: FileStamp,
 }
 
 impl SceneStep {
-    /// Whether `later` can join this step: its changes' ids among the same paths.
+    /// Whether `later` can join this step: its changes' ids among the same files.
     pub fn joins(&self, later: &SceneStep) -> bool {
-        self.bundle != later.bundle || self.paths_revision == later.paths_revision
+        self.bundle != later.bundle || self.scope.same_ids(&later.scope)
     }
 
     /// Takes a later step of the same scene into this one, as one step: undoing it takes the

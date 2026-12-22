@@ -27,7 +27,7 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::summon::{TurnsFriendly, TurnsHostile};
 use engine::systems::npc::{NpcDef, NpcModule};
 use engine::systems::player::CharacterDef;
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::card::{QuestCardLook, QuestMoment};
 use engine::systems::quest::{self, Parties, QuestDef};
 use engine::systems::skill::SkillDef;
@@ -113,7 +113,7 @@ pub(crate) fn preview_place(table: &str) -> Option<PreviewPlace> {
         | ClassDef::TABLE
         | ModelDef::TABLE
         | QuestDef::TABLE
-        | CharacterSnapshot::TABLE
+        | TestCharacterDef::TABLE
         | StatusEffectDef::TABLE
         | SkillDef::TABLE
         | ResourceDef::TABLE
@@ -154,7 +154,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     if table == QuestDef::TABLE {
         quest_parties_sections(editor, ui, key);
     }
-    if table == CharacterSnapshot::TABLE {
+    if table == TestCharacterDef::TABLE {
         character::preview_extras(editor, ui, key);
     }
     if matches!(
@@ -673,8 +673,8 @@ fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> O
                 plate: npc.nameplate().map(|_| PlateLabel::npc(&npc.name, hostile)),
             })
         }
-        CharacterSnapshot::TABLE => {
-            let snapshot = content.by_path::<CharacterSnapshot>(key)?.get(content);
+        TestCharacterDef::TABLE => {
+            let snapshot = content.by_path::<TestCharacterDef>(key)?.get(content);
             let model = ActorModel::loaded(content, snapshot.appearance.resolve(content).model)?;
             let equipped: &[ItemId] = if show_equipment {
                 &snapshot.equipped

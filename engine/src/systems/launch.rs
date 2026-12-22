@@ -18,8 +18,11 @@ use crate::core::time::{TimeCourse, UnixMillis, UtcHour};
 use crate::core::timeline::Timeline;
 use crate::core::units::{Bytes, HourOfDay, Seconds};
 use crate::systems::GameSettings;
-use crate::systems::area::Place;
+use crate::systems::area::{self, Place};
+use crate::systems::area_instance;
 use crate::systems::player::SpawnPolicy;
+use crate::systems::player::snapshot::{JoinAs, JoinOrigin, start_of};
+use crate::systems::player::test_character::TestCharacterDef;
 use crate::systems::staging::Staging;
 
 pub const BUILD_INFO_FLAG: &str = "--build-info";
@@ -144,9 +147,32 @@ pub struct ServerReady {
 /// account whose next sign-in plays the character.
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct TestCharacterRequest {
-    pub test_character: String,
+    pub test_character: TestCharacterDef,
+    /// Where it starts, in place of where its own start says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start: Option<Place>,
+}
+
+impl TestCharacterRequest {
+    /// What the account's next sign-in joins as. Refused, saying why, where the character breaks a
+    /// rule its file would be held to, or starts where nobody may.
+    pub fn staged(&self, content: &Content) -> Result<JoinAs, String> {
+        let snapshot = self.test_character.snapshot(content);
+        let start = self.start.unwrap_or_else(|| start_of(content, &snapshot));
+        let problems = self.test_character.problems(content, true).into_errors();
+        if let Some(first) = problems.into_iter().next() {
+            return Err(format!("{}: {}", first.pointer, first.problem));
+        }
+        area::check_place(content, start).map_err(|problem| format!("/start: {problem}"))?;
+        if let Some(problem) = area_instance::starts_inside(content, start) {
+            return Err(format!("/start: {problem}"));
+        }
+        Ok(JoinAs {
+            snapshot,
+            start,
+            origin: JoinOrigin::Staged,
+        })
+    }
 }
 
 #[derive(Serialize, Deserialize, Debug, PartialEq)]

@@ -3,7 +3,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use engine::core::content::{
-    Content, ContentFile, ContentId, FolderReader, ReadRow, SETTINGS_FILE, Unreadable,
+    AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, ReadRow, SETTINGS_FILE,
+    Unreadable,
 };
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
@@ -35,6 +36,19 @@ struct Typed {
 struct LoadedRows {
     files: ProjectFiles,
     content: Content,
+    /// Whether the ids its rows hold are those the reader reads files with.
+    same_ids: bool,
+}
+
+impl LoadedRows {
+    fn read_by(reader: &FolderReader, files: ProjectFiles, content: Content) -> LoadedRows {
+        let same_ids = ContentScope::of(&content).same_ids(reader.scope());
+        LoadedRows {
+            files,
+            content,
+            same_ids,
+        }
+    }
 }
 
 static READING: WorkKind = WorkKind::new("Reading files", WorkStep::Loading);
@@ -144,10 +158,8 @@ impl TypedFiles {
     /// from while those stand as they did.
     pub(super) fn loaded(&self, files: &ProjectFiles, content: Content) {
         let replaced = self.with(files, |typed| {
-            typed.loaded.replace(LoadedRows {
-                files: files.clone(),
-                content,
-            })
+            let loaded = LoadedRows::read_by(&typed.reader, files.clone(), content);
+            typed.loaded.replace(loaded)
         });
         super::drop_in_background(replaced);
     }
@@ -174,34 +186,43 @@ impl TypedFiles {
             Some(typed) if typed.files.revision() == files.revision() => at.insert(typed),
             mut last => {
                 let folder = Arc::new(files.clone());
-                let reread = last.as_mut().and_then(|last| {
-                    if last.files.paths_revision() == files.paths_revision() {
-                        let reader = last.reader.rereading(folder.clone());
-                        return Some((reader, std::mem::take(&mut last.read)));
+                let (reader, mut read) = match last.as_mut() {
+                    Some(last) => {
+                        let changed = files.changed_since(&last.files);
+                        let listed = if last.files.paths_revision() == files.paths_revision() {
+                            Some(last.reader.rereading(folder.clone(), &changed))
+                        } else {
+                            last.reader.relisting(folder.clone(), &changed)
+                        };
+                        let mut read = listed
+                            .as_ref()
+                            .filter(|reader| reader.scope().same_ids(last.reader.scope()))
+                            .map(|_| std::mem::take(&mut last.read))
+                            .unwrap_or_default();
+                        let reader =
+                            listed.unwrap_or_else(|| last.reader.listed_again(folder, &changed));
+                        // A bundle read before parts came or went read none of those it gained.
+                        read.retain(|(_, path), _| {
+                            !changed.iter().any(|file| {
+                                file.strip_prefix(path.as_str())
+                                    .is_some_and(|rest| rest.starts_with('/'))
+                            })
+                        });
+                        (reader, read)
                     }
-                    let changed = files.changed_since(&last.files);
-                    let reader = last.reader.relisting(folder.clone(), &changed)?;
-                    let mut read = std::mem::take(&mut last.read);
-                    // A bundle read before parts came or went read none of those it gained.
-                    read.retain(|(_, path), _| {
-                        !changed.iter().any(|file| {
-                            file.strip_prefix(path.as_str())
-                                .is_some_and(|rest| rest.starts_with('/'))
-                        })
-                    });
-                    Some((reader, read))
-                });
-                let (reader, mut read) = reread.unwrap_or_else(|| {
-                    (
+                    None => (
                         FolderReader::new(systems::making_registry(), folder),
                         HashMap::new(),
-                    )
-                });
+                    ),
+                };
                 let stale: Vec<Kept> = read
                     .extract_if(|_, kept| !kept.holds(files))
                     .map(|(_, kept)| kept)
                     .collect();
-                let loaded = last.as_mut().and_then(|last| last.loaded.take());
+                let loaded = last
+                    .as_mut()
+                    .and_then(|last| last.loaded.take())
+                    .map(|loaded| LoadedRows::read_by(&reader, loaded.files, loaded.content));
                 super::drop_in_background((last, stale));
                 at.insert(Typed {
                     files: files.clone(),
@@ -220,7 +241,7 @@ impl Typed {
     /// The read of the file at `path` as `row_type`, taken from the content loaded last where
     /// it holds one and its files stand as they did then.
     fn read_loaded(&self, files: &ProjectFiles, row_type: TypeId, path: &str) -> Option<Kept> {
-        let loaded = self.loaded.as_ref()?;
+        let loaded = self.loaded.as_ref().filter(|loaded| loaded.same_ids)?;
         let row = loaded.content.read_row(row_type, path)?;
         let from = stamps_of(files, path);
         (stamps_of(&loaded.files, path) == from).then_some(Kept {
@@ -245,10 +266,7 @@ impl IdPaths for FolderReader {
 
 impl IdPaths for Content {
     fn path_of<Row: ContentFile>(&self, id: ContentId<Row>) -> Option<&str> {
-        self.table::<Row>()
-            .paths()
-            .get(id.index())
-            .map(String::as_str)
+        self.table::<Row>().files().path(id.raw())
     }
 }
 

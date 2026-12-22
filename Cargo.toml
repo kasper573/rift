@@ -72,6 +72,7 @@ icu_collator = "2"
 icu_locale_core = "2"
 nucleo-matcher = "0.3"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.7", features = ["normalize-path"] }
 ureq = { version = "3", default-features = false }
 serde_urlencoded = "0.7"

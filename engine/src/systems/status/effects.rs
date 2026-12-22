@@ -321,7 +321,7 @@ pub fn blow_condition<'c>(
     }
     let test = cx.reading_event(BLOW_FIELDS, |cx| cx.expr(when, ValueType::Boolean))?;
     let mut stated = blake3::Hasher::new();
-    stated.update(cx.label().as_bytes());
+    stated.update(cx.identity().as_bytes());
     stated.update(&[0]);
     stated.update(cx.node().unwrap_or_default().as_bytes());
     let mut id = [0; 8];

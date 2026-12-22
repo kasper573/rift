@@ -68,6 +68,7 @@ impl ModelPartDef {
 
 impl ContentFile for ModelPartDef {
     const TABLE: &'static str = "model_part";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<ModelPartDef, String> {
         Ok(ModelPartDef {

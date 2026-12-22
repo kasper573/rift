@@ -198,6 +198,7 @@ pub enum RecipeBookModule {
 
 impl ContentFile for RecipeBookDef {
     const TABLE: &'static str = "recipe_book";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<RecipeBookDef, String> {
         Ok(RecipeBookDef {

@@ -74,7 +74,7 @@ impl Society {
     /// Every kind of record a server keeps, each as the server reads it in the game `content`
     /// is: a saved character as a sign-in reads it, and the rest as `read` reads them.
     pub fn record_kinds(content: &Content) -> Vec<PushedKind> {
-        let scope = ContentScope::of(content);
+        let scope = ContentScope::saves(content);
         let aside = scope.clone().setting_aside();
         vec![
             PushedKind::of::<SavedCharacter>(aside.clone()),
@@ -97,7 +97,7 @@ impl Society {
         content: &Content,
         sources: Vec<SocialRequestSource>,
     ) -> Result<Society, RecordStoreProblem> {
-        let scope = &ContentScope::of(content);
+        let scope = &ContentScope::saves(content);
         let reads = match content.built::<GameSettings>().mail {
             Some(_) => InboxReads::from(
                 store.clone(),

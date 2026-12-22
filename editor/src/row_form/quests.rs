@@ -5,7 +5,7 @@ use engine::core::script::node::Node;
 use engine::systems::area::AreaModule;
 use engine::systems::area::AreaModuleKind;
 use engine::systems::area::scene::SCENE_FILE;
-use engine::systems::player::snapshot::CharacterSnapshot;
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::QuestDef;
 use engine::systems::quest::effects::{AcceptQuest, OfferQuest, TurnIn};
 use ui::egui;
@@ -117,7 +117,7 @@ fn quest_parties(editor: &Editor, quest: &str) -> (Vec<Party>, Vec<Party>) {
                 let Some((table, key)) = content_of(&usage.file) else {
                     continue;
                 };
-                if table == ScriptDef::TABLE || table == CharacterSnapshot::TABLE {
+                if table == ScriptDef::TABLE || table == TestCharacterDef::TABLE {
                     continue;
                 }
                 let object = usage

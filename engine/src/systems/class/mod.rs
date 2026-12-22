@@ -102,6 +102,7 @@ impl ClassDef {
 
 impl ContentFile for ClassDef {
     const TABLE: &'static str = "class";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<ClassDef, String> {
         let first = ClassLevel {

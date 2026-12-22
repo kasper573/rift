@@ -109,6 +109,7 @@ pub type TerminalCommandId = ContentId<TerminalCommandDef>;
 
 impl ContentFile for TerminalCommandDef {
     const TABLE: &'static str = "command";
+    const SAVED: bool = true;
 
     fn fresh(near: &Nearby) -> Result<TerminalCommandDef, String> {
         let script = near.file_where("a script run by commands", |script: &ScriptDef| {

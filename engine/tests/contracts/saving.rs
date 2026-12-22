@@ -10,14 +10,15 @@ use engine::systems::account::{AccountId, AccountIdentity};
 use engine::systems::actor::plate;
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
-use engine::systems::class::NodeKey;
+use engine::systems::class::{ClassDef, NodeKey};
 use engine::systems::combat::Blow;
 use engine::systems::history::{History, HistoryNews};
 use engine::systems::item::{Inventory, ItemDef, ItemStack};
 use engine::systems::movement::{self, Position};
 use engine::systems::player::characters::SavedAs;
 use engine::systems::player::snapshot::{
-    CharacterSnapshot, CharacterStart, JoinAs, JoinOrigin, QuestState, SnapshotQuest, SnapshotSkill,
+    CharacterSnapshot, CharacterStart, HeardLine, JoinAs, JoinOrigin, QuestState, SnapshotCooldown,
+    SnapshotQuest, SnapshotSkill,
 };
 use engine::systems::player::{
     self, Away, CharacterState, ClientId, Departures, Players, SpawnPoint, SpawnPolicy, SpawnRules,
@@ -27,7 +28,7 @@ use engine::systems::quest::QuestDef;
 use engine::systems::save::load::{self, LoadedCharacter};
 use engine::systems::save::notice::{self, ChangeLine, GameChanged, Returned, SavingNews};
 use engine::systems::save::{self, GameChange, SavedCharacter, ServerSaving};
-use engine::systems::skill::{self, Rank};
+use engine::systems::skill::{self, Rank, SkillDef};
 use engine::systems::society::{Account, Society};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::worlds::{self, AboveWorlds};
@@ -240,7 +241,7 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
         },
         told: Vec::new(),
     };
-    let saved = RecordRow::of(&wren, &ContentScope::of(&before)).body;
+    let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
 
     let walled = Map::of(&[
         ".........",
@@ -346,7 +347,7 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
     assert!(skill::known(&woods.world, back).is_empty());
 
     let again = SavedCharacter::of_live(&woods.world, back).expect("her own character");
-    let saved = RecordRow::of(&again, &ContentScope::of(&changed)).body;
+    let saved = RecordRow::of(&again, &ContentScope::saves(&changed)).body;
     let reread = load::load(&changed, &saved).expect("she still loads");
     assert_eq!(
         reread.changes,
@@ -384,6 +385,124 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
         moved.start,
         without_forest.built::<GameSettings>().initial_spawn,
         "a character whose area is gone starts where the game does"
+    );
+}
+
+#[test]
+fn ranks_are_handed_back_where_the_game_now_asks_more_for_what_they_stand_on() {
+    let before = game(None).load();
+    let learned = SnapshotSkill {
+        node: NodeKey("guard".to_owned()),
+        rank: Rank::FIRST,
+    };
+    let wren = SavedCharacter {
+        id: testkit::saved_as().id,
+        place: testkit::saved_as().place,
+        account: AccountId("wren".to_owned()),
+        saved_at: UnixMillis(1_000_000_000),
+        character: CharacterSnapshot {
+            skills: vec![learned.clone()],
+            ..CharacterSnapshot::of_def(&before, "Wren", player::def(&before))
+        },
+        told: Vec::new(),
+    };
+    let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
+    for (cost, kept) in [(2, true), (3, false)] {
+        let after = game(None)
+            .edit("skill", "guard", |guard| {
+                guard["name"] = json!("Bulwark");
+                guard["levels"] = json!([{ "cost": cost }]);
+            })
+            .rename("skill", "guard", "bulwark")
+            .load();
+        let loaded = load::load(&after, &saved).expect("she still loads");
+        let skills = &loaded.saved.character.skills;
+        let changes = &loaded.changes;
+        if kept {
+            assert_eq!((skills, changes), (&vec![learned.clone()], &Vec::new()));
+        } else {
+            let back = GameChange::SkillsReset {
+                class: "Hero".to_owned(),
+                points: 2,
+            };
+            assert_eq!((skills, changes), (&Vec::new(), &vec![back]));
+        }
+    }
+}
+
+#[test]
+fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_those_were() {
+    let open = || game(Some(&Map::open(9, 9)));
+    let before = open().load();
+    let token = ItemStack::new(id::<ItemDef>(&before, "token"), 3);
+    let guard = id::<SkillDef>(&before, "guard");
+    let forest = id::<AreaDef>(&before, "forest");
+    let wren = SavedCharacter {
+        id: testkit::saved_as().id,
+        place: testkit::saved_as().place,
+        account: AccountId("wren".to_owned()),
+        saved_at: UnixMillis(1_000_000_000),
+        character: CharacterSnapshot {
+            skills: vec![SnapshotSkill {
+                node: NodeKey("guard".to_owned()),
+                rank: Rank::FIRST,
+            }],
+            bag: saved_bag(&[token]),
+            quests: vec![SnapshotQuest {
+                progress: vec![0],
+                ..SnapshotQuest::of(id::<QuestDef>(&before, "errand"), QuestState::Active)
+            }]
+            .into(),
+            known_areas: vec![forest].into(),
+            lines_heard: vec![HeardLine {
+                script: testkit::path("script", "mends"),
+                node: "mend".to_owned(),
+            }],
+            cooldowns: vec![SnapshotCooldown {
+                skill: guard,
+                left: Seconds(60.0),
+            }]
+            .into(),
+            start: CharacterStart::At(Place::ground(forest, Pos::new(6.0, 4.0))),
+            ..CharacterSnapshot::of_def(&before, "Wren", player::def(&before))
+        },
+        told: Vec::new(),
+    };
+    let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
+
+    let after = open()
+        .rename("item", "token", "coin")
+        .rename("quest", "errand", "chore")
+        .rename("area", "forest", "woods")
+        .rename("class", "hero", "knight")
+        .rename("skill", "guard", "parry")
+        .rename("script", "mends", "heals")
+        .item(
+            "token",
+            json!({ "id": "token.item.json#2", "kind": { "type": "resource" } }),
+        )
+        .load();
+    let loaded = load::load(&after, &saved).expect("she still loads");
+    assert_eq!(loaded.changes, [], "the game lost nothing of hers");
+    let character = &loaded.saved.character;
+    assert_eq!(character.class, id::<ClassDef>(&after, "knight"));
+    assert_eq!(loaded.start.area, id::<AreaDef>(&after, "woods"));
+    let carried: Vec<&str> = character
+        .bag
+        .iter()
+        .map(|entry| entry.item.path(&after))
+        .collect();
+    assert_eq!(carried, ["coin.item.json"], "not the new token");
+    let cooling: Vec<&str> = character
+        .cooldowns
+        .iter()
+        .map(|cooling| cooling.skill.path(&after))
+        .collect();
+    assert_eq!(cooling, ["parry.skill.json"]);
+    assert_eq!(
+        RecordRow::of(&loaded.saved, &ContentScope::saves(&after)).body,
+        saved,
+        "and her record is the one she was saved as"
     );
 }
 

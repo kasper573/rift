@@ -542,7 +542,9 @@ A game is a folder of folders, arranged however the game likes, in which each fi
 by its name: `fire_priestess.npc.json` is an npc, and the folder `emberfall_shrine.area/` is an area
 whose scene and grids are its parts. The game's settings are `fixtures/game.config.json`, and the content
 the engine itself asks for has fixed places under `fixtures/`; everything else is found by its path,
-so folders only organize. The server loads the folder at start and serves it; clients sync it and keep
+so folders only organize. What players keep names a file by the path it was made at, which the file
+states as its `id` once it is anywhere else: the editor writes it as it moves or renames a file, so
+what a player holds of it stays theirs, and no two files go by one. The server loads the folder at start and serves it; clients sync it and keep
 it on the device; the same binaries run any folder that fits their build.
 
 The editor edits the folder in place, with undo across every file, and plays it through the two game
@@ -624,9 +626,9 @@ The runtimes know no infrastructure, only protocols:
   own: a frame's snapshot (its input, interface, panels, stage and selection), the rows its trees
   drew, and its frames. `rift schema probe` prints the protocol's schema. An id a snapshot gives
   someone or something in the world is the server's, so it means the same to every client.
-- **Test routes.** A game server with `TEST_CHARACTERS` set hands the game's test characters out
-  over HTTP, to whoever drives it: `/test/character` makes the asking account's next sign-in play
-  one, and `/test/stage` has the character that account plays walk, fight, move, mount or dismount, and
+- **Test routes.** A game server with `TEST_CHARACTERS` set hands test characters out over
+  HTTP, to whoever drives it: `/test/character` makes the asking account's next sign-in play the one
+  the request holds, written and checked as a test character's file is, and `/test/stage` has the character that account plays walk, fight, move, mount or dismount, and
   sets the day and the weather.
   `rift schema server` prints their schema.
 
