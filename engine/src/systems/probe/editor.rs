@@ -108,8 +108,6 @@ pub struct EditorSnapshot {
     /// How many edits undo and redo would step through.
     pub undoable: usize,
     pub redoable: usize,
-    /// How many files hold edits not yet saved.
-    pub unsaved: usize,
     /// What the editor holds on the GPU, in buffers and textures.
     pub gpu_memory: Bytes,
 }
@@ -187,7 +185,11 @@ pub struct EditorTopBar {
 #[serde(rename_all = "snake_case")]
 pub enum EditorSaved {
     #[default]
+    /// Everything done to the game is on disk.
     Saved,
+    /// It is being checked or written.
+    Saving,
+    /// It can't be written; the line says why.
     NotSaved,
     /// Another editor holds the game, so nothing is written to it.
     ReadOnly,

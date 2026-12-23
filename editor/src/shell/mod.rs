@@ -24,8 +24,10 @@ use crate::app::Editor;
 use crate::icons::IconTone;
 use crate::keymap::EditorKey;
 use crate::lists;
-use crate::modal::{CloseDialog, CloseThen, ModalDialog};
+use crate::messages::MessageAction;
+use crate::modal::CloseThen;
 use crate::play;
+use crate::project::Project;
 use crate::shown::{self, ShownLine, ShownTab};
 use crate::tabs::{EditorPage, TabsClosed, page_in_front};
 use crate::user::PanelWidth;
@@ -88,16 +90,6 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     if let Some(text) = editor.copied.take() {
         ctx.copy_text(text);
     }
-    if ctx.input(|i| i.viewport().close_requested()) && !editor.quit {
-        if editor.busy.is_busy() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            return;
-        }
-        if editor.has_unsaved() {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-        }
-        request_close(editor, CloseThen::Quit);
-    }
 }
 
 /// Draws the window at the size of text the designer chose, and still where they want no motion.
@@ -142,7 +134,6 @@ pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
     }
     let pressed = ctx.input_mut(|i| {
         [
-            EditorKey::Save,
             EditorKey::Search,
             EditorKey::New,
             EditorKey::NextTab,
@@ -165,7 +156,6 @@ pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
     }
     for key in pressed {
         match key {
-            EditorKey::Save => editor.save(),
             EditorKey::Search if editor.project.is_some() => editor.search.reach(),
             EditorKey::New => lists::new_in_open_list(editor),
             EditorKey::NextTab => editor.next_tab(),
@@ -209,14 +199,25 @@ fn walk_regions(editor: &Editor, ctx: &Context) {
     ctx.memory_mut(|memory| memory.request_focus(reached));
 }
 
+/// Closes the open game and goes on to `then` once everything done to it is on disk. What can't
+/// be written keeps it open, the line saying so.
 pub(crate) fn request_close(editor: &mut Editor, then: CloseThen) {
-    if editor.has_unsaved() {
-        editor
-            .dialogs
-            .push(ModalDialog::Close(CloseDialog { then }));
-    } else {
-        finish_close(editor, then);
-    }
+    editor.when_written("Closing the game", move |editor| {
+        let refusal = editor.project.as_ref().and_then(Project::unwritten);
+        let Some(refusal) = refusal else {
+            finish_close(editor, then);
+            return;
+        };
+        editor.closing = Some(then);
+        editor.tell_with(
+            format!(
+                "Not closed, since {} can't be written: {}",
+                refusal.file, refusal.reason
+            ),
+            true,
+            vec![MessageAction::CloseAnyway],
+        );
+    });
 }
 
 pub(crate) fn finish_close(editor: &mut Editor, then: CloseThen) {
@@ -331,7 +332,7 @@ const PANEL_WIDTHS: std::ops::RangeInclusive<f32> = 200.0..=640.0;
 fn list_panel(editor: &mut Editor, root: &mut egui::Ui) {
     let shown = egui::Panel::left("list")
         .resizable(true)
-        .default_size(editor.settings.list_panel_width.0)
+        .default_size(panel_width(editor).0)
         .size_range(PANEL_WIDTHS)
         .show_separator_line(false)
         .frame(egui::Frame::NONE)
@@ -340,14 +341,19 @@ fn list_panel(editor: &mut Editor, root: &mut egui::Ui) {
     panel::divide(root, rect, panel::Edge::Right);
     let width = PanelWidth(rect.width().round());
     let settled = root.input(|i| !i.pointer.any_down());
-    if settled && editor.settings.list_panel_width != width {
-        editor.settings.list_panel_width = width;
-        editor.save_settings();
+    if settled && panel_width(editor) != width {
+        editor.remember(|game| game.panel_width = width);
     }
 }
 
+fn panel_width(editor: &Editor) -> PanelWidth {
+    editor
+        .remembered()
+        .map_or_else(PanelWidth::default, |game| game.panel_width)
+}
+
 fn list_over(editor: &mut Editor, ctx: &Context, page: Rect) {
-    let width = editor.settings.list_panel_width.0.min(page.width() - 24.0);
+    let width = panel_width(editor).0.min(page.width() - 24.0);
     let room = Rect::from_min_size(page.min, egui::vec2(width, page.height()));
     let shown = egui::Area::new(Id::new("list over page"))
         .order(egui::Order::Middle)
@@ -393,16 +399,10 @@ fn tabs(editor: &mut Editor, ui: &mut egui::Ui) {
         .iter()
         .map(|page| {
             let icon = page.icon();
-            let unsaved = editor
-                .project
-                .as_ref()
-                .zip(page.file())
-                .is_some_and(|(project, file)| project.holds_unsaved(&file));
             tab_strip::StripTab {
                 icon: icon.icon,
                 icon_color: icon.color(IconTone::Normal),
                 title: editor.page_title(page),
-                pending: unsaved.then(|| "Not saved".to_owned()),
             }
         })
         .collect();

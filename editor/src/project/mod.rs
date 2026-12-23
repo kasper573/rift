@@ -6,11 +6,14 @@ pub mod journal;
 pub mod lock;
 pub mod save;
 mod scene_files;
+mod step_words;
 mod typed;
 pub mod watch;
 
-use self::history::LaterEdit;
-pub use files::{FileBytes, FileChange, FileStamp, OnDisk, ProjectFiles, hash, json_bytes};
+use self::history::{FileAfter, HeldAfter, LaterEdit, StepVersion};
+pub use files::{
+    FileBytes, FileChange, FileStamp, LaterHash, OnDisk, ProjectFiles, hash, json_bytes,
+};
 pub use gltfs::GltfCache;
 pub use history::{EditHistory, EditStep, RowSelection};
 pub use scene_files::SceneChange;
@@ -21,7 +24,7 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, TryRecvError};
-use std::sync::{Arc, LazyLock, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime};
 
 use engine::core::content::ErrorPlace::WholeFile;
@@ -40,21 +43,22 @@ use engine::core::text::LineText;
 use engine::core::timeline;
 use engine::core::vfx::CompiledVfxShaders;
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::{self, AreaDef, AreaId, TimeOfDayName};
 use engine::systems::class::ClassId;
 use engine::systems::memory::MemoryId;
 use engine::systems::mention::Mention;
+use engine::systems::probe::EditorSaved;
 use engine::systems::requirement::{self, ConditionNames};
 use engine::systems::status::{StatusEffectId, StatusTypeId};
 use engine::systems::{self, GameSettings, messages};
 
 use self::files::{Vouched, content_holding, content_of};
-use self::journal::RecoveryJournalFile;
+use self::journal::{HistoryKeeper, HistoryRead};
+use self::save::{HistoryKept, WriteRefusal, Writing, WritingDone};
 use self::watch::FolderChange;
 use crate::busy::Progress;
 use crate::doc::SceneChanges;
-use crate::doc::history::SceneStep;
+use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::apply_all;
 use crate::inbox::ChannelInbox;
 use crate::schema::SchemaShapes;
@@ -366,7 +370,7 @@ impl AppliedStep {
                 selection: step.selection.clone(),
                 camera: step.camera.clone(),
             },
-            label: step.label.clone(),
+            label: step.words.clone(),
         }
     }
 }
@@ -376,7 +380,6 @@ pub struct Project {
     /// Where the work on the game off the frame is counted.
     pub work: Work,
     pub files: ProjectFiles,
-    unsaved: Mutex<Option<UnsavedFiles>>,
     pub content: Option<Content>,
     pub report: Option<Arc<LoadReport>>,
     /// What is wrong with the game as the last load that held it to every rule found it,
@@ -410,13 +413,33 @@ pub struct Project {
     /// The revision of the files whose load to be worked on is being held to every rule, while
     /// it is.
     verifying: Option<u64>,
+    /// The files being written to disk, off the frame.
+    writing: Option<ChannelInbox<WritingDone>>,
+    /// Why the last write failed, until one goes through.
+    not_written: Option<NotWritten>,
+    /// The files found changed on disk as they were to be written, until they are read again.
+    moved_on: BTreeSet<String>,
+    /// Whether the disk is being read, so what is on it must stay as it is read.
+    reading_disk: bool,
+    /// What keeps the history on disk, where this editor is the one that may.
+    keeper: Option<Arc<Mutex<HistoryKeeper>>>,
+    /// Which change of the history the history file holds.
+    history_kept: u64,
 }
 
 // An edit is adopted at once and its content loaded on a thread, so the interface never waits on
 // a load. An edit to a folder that loaded is checked up front only in the files it touches; the
 // load then vouches for the rules across files, and an edit it finds problems in is taken back.
 // Files that don't load for anything else, such as a change on disk, are kept as they are, with
-// the load's report beside the last content that did load.
+// the load's report beside the last content that did load. The files are written to disk only once
+// a load has vouched for the edits in them, so an edit taken back was never on disk.
+
+/// A write that failed, and when it is tried again: soon, or as soon as the files change.
+struct NotWritten {
+    refusal: WriteRefusal,
+    at: Instant,
+    files: u64,
+}
 
 /// The edits made since the folder last loaded, vouched for together by the next load so the
 /// editor never waits on one: the first edit's label, how many came after it, and the files and
@@ -482,7 +505,7 @@ impl Project {
         if !root.join(SETTINGS_FILE).is_file() {
             return Err(format!("No {SETTINGS_FILE} in this folder"));
         }
-        // Every form drawn of the folder reads the shapes, and its journal names the content's
+        // Every form drawn of the folder reads the shapes, and playing it asks for the content's
         // version: worked out beside the load, each on a thread of its own, so that no frame
         // waits on them and the load keeps its workers.
         let shapes_made = work.thread(&READYING_FORMS, move || {
@@ -520,7 +543,6 @@ impl Project {
             loading: None,
             stale: false,
             files,
-            unsaved: Mutex::new(None),
             content: None,
             report: None,
             flaws: Arc::default(),
@@ -542,6 +564,12 @@ impl Project {
             checked: None,
             refused: None,
             verifying: None,
+            writing: None,
+            not_written: None,
+            moved_on: BTreeSet::new(),
+            reading_disk: false,
+            keeper: None,
+            history_kept: 0,
         };
         project.open_load();
         Ok(project)
@@ -705,10 +733,18 @@ impl Project {
             .map_or_else(Vec::new, |loaded| self.files.changed_since(loaded))
     }
 
+    /// Takes in a load that finished, saying whether one did, and the files that were written, and
+    /// has those written that the loads vouch for and disk doesn't hold yet.
+    pub fn poll(&mut self) -> bool {
+        let loaded = self.poll_load();
+        self.poll_writing();
+        loaded
+    }
+
     /// Takes in a load that finished, saying whether one did. Content that loaded is swapped in;
     /// a report on files that did not is kept, unless newer files are already waiting to be
     /// loaded, which then get their own say.
-    pub fn poll(&mut self) -> bool {
+    fn poll_load(&mut self) -> bool {
         let Some(loading) = self.loading.as_ref() else {
             return false;
         };
@@ -725,7 +761,7 @@ impl Project {
         true
     }
 
-    /// Waits out every pending load, so what is saved or asked of the content is what loaded.
+    /// Waits out every pending load, so what is asked of the content is what loaded.
     pub fn settle(&mut self) {
         while self.loading.is_some() {
             let outcome = self.loading.take().and_then(|loading| loading.recv());
@@ -895,6 +931,22 @@ impl Project {
         for scene in &scenes {
             self.check_scene(scene)?;
         }
+        let written = changes.iter().map(|change| change.file.clone());
+        let scene_files = scenes.iter().map(|scene| scene_file(&scene.bundle));
+        for file in written.chain(scene_files) {
+            if save::leads_outside(&self.root, &file) {
+                return Err(Box::new(EditRefusal {
+                    problem: ContentProblem::new(
+                        "leads out of the game",
+                        &file,
+                        "a file in the game's own folder",
+                    ),
+                    file,
+                    pointer: String::new(),
+                    errors: 1,
+                }));
+            }
+        }
         self.identify_made(&mut changes);
         let filled = self.filled_folders(&changes);
         changes.extend(filled.into_iter().map(|entry| FileChange {
@@ -926,14 +978,7 @@ impl Project {
         };
         let mut next = self.files.with(&changes);
         for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-            scene_files::put_scene(
-                &mut next,
-                &scene.bundle,
-                &scene.scene,
-                &scene.scope,
-                None,
-                Some(scene.changes.redo.clone()),
-            );
+            scene_files::put_scene(&mut next, &scene.bundle, &scene.scene, &scene.scope, None);
         }
         Ok(Some(PreparedEdit {
             label,
@@ -1059,12 +1104,18 @@ impl Project {
             .filter(|scene| !scene.changes.is_empty())
             .map(|scene| {
                 let file = scene_file(&scene.bundle);
+                let written_alike = self.files.writes_alike(&file);
                 SceneStep {
                     bundle: scene.bundle.clone(),
-                    ops: scene.changes.undo.clone(),
-                    before: self.files.same_as(&file).unwrap_or_default(),
-                    after: next.same_as(&file).unwrap_or_default(),
-                    scope: scene.scope.clone(),
+                    ops: SceneOps::Held {
+                        ops: scene.changes.undo.clone(),
+                        scope: scene.scope.clone(),
+                    },
+                    before: self.files.same_as(&file),
+                    after: next.same_as(&file),
+                    before_hash: self.files.later_hash(&file),
+                    after_hash: next.later_hash(&file),
+                    original: self.files.get(&file).filter(|_| !written_alike),
                 }
             })
             .collect();
@@ -1086,39 +1137,68 @@ impl Project {
         let merged = amended || (merge && self.history.merge_into_last(&label, later()));
         if !merged {
             self.history.push(EditStep {
+                words: String::new(),
                 label,
                 before,
-                after: changes,
+                after: changes.into_iter().map(FileAfter::of).collect(),
                 scenes: scene_steps,
                 selection: viewpoint.selection,
                 camera: viewpoint.camera,
                 at: SystemTime::now(),
+                version: StepVersion::new(),
             });
+        }
+        if let Some(step) = self.history.undo_step() {
+            let words = step_words::of(self, step);
+            self.history.told(words);
         }
         Ok(())
     }
 
+    /// Takes the last step that stands back. A step that can't be taken back any more, its scene
+    /// or its place not what they were, is let go of, and those before it with it.
     pub fn undo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.undo_step()?.clone();
         let applied = AppliedStep::of(&step);
-        let changes = step.before.clone();
-        self.revisit(&changes, &mut step.scenes, |scene| scene.before)?;
-        if let Some(stood) = self.history.undo_step() {
-            *stood = step;
+        for after in &mut step.after {
+            if let HeldAfter::Hash(_) = after.held {
+                after.held = HeldAfter::Bytes(self.files.get(&after.file));
+            }
         }
-        self.history.undone();
+        let changes = step.before.clone();
+        if self
+            .revisit(&changes, &mut step.scenes, StepSide::Before)
+            .is_none()
+        {
+            self.history.forget_standing();
+            return None;
+        }
+        self.history.undone(step);
         Some(applied)
     }
 
     pub(crate) fn redo(&mut self) -> Option<AppliedStep> {
         let mut step = self.history.redo_step()?.clone();
         let applied = AppliedStep::of(&step);
-        let changes = step.after.clone();
-        self.revisit(&changes, &mut step.scenes, |scene| scene.after)?;
-        if let Some(undone) = self.history.redo_step() {
-            *undone = step;
+        let changes: Vec<FileChange> = step
+            .after
+            .iter()
+            .filter_map(|after| match &after.held {
+                HeldAfter::Bytes(bytes) => Some(FileChange {
+                    file: after.file.clone(),
+                    bytes: bytes.clone(),
+                }),
+                HeldAfter::Hash(_) => None,
+            })
+            .collect();
+        if self
+            .revisit(&changes, &mut step.scenes, StepSide::After)
+            .is_none()
+        {
+            self.history.forget_undone();
+            return None;
         }
-        self.history.redone();
+        self.history.redone(step);
         Some(applied)
     }
 
@@ -1139,42 +1219,65 @@ impl Project {
         last
     }
 
-    /// Brings the files to the other side of a step: `changes` written, and each scene of
-    /// `scenes` changed by its changes, which then hold those that take this back; each scene
-    /// file the same as `side` tells. Nothing changes when a scene's changes can't be made.
+    /// Brings the files to `side` of a step: `changes` written, and each scene of `scenes` changed
+    /// by its changes, which then hold those that take this back. Nothing changes when a scene's
+    /// changes can't be made, or a file would be written outside the game's folder.
     fn revisit(
         &mut self,
         changes: &[FileChange],
         scenes: &mut [SceneStep],
-        side: impl Fn(&SceneStep) -> FileStamp,
+        side: StepSide,
     ) -> Option<()> {
+        let files = changes.iter().map(|change| change.file.clone());
+        let scene_files = scenes.iter().map(|scene| scene_file(&scene.bundle));
+        if files
+            .chain(scene_files)
+            .any(|file| save::leads_outside(&self.root, &file))
+        {
+            return None;
+        }
         let mut next = self.files.with(changes);
         let reader = self.reader();
         let mut made = Vec::new();
         for scene in scenes.iter_mut() {
             let read = crate::views::area::nodes::bundle_in(self, &scene.bundle)?;
-            let ops = if scene.scope.same_ids(reader.scope()) {
-                scene.ops.clone()
-            } else {
-                scene_files::rescoped_ops(
-                    &scene.ops,
-                    &scene.scope,
-                    reader.scope(),
-                    read.variables(),
-                )?
+            let ops = match &scene.ops {
+                SceneOps::Held { ops, scope } if scope.same_ids(reader.scope()) => ops.clone(),
+                SceneOps::Held { ops, scope } => {
+                    scene_files::rescoped_ops(ops, scope, reader.scope(), read.variables())?
+                }
+                SceneOps::Kept(ops) => {
+                    scene_files::ops_journaled(ops, reader.scope(), read.variables())?
+                }
             };
             let mut nodes = read.nodes().to_vec();
-            let back = apply_all(&mut nodes, ops.clone()).ok()?;
+            let back = apply_all(&mut nodes, ops).ok()?;
             let changed = read.with_nodes(nodes);
-            let same_as = side(scene);
-            scene_files::put_scene(
-                &mut next,
-                &scene.bundle,
-                &changed,
-                reader.scope(),
-                Some(same_as),
-                Some(ops),
-            );
+            let file = scene_file(&scene.bundle);
+            let stood = self.files.same_as(&file);
+            let same_as = match side {
+                StepSide::Before => scene.before,
+                StepSide::After => scene.after,
+            };
+            match &scene.original {
+                Some(original) if side == StepSide::Before => {
+                    next.restore(file.clone(), original.clone(), same_as);
+                }
+                _ => {
+                    scene_files::put_scene(
+                        &mut next,
+                        &scene.bundle,
+                        &changed,
+                        reader.scope(),
+                        same_as,
+                    );
+                }
+            }
+            let stands = next.same_as(&file);
+            (scene.before, scene.after) = match side {
+                StepSide::Before => (stands, stood),
+                StepSide::After => (stood, stands),
+            };
             made.push((scene, back, changed));
         }
         let editor_only = changes.is_empty()
@@ -1183,8 +1286,10 @@ impl Project {
                 .all(|(_, back, _)| crate::doc::ops::editor_only(back));
         let mut kept = Vec::new();
         for (scene, back, changed) in made {
-            scene.ops = back;
-            scene.scope = reader.scope().clone();
+            scene.ops = SceneOps::Held {
+                ops: back,
+                scope: reader.scope().clone(),
+            };
             kept.push(SceneChange {
                 bundle: scene.bundle.clone(),
                 scene: changed,
@@ -1278,83 +1383,194 @@ impl Project {
         }
     }
 
-    /// Every file and kept folder that differs from disk, by path.
-    pub fn unsaved(&self) -> Arc<[String]> {
-        let mut known = self.unsaved.lock().unwrap_or_else(PoisonError::into_inner);
-        let revision = (self.files.revision(), self.files.disk_revision());
-        if let Some(known) = &*known
-            && known.revision == revision
-        {
-            return known.paths.clone();
+    /// Takes up the history `read` from disk, and keeps it there from here on. Answers the file it
+    /// was to be read from where that holds no history, to be set aside.
+    pub fn take_history(&mut self, read: HistoryRead) -> Option<PathBuf> {
+        let HistoryRead {
+            steps,
+            keeper,
+            broken,
+        } = read;
+        let aside = broken.then(|| keeper.file().to_path_buf());
+        self.history = EditHistory::of(steps);
+        self.history_kept = self.history.revision();
+        self.keeper = Some(Arc::new(Mutex::new(keeper)));
+        aside
+    }
+
+    /// Whether every edit is on disk.
+    pub fn saved(&self) -> EditorSaved {
+        if self.read_only.is_some() {
+            EditorSaved::ReadOnly
+        } else if self.not_written.is_some() {
+            EditorSaved::NotSaved
+        } else if self.unverified.is_some() || self.writing.is_some() || self.to_write() {
+            EditorSaved::Saving
+        } else {
+            EditorSaved::Saved
         }
-        let unsaved: Arc<[String]> = self.files.unsaved().into();
-        *known = Some(UnsavedFiles {
-            revision,
-            paths: unsaved.clone(),
+    }
+
+    /// Why the edits are not on disk, while a write fails.
+    pub fn not_written(&self) -> Option<&WriteRefusal> {
+        self.not_written.as_ref().map(|failed| &failed.refusal)
+    }
+
+    /// Why something done to the game is not on disk, where it can't be for now.
+    pub fn unwritten(&self) -> Option<WriteRefusal> {
+        let moved_on = self.moved_on.first().map(|file| WriteRefusal {
+            file: file.clone(),
+            reason: "another program changed it".to_owned(),
         });
-        unsaved
+        self.not_written().cloned().or(moved_on)
     }
 
-    /// Whether the file at `path`, or any part of the bundle there, differs from disk.
-    pub(crate) fn holds_unsaved(&self, path: &str) -> bool {
-        let unsaved = self.unsaved();
-        let parts = files::folder_entry(path);
-        let first_part = unsaved.partition_point(|file| *file < parts);
-        unsaved
-            .binary_search_by(|file| file.as_str().cmp(path))
-            .is_ok()
-            || unsaved
-                .get(first_part)
-                .is_some_and(|file| file.starts_with(&parts))
+    /// Whether the disk holds everything done to the game, or can't for now.
+    pub(crate) fn written_out(&self) -> bool {
+        let writing = self.saved() == EditorSaved::Saving;
+        !self.loading() && !self.writing() && (!writing || self.unwritten().is_some())
     }
 
-    /// The hash of the file at `path` as it stands on disk.
-    pub(crate) fn disk_hash(&self, path: &str) -> Option<String> {
-        self.files.disk_hash(path)
+    /// Whether the disk lacks anything of the files, or of the history.
+    fn to_write(&self) -> bool {
+        self.files.changed().next().is_some() || self.history_to_keep()
     }
 
-    /// Writes every unsaved file to disk, waiting for the edits made since the last load to be
-    /// vouched for first.
-    pub fn save(&mut self) -> Result<save::SaveOutcome, save::SaveError> {
-        self.settle_unverified();
-        let saved = self.saving().write(&Progress::default());
-        self.take_saved(saved)
+    fn history_to_keep(&self) -> bool {
+        self.keeper.is_some() && self.history_kept != self.history.revision()
     }
 
-    /// What writes the unsaved files to disk, on any thread, once the edits made since the last
-    /// load are vouched for; [`Project::take_saved`] takes in what it wrote.
-    pub fn saving(&self) -> save::Saving {
-        save::Saving {
+    fn poll_writing(&mut self) {
+        if let Some(writing) = &self.writing {
+            match writing.try_recv() {
+                Ok(done) => {
+                    self.writing = None;
+                    self.take_written(done);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.writing = None,
+            }
+        }
+        let again = self.not_written.as_ref().is_none_or(|failed| {
+            failed.files != self.files.revision() || failed.at.elapsed() >= WRITE_AGAIN_AFTER
+        });
+        let settled = !self.loading() && !self.reading_disk && self.moved_on.is_empty();
+        if settled && again && self.read_only.is_none() && self.to_write() {
+            self.begin_writing();
+        }
+    }
+
+    fn begin_writing(&mut self) {
+        let history = self
+            .keeper
+            .clone()
+            .filter(|_| self.history_to_keep())
+            .map(|keeper| HistoryKept {
+                keeper,
+                steps: self.history.standing().to_vec(),
+                reader: self.reader(),
+                revision: self.history.revision(),
+            });
+        let writing = Writing {
             root: self.root.clone(),
             files: self.files.clone(),
+            history,
+        };
+        let (sender, receiver) = mpsc::channel();
+        self.writing = Some(ChannelInbox::new(receiver));
+        self.work.thread(&WRITING, move || {
+            let _ = sender.send(writing.run());
+        });
+    }
+
+    fn take_written(&mut self, done: WritingDone) {
+        for wrote in &done.written {
+            self.files.written(wrote);
+            if let Some(before) = &mut self.unverified {
+                before.files.written(wrote);
+            }
+        }
+        if let Some(kept) = done.kept {
+            self.history_kept = kept;
+        }
+        self.moved_on = done.moved_on;
+        self.not_written = done.refused.map(|refusal| NotWritten {
+            refusal,
+            at: Instant::now(),
+            files: self.files.revision(),
+        });
+    }
+
+    /// Waits until the disk holds everything the loads vouch for, or says why it can't.
+    pub fn write_out(&mut self) -> Result<(), WriteRefusal> {
+        loop {
+            self.settle();
+            if let Some(done) = self.writing.take().and_then(|writing| writing.recv()) {
+                self.take_written(done);
+                if let Some(refusal) = self.unwritten() {
+                    return Err(refusal);
+                }
+            }
+            if self.read_only.is_some() || !self.to_write() {
+                return Ok(());
+            }
+            self.begin_writing();
         }
     }
 
-    pub fn take_saved(&mut self, saved: save::Saved) -> Result<save::SaveOutcome, save::SaveError> {
-        self.files = saved.files;
-        if saved.outcome.is_ok() {
-            self.history.mark_saved();
-        }
-        saved.outcome
+    /// Whether the files being written, or found changed on disk as they were to be, keep the disk
+    /// from being read or from being let go of.
+    pub(crate) fn writing(&self) -> bool {
+        self.writing.is_some()
+    }
+
+    /// Whether files were found changed on disk as they were to be written.
+    pub(crate) fn finds_disk_changed(&self) -> bool {
+        !self.moved_on.is_empty()
     }
 
     /// Takes in what changed on disk as [`Project::take_outside`] does, waiting for every step:
     /// the edits made since the last load to be vouched for, the disk to be read, and the folder
     /// to load again.
-    pub fn outside_changes(&mut self, change: FolderChange) -> OutsideChanges {
+    pub fn outside_changes(&mut self, change: FolderChange) -> Vec<String> {
         self.settle_unverified();
-        let read = self.reading_disk(change).read(&Progress::default());
-        let changes = self.take_outside(read);
-        if !changes.taken.is_empty() {
-            self.settle();
-            self.reloaded_outside(changes.taken.len());
+        if let Some(done) = self.writing.take().and_then(|writing| writing.recv()) {
+            self.take_written(done);
         }
-        changes
+        let read = self.reading_disk(change).read(&Progress::default());
+        let taken = self.take_outside(read);
+        if !taken.is_empty() {
+            self.settle();
+            self.reloaded_outside(taken.len());
+        }
+        taken
+    }
+
+    /// What of `change` the editor doesn't know of: none when all of it is what it wrote itself, so
+    /// its own writing never has whoever works in it wait.
+    pub fn unknown_of(&self, change: FolderChange) -> Option<FolderChange> {
+        let FolderChange::Files(paths) = change else {
+            return Some(change);
+        };
+        let unknown: Vec<String> = held_by(&self.root, &self.files, paths)
+            .into_iter()
+            .filter(|path| OnDisk::at(&self.root.join(path)) != self.files.on_disk(path))
+            .collect();
+        (!unknown.is_empty()).then_some(FolderChange::Files(unknown))
     }
 
     /// What reads how the files `change` may touch stand on disk now, on any thread, once the
-    /// edits made since the last load are vouched for; [`Project::take_outside`] takes it in.
-    pub fn reading_disk(&self, change: FolderChange) -> DiskReading {
+    /// edits made since the last load are vouched for and nothing is being written;
+    /// [`Project::take_outside`] takes it in, and nothing is written until then.
+    pub fn reading_disk(&mut self, change: FolderChange) -> DiskReading {
+        self.reading_disk = true;
+        let found = std::mem::take(&mut self.moved_on);
+        let change = match change {
+            FolderChange::Files(paths) => {
+                FolderChange::Files(paths.into_iter().chain(found).collect())
+            }
+            FolderChange::Unknown => FolderChange::Unknown,
+        };
         DiskReading {
             root: self.root.clone(),
             files: self.files.clone(),
@@ -1362,31 +1578,29 @@ impl Project {
         }
     }
 
-    /// Takes in what changed on disk: a file unedited here is taken as the disk has it, an edited
-    /// one is a conflict. Files taken start the history over and the folder loading again; once
-    /// that load is in, [`Project::reloaded_outside`] says how it went.
-    pub fn take_outside(&mut self, read: DiskRead) -> OutsideChanges {
-        let mut taken = Vec::new();
-        let mut conflicts = Vec::new();
+    /// Takes in what changed on disk, as the disk has it, whatever the editor holds: answers the
+    /// files that hold something else than they did. What wrote them last can't be gone back over
+    /// any more, nor anything before it, and the folder loads again; once that load is in,
+    /// [`Project::reloaded_outside`] says how it went.
+    pub fn take_outside(&mut self, read: DiskRead) -> Vec<String> {
+        self.reading_disk = false;
+        let mut taken = BTreeSet::new();
         for change in read.changes {
-            match change.conflict {
-                Some(disk) => {
-                    self.files.disk_moved_on(&change.path, change.now);
-                    conflicts.push(FileConflict {
-                        file: change.path,
-                        disk,
-                    });
+            match change.now {
+                Some(OnDisk::File(now)) if change.alike => {
+                    self.files.touched_on_disk(&change.path, now);
                 }
-                None => {
-                    self.files.take_from_disk(&change.path, change.now);
-                    taken.push(change.path);
+                now => {
+                    self.files.take_from_disk(&change.path, now);
+                    taken.insert(change.path);
                 }
             }
         }
         if !taken.is_empty() {
-            self.reload_after_outside();
+            self.history.forget(&taken);
+            self.reload();
         }
-        OutsideChanges { taken, conflicts }
+        taken.into_iter().collect()
     }
 
     /// The entries keeping folders that were empty and that `changes` put something in: a folder
@@ -1405,20 +1619,6 @@ impl Project {
             }
         }
         filled
-    }
-
-    /// Takes the disk's side of `conflict`, once the edits made since the last load are vouched
-    /// for, starting the folder loading again as [`Project::take_outside`] does.
-    pub(crate) fn take_disk(&mut self, conflict: &FileConflict) {
-        let now = self.files.on_disk(&conflict.file);
-        self.files.take_from_disk(&conflict.file, now);
-        self.reload_after_outside();
-    }
-
-    /// Files rewritten from outside start the history over and are loaded again.
-    fn reload_after_outside(&mut self) {
-        self.history.reset();
-        self.reload();
     }
 
     /// Notes how the load after files were rewritten from outside went, once it is in: if it
@@ -1801,52 +2001,6 @@ impl EditChecker {
     }
 }
 
-impl Project {
-    /// The files `recovered` from a journal as they stand once each is put back: written whole,
-    /// or taken away, then its scene changed by the changes the journal kept. None where a scene's
-    /// changes don't apply to the scene they were kept over.
-    pub(crate) fn recovered(&self, recovered: &[RecoveryJournalFile]) -> Option<Vec<FileChange>> {
-        let whole: Vec<FileChange> = recovered
-            .iter()
-            .filter_map(RecoveryJournalFile::whole)
-            .collect();
-        let mut next = self.files.with(&whole);
-        let reader = FolderReader::new(systems::registry(), Arc::new(next.clone()));
-        for file in recovered.iter().filter(|file| !file.scene.is_empty()) {
-            let bundle = file
-                .path
-                .strip_suffix(&format!("/{}", area::scene::SCENE_FILE))?;
-            let read = match table_of(bundle)? {
-                AreaDef::TABLE => SceneBundle::Area(Arc::new(reader.read::<AreaDef>(bundle).ok()?)),
-                BlueprintDef::TABLE => {
-                    SceneBundle::Blueprint(Arc::new(reader.read::<BlueprintDef>(bundle).ok()?))
-                }
-                _ => return None,
-            };
-            let ops = scene_files::ops_journaled(&file.scene, reader.scope(), read.variables())?;
-            let mut nodes = read.nodes().to_vec();
-            apply_all(&mut nodes, ops).ok()?;
-            scene_files::put_scene(
-                &mut next,
-                bundle,
-                &read.with_nodes(nodes),
-                reader.scope(),
-                None,
-                None,
-            );
-        }
-        Some(
-            recovered
-                .iter()
-                .map(|file| FileChange {
-                    file: file.path.clone(),
-                    bytes: next.get(&file.path),
-                })
-                .collect(),
-        )
-    }
-}
-
 /// The path of the content, or of the settings, whose fields `file` keeps: none for the parts of a
 /// bundle beside them.
 fn laid_path(file: &str) -> Option<&str> {
@@ -1860,14 +2014,7 @@ fn laid_path(file: &str) -> Option<&str> {
 fn files_after(files: &ProjectFiles, edit: &ContentEdit) -> ProjectFiles {
     let mut after = files.with(&edit.changes);
     for scene in edit.scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-        scene_files::put_scene(
-            &mut after,
-            &scene.bundle,
-            &scene.scene,
-            &scene.scope,
-            None,
-            None,
-        );
+        scene_files::put_scene(&mut after, &scene.bundle, &scene.scene, &scene.scope, None);
     }
     after
 }
@@ -1876,16 +2023,18 @@ fn files_after(files: &ProjectFiles, edit: &ContentEdit) -> ProjectFiles {
 pub(crate) struct PlayableCheck(ProjectFiles);
 
 impl PlayableCheck {
-    /// What keeps the files from being played, when anything does.
-    pub(crate) fn run(self) -> Option<LoadReport> {
+    /// The game as a server loads it to be played, or what keeps it from being.
+    pub(crate) fn run(self) -> Result<Content, LoadReport> {
         let folder = Arc::new(self.0);
-        systems::load_content(folder, "it can't be played yet", LoadPurpose::Check).err()
+        systems::load_content(folder, "it can't be played yet", LoadPurpose::Play)
     }
 }
 
-pub struct OutsideChanges {
-    pub taken: Vec<String>,
-    pub conflicts: Vec<FileConflict>,
+/// The side of a step the files are brought to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StepSide {
+    Before,
+    After,
 }
 
 /// The files a change on disk may touch, to be read as they stand there now.
@@ -1900,12 +2049,12 @@ pub struct DiskRead {
     changes: Vec<DiskChange>,
 }
 
-/// A file that stands on disk otherwise than the editor knew it to: `now` as it stands, and the
-/// disk's side of a conflict when the file is edited here too.
+/// A file that stands on disk otherwise than the editor knew it to: `now` as it stands, and
+/// whether it still holds what the editor knew it to hold.
 struct DiskChange {
     path: String,
     now: Option<OnDisk>,
-    conflict: Option<Option<FileBytes>>,
+    alike: bool,
 }
 
 impl DiskReading {
@@ -1943,9 +2092,7 @@ impl DiskReading {
             .into_iter()
             .filter(|(path, now)| *now != files.on_disk(path))
             .map(|(path, now)| DiskChange {
-                conflict: files
-                    .differs_from_disk(&path)
-                    .then(|| read_entry(&root, &path)),
+                alike: holds_alike(&root, &files, &path),
                 path,
                 now,
             })
@@ -1959,6 +2106,7 @@ impl DiskReading {
 fn held_by(root: &Path, files: &ProjectFiles, paths: Vec<String>) -> Vec<String> {
     let mut held: BTreeSet<String> = BTreeSet::new();
     for path in paths {
+        let path = path.trim_end_matches('/').to_owned();
         let inside = files::folder_entry(&path);
         held.extend(files.paths_under(&inside).cloned());
         held.extend(files.on_disk_under(&inside).cloned());
@@ -1980,24 +2128,20 @@ fn held_by(root: &Path, files: &ProjectFiles, paths: Vec<String>) -> Vec<String>
     held.into_iter().collect()
 }
 
-#[derive(Clone)]
-pub struct FileConflict {
-    pub file: String,
-    pub disk: Option<FileBytes>,
-}
-
-/// What is at `entry` on disk: a file's bytes, or nothing for a kept folder that stays empty.
-fn read_entry(root: &Path, entry: &str) -> Option<FileBytes> {
-    if files::is_folder(entry) {
-        let folder = root.join(entry);
-        return files::empty_folder(&folder)
-            .unwrap_or(false)
-            .then(|| FileBytes::from([]));
-    }
-    std::fs::read(root.join(entry)).ok().map(FileBytes::from)
+/// Whether the file at `path` holds on disk what it held when the editor last looked.
+fn holds_alike(root: &Path, files: &ProjectFiles, path: &str) -> bool {
+    let Some(OnDisk::File(was)) = files.on_disk(path) else {
+        return false;
+    };
+    files.known_hash(path, was).is_some_and(|known| {
+        std::fs::read(root.join(path)).is_ok_and(|bytes| hash(&bytes) == known)
+    })
 }
 
 static CHECKING: WorkKind = WorkKind::new("Checking the game", WorkStep::Loading);
+static WRITING: WorkKind = WorkKind::new("Writing files", WorkStep::Refining);
+/// How long a write the disk refused waits before it is tried again.
+const WRITE_AGAIN_AFTER: Duration = Duration::from_secs(2);
 static READYING_FORMS: WorkKind = WorkKind::new("Readying the forms", WorkStep::Loading);
 
 /// The pool the editor works off the frame with, such as loading the folder, holding an area's
@@ -2061,11 +2205,4 @@ fn error_key(error: &LoadError) -> (String, &'static str, String) {
         error.problem.rule,
         error.at.pointer().to_owned(),
     )
-}
-
-/// The unsaved files, as last worked out, and the revisions of the files and disk hashes they
-/// were worked out from.
-struct UnsavedFiles {
-    revision: (u64, u64),
-    paths: Arc<[String]>,
 }

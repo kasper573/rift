@@ -21,7 +21,7 @@ pub mod moves;
 pub mod names;
 pub mod output_log;
 mod picker;
-mod play;
+pub mod play;
 pub mod probe;
 pub mod project;
 pub mod reaches;

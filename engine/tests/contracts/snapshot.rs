@@ -19,6 +19,7 @@ use engine::systems::command::{CommandCooldowns, TerminalCommandDef};
 use engine::systems::equipment::{Equipment, EquipmentPlace};
 use engine::systems::history::{History, HistoryEntry, HistoryTopic};
 use engine::systems::item::{Inventory, ItemDef, ItemStack};
+use engine::systems::launch::TestCharacterRequest;
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::Position;
 use engine::systems::player::snapshot::{
@@ -27,7 +28,8 @@ use engine::systems::player::snapshot::{
     SnapshotCooldown, SnapshotInstanceCooldown, SnapshotMemory, SnapshotQuest, SnapshotRecord,
     SnapshotShop, SnapshotSkill, SnapshotSlot, SnapshotStatus,
 };
-use engine::systems::player::{CharacterState, SpawnPoint, SpawnPolicy, SpawnRules, Xp};
+use engine::systems::player::standing::{GameNames, StandingCharacter};
+use engine::systems::player::{CharacterState, ClientId, SpawnPoint, SpawnPolicy, SpawnRules, Xp};
 use engine::systems::quest::{QuestDef, QuestLog, QuestResult};
 use engine::systems::shop::{Sale, ShopDef, ShopLedger};
 use engine::systems::skill::{
@@ -452,6 +454,78 @@ fn what_a_running_status_holds_is_saved_and_read_back_to_the_byte() {
 }
 
 /// Everything `character` is, as it would cross to another world.
+/// A game changes while a character is played in it: a server of what it has become takes the
+/// character as it stands, with what it holds by whatever name that goes now, and without what is
+/// gone.
+#[test]
+fn a_character_asked_for_as_it_stands_is_played_on_in_the_game_as_it_has_become() {
+    let gold = json!({
+        "kind": { "type": "resource" },
+        "modules": [{ "type": "stack", "max": 1000 }],
+    });
+    let resource = json!({ "kind": { "type": "resource" } });
+    let game = || {
+        Game::new()
+            .area("village", &Map::open(9, 9), json!([]))
+            .area("forest", &Map::open(9, 9), json!([]))
+            .hero("village", 4.0, 4.0)
+    };
+    let was = game()
+        .item("gold", gold.clone())
+        .item("bone", resource.clone())
+        .item("tusk", resource.clone())
+        .load();
+    let mut renamed = gold;
+    renamed["id"] = json!(path("item", "gold"));
+    let now = game().item("coin", renamed).item("tusk", resource).load();
+
+    let mut sim = serving(was.clone(), "forest");
+    let start = Place::ground(id(&was, "forest"), Pos::new(6.0, 4.0));
+    let mut snapshot = CharacterSnapshot::of_class(&was, "Tess", id(&was, "hero"));
+    snapshot.bag = vec![
+        BagEntry::of(0, ItemStack::new(id(&was, "bone"), 1)),
+        BagEntry::of(2, ItemStack::new(id(&was, "gold"), 20)),
+        BagEntry::of(3, ItemStack::new(id(&was, "tusk"), 1)),
+    ]
+    .into();
+    let player = sim.join_as(
+        1,
+        JoinAs {
+            snapshot,
+            start,
+            origin: JoinOrigin::Staged,
+        },
+    );
+    let stood = sim.world.get::<Position>(player).expect("a position").pos;
+    let standing = StandingCharacter::of(&sim.world, ClientId(1)).expect("a character");
+    let answered = with_content(ContentScope::of(&was), || serde_json::to_string(&standing))
+        .0
+        .expect("written");
+
+    let names = GameNames::of(&was);
+    let carried = StandingCharacter::read(&answered, &names)
+        .expect("read")
+        .carried(&names, &now)
+        .expect("carried over");
+
+    assert_eq!(carried.left_out, ["bone"]);
+    assert_eq!(carried.inside, None);
+    let request = TestCharacterRequest {
+        test_character: carried.character,
+        start: None,
+    };
+    let join_as = request.staged(&now).expect("a server of the game takes it");
+    assert_eq!(join_as.start.area, id(&now, "forest"));
+    assert_eq!(join_as.start.at, stood);
+    assert_eq!(
+        join_as.snapshot.bag.to_vec(),
+        [
+            BagEntry::of(2, ItemStack::new(id(&now, "coin"), 20)),
+            BagEntry::of(3, ItemStack::new(id(&now, "tusk"), 1)),
+        ]
+    );
+}
+
 fn state(sim: &Sim, character: Entity) -> CharacterState {
     let rises = sim
         .world
@@ -460,8 +534,6 @@ fn state(sim: &Sim, character: Entity) -> CharacterState {
     CharacterState::of(&sim.world, character, rises.0).expect("a character")
 }
 
-// A snapshot counts its times back from now, which needs a clock well past zero, and its stats
-// hold only for a mortal character.
 fn returning_to(area: &str) -> Sim {
     let content = Game::new()
         .area("village", &Map::open(9, 9), json!([]))
@@ -637,6 +709,12 @@ fn returning_to(area: &str) -> Sim {
             }),
         )
         .load();
+    serving(content, area)
+}
+
+// A snapshot counts its times back from now, which needs a clock well past zero, and its stats
+// hold only for a mortal character.
+fn serving(content: Content, area: &str) -> Sim {
     let mut sim = Sim::new(content);
     sim.serve(area)
         .add(status::expire)

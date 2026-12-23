@@ -94,7 +94,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 fn boxes(editor: &mut Editor, ui: &mut Ui, snapshot: &AreaSnapshot) {
     let bundle = snapshot.bundle.clone();
     let def = snapshot.doc.bundle().clone();
-    let folded = editor.settings.boxes_folded;
+    let folded = editor.remembered().is_some_and(|game| game.boxes_folded);
     let size = snapshot.size();
     let facts = format!("{} × {} m", size.width, size.height);
     let area = matches!(snapshot.pictured, Pictured::Area(_));
@@ -160,8 +160,7 @@ fn boxes(editor: &mut Editor, ui: &mut Ui, snapshot: &AreaSnapshot) {
         }
     });
     if fold {
-        editor.settings.boxes_folded = !folded;
-        editor.save_settings();
+        editor.remember(|game| game.boxes_folded = !folded);
     }
     match (&def, renamed) {
         (SceneBundle::Area(area), Some(name)) => {
@@ -398,12 +397,9 @@ fn insertion_row(editor: &Editor, snapshot: &AreaSnapshot) -> String {
 
 fn filter_row(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let kinds = scene_kinds();
-    let Some(project) = &editor.project else {
-        return;
-    };
-    let key = scene_tree::tree_key(project, &editor.views.area.view(view_key).bundle);
+    let bundle = editor.views.area.view(view_key).bundle.clone();
+    let mut view = scene_tree::tree_view(editor, &bundle);
     let panel = &mut editor.views.area.view_mut(view_key).scene;
-    let view = editor.settings.scene_trees.entry(key).or_default();
     let ((), changed) = tree::filter_row(
         ui,
         |ui| {
@@ -420,10 +416,12 @@ fn filter_row(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
                 panel.filter.clear();
             }
         },
-        |ui| tree::show_menu(ui, view, &kinds, &module_mark),
+        |ui| tree::show_menu(ui, &mut view, &kinds, &module_mark),
     );
     if changed {
-        editor.save_settings();
+        editor.remember(|game| {
+            game.scene_trees.insert(bundle, view);
+        });
     }
 }
 
@@ -444,16 +442,12 @@ fn scene_kinds() -> Vec<String> {
 }
 
 fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
-    let Some(project) = &editor.project else {
-        return;
-    };
-    let key = scene_tree::tree_key(project, &snapshot.bundle);
+    let mut shown_kinds = scene_tree::tree_view(editor, &snapshot.bundle);
     let lit = lit_row(editor, snapshot);
     let by_sky = super::sky_marks(editor, snapshot);
     let selected = scene_tree::selected_ids(snapshot, &editor.selection);
     let Editor {
         project,
-        settings,
         views,
         clipboard,
         selection,
@@ -469,14 +463,13 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
         }
         panel.shown = selected.clone();
     }
-    let shown_kinds = settings.scene_trees.entry(key.clone()).or_default();
     let mut source = SceneSource::new(
         project,
         snapshot,
         selection,
         SceneNarrowing {
             filter: &panel.filter,
-            view: shown_kinds,
+            view: &shown_kinds,
             kept: &mut panel.narrowed,
         },
         &mut panel.problems,
@@ -508,10 +501,6 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
     let hovered = ui.ui_contains_pointer();
     drop(source);
     view.tree_hover = response.hovered.clone();
-    let shown_kinds = settings.scene_trees.entry(key).or_default();
-    if changed {
-        shown_kinds.open = open;
-    }
     if let Some(ids) = &response.selected {
         panel.shown = ids.clone();
     }
@@ -520,7 +509,11 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
             .button_double_clicked(egui::PointerButton::Primary)
     });
     if changed {
-        editor.save_settings();
+        shown_kinds.open = open;
+        editor.remember(|game| {
+            game.scene_trees
+                .insert(snapshot.bundle.clone(), shown_kinds);
+        });
     }
     if empty {
         empty_state(editor, ui, view_key, snapshot);
@@ -766,16 +759,14 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
                     folders.push(pointer.to_owned());
                 }
             });
-            if let Some(project) = &editor.project {
-                let key = scene_tree::tree_key(project, &snapshot.bundle);
-                let view = editor.settings.scene_trees.entry(key).or_default();
-                view.open = if open {
+            editor.remember(|game| {
+                let view = game.scene_trees.entry(snapshot.bundle.clone());
+                view.or_default().open = if open {
                     folders.iter().cloned().collect()
                 } else {
                     BTreeSet::new()
                 };
-                editor.save_settings();
-            }
+            });
             editor
                 .views
                 .area

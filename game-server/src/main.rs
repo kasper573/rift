@@ -39,6 +39,7 @@ use engine::systems::player::characters::{
     PendingSessions, SavedAs, SessionCharacter, SessionRefusal, SessionRequest, SessionTicket,
 };
 use engine::systems::player::snapshot::{CharacterStart, JoinAs, JoinOrigin};
+use engine::systems::player::standing::StandingCharacter;
 use engine::systems::player::{self, ClientId, Players, SpawnPolicy, SpawnRules};
 use engine::systems::save::load::{self, LoadedCharacter};
 use engine::systems::save::{self, Checkpoints, GameChange, Returned};
@@ -47,7 +48,7 @@ use engine::systems::staging;
 use engine::systems::worlds::{self, AboveWorlds, WorldName, Worlds};
 use engine::systems::{GameSettings, TICK_HZ, load_content, run_day, server_app, start_server};
 use game_server::asking::{Auth, parse_in};
-use game_server::test_characters::{self, StageAsked, TestCharacters};
+use game_server::test_characters::{self, StageAsked, TestAsked, TestCharacters};
 use metrics::{counter, gauge, histogram};
 use renet2::{DisconnectReason, ServerEvent};
 use transport::{TOKEN_LIFETIME, TokenMinter, UdpTransport};
@@ -147,7 +148,7 @@ fn main() {
     let metrics = service::recorder();
     let sessions = PendingSessions::new(TOKEN_LIFETIME);
     let online = OnlineCharacters::default();
-    let (stage_sender, stages) = channel();
+    let (test_sender, tests) = channel();
     let (transport, minter) = UdpTransport::bind(udp_bind, config.public_ip, config.max_clients);
     let http = Http {
         sessions: sessions.clone(),
@@ -158,7 +159,7 @@ fn main() {
         },
         test_characters: config
             .test_characters
-            .then(|| TestCharacters::new(online.clone(), stage_sender)),
+            .then(|| TestCharacters::new(online.clone(), test_sender)),
         served: Arc::new(served),
         content: content.clone(),
         characters: AccountCharacters::new(
@@ -237,7 +238,7 @@ fn main() {
     };
     println!("{}", serde_json::to_string(&ready).expect("a ready line"));
     simulate(
-        worlds, above, transport, sessions, lobby, stages, reset, stop,
+        worlds, above, transport, sessions, lobby, tests, reset, stop,
     );
     runtime.shutdown_background();
 }
@@ -446,7 +447,7 @@ fn simulate(
     mut transport: UdpTransport,
     sessions: PendingSessions,
     mut lobby: Lobby,
-    stages: Receiver<StageAsked>,
+    tests: Receiver<TestAsked>,
     reset: UtcHour,
     stop: Stop,
 ) {
@@ -544,9 +545,19 @@ fn simulate(
             }
         }
 
-        for asked in stages.try_iter() {
-            let staged = stage(&mut worlds, &conns, &lobby.online, &asked);
-            let _ = asked.answer.send(staged);
+        for asked in tests.try_iter() {
+            match asked {
+                TestAsked::Stage(asked) => {
+                    let staged = stage(&mut worlds, &conns, &lobby.online, &asked);
+                    let _ = asked.answer.send(staged);
+                }
+                TestAsked::Standing(asked) => {
+                    let standing = lobby.places.get(&asked.client).and_then(|&place| {
+                        StandingCharacter::of(worlds.app(place).world(), asked.client)
+                    });
+                    let _ = asked.answer.send(standing);
+                }
+            }
         }
 
         let mut views = worlds.views();

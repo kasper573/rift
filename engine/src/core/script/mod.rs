@@ -18,8 +18,8 @@ pub mod vocabulary;
 mod words;
 
 pub use bind::{
-    Bind, Binder, ScriptSite, ScriptedRow, owner_label, owner_name, owner_site, saved_label,
-    spawn_world_owners,
+    Bind, Binder, ScriptSite, ScriptedRow, content_label, owner_label, owner_name, owner_site,
+    saved_label, spawn_world_owners,
 };
 pub use compile::{
     Answered, Compiler, EffectCall, EffectLook, EffectStep, Eval, OwnerRow, Procedure, Reached,

@@ -8,10 +8,10 @@ use super::snapshot::{
 };
 use crate::core::content::SchemaMark;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SavedList,
-    id, serial,
+    Content, ContentFile, ContentId, ContentProblem, ContentScope, Loading, NamedContent, RowCheck,
+    SavedList, id, serial,
 };
-use crate::core::script::saved_label;
+use crate::core::script::{content_label, saved_label};
 use crate::systems::GameSettings;
 use crate::systems::actor::preset::LookSource;
 use crate::systems::actor::{ActorModel, appearance};
@@ -109,6 +109,11 @@ impl TestCharacterDef {
 
     /// The character as it would be saved.
     pub fn snapshot(&self, content: &Content) -> CharacterSnapshot {
+        self.snapshot_in(&ContentScope::of(content))
+    }
+
+    /// The character as it would be saved in the game whose files `scope` names.
+    pub(super) fn snapshot_in(&self, scope: &ContentScope) -> CharacterSnapshot {
         CharacterSnapshot {
             name: self.name.clone(),
             class: self.class,
@@ -129,7 +134,7 @@ impl TestCharacterDef {
                 .lines_heard
                 .iter()
                 .map(|line| HeardLine {
-                    script: saved_label(content, &line.script),
+                    script: saved_label(scope, &line.script),
                     node: line.node.clone(),
                 })
                 .collect(),
@@ -141,6 +146,107 @@ impl TestCharacterDef {
             rises_at: self.rises_at,
             start: self.start,
             history: Vec::new(),
+        }
+    }
+
+    /// `snapshot` as a character a designer tries the game as, in the game whose files `scope`
+    /// names: without its history, and without what it kept aside.
+    pub fn of(snapshot: CharacterSnapshot, scope: &ContentScope) -> TestCharacterDef {
+        TestCharacterDef {
+            name: snapshot.name,
+            class: snapshot.class,
+            appearance: snapshot.appearance,
+            xp: snapshot.xp,
+            skills: snapshot.skills,
+            recipe_masteries: snapshot.recipe_masteries.to_vec(),
+            hotbar: snapshot.hotbar.to_vec(),
+            basic_attack: snapshot.basic_attack,
+            stats: snapshot.stats,
+            bag: snapshot.bag.to_vec(),
+            equipped: snapshot.equipped.to_vec(),
+            known_areas: snapshot.known_areas.to_vec(),
+            quests: snapshot.quests.to_vec(),
+            tracked_quests: snapshot.tracked_quests.map(|tracked| tracked.to_vec()),
+            memories: snapshot.memories.to_vec(),
+            lines_heard: snapshot
+                .lines_heard
+                .into_iter()
+                .map(|line| HeardLine {
+                    script: content_label(scope, &line.script),
+                    node: line.node,
+                })
+                .collect(),
+            shops: snapshot.shops.to_vec(),
+            statuses: snapshot.statuses.to_vec(),
+            cooldowns: snapshot.cooldowns.to_vec(),
+            command_cooldowns: snapshot.command_cooldowns.to_vec(),
+            instance_cooldowns: snapshot.instance_cooldowns.to_vec(),
+            rises_at: snapshot.rises_at,
+            start: snapshot.start,
+        }
+    }
+
+    /// Leaves out what the game `content` holds refuses of the character, saying what: a problem
+    /// with something no character can be without when that is what is wrong.
+    pub(super) fn leave_out_refused(
+        &mut self,
+        content: &Content,
+    ) -> Result<Vec<String>, ContentProblem> {
+        let mut left_out = Vec::new();
+        while let Some(refused) = self
+            .problems(content, true)
+            .into_errors()
+            .into_iter()
+            .next()
+        {
+            if !self.leave_out(content, &refused.pointer) {
+                return Err(refused.problem);
+            }
+            let what = refused.problem.found;
+            if !left_out.contains(&what) {
+                left_out.push(what);
+            }
+        }
+        Ok(left_out)
+    }
+
+    /// Takes what is at `pointer` off the character, where it may be without it.
+    fn leave_out(&mut self, content: &Content, pointer: &str) -> bool {
+        fn take<T>(list: &mut Vec<T>, index: Option<usize>) -> bool {
+            match index {
+                Some(index) if index < list.len() => {
+                    list.remove(index);
+                    true
+                }
+                _ => !std::mem::take(list).is_empty(),
+            }
+        }
+        let mut parts = pointer.split('/').skip(1);
+        let field = parts.next().unwrap_or_default();
+        let index = parts.next().and_then(|part| part.parse().ok());
+        match field {
+            "skills" => take(&mut self.skills, index),
+            "recipe_masteries" => take(&mut self.recipe_masteries, index),
+            "hotbar" => take(&mut self.hotbar, index),
+            "basic_attack" => self.basic_attack.take().is_some(),
+            "bag" => match index.and_then(|index| self.bag.get_mut(index)) {
+                Some(entry) if entry.count > entry.item.get(content).stack_max() => {
+                    entry.count = entry.item.get(content).stack_max();
+                    true
+                }
+                _ => take(&mut self.bag, index),
+            },
+            "equipped" => take(&mut self.equipped, index),
+            "quests" => take(&mut self.quests, index),
+            "memories" => take(&mut self.memories, index),
+            "shops" => take(&mut self.shops, index),
+            "known_areas" => {
+                let start = self.start.place(content.built::<GameSettings>()).area;
+                let known = self.known_areas.contains(&start);
+                self.known_areas.push(start);
+                !known
+            }
+            _ => false,
         }
     }
 

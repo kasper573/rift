@@ -1,6 +1,9 @@
 use std::time::{Duration, Instant};
 
 use editor::project::watch::{FolderChange, FolderWatcher};
+use editor::project::{ContentEdit, EditViewpoint};
+
+use crate::support;
 
 #[test]
 fn reading_a_watched_folder_is_no_change_and_writing_one_is() {
@@ -24,6 +27,32 @@ fn reading_a_watched_folder_is_no_change_and_writing_one_is() {
         Some(FolderChange::Unknown) => panic!("the watcher lost track"),
         None => panic!("a write is a change"),
     }
+}
+
+/// What the editor writes comes back to it through the watcher as nothing new, so nothing is read
+/// again and the step it is of stays the one to be undone.
+#[test]
+fn an_edit_the_editor_writes_is_no_change_to_take_in() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let mut watcher = FolderWatcher::on(&scratch.path().join("game"), QUIET);
+    let mut edit = ContentEdit::new("A plan");
+    edit.write("plan.md", b"Dig".as_slice().into());
+    let project = editor.project.as_mut().expect("a project");
+    project
+        .apply(edit, EditViewpoint::default())
+        .expect("applies");
+    support::written(&mut editor);
+
+    let change = settled(&mut watcher).expect("a write is a change");
+    let project = editor.project.as_mut().expect("a project");
+    assert!(project.unknown_of(change).is_none());
+    assert_eq!(
+        project.outside_changes(FolderChange::Unknown),
+        Vec::<String>::new()
+    );
+    assert_eq!(project.history.applied(), 1);
+    assert!(project.undo().is_some());
 }
 
 const QUIET: Duration = Duration::from_millis(50);

@@ -9,7 +9,6 @@ use engine::core::script::{DialogueLine, Exit, NodeKind};
 use engine::systems::dialogue::ScriptLine;
 use engine::systems::dialogue::Speaker;
 use engine::systems::dialogue::span::ScriptSpan;
-use serde::{Deserialize, Serialize};
 use ui::egui::emath::TSTransform;
 use ui::egui::text::{LayoutJob, TextFormat};
 use ui::egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Ui, Vec2};
@@ -40,57 +39,18 @@ const MAX_ZOOM: f32 = 2.0;
 // sharp up to the largest zoom.
 const MAGNIFIED: f32 = MAX_ZOOM;
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct ScriptGraphLayout {
-    pub nodes: BTreeMap<String, [f32; 2]>,
-    pub outline: bool,
-}
-
-impl ScriptGraphLayout {
-    pub fn of(graph: &ScriptGraph, outline: bool) -> ScriptGraphLayout {
-        ScriptGraphLayout {
-            nodes: graph
-                .positions()
-                .into_iter()
-                .map(|(name, at)| (name, [at.x, at.y]))
-                .collect(),
-            outline,
-        }
-    }
-}
-
 #[derive(Clone, Debug)]
 pub struct ScriptGraphNode {
     pub name: String,
 }
 
+#[derive(Default)]
 pub struct ScriptGraph {
     pub snarl: Snarl<ScriptGraphNode>,
     synced_generation: Option<u64>,
 }
 
-impl Default for ScriptGraph {
-    fn default() -> Self {
-        ScriptGraph::new(&ScriptGraphLayout::default())
-    }
-}
-
 impl ScriptGraph {
-    pub fn new(layout: &ScriptGraphLayout) -> ScriptGraph {
-        let mut snarl = Snarl::new();
-        for (name, at) in &layout.nodes {
-            snarl.insert_node(
-                magnified(Pos2::new(at[0], at[1])),
-                ScriptGraphNode { name: name.clone() },
-            );
-        }
-        ScriptGraph {
-            snarl,
-            synced_generation: None,
-        }
-    }
-
     pub fn sync(&mut self, doc: &ScriptDoc, text: &NodeText, generation: u64) {
         if self.synced_generation == Some(generation) {
             return;
@@ -141,10 +101,6 @@ impl ScriptGraph {
             .nodes_pos_ids()
             .map(|(_, pos, node)| (node.name.clone(), unmagnified(pos)))
             .collect()
-    }
-
-    pub(crate) fn node_spots(&self) -> Vec<Pos2> {
-        self.snarl.nodes_pos().map(|(pos, _)| pos).collect()
     }
 
     fn id_of(&self, name: &str) -> Option<NodeId> {

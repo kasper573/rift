@@ -22,7 +22,7 @@ use crate::lists::{self, EditorSection, LISTS};
 use crate::modal::ModalDialog;
 use crate::project::RowSelection;
 use crate::tabs::{EditorPage, page_in_front};
-use crate::user::SheetFilter;
+use crate::user::TableFilter;
 use crate::views::area::StagePart;
 use crate::views::area::resize::ResizeDialog;
 use crate::views::area::{self as area_view, blueprint};
@@ -130,7 +130,6 @@ pub enum SceneStep {
         key: String,
         node: Option<String>,
     },
-    Save,
     /// Opens this page in the tab in front.
     Page(EditorPage),
     /// Opens this page in a tab of its own.
@@ -228,7 +227,7 @@ pub enum SheetStep {
         #[serde(default)]
         order: SortOrder,
     },
-    Filter(Vec<SheetFilter>),
+    Filter(Vec<TableFilter>),
     Cell {
         key: String,
         column: String,
@@ -446,9 +445,6 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             editor.views.class.pages.insert(key, class::ClassPage::Tree);
             class::select_node(editor, key, node.as_deref());
         }
-        SceneStep::Save => {
-            editor.save();
-        }
         SceneStep::Game => {
             editor.select(RowSelection::game());
             editor.open_page(EditorPage::Game);
@@ -487,7 +483,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
                     for row in rows {
                         scene.module_mut(row)?.module.shift(*dx, *dy);
                     }
-                    Some(format!("Move {} modules", rows.len()))
+                    Some(format!("{} things moved", rows.len()))
                 });
             }
         }
@@ -554,21 +550,18 @@ fn sheet_step(editor: &mut Editor, step: &SheetStep) {
         });
         return;
     }
-    let mut view = editor
-        .settings
-        .views
-        .get(&table)
-        .cloned()
-        .unwrap_or_default();
-    match step {
-        SheetStep::Columns(columns) => view.columns = columns.clone(),
-        SheetStep::Sort { column, order } => {
-            view.sort = Some((column.clone(), matches!(order, SortOrder::Desc)));
+    editor.remember(|game| {
+        let view = game.tables.entry(table).or_default();
+        match step {
+            SheetStep::Columns(columns) => view.columns = columns.clone(),
+            SheetStep::Sort { column, order } => {
+                view.sorted_by = Some(column.clone());
+                view.descending = matches!(order, SortOrder::Desc);
+            }
+            SheetStep::Filter(filters) => view.filters = filters.clone(),
+            SheetStep::Open(_) | SheetStep::Cell { .. } => {}
         }
-        SheetStep::Filter(filters) => view.filters = filters.clone(),
-        SheetStep::Open(_) | SheetStep::Cell { .. } => return,
-    }
-    editor.settings.views.insert(table, view);
+    });
 }
 
 fn skeleton_step(editor: &mut Editor, step: &SkeletonStep) {

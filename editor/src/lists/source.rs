@@ -1,7 +1,7 @@
 //! The rows of a list: what it holds under the groups its folders make, narrowed by the filter.
 
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -73,7 +73,6 @@ pub(super) struct ListRows<'a> {
     made_groups: BTreeSet<String>,
     /// Fixtures of the list's kind that aren't there.
     missing: BTreeSet<String>,
-    unsaved: HashSet<String>,
     problems: HashMap<String, String>,
     copied: usize,
     pub(super) look: TreeLook,
@@ -134,11 +133,6 @@ impl<'a> ListRows<'a> {
                 .unwrap_or_default(),
             index,
             missing,
-            unsaved: project
-                .unsaved()
-                .iter()
-                .map(|file| file_shown(file))
-                .collect(),
             problems,
             copied: panel.copied.len(),
             look: TreeLook::List { columns: None },
@@ -546,7 +540,6 @@ impl TreeSource for ListRows<'_> {
             matched: tree::matched(&name, &self.needle),
             spoken: Some(format!("{name}, {}", self.list.one)),
             problem: self.problems.get(id).cloned(),
-            unsaved: self.unsaved.contains(id),
             tip: Some(id.to_owned()),
             name,
             ..TreeRow::default()

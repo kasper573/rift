@@ -1,93 +1,70 @@
-use std::collections::{BTreeMap, HashMap, HashSet};
+//! The undo history on disk: a file of the user's for each game, one step a line, the first made
+//! first. A line holds what takes its step back, so what was done outlives the session it was done
+//! in.
+
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Write};
+use std::io::{ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Sender};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use engine::core::content::{FolderReader, SETTINGS_FILE, table_of};
 use engine::core::time::UnixMillis;
+use engine::systems::area::scene::SCENE_FILE;
 use serde::{Deserialize, Serialize};
 
-use super::files::{FileBytes, FileChange, FileStamp, ProjectFiles, SceneCame};
-use super::scene_files;
+use super::files::{FileBytes, FileChange, LaterHash, ProjectFiles, content_of};
+use super::history::{
+    EditStep, FileAfter, HeldAfter, MAX_BYTES, MAX_STEPS, RowSelection, StepVersion,
+};
+use super::save::{WriteRefusal, leads_outside, write_whole};
+use super::scene_files::{self, scene_file};
+use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::NodePath;
-use crate::user::UserFolder;
 
-const EVERY: Duration = Duration::from_secs(3);
+/// How much of the history file may be lines let go of before it is written again without them:
+/// what keeps an edit from writing the whole of a long history again.
+const LET_GO_BYTES: u64 = 8 * 1024 * 1024;
 
-/// How many bytes the journal grows to before it is begun anew, each unsaved file in it whole once:
-/// what keeps a long session's journal, which otherwise only grows, bounded.
-const KEPT_BYTES: u64 = 256 * 1024 * 1024;
-
-/// Where the unsaved files of a folder are kept as they are edited, so a session that ends without
-/// saving them can bring them back. It only grows by what changed since it was last written to: a
-/// scene by the changes made to it, however large it is, while they are kept
-/// ([`ProjectFiles::came_since`]), and any other file whole. It is written on a thread of its own,
-/// in the order asked, so keeping it never holds up a frame.
-pub struct RecoveryJournal {
-    last: Option<Instant>,
-    /// Which change of the files the journal was last asked to keep.
-    kept: Option<JournalRevision>,
-    /// What the journal holds each unsaved file as: the entry it is the same as, none for a file
-    /// taken away.
-    journaled: HashMap<String, Option<FileStamp>>,
-    /// How many bytes the journal holds on disk.
-    length: Arc<AtomicU64>,
-    writer: Option<(Sender<JournalWork>, JoinHandle<()>)>,
-}
-
-/// A change of the files and of what the editor knows of the disk, as [`RecoveryJournal::due`]
-/// tells them apart.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct JournalRevision {
-    pub files: u64,
-    pub disk: u64,
-}
-
-/// What the journal is of: the build and content version that wrote it, and the folder.
-pub struct JournalHead {
-    pub build: String,
-    pub content_version: String,
-    pub folder: PathBuf,
-}
-
-enum JournalWork {
-    /// Records to add, to a journal begun anew when `anew`.
-    Add {
-        anew: bool,
-        records: Box<dyn FnOnce() -> Vec<JournalRecord> + Send>,
-    },
-    Clear,
-}
-
-/// What a journal holds once it is read: the unsaved files as the session last kept them.
+/// One line of the history file: a step, by what takes it back.
 #[derive(Serialize, Deserialize)]
-pub struct RecoveryJournalData {
-    pub build: String,
-    pub content_version: String,
-    pub folder: PathBuf,
-    pub written: UnixMillis,
-    pub files: Vec<RecoveryJournalFile>,
-}
-
-/// An unsaved file as the journal keeps it: written whole, then its scene changed by `scene`; or,
-/// with nothing written, the file on disk changed by `scene`, or taken away when `scene` holds no
-/// changes. `base` is the hash of the file on disk it was edited from.
-#[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
-pub struct RecoveryJournalFile {
-    pub path: String,
-    pub base: Option<String>,
-    pub bytes: Option<String>,
+struct HistoryLine {
+    label: String,
+    at: UnixMillis,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub scene: Vec<JournalOp>,
+    files: Vec<HistoryFile>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    scene: Vec<HistoryScene>,
 }
 
-/// A change made to a scene, as the journal keeps it: a node as its scene file writes it.
+/// A file a step wrote: its bytes before it, none where it wasn't there, and the hash of its bytes
+/// after it, none where the step took it away.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryFile {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    before: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    after: Option<String>,
+}
+
+/// A scene file a step changed: the changes that take that back, and the hash of its bytes before
+/// the step and after it.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HistoryScene {
+    path: String,
+    before: String,
+    after: String,
+    ops: Vec<JournalOp>,
+}
+
+/// A change made to a scene, as the history file keeps it: a node as its scene file writes it.
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields, rename_all = "snake_case")]
 pub enum JournalOp {
@@ -118,375 +95,384 @@ pub enum JournalOp {
     },
 }
 
-/// One line of the journal.
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "snake_case")]
-enum JournalRecord {
-    Began {
-        build: String,
-        content_version: String,
-        folder: PathBuf,
-        written: UnixMillis,
-    },
-    File(RecoveryJournalFile),
-    /// Changes made to the scene file at `path`, over the file `over` names.
-    Scene {
-        path: String,
-        over: Over,
-        ops: Vec<JournalOp>,
-    },
-    /// The file at `path` stands on disk as it is edited: nothing of it is unsaved.
-    Saved {
-        path: String,
-    },
+/// What a history file held as its game was opened: the steps the game's files still read as the
+/// last of left them.
+pub struct HistoryRead {
+    pub(super) steps: Vec<EditStep>,
+    pub(super) keeper: HistoryKeeper,
+    /// Whether the file is none this editor wrote, or was cut short.
+    pub(super) broken: bool,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "snake_case")]
-enum Over {
-    /// The file on disk, of the hash `base` when there is one.
-    Disk { base: Option<String> },
-    /// The file as the journal last held it.
-    Journaled,
-}
-
-/// What the journal is to add of an unsaved file.
-enum Plan {
-    Whole(String),
-    Scene {
-        path: String,
-        over_disk: bool,
-        came: Vec<Arc<SceneCame>>,
-    },
-    Saved(String),
-}
-
-impl RecoveryJournal {
-    pub fn for_folder(user: &UserFolder, folder: &Path) -> RecoveryJournal {
-        let _ = std::fs::create_dir_all(user.journal_dir());
-        let (sender, work) = mpsc::channel();
-        let written = file_for(user, folder);
-        let length = Arc::new(AtomicU64::new(0));
-        let told = length.clone();
-        let writer = engine::core::work::service(move || {
-            for work in work {
-                match work {
-                    JournalWork::Add { anew, records } => {
-                        let held = add_records(&written, anew, &records());
-                        told.store(held, Ordering::Relaxed);
-                    }
-                    JournalWork::Clear => {
-                        let _ = std::fs::remove_file(&written);
-                        told.store(0, Ordering::Relaxed);
-                    }
-                }
+impl HistoryRead {
+    /// Reads the history kept at `file` of the game whose files are `files`.
+    pub fn of(file: PathBuf, root: &Path, files: &ProjectFiles) -> HistoryRead {
+        let mut keeper = HistoryKeeper::at(file);
+        let text = match std::fs::read(&keeper.file) {
+            Ok(text) => text,
+            Err(error) => {
+                return HistoryRead {
+                    steps: Vec::new(),
+                    broken: error.kind() != ErrorKind::NotFound,
+                    keeper,
+                };
             }
-        });
-        RecoveryJournal {
-            last: None,
-            kept: None,
-            journaled: HashMap::new(),
-            length,
-            writer: Some((sender, writer)),
-        }
-    }
-
-    /// Whether the journal is due to keep the files as they stand at `revision`: they changed
-    /// since it last kept them, and it hasn't kept them for a while.
-    pub fn due(&self, revision: JournalRevision) -> bool {
-        self.kept != Some(revision) && self.last.is_none_or(|last| last.elapsed() >= EVERY)
-    }
-
-    /// Keeps `unsaved`, the files of `files` that differ from disk, as they stand at `revision`:
-    /// adds to the journal only what changed since it last kept them.
-    pub fn keep(
-        &mut self,
-        revision: JournalRevision,
-        files: &ProjectFiles,
-        unsaved: &[String],
-        head: JournalHead,
-    ) {
-        if unsaved.is_empty() {
-            self.clear();
-            return;
-        }
-        self.kept = Some(revision);
-        let anew = self.journaled.is_empty() || self.length.load(Ordering::Relaxed) > KEPT_BYTES;
-        if anew {
-            self.journaled.clear();
-        }
-        let still: HashSet<&str> = unsaved.iter().map(String::as_str).collect();
-        let mut plans: Vec<Plan> = self
-            .journaled
-            .keys()
-            .filter(|path| !still.contains(path.as_str()))
-            .map(|path| Plan::Saved(path.clone()))
-            .collect();
-        self.journaled
-            .retain(|path, _| still.contains(path.as_str()));
-        for path in unsaved {
-            let now = files.same_as(path);
-            let was = self.journaled.insert(path.clone(), now);
-            if was == Some(now) {
-                continue;
-            }
-            let came = match was {
-                Some(Some(was)) => files.came_since(path, was).map(|came| (false, came)),
-                Some(None) => None,
-                None => files
-                    .saved_as(path)
-                    .and_then(|disk| files.came_since(path, disk))
-                    .map(|came| (true, came)),
-            };
-            plans.push(match came {
-                Some((over_disk, came)) => Plan::Scene {
-                    path: path.clone(),
-                    over_disk,
-                    came,
-                },
-                None => Plan::Whole(path.clone()),
-            });
-        }
-        let files = files.clone();
-        self.send(JournalWork::Add {
-            anew,
-            records: Box::new(move || {
-                let mut records = Vec::new();
-                if anew {
-                    records.push(JournalRecord::Began {
-                        build: head.build,
-                        content_version: head.content_version,
-                        folder: head.folder,
-                        written: SystemTime::now().into(),
-                    });
-                }
-                records.extend(plans.into_iter().map(|plan| record_of(&files, plan)));
-                records
-            }),
-        });
-    }
-
-    /// Writes the journal anew, holding the files `data` makes, as they stand at `revision`.
-    pub fn write(
-        &mut self,
-        revision: JournalRevision,
-        data: impl FnOnce() -> RecoveryJournalData + Send + 'static,
-    ) {
-        self.kept = Some(revision);
-        self.journaled.clear();
-        self.send(JournalWork::Add {
-            anew: true,
-            records: Box::new(move || {
-                let data = data();
-                std::iter::once(JournalRecord::Began {
-                    build: data.build,
-                    content_version: data.content_version,
-                    folder: data.folder,
-                    written: data.written,
-                })
-                .chain(data.files.into_iter().map(JournalRecord::File))
-                .collect()
-            }),
-        });
-    }
-
-    pub fn clear(&mut self) {
-        self.kept = None;
-        self.journaled.clear();
-        self.send(JournalWork::Clear);
-    }
-
-    fn send(&mut self, work: JournalWork) {
-        self.last = Some(Instant::now());
-        if let Some((sender, _)) = &self.writer {
-            let _ = sender.send(work);
-        }
-    }
-
-    pub fn recover(user: &UserFolder, folder: &Path) -> Option<RecoveryJournalData> {
-        RecoveryJournal::read(&file_for(user, folder))
-    }
-
-    /// The journal at `file`, as far as it was written whole: a line cut short where its session
-    /// ended mid-write ends it.
-    pub fn read(file: &Path) -> Option<RecoveryJournalData> {
-        let mut data: Option<RecoveryJournalData> = None;
-        let mut files: BTreeMap<String, RecoveryJournalFile> = BTreeMap::new();
-        for line in BufReader::new(File::open(file).ok()?).lines() {
-            let Some(record) = line
-                .ok()
-                .and_then(|line| serde_json::from_str::<JournalRecord>(&line).ok())
-            else {
-                break;
-            };
-            match record {
-                JournalRecord::Began {
-                    build,
-                    content_version,
-                    folder,
-                    written,
-                } => {
-                    files.clear();
-                    data = Some(RecoveryJournalData {
-                        build,
-                        content_version,
-                        folder,
-                        written,
-                        files: Vec::new(),
-                    });
-                }
-                JournalRecord::File(file) => {
-                    files.insert(file.path.clone(), file);
-                }
-                JournalRecord::Scene { path, over, ops } => match over {
-                    Over::Disk { base } => {
-                        files.insert(
-                            path.clone(),
-                            RecoveryJournalFile {
-                                path,
-                                base,
-                                bytes: None,
-                                scene: ops,
-                            },
-                        );
-                    }
-                    Over::Journaled => match files.get_mut(&path) {
-                        Some(file) => file.scene.extend(ops),
-                        None => break,
-                    },
-                },
-                JournalRecord::Saved { path } => {
-                    files.remove(&path);
-                }
-            }
-        }
-        let mut data = data?;
-        data.files = files.into_values().collect();
-        Some(data)
-    }
-
-    /// Moves the folder's journal out of the way of the next one, keeping it beside it. Gives
-    /// where it went.
-    pub(crate) fn set_aside(user: &UserFolder, folder: &Path) -> Option<PathBuf> {
-        let file = file_for(user, folder);
-        let aside = file.with_extension("json.old");
-        std::fs::rename(&file, &aside).ok().map(|()| aside)
-    }
-}
-
-impl RecoveryJournalFile {
-    pub fn of(path: &str, base: Option<&str>, bytes: Option<&FileBytes>) -> RecoveryJournalFile {
-        RecoveryJournalFile {
-            path: path.to_owned(),
-            base: base.map(str::to_owned),
-            bytes: bytes.map(|bytes| base64::engine::general_purpose::STANDARD.encode(bytes)),
-            scene: Vec::new(),
-        }
-    }
-
-    /// Whether the file is taken away.
-    pub fn removed(&self) -> bool {
-        self.bytes.is_none() && self.scene.is_empty()
-    }
-
-    /// Whether the file on disk is no longer the one the journaled bytes were edited from, given
-    /// the hash of the one there now.
-    pub(crate) fn changed_on_disk(&self, now: Option<&str>) -> bool {
-        self.base.as_deref() != now
-    }
-
-    /// The file written whole, or taken away, as the journal keeps it before any change to its
-    /// scene: none where the journal keeps only changes to the file on disk.
-    pub(crate) fn whole(&self) -> Option<FileChange> {
-        let bytes = match &self.bytes {
-            Some(text) => Some(FileBytes::from(
-                base64::engine::general_purpose::STANDARD
-                    .decode(text)
-                    .ok()?,
-            )),
-            None if self.scene.is_empty() => None,
-            None => return None,
         };
-        Some(FileChange {
-            file: self.path.clone(),
-            bytes,
-        })
-    }
-}
-
-// What was asked of the journal is on disk once it is let go of.
-impl Drop for RecoveryJournal {
-    fn drop(&mut self) {
-        if let Some((sender, writer)) = self.writer.take() {
-            drop(sender);
-            let _ = writer.join();
+        let Some(lines) = lines_of(&text, root) else {
+            return HistoryRead {
+                steps: Vec::new(),
+                broken: true,
+                keeper,
+            };
+        };
+        let offered = offered(&lines, |path| files.hash_of(path));
+        let let_go = lines.len() - offered;
+        keeper.let_go = lines[..let_go].iter().map(|line| line.bytes).sum();
+        let mut steps = Vec::new();
+        for line in lines.into_iter().skip(let_go) {
+            let bytes = line.bytes;
+            let step = line.step();
+            keeper.lines.push_back(KeptLine {
+                version: step.version,
+                bytes,
+            });
+            steps.push(step);
+        }
+        HistoryRead {
+            steps,
+            keeper,
+            broken: false,
         }
     }
 }
 
-/// The record that keeps what `plan` says of `files`: a scene's changes as its scene file writes
-/// their nodes, or the file whole where they don't write.
-fn record_of(files: &ProjectFiles, plan: Plan) -> JournalRecord {
-    let whole = |path: String| {
-        JournalRecord::File(RecoveryJournalFile::of(
-            &path,
-            files.disk_hash(&path).as_deref(),
-            files.get(&path).as_ref(),
-        ))
-    };
-    match plan {
-        Plan::Whole(path) => whole(path),
-        Plan::Saved(path) => JournalRecord::Saved { path },
-        Plan::Scene {
-            path,
-            over_disk,
-            came,
-        } => {
-            let ops: Option<Vec<JournalOp>> = came
-                .iter()
-                .map(|came| scene_files::journal_ops(&came.ops, &came.scope))
-                .collect::<Option<Vec<_>>>()
-                .map(|ops| ops.into_iter().flatten().collect());
-            match ops {
-                Some(ops) => JournalRecord::Scene {
-                    over: if over_disk {
-                        Over::Disk {
-                            base: files.disk_hash(&path),
-                        }
-                    } else {
-                        Over::Journaled
-                    },
+/// How many of the last of `lines` can be gone back over, `now` telling the hash of a file as it
+/// stands: each while every file it names reads as the step left it, or as the step after it that
+/// wrote it found it.
+fn offered(lines: &[LineRead], now: impl Fn(&str) -> Option<String>) -> usize {
+    let mut found: HashMap<&str, Option<String>> = HashMap::new();
+    for (count, read) in lines.iter().rev().take(MAX_STEPS).enumerate() {
+        let line = &read.line;
+        let left = line
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file.after.clone()))
+            .chain(
+                (line.scene.iter()).map(|scene| (scene.path.as_str(), Some(scene.after.clone()))),
+            );
+        for (path, after) in left {
+            if *found.entry(path).or_insert_with(|| now(path)) != after {
+                return count;
+            }
+        }
+        for (file, before) in line.files.iter().zip(&read.before) {
+            let before = before.as_ref().map(|bytes| super::files::hash(bytes));
+            found.insert(&file.path, before);
+        }
+        for scene in &line.scene {
+            found.insert(&scene.path, Some(scene.before.clone()));
+        }
+    }
+    lines.len().min(MAX_STEPS)
+}
+
+struct LineRead {
+    line: HistoryLine,
+    /// The bytes of each of the line's files before the step.
+    before: Vec<Option<FileBytes>>,
+    bytes: u64,
+}
+
+/// The lines `text` holds, none when any is no line of a history of the game at `root`: one that
+/// names a file outside the game is none, whoever wrote it.
+fn lines_of(text: &[u8], root: &Path) -> Option<Vec<LineRead>> {
+    let mut lines = Vec::new();
+    for written in text.split_inclusive(|byte| *byte == b'\n') {
+        let line: HistoryLine = serde_json::from_slice(written.strip_suffix(b"\n")?).ok()?;
+        let named = (line.files.iter().map(|file| &file.path))
+            .chain(line.scene.iter().map(|scene| &scene.path));
+        for path in named {
+            if leads_outside(root, path) {
+                return None;
+            }
+        }
+        if line
+            .scene
+            .iter()
+            .any(|scene| bundle_of(&scene.path).is_none())
+        {
+            return None;
+        }
+        let before = line
+            .files
+            .iter()
+            .map(|file| match &file.before {
+                Some(text) => STANDARD.decode(text).ok().map(|bytes| Some(bytes.into())),
+                None => Some(None),
+            })
+            .collect::<Option<Vec<Option<FileBytes>>>>()?;
+        lines.push(LineRead {
+            line,
+            before,
+            bytes: written.len() as u64,
+        });
+    }
+    Some(lines)
+}
+
+/// The bundle whose scene file is at `path`.
+fn bundle_of(path: &str) -> Option<&str> {
+    path.strip_suffix(SCENE_FILE)?.strip_suffix('/')
+}
+
+impl LineRead {
+    fn step(self) -> EditStep {
+        let LineRead { line, before, .. } = self;
+        let selection = line
+            .files
+            .iter()
+            .map(|file| file.path.as_str())
+            .chain(line.scene.iter().filter_map(|scene| bundle_of(&scene.path)))
+            .find_map(selecting)
+            .unwrap_or_default();
+        let (before, after) = line
+            .files
+            .into_iter()
+            .zip(before)
+            .map(|(file, bytes)| {
+                let was = FileChange {
+                    file: file.path.clone(),
+                    bytes,
+                };
+                let after = FileAfter {
+                    file: file.path,
+                    held: HeldAfter::Hash(file.after),
+                };
+                (was, after)
+            })
+            .unzip();
+        let scenes = line
+            .scene
+            .into_iter()
+            .filter_map(|scene| {
+                Some(SceneStep {
+                    bundle: bundle_of(&scene.path)?.to_owned(),
+                    ops: SceneOps::Kept(scene.ops),
+                    before: None,
+                    after: None,
+                    before_hash: LaterHash::known(Some(scene.before)),
+                    after_hash: LaterHash::known(Some(scene.after)),
+                    original: None,
+                })
+            })
+            .collect();
+        EditStep {
+            label: line.label.clone(),
+            words: line.label,
+            before,
+            after,
+            scenes,
+            selection,
+            camera: None,
+            at: SystemTime::UNIX_EPOCH + Duration::from_millis(line.at.0),
+            version: StepVersion::new(),
+        }
+    }
+}
+
+/// What taking back a step that wrote `file` selects.
+fn selecting(file: &str) -> Option<RowSelection> {
+    if file == SETTINGS_FILE {
+        return Some(RowSelection::game());
+    }
+    let (table, path) = content_of(file).or_else(|| Some((table_of(file)?, file)))?;
+    Some(RowSelection::row(table, path))
+}
+
+/// Keeps the history file of an open game holding the steps that stand, each edit writing only what
+/// it adds.
+pub struct HistoryKeeper {
+    file: PathBuf,
+    /// The lines the file holds, after those let go of at its start.
+    lines: VecDeque<KeptLine>,
+    let_go: u64,
+}
+
+struct KeptLine {
+    version: StepVersion,
+    bytes: u64,
+}
+
+impl HistoryKeeper {
+    pub fn at(file: PathBuf) -> HistoryKeeper {
+        HistoryKeeper {
+            file,
+            lines: VecDeque::new(),
+            let_go: 0,
+        }
+    }
+
+    pub(super) fn file(&self) -> &Path {
+        &self.file
+    }
+
+    /// Has the file hold `steps`: the lines of steps that no longer stand are cut off its end, and
+    /// those of steps made since are added. A step no line can hold ends what can be gone back
+    /// over, so nothing before it is kept either.
+    pub(super) fn keep(
+        &mut self,
+        steps: &[Arc<EditStep>],
+        files: &ProjectFiles,
+        reader: &FolderReader,
+    ) -> Result<(), WriteRefusal> {
+        let kept = self.kept_of(steps);
+        let mut added = Vec::new();
+        for step in &steps[kept..] {
+            match line_of(step, files, reader) {
+                Some(line) => {
+                    self.lines.push_back(KeptLine {
+                        version: step.version,
+                        bytes: line.len() as u64,
+                    });
+                    added.extend(line);
+                }
+                None => {
+                    self.lines.clear();
+                    self.let_go = 0;
+                    added.clear();
+                }
+            }
+        }
+        let held = self.held() + self.let_go;
+        while self.lines.len() > MAX_STEPS
+            || (self.held() > MAX_BYTES as u64 && self.lines.len() > 1)
+        {
+            if let Some(line) = self.lines.pop_front() {
+                self.let_go += line.bytes;
+            }
+        }
+        self.write(held - added.len() as u64, &added)
+            .map_err(|error| {
+                // What the file holds is not known, so the next write starts it over.
+                self.lines.clear();
+                self.let_go = 0;
+                WriteRefusal {
+                    file: self.file.display().to_string(),
+                    reason: error.to_string(),
+                }
+            })
+    }
+
+    /// Lets go of the lines of steps that are not of `steps` any more; answers how many of `steps`
+    /// the file holds the lines of then, those before its first counted among them.
+    fn kept_of(&mut self, steps: &[Arc<EditStep>]) -> usize {
+        let first = steps.first().map(|step| step.version);
+        while let Some(line) = self.lines.front()
+            && Some(line.version) != first
+            && !steps.iter().any(|step| step.version == line.version)
+        {
+            self.let_go += line.bytes;
+            self.lines.pop_front();
+        }
+        let from = self
+            .lines
+            .front()
+            .and_then(|line| steps.iter().position(|step| step.version == line.version));
+        let Some(from) = from else {
+            self.let_go = 0;
+            return 0;
+        };
+        let alike = self
+            .lines
+            .iter()
+            .zip(&steps[from..])
+            .take_while(|(line, step)| line.version == step.version)
+            .count();
+        self.lines.truncate(alike);
+        from + alike
+    }
+
+    fn held(&self) -> u64 {
+        self.lines.iter().map(|line| line.bytes).sum()
+    }
+
+    /// Puts `added` after the first `at` bytes of the file, in place of the rest.
+    fn write(&mut self, at: u64, added: &[u8]) -> std::io::Result<()> {
+        if let Some(folder) = self.file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&self.file)?;
+        file.set_len(at)?;
+        file.seek(SeekFrom::Start(at))?;
+        file.write_all(added)?;
+        file.sync_data()?;
+        if self.let_go > LET_GO_BYTES {
+            let mut held = Vec::new();
+            let mut file = File::open(&self.file)?;
+            file.seek(SeekFrom::Start(self.let_go))?;
+            file.read_to_end(&mut held)?;
+            write_whole(&self.file, &held.into())?;
+            self.let_go = 0;
+        }
+        Ok(())
+    }
+}
+
+/// The line that keeps `step`, with the newline that ends it: none when it can't be kept.
+fn line_of(step: &EditStep, files: &ProjectFiles, reader: &FolderReader) -> Option<Vec<u8>> {
+    let mut kept = Vec::new();
+    for was in &step.before {
+        let after = step.after.iter().find(|after| after.file == was.file)?;
+        kept.push(HistoryFile {
+            path: was.file.clone(),
+            before: was.bytes.as_ref().map(|bytes| STANDARD.encode(bytes)),
+            after: after.hash(),
+        });
+    }
+    let mut scenes = Vec::new();
+    for scene in &step.scenes {
+        let path = scene_file(&scene.bundle);
+        let (before, after) = (scene.before_hash.get()?, scene.after_hash.get()?);
+        match &scene.original {
+            Some(original)
+                if !scene_files::writes_alike(files, reader, &scene.bundle, original) =>
+            {
+                kept.push(HistoryFile {
                     path,
-                    ops,
+                    before: Some(STANDARD.encode(original)),
+                    after: Some(after),
+                });
+            }
+            _ => scenes.push(HistoryScene {
+                path,
+                before,
+                after,
+                ops: match &scene.ops {
+                    SceneOps::Held { ops, scope } => scene_files::journal_ops(ops, scope)?,
+                    SceneOps::Kept(ops) => ops.clone(),
                 },
-                None => whole(path),
-            }
+            }),
         }
     }
-}
-
-/// Adds `records` to the journal at `file`, begun anew when `anew`; answers how many bytes it
-/// holds after.
-fn add_records(file: &Path, anew: bool, records: &[JournalRecord]) -> u64 {
-    let opened = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(anew)
-        .append(!anew)
-        .open(file);
-    if let Ok(opened) = opened {
-        let mut out = BufWriter::new(opened);
-        for record in records {
-            if let Ok(line) = serde_json::to_string(record) {
-                let _ = writeln!(out, "{line}");
-            }
-        }
-        let _ = out.flush();
+    // A step holding a file both whole and by its scene's changes tells of no order between them.
+    let mut named = HashSet::new();
+    let once = (kept.iter().map(|file| file.path.as_str()))
+        .chain(scenes.iter().map(|scene| scene.path.as_str()))
+        .all(|path| named.insert(path));
+    if !once {
+        return None;
     }
-    std::fs::metadata(file).map_or(0, |metadata| metadata.len())
-}
-
-fn file_for(user: &UserFolder, folder: &Path) -> PathBuf {
-    user.journal_dir()
-        .join(format!("{}.json", UserFolder::folder_key(folder)))
+    let line = HistoryLine {
+        label: step.words.clone(),
+        at: step.at.into(),
+        files: kept,
+        scene: scenes,
+    };
+    let mut line = serde_json::to_vec(&line).ok()?;
+    line.push(b'\n');
+    Some(line)
 }

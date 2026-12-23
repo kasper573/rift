@@ -58,13 +58,7 @@ pub(crate) fn handle(
 ) {
     let at = doc.at.clone();
     let keys = editor.views.script.keys;
-    if editor
-        .views
-        .script
-        .view_mut(&at, &editor.user, editor.project.as_ref())
-        .palette
-        .is_some()
-    {
+    if editor.views.script.view_mut(&at).palette.is_some() {
         return;
     }
     if keys.fire {
@@ -73,7 +67,7 @@ pub(crate) fn handle(
         return;
     }
     let views = &mut editor.views.script;
-    let view = views.view_mut(&at, &editor.user, editor.project.as_ref());
+    let view = views.view_mut(&at);
     let in_outline = view.outline;
     if keys.outline {
         view.toggle_outline();

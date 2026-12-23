@@ -134,14 +134,6 @@ fn game_menu(editor: &mut Editor, ui: &mut Ui) {
         recent_games(editor, ui);
         ui.separator();
         if has_game {
-            let save = ui.add_enabled(
-                editor.has_unsaved(),
-                widgets::shortcut_button("Save", EditorKey::Save),
-            );
-            if save.clicked() {
-                editor.save();
-                ui.close();
-            }
             if menu::entry(ui, "Close this game").clicked() {
                 request_close(editor, CloseThen::Close);
                 ui.close();
@@ -223,15 +215,8 @@ fn standing(editor: &mut Editor, ui: &mut Ui) {
 /// What the bar says of the open game.
 pub(crate) fn told(editor: &Editor) -> Option<EditorTopBar> {
     let project = editor.project.as_ref()?;
-    let saved = if project.read_only.is_some() {
-        EditorSaved::ReadOnly
-    } else if project.unsaved().is_empty() {
-        EditorSaved::Saved
-    } else {
-        EditorSaved::NotSaved
-    };
     Some(EditorTopBar {
-        saved,
+        saved: project.saved(),
         to_look_at: problems::by_thing(editor).len(),
         stops: project.stopped(),
         play: (editor.play.running.as_ref()).map_or(EditorPlay::Stopped, |running| running.told()),
@@ -239,48 +224,37 @@ pub(crate) fn told(editor: &Editor) -> Option<EditorTopBar> {
     })
 }
 
-fn saved(editor: &mut Editor, ui: &mut Ui, state: EditorSaved) {
+/// How wide the word of [`saved`] stands whichever it is, so nothing beside it moves as it changes.
+const SAVED_WIDTH: f32 = 92.0;
+
+fn saved(editor: &Editor, ui: &mut Ui, state: EditorSaved) {
+    let Some(project) = &editor.project else {
+        return;
+    };
     let (mark, color, said) = match state {
         EditorSaved::Saved => (Mark::Check, ink::VERDIGRIS, "Saved"),
-        EditorSaved::NotSaved => (Mark::Edit, ink::OCHRE, "Not saved"),
+        EditorSaved::Saving => (Mark::Edit, theme::MUTED, "Saving"),
+        EditorSaved::NotSaved => (Mark::Warning, ink::RUBRIC, "Not saved"),
         EditorSaved::ReadOnly => (Mark::Lock, ink::RUBRIC, "Read-only"),
     };
     let label = (
         mark.text(13.0).color(color),
         egui::RichText::new(said).color(theme::MUTED),
     );
-    match state {
-        EditorSaved::NotSaved => {
-            let count = editor
-                .project
-                .as_ref()
-                .map_or(0, |project| project.unsaved().len());
-            let hint = format!(
-                "{} to write: {} saves",
-                words::counted(count, "file"),
-                EditorKey::Save.name()
-            );
-            if ui
-                .add(egui::Button::new(label).frame_when_inactive(false))
-                .on_hover_text(hint)
-                .clicked()
-            {
-                editor.save();
-            }
-        }
-        _ => {
-            let reason = editor
-                .project
-                .as_ref()
-                .and_then(|project| project.read_only.clone());
-            let shown = ui.add(
-                egui::Button::new(label)
-                    .frame(false)
-                    .sense(egui::Sense::hover()),
-            );
-            if let Some(reason) = reason {
-                shown.on_hover_text(reason);
-            }
-        }
+    let shown = ui.add(
+        egui::Button::new(label)
+            .frame(false)
+            .min_size(egui::vec2(SAVED_WIDTH, 0.0))
+            .sense(egui::Sense::hover()),
+    );
+    let reason = match state {
+        EditorSaved::ReadOnly => project.read_only.clone(),
+        EditorSaved::NotSaved => project
+            .not_written()
+            .map(|refusal| format!("{}: {}", refusal.file, refusal.reason)),
+        EditorSaved::Saved | EditorSaved::Saving => None,
+    };
+    if let Some(reason) = reason {
+        shown.on_hover_text(reason);
     }
 }

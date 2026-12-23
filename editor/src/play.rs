@@ -1,20 +1,16 @@
+use std::collections::BTreeSet;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, Ipv4Addr};
 use std::path::{Path, PathBuf};
-use std::process::{ChildStdin, Command, Stdio};
-use std::sync::mpsc::{Sender, TryRecvError, channel};
+use std::process::{ChildStdin, Command, ExitStatus, Stdio};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use ui::egui;
-use ui::face;
-use ui::menu;
-use ui::sheet;
-use ui::theme;
-use ui::words;
 
 use engine::core::content::{
-    Content, ContentFile, ContentScope, LoadReport, version, with_content,
+    Content, ContentFile, ContentScope, FileHashes, LoadReport, with_content,
 };
-use engine::core::work::{self, WorkKind, WorkStep};
+use engine::core::work;
 use engine::systems::GameSettings;
 use engine::systems::area::Place;
 use engine::systems::class::ClassDef;
@@ -23,14 +19,16 @@ use engine::systems::launch::{
     SERVER_ENV_PREFIX, ServerConfig, ServerReady, TEST_CHARACTER_ROUTE, TestCharacterRequest,
     fake_token,
 };
-use engine::systems::player::snapshot::CharacterStart;
+use engine::systems::player::snapshot::{CharacterSnapshot, CharacterStart};
+use engine::systems::player::standing::{CarriedCharacter, GameNames, StandingCharacter};
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::EditorPlay;
 use process_wrap::std::{ChildWrapper, CommandWrap};
 use tempfile::TempDir;
 use ui::controls::{self, Pill};
-use ui::egui::{RichText, Ui};
-use ui::glyph::{self, Mark};
+use ui::egui::{self, Ui};
+use ui::glyph::Mark;
+use ui::{face, menu, sheet, words};
 
 use crate::app::{Editor, content_version};
 use crate::inbox::ChannelInbox;
@@ -39,48 +37,60 @@ use crate::lists;
 use crate::messages::MessageAction;
 use crate::names::title_of_file;
 use crate::output_log::OutputLine;
-use crate::project::{EditRefusal, problem_place};
-use crate::shell;
-use crate::tabs::{EditorPage, shown_path};
-use ui::input;
+use crate::project::history::{EditHistory, StepVersion};
+use crate::project::{EditRefusal, PlayableCheck, ProjectFiles, problem_place};
+use crate::tabs::shown_path;
 
 const SERVER: &str = "game-server";
 const CLIENT: &str = "game-client";
 const READY_WITHIN: Duration = Duration::from_secs(30);
+/// The account the play-test's client signs in as.
+const PLAYER: &str = "play-test";
 const LOCALHOST: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 
 #[derive(Default)]
 pub struct PlayTest {
     pub running: Option<RunningPlayTest>,
-    pub character: Option<String>,
-    pub last_start: Option<Place>,
-    pub binaries: Option<GameBinaries>,
-    pub checking: Option<ChannelInbox<GameBinaries>>,
+    /// Where the last play was asked to start, by the names of the game it was asked of.
+    last_start: Option<PlayStart>,
+    /// The folder of the game's server and client: that of the editor where none is given.
+    pub programs: Option<PathBuf>,
+    /// Whether the last play ended with its server gone, and who was played with it.
+    lost: bool,
 }
 
-enum PlayFailure {
-    SaveFailed,
-    NotStarted(String),
-    Stopped(String),
-}
+/// A place a play starts at, written by the paths of the game it was picked in, which any later
+/// load of the game reads.
+#[derive(Clone)]
+struct PlayStart(String);
 
-impl PlayFailure {
-    fn reason(&self) -> String {
-        match self {
-            PlayFailure::SaveFailed => {
-                "saving failed, so the game would not hold your edits.".to_owned()
-            }
-            PlayFailure::NotStarted(reason) | PlayFailure::Stopped(reason) => reason.clone(),
-        }
+impl PlayStart {
+    fn picked(editor: &Editor, place: Option<Place>) -> Option<PlayStart> {
+        let (content, place) = editor.loaded().zip(place)?;
+        with_content(ContentScope::of(&content), || serde_json::to_string(&place))
+            .0
+            .ok()
+            .map(PlayStart)
+    }
+
+    fn in_game(&self, content: &Content) -> Result<Place, String> {
+        with_content(ContentScope::of(content), || serde_json::from_str(&self.0))
+            .0
+            .map_err(|error| error.to_string())
     }
 }
 
+enum PlayFailure {
+    NotStarted(String, Vec<MessageAction>),
+    Stopped(String),
+}
+
 pub struct RunningPlayTest {
-    pub character: String,
-    pub start: Option<Place>,
-    pub history_at: usize,
     phase: Phase,
     started: Instant,
+    begins: PlayBegins,
+    on: PlayedGame,
+    binaries: GameBinaries,
     server: Process,
     /// The folder the server saves into, gone with the play-test.
     _saves: TempDir,
@@ -88,6 +98,34 @@ pub struct RunningPlayTest {
     lines: ChannelInbox<OutputLine>,
     sender: Sender<OutputLine>,
     ports: Option<ServerReady>,
+    /// The play that starts once this one has stopped.
+    next: Option<NextPlay>,
+}
+
+/// Who a play begins with, as its server is asked for them.
+struct PlayBegins {
+    /// The character as it stood in the play before, for one that goes on from it.
+    carried: Option<String>,
+    /// The character as it is picked to be played.
+    fresh: String,
+    /// What the designer is told once it is played.
+    said: Option<String>,
+}
+
+/// The game as a play of it started on.
+pub struct PlayedGame {
+    names: Arc<GameNames>,
+    hashes: FileHashes,
+    files: ProjectFiles,
+    steps: BTreeSet<StepVersion>,
+    /// How many edits it lacked at a revision of the files and of the history.
+    lacked: Mutex<Option<(u64, u64, usize)>>,
+}
+
+struct NextPlay {
+    begins: PlayBegins,
+    on: PlayedGame,
+    binaries: GameBinaries,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,10 +138,21 @@ enum Phase {
 struct Process {
     child: Box<dyn ChildWrapper>,
     stdin: Option<ChildStdin>,
-    exited: Option<i32>,
+    exited: Option<ExitStatus>,
 }
 
-#[derive(Clone)]
+impl Process {
+    /// Asks it to stop as it does when whoever started it is gone, what it holds saved first.
+    fn close(&mut self) {
+        self.stdin = None;
+    }
+
+    fn kill(&mut self) {
+        self.stdin = None;
+        let _ = self.child.start_kill();
+    }
+}
+
 pub struct GameBinaries {
     pub folder: PathBuf,
     pub server: Result<BuildInfo, String>,
@@ -111,40 +160,35 @@ pub struct GameBinaries {
 }
 
 impl GameBinaries {
+    fn in_folder(folder: PathBuf) -> GameBinaries {
+        GameBinaries {
+            server: build_info(&folder.join(SERVER)),
+            client: build_info(&folder.join(CLIENT)),
+            folder,
+        }
+    }
+
     /// Why a play-test can't run on them, if it can't: the client joins only a server of its own
     /// build, and both must read the rows this editor writes, which its content version tells.
     pub fn problem(&self, content_version: &str) -> Option<String> {
+        let folder = self.folder.display();
         let (server, client) = match (&self.server, &self.client) {
-            (Err(error), _) => return Some(format!("{SERVER} is {error} in this folder.")),
-            (_, Err(error)) => return Some(format!("{CLIENT} is {error} in this folder.")),
+            (Err(error), _) => return Some(format!("{SERVER} is {error} in {folder}.")),
+            (_, Err(error)) => return Some(format!("{CLIENT} is {error} in {folder}.")),
             (Ok(server), Ok(client)) => (server, client),
         };
         if server.build != client.build {
-            return Some(format!("{SERVER} and {CLIENT} are different builds."));
+            return Some(format!(
+                "{SERVER} and {CLIENT} in {folder} are different builds."
+            ));
         }
         [(SERVER, server), (CLIENT, client)]
             .into_iter()
             .find(|(_, info)| info.content_version != content_version)
-            .map(|(name, _)| format!("{name} is of a different content version than the editor."))
+            .map(|(name, _)| {
+                format!("{name} in {folder} is of a different content version than the editor.")
+            })
     }
-
-    fn builds_agree(&self) -> bool {
-        matches!(
-            (&self.server, &self.client),
-            (Ok(server), Ok(client)) if server.build == client.build
-        )
-    }
-
-    fn named(&self) -> [(&'static str, &Result<BuildInfo, String>); 2] {
-        [(SERVER, &self.server), (CLIENT, &self.client)]
-    }
-}
-
-struct SpawnJob {
-    ports: ServerReady,
-    character: String,
-    start: Option<Place>,
-    sender: Sender<OutputLine>,
 }
 
 pub struct TestCharacter {
@@ -154,18 +198,31 @@ pub struct TestCharacter {
 }
 
 impl RunningPlayTest {
-    pub fn stop(&mut self) {
+    /// Has both programs stop: the server once it has saved, unless it was asked to before, and the
+    /// client, which has nothing to save, at once.
+    fn stop(&mut self) {
+        if self.phase == Phase::Stopping {
+            self.server.kill();
+        } else {
+            self.server.close();
+        }
         self.phase = Phase::Stopping;
         if let Some(client) = &mut self.client {
-            let _ = client.child.start_kill();
+            client.kill();
         }
-        let _ = self.server.child.start_kill();
+    }
+
+    fn processes(&mut self) -> impl Iterator<Item = &mut Process> {
+        [Some(&mut self.server), self.client.as_mut()]
+            .into_iter()
+            .flatten()
     }
 
     pub(crate) fn told(&self) -> EditorPlay {
         match self.phase {
             Phase::Starting => EditorPlay::Starting,
             Phase::Playing => EditorPlay::Playing,
+            Phase::Stopping if self.next.is_some() => EditorPlay::Starting,
             Phase::Stopping => EditorPlay::Stopping,
         }
     }
@@ -184,198 +241,373 @@ pub fn poll(editor: &mut Editor) {
         }
         editor.output.say(line.tag, line.text);
     }
-    for process in [Some(&mut running.server), running.client.as_mut()]
-        .into_iter()
-        .flatten()
-    {
+    for process in running.processes() {
         if process.exited.is_none()
             && let Ok(Some(status)) = process.child.try_wait()
         {
-            process.exited = Some(status.code().unwrap_or(-1));
+            process.exited = Some(status);
         }
     }
     let server_exit = running.server.exited;
     let client_exit = running.client.as_ref().and_then(|client| client.exited);
-    let mut failure: Option<PlayFailure> = None;
-    let mut done = false;
-    let mut to_spawn: Option<SpawnJob> = None;
     match running.phase {
         Phase::Stopping => {
             if server_exit.is_some() && client_exit.is_some() == running.client.is_some() {
-                done = true;
+                stopped(editor);
             }
         }
         Phase::Starting => {
-            if let Some(code) = server_exit {
-                failure = Some(PlayFailure::Stopped(format!(
-                    "{SERVER} exited with code {code} before it was ready."
-                )));
-            } else if let Some(ports) = running.ports.filter(|_| running.client.is_none()) {
-                to_spawn = Some(SpawnJob {
-                    ports,
-                    character: running.character.clone(),
-                    start: running.start,
-                    sender: running.sender.clone(),
-                });
-            } else if running.started.elapsed() > READY_WITHIN {
-                failure = Some(PlayFailure::Stopped(format!(
-                    "no ready line from {SERVER} in {} s.",
-                    READY_WITHIN.as_secs()
-                )));
-            }
-        }
-        Phase::Playing => {
-            if let Some(code) = client_exit {
-                failure = Some(PlayFailure::Stopped(format!(
-                    "{CLIENT} exited with code {code}. The server was stopped too."
-                )));
-            } else if let Some(code) = server_exit {
-                failure = Some(PlayFailure::Stopped(format!(
-                    "{SERVER} exited with code {code} during play. The client was stopped too."
-                )));
-            }
-        }
-    }
-    if let Some(SpawnJob {
-        ports,
-        character,
-        start,
-        sender,
-    }) = to_spawn
-    {
-        let content = editor
-            .project
-            .as_ref()
-            .and_then(|project| project.content.clone());
-        match hand_over(content.as_ref(), ports.http, &character, start) {
-            Ok(()) => {
-                editor.output.say(
-                    "editor",
-                    format!("test character {character} handed to the server, starting {CLIENT}"),
+            if let Some(status) = server_exit {
+                fail(
+                    editor,
+                    PlayFailure::Stopped(format!(
+                        "{} before it was ready.",
+                        how_it_ended(SERVER, status)
+                    )),
                 );
-                match spawn_client(editor, ports, &character, sender) {
-                    Ok(process) => {
-                        if let Some(running) = editor.play.running.as_mut() {
-                            running.client = Some(process);
-                            running.phase = Phase::Playing;
-                        }
-                    }
-                    Err(error) => {
-                        failure = Some(PlayFailure::Stopped(format!(
-                            "{CLIENT} did not start: {error}"
-                        )))
-                    }
+            } else if let Some(ports) = running.ports {
+                if let Err(reason) = join(editor, ports) {
+                    fail(editor, PlayFailure::Stopped(reason));
                 }
-            }
-            Err(error) => {
-                failure = Some(PlayFailure::Stopped(format!(
-                    "the server refused the test character: {error}"
-                )))
+            } else if running.started.elapsed() > READY_WITHIN {
+                fail(
+                    editor,
+                    PlayFailure::Stopped(format!(
+                        "no ready line from {SERVER} in {} s.",
+                        READY_WITHIN.as_secs()
+                    )),
+                );
             }
         }
-    }
-    if let Some(failure) = failure {
-        fail(editor, failure);
-    }
-    if done && let Some(running) = editor.play.running.take() {
-        for line in running.lines.drain() {
-            editor.output.say(line.tag, line.text);
-        }
-        editor.output.say(
-            "editor",
-            format!(
-                "stopped {SERVER} (it exited with code {})",
-                server_exit.unwrap_or(-1)
+        Phase::Playing => match (client_exit, server_exit) {
+            (_, Some(status)) => {
+                editor.play.lost = true;
+                fail(
+                    editor,
+                    PlayFailure::Stopped(format!("{}.", how_it_ended(SERVER, status))),
+                );
+            }
+            (Some(status), None) if status.success() => {
+                editor.output.say("editor", "the game's window was closed");
+                stop(editor);
+            }
+            (Some(status), None) => fail(
+                editor,
+                PlayFailure::Stopped(format!("{}.", how_it_ended(CLIENT, status))),
             ),
-        );
-        if let Some(code) = client_exit {
-            editor.output.say(
-                "editor",
-                format!("stopped {CLIENT} (it exited with code {code})"),
-            );
-        }
+            (None, None) => {}
+        },
     }
 }
 
+fn how_it_ended(program: &str, status: ExitStatus) -> String {
+    match status.code() {
+        Some(0) => format!("{program} ended"),
+        Some(code) => format!("{program} ended with code {code}"),
+        None => format!("{program} crashed or was ended by another program"),
+    }
+}
+
+/// Lets go of the play whose programs have both ended, and starts the one that follows it.
+fn stopped(editor: &mut Editor) {
+    let Some(running) = editor.play.running.take() else {
+        return;
+    };
+    for line in running.lines.drain() {
+        editor.output.say(line.tag, line.text);
+    }
+    if let Some(status) = running.server.exited {
+        editor.output.say("editor", how_it_ended(SERVER, status));
+    }
+    if running.client.is_some() {
+        editor.output.say("editor", format!("stopped {CLIENT}"));
+    }
+    if let Some(next) = running.next {
+        launch(editor, next);
+    }
+}
+
+/// Hands the server that is ready the character it is to be played as, and starts the client that
+/// joins as it.
+fn join(editor: &mut Editor, ports: ServerReady) -> Result<(), String> {
+    let Some(running) = editor.play.running.as_mut() else {
+        return Ok(());
+    };
+    let refused = running
+        .begins
+        .carried
+        .take()
+        .map(|carried| post_character(ports.http, &carried));
+    if let Some(Err(reason)) = &refused {
+        running.begins.said = Some(format!(
+            "The character couldn't be taken over, so play begins afresh: {reason}"
+        ));
+    }
+    if !matches!(refused, Some(Ok(()))) {
+        post_character(ports.http, &running.begins.fresh)
+            .map_err(|reason| format!("the server refused the test character: {reason}"))?;
+    }
+    let profile = editor.user.profiles_dir().join("play-test");
+    let client = spawn_client(
+        &running.binaries.folder,
+        &profile,
+        ports,
+        running.sender.clone(),
+    )
+    .map_err(|error| format!("{CLIENT} did not start: {error}"))?;
+    running.client = Some(client);
+    running.phase = Phase::Playing;
+    if let Some(said) = running.begins.said.take() {
+        editor.tell(said);
+    }
+    Ok(())
+}
+
+/// Plays the game as its files are, from `start`, where that is given, in place of the start of
+/// who is played. A play under way starts again, who is played standing where they stood.
 pub fn start(editor: &mut Editor, start: Option<Place>) {
-    if editor.project.is_none() {
-        return;
+    let start = PlayStart::picked(editor, start);
+    begin(editor, start, PlayedBy::Same);
+}
+
+/// Plays as the test character at `path`, or as a new character of the first class.
+pub(crate) fn play_as(editor: &mut Editor, path: Option<String>, place: Option<Place>) {
+    editor.remember(|game| game.play_as = path);
+    let start = PlayStart::picked(editor, place);
+    begin(editor, start, PlayedBy::Picked);
+}
+
+/// Plays again from where the last play was started.
+pub(crate) fn again(editor: &mut Editor) {
+    let start = editor.play.last_start.clone();
+    begin(editor, start, PlayedBy::Same);
+}
+
+pub fn stop(editor: &mut Editor) {
+    if let Some(running) = editor.play.running.as_mut() {
+        editor.output.say("editor", "stopping the play-test");
+        running.next = None;
+        running.stop();
     }
-    if editor.play.running.is_some() {
-        editor.tell("The game is running: Restart puts your edits in it, Stop ends it");
-        return;
-    }
-    let Some(character) = current_character(editor) else {
-        editor.warn("There is no test character to play as: the arrow beside Play makes one");
-        return;
-    };
-    let Some(binaries) =
-        check_binaries(editor).filter(|binaries| binaries.problem(content_version()).is_none())
-    else {
-        editor.open_page(EditorPage::EditorSettings);
-        return;
-    };
-    if !editor.has_unsaved() {
-        check_playable(editor, start, character, binaries);
-        return;
-    }
-    editor.save_then(move |editor, saved| {
-        if saved {
-            check_playable(editor, start, character, binaries);
-        } else {
-            fail(editor, PlayFailure::SaveFailed);
-        }
+}
+
+/// Who a play is played as.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PlayedBy {
+    /// Whoever the play under way is played as, as they stand: the character picked, without one.
+    Same,
+    /// The character picked, from its own start.
+    Picked,
+}
+
+fn begin(editor: &mut Editor, start: Option<PlayStart>, by: PlayedBy) {
+    editor.when_written("Getting the game ready", move |editor| {
+        ready(editor, start, by)
     });
 }
 
-/// Starts playing as `character` from `start` on `binaries` once the game is found whole enough
-/// to play, the editor waiting for it.
-fn check_playable(
-    editor: &mut Editor,
-    start: Option<Place>,
-    character: String,
-    binaries: GameBinaries,
-) {
+/// Starts playing from `start` once the game is found whole enough to be played, the editor
+/// waiting for that.
+fn ready(editor: &mut Editor, start: Option<PlayStart>, by: PlayedBy) {
     let Some(project) = &editor.project else {
         return;
     };
-    let check = project.playable();
+    if let Some(refusal) = project.unwritten() {
+        let reason = format!("{} can't be written: {}", refusal.file, refusal.reason);
+        fail(editor, PlayFailure::NotStarted(reason, Vec::new()));
+        return;
+    }
+    let asked = PlayAsked {
+        check: project.playable(),
+        files: project.files.clone(),
+        history: project.history.clone(),
+        folder: editor.play.programs.clone().unwrap_or_else(next_to_editor),
+        character: current_character(editor),
+        start: start.clone(),
+        standing: editor
+            .play
+            .running
+            .as_ref()
+            .filter(|running| by == PlayedBy::Same && running.phase == Phase::Playing)
+            .and_then(|running| Some((running.ports?.http, running.on.names.clone()))),
+        lost: editor.play.lost,
+    };
+    editor.play.last_start = start;
     editor.run_busy(
         "Checking the game can be played",
-        move |_| check.run(),
-        move |editor, unplayable| launch(editor, start, character, binaries, unplayable),
+        move |_| asked.ready(),
+        |editor, ready| match ready {
+            Ok(next) => match editor.play.running.as_mut() {
+                Some(running) => {
+                    if running.phase != Phase::Stopping {
+                        running.stop();
+                    }
+                    running.next = Some(next);
+                }
+                None => launch(editor, next),
+            },
+            Err(NotReady::Otherwise(reason)) => {
+                fail(editor, PlayFailure::NotStarted(reason, Vec::new()));
+            }
+            Err(NotReady::Game(report)) => not_playable(editor, &report),
+        },
     );
 }
 
-fn launch(
-    editor: &mut Editor,
-    start: Option<Place>,
-    character: String,
-    binaries: GameBinaries,
-    unplayable: Option<LoadReport>,
-) {
-    if let Some(report) = unplayable {
-        for error in &report.errors {
-            editor.output.say(
-                "editor",
-                format!(
-                    "{}: {}",
-                    problem_place(&error.file, error.at.pointer()),
-                    error.problem
-                ),
-            );
+/// A play asked for, worked out off the frame.
+struct PlayAsked {
+    check: PlayableCheck,
+    files: ProjectFiles,
+    history: EditHistory,
+    folder: PathBuf,
+    character: Option<String>,
+    start: Option<PlayStart>,
+    /// Where the play under way answers how its character stands, and what its game calls things.
+    standing: Option<(u16, Arc<GameNames>)>,
+    lost: bool,
+}
+
+enum NotReady {
+    /// What is wrong with the game.
+    Game(LoadReport),
+    Otherwise(String),
+}
+
+impl PlayAsked {
+    fn ready(self) -> Result<NextPlay, NotReady> {
+        let binaries = GameBinaries::in_folder(self.folder);
+        if let Some(problem) = binaries.problem(content_version()) {
+            return Err(NotReady::Otherwise(problem));
         }
-        fail(
-            editor,
-            PlayFailure::NotStarted(format!(
-                "the game isn't whole yet: {}",
-                EditRefusal::of(&report).sentence()
-            )),
-        );
-        return;
+        let content = self.check.run().map_err(NotReady::Game)?;
+        let start = self
+            .start
+            .map(|start| start.in_game(&content))
+            .transpose()
+            .map_err(NotReady::Otherwise)?;
+        let fresh = picked(&content, self.character.as_deref()).map_err(NotReady::Otherwise)?;
+        let mut begins = PlayBegins {
+            carried: None,
+            fresh: written(&content, fresh, start).map_err(NotReady::Otherwise)?,
+            said: self
+                .lost
+                .then(|| "The last play ended with its server, so this one begins afresh".into()),
+        };
+        if let Some((http, names)) = self.standing {
+            let carried = standing_character(http, &names, &content).and_then(|carried| {
+                Ok((
+                    said_of(&carried),
+                    written(&content, carried.character, start)?,
+                ))
+            });
+            match carried {
+                Ok((said, character)) => {
+                    begins.said = said;
+                    begins.carried = Some(character);
+                }
+                Err(reason) => {
+                    begins.said = Some(format!(
+                        "The game didn't tell how the character stands, so play begins afresh: \
+                         {reason}"
+                    ));
+                }
+            }
+        }
+        Ok(NextPlay {
+            begins,
+            on: PlayedGame::of(&content, self.files, &self.history),
+            binaries,
+        })
     }
-    editor.play.binaries = Some(binaries.clone());
-    let folder = editor_folder(editor);
+}
+
+/// The test character at `path` in the game, or a new character of its first class.
+fn picked(content: &Content, path: Option<&str>) -> Result<TestCharacterDef, String> {
+    if let Some(path) = path {
+        return content
+            .by_path::<TestCharacterDef>(path)
+            .map(|character| character.get(content).clone())
+            .ok_or_else(|| format!("no test character {path}"));
+    }
+    let class = content
+        .ids::<ClassDef>()
+        .next()
+        .ok_or("the game has no class to play as")?;
+    let snapshot = CharacterSnapshot::of_class(content, &class.get(content).name, class);
+    Ok(TestCharacterDef::of(snapshot, &ContentScope::of(content)))
+}
+
+fn written(
+    content: &Content,
+    test_character: TestCharacterDef,
+    start: Option<Place>,
+) -> Result<String, String> {
+    let request = TestCharacterRequest {
+        test_character,
+        start,
+    };
+    with_content(ContentScope::of(content), || {
+        serde_json::to_string(&request)
+    })
+    .0
+    .map_err(|error| error.to_string())
+}
+
+/// What the designer is told of a character carried over from one play to the next, when it isn't
+/// all as it stood.
+fn said_of(carried: &CarriedCharacter) -> Option<String> {
+    let mut said = Vec::new();
+    if let Some(area) = &carried.inside {
+        said.push(format!(
+            "{} ended with the last play, so you stand at the way out of it",
+            area
+        ));
+    }
+    if !carried.left_out.is_empty() {
+        said.push(format!(
+            "Left out, having no place in the game any more: {}",
+            words::join_and(&carried.left_out)
+        ));
+    }
+    (!said.is_empty()).then(|| said.join(" · "))
+}
+
+fn not_playable(editor: &mut Editor, report: &LoadReport) {
+    for error in &report.errors {
+        editor.output.say(
+            "editor",
+            format!(
+                "{}: {}",
+                problem_place(&error.file, error.at.pointer()),
+                error.problem
+            ),
+        );
+    }
+    let first = EditRefusal::of(report);
+    let thing = editor.name_of(&first.file);
+    let more = match report.errors.len() {
+        0 | 1 => String::new(),
+        count => format!(", and {} more", count - 1),
+    };
+    fail(
+        editor,
+        PlayFailure::NotStarted(
+            format!("{thing}: {}{more}", first.sentence()),
+            vec![MessageAction::ShowProblems],
+        ),
+    );
+}
+
+fn launch(editor: &mut Editor, next: NextPlay) {
+    let Some(project) = &editor.project else {
+        return;
+    };
+    let folder = project.root.clone();
+    let NextPlay {
+        begins,
+        on,
+        binaries,
+    } = next;
     let (sender, lines) = channel();
     editor.output.say(
         "editor",
@@ -390,55 +622,26 @@ fn launch(
     let (server, saves) = match started {
         Ok(started) => started,
         Err(error) => {
-            fail(
-                editor,
-                PlayFailure::NotStarted(format!("{SERVER} did not start: {error}")),
-            );
+            let reason = format!("{SERVER} did not start: {error}");
+            fail(editor, PlayFailure::NotStarted(reason, Vec::new()));
             return;
         }
     };
-    editor.play.character = Some(character.clone());
-    editor.settings.last_play = Some(character.clone());
-    editor.play.last_start = start;
+    editor.play.lost = false;
     editor.play.running = Some(RunningPlayTest {
-        character,
-        start,
-        history_at: editor
-            .project
-            .as_ref()
-            .map_or(0, |project| project.history.applied()),
         phase: Phase::Starting,
         started: Instant::now(),
+        begins,
+        on,
+        binaries,
         server,
         _saves: saves,
         client: None,
         lines: ChannelInbox::new(lines),
         sender,
         ports: None,
+        next: None,
     });
-}
-
-pub fn stop(editor: &mut Editor) {
-    if let Some(running) = editor.play.running.as_mut() {
-        editor.output.say("editor", "stopping the play-test");
-        running.stop();
-    }
-}
-
-pub fn restart(editor: &mut Editor) {
-    let from = editor.play.last_start;
-    if let Some(mut running) = editor.play.running.take() {
-        running.stop();
-        let _ = running.server.child.wait();
-        if let Some(client) = running.client.as_mut() {
-            let _ = client.child.wait();
-        }
-        for line in running.lines.drain() {
-            editor.output.say(line.tag, line.text);
-        }
-        editor.output.say("editor", "restarting the play-test");
-    }
-    start(editor, from);
 }
 
 /// *Play*, or what a play under way offers, laid from the right.
@@ -447,6 +650,7 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
         let (said, look) = match running.phase {
             Phase::Starting => ("Starting…", Pill::Gold),
             Phase::Playing => ("Playing", Pill::Verdigris),
+            Phase::Stopping if running.next.is_some() => ("Restarting…", Pill::Gold),
             Phase::Stopping => ("Stopping…", Pill::Gold),
         };
         let stopping = running.phase == Phase::Stopping;
@@ -462,10 +666,13 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
             stop(editor);
         }
         if controls::keyed(ui, &restart, None, !stopping)
-            .on_hover_text("Save, then start again as the same character")
+            .on_hover_text(format!(
+                "Start again with every edit, the same character standing where they stood ({})",
+                EditorKey::PlayFromStart.name()
+            ))
             .clicked()
         {
-            self::restart(editor);
+            start(editor, None);
         }
         controls::pill(ui, said, look);
         return;
@@ -475,7 +682,8 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
             ui.spacing_mut().item_spacing.x = 2.0;
             let arrow = controls::tool(ui, Mark::CaretDown, "Who to play as", true);
             let play = controls::marked_primary(ui, Mark::Play, "Play").on_hover_text(format!(
-                "Save, then play as the picked test character from its own start ({})",
+                "Play as {} ({})",
+                played_name(editor),
                 EditorKey::PlayFromStart.name()
             ));
             (play, arrow)
@@ -490,6 +698,15 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
         let current = current_character(editor);
         let characters = test_characters(editor);
         sheet::section(ui, "Play as");
+        let first = egui::Button::selectable(current.is_none(), first_class(editor))
+            .right_text(face::small_faint("level 1"));
+        if ui
+            .add(first)
+            .on_hover_text("A new character, where the game starts them")
+            .clicked()
+        {
+            picked = Some(None);
+        }
         for character in characters {
             let row = egui::Button::selectable(
                 current.as_ref() == Some(&character.key),
@@ -498,7 +715,7 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
             .right_text(face::small_faint(format!("level {}", character.level)));
             let starts = format!("Starts in {}", shown_path(&character.area));
             if ui.add(row).on_hover_text(starts).clicked() {
-                picked = Some(character.key);
+                picked = Some(Some(character.key));
             }
         }
         ui.separator();
@@ -512,22 +729,92 @@ pub(crate) fn controls(editor: &mut Editor, ui: &mut Ui) {
             ui.close();
         }
     });
-    if let Some(key) = picked {
-        editor.play.character = Some(key.clone());
-        editor.settings.last_play = Some(key);
-        start(editor, None);
+    if let Some(character) = picked {
+        play_as(editor, character, None);
     }
     if edit {
         edit_test_characters(editor);
     }
 }
 
-/// How many edits the game being played was started without.
+/// How many edits the game being played lacks: those that brought its files from how it started on
+/// them to how they are, whether made or taken back since.
 pub(crate) fn edits_not_played(editor: &Editor) -> usize {
     let (Some(running), Some(project)) = (&editor.play.running, &editor.project) else {
         return 0;
     };
-    project.history.applied().saturating_sub(running.history_at)
+    running.on.lacks(&project.files, &project.history)
+}
+
+impl PlayedGame {
+    /// The game `content` was loaded from: its `files`, brought to how they are by `history`.
+    pub fn of(content: &Content, files: ProjectFiles, history: &EditHistory) -> PlayedGame {
+        PlayedGame {
+            names: Arc::new(GameNames::of(content)),
+            hashes: FileHashes(content.built::<FileHashes>().0.clone()),
+            files,
+            steps: versions(history),
+            lacked: Mutex::default(),
+        }
+    }
+
+    /// How many edits brought the files to how `files` are, by the steps of `history`.
+    pub fn lacks(&self, files: &ProjectFiles, history: &EditHistory) -> usize {
+        let at = (files.revision(), history.revision());
+        let mut lacked = self.lacked.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((files, history, count)) = *lacked
+            && (files, history) == at
+        {
+            return count;
+        }
+        let count = self.count(files, history);
+        *lacked = Some((at.0, at.1, count));
+        count
+    }
+
+    fn count(&self, files: &ProjectFiles, history: &EditHistory) -> usize {
+        let mut unexplained: BTreeSet<String> = files
+            .changed_since(&self.files)
+            .into_iter()
+            .filter(|file| self.differs(files, file))
+            .collect();
+        let differing = unexplained.clone();
+        let standing = versions(history);
+        let edits: Vec<_> = history
+            .steps()
+            .iter()
+            .filter(|step| {
+                standing.contains(&step.version) != self.steps.contains(&step.version)
+                    && step.touches(&differing)
+            })
+            .collect();
+        unexplained.retain(|file| {
+            let file = BTreeSet::from([file.clone()]);
+            !edits.iter().any(|step| step.touches(&file))
+        });
+        // What another program changed, or a step no longer kept took back, shows in the files
+        // alone.
+        edits.len() + usize::from(!unexplained.is_empty())
+    }
+
+    fn differs(&self, files: &ProjectFiles, file: &str) -> bool {
+        if files.contains(file)
+            && self.files.contains(file)
+            && files.same_as(file) == self.files.same_as(file)
+        {
+            return false;
+        }
+        // A file the game doesn't read, such as a note, is none of those its content was hashed by.
+        let played = self.hashes.0.get(file).map(|hash| hash.hash.clone());
+        let played = played.or_else(|| self.files.hash_of(file));
+        played.is_none() || played != files.hash_of(file)
+    }
+}
+
+/// The steps of `history` that stand.
+fn versions(history: &EditHistory) -> BTreeSet<StepVersion> {
+    let standing = history.standing().iter();
+    standing.map(|step| step.version).collect()
 }
 
 pub(crate) fn save_output(editor: &Editor) {
@@ -595,23 +882,33 @@ pub(crate) fn edit_test_characters(editor: &mut Editor) {
     }
 }
 
+/// The test character picked to play as: none where that is a new character of the first class.
 pub(crate) fn current_character(editor: &Editor) -> Option<String> {
-    let characters = test_characters(editor);
-    editor
-        .play
-        .character
-        .clone()
-        .or_else(|| editor.settings.last_play.clone())
-        .filter(|key| characters.iter().any(|character| character.key == *key))
-        .or_else(|| characters.first().map(|character| character.key.clone()))
+    let project = editor.project.as_ref()?;
+    let picked = editor.remembered()?.play_as.as_ref()?;
+    project
+        .files
+        .index()
+        .is_content(picked)
+        .then(|| picked.clone())
 }
 
-fn binaries_folder(editor: &Editor) -> PathBuf {
-    editor
-        .settings
-        .binaries
-        .clone()
-        .unwrap_or_else(next_to_editor)
+/// Who *Play* plays as, in words.
+pub(crate) fn played_name(editor: &Editor) -> String {
+    current_character(editor).map_or_else(
+        || format!("a new {}", first_class(editor)),
+        |character| title_of_file(&character),
+    )
+}
+
+fn first_class(editor: &Editor) -> String {
+    let content = editor.loaded();
+    content
+        .and_then(|content| {
+            let class = content.ids::<ClassDef>().next()?;
+            Some(class.get(&content).name.clone())
+        })
+        .unwrap_or_else(|| "character".to_owned())
 }
 
 fn next_to_editor() -> PathBuf {
@@ -620,44 +917,6 @@ fn next_to_editor() -> PathBuf {
         .and_then(|exe| exe.parent().map(Path::to_path_buf))
         .unwrap_or_else(|| PathBuf::from("."))
 }
-
-// Starting a game binary for its build line takes long enough to feel as a freeze, so the check
-// runs on a thread and answers `None` until it is done.
-pub(crate) fn check_binaries(editor: &mut Editor) -> Option<GameBinaries> {
-    let folder = binaries_folder(editor);
-    if let Some(known) = editor
-        .play
-        .binaries
-        .as_ref()
-        .filter(|known| known.folder == folder)
-    {
-        return Some(known.clone());
-    }
-    if let Some(receiver) = &editor.play.checking {
-        match receiver.try_recv() {
-            Ok(binaries) if binaries.folder == folder => {
-                editor.play.binaries = Some(binaries.clone());
-                editor.play.checking = None;
-                return Some(binaries);
-            }
-            Ok(_) | Err(TryRecvError::Disconnected) => editor.play.checking = None,
-            Err(TryRecvError::Empty) => return None,
-        }
-    }
-    let (sender, receiver) = channel();
-    editor.work.thread(&CHECKING_BINARIES, move || {
-        let _ = sender.send(GameBinaries {
-            server: build_info(&folder.join(SERVER)),
-            client: build_info(&folder.join(CLIENT)),
-            folder,
-        });
-    });
-    editor.play.checking = Some(ChannelInbox::new(receiver));
-    None
-}
-
-static CHECKING_BINARIES: WorkKind =
-    WorkKind::new("Checking the game's binaries", WorkStep::Loading);
 
 fn build_info(binary: &Path) -> Result<BuildInfo, String> {
     if !binary.exists() {
@@ -669,143 +928,6 @@ fn build_info(binary: &Path) -> Result<BuildInfo, String> {
         .map_err(|error| error.to_string())?;
     let text = String::from_utf8_lossy(&output.stdout);
     serde_json::from_str(text.trim()).map_err(|_| "no build line".to_owned())
-}
-
-/// Where the game's server and client are found, and whether they fit this editor and the game
-/// open in it.
-pub(crate) fn programs(editor: &mut Editor, ui: &mut Ui) {
-    sheet::section(ui, "The game's programs");
-    let checked = check_binaries(editor);
-    let folder = binaries_folder(editor);
-    let build = version::build();
-    let content_version = content_version();
-    let open_folder = editor.project.as_ref().map(|project| {
-        project
-            .content
-            .as_ref()
-            .map(|content| content.built::<GameSettings>().content_version.0.clone())
-    });
-    let problem = checked
-        .as_ref()
-        .and_then(|binaries| binaries.problem(content_version));
-    if checked.is_none() {
-        ui.ctx().request_repaint_after(Duration::from_millis(50));
-    }
-    let mut pick = false;
-    let mut next_to = false;
-    controls::form(ui, "programs", |ui| {
-        ui.label("Folder");
-        let response = input::boxed(ui, Some("pick…"), |ui| {
-            ui.add(
-                egui::Label::new(face::mono(shell::pretty_path(&folder)).size(13.0))
-                    .truncate()
-                    .sense(egui::Sense::click()),
-            )
-        });
-        pick = response.clicked();
-        ui.end_row();
-        let holds = |content: &str| format!("content version {content}");
-        program_row(
-            ui,
-            "editor",
-            &format!("build {build}, {}", holds(content_version)),
-            None,
-        );
-        match &checked {
-            Some(binaries) => {
-                for (name, info) in binaries.named() {
-                    match info {
-                        Ok(info) => program_row(
-                            ui,
-                            name,
-                            &format!("build {}, {}", info.build, holds(&info.content_version)),
-                            Some(
-                                binaries.builds_agree() && info.content_version == content_version,
-                            ),
-                        ),
-                        Err(error) => program_row(ui, name, error, Some(false)),
-                    }
-                }
-            }
-            None => {
-                for name in [SERVER, CLIENT] {
-                    program_row(ui, name, "checking…", None);
-                }
-            }
-        }
-        match &open_folder {
-            Some(Some(version)) => program_row(
-                ui,
-                "the open game",
-                &holds(version),
-                Some(version == content_version),
-            ),
-            Some(None) => program_row(ui, "the open game", "does not load", None),
-            None => {}
-        }
-    });
-    ui.add_space(8.0);
-    if let Some(problem) = problem {
-        ui.horizontal_wrapped(|ui| {
-            glyph::show(ui, Mark::Warning, 14.0, theme::DANGER);
-            ui.label(RichText::new(problem).color(theme::DANGER).size(13.0));
-        });
-    }
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if controls::button(ui, "Choose another folder…").clicked() {
-            pick = true;
-        }
-        let own = editor.settings.binaries.is_none();
-        next_to = controls::button_if(ui, !own, "Use the ones next to the editor").clicked();
-    });
-    if pick
-        && let Some(folder) = rfd::FileDialog::new()
-            .set_title("The folder holding game-server and game-client")
-            .set_directory(&folder)
-            .pick_folder()
-    {
-        editor.settings.binaries = Some(folder);
-        editor.play.binaries = None;
-        editor.save_settings();
-    }
-    if next_to {
-        editor.settings.binaries = None;
-        editor.play.binaries = None;
-        editor.save_settings();
-    }
-}
-
-/// What one of the programs, or the game they play, was built for, and whether that fits the
-/// others.
-fn program_row(ui: &mut Ui, name: &str, value: &str, fits: Option<bool>) {
-    ui.label(name);
-    ui.horizontal(|ui| {
-        let color = if fits == Some(false) {
-            theme::DANGER
-        } else {
-            theme::TEXT
-        };
-        ui.label(face::mono(value).size(13.0).color(color));
-        let sign = match fits {
-            Some(true) => Some((Mark::Check, theme::OK, "fits")),
-            Some(false) => Some((Mark::Cross, theme::DANGER, "doesn't fit")),
-            None => None,
-        };
-        if let Some((mark, color, word)) = sign {
-            glyph::show(ui, mark, 14.0, color);
-            ui.label(face::small_faint(word));
-        }
-    });
-    ui.end_row();
-}
-
-fn editor_folder(editor: &Editor) -> PathBuf {
-    editor
-        .project
-        .as_ref()
-        .map(|project| project.root.clone())
-        .unwrap_or_default()
 }
 
 fn spawn_server(
@@ -821,19 +943,17 @@ fn spawn_server(
 }
 
 fn spawn_client(
-    editor: &Editor,
+    binaries: &Path,
+    profile: &Path,
     ports: ServerReady,
-    character: &str,
     sender: Sender<OutputLine>,
 ) -> io::Result<Process> {
-    let binaries = binaries_folder(editor);
-    let profile = editor.user.profiles_dir().join("play-test");
-    std::fs::create_dir_all(&profile)?;
+    std::fs::create_dir_all(profile)?;
     let config = ClientConfig {
         game_server_url: format!("http://{LOCALHOST}:{}", ports.http),
         auth: launch::AuthMode::Fake,
-        access_token: Some(fake_token(character)),
-        profile_dir: profile,
+        access_token: Some(fake_token(PLAYER)),
+        profile_dir: profile.to_path_buf(),
         strict_settings: false,
         exit_on_stdin_eof: true,
         probe: None,
@@ -889,31 +1009,55 @@ fn ready_ports(line: &str) -> Option<ServerReady> {
         .map(|line| line.ready)
 }
 
-fn hand_over(
-    content: Option<&Content>,
+/// Asks the server at `http` for the character played on it, as `names` names what it has, and
+/// takes it over to `content`.
+fn standing_character(
     http: u16,
-    character: &str,
-    start: Option<Place>,
-) -> Result<(), String> {
-    let content = content.ok_or("the game is not loaded")?;
-    let played = content
-        .by_path::<TestCharacterDef>(character)
-        .ok_or_else(|| format!("no test character {character}"))?;
-    let request = TestCharacterRequest {
-        test_character: played.get(content).clone(),
-        start,
-    };
-    let (body, _) = with_content(ContentScope::of(content), || {
-        serde_json::to_string(&request)
-    });
-    let body = body.map_err(|error| error.to_string())?;
-    let response = ureq::post(format!("http://{LOCALHOST}:{http}{TEST_CHARACTER_ROUTE}"))
-        .header("Authorization", fake_token(character))
+    names: &GameNames,
+    content: &Content,
+) -> Result<CarriedCharacter, String> {
+    let request = ureq::get(test_character_url(http)).header("Authorization", fake_token(PLAYER));
+    let answer = request
+        .config()
+        .http_status_as_error(false)
+        .timeout_global(Some(READY_WITHIN))
+        .build()
+        .call();
+    let body = answered(answer)?;
+    StandingCharacter::read(&body, names)
+        .map_err(|error| error.to_string())?
+        .carried(names, content)
+}
+
+fn post_character(http: u16, body: &str) -> Result<(), String> {
+    let request = ureq::post(test_character_url(http)).header("Authorization", fake_token(PLAYER));
+    let answer = request
+        .config()
+        .http_status_as_error(false)
+        .build()
         .send(body.as_bytes());
-    match response {
-        Ok(_) => Ok(()),
-        Err(ureq::Error::StatusCode(code)) => Err(format!("status {code}")),
-        Err(error) => Err(error.to_string()),
+    answered(answer).map(|_| ())
+}
+
+fn test_character_url(http: u16) -> String {
+    format!("http://{LOCALHOST}:{http}{TEST_CHARACTER_ROUTE}")
+}
+
+/// What the server answered, or why it refused.
+fn answered(
+    answer: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+) -> Result<String, String> {
+    let mut answer = answer.map_err(|error| error.to_string())?;
+    let body = answer
+        .body_mut()
+        .read_to_string()
+        .map_err(|error| error.to_string())?;
+    if answer.status().is_success() {
+        Ok(body)
+    } else if body.is_empty() {
+        Err(answer.status().to_string())
+    } else {
+        Err(body)
     }
 }
 
@@ -943,24 +1087,24 @@ fn plain(line: &str) -> String {
 }
 
 fn fail(editor: &mut Editor, failure: PlayFailure) {
-    let reason = failure.reason();
     let (said, actions) = match failure {
-        PlayFailure::SaveFailed => ("The game was not started", vec![]),
-        PlayFailure::NotStarted(_) => (
-            "The game was not started",
-            vec![MessageAction::ShowPlayLog, MessageAction::PlayAgain],
-        ),
-        PlayFailure::Stopped(_) => {
+        PlayFailure::NotStarted(reason, actions) => {
+            let said = if editor.play.running.is_some() {
+                "The game goes on without your edits"
+            } else {
+                "The game can't be played yet"
+            };
+            (format!("{said}: {reason}"), actions)
+        }
+        PlayFailure::Stopped(reason) => {
             if let Some(running) = editor.play.running.as_mut() {
                 running.stop();
             }
             (
-                "The game stopped",
+                format!("The game stopped: {reason}"),
                 vec![MessageAction::ShowPlayLog, MessageAction::PlayAgain],
             )
         }
     };
-    let said = format!("{said}: {reason}");
-    editor.output.say("editor", said.clone());
     editor.tell_with(said, true, actions);
 }

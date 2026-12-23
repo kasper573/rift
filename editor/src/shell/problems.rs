@@ -3,7 +3,7 @@
 use ui::controls;
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
-use ui::{face, panel, theme, words};
+use ui::{face, panel, theme};
 
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
@@ -25,23 +25,15 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
     }
     let stops = project.stopped();
     let broken = project.broken_on_disk();
-    let unsaved = project.unsaved().len();
     ui.label(face::body(if stops {
         "The game can't be played until these are put right."
     } else {
         "The game loads and plays; these want looking at."
     }));
     if broken {
-        ui.label(face::secondary(format!(
-            "Files changed on disk. The game loads again by itself when one changes{}.",
-            match unsaved {
-                0 => String::new(),
-                count => format!(
-                    ", and your {} are kept",
-                    words::counted(count, "unsaved file")
-                ),
-            }
-        )));
+        ui.label(face::secondary(
+            "Another program changed files. The game loads again by itself when one changes.",
+        ));
     }
     ui.add_space(6.0);
     tools(editor, ui);

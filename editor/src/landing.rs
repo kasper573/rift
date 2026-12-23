@@ -206,10 +206,7 @@ fn select_step(editor: &mut Editor, at: &ScriptRow, step: &str) {
         &at.key,
         vec![format!("node:{step}")],
     ));
-    let view = editor
-        .views
-        .script
-        .view_mut(at, &editor.user, editor.project.as_ref());
+    let view = editor.views.script.view_mut(at);
     view.selected = vec![step.to_owned()];
     view.sought = Some(step.to_owned());
 }

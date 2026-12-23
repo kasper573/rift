@@ -16,10 +16,8 @@ use ui::words;
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{Content, ContentFile, MODULES, fields_file, name_of, parent_of};
-use engine::core::script::Scripts;
 use engine::field;
 use engine::systems::input::map::{BoundAction, InputDef};
-use engine::systems::npc::{self, NpcDef};
 use engine::systems::registry;
 use serde_json::Value;
 use ui::egui::{Color32, Sense, Ui, Vec2};
@@ -33,8 +31,7 @@ use crate::row_form::tune::{self, SfxTuneField, sfx_tune_field};
 use crate::schema::{self, SchemaKind};
 use crate::tabs::shown_path;
 use crate::tabs::{EditorPage, file_title};
-use crate::user::{FilterComparison, SheetFilter, SpreadsheetView};
-use strum::VariantArray;
+use crate::user::{FilterTest, TableFilter, TableView};
 use ui::controls;
 
 mod bindings;
@@ -485,14 +482,12 @@ struct ColumnsBuilt {
     columns: Arc<Vec<SpreadsheetColumn>>,
 }
 
-/// The rows a sheet shows, as filtered and sorted from `all` by `view`, `search` and the npcs
-/// that can be fought.
+/// The rows a sheet shows, as filtered and sorted from `all` by `view` and `search`.
 struct ShownBuilt {
     all: Arc<Vec<SpreadsheetRow>>,
     columns: Arc<Vec<SpreadsheetColumn>>,
-    view: SpreadsheetView,
+    view: TableView,
     search: String,
-    fought: BTreeSet<String>,
     shown: Arc<Vec<SpreadsheetRow>>,
 }
 
@@ -556,12 +551,10 @@ fn file_row(project: &Project, table: &str, key: String) -> Option<SpreadsheetRo
     })
 }
 
-fn view_of(editor: &Editor, table: &str, columns: &[SpreadsheetColumn]) -> SpreadsheetView {
+fn view_of(editor: &Editor, table: &str, columns: &[SpreadsheetColumn]) -> TableView {
     let mut view = editor
-        .settings
-        .views
-        .get(table)
-        .cloned()
+        .remembered()
+        .and_then(|game| game.tables.get(table).cloned())
         .unwrap_or_default();
     if view.columns.is_empty() {
         view.columns = columns
@@ -573,50 +566,56 @@ fn view_of(editor: &Editor, table: &str, columns: &[SpreadsheetColumn]) -> Sprea
     view
 }
 
-fn save_view(editor: &mut Editor, table: &str, view: SpreadsheetView) {
-    editor.settings.views.insert(table.to_owned(), view);
-    editor.save_settings();
+fn save_view(editor: &mut Editor, table: &str, view: TableView) {
+    editor.remember(|game| {
+        game.tables.insert(table.to_owned(), view);
+    });
 }
 
-fn can_be_fought(editor: &Editor) -> BTreeSet<String> {
-    let Some(content) = editor
-        .project
-        .as_ref()
-        .and_then(|project| project.content.clone())
-    else {
-        return BTreeSet::new();
+/// Whether `row` passes `filter`: a value the row hasn't is only ever *not* something. A filter
+/// of a column the sheet hasn't holds of no row.
+fn passes(row: &SpreadsheetRow, filter: &TableFilter, columns: &[SpreadsheetColumn]) -> bool {
+    match filter.test {
+        FilterTest::Has => return lists(row, filter),
+        FilterTest::HasNot => return !lists(row, filter),
+        _ => {}
+    }
+    let Some(column) = columns.iter().find(|column| column.id == filter.field) else {
+        return false;
     };
-    if !content.has_built::<Scripts>() {
-        return BTreeSet::new();
+    let set = column.get(row).is_some_and(|value| !value.is_null());
+    let number = || {
+        Some((
+            column.number(row)?,
+            filter.value.trim().parse::<f64>().ok()?,
+        ))
+    };
+    let is = || match number() {
+        Some((have, want)) => have == want,
+        None => column
+            .text(row)
+            .is_some_and(|text| text.eq_ignore_ascii_case(filter.value.trim())),
+    };
+    match filter.test {
+        FilterTest::Is => set && is(),
+        FilterTest::IsNot => !(set && is()),
+        FilterTest::Below => number().is_some_and(|(have, want)| have < want),
+        FilterTest::Above => number().is_some_and(|(have, want)| have > want),
+        FilterTest::IsSet => set,
+        FilterTest::IsNotSet => !set,
+        FilterTest::Has | FilterTest::HasNot => false,
     }
-    let scripts = content.built::<Scripts>();
-    content
-        .ids::<NpcDef>()
-        .filter(|&id| npc::can_be_fought(scripts, id))
-        .map(|id| id.path(&content).to_owned())
-        .collect()
 }
 
-fn passes(
-    row: &SpreadsheetRow,
-    filter: &SheetFilter,
-    fought: &BTreeSet<String>,
-    columns: &[SpreadsheetColumn],
-) -> bool {
-    match filter {
-        SheetFilter::CanBeFought => fought.contains(&row.key),
-        SheetFilter::Has(tag) => row.has_module(tag),
-        SheetFilter::Lacks(tag) => !row.has_module(tag),
-        SheetFilter::Compare {
-            column,
-            test,
-            value,
-        } => columns
-            .iter()
-            .find(|known| known.id == *column)
-            .and_then(|column| column.number(row))
-            .is_none_or(|have| test.holds(have, *value)),
+/// Whether the list of `row` that `filter` reads holds what it asks for: a module by its type,
+/// anything else by how it is written.
+fn lists(row: &SpreadsheetRow, filter: &TableFilter) -> bool {
+    if filter.field == MODULES {
+        return row.has_module(&filter.value);
     }
+    let path: Vec<String> = filter.field.split('.').map(str::to_owned).collect();
+    let items = dig(&row.value, &path).and_then(Value::as_array);
+    items.is_some_and(|items| items.iter().any(|item| cell_text(item) == filter.value))
 }
 
 fn matches_search(row: &SpreadsheetRow, search: &str, columns: &[SpreadsheetColumn]) -> bool {
@@ -663,17 +662,12 @@ pub fn shown_rows(
 ) -> (
     Arc<Vec<SpreadsheetRow>>,
     Arc<Vec<SpreadsheetColumn>>,
-    SpreadsheetView,
+    TableView,
     usize,
 ) {
     let all = rows_cached(editor, table);
     let columns = columns_cached(editor, table, &all);
     let view = view_of(editor, table, &columns);
-    let fought = if view.filters.contains(&SheetFilter::CanBeFought) {
-        can_be_fought(editor)
-    } else {
-        BTreeSet::new()
-    };
     let total = all.len();
     let pinned = SheetRows::of(editor, table).pinned();
     let state = editor.views.spreadsheet.view_or_default(table);
@@ -682,7 +676,6 @@ pub fn shown_rows(
         && Arc::ptr_eq(&built.columns, &columns)
         && built.view == view
         && built.search == state.search
-        && built.fought == fought
     {
         return (built.shown.clone(), columns, view, total);
     }
@@ -691,15 +684,15 @@ pub fn shown_rows(
         .filter(|row| {
             view.filters
                 .iter()
-                .all(|filter| passes(row, filter, &fought, &columns))
+                .all(|filter| passes(row, filter, &columns))
         })
         .filter(|row| matches_search(row, &state.search, &columns))
         .cloned()
         .collect();
-    if let Some((id, descending)) = &view.sort
+    if let Some(id) = &view.sorted_by
         && let Some(column) = pinned.iter().chain(columns.iter()).find(|c| c.id == *id)
     {
-        sort_rows(&mut rows, column, *descending);
+        sort_rows(&mut rows, column, view.descending);
     }
     let shown = Arc::new(rows);
     state.shown = Some(ShownBuilt {
@@ -707,7 +700,6 @@ pub fn shown_rows(
         columns: columns.clone(),
         view: view.clone(),
         search: state.search.clone(),
-        fought,
         shown: shown.clone(),
     });
     (shown, columns, view, total)
@@ -846,7 +838,7 @@ fn toolbar(
     ui: &mut Ui,
     table: &str,
     columns: &[SpreadsheetColumn],
-    view: &mut SpreadsheetView,
+    view: &mut TableView,
     shown: usize,
     total: usize,
 ) -> bool {
@@ -875,13 +867,15 @@ fn toolbar(
             changed = true;
         }
         menu::button(ui, "+ filter", |ui| {
-            let mut offered: Vec<SheetFilter> = Vec::new();
-            if table == NpcDef::TABLE {
-                offered.push(SheetFilter::CanBeFought);
-            }
-            offered.extend(module_tags.iter().cloned().map(SheetFilter::Has));
-            offered.extend(module_tags.iter().cloned().map(SheetFilter::Lacks));
-            for filter in offered {
+            let offered = [FilterTest::Has, FilterTest::HasNot]
+                .into_iter()
+                .flat_map(|test| module_tags.iter().map(move |tag| (test, tag)));
+            for (test, tag) in offered {
+                let filter = TableFilter {
+                    field: MODULES.to_owned(),
+                    test,
+                    value: tag.clone(),
+                };
                 if menu::entry(ui, filter.label()).clicked() {
                     filters.push(filter);
                     changed = true;
@@ -889,7 +883,7 @@ fn toolbar(
                 }
             }
             ui.separator();
-            if let Some(compare) = comparison_picker(ui, columns) {
+            if let Some(compare) = filter_picker(ui, columns) {
                 filters.push(compare);
                 changed = true;
                 ui.close();
@@ -948,7 +942,7 @@ fn table_body(
     table: &str,
     rows: &[SpreadsheetRow],
     shown: &[SpreadsheetColumn],
-    view: &mut SpreadsheetView,
+    view: &mut TableView,
 ) -> bool {
     let mut view_changed = false;
     let mut hit: Option<Hit> = None;
@@ -1147,14 +1141,15 @@ fn table_body(
         headings,
         output.state.offset.x,
         shown.iter().zip(widths.iter().copied()),
-        view.sort.as_ref(),
+        view,
     );
     if let Some(id) = sort_click {
-        view.sort = match &view.sort {
-            Some((current, true)) if *current == id => Some((id, false)),
-            Some((current, false)) if *current == id => None,
-            _ => Some((id, true)),
+        let (by, descending) = match (&view.sorted_by, view.descending) {
+            (Some(current), true) if *current == id => (Some(id), false),
+            (Some(current), false) if *current == id => (None, false),
+            _ => (Some(id), true),
         };
+        (view.sorted_by, view.descending) = (by, descending);
         view_changed = true;
     }
     let below = {
@@ -1166,9 +1161,9 @@ fn table_body(
         let last = &rows[rows.len() - 1];
         let second = rows.get(rows.len() - 2);
         let sort_column = view
-            .sort
+            .sorted_by
             .as_ref()
-            .and_then(|(id, _)| shown.iter().find(|c| c.id == *id));
+            .and_then(|id| shown.iter().find(|c| c.id == *id));
         let describe = |row: &SpreadsheetRow| match sort_column {
             Some(column) => format!(
                 "{} with {}",
@@ -1255,7 +1250,7 @@ fn headings_row<'c>(
     room: egui::Rect,
     scrolled: f32,
     columns: impl Iterator<Item = (&'c SpreadsheetColumn, f32)>,
-    sort: Option<&(String, bool)>,
+    view: &TableView,
 ) -> Option<String> {
     let mut clicked = None;
     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(room));
@@ -1269,10 +1264,10 @@ fn headings_row<'c>(
         response.widget_info(|| {
             egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &column.title)
         });
-        let title = match sort.filter(|(id, _)| *id == column.id) {
-            Some((_, true)) => format!("{} ↓", column.title.to_uppercase()),
-            Some((_, false)) => format!("{} ↑", column.title.to_uppercase()),
-            None => column.title.to_uppercase(),
+        let title = match (view.sorted_by.as_ref() == Some(&column.id), view.descending) {
+            (true, true) => format!("{} ↓", column.title.to_uppercase()),
+            (true, false) => format!("{} ↑", column.title.to_uppercase()),
+            (false, _) => column.title.to_uppercase(),
         };
         let (align, x) = if column.numeric {
             (egui::Align2::RIGHT_TOP, rect.max.x - 6.0)
@@ -1787,7 +1782,7 @@ fn status(
     table: &str,
     rows: &[SpreadsheetRow],
     shown: &[SpreadsheetColumn],
-    view: &SpreadsheetView,
+    view: &TableView,
 ) {
     let state = editor.views.spreadsheet.view_or_default(table);
     let mut left = Vec::new();
@@ -1816,13 +1811,13 @@ fn status(
         EditorKey::NextCell.name()
     ));
     editor.foot.left = left;
-    if let Some((id, descending)) = &view.sort
+    if let Some(id) = &view.sorted_by
         && let Some(column) = shown.iter().find(|c| c.id == *id)
     {
         editor.foot.right.push(format!(
             "sorted by {}, {} first",
             column.title,
-            if *descending { "highest" } else { "lowest" }
+            if view.descending { "highest" } else { "lowest" }
         ));
     }
 }
@@ -2042,43 +2037,74 @@ pub(crate) fn sheet_column(part: &str) -> Option<&str> {
     part.strip_prefix(SHEET_PART_PREFIX)
 }
 
-/// A test of a numeric column against a value, built from a column, a comparison and a number
-/// picked in turn, once added.
-fn comparison_picker(ui: &mut Ui, columns: &[SpreadsheetColumn]) -> Option<SheetFilter> {
-    let numeric: Vec<&SpreadsheetColumn> = columns.iter().filter(|column| column.numeric).collect();
-    if numeric.is_empty() {
-        return None;
-    }
+/// A test of a column, built from a column, a test and the value it is held against picked in
+/// turn, once added.
+fn filter_picker(ui: &mut Ui, columns: &[SpreadsheetColumn]) -> Option<TableFilter> {
     let id = ui.id().with("comparison");
-    let (mut column, mut test, mut value): (usize, FilterComparison, f64) = ui
+    let (mut index, mut test, mut value): (usize, FilterTest, String) = ui
         .memory(|m| m.data.get_temp(id))
-        .unwrap_or((0, FilterComparison::AtLeast, 0.0));
-    column = column.min(numeric.len() - 1);
+        .unwrap_or((0, FilterTest::Is, String::new()));
+    index = index.min(columns.len().checked_sub(1)?);
     let mut added = None;
     ui.horizontal(|ui| {
         controls::combo(id.with("column"))
-            .selected_text(&numeric[column].title)
+            .selected_text(&columns[index].title)
             .show_ui(ui, |ui| {
-                for (index, known) in numeric.iter().enumerate() {
-                    ui.selectable_value(&mut column, index, &known.title);
+                for (other, known) in columns.iter().enumerate() {
+                    ui.selectable_value(&mut index, other, &known.title);
                 }
             });
+        let column = &columns[index];
+        let tests = tests_of(column);
+        if !tests.contains(&test) {
+            test = FilterTest::Is;
+        }
         controls::combo(id.with("test"))
-            .selected_text(test.sign())
+            .selected_text(test.words())
             .show_ui(ui, |ui| {
-                for &known in FilterComparison::VARIANTS {
-                    ui.selectable_value(&mut test, known, known.sign());
+                for &known in tests {
+                    ui.selectable_value(&mut test, known, known.words());
                 }
             });
-        input::NumberField::new(&mut value).width(64.0).show(ui);
+        let compares = !matches!(test, FilterTest::IsSet | FilterTest::IsNotSet);
+        if compares && column.numeric {
+            let mut number = value.parse().unwrap_or(0.0);
+            input::NumberField::new(&mut number).width(64.0).show(ui);
+            value = number.to_string();
+        } else if compares {
+            ui.add(egui::TextEdit::singleline(&mut value).desired_width(96.0));
+        }
         if controls::button(ui, "add").clicked() {
-            added = Some(SheetFilter::Compare {
-                column: numeric[column].id.clone(),
+            added = Some(TableFilter {
+                field: column.id.clone(),
                 test,
-                value,
+                value: if compares {
+                    value.clone()
+                } else {
+                    String::new()
+                },
             });
         }
     });
-    ui.memory_mut(|m| m.data.insert_temp(id, (column, test, value)));
+    ui.memory_mut(|m| m.data.insert_temp(id, (index, test, value)));
     added
+}
+
+/// The tests a column's values can be put to.
+fn tests_of(column: &SpreadsheetColumn) -> &'static [FilterTest] {
+    const ANY: [FilterTest; 4] = [
+        FilterTest::Is,
+        FilterTest::IsNot,
+        FilterTest::IsSet,
+        FilterTest::IsNotSet,
+    ];
+    const NUMBER: [FilterTest; 6] = [
+        FilterTest::Is,
+        FilterTest::IsNot,
+        FilterTest::Below,
+        FilterTest::Above,
+        FilterTest::IsSet,
+        FilterTest::IsNotSet,
+    ];
+    if column.numeric { &NUMBER } else { &ANY }
 }

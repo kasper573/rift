@@ -69,10 +69,11 @@ fn pressed_by(key: Key, modifiers: Modifiers) -> Vec<EditorKey> {
 }
 
 #[test]
-fn saving_reaches_the_editor_while_a_field_is_typed_into_and_undo_stays_with_the_field() {
+fn a_field_typed_into_keeps_undo_to_itself_and_ctrl_s_does_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = crate::support::open(crate::support::game(), &scratch);
     let made = editor::rows::new_file(&mut editor, "", "npc").expect("a new npc");
+    let told = editor.messages.newest().cloned();
     let mut frames = crate::support::Frames::new(egui::vec2(800.0, 600.0));
     let mut typed = String::new();
     let mut frame = |editor: &mut editor::app::Editor, events: Vec<Event>| {
@@ -86,7 +87,9 @@ fn saving_reaches_the_editor_while_a_field_is_typed_into_and_undo_stays_with_the
     frame(&mut editor, crate::support::key(Key::Z, Modifiers::COMMAND));
     assert!(crate::support::files(&mut editor).contains(&made));
     frame(&mut editor, crate::support::key(Key::S, Modifiers::COMMAND));
-    editor.finish_busy();
-    assert!(!editor.has_unsaved());
-    assert!(scratch.path().join("game").join(&made).is_file());
+    assert!(!editor.busy.is_busy());
+    assert_eq!(editor.messages.newest().cloned(), told);
+    assert_eq!(typed, "");
+    let project = editor.project.as_ref().expect("a project");
+    assert_eq!(project.history.applied(), project.history.steps().len());
 }

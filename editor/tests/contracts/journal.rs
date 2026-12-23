@@ -1,130 +1,245 @@
-use std::path::Path;
+//! What was done to a game outlives the session it was done in: the steps are kept beside the user's
+//! settings, and taken back from there as long as the game's files are as they left them.
+
+use std::path::{Path, PathBuf};
 
 use editor::app::Editor;
-use editor::app::content_version;
 use editor::doc::SceneEdit;
-use editor::project::FileBytes;
-use editor::project::journal::{
-    JournalHead, JournalRevision, RecoveryJournal, RecoveryJournalData, RecoveryJournalFile,
-};
-use editor::user::{EditorSettings, UserFolder};
+use editor::modal::ModalDialog;
+use editor::project::ContentEdit;
+use editor::rows;
 use editor::views::area::nodes::{self, SceneTree};
 use engine::core::content::fields_file;
-use engine::core::work::Work;
 use engine::systems::area::AreaModule;
-use serde_json::json;
+use engine::systems::area::scene::scene_file;
+use serde_json::{Value, json};
 use testkit::path;
 
-use crate::support;
+use crate::support::{self, bytes_under};
 
 #[test]
-fn a_journal_the_folder_refuses_is_kept_aside_and_said_where() {
-    let crier = path("npc", "crier");
-    let game = || {
-        support::game()
-            .npc("orc", 10.0, json!([]))
-            .babble("crier")
-            .npc(
-                "crier",
-                8.0,
-                json!([{ "type": "voice", "babble": path("babble", "crier") }]),
-            )
-            .row(
-                "notification",
-                "call",
-                json!({ "kind": { "type": "speech", "speaker": crier }, "text": ["Hear ye!"] }),
-            )
-    };
-    let wrong_value = |_: &Path| {
-        let orc = fields_file(&path("npc", "orc"));
-        journaled(&orc, None, json!({ "name": "Orc", "leash": "far" }))
-    };
-    let breaks_another_file = |folder: &Path| {
-        let npc = fields_file(&crier);
-        let mut fields: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(folder.join(&npc)).expect("the npc"))
-                .expect("json");
-        fields["modules"] = json!([]);
-        journaled(&npc, None, fields)
-    };
-    let cases: [&dyn Fn(&Path) -> RecoveryJournalFile; 2] = [&wrong_value, &breaks_another_file];
+fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = scratch.path().join("game");
+    camp().write_to(&game);
+    let as_it_was = bytes_under(&game);
 
-    for journal in cases {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let folder = scratch.path().join("game");
-        game().write_to(&folder);
-        let mut editor = Editor::new(
-            UserFolder::at(scratch.path().join("user")),
-            EditorSettings::default(),
-            Work::default(),
-        );
-        write_journal(&editor, &folder, vec![journal(&folder)]);
+    let mut editor = support::start(&scratch);
+    set(&mut editor, &path("npc", "orc"), |orc| {
+        orc["stats"]["health"] = json!(12.0);
+    });
+    let made = rows::new_file(&mut editor, "", "npc").expect("a new npc");
+    support::written(&mut editor);
+    rows::rename(&mut editor, &path("npc", "orc"), "ork").expect("renamed");
+    support::written(&mut editor);
+    assert!(change_scene(
+        &mut editor,
+        "Folder 0 renamed to Gate",
+        |scene| { scene.change_head("/0", |head| head.label = Some("Gate".to_owned())) }
+    ));
+    assert!(change_scene(&mut editor, "newcomer added", |scene| {
+        SceneTree::new(scene).append("/1", vec![support::object("newcomer")]);
+        Some(())
+    }));
+    delete(&mut editor, &path("npc", "goblin"));
+    let said = words(&editor);
+    assert_eq!(said[0], "orc · Health 10 → 12");
+    assert!(said[1].ends_with(" added"), "{said:?}");
+    assert_eq!(
+        said[2..],
+        [
+            "orc renamed to ork",
+            "Folder 0 renamed to Gate",
+            "newcomer added",
+            "goblin deleted",
+        ]
+    );
+    assert!(game.join(made).exists());
+    editor.close_project();
+    let left = bytes_under(&game);
 
-        let data = RecoveryJournal::recover(&editor.user, &folder).expect("a journal");
-        editor.open_now(&folder, data.files);
-        editor.finish_busy();
+    let mut editor = support::start(&scratch);
+    assert_eq!(words(&editor), said, "the steps are there again");
+    for _ in &said {
+        editor.undo();
+        support::written(&mut editor);
+    }
+    assert_same(&bytes_under(&game), &as_it_was);
+    for _ in &said {
+        editor.redo();
+        support::written(&mut editor);
+    }
+    assert_same(&bytes_under(&game), &left);
+    editor.close_project();
+    assert_eq!(words(&support::start(&scratch)), said);
+}
 
-        assert!(editor.project.as_ref().expect("a project").loads());
-        let said = said(&editor);
-        let aside = said
-            .iter()
-            .find_map(|line| {
-                line.split_once("it is kept at ")
-                    .map(|(_, at)| at.to_owned())
-            })
-            .unwrap_or_else(|| panic!("says where the journal is kept: {said:?}"));
-        let kept = RecoveryJournal::read(Path::new(&aside)).expect("the journal is kept");
-        assert_eq!(kept.files.len(), 1);
-        assert!(RecoveryJournal::recover(&editor.user, &folder).is_none());
+#[test]
+fn a_step_is_offered_only_while_its_files_are_as_it_left_them_and_none_before_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = scratch.path().join("game");
+    camp().write_to(&game);
+    let mut editor = support::start(&scratch);
+    for name in ["goblin", "orc", "goblin", "orc", "goblin"] {
+        set(&mut editor, &path("npc", name), |npc| {
+            let leash = npc["leash"].as_f64().expect("a leash");
+            npc["leash"] = json!(leash + 1.0);
+        });
+    }
+    let said = words(&editor);
+    editor.close_project();
+
+    let orc = game.join(fields_file(&path("npc", "orc")));
+    let changed = std::fs::read_to_string(&orc)
+        .expect("the orc")
+        .replace("friendly", "hostile");
+    std::fs::write(&orc, &changed).expect("changed by another program");
+
+    let mut editor = support::start(&scratch);
+    assert_eq!(
+        words(&editor),
+        said[4..],
+        "only what came after the orc's last"
+    );
+    editor.undo();
+    editor.undo();
+    support::written(&mut editor);
+    assert_eq!(
+        std::fs::read_to_string(&orc).expect("the orc"),
+        changed,
+        "what the other program wrote stands"
+    );
+    editor.close_project();
+    assert_eq!(words(&support::start(&scratch)), Vec::<String>::new());
+}
+
+#[test]
+fn a_history_that_does_not_read_is_set_aside_and_stops_nothing() {
+    let (scratch, history) = with_a_step();
+    let whole = std::fs::read(&history).expect("the history");
+    let cases: [Vec<u8>; 3] = [
+        b"not a step\n".to_vec(),
+        whole[..whole.len() / 2].to_vec(),
+        [whole.as_slice(), b"{\"label\":\"Odd\"}\n"].concat(),
+    ];
+
+    for broken in cases {
+        std::fs::write(&history, &broken).expect("written");
+        let mut editor = support::start(&scratch);
+
+        assert_eq!(words(&editor), Vec::<String>::new());
+        let told = editor.messages.newest().expect("the line says so");
+        let aside = told.text.split_once("it is kept in ").expect("where").1;
+        assert_eq!(std::fs::read(aside).expect("it is kept"), broken);
+        set(&mut editor, &path("npc", "orc"), |orc| {
+            let leash = orc["leash"].as_f64().expect("a leash");
+            orc["leash"] = json!(leash + 1.0);
+        });
+        editor.close_project();
+        assert_eq!(words(&support::start(&scratch)).len(), 1);
     }
 }
 
+/// A line of the history names files, and whoever wrote it may name any: none is written or read
+/// back outside the game, however it is named.
 #[test]
-fn recovering_a_file_changed_on_disk_since_says_saving_replaces_it() {
+fn a_history_that_names_a_file_outside_the_game_writes_nothing_there() {
+    let outside = tempfile::tempdir().expect("a folder beside the game");
+    let secret = outside.path().join("plan.md");
+    let named: [&dyn Fn(&Path) -> String; 3] = [
+        &|_| secret.display().to_string(),
+        &|game| {
+            let up = "../".repeat(game.components().count());
+            format!(
+                "{up}{}",
+                secret.strip_prefix("/").expect("absolute").display()
+            )
+        },
+        &|game| {
+            link(outside.path(), &game.join("shared"));
+            "shared/plan.md".to_owned()
+        },
+    ];
+
+    for name in named {
+        std::fs::write(&secret, "after").expect("written");
+        let (scratch, history) = with_a_step();
+        let name = name(&scratch.path().join("game"));
+        let line = json!({
+            "label": "A plan",
+            "at": 0,
+            "files": [{
+                "path": name,
+                "before": "YmVmb3Jl",
+                "after": blake3::hash(b"after").to_hex().to_string(),
+            }],
+        });
+        std::fs::write(&history, format!("{line}\n")).expect("written");
+
+        let mut editor = support::start(&scratch);
+        editor.undo();
+        editor.close_project();
+
+        assert_eq!(
+            std::fs::read_to_string(&secret).expect("still there"),
+            "after",
+            "through {name}"
+        );
+    }
+}
+
+/// A folder of the game may be a link to one elsewhere: what is there is read as the game's, and
+/// never written, by an edit or by taking one back.
+#[test]
+fn an_edit_never_writes_outside_the_game_through_a_link() {
+    let outside = tempfile::tempdir().expect("a folder beside the game");
+    let plan = outside.path().join("plan.md");
+    std::fs::write(&plan, "Dig").expect("written");
     let scratch = tempfile::tempdir().expect("scratch");
-    let (mut editor, folder) = editor_on_camp(&scratch);
-    let npc = fields_file(&path("npc", "orc"));
-    let mut fields: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(folder.join(&npc)).expect("the npc")).expect("json");
-    fields["name"] = json!("Grumpy orc");
-    let file = journaled(&npc, Some("the bytes before"), fields);
-    write_journal(&editor, &folder, vec![file]);
+    let game = scratch.path().join("game");
+    camp().write_to(&game);
+    link(outside.path(), &game.join("shared"));
+    let mut editor = support::start(&scratch);
+    support::settled(&mut editor);
 
-    let data = RecoveryJournal::recover(&editor.user, &folder).expect("a journal");
-    editor.open_now(&folder, data.files);
-    editor.finish_busy();
+    for (file, bytes) in [
+        ("shared/plan.md", Some("Flee")),
+        ("shared/new.md", Some("Flee")),
+        ("shared/plan.md", None),
+    ] {
+        let mut edit = ContentEdit::new("Flee");
+        match bytes {
+            Some(text) => edit.write(file, text.as_bytes().into()),
+            None => edit.remove(file),
+        };
+        assert!(editor.try_apply(edit).is_err(), "{file} is refused");
+    }
+    let mut edit = ContentEdit::new("A plan");
+    edit.write("own/plan.md", b"Dig".as_slice().into());
+    editor.try_apply(edit).expect("a folder of the game's own");
+    support::written(&mut editor);
+    std::fs::remove_dir_all(game.join("own")).expect("the folder goes");
+    link(outside.path(), &game.join("own"));
+    editor.undo();
+    editor.close_project();
 
-    let said = said(&editor);
-    assert!(
-        said.iter()
-            .any(|line| line.contains("changed on disk since") && line.contains(&npc)),
-        "{said:?}"
-    );
-    assert!(editor.project.as_ref().expect("a project").loads());
+    let there: Vec<PathBuf> = bytes_under(outside.path()).into_keys().collect();
+    assert_eq!(there, [PathBuf::from("plan.md")]);
+    assert_eq!(std::fs::read_to_string(&plan).expect("still there"), "Dig");
 }
 
 #[test]
-fn a_journal_kept_as_a_scene_is_edited_holds_only_the_changes_and_brings_them_back() {
+fn a_step_of_a_large_scene_is_kept_by_what_it_changed() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(support::large_game(), &scratch);
-    let folder = editor.project.as_ref().expect("a project").root.clone();
-    let mut journal = RecoveryJournal::for_folder(&editor.user, &folder);
-    let keep = |editor: &Editor, journal: &mut RecoveryJournal| {
-        let project = editor.project.as_ref().expect("a project");
-        let files = &project.files;
-        let revision = JournalRevision {
-            files: files.revision(),
-            disk: 0,
-        };
-        let head = JournalHead {
-            build: String::new(),
-            content_version: content_version().to_owned(),
-            folder: project.root.clone(),
-        };
-        journal.keep(revision, files, &project.unsaved(), head);
-    };
-    let edits: [&SceneChange; 4] = [
-        &|scene| scene.change_head("/0", |head| head.label = Some("Renamed".to_owned())),
+    support::large_game().write_to(&scratch.path().join("game"));
+    let mut editor = support::start(&scratch);
+    // The first step of a scene no editor wrote keeps the file as it was.
+    assert!(change_scene(&mut editor, "Folder 0 renamed", |scene| {
+        scene.change_head("/0", |head| head.label = Some("Renamed".to_owned()))
+    }));
+    support::written(&mut editor);
+    let before = history_of(&scratch).metadata().expect("the history").len();
+    let edits: [&SceneChange; 3] = [
         &|scene| {
             SceneTree::new(scene).append("/1", vec![support::object("newcomer")]);
             Some(())
@@ -143,82 +258,101 @@ fn a_journal_kept_as_a_scene_is_edited_holds_only_the_changes_and_brings_them_ba
         },
     ];
     for edit in edits {
-        assert!(nodes::change_scene(
-            &mut editor,
-            &support::area(),
-            |scene| { edit(scene).map(|()| "An edit".to_owned()) }
-        ));
-        keep(&editor, &mut journal);
+        assert!(change_scene(&mut editor, "An edit", edit));
+        support::written(&mut editor);
     }
-    editor.undo();
-    keep(&editor, &mut journal);
-    let edited = support::names(&support::scene(&editor, &support::area()));
-    drop(journal);
-
-    let scene_file = std::fs::metadata(folder.join(format!("{}/scene.json", support::area())))
-        .expect("the scene file")
-        .len();
-    let journaled: u64 = std::fs::read_dir(scratch.path().join("user").join("journal"))
-        .expect("the journal's folder")
-        .map(|entry| entry.expect("an entry").metadata().expect("its size").len())
-        .sum();
+    let scene = scratch
+        .path()
+        .join("game")
+        .join(scene_file(&support::area()));
+    let scene = scene.metadata().expect("the scene").len();
+    let added = history_of(&scratch).metadata().expect("the history").len() - before;
     assert!(
-        journaled * 10 < scene_file,
-        "the journal holds the changes, not the scene: {journaled} bytes against {scene_file}"
-    );
-
-    let data = RecoveryJournal::recover(&editor.user, &folder).expect("a journal");
-    let mut again = Editor::new(
-        UserFolder::at(scratch.path().join("user")),
-        EditorSettings::default(),
-        Work::default(),
-    );
-    again.open_now(&folder, data.files);
-    again.finish_busy();
-    assert_eq!(
-        support::names(&support::scene(&again, &support::area())),
-        edited
+        added * 10 < scene,
+        "three steps take {added} bytes against the {scene} of the scene"
     );
 }
 
 /// A change made to a scene, when it can be made.
 type SceneChange = dyn Fn(&mut SceneEdit) -> Option<()>;
 
-fn editor_on_camp(scratch: &tempfile::TempDir) -> (Editor, std::path::PathBuf) {
-    let folder = scratch.path().join("game");
+/// A game of an orc and a goblin, and folders of objects in its area.
+fn camp() -> testkit::Game {
+    support::large_game()
+        .npc("orc", 10.0, json!([]))
+        .npc("goblin", 10.0, json!([]))
+}
+
+/// A game something was done to and closed, and the file its history is kept in.
+fn with_a_step() -> (tempfile::TempDir, PathBuf) {
+    let scratch = tempfile::tempdir().expect("scratch");
     support::game()
         .npc("orc", 10.0, json!([]))
-        .write_to(&folder);
-    let editor = Editor::new(
-        UserFolder::at(scratch.path().join("user")),
-        EditorSettings::default(),
-        Work::default(),
-    );
-    (editor, folder)
+        .write_to(&scratch.path().join("game"));
+    let mut editor = support::start(&scratch);
+    set(&mut editor, &path("npc", "orc"), |orc| {
+        orc["leash"] = json!(9.0);
+    });
+    editor.close_project();
+    let history = history_of(&scratch);
+    (scratch, history)
 }
 
-fn journaled(file: &str, base: Option<&str>, fields: serde_json::Value) -> RecoveryJournalFile {
-    let bytes = serde_json::to_vec_pretty(&fields).expect("json");
-    RecoveryJournalFile::of(file, base, Some(&FileBytes::from(bytes)))
+fn history_of(scratch: &tempfile::TempDir) -> PathBuf {
+    let user = editor::user::UserFolder::at(scratch.path().join("user"));
+    user.history_file(&scratch.path().join("game"))
 }
 
-fn write_journal(editor: &Editor, folder: &Path, files: Vec<RecoveryJournalFile>) {
-    let data = RecoveryJournalData {
-        build: String::new(),
-        content_version: content_version().to_owned(),
-        folder: folder.to_path_buf(),
-        written: std::time::SystemTime::now().into(),
-        files,
+fn set(editor: &mut Editor, npc: &str, change: impl FnOnce(&mut Value)) {
+    let files = support::files(editor).clone();
+    let mut edit = ContentEdit::new(format!("Change {npc}"));
+    edit.update_json(&files, &fields_file(npc), |fields| {
+        change(fields);
+        Some(())
+    })
+    .expect("the npc is there");
+    editor.try_apply(edit).expect("applies");
+    support::written(editor);
+}
+
+fn change_scene(
+    editor: &mut Editor,
+    label: &str,
+    change: impl FnOnce(&mut SceneEdit) -> Option<()>,
+) -> bool {
+    let made = nodes::change_scene(editor, &support::area(), |scene| {
+        change(scene).map(|()| label.to_owned())
+    });
+    support::written(editor);
+    made
+}
+
+fn delete(editor: &mut Editor, npc: &str) {
+    rows::delete_dialog(editor, vec![npc.to_owned()]);
+    editor.finish_busy();
+    let Some(ModalDialog::Delete(dialog)) = editor.dialogs.pop() else {
+        panic!("a delete dialog");
     };
-    RecoveryJournal::for_folder(&editor.user, folder)
-        .write(JournalRevision { files: 0, disk: 0 }, move || data);
+    support::delete(editor, dialog).expect("deleted");
 }
 
-fn said(editor: &Editor) -> Vec<String> {
-    editor
-        .output
-        .lines
-        .iter()
-        .map(|line| line.text.clone())
-        .collect()
+/// What the undo list says, the first step first.
+fn words(editor: &Editor) -> Vec<String> {
+    let project = editor.project.as_ref().expect("a project");
+    let steps = project.history.steps().iter();
+    steps.map(|step| step.words.clone()).collect()
+}
+
+fn assert_same(
+    have: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+    want: &std::collections::BTreeMap<PathBuf, Vec<u8>>,
+) {
+    assert!(have.keys().eq(want.keys()), "the same files are there");
+    for (file, bytes) in want {
+        assert!(have[file] == *bytes, "{} holds the same", file.display());
+    }
+}
+
+fn link(to: &Path, at: &Path) {
+    std::os::unix::fs::symlink(to, at).expect("a link");
 }

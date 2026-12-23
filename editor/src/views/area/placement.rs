@@ -551,14 +551,15 @@ pub(crate) fn move_parts_in_place(
     let local = Degrees(-place.yaw.0).rotate(engine::core::math::Offset::new(dx, dy));
     let (bx, by) = (local.x, local.y);
     let count = placement_count(&frame.content, &place.blueprint);
+    let reader = frame.reader.clone();
     nodes::change_scene(editor, &place.blueprint, |scene| {
         for part in parts {
             scene.module_mut(part)?.module.shift(bx, by);
         }
+        let what = shapes::nodes_label(scene, parts, reader.as_ref())?;
         Some(format!(
-            "Move {} parts of {} · {count}",
-            parts.len(),
-            place.blueprint
+            "{what} moved in {} · {count}",
+            name_of(&place.blueprint)
         ))
     });
 }
@@ -658,7 +659,7 @@ pub fn unpack(editor: &mut Editor, frame: &AreaSnapshot, node: &str) {
                 children,
             }),
         )?;
-        Some(format!("Unpack {label} into a folder"))
+        Some(format!("{label} unpacked into a folder"))
     });
     if applied {
         nodes::select(editor, &bundle, vec![node.to_owned()]);
@@ -699,7 +700,7 @@ pub(crate) fn replace_with(editor: &mut Editor, bundle: &str, node: &str, replac
         };
         let old = reader.path_of(placement.blueprint)?.to_owned();
         let dropped = retarget(placement, new_id, &def.variables);
-        let label = format!("Replace {old} with {replacement}");
+        let label = format!("{} replaced with {}", name_of(&old), name_of(replacement));
         replaced = Some((old, dropped));
         Some(label)
     });

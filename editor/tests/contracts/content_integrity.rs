@@ -357,9 +357,21 @@ fn an_edit_that_breaks_a_file_it_never_touched_is_taken_back_once_the_folder_loa
     let mut edit = ContentEdit::new("place a post far out in the yard");
     edit.write(yard_scene(), post_at(6.0));
 
+    let on_disk = || support::bytes_under(&scratch.path().join("game"));
+    let as_it_was = on_disk();
     editor.try_apply(edit).expect("the yard alone reads");
     let project = editor.project.as_mut().expect("a project");
-    project.settle();
+    while !project.poll() {
+        assert_eq!(
+            on_disk(),
+            as_it_was,
+            "nothing is written before it is checked"
+        );
+        std::thread::yield_now();
+    }
+    support::written(&mut editor);
+    assert_eq!(on_disk(), as_it_was);
+    let project = editor.project.as_mut().expect("a project");
 
     let refused = project.take_refused().expect("the edit is taken back");
     assert_eq!(refused.label, "place a post far out in the yard");

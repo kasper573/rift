@@ -99,7 +99,7 @@ use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Vi
 use crate::app::Editor;
 use crate::doc::{Derived, DocModule, NodeGrid, NodeId, SceneDoc};
 use crate::keymap::EditorKey;
-use crate::project::{AreaCameraState, Project, RowSelection};
+use crate::project::{AreaCameraState, RowSelection};
 use crate::shown;
 use crate::tabs::{EditorPage, file_title};
 use crate::views::ViewMap;
@@ -108,10 +108,6 @@ use crate::widgets;
 /// The key of the view of an area or blueprint bundle.
 pub fn view_key(bundle: &str) -> String {
     format!("bundle:{bundle}")
-}
-
-fn camera_key(project: &Project, view_key: &str) -> String {
-    format!("{}:{view_key}", project.root.display())
 }
 
 #[derive(Default)]
@@ -583,13 +579,9 @@ fn show_canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
 }
 
 fn fit_once(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
-    let Some(project) = &editor.project else {
-        return;
-    };
     let remembered = editor
-        .settings
-        .cameras
-        .get(&camera_key(project, view_key))
+        .remembered()
+        .and_then(|game| game.cameras.get(&snapshot.bundle))
         .copied();
     let view = editor.views.area.view_mut(view_key);
     if view.fitted {
@@ -2666,12 +2658,11 @@ fn selected_parts_of<'a>(editor: &'a Editor, bundle: &str) -> Vec<&'a String> {
 }
 
 fn remember_camera(editor: &mut Editor, view_key: &str) {
-    let Some(project) = &editor.project else {
-        return;
-    };
-    let key = camera_key(project, view_key);
-    let camera = editor.views.area.view(view_key).camera;
-    editor.settings.cameras.insert(key, camera);
+    let view = editor.views.area.view(view_key);
+    let (bundle, camera) = (view.bundle.clone(), view.camera);
+    if let Some(game) = editor.remembered_mut() {
+        game.cameras.insert(bundle, camera);
+    }
 }
 
 pub(crate) fn open_area_at(editor: &mut Editor, area: &str, at: Pos<Meters>) {

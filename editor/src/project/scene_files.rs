@@ -4,13 +4,15 @@ use std::fmt;
 use std::sync::Arc;
 
 use engine::core::content::check::RowError;
-use engine::core::content::{ContentScope, FileWriter, ReadRow, RowCheck, with_content};
+use engine::core::content::{
+    ContentFile, ContentScope, FileWriter, FolderReader, ReadRow, RowCheck, table_of, with_content,
+};
 use engine::core::script::Variable;
 use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::scene::{self, SCENE_FILE, SceneNode};
 
-use super::files::{FileBytes, FileStamp, ProjectFiles};
+use super::files::{FileBytes, FileChange, FileStamp, ProjectFiles};
 use super::journal::JournalOp;
 use crate::doc::ops::{Held, NodeHead, SceneOp};
 use crate::doc::{SceneChanges, node_at, pointer_of};
@@ -42,36 +44,66 @@ pub(crate) fn scene_file(bundle: &str) -> String {
 
 /// Puts `scene`, the bundle at `bundle` with its ids among `scope`'s paths, into `files` as its
 /// scene file, written only once something reads it, the same as `same_as` when it is a scene
-/// made again, and made from the scene there by `ops` when they are known; answers what the file
-/// is the same as.
+/// made again; answers what the file is the same as.
 pub(crate) fn put_scene(
     files: &mut ProjectFiles,
     bundle: &str,
     scene: &SceneBundle,
     scope: &ContentScope,
     same_as: Option<FileStamp>,
-    ops: Option<Vec<SceneOp>>,
 ) -> FileStamp {
-    let ops = ops.map(|ops| (ops, scope.clone()));
     let (scene, scope, at) = (scene.clone(), scope.clone(), bundle.to_owned());
+    let make = Box::new(move || {
+        // The ids were read among these very paths, so each names a file the scope holds.
+        written(&at, &scene, &scope)
+            .expect("a scene writes among the paths its ids were read among")
+    });
+    files.project(scene_file(bundle), same_as, make)
+}
+
+/// The scene file of the bundle at `bundle` as the editor writes `scene`, its ids among `scope`'s
+/// paths.
+fn written(bundle: &str, scene: &SceneBundle, scope: &ContentScope) -> Option<FileBytes> {
+    let mut writer = FileWriter::in_memory();
+    with_content(scope.clone(), || {
+        scene::write(scene.nodes(), bundle, &mut writer)
+    })
+    .0
+    .ok()?;
+    let mut files = writer.into_files();
+    Some(FileBytes::from(
+        files.remove(&scene_file(bundle)).unwrap_or_default(),
+    ))
+}
+
+/// Whether writing the scene that `bytes`, a scene file of the bundle at `bundle`, holds makes
+/// the same bytes again, read as `reader` reads `files`.
+pub(crate) fn writes_alike(
+    files: &ProjectFiles,
+    reader: &FolderReader,
+    bundle: &str,
+    bytes: &FileBytes,
+) -> bool {
     let file = scene_file(bundle);
-    let written = file.clone();
-    files.project(
-        file,
-        same_as,
-        Box::new(move || {
-            let mut writer = FileWriter::in_memory();
-            // The ids were read among these very paths, so each names a file the scope holds.
-            with_content(scope.clone(), || {
-                scene::write(scene.nodes(), &at, &mut writer)
-            })
-            .0
-            .expect("a scene writes among the paths its ids were read among");
-            let mut files = writer.into_files();
-            FileBytes::from(files.remove(&written).unwrap_or_default())
-        }),
-        ops,
-    )
+    let held = files.with(&[FileChange {
+        file: file.clone(),
+        bytes: Some(bytes.clone()),
+    }]);
+    let reader = reader.rereading(Arc::new(held), &[file]);
+    let scene = match table_of(bundle) {
+        Some(AreaDef::TABLE) => reader
+            .read::<AreaDef>(bundle)
+            .map(|area| SceneBundle::Area(Arc::new(area)))
+            .ok(),
+        Some(BlueprintDef::TABLE) => reader
+            .read::<BlueprintDef>(bundle)
+            .map(|blueprint| SceneBundle::Blueprint(Arc::new(blueprint)))
+            .ok(),
+        _ => None,
+    };
+    scene
+        .and_then(|scene| written(bundle, &scene, reader.scope()))
+        .is_some_and(|again| again[..] == bytes[..])
 }
 
 /// `scene` as the read of the bundle at `bundle`, as the editor keeps reads.
@@ -129,7 +161,7 @@ pub(crate) fn rescoped_ops(
         .collect()
 }
 
-/// `ops`, their ids among the paths of `scope`, as the journal keeps them: each node as a scene
+/// `ops`, their ids among the paths of `scope`, as the history file keeps them: each node as a scene
 /// file writes it. None when a node doesn't write.
 pub(crate) fn journal_ops(ops: &[SceneOp], scope: &ContentScope) -> Option<Vec<JournalOp>> {
     let written = |node: &SceneNode| {
@@ -170,7 +202,7 @@ pub(crate) fn journal_ops(ops: &[SceneOp], scope: &ContentScope) -> Option<Vec<J
         .collect()
 }
 
-/// The changes the journal keeps as `ops`, their ids among the paths of `scope`: read as a scene
+/// The changes the history file keeps as `ops`, their ids among the paths of `scope`: read as a scene
 /// declaring `variables` reads them. None when a node doesn't read among those paths.
 pub(crate) fn ops_journaled(
     ops: &[JournalOp],

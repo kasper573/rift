@@ -322,6 +322,8 @@ pub struct ListPanel {
     scene: bool,
     pub filter: String,
     pub only_unused: bool,
+    /// The list last open in each section, by its title.
+    last_open: HashMap<EditorSection, &'static str>,
     lists: HashMap<&'static str, ListState>,
     /// What was copied, which pasting copies into a group.
     copied: Vec<String>,
@@ -369,10 +371,10 @@ pub fn open_list(editor: &Editor) -> &'static EditorList {
 
 /// The list of `section` last open, its first until one was.
 fn list_open_in(editor: &Editor, section: EditorSection) -> &'static EditorList {
-    let last = editor.settings.last_lists.get(&section);
+    let last = editor.lists.last_open.get(&section);
     section
         .lists()
-        .find(|list| Some(list.title) == last.map(String::as_str))
+        .find(|list| Some(&list.title) == last)
         .or_else(|| section.lists().next())
         .unwrap_or(&LISTS[0])
 }
@@ -389,11 +391,7 @@ pub fn show_list(editor: &mut Editor, list: &'static EditorList) {
         panel.filter.clear();
         panel.only_unused = false;
     }
-    let last = &mut editor.settings.last_lists;
-    if last.get(&list.section).map(String::as_str) != Some(list.title) {
-        last.insert(list.section, list.title.to_owned());
-        editor.save_settings();
-    }
+    panel.last_open.insert(list.section, list.title);
 }
 
 /// Makes one more thing of `list`, which the panel shows, as its *New* does.
@@ -426,6 +424,18 @@ pub(crate) fn follow_page(editor: &mut Editor) {
         && !editor.lists.marked(list).contains(&path)
     {
         editor.lists.state(list).tree.show(&path);
+    }
+}
+
+/// Has the panel begin at the list that holds what the page in front is about.
+pub(crate) fn open_at_page(editor: &mut Editor) {
+    let page = page_in_front(editor).and_then(|page| page.file());
+    let Some((path, project)) = page.zip(editor.project.as_ref()) else {
+        return;
+    };
+    if let Some(list) = list_of(&project.files.index(), &path) {
+        editor.lists.section = list.section;
+        editor.lists.last_open.insert(list.section, list.title);
     }
 }
 

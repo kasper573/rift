@@ -372,6 +372,12 @@ impl ContentScope {
         self.files_named(table_of(path)?)?.identity_at(path)
     }
 
+    /// Where the content file saves name `identity` is.
+    pub fn path_known_as(&self, identity: &str) -> Option<&str> {
+        let files = self.files_named(table_of(identity)?)?;
+        files.path(files.id_known_as(identity)?)
+    }
+
     /// What the content file at `path` states beside its type's own fields.
     pub(super) fn header_at(&self, path: &str) -> Option<Header> {
         let files = self.files_named(table_of(path)?)?;

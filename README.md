@@ -549,8 +549,13 @@ states as its `id` once it is anywhere else: the editor writes it as it moves or
 what a player holds of it stays theirs, and no two files go by one. The server loads the folder at start and serves it; clients sync it and keep
 it on the device; the same binaries run any folder that fits their build.
 
-The editor edits the folder in place, with undo across every file, and plays it through the two game
-binaries it finds beside itself (or in the folder its settings name). Its window shows one page at a
+The editor edits the folder in place: every edit is on disk as soon as the loader finds the game reads
+with it, and nothing is saved by hand. Undo goes across every file and outlives the session, for as
+long as no other program changed what a step wrote; where one did, what it wrote stands. The editor
+plays the game through the two game binaries it finds beside itself (or in the folder given with
+`--binaries`), and a restart plays the same character on, standing where they stood, in the game as it
+has become. What the editor remembers of a game, its undo history among it, lies in the user's own
+folder and never in the game's. Its window shows one page at a
 time under its tabs. Beside it stands a list of one kind of thing, reached through seven sections
 (World, Creatures, Items, Abilities, Story, Look & sound, Game), where each thing goes by the name
 players read and the folders things lie in are their groups. `Ctrl P` searches everything: what
@@ -641,13 +646,14 @@ The runtimes know no infrastructure, only protocols:
   window, or where the game's things are and how its ground walks. `rift ask <game>` answers the questions about the game
   itself the same way, without a client. The editor started with `--probe <host:port>` answers its
   own: a frame's snapshot (its input and interface, the regions of its window, its tabs, the list and
-  the menu open, what its top bar and its line say, what its search box answers, the place its page
-  was opened at, its stage and selection), the rows of its list
+  the menu open, what its top bar and its line say, whether what was done is saved, every step that
+  can be undone or done again in words, whether the game plays and how many edits it lacks, what its
+  search box answers, the place its page was opened at, its stage and selection), the rows of its list
   or its scene, and its frames. `rift schema probe` prints the protocol's schema. An id a snapshot gives
   someone or something in the world is the server's, so it means the same to every client.
 - **Test routes.** A game server with `TEST_CHARACTERS` set hands test characters out over
   HTTP, to whoever drives it: `/test/character` makes the asking account's next sign-in play the one
-  the request holds, written and checked as a test character's file is, and `/test/stage` has the character that account plays walk, fight, move, mount or dismount, and
+  the request holds, written and checked as a test character's file is, and tells, asked with a GET, how the test character that account plays stands, in the shape it takes one, so the same character can be played on, on another server; `/test/stage` has the character that account plays walk, fight, move, mount or dismount, and
   sets the day and the weather.
   `rift schema server` prints their schema.
 

@@ -1,34 +1,25 @@
 use std::path::{Path, PathBuf};
 use ui::controls;
-use ui::dialog;
 use ui::egui;
-use ui::face;
-use ui::panel;
 use ui::theme;
-use ui::words;
 
 use engine::core::content::{ContentScope, SETTINGS_FILE, version, with_content};
 use engine::systems::GameSettings;
-use ui::egui::{Align, Context, Layout, Ui};
+use ui::egui::{Align, Layout, Ui};
 use ui::glyph::Mark;
 
 use super::problems::{self, ReportAction};
 use crate::app::{Editor, content_version};
 use crate::keymap::EditorKey;
 use crate::modal::{CloseThen, ModalDialog, NewGameDialog, NewGameSource};
-use crate::project::files::content_of;
-use crate::project::journal::RecoveryJournal;
 use crate::shell;
 use crate::widgets;
 
-use crate::tabs::shown_path;
 use crate::templates;
 use ui::form;
 use ui::menu;
 
 pub fn show(editor: &mut Editor, root: &mut Ui) {
-    let ctx = root.ctx().clone();
-    let ctx = &ctx;
     egui::CentralPanel::default()
         .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(60, 40)))
         .show(root, |ui| {
@@ -83,18 +74,16 @@ pub fn show(editor: &mut Editor, root: &mut Ui) {
                 }
             });
         });
-    recover_dialog(editor, ctx);
 }
 
 fn recent_list(editor: &mut Editor, ui: &mut Ui) {
-    let recent = editor.settings.recent.clone();
-    if recent.is_empty() {
+    let names = recent_games(editor);
+    if names.is_empty() {
         ui.label(theme::muted(
             "No game was opened yet. Start a new one, or open the folder of one.",
         ));
         return;
     }
-    let names = recent_games(editor);
     let mut picks = FolderPicks::default();
     for (folder, name) in &names {
         let path = super::pretty_path(folder);
@@ -168,7 +157,7 @@ fn recent_list(editor: &mut Editor, ui: &mut Ui) {
 }
 
 pub(super) fn recent_games(editor: &mut Editor) -> Vec<(PathBuf, String)> {
-    let recent = &editor.settings.recent;
+    let recent = editor.settings.recent();
     let known = editor.start.names.iter().map(|(folder, _)| folder);
     if known.ne(recent.iter()) {
         editor.start.names = recent
@@ -202,89 +191,10 @@ pub fn game_name(folder: &Path) -> String {
         })
 }
 
-fn recover_dialog(editor: &mut Editor, ctx: &Context) {
-    let Some((folder, data)) = editor.start.recover.take() else {
-        return;
-    };
-    let mut keep = Some((folder.clone(), data));
-    dialog::card(ctx, "recover", 520.0, |ui| {
-        let (folder, data) = keep.as_ref().expect("kept");
-        let when = ui::words::clock(data.written.0, false);
-        dialog::title(ui, "Recover unsaved work?");
-        ui.label(
-            theme::muted(format!(
-                "The editor closed at {when} with {} unsaved row{} of {}, kept in its journal outside the content folder.",
-                data.files.len(),
-                words::plural(data.files.len()),
-                super::pretty_path(folder)
-            ))
-            .size(13.5),
-        );
-        ui.add_space(8.0);
-        panel::well().show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::ScrollArea::vertical()
-                .max_height(220.0)
-                .show(ui, |ui| {
-                    egui::Grid::new("recovered files").show(ui, |ui| {
-                        for file in &data.files {
-                            let name = content_of(&file.path)
-                                .map(|(_, key)| shown_path(key).to_owned())
-                                .unwrap_or_else(|| file.path.clone());
-                            ui.label(face::mono(name).size(13.0));
-                            ui.label(
-                                theme::faint(if !file.removed() {
-                                    "unsaved edits"
-                                } else {
-                                    "deleted here"
-                                })
-                                .monospace()
-                                .size(12.0),
-                            );
-                            ui.end_row();
-                        }
-                    });
-                });
-        });
-        let same_version = data.content_version == content_version();
-        if !same_version {
-            ui.add_space(6.0);
-            ui.colored_label(
-                theme::WARN,
-                format!(
-                    "Written for content version {}; this editor reads {}. They are set aside.",
-                    data.content_version,
-                    content_version()
-                ),
-            );
-        }
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            let pressed = dialog::keys(ui);
-            if same_version
-                && (controls::primary(ui, "Recover as unsaved").clicked() || pressed.confirm)
-            {
-                let (folder, data) = keep.take().expect("kept");
-                editor.open_now(&folder, data.files);
-            }
-            if keep.is_some() && (controls::danger(ui, "Discard").clicked() || pressed.cancel) {
-                let (folder, _) = keep.take().expect("kept");
-                let _ = RecoveryJournal::set_aside(&editor.user, &folder);
-                editor.open_now(&folder, Vec::new());
-            }
-        });
-    });
-    if let Some(kept) = keep
-        && editor.project.is_none()
-    {
-        editor.start.recover = Some(kept);
-    }
-}
-
 pub(crate) fn pick_folder(editor: &mut Editor) {
     let start = editor
         .settings
-        .recent
+        .recent()
         .first()
         .and_then(|folder| folder.parent().map(Path::to_path_buf));
     let mut dialog = rfd::FileDialog::new().set_title("Open a game");
@@ -299,7 +209,7 @@ pub(crate) fn pick_folder(editor: &mut Editor) {
 pub(super) fn new_game_dialog(editor: &mut Editor, copy: Option<PathBuf>) {
     let base = editor
         .settings
-        .recent
+        .recent()
         .first()
         .and_then(|folder| folder.parent().map(Path::to_path_buf))
         .or_else(dirs::home_dir)

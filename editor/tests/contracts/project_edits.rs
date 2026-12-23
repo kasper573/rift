@@ -149,8 +149,7 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
     support::settled(&mut editor);
     let refused = change(&mut editor, &orc, |orc| orc["leash"] = json!("far")).expect_err("wrong");
     assert!(refused.contains("wrong type"), "{refused}");
-    let project = editor.project.as_mut().expect("a project");
-    assert!(project.save().is_ok());
+    support::written(&mut editor);
     drop(editor);
 
     let mut editor = support::reopen(&scratch);

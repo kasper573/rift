@@ -4,7 +4,6 @@ use std::sync::{Arc, OnceLock};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use serde_json::Value;
 
-use crate::project::FileConflict;
 use crate::rows;
 use crate::views::area::ResizeDialog;
 use crate::views::script::{LinkNodeDialog, RenameNodeDialog, ScriptRow};
@@ -15,9 +14,7 @@ pub const CANCEL: &str = "Cancel";
 pub enum ModalDialog {
     NewGame(NewGameDialog),
     Confirm(ConfirmDialog),
-    Conflicts(Vec<FileConflict>),
     Delete(DeleteDialog),
-    Close(CloseDialog),
     Resize(ResizeDialog),
     PickRow(PickRowDialog),
     RenameNode(RenameNodeDialog),
@@ -139,11 +136,7 @@ pub struct DeleteDialog {
     pub error: Option<String>,
 }
 
-pub struct CloseDialog {
-    pub then: CloseThen,
-}
-
-#[derive(Clone)]
+/// What closing the game goes on to.
 pub enum CloseThen {
     Quit,
     Close,

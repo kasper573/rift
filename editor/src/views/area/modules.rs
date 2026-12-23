@@ -85,8 +85,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
         ui.set_min_width(220.0);
         let spot = crate::views::snap(ground, false);
         ui.label(RichText::new(format!("{}, {} m", spot.x, spot.y)).weak());
-        let character =
-            play::current_character(editor).unwrap_or_else(|| "a test character".to_owned());
+        let character = play::played_name(editor);
         let in_area = frame.area_id().is_some();
         if in_area
             && ui
@@ -108,9 +107,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
                     )
                     .clicked()
                     {
-                        editor.play.character = Some(other.key.clone());
-                        editor.settings.last_play = Some(other.key);
-                        action = Some(MenuAction::PlayHere);
+                        action = Some(MenuAction::PlayHereAs(other.key));
                         ui.close();
                     }
                 }
@@ -226,6 +223,12 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
                 play::start(editor, Some(place));
             }
         }
+        MenuAction::PlayHereAs(character) => {
+            if let Some(area) = frame.area_id() {
+                let place = Place::ground(area, crate::views::snap(ground, false));
+                play::play_as(editor, Some(character), Some(place));
+            }
+        }
         MenuAction::PlayFromStart => play::start(editor, None),
         MenuAction::SetSpawn => {
             pins::set_spawn(editor, &frame.bundle, crate::views::snap(ground, false))
@@ -244,6 +247,8 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
 
 pub(super) enum MenuAction {
     PlayHere,
+    /// As the test character at this path.
+    PlayHereAs(String),
     PlayFromStart,
     SetSpawn,
     Listen,

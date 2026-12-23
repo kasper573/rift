@@ -17,12 +17,14 @@ use engine::systems::combat::Blow;
 use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::{self, Inventory, ItemDef, ItemStack, UseItemRequest};
+use engine::systems::launch::TestCharacterRequest;
 use engine::systems::mail::{InboxSender, InboxView};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::party::PartyRequest;
 use engine::systems::player::characters::{CharacterId, SavedAs};
 use engine::systems::player::snapshot::{CharacterStart, JoinAs, JoinOrigin, SavedCharacter};
+use engine::systems::player::standing::{GameNames, StandingCharacter};
 use engine::systems::player::{self, AreaDrawn, ClientId, Players, SpawnPoint, Xp};
 use engine::systems::prompt;
 use engine::systems::social_request::RequestAnswer;
@@ -875,6 +877,33 @@ fn a_copy_lives_while_its_roster_may_come_back_and_its_time_lasts() {
         ),
         (Some("Time ran out in trial"), None, 0, 0),
         "an instance that only lasts so long returns everyone, with no rewards"
+    );
+}
+
+/// An instance ends with its server, so whoever is asked for inside one is played on from where
+/// leaving it leads.
+#[test]
+fn a_character_asked_for_inside_a_copy_is_carried_to_its_way_out() {
+    let mut host = Host::of(game(3), 2);
+    host.sign_in(1, "Wren");
+    uses(&mut host, 1, "vault_key");
+    host.pay_and_choose(1, EntranceAnswer::GoAlone);
+    let way_out = host.run_of(1).expect("an instance").return_to;
+    let content = host.content.clone();
+
+    let standing = StandingCharacter::of(&host.sim(1).world, ClientId(1)).expect("a character");
+    let carried = standing
+        .carried(&GameNames::of(&content), &content)
+        .expect("carried over");
+
+    assert_eq!(carried.inside.as_deref(), Some("vault"));
+    let request = TestCharacterRequest {
+        test_character: carried.character,
+        start: None,
+    };
+    assert_eq!(
+        request.staged(&content).map(|join_as| join_as.start),
+        Ok(way_out)
     );
 }
 

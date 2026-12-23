@@ -82,7 +82,7 @@ fn a_large_scene_keeps_a_thousand_small_edits_to_undo_and_its_file_follows_them(
     }
     let project = support::settled(&mut editor);
     assert_eq!(project.history.steps().len(), EDITS, "every edit is kept");
-    assert!(project.unsaved().contains(&file));
+    assert!(project.files.differs_from_disk(&file));
     let written = project.files.get(&file).expect("the scene file");
     let read: Vec<Value> = serde_json::from_slice(&written).expect("a scene file");
     let held = support::scene(&editor, &area());
@@ -98,15 +98,16 @@ fn a_large_scene_keeps_a_thousand_small_edits_to_undo_and_its_file_follows_them(
     }
     let project = support::settled(&mut editor);
     assert!(
-        project.unsaved().is_empty(),
-        "undone to how the disk holds it, nothing is unsaved"
+        !project.files.differs_from_disk(&file),
+        "undone, the scene is as the disk holds it"
     );
     assert_eq!(
         written_among(&editor, &support::scene(&editor, &area())),
         written_among(&editor, &at_start)
     );
     editor.redo();
-    assert!(support::settled(&mut editor).unsaved().contains(&file));
+    let project = support::settled(&mut editor);
+    assert!(project.files.differs_from_disk(&file));
 }
 
 const ROUNDS: usize = 40;

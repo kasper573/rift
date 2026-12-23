@@ -27,7 +27,6 @@ use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
 use crate::shown::{self, ShownCard, ShownSlot};
 use crate::tabs::file_title;
-use crate::user::UserFolder;
 use crate::views::area::StagePart;
 use ui::glyph::Mark;
 
@@ -132,35 +131,20 @@ pub struct Card {
 
 /// The hotbar of the open game.
 pub fn hotbar(editor: &Editor) -> Hotbar {
-    hotbar_key(editor)
-        .and_then(|key| editor.settings.hotbars.get(&key).cloned())
+    editor
+        .remembered()
+        .map(|game| game.hotbar.clone())
         .unwrap_or_default()
-}
-
-fn hotbar_key(editor: &Editor) -> Option<String> {
-    Some(UserFolder::folder_key(&editor.project.as_ref()?.root))
-}
-
-fn change_hotbar(editor: &mut Editor, change: impl FnOnce(&mut Hotbar)) {
-    let Some(key) = hotbar_key(editor) else {
-        return;
-    };
-    let hotbar = editor.settings.hotbars.entry(key).or_default();
-    let before = hotbar.clone();
-    change(hotbar);
-    if *hotbar != before {
-        editor.save_settings();
-    }
 }
 
 /// Keeps `kind` on the hotbar as the one used last.
 pub fn used(editor: &mut Editor, kind: Armed) {
-    change_hotbar(editor, |hotbar| hotbar.used(kind));
+    editor.remember(|game| game.hotbar.used(kind));
 }
 
 /// Pins `kind` to `slot` of the hotbar.
 pub fn pin(editor: &mut Editor, slot: usize, kind: Armed) {
-    change_hotbar(editor, |hotbar| hotbar.pin(slot, kind));
+    editor.remember(|game| game.hotbar.pin(slot, kind));
 }
 
 /// Arms `kind` in the view at `view_key`.

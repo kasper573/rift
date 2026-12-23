@@ -1,4 +1,4 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::net::SocketAddr;
@@ -12,12 +12,11 @@ use bevy::app::MainScheduleOrder;
 use bevy::diagnostic::FrameCount;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{Screenshot, ScreenshotCaptured};
+use bevy::window::WindowCloseRequested;
 use bevy_egui::{
     EguiContext, EguiPlugin, EguiPreUpdateSet, EguiPrimaryContextPass, PrimaryEguiContext,
 };
-use engine::core::content::{
-    Content, ContentFile, ContentProblem, FolderReader, Unreadable, version,
-};
+use engine::core::content::{Content, ContentFile, FolderReader, Unreadable};
 use engine::core::render::camera;
 use engine::core::render::video::VideoPreferences;
 use engine::core::render::world::{DRAWN_FRAMES_AFTER, OnItsWay, frames_drawn};
@@ -39,15 +38,14 @@ use crate::clipboard::Clipboard;
 use crate::forms::{FormCx, FormState};
 use crate::lists::ListPanel;
 use crate::messages::{MessageAction, Messages};
-use crate::modal::ModalDialog;
+use crate::modal::{CloseThen, ModalDialog};
 use crate::names::ShownNames;
 use crate::output_log::OutputLog;
 use crate::play::{self, PlayTest};
-use crate::project::journal::{
-    JournalHead, JournalRevision, RecoveryJournal, RecoveryJournalData, RecoveryJournalFile,
-};
+use crate::project::files::content_of;
+use crate::project::journal::HistoryRead;
 use crate::project::lock::ProjectLock;
-use crate::project::watch::FolderWatcher;
+use crate::project::watch::{FolderChange, FolderWatcher};
 use crate::project::{
     self, AppliedStep, CheckedEdit, ContentEdit, EditRefusal, EditViewpoint, Project, RowSelection,
 };
@@ -59,16 +57,21 @@ use crate::shell;
 use crate::shown;
 use crate::tabs::{self, EditorPage, PageTabs};
 use crate::thumbs::Thumbnail;
-use crate::user::{EditorSettings, UserFolder};
+use crate::user::{EditorSettings, UserFolder, set_aside};
 use crate::views::area::nodes::SceneBundle;
 use crate::views::{self, EditorCamera, EditorViews};
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct EditorLaunch {
     pub folder: Option<PathBuf>,
     pub scene: Option<Vec<SceneStep>>,
     pub user: Option<PathBuf>,
     pub frame_log: Option<PathBuf>,
+    /// The folder of the game server and client that games are played on: the editor's own where
+    /// none is given.
+    pub binaries: Option<PathBuf>,
+    /// Whether the meter of frames drawn a second shows.
+    pub frame_rate: bool,
     /// Where a driver waits for the editor's probe to answer it.
     pub probe: Option<SocketAddr>,
 }
@@ -82,13 +85,21 @@ impl EditorLaunch {
             Some(root) => UserFolder::at(root.clone()),
             None => UserFolder::locate(),
         };
-        let settings = user.load_settings();
+        let read = user.load_settings();
         user.profile()
             .install_derived(engine::systems::launch::LOCAL_DERIVED_MOST);
-        let mut editor = Editor::new(user, settings, work);
+        let mut editor = Editor::new(user, read.settings, work);
+        editor.play.programs = self.binaries.clone();
+        editor.frame_rate = self.frame_rate;
         editor.scene = self.scene.clone();
         if let Some(folder) = &self.folder {
             editor.open_folder(folder);
+        }
+        if let Some(aside) = read.aside {
+            editor.warn(format!(
+                "The editor's settings didn't read, so it starts without any; they are kept in {}",
+                shell::pretty_path(&aside)
+            ));
         }
         editor
     }
@@ -138,7 +149,7 @@ impl Plugin for EditorPlugin {
                 theme_context.after(EguiPreUpdateSet::InitContexts),
             )
             .add_systems(EguiPrimaryContextPass, editor_ui)
-            .add_systems(Update, (show_video, take_shot))
+            .add_systems(Update, (show_video, take_shot, close_when_asked))
             .add_systems(Background, background);
     }
 }
@@ -377,7 +388,11 @@ pub struct Editor {
     pub project: Option<Project>,
     pub lock: Option<ProjectLock>,
     pub watcher: Option<FolderWatcher>,
-    pub journal: Option<RecoveryJournal>,
+    /// What the game is being closed for, while edits that can't be written keep it open.
+    pub(crate) closing: Option<CloseThen>,
+    /// What the line says of a write that fails, while it does.
+    write_failure: Option<String>,
+    pub frame_rate: bool,
     pub tabs: PageTabs,
     pub lists: ListPanel,
     pub names: ShownNames,
@@ -425,7 +440,6 @@ pub struct StartScreen {
     pub failed: Option<(PathBuf, String)>,
     pub report: Option<(PathBuf, String)>,
     pub watch: Option<FolderWatcher>,
-    pub recover: Option<(PathBuf, RecoveryJournalData)>,
     pub names: Vec<(PathBuf, String)>,
 }
 
@@ -447,7 +461,9 @@ impl Editor {
             project: None,
             lock: None,
             watcher: None,
-            journal: None,
+            closing: None,
+            write_failure: None,
+            frame_rate: false,
             tabs: PageTabs::default(),
             lists: ListPanel::default(),
             names: ShownNames::default(),
@@ -500,45 +516,35 @@ impl Editor {
                 return;
             }
         };
-        if let Some(data) = RecoveryJournal::recover(&self.user, &folder)
-            && !data.files.is_empty()
-            && self.start.recover.is_none()
-        {
-            self.start.recover = Some((folder, data));
-            return;
-        }
-        self.open_now(&folder, Vec::new());
-    }
-
-    /// Opens the game folder at `folder`, taking in the unsaved files `recovered` from its
-    /// journal, the editor waiting for it.
-    pub fn open_now(&mut self, folder: &Path, recovered: Vec<RecoveryJournalFile>) {
         self.close_project();
-        let (root, shapes, work) = (folder.to_path_buf(), self.shapes, self.work.clone());
-        let folder = folder.to_path_buf();
+        let (root, shapes, work) = (folder.clone(), self.shapes, self.work.clone());
+        let history = self.user.history_file(&folder);
         self.start.opening = Some(folder.clone());
         self.run_busy(
             format!("Opening {}", shell::start::game_name(&folder)),
             move |progress| {
                 let watcher = FolderWatcher::on(&root, FOLDER_QUIET);
-                (Project::open(&root, (shapes, work), progress), watcher)
+                let opened = Project::open(&root, (shapes, work), progress).map(|project| {
+                    let history = HistoryRead::of(history, &root, &project.files);
+                    (project, history)
+                });
+                (opened, watcher)
             },
-            move |editor, (opened, watcher)| editor.opened(&folder, opened, watcher, recovered),
+            move |editor, (opened, watcher)| editor.opened(&folder, opened, watcher),
         );
     }
 
     fn opened(
         &mut self,
         folder: &Path,
-        opened: Result<Project, String>,
+        opened: Result<(Project, HistoryRead), String>,
         watcher: FolderWatcher,
-        recovered: Vec<RecoveryJournalFile>,
     ) {
         self.start.opening = None;
         match opened {
-            Ok(project) if project.report.is_some() && recovered.is_empty() => {
+            Ok((project, _)) if project.report.is_some() => {
                 self.say_opened(folder, &project);
-                self.settings.remember(folder);
+                self.settings.opened(folder);
                 self.save_settings();
                 self.start.failed = None;
                 self.start.report = project
@@ -547,8 +553,8 @@ impl Editor {
                     .map(|report| (folder.to_path_buf(), report.to_string()));
                 self.start.watch = Some(watcher);
             }
-            Ok(project) => timeline::time("editor: project entered", || {
-                self.enter(project, folder, watcher, recovered)
+            Ok((project, history)) => timeline::time("editor: project entered", || {
+                self.enter(project, history, folder, watcher)
             }),
             Err(reason) => {
                 self.start.failed = Some((folder.to_path_buf(), reason.clone()));
@@ -560,9 +566,9 @@ impl Editor {
     fn enter(
         &mut self,
         mut project: Project,
+        history: HistoryRead,
         folder: &Path,
         watcher: FolderWatcher,
-        recovered: Vec<RecoveryJournalFile>,
     ) {
         let lock = match ProjectLock::take(&self.user, folder) {
             Ok(lock) => Some(lock),
@@ -572,12 +578,22 @@ impl Editor {
                 None
             }
         };
+        // Only the editor that holds the game keeps its history.
+        if lock.is_some()
+            && let Some(broken) = project.take_history(history)
+        {
+            let kept = set_aside(&broken).map_or_else(String::new, |aside| {
+                format!("; it is kept in {}", shell::pretty_path(&aside))
+            });
+            self.warn(format!(
+                "What was done before to this game didn't read, so it can't be undone{kept}"
+            ));
+        }
         self.say_opened(folder, &project);
-        self.settings.remember(folder);
+        self.settings.opened(folder);
         self.save_settings();
         self.lock = lock;
         self.watcher = Some(watcher);
-        self.journal = Some(RecoveryJournal::for_folder(&self.user, folder));
         self.names.forget();
         self.search = SearchBox::default();
         self.lists = ListPanel::default();
@@ -589,82 +605,9 @@ impl Editor {
         self.start.watch = None;
         self.project = Some(project);
         self.reopen_pages();
-        play::check_binaries(self);
-        if !recovered.is_empty() {
-            let folder = folder.to_path_buf();
-            self.when_settled("Recovering unsaved rows", move |editor| {
-                editor.recover(&folder, &recovered);
-            });
-        }
         if let Some(scene) = self.scene.take() {
             scenes::open(self, &scene);
         }
-    }
-
-    /// Applies the unsaved files `recovered` from the journal of `folder` as an edit, once the
-    /// folder's loads are in, then once the folder loads after it says how that went: a journal
-    /// the folder doesn't load with is set aside.
-    fn recover(&mut self, folder: &Path, recovered: &[RecoveryJournalFile]) {
-        let Some(project) = &mut self.project else {
-            return;
-        };
-        let Some(changes) = project.recovered(recovered) else {
-            let refusal = EditRefusal {
-                file: String::new(),
-                pointer: String::new(),
-                problem: ContentProblem::new(
-                    "journal out of step",
-                    "changes kept for scenes that read otherwise now",
-                    "the scenes as the journal's changes were made to them",
-                ),
-                errors: 1,
-            };
-            let folder = folder.to_path_buf();
-            self.journal_refused(&folder, &refusal);
-            return;
-        };
-        let mut edit = ContentEdit::new("Recover unsaved rows from the journal");
-        for change in changes {
-            match change.bytes {
-                Some(bytes) => edit.write(change.file, bytes),
-                None => edit.remove(change.file),
-            };
-        }
-        let changed: Vec<String> = recovered
-            .iter()
-            .filter(|file| file.changed_on_disk(project.disk_hash(&file.path).as_deref()))
-            .map(|file| file.path.clone())
-            .collect();
-        let count = recovered.len();
-        let folder = folder.to_path_buf();
-        if let Err(refusal) = project.apply(edit, EditViewpoint::default()) {
-            self.journal_refused(&folder, &refusal);
-            return;
-        }
-        self.when_settled("Recovering unsaved rows", move |editor| {
-            let refused = editor.project.as_mut().and_then(Project::take_refused);
-            match refused {
-                Some(refused) => editor.journal_refused(&folder, &refused.refusal),
-                None if !changed.is_empty() => editor.tell(format!(
-                    "Recovered {count} unsaved rows; {} changed on disk since, and saving \
-                     replaces what is there: {}",
-                    changed.len(),
-                    changed.join(", ")
-                )),
-                None => editor.say(format!("Recovered {count} unsaved rows")),
-            }
-        });
-    }
-
-    /// Sets aside the journal of `folder`, which the folder doesn't load with, saying why.
-    fn journal_refused(&mut self, folder: &Path, refusal: &EditRefusal) {
-        let kept = RecoveryJournal::set_aside(&self.user, folder).map_or(String::new(), |aside| {
-            format!("; it is kept at {}", aside.display())
-        });
-        self.warn(format!(
-            "The journal did not apply: {}{kept}",
-            refusal.sentence()
-        ));
     }
 
     fn say_opened(&mut self, folder: &Path, project: &Project) {
@@ -688,19 +631,21 @@ impl Editor {
 
     pub fn close_project(&mut self) {
         self.save_settings();
-        if let Some(mut play) = self.play.running.take() {
-            play.stop();
-        }
+        self.play.running = None;
         self.views.close();
-        if let Some(journal) = &mut self.journal {
-            journal.clear();
-        }
-        self.journal = None;
         self.watcher = None;
-        self.lock = None;
-        if let Some(project) = self.project.take() {
+        if let Some(mut project) = self.project.take() {
+            if let Err(refusal) = project.write_out() {
+                self.say(format!(
+                    "Closed without what couldn't be written: {}: {}",
+                    refusal.file, refusal.reason
+                ));
+            }
             project::drop_in_background(project);
         }
+        self.lock = None;
+        self.closing = None;
+        self.write_failure = None;
         self.tabs = PageTabs::default();
         self.messages = Messages::default();
     }
@@ -790,11 +735,21 @@ impl Editor {
     }
 
     pub fn undo(&mut self) {
-        self.revisit(Project::undo, "Undid");
+        self.revisit(Travel {
+            may: |project| project.history.applied() > 0,
+            go: Project::undo,
+            did: "Undone",
+            cannot: "What was done last can't be undone any more: what it changed isn't as it left it",
+        });
     }
 
     pub fn redo(&mut self) {
-        self.revisit(Project::redo, "Redid");
+        self.revisit(Travel {
+            may: |project| project.history.applied() < project.history.steps().len(),
+            go: Project::redo,
+            did: "Done again",
+            cannot: "What was undone last can't be done again: what it changed isn't as it was",
+        });
     }
 
     pub fn return_to(&mut self, applied: AppliedStep) {
@@ -803,79 +758,22 @@ impl Editor {
         self.views.restore_camera(applied.viewpoint.camera);
     }
 
-    fn revisit(&mut self, travel: fn(&mut Project) -> Option<AppliedStep>, verb: &str) {
-        if let Some(applied) = self.project.as_mut().and_then(travel) {
-            let label = applied.label.clone();
-            self.return_to(applied);
-            self.tell(format!("{verb} {label}"));
-        }
-    }
-
-    pub fn save(&mut self) {
-        self.save_then(|_, _| {});
-    }
-
-    /// Saves every unsaved file once the folder's loads are in, the editor waiting for it, then
-    /// runs `then`, saying whether everything was saved.
-    pub fn save_then(&mut self, then: impl FnOnce(&mut Editor, bool) + Send + 'static) {
-        let Some(project) = &self.project else {
-            then(self, false);
+    fn revisit(&mut self, travel: Travel) {
+        let Some(project) = self
+            .project
+            .as_mut()
+            .filter(|project| (travel.may)(project))
+        else {
             return;
         };
-        if project.read_only.is_some() {
-            self.warn("Read-only: nothing saved");
-            then(self, false);
-            return;
+        match (travel.go)(project) {
+            Some(applied) => {
+                let label = applied.label.clone();
+                self.return_to(applied);
+                self.tell(format!("{}: {label}", travel.did));
+            }
+            None => self.warn(travel.cannot),
         }
-        self.when_settled("Saving", move |editor| editor.save_settled(then));
-    }
-
-    fn save_settled(&mut self, then: impl FnOnce(&mut Editor, bool) + Send + 'static) {
-        let Some(project) = &self.project else {
-            then(self, false);
-            return;
-        };
-        if let Some(report) = &project.report {
-            let first = EditRefusal::of(report);
-            let at = if first.pointer.is_empty() {
-                first.file.clone()
-            } else {
-                format!("{} at {}", first.file, first.pointer)
-            };
-            self.warn(format!("Not saved · {at}: {}", first.sentence()));
-            then(self, false);
-            return;
-        }
-        let saving = project.saving();
-        self.run_busy(
-            "Saving",
-            move |progress| saving.write(progress),
-            move |editor, saved| {
-                let Some(project) = &mut editor.project else {
-                    return then(editor, false);
-                };
-                let saved = match project.take_saved(saved) {
-                    Ok(outcome) => {
-                        let count = outcome.written.len() + outcome.removed.len();
-                        if let Some(journal) = &mut editor.journal {
-                            journal.clear();
-                        }
-                        editor.tell(format!("Saved {count} file{}", ui::words::plural(count)));
-                        true
-                    }
-                    Err(error) => {
-                        editor.warn(format!(
-                            "Save stopped at {}: {} ({} written before it)",
-                            error.file,
-                            error.reason,
-                            error.done.written.len()
-                        ));
-                        false
-                    }
-                };
-                then(editor, saved);
-            },
-        );
     }
 
     pub fn select(&mut self, selection: RowSelection) {
@@ -899,12 +797,6 @@ impl Editor {
     pub fn open_row(&mut self, table: &str, key: &str) {
         self.open_page(EditorPage::for_row(table, key));
         self.select(RowSelection::row(table, key));
-    }
-
-    pub fn has_unsaved(&self) -> bool {
-        self.project
-            .as_ref()
-            .is_some_and(|project| !project.unsaved().is_empty())
     }
 
     /// The content file at `path` as the game reads it, as the editor holds it now; `None` without
@@ -1075,17 +967,26 @@ impl Editor {
             && watch.poll().is_some()
             && let Some((folder, _)) = self.start.report.clone()
         {
-            self.open_now(&folder, Vec::new());
+            self.open_folder(&folder);
             return;
         }
-        let Some(watcher) = &mut self.watcher else {
+        let Some(project) = &self.project else {
             return;
         };
-        let Some(changed) = watcher.poll() else {
+        // What the editor is writing would read as changed by another.
+        if project.writing() {
+            return;
+        }
+        let found = project
+            .finds_disk_changed()
+            .then(|| FolderChange::Files(Vec::new()));
+        let changed = self.watcher.as_mut().and_then(FolderWatcher::poll);
+        let changed = changed.and_then(|changed| project.unknown_of(changed));
+        let Some(changed) = changed.or(found) else {
             return;
         };
-        self.when_settled("Reading changes on disk", move |editor| {
-            let Some(project) = &editor.project else {
+        self.when_written("Reading changes on disk", move |editor| {
+            let Some(project) = &mut editor.project else {
                 return;
             };
             let reading = project.reading_disk(changed);
@@ -1102,31 +1003,40 @@ impl Editor {
         let Some(project) = &mut self.project else {
             return;
         };
-        let outcome = project.take_outside(read);
-        if !outcome.conflicts.is_empty() {
-            self.dialogs.push(ModalDialog::Conflicts(outcome.conflicts));
-        }
-        let taken = outcome.taken.len();
-        if taken == 0 {
+        let undoable = project.history.applied();
+        let taken = project.take_outside(read);
+        if taken.is_empty() {
             return;
         }
+        let forgot = project.history.applied() < undoable;
         self.when_settled("Loading the changed files", move |editor| {
-            editor.reloaded_outside(taken);
+            editor.reloaded_outside(&taken, forgot);
         });
     }
 
-    /// Says how the folder loaded after `taken` files were taken in from disk.
-    fn reloaded_outside(&mut self, taken: usize) {
+    /// Says how the folder loaded after the files `taken` were taken in from disk, and whether
+    /// steps were let go of that can't be undone over them.
+    fn reloaded_outside(&mut self, taken: &[String], forgot: bool) {
+        let things: BTreeSet<&str> = taken
+            .iter()
+            .map(|file| content_of(file).map_or(file.as_str(), |(_, key)| key))
+            .collect();
+        let mut changed = match things.first() {
+            Some(thing) if things.len() == 1 => {
+                format!("{} was changed by another program", self.name_of(thing))
+            }
+            _ => format!("{} files were changed by another program", taken.len()),
+        };
+        if forgot {
+            changed.push_str(" · what was done to it before can't be undone any more");
+        }
         let Some(project) = &mut self.project else {
             return;
         };
-        project.reloaded_outside(taken);
+        project.reloaded_outside(taken.len());
         let moved = project.moved_outside.clone();
         let (text, actions) = if project.loads() {
-            (
-                format!("{taken} files changed on disk and were reloaded"),
-                Vec::new(),
-            )
+            (changed, Vec::new())
         } else if !moved.is_empty() && !project.broken_on_disk() {
             for step in &moved {
                 self.output.say(
@@ -1147,7 +1057,7 @@ impl Editor {
             )
         } else {
             (
-                format!("{taken} files changed on disk and the game no longer loads"),
+                format!("{changed}, and the game no longer loads"),
                 vec![MessageAction::ShowProblems],
             )
         };
@@ -1155,46 +1065,34 @@ impl Editor {
         self.tell_with(text, !actions.is_empty(), actions);
     }
 
-    /// Takes the disk's side of `conflict`, once the folder's loads are in, the editor waiting for
-    /// it and for the folder to load again.
-    pub(crate) fn take_disk(&mut self, conflict: project::FileConflict) {
-        self.when_settled("Taking the file from disk", move |editor| {
-            if let Some(project) = &mut editor.project {
-                project.take_disk(&conflict);
-            }
-            editor.when_settled("Loading the changed file", |editor| {
-                if let Some(project) = &mut editor.project {
-                    project.reloaded_outside(1);
-                }
-            });
+    /// Says on the line why the edits can't be written, for as long as they can't.
+    fn tell_write_failure(&mut self) {
+        let refusal = self.project.as_ref().and_then(Project::not_written);
+        let said = refusal.map(|refusal| {
+            format!(
+                "Can't write to {}: {} · trying again",
+                refusal.file, refusal.reason
+            )
         });
-    }
-
-    /// Has the journal keep the unsaved files when they changed since it last did, made and
-    /// written on its own thread.
-    fn tick_journal(&mut self) {
-        let Some(project) = &self.project else {
-            return;
-        };
-        let Some(journal) = &mut self.journal else {
-            return;
-        };
-        let files = project.files.clone();
-        let revision = JournalRevision {
-            files: files.revision(),
-            disk: files.disk_revision(),
-        };
-        if !journal.due(revision) {
+        if said == self.write_failure {
             return;
         }
-        let unsaved = project.unsaved();
-        let head = JournalHead {
-            build: version::build().to_owned(),
-            content_version: content_version().to_owned(),
-            folder: project.root.clone(),
-        };
-        journal.keep(revision, &files, &unsaved, head);
+        if let Some(over) = std::mem::replace(&mut self.write_failure, said.clone()) {
+            self.messages.withdraw(&over);
+        }
+        if let Some(said) = said {
+            self.warn(said);
+        }
     }
+}
+
+/// A way through the steps of the history.
+struct Travel {
+    /// Whether there is a step that way.
+    may: fn(&Project) -> bool,
+    go: fn(&mut Project) -> Option<AppliedStep>,
+    did: &'static str,
+    cannot: &'static str,
 }
 
 fn editor_ui(world: &mut World) {
@@ -1211,7 +1109,7 @@ fn editor_ui(world: &mut World) {
         editor.under_way = world.resource::<WorkUnderWay>().clone();
         shell::show(&mut editor, &ctx);
         stage_cards(world, &mut editor, &ctx);
-        if editor.settings.frame_rate {
+        if editor.frame_rate {
             frame_rate::show_meter(
                 &ctx,
                 world.resource::<FrameRates>(),
@@ -1241,6 +1139,13 @@ fn editor_ui(world: &mut World) {
     }
 }
 
+/// Closes the editor once everything done to the game is on disk, for a window asked to close.
+fn close_when_asked(mut asked: MessageReader<WindowCloseRequested>, mut editor: ResMut<Editor>) {
+    if asked.read().count() > 0 {
+        shell::request_close(&mut editor, CloseThen::Quit);
+    }
+}
+
 /// Puts the cards the previews painted this pass on the game's card stage, under the lamp the
 /// project's settings hang.
 fn stage_cards(world: &mut World, editor: &mut Editor, ctx: &egui::Context) {
@@ -1263,12 +1168,12 @@ fn background(world: &mut World) {
     world.resource_scope(|world, mut editor: Mut<Editor>| {
         editor.poll_project();
         editor.poll_busy();
-        // What the editor waits on may still change the files, such as a journal being recovered
-        // or a save being written, so neither the disk nor the journal is looked at meanwhile.
+        // What the editor waits on may still change the files, so the disk is not looked at
+        // meanwhile.
         if !editor.busy.is_busy() {
             editor.poll_outside();
-            editor.tick_journal();
         }
+        editor.tell_write_failure();
         play::poll(&mut editor);
         views::sync(&mut editor, world);
     });

@@ -82,7 +82,6 @@ pub struct TreeRow {
     pub dim: bool,
     /// What is wrong with the row, or with something inside a folder.
     pub problem: Option<String>,
-    pub unsaved: bool,
     /// Why the row can't move, when it can't.
     pub locked: Option<String>,
     /// What assistive tech reads for the row, when more than its name.
@@ -110,7 +109,6 @@ impl TreeRow {
             (toggles.locked != ToggleState::Off).then_some("locked"),
             self.mark.map(|(mark, _)| mark.word()),
             self.problem.is_some().then_some("problem"),
-            self.unsaved.then_some("not saved"),
         ]
         .into_iter()
         .flatten()
@@ -915,7 +913,7 @@ fn rename_box(
     None
 }
 
-/// The marks at a row's right end, rightmost first. A folder shows a problem or an unsaved file
+/// The marks at a row's right end, rightmost first. A folder shows a problem
 /// inside it only while it is closed, the rows inside showing their own while it is open.
 fn row_marks(row: &TreeRow, inside: bool) -> Vec<RowMark> {
     let mut marks = Vec::new();
@@ -924,18 +922,6 @@ fn row_marks(row: &TreeRow, inside: bool) -> Vec<RowMark> {
             mark: Mark::Warning,
             color: theme::DANGER,
             tip: problem.clone(),
-        });
-    }
-    if inside && row.unsaved {
-        let tip = if row.folder {
-            "holds unsaved changes"
-        } else {
-            "unsaved changes"
-        };
-        marks.push(RowMark {
-            mark: Mark::Dot,
-            color: theme::WARN,
-            tip: tip.to_owned(),
         });
     }
     if inside && row.holds_selected {

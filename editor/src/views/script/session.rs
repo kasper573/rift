@@ -1,7 +1,5 @@
-use super::graph::{ScriptGraph, ScriptGraphLayout};
+use super::graph::ScriptGraph;
 use super::{callout::ScriptCallout, doc::ScriptRow, keys::ScriptKeys, palette, run};
-use crate::project::Project;
-use crate::user::UserFolder;
 use std::collections::{HashMap, HashSet};
 use ui::egui;
 use ui::egui::emath::TSTransform;
@@ -11,7 +9,6 @@ use ui::egui::{Pos2, Rect};
 pub struct ScriptViewState {
     pub graph: ScriptGraph,
     pub outline: bool,
-    pub layout_dirty: bool,
     pub selected: Vec<String>,
     pub marked: Vec<String>,
     pub palette: Option<palette::NodePalette>,
@@ -24,27 +21,16 @@ pub struct ScriptViewState {
 }
 
 impl ScriptViewState {
-    pub fn opened(layout: ScriptGraphLayout) -> ScriptViewState {
-        ScriptViewState {
-            graph: ScriptGraph::new(&layout),
-            outline: layout.outline,
-            ..Default::default()
-        }
-    }
-
     pub(crate) fn toggle_outline(&mut self) {
         self.outline = !self.outline;
-        self.layout_dirty = true;
     }
 
     pub(crate) fn place_node(&mut self, name: &str, at: Pos2) {
         self.graph.place(name, at);
-        self.layout_dirty = true;
     }
 
     pub fn rename_node(&mut self, old: &str, new: &str) {
         self.graph.rename(old, new);
-        self.layout_dirty = true;
     }
 }
 
@@ -106,19 +92,9 @@ impl ScriptViews {
         self.views.get(&self.find(at)?)
     }
 
-    pub fn view_mut(
-        &mut self,
-        at: &ScriptRow,
-        user: &UserFolder,
-        project: Option<&Project>,
-    ) -> &mut ScriptViewState {
+    pub fn view_mut(&mut self, at: &ScriptRow) -> &mut ScriptViewState {
         let id = self.session(at);
-        self.views.entry(id).or_insert_with(|| {
-            let layout = project
-                .map(|project| user.load_layout(&project.root, &at.slug()))
-                .unwrap_or_default();
-            ScriptViewState::opened(layout)
-        })
+        self.views.entry(id).or_default()
     }
 
     pub(crate) fn run_of(&self, at: &ScriptRow) -> Option<&run::ScriptRun> {
@@ -129,11 +105,6 @@ impl ScriptViews {
     pub(crate) fn run_of_mut(&mut self, at: &ScriptRow) -> Option<&mut run::ScriptRun> {
         let id = self.find(at)?;
         self.run.as_mut().filter(|run| run.doc == id)
-    }
-
-    pub(crate) fn existing_view_mut(&mut self, at: &ScriptRow) -> Option<&mut ScriptViewState> {
-        let id = self.find(at)?;
-        self.views.get_mut(&id)
     }
 
     pub(crate) fn setup_of(&self, at: &ScriptRow) -> run::RunSetup {

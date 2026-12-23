@@ -1,4 +1,4 @@
-//! The editor settings page: how the editor itself reads, draws and finds the game's programs.
+//! The editor settings page: how the editor itself reads and draws.
 
 use engine::core::render::video;
 use ui::egui::Ui;
@@ -8,7 +8,6 @@ use ui::{controls, sheet};
 use super::resize_text;
 use crate::app::Editor;
 use crate::keymap::EditorKey;
-use crate::play;
 use crate::user::TextSize;
 
 const WIDTH: f32 = 620.0;
@@ -20,8 +19,6 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         reading(editor, ui);
         ui.add_space(GAP);
         picture(editor, ui);
-        ui.add_space(GAP);
-        play::programs(editor, ui);
     });
 }
 
@@ -55,16 +52,9 @@ fn reading(editor: &mut Editor, ui: &mut Ui) {
 fn picture(editor: &mut Editor, ui: &mut Ui) {
     sheet::section(ui, "Picture");
     let mut video = editor.settings.video;
-    let mut frame_rate = editor.settings.frame_rate;
     video::controls(ui, &mut video);
-    controls::form(ui, "frame rate", |ui| {
-        controls::toggle(ui, "Frame rate", &mut frame_rate)
-            .hinted("Shows how many frames are drawn a second");
-        ui.end_row();
-    });
-    if (video, frame_rate) != (editor.settings.video, editor.settings.frame_rate) {
+    if video != editor.settings.video {
         editor.settings.video = video;
-        editor.settings.frame_rate = frame_rate;
         editor.save_settings();
     }
 }

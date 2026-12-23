@@ -30,7 +30,7 @@ use ui::words;
 
 use engine::core::content::ContentFile;
 use engine::core::script::ScriptDef;
-use graph::{ScriptGraphAction, ScriptGraphLayout};
+use graph::ScriptGraphAction;
 use ui::egui::emath::TSTransform;
 use ui::egui::{Pos2, Rect, Ui, vec2};
 use ui::egui_snarl::ui::get_selected_nodes;
@@ -48,18 +48,13 @@ pub(crate) fn content_generation(editor: &Editor) -> u64 {
 
 pub(crate) fn sync_graph(editor: &mut Editor, doc: &ScriptDoc) {
     let generation = content_generation(editor);
-    let Editor {
-        user,
-        project,
-        views,
-        ..
-    } = editor;
+    let Editor { project, views, .. } = editor;
     let Some(project) = project.as_ref() else {
         return;
     };
     views
         .script
-        .view_mut(&doc.at, user, Some(project))
+        .view_mut(&doc.at)
         .graph
         .sync(doc, &doc.text(project), generation);
 }
@@ -118,12 +113,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
     egui::CentralPanel::default()
         .frame(egui::Frame::NONE)
         .show(ui, |ui| {
-            if editor
-                .views
-                .script
-                .view_mut(at, &editor.user, editor.project.as_ref())
-                .outline
-            {
+            if editor.views.script.view_mut(at).outline {
                 outline::show(editor, ui, &doc, &mut actions);
             } else {
                 canvas(editor, ui, &doc, &mut actions);
@@ -138,7 +128,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
         act(editor, &doc, action);
     }
     editor.views.script.keys = ScriptKeys::default();
-    save_layout(editor, ui, at);
 }
 
 /// How much of the canvas shows round a step it comes to.
@@ -191,10 +180,7 @@ fn under_canvas(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc) {
 /// Canvas and Outline, at the top right of the view they switch between, in a layer above the
 /// canvas's, which would otherwise take their clicks.
 pub(crate) fn view_switch(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
-    let view = editor
-        .views
-        .script
-        .view_mut(at, &editor.user, editor.project.as_ref());
+    let view = editor.views.script.view_mut(at);
     let mut switch = false;
     egui::Area::new(ui.id().with("view-switch"))
         .order(egui::Order::Foreground)
@@ -240,7 +226,7 @@ pub(crate) fn canvas(
         .unwrap_or_default();
     let selected_before = {
         let views = &mut editor.views.script;
-        let view = views.view_mut(&at, &editor.user, editor.project.as_ref());
+        let view = views.view_mut(&at);
         let selection = &editor.selection;
         if selection.table == ScriptDef::TABLE
             && selection.keys == [at.key.as_str()]
@@ -261,9 +247,9 @@ pub(crate) fn canvas(
     let Some(project) = editor.project.as_ref() else {
         return;
     };
-    let (dragged, to_global, mut taken, clicked, rects) = {
+    let (to_global, mut taken, clicked, rects) = {
         let views = &mut editor.views.script;
-        let view = views.view_mut(&at, &editor.user, Some(project));
+        let view = views.view_mut(&at);
         let chosen: HashSet<String> = selected_before.iter().cloned().collect();
         let mut viewer = graph::ScriptGraphViewer {
             doc,
@@ -295,11 +281,8 @@ pub(crate) fn canvas(
             viewer.fit = Some((bounds, ui.max_rect()));
         }
         let graph = &mut view.graph;
-        let before = graph.node_spots();
         graph::widget(id).show(&mut graph.snarl, &mut viewer, ui);
-        let dragged = graph.node_spots() != before;
         (
-            dragged,
             viewer.to_global,
             viewer.actions,
             viewer.clicks,
@@ -307,27 +290,17 @@ pub(crate) fn canvas(
         )
     };
     header_chip(editor, ui, doc);
-    editor
-        .views
-        .script
-        .view_mut(&at, &editor.user, editor.project.as_ref())
-        .rects = rects;
+    editor.views.script.view_mut(&at).rects = rects;
     run::conversation_box(editor, ui, doc);
     actions.append(&mut taken);
     let selected: Vec<String> = {
-        let view = editor
-            .views
-            .script
-            .view_mut(&at, &editor.user, editor.project.as_ref());
+        let view = editor.views.script.view_mut(&at);
         let graph = &view.graph;
         let mut marked: Vec<String> = get_selected_nodes(id, ui.ctx())
             .iter()
             .filter_map(|id| graph.snarl.get_node(*id).map(|node| node.name.clone()))
             .collect();
         marked.sort();
-        if dragged {
-            view.layout_dirty = true;
-        }
         view.to_global = Some(to_global);
         let mut names = if marked != view.marked {
             view.marked = marked.clone();
@@ -348,11 +321,7 @@ pub(crate) fn canvas(
     };
     callout::show(editor, ui, &at);
     if selected != selected_before {
-        editor
-            .views
-            .script
-            .view_mut(&at, &editor.user, editor.project.as_ref())
-            .selected = selected.clone();
+        editor.views.script.view_mut(&at).selected = selected.clone();
         if !selected.is_empty() {
             select_nodes(editor, doc, &selected);
         }
@@ -464,24 +433,4 @@ pub(crate) fn status(editor: &mut Editor, doc: &ScriptDoc) {
     };
     editor.foot.left.push(head);
     editor.foot.left.push(hint);
-}
-
-pub(crate) fn save_layout(editor: &mut Editor, ui: &Ui, at: &ScriptRow) {
-    if ui.input(|input| input.pointer.any_down()) {
-        return;
-    }
-    let Some(project) = editor.project.as_ref() else {
-        return;
-    };
-    let Some(view) = editor.views.script.existing_view_mut(at) else {
-        return;
-    };
-    if !view.layout_dirty {
-        return;
-    }
-    view.layout_dirty = false;
-    let layout = ScriptGraphLayout::of(&view.graph, view.outline);
-    if let Err(error) = editor.user.save_layout(&project.root, &at.slug(), &layout) {
-        editor.warn(format!("The graph layout was not saved: {error}"));
-    }
 }

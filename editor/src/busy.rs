@@ -133,7 +133,18 @@ impl Editor {
         label: impl Into<String>,
         then: impl FnOnce(&mut Editor) + Send + 'static,
     ) {
-        self.once(label, settled, "Waiting for the game to load", then);
+        self.once(label, SETTLED, then);
+    }
+
+    /// Runs `then` once everything done to the open game is on disk, or can't be for now, which
+    /// [`Project::unwritten`] tells: at once when it is and the editor waits on nothing else,
+    /// otherwise with the editor waiting for it.
+    pub fn when_written(
+        &mut self,
+        label: impl Into<String>,
+        then: impl FnOnce(&mut Editor) + Send + 'static,
+    ) {
+        self.once(label, WRITTEN, then);
     }
 
     /// Does `act` once the open folder's loads are in, as [`Editor::when_settled`] runs it: what
@@ -143,7 +154,7 @@ impl Editor {
         label: impl Into<String>,
         act: impl FnOnce(&mut Editor) -> Result<(), String> + Send + 'static,
     ) -> Result<(), String> {
-        if !self.busy.is_busy() && settled(self) {
+        if !self.busy.is_busy() && (SETTLED.ready)(self) {
             return act(self);
         }
         self.when_settled(label, move |editor| {
@@ -176,29 +187,33 @@ impl Editor {
         label: impl Into<String>,
         then: impl FnOnce(&mut Editor) + Send + 'static,
     ) {
-        self.once(label, |_| true, "", then);
+        let idle = Awaited {
+            ready: |_| true,
+            waiting: "",
+            ..SETTLED
+        };
+        self.once(label, idle, then);
     }
 
-    /// Runs `then` once every step the editor waits on is done and `ready` holds, saying it is
-    /// `waiting` until then: at once when it does and the editor waits on nothing else.
+    /// Runs `then` once every step the editor waits on is done and what is `awaited` holds: at once
+    /// when it does and the editor waits on nothing else.
     fn once(
         &mut self,
         label: impl Into<String>,
-        ready: fn(&Editor) -> bool,
-        waiting: &str,
+        awaited: Awaited,
         then: impl FnOnce(&mut Editor) + Send + 'static,
     ) {
-        if !self.busy.is_busy() && ready(self) {
+        if !self.busy.is_busy() && (awaited.ready)(self) {
             then(self);
             return;
         }
         let progress = Progress::default();
-        progress.doing(waiting, None);
+        progress.doing(awaited.waiting, None);
         self.busy.push(Step {
             label: label.into(),
             progress: Arc::new(progress),
             wait: SyncCell::new(Box::new(Once {
-                ready,
+                awaited,
                 then: Some(Box::new(then)),
             })),
         });
@@ -328,13 +343,13 @@ fn joined<T>(running: JoinHandle<T>) -> T {
 }
 
 struct Once {
-    ready: fn(&Editor) -> bool,
+    awaited: Awaited,
     then: Option<Act>,
 }
 
 impl Wait for Once {
     fn poll(&mut self, editor: &mut Editor, _: &Arc<Progress>) -> bool {
-        if !(self.ready)(editor) {
+        if !(self.awaited.ready)(editor) {
             return false;
         }
         (self.then.take().expect("a step finishes once"))(editor);
@@ -343,7 +358,7 @@ impl Wait for Once {
 
     fn block(&mut self, project: &mut Option<Project>) {
         if let Some(project) = project {
-            project.settle();
+            (self.awaited.block)(project);
         }
     }
 }
@@ -361,9 +376,30 @@ impl Wait for Elsewhere {
     fn block(&mut self, _: &mut Option<Project>) {}
 }
 
-fn settled(editor: &Editor) -> bool {
-    editor
-        .project
-        .as_ref()
-        .is_none_or(|project| !project.loading())
+/// What of the open game a step waits for.
+#[derive(Clone, Copy)]
+struct Awaited {
+    ready: fn(&Editor) -> bool,
+    /// What the editor says it waits on until then.
+    waiting: &'static str,
+    /// Blocks until it holds.
+    block: fn(&mut Project),
 }
+
+const SETTLED: Awaited = Awaited {
+    ready: |editor| {
+        let project = editor.project.as_ref();
+        project.is_none_or(|project| !project.loading())
+    },
+    waiting: "Waiting for the game to load",
+    block: Project::settle,
+};
+
+const WRITTEN: Awaited = Awaited {
+    ready: |editor| editor.project.as_ref().is_none_or(Project::written_out),
+    waiting: "Writing the last edits",
+    block: |project| {
+        // What can't be written is told by whoever waits.
+        let _ = project.write_out();
+    },
+};

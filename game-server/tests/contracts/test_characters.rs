@@ -1,4 +1,4 @@
-use std::sync::mpsc::channel;
+use std::sync::mpsc::{Receiver, channel};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
@@ -7,11 +7,13 @@ use engine::core::content::Content;
 use engine::systems::account::AccountId;
 use engine::systems::item::ItemDef;
 use engine::systems::launch::{TEST_CHARACTER_ROUTE, fake_token};
-use engine::systems::player::characters::OnlineCharacters;
+use engine::systems::player::ClientId;
+use engine::systems::player::characters::{CharacterId, CharacterInWorld, OnlineCharacters};
+use engine::systems::player::standing::StandingCharacter;
 use game_server::asking::Auth;
-use game_server::test_characters::{TestCharacters, routes};
+use game_server::test_characters::{TestAsked, TestCharacters, routes};
 use serde_json::{Value, json};
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, Sim, path};
 use tower::ServiceExt;
 
 const LAST_XP: u32 = 100;
@@ -43,11 +45,91 @@ async fn a_posted_character_is_played_by_the_account_that_posted_it() {
 }
 
 #[tokio::test]
-async fn a_server_that_hands_out_no_test_characters_has_no_place_to_post_one() {
+async fn a_server_that_hands_out_no_test_characters_has_no_place_to_post_one_or_ask_for_one() {
     let content = game().load();
     let closed = routes(None, Auth::Fake, content);
-    let (status, _) = post(closed, json!({ "test_character": hero() })).await;
+    let (status, _) = post(closed.clone(), json!({ "test_character": hero() })).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = ask(closed, "wren").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn a_character_asked_for_as_it_stands_is_handed_to_its_own_account_as_one_it_may_post_again()
+{
+    let content = game().load();
+    let server = Server::of(&content);
+    let mut hero = hero();
+    hero["bag"] = json!([{ "slot": 1, "item": path("item", "coin"), "count": 20 }]);
+    hero["start"] = json!({ "area": path("area", "village"), "x": 6.0, "y": 2.0 });
+    server.post(json!({ "test_character": hero })).await;
+    let join_as = server.characters.take(&account()).expect("handed out");
+    let mut village = Sim::new(content.clone());
+    village.serve("village");
+    village.join_as(WREN.0, join_as);
+    server.in_world(&account(), WREN, None);
+
+    let (status, standing) = server.ask("wren", &village).await;
+    assert_eq!(status, StatusCode::OK, "{standing}");
+    let standing: Value = serde_json::from_str(&standing).expect("an answer in JSON");
+    let character = &standing["test_character"];
+    assert_eq!(character["bag"], hero["bag"]);
+    assert_eq!(character["start"]["area"], hero["start"]["area"]);
+
+    server.online.held().clear();
+    let (status, said) = server.post(standing).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{said}");
+    let again = server
+        .characters
+        .take(&account())
+        .expect("handed out again");
+    assert_eq!(again.start.area.path(&content), path("area", "village"));
+    assert!(
+        again.start.at.distance_to((6.0, 2.0).into()) <= 1.5,
+        "stands at {:?}",
+        again.start.at
+    );
+}
+
+#[tokio::test]
+async fn an_account_is_told_of_no_character_but_the_test_character_it_plays() {
+    let content = game().load();
+    let server = Server::of(&content);
+    let mut village = Sim::new(content.clone());
+    village.serve("village");
+    village.join(WREN.0);
+    server.in_world(&account(), WREN, None);
+    let mut told = Vec::new();
+    for (whose, asks) in [
+        (
+            "another account's",
+            ask(server.routes.clone(), "moth").await,
+        ),
+        (
+            "another account's, named in the address",
+            ask_at(
+                server.routes.clone(),
+                &format!("{TEST_CHARACTER_ROUTE}?account=wren&client=1"),
+                "moth",
+            )
+            .await,
+        ),
+    ] {
+        if asks.0 != StatusCode::NOT_FOUND {
+            told.push(format!("{whose}: {asks:?}"));
+        }
+    }
+    let saved = testkit::saved_as().id;
+    server.in_world(&account(), WREN, Some(saved));
+    let asks = server.ask("wren", &village).await;
+    if asks.0 != StatusCode::NOT_FOUND {
+        told.push(format!("its own saved character: {asks:?}"));
+    }
+    let (status, _) = ask(server.routes.clone(), "").await;
+    if status != StatusCode::UNAUTHORIZED {
+        told.push(format!("nobody's: {status}"));
+    }
+    assert!(told.is_empty(), "{told:#?}");
 }
 
 #[tokio::test]
@@ -149,24 +231,60 @@ async fn xp_past_the_last_level_gives_no_more_than_the_last_level_does() {
     assert!(said.contains("too many ranks"), "{said}");
 }
 
-/// The routes of a server that hands out test characters, and what it handed out.
+const WREN: ClientId = ClientId(1);
+
+/// The routes of a server that hands out test characters, what it handed out, who is in a world
+/// and what was asked of the worlds.
 struct Server {
     characters: TestCharacters,
+    online: OnlineCharacters,
+    asked: Receiver<TestAsked>,
     routes: Router,
 }
 
 impl Server {
     fn of(content: &Content) -> Server {
-        let (stages, _) = channel();
-        let characters = TestCharacters::new(OnlineCharacters::default(), stages);
+        let (asks, asked) = channel();
+        let online = OnlineCharacters::default();
+        let characters = TestCharacters::new(online.clone(), asks);
         Server {
             routes: routes(Some(characters.clone()), Auth::Fake, content.clone()),
             characters,
+            online,
+            asked,
         }
+    }
+
+    /// Has `account` play a character as `client`: one of its own saved ones, or a test character.
+    fn in_world(&self, account: &AccountId, client: ClientId, character: Option<CharacterId>) {
+        self.online.held().insert(
+            account.clone(),
+            CharacterInWorld {
+                client,
+                character,
+                leaves: None,
+            },
+        );
     }
 
     async fn post(&self, asked: Value) -> (StatusCode, String) {
         post(self.routes.clone(), asked).await
+    }
+
+    /// What `account` is told of its character, while the server steps `world`.
+    async fn ask(&self, account: &str, world: &Sim) -> (StatusCode, String) {
+        let answer = ask(self.routes.clone(), account);
+        let step = async {
+            tokio::task::yield_now().await;
+            for asked in self.asked.try_iter() {
+                if let TestAsked::Standing(asked) = asked {
+                    let _ = asked
+                        .answer
+                        .send(StandingCharacter::of(&world.world, asked.client));
+                }
+            }
+        };
+        tokio::join!(answer, step).0
     }
 }
 
@@ -175,6 +293,22 @@ async fn post(routes: Router, asked: Value) -> (StatusCode, String) {
         .header("Authorization", fake_token("wren"))
         .body(Body::from(asked.to_string()))
         .expect("a request");
+    answered(routes, request).await
+}
+
+async fn ask(routes: Router, account: &str) -> (StatusCode, String) {
+    ask_at(routes, TEST_CHARACTER_ROUTE, account).await
+}
+
+async fn ask_at(routes: Router, address: &str, account: &str) -> (StatusCode, String) {
+    let request = Request::get(address)
+        .header("Authorization", fake_token(account))
+        .body(Body::empty())
+        .expect("a request");
+    answered(routes, request).await
+}
+
+async fn answered(routes: Router, request: Request<Body>) -> (StatusCode, String) {
     let response = routes.oneshot(request).await.expect("an answer");
     let status = response.status();
     let body = to_bytes(response.into_body(), usize::MAX)

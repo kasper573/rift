@@ -1,9 +1,10 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ui::egui;
 
-use editor::app::Editor;
+use editor::app::{Editor, EditorLaunch};
 use editor::busy::Progress;
 use editor::doc::SceneEdit;
 use editor::modal::{DeleteDialog, ModalDialog};
@@ -119,6 +120,47 @@ pub fn settled(editor: &mut Editor) -> &Project {
         panic!("{report}");
     }
     project
+}
+
+/// The project open in `editor` once everything done to it is on disk.
+pub fn written(editor: &mut Editor) -> &mut Project {
+    editor.finish_busy();
+    let project = editor.project.as_mut().expect("a project");
+    if let Err(refusal) = project.write_out() {
+        panic!("{}: {}", refusal.file, refusal.reason);
+    }
+    project
+}
+
+/// An editor started anew on the game `scratch` holds, as its user starts one: with the settings
+/// and the undo history they left.
+pub fn start(scratch: &tempfile::TempDir) -> Editor {
+    let launch = EditorLaunch {
+        folder: Some(scratch.path().join("game")),
+        user: Some(scratch.path().join("user")),
+        ..EditorLaunch::default()
+    };
+    let mut editor = launch.editor(Work::default());
+    editor.finish_busy();
+    editor
+}
+
+/// Every file under `folder`, by its path there, with what it holds.
+pub fn bytes_under(folder: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(next) = folders.pop() {
+        for entry in std::fs::read_dir(&next).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                let at = path.strip_prefix(folder).expect("under it").to_owned();
+                found.insert(at, std::fs::read(&path).expect("a file"));
+            }
+        }
+    }
+    found
 }
 
 /// Draws a frame of the area view of `bundle` with `events`, then the frames after it while the

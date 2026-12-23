@@ -17,7 +17,7 @@ use ui::words;
 use crate::app::Editor;
 use crate::project::FileBytes;
 use crate::project::files::content_of;
-use crate::project::history::EditStep;
+use crate::project::history::{EditStep, HeldAfter};
 use crate::tabs::shown_path;
 
 pub(super) const WIDTH: f32 = 420.0;
@@ -35,9 +35,12 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         return;
     };
     let applied = project.history.applied();
-    let saved = project.history.saved();
     let mut jump = None;
     sheet::section(ui, "What was done");
+    if project.history.steps().is_empty() {
+        ui.label(theme::muted("Nothing yet"));
+        return;
+    }
     egui::ScrollArea::vertical()
         .max_height(TALLEST)
         .show(ui, |ui| {
@@ -45,25 +48,23 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
             for (index, step) in steps.rev() {
                 let number = index + 1;
                 let line = StepLine {
-                    label: &step.label,
+                    words: &step.words,
                     at: Some(step.at),
                     done: number <= applied,
-                    current: number == applied,
-                    saved: saved == Some(number),
+                    next: number == applied,
                 };
                 let response = line.show(ui);
                 if response.on_hover_ui(|ui| step_card(ui, step)).clicked() {
                     jump = Some(number);
                 }
             }
-            let opened = StepLine {
-                label: "The game as it was opened",
+            let before = StepLine {
+                words: "Before all of these",
                 at: None,
                 done: true,
-                current: applied == 0,
-                saved: saved == Some(0),
+                next: false,
             };
-            if opened.show(ui).clicked() {
+            if before.show(ui).clicked() {
                 jump = Some(0);
             }
         });
@@ -77,72 +78,53 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
 }
 
 struct StepLine<'a> {
-    label: &'a str,
+    words: &'a str,
     at: Option<SystemTime>,
     done: bool,
-    current: bool,
-    saved: bool,
+    /// Whether it is the step undo takes back next.
+    next: bool,
 }
 
 impl StepLine<'_> {
     fn show(&self, ui: &mut Ui) -> egui::Response {
-        let ink = if self.done { theme::TEXT } else { theme::FAINT };
-        let mark = if self.current {
-            Mark::Arrow
-        } else {
-            mark_of(self.label)
+        let (mark, ink, state) = match (self.next, self.done) {
+            (true, _) => (Mark::Undo, theme::TEXT, ", undone next"),
+            (_, true) => (Mark::Dot, theme::TEXT, ""),
+            (_, false) => (Mark::Redo, theme::FAINT, ", undone"),
         };
-        let mut detail = String::new();
-        if self.saved {
-            detail.push_str("saved  ");
+        let mut detail = Vec::new();
+        if self.next {
+            detail.push("undo".to_owned());
         }
         if let Some(at) = self.at {
-            detail.push_str(&words::clock(UnixMillis::from(at).0, true));
+            let since = UnixMillis::from(SystemTime::now()).since(at.into());
+            detail.push(words::ago(since.0));
         }
         let button = egui::Button::selectable(
-            self.current,
+            self.next,
             (
                 mark.text(12.0).color(theme::MUTED),
-                face::body(self.label).color(ink),
+                face::body(self.words).color(ink),
             ),
         )
-        .right_text(face::small_faint(detail))
+        .right_text(face::small_faint(detail.join(" · ")))
         .truncate()
         .min_size(egui::vec2(ui.available_width(), controls::CONTROL_HEIGHT));
         let response = ui.add(button);
-        let state = match (self.current, self.done) {
-            (true, _) => ", the game now",
-            (_, true) => "",
-            (_, false) => ", undone",
-        };
         response.widget_info(|| {
             egui::WidgetInfo::selected(
                 egui::WidgetType::SelectableLabel,
                 true,
-                self.current,
-                format!("{}{state}", self.label),
+                self.next,
+                format!("{}{state}", self.words),
             )
         });
         response
     }
 }
 
-fn mark_of(label: &str) -> Mark {
-    let verb = label.split_whitespace().next().unwrap_or("").to_lowercase();
-    match verb.as_str() {
-        "move" | "drag" | "place" | "stamp" | "resize" => Mark::Move,
-        "delete" | "remove" | "erase" | "clear" => Mark::Cross,
-        "paint" | "fill" => Mark::Paint,
-        "set" | "edit" | "change" | "toggle" | "link" | "unlink" => Mark::Edit,
-        "add" | "new" | "duplicate" | "paste" | "make" | "import" => Mark::Plus,
-        "rename" => Mark::Tag,
-        "open" | "recover" => Mark::File,
-        _ => Mark::Dot,
-    }
-}
-
 fn step_card(ui: &mut Ui, step: &EditStep) {
-    ui.label(theme::strong(&step.label));
+    ui.label(theme::strong(&step.words));
     for change in &step.after {
         let before = step.before.iter().find(|b| b.file == change.file);
         ui.horizontal(|ui| {
@@ -150,24 +132,23 @@ fn step_card(ui: &mut Ui, step: &EditStep) {
                 .map(|(_, key)| shown_path(key).to_owned())
                 .unwrap_or_else(|| change.file.clone());
             ui.label(face::small(name));
-            ui.label(face::small_faint(touched(
-                before.and_then(|b| b.bytes.as_ref()),
-                change.bytes.as_ref(),
-            )));
+            let said = match (before.and_then(|b| b.bytes.as_ref()), &change.held) {
+                (None, _) => "new file".to_owned(),
+                (_, HeldAfter::Bytes(None) | HeldAfter::Hash(None)) => "removed".to_owned(),
+                (Some(before), HeldAfter::Bytes(Some(after))) => touched(before, after),
+                (Some(_), HeldAfter::Hash(Some(_))) => String::new(),
+            };
+            ui.label(face::small_faint(said));
         });
+    }
+    for scene in &step.scenes {
+        ui.label(face::small(shown_path(&scene.bundle)));
     }
     ui.label(face::small_faint(format!("Restores {}", restores(step))));
 }
 
-fn touched(before: Option<&FileBytes>, after: Option<&FileBytes>) -> String {
-    let parse = |bytes: Option<&FileBytes>| {
-        bytes.and_then(|b| serde_json::from_slice::<Value>(&b[..]).ok())
-    };
-    match (before, after) {
-        (None, Some(_)) => return "new file".to_owned(),
-        (Some(_), None) => return "removed".to_owned(),
-        _ => {}
-    }
+fn touched(before: &FileBytes, after: &FileBytes) -> String {
+    let parse = |bytes: &FileBytes| serde_json::from_slice::<Value>(bytes).ok();
     let (Some(before), Some(after)) = (parse(before), parse(after)) else {
         return "the grid".to_owned();
     };

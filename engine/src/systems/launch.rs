@@ -22,6 +22,7 @@ use crate::systems::area::{self, Place};
 use crate::systems::area_instance;
 use crate::systems::player::SpawnPolicy;
 use crate::systems::player::snapshot::{JoinAs, JoinOrigin, start_of};
+use crate::systems::player::standing::StandingCharacter;
 use crate::systems::player::test_character::TestCharacterDef;
 use crate::systems::staging::Staging;
 
@@ -44,7 +45,7 @@ pub fn fake_token(account: &str) -> String {
 }
 
 /// The JSON Schema of what a game server speaks to whoever runs it: the line it prints once
-/// ready, and what its test routes take.
+/// ready, and what its test routes take and answer.
 pub fn server_schema() -> String {
     let schema = schemars::schema_for!(ServerProtocol);
     serde_json::to_string_pretty(&schema).expect("a serializable schema")
@@ -55,6 +56,7 @@ pub fn server_schema() -> String {
 pub struct ServerProtocol {
     pub ready: ReadyLine,
     pub test_character: TestCharacterRequest,
+    pub standing_character: StandingCharacter,
     pub stage: Staging,
 }
 
@@ -144,7 +146,8 @@ pub struct ServerReady {
 }
 
 /// What a server that hands out test characters takes at [`TEST_CHARACTER_ROUTE`], from the
-/// account whose next sign-in plays the character.
+/// account whose next sign-in plays the character. Asked there, it answers the character the
+/// account plays as a [`StandingCharacter`].
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct TestCharacterRequest {
     pub test_character: TestCharacterDef,

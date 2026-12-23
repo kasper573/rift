@@ -1668,9 +1668,7 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
         if controls::marked_primary(ui, Mark::Play, format!("Play as {}", file_title(key)))
             .clicked()
         {
-            editor.play.character = Some(key.to_owned());
-            editor.settings.last_play = Some(key.to_owned());
-            play::start(editor, None);
+            play::play_as(editor, Some(key.to_owned()), None);
         }
         if controls::marked(ui, Mark::Duplicate, "Duplicate").clicked() {
             thing_menu::act(editor, key, ThingAction::Duplicate);

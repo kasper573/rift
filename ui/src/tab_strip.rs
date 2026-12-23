@@ -19,9 +19,6 @@ pub struct StripTab {
     pub icon: Icon,
     pub icon_color: Color32,
     pub title: String,
-    /// What the tab holds that isn't done yet, such as edits not saved: said under the pointer,
-    /// and marked beside the title.
-    pub pending: Option<String>,
 }
 
 /// The strip as drawn: every tab's rect and response, in order, and what the user asked of it.
@@ -105,9 +102,6 @@ fn around() -> f32 {
 fn title(ui: &Ui, tab: &StripTab, front: bool, width: f32) -> Arc<Galley> {
     let color = if front { ink::RUBRIC } else { ink::INK2 };
     let mut job = TextRole::Tab.job(&tab.title, color);
-    if tab.pending.is_some() {
-        job.append(" \u{2022}", 0.0, TextRole::Tab.format(ink::OCHRE));
-    }
     job.wrap = egui::text::TextWrapping::truncate_at_width(width);
     ui.painter().layout_job(job)
 }
@@ -219,10 +213,6 @@ fn one(
         controls::focus_ring(painter, cross_rect, controls::RADIUS);
     }
     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let response = match &tab.pending {
-        Some(pending) => response.on_hover_text(pending),
-        None => response,
-    };
     let closed = cross
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .clicked();

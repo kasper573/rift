@@ -1,23 +1,88 @@
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 use super::AreaCameraState;
-use super::files::FileChange;
+use super::files::{FileBytes, FileChange, hash};
+use super::scene_files::scene_file;
 use crate::doc::history::SceneStep;
 
 pub const MAX_STEPS: usize = 1000;
-const MAX_BYTES: usize = 64 * 1024 * 1024;
+pub const MAX_BYTES: usize = 64 * 1024 * 1024;
 
 /// One step of the history: the files it wrote, as they were before it and after it, and the
 /// scenes it changed, as the changes that take it back or make it again.
 #[derive(Clone)]
 pub struct EditStep {
+    /// What the edit is called where it was made, which an edit that joins it goes by.
     pub label: String,
+    /// What the step did, in words.
+    pub words: String,
     pub before: Vec<FileChange>,
-    pub after: Vec<FileChange>,
+    pub after: Vec<FileAfter>,
     pub scenes: Vec<SceneStep>,
     pub selection: RowSelection,
     pub camera: Option<AreaCameraState>,
     pub at: SystemTime,
+    pub version: StepVersion,
+}
+
+/// Which step of the history a step is, and which it is of those it was as edits joined it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct StepVersion {
+    pub step: u64,
+    pub joined: u64,
+}
+
+impl StepVersion {
+    pub(crate) fn new() -> StepVersion {
+        let step = next_number();
+        StepVersion { step, joined: step }
+    }
+
+    fn join(&mut self) {
+        self.joined = next_number();
+    }
+}
+
+/// A file as a step left it.
+#[derive(Clone)]
+pub struct FileAfter {
+    pub file: String,
+    pub held: HeldAfter,
+}
+
+#[derive(Clone)]
+pub enum HeldAfter {
+    /// Its bytes, none where the step took it away.
+    Bytes(Option<FileBytes>),
+    /// The hash of its bytes, all that is kept of them once their session is over.
+    Hash(Option<String>),
+}
+
+impl FileAfter {
+    pub(crate) fn of(change: FileChange) -> FileAfter {
+        FileAfter {
+            file: change.file,
+            held: HeldAfter::Bytes(change.bytes),
+        }
+    }
+
+    /// The hash of the file's bytes, none where the step took it away.
+    pub(crate) fn hash(&self) -> Option<String> {
+        match &self.held {
+            HeldAfter::Bytes(bytes) => bytes.as_ref().map(|bytes| hash(bytes)),
+            HeldAfter::Hash(hash) => hash.clone(),
+        }
+    }
+
+    fn weight(&self) -> usize {
+        match &self.held {
+            HeldAfter::Bytes(Some(bytes)) => bytes.len(),
+            _ => 0,
+        }
+    }
 }
 
 /// What a later edit brings to a step it joins.
@@ -28,6 +93,15 @@ pub(crate) struct LaterEdit<'a> {
 }
 
 impl EditStep {
+    /// Whether the step wrote any of `files`.
+    pub(crate) fn touches(&self, files: &BTreeSet<String>) -> bool {
+        self.after.iter().any(|after| files.contains(&after.file))
+            || self
+                .scenes
+                .iter()
+                .any(|scene| files.contains(&scene_file(&scene.bundle)))
+    }
+
     /// Whether `later` can join this step: each scene it changes among the paths this step
     /// changed it among.
     fn joins(&self, later: &LaterEdit) -> bool {
@@ -38,7 +112,12 @@ impl EditStep {
 
     /// Takes `later` into the step: for a file it didn't touch, keeping what it was before.
     fn fold(&mut self, later: LaterEdit) {
-        for scene in later.scenes {
+        let LaterEdit {
+            after,
+            before,
+            scenes,
+        } = later;
+        for scene in scenes {
             match self
                 .scenes
                 .iter_mut()
@@ -48,34 +127,34 @@ impl EditStep {
                 None => self.scenes.push(scene),
             }
         }
-        let LaterEdit { after, before, .. } = later;
         for change in after {
             match self
                 .after
                 .iter_mut()
                 .find(|known| known.file == change.file)
             {
-                Some(known) => known.bytes = change.bytes,
+                Some(known) => known.held = HeldAfter::Bytes(change.bytes),
                 None => {
                     if let Some(was) = before.iter().find(|was| was.file == change.file) {
                         self.before.push(was.clone());
                     }
-                    self.after.push(change);
+                    self.after.push(FileAfter::of(change));
                 }
             }
         }
         self.at = SystemTime::now();
+        self.version.join();
     }
 
     /// About how many bytes the step holds.
     fn weight(&self) -> usize {
-        let files: usize = self
+        let before: usize = self
             .before
             .iter()
-            .chain(self.after.iter())
             .map(|change| change.bytes.as_ref().map_or(0, |bytes| bytes.len()))
             .sum();
-        files + self.scenes.iter().map(SceneStep::weight).sum::<usize>()
+        let after: usize = self.after.iter().map(FileAfter::weight).sum();
+        before + after + self.scenes.iter().map(SceneStep::weight).sum::<usize>()
     }
 }
 
@@ -114,52 +193,58 @@ impl RowSelection {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub struct EditHistory {
-    steps: Vec<EditStep>,
+    steps: Vec<Arc<EditStep>>,
     applied: usize,
-    saved: Option<usize>,
-}
-
-impl Default for EditHistory {
-    fn default() -> Self {
-        EditHistory {
-            steps: Vec::new(),
-            applied: 0,
-            saved: Some(0),
-        }
-    }
+    /// Which change the steps that stand are at.
+    revision: u64,
 }
 
 impl EditHistory {
-    pub fn push(&mut self, step: EditStep) {
-        self.steps.truncate(self.applied);
-        if self.saved.is_some_and(|at| at > self.applied) {
-            self.saved = None;
+    /// The history of a game opened on `steps`, which all stand.
+    pub(crate) fn of(steps: Vec<EditStep>) -> EditHistory {
+        EditHistory {
+            applied: steps.len(),
+            steps: steps.into_iter().map(Arc::new).collect(),
+            revision: next_number(),
         }
-        self.steps.push(step);
+    }
+
+    pub(crate) fn push(&mut self, step: EditStep) {
+        self.steps.truncate(self.applied);
+        self.steps.push(Arc::new(step));
         self.applied = self.steps.len();
+        self.revision = next_number();
         self.trim();
     }
 
-    pub(crate) fn undo_step(&mut self) -> Option<&mut EditStep> {
+    /// The step undo takes back next.
+    pub(crate) fn undo_step(&self) -> Option<&EditStep> {
         let at = self.applied.checked_sub(1)?;
-        self.steps.get_mut(at)
+        self.steps.get(at).map(Arc::as_ref)
     }
 
-    pub(crate) fn redo_step(&mut self) -> Option<&mut EditStep> {
-        self.steps.get_mut(self.applied)
+    /// The step redo makes again next.
+    pub(crate) fn redo_step(&self) -> Option<&EditStep> {
+        self.steps.get(self.applied).map(Arc::as_ref)
     }
 
-    pub(crate) fn undone(&mut self) {
-        self.applied = self.applied.saturating_sub(1);
+    /// Takes in that the last step that stands was taken back, `step` making it again.
+    pub(crate) fn undone(&mut self, step: EditStep) {
+        self.applied -= 1;
+        self.steps[self.applied] = Arc::new(step);
+        self.revision = next_number();
     }
 
-    pub(crate) fn redone(&mut self) {
-        self.applied = (self.applied + 1).min(self.steps.len());
+    /// Takes in that the step after those that stand was made again, `step` taking it back.
+    pub(crate) fn redone(&mut self, step: EditStep) {
+        self.steps[self.applied] = Arc::new(step);
+        self.applied += 1;
+        self.revision = next_number();
     }
 
-    pub fn steps(&self) -> &[EditStep] {
+    pub fn steps(&self) -> &[Arc<EditStep>] {
         &self.steps
     }
 
@@ -167,64 +252,109 @@ impl EditHistory {
         self.applied
     }
 
-    pub fn saved(&self) -> Option<usize> {
-        self.saved
+    /// The steps that stand, the first made first.
+    pub(crate) fn standing(&self) -> &[Arc<EditStep>] {
+        &self.steps[..self.applied]
     }
 
-    pub(crate) fn mark_saved(&mut self) {
-        self.saved = Some(self.applied);
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
     }
 
-    pub fn reset(&mut self) {
-        *self = EditHistory::default();
+    /// Lets go of what can't be gone back over once `files` hold what no step made of them: the
+    /// last step that wrote one of them and every step before it, and those undone from the first
+    /// that did.
+    pub(crate) fn forget(&mut self, files: &BTreeSet<String>) {
+        if let Some(at) = self.steps[self.applied..]
+            .iter()
+            .position(|step| step.touches(files))
+        {
+            self.steps.truncate(self.applied + at);
+        }
+        if let Some(at) = self.standing().iter().rposition(|step| step.touches(files)) {
+            self.drop_first(at + 1);
+        }
     }
 
-    /// Folds `after` into the last step when it carries the same label, was made within the last
+    /// Lets go of every step that stands, where the last of them can't be taken back.
+    pub(crate) fn forget_standing(&mut self) {
+        self.drop_first(self.applied);
+    }
+
+    /// Lets go of every step that was undone, where the first of them can't be made again.
+    pub(crate) fn forget_undone(&mut self) {
+        self.steps.truncate(self.applied);
+    }
+
+    fn drop_first(&mut self, count: usize) {
+        self.steps.drain(..count);
+        self.applied -= count;
+        self.revision = next_number();
+    }
+
+    /// Folds `later` into the last step when it carries the same label, was made within the last
     /// second and nothing was undone since; files the step didn't touch keep `before` to undo to.
     pub(crate) fn merge_into_last(&mut self, label: &str, later: LaterEdit) -> bool {
-        if self.applied != self.steps.len() {
-            return false;
-        }
-        let Some(last) = self.steps.last_mut() else {
-            return false;
-        };
-        let recent = last
-            .at
-            .elapsed()
-            .is_ok_and(|since| since.as_secs_f32() < 1.0);
-        if last.label != label || !recent || !last.joins(&later) {
-            return false;
-        }
-        last.fold(later);
-        true
+        self.fold_into_last(label, later, |last| {
+            let since = last.at.elapsed();
+            since.is_ok_and(|since| since.as_secs_f32() < 1.0)
+        })
     }
 
-    /// Folds `after` into the last step when it is labelled `step` and nothing was undone since,
+    /// Folds `later` into the last step when it is labelled `step` and nothing was undone since,
     /// relabelling it; files the step didn't touch keep `before` to undo to.
     pub(crate) fn amend_last(&mut self, step: &str, label: &str, later: LaterEdit) -> bool {
+        let amended = self.fold_into_last(step, later, |_| true);
+        if amended && let Some(last) = self.steps.last_mut() {
+            Arc::make_mut(last).label = label.to_owned();
+        }
+        amended
+    }
+
+    /// Has the last step that stands say what it did in `words`.
+    pub(crate) fn told(&mut self, words: String) {
+        if let Some(at) = self.applied.checked_sub(1) {
+            Arc::make_mut(&mut self.steps[at]).words = words;
+        }
+    }
+
+    fn fold_into_last(
+        &mut self,
+        label: &str,
+        later: LaterEdit,
+        may: impl FnOnce(&EditStep) -> bool,
+    ) -> bool {
         if self.applied != self.steps.len() {
             return false;
         }
         let Some(last) = self.steps.last_mut() else {
             return false;
         };
-        if last.label != step || !last.joins(&later) {
+        if last.label != label || !may(last) || !last.joins(&later) {
             return false;
         }
-        last.fold(later);
-        last.label = label.to_owned();
+        Arc::make_mut(last).fold(later);
+        self.revision = next_number();
         true
     }
 
     fn trim(&mut self) {
-        while self.steps.len() > MAX_STEPS || (self.bytes() > MAX_BYTES && self.steps.len() > 1) {
-            self.steps.remove(0);
-            self.applied = self.applied.saturating_sub(1);
-            self.saved = self.saved.and_then(|at| at.checked_sub(1));
+        let mut bytes: usize = self.steps.iter().map(|step| step.weight()).sum();
+        let mut over = 0;
+        while self.steps.len() - over > MAX_STEPS
+            || (bytes > MAX_BYTES && self.steps.len() - over > 1)
+        {
+            bytes -= self.steps[over].weight();
+            over += 1;
+        }
+        if over > 0 {
+            self.drop_first(over);
         }
     }
+}
 
-    fn bytes(&self) -> usize {
-        self.steps.iter().map(EditStep::weight).sum()
-    }
+/// A number no step or history has had before.
+fn next_number() -> u64 {
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
 }

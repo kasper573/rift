@@ -566,7 +566,10 @@ fn finish_select_drag(
                 let module = &mut scene.module_mut(&part)?.module;
                 module.shift(new_min.x - min.x, new_min.y - min.y);
                 shapes::resize(module, w, h);
-                Some(format!("Resize {}", shapes::label(module, reader.as_ref())))
+                Some(format!(
+                    "{} resized",
+                    shapes::label(module, reader.as_ref())
+                ))
             });
         }
         AreaDrag::Pin { file, pointer } => {
@@ -606,13 +609,8 @@ pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy
         for node in &moved {
             scene.module_mut(node)?.module.shift(dx, dy);
         }
-        Some(match moved.as_slice() {
-            [one] => format!(
-                "Move {}",
-                shapes::label(&nodes::module_node(scene, one)?.module, reader.as_ref())
-            ),
-            many => format!("Move {} modules", many.len()),
-        })
+        let what = shapes::nodes_label(scene, &moved, reader.as_ref())?;
+        Some(format!("{what} moved"))
     });
 }
 
@@ -680,14 +678,12 @@ pub(super) fn paste_at(editor: &mut Editor, frame: &AreaFrame, clip: &SceneClip,
             node
         })
         .collect();
-    let count = placed.len();
-    if nodes::add(
-        editor,
-        &frame.bundle,
-        placed,
-        &format!("Paste {count} row{}", words::plural(count)),
-    ) && open > 0
-    {
+    let pasted: Vec<&SceneNode> = placed.iter().collect();
+    let label = format!(
+        "{} added",
+        shapes::counted_label(&pasted, frame.reader.as_ref())
+    );
+    if nodes::add(editor, &frame.bundle, placed, &label) && open > 0 {
         tell_opened(editor, open);
     }
 }

@@ -9,8 +9,8 @@ use std::time::SystemTime;
 
 use engine::core::content::files;
 use engine::core::content::{
-    BundlePartLists, ContentFolder, ContentScope, FileHash, FileHashes, FileVersion, FolderEntry,
-    SETTINGS_FILE, entries_in, table_of,
+    BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, SETTINGS_FILE,
+    entries_in, table_of,
 };
 use engine::core::par;
 use engine::core::work::{Work, WorkKind, WorkStep};
@@ -22,12 +22,11 @@ use quick_cache::{Options, OptionsBuilder, Weighter};
 use rayon::prelude::*;
 
 pub use super::index::FolderIndex;
-use crate::doc::ops::SceneOp;
 
 pub type FileBytes = Arc<[u8]>;
 
 /// The game folder's files as the editor works on them: the folder on disk, read only as each file
-/// is asked for, under the edits not yet saved. A copy costs nothing and a change costs what it
+/// is asked for, under the edits not yet written there. A copy costs nothing and a change costs what it
 /// touches, however many files the game holds.
 #[derive(Clone)]
 pub struct ProjectFiles {
@@ -39,11 +38,12 @@ pub struct ProjectFiles {
     /// What the entry at a path holds the same as when it stands on disk as the editor last saw
     /// it, for the paths edited since: an entry the same as it differs from disk in nothing.
     saved_as: OrdMap<String, FileStamp>,
+    /// The version of each scene file whose bytes are the editor's own writing of its scene.
+    own_scenes: OrdMap<String, FileStamp>,
     index: Arc<FolderIndex>,
     cache: Arc<DiskCache>,
     revision: u64,
     paths_revision: u64,
-    disk_revision: u64,
     vouched: Option<Arc<Vouched>>,
 }
 
@@ -111,7 +111,7 @@ impl DiskFile {
         FileVersion(format!("{}@{changed}", self.len))
     }
 
-    fn of(metadata: &std::fs::Metadata) -> DiskFile {
+    pub(crate) fn of(metadata: &std::fs::Metadata) -> DiskFile {
         DiskFile {
             len: metadata.len(),
             modified: metadata.modified().ok(),
@@ -154,25 +154,47 @@ struct Edited {
     make: Option<MakeBytes>,
     hash: OnceLock<String>,
     json: OnceLock<Option<Arc<serde_json::Value>>>,
-    /// How it was made from the entry before it at its path, when it was made by changing that
-    /// one's scene.
-    came: Option<Arc<SceneCame>>,
 }
 
-/// The changes that made a scene file from the one before it at its path, the entry `from` is the
-/// same as, their ids among the paths of `scope`; with how that one came, as far back as
-/// [`CAME_KEPT`] changes.
-pub(crate) struct SceneCame {
-    pub from: FileStamp,
-    pub ops: Vec<SceneOp>,
-    pub scope: ContentScope,
-    earlier: Option<Arc<SceneCame>>,
-    depth: usize,
+/// The hash of a file as it stood, worked out once it is asked for: the file is held until then,
+/// and only its hash from then on.
+#[derive(Clone)]
+pub struct LaterHash(Arc<Mutex<HashSource>>);
+
+enum HashSource {
+    Entry(Arc<Edited>),
+    Known(Option<String>),
 }
 
-/// How many edits back a scene file keeps the changes that made it: what lets the journal keep
-/// only the changes, however large the scene, while it falls no further behind than this.
-const CAME_KEPT: usize = 64;
+impl LaterHash {
+    fn of(source: HashSource) -> LaterHash {
+        LaterHash(Arc::new(Mutex::new(source)))
+    }
+
+    pub(crate) fn known(hash: Option<String>) -> LaterHash {
+        LaterHash::of(HashSource::Known(hash))
+    }
+
+    /// The hash, none for a file that isn't there.
+    pub(crate) fn get(&self) -> Option<String> {
+        let mut source = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let hash = match &*source {
+            HashSource::Entry(edited) => Some(edited.hash().to_owned()),
+            HashSource::Known(hash) => return hash.clone(),
+        };
+        *source = HashSource::Known(hash.clone());
+        hash
+    }
+}
+
+/// A file or kept folder the editor wrote, or took away: the version of it that was, and how it
+/// stands on disk after.
+pub(crate) struct Written {
+    pub path: String,
+    pub stamp: Option<FileStamp>,
+    pub same_as: Option<FileStamp>,
+    pub now: Option<OnDisk>,
+}
 
 /// What makes a file's bytes from what the editor holds of it, on whatever thread first asks.
 pub type MakeBytes = Box<dyn Fn() -> FileBytes + Send + Sync>;
@@ -223,11 +245,11 @@ impl ProjectFiles {
             disk: OrdMap::new(),
             changed: OrdSet::new(),
             saved_as: OrdMap::new(),
+            own_scenes: OrdMap::new(),
             index: Arc::default(),
             cache: Arc::new(DiskCache::new()),
             revision: next_revision(),
             paths_revision: next_revision(),
-            disk_revision: next_revision(),
             vouched: None,
         }
     }
@@ -271,51 +293,37 @@ impl ProjectFiles {
     }
 
     pub fn insert(&mut self, path: String, bytes: FileBytes) {
+        self.restore(path, bytes, None);
+    }
+
+    /// Puts `bytes` back at `path`, the same as the entry `same_as` when they are what it held.
+    pub(crate) fn restore(&mut self, path: String, bytes: FileBytes, same_as: Option<FileStamp>) {
         let stamp = FileStamp(next_revision());
-        let edited = Entry::Edited(Arc::new(Edited {
-            stamp,
-            same_as: stamp,
-            bytes: OnceLock::from(bytes),
-            make: None,
-            hash: OnceLock::new(),
-            json: OnceLock::new(),
-            came: None,
-        }));
         let entry = if is_folder(&path) {
             Entry::Folder
         } else {
-            edited
+            Entry::Edited(Arc::new(Edited {
+                stamp,
+                same_as: same_as.unwrap_or(stamp),
+                bytes: OnceLock::from(bytes),
+                make: None,
+                hash: OnceLock::new(),
+                json: OnceLock::new(),
+            }))
         };
         self.put(path, Some(entry));
     }
 
-    /// Puts at `path` a file whose bytes `make` makes once something asks for them, the same as
-    /// the entry `same_as` when it is one made again, made from the file there by `ops` when it is
-    /// its scene changed, their ids among `scope`'s paths; answers what it is the same as.
+    /// Puts at `path` a scene file whose bytes `make` writes once something asks for them, the
+    /// same as the entry `same_as` when it is one made again; answers what it is the same as.
     pub(crate) fn project(
         &mut self,
         path: String,
         same_as: Option<FileStamp>,
         make: MakeBytes,
-        ops: Option<(Vec<SceneOp>, ContentScope)>,
     ) -> FileStamp {
         let stamp = FileStamp(next_revision());
         let same_as = same_as.unwrap_or(stamp);
-        let came = ops.and_then(|(ops, scope)| {
-            let from = self.same_as(&path)?;
-            let earlier = match self.entries.get(&path) {
-                Some(Entry::Edited(edited)) => edited.came.clone(),
-                _ => None,
-            }
-            .filter(|earlier| earlier.depth + 1 < CAME_KEPT);
-            Some(Arc::new(SceneCame {
-                from,
-                ops,
-                scope,
-                depth: earlier.as_ref().map_or(0, |earlier| earlier.depth + 1),
-                earlier,
-            }))
-        });
         let entry = Entry::Edited(Arc::new(Edited {
             stamp,
             same_as,
@@ -323,36 +331,26 @@ impl ProjectFiles {
             make: Some(make),
             hash: OnceLock::new(),
             json: OnceLock::new(),
-            came,
         }));
+        self.own_scenes.insert(path.clone(), stamp);
         self.put(path, Some(entry));
         same_as
     }
 
-    /// The changes that made the scene file at `path` from the entry `since` is the same as, each
-    /// with the paths its ids are among, in the order they were made: none when it was not made
-    /// from that one by changes kept.
-    pub(crate) fn came_since(&self, path: &str, since: FileStamp) -> Option<Vec<Arc<SceneCame>>> {
-        let Some(Entry::Edited(edited)) = self.entries.get(path) else {
-            return None;
-        };
-        let mut came = Vec::new();
-        let mut next = edited.came.clone();
-        while let Some(step) = next {
-            let reached = step.from == since;
-            next = step.earlier.clone();
-            came.push(step);
-            if reached {
-                came.reverse();
-                return Some(came);
-            }
-        }
-        None
+    /// Whether the bytes of the scene file at `path` are the editor's own writing of its scene, so
+    /// that writing the scene again makes them again.
+    pub(crate) fn writes_alike(&self, path: &str) -> bool {
+        let written = self.own_scenes.get(path);
+        written.is_some() && written.copied() == self.stamp_of(path)
     }
 
-    /// What the file on disk at `path` is the same as, once an edit stands over it.
-    pub(crate) fn saved_as(&self, path: &str) -> Option<FileStamp> {
-        self.saved_as.get(path).copied()
+    /// The hash of the file at `path` as it stands, worked out when it is first asked for, on
+    /// whatever thread asks.
+    pub(crate) fn later_hash(&self, path: &str) -> LaterHash {
+        LaterHash::of(match self.entries.get(path) {
+            Some(Entry::Edited(edited)) => HashSource::Entry(edited.clone()),
+            _ => HashSource::Known(self.hash_of(path)),
+        })
     }
 
     pub fn remove(&mut self, path: &str) {
@@ -398,12 +396,6 @@ impl ProjectFiles {
     /// whatever bytes they hold, so what is worked out from the paths alone keeps while it stays.
     pub(crate) fn paths_revision(&self) -> u64 {
         self.paths_revision
-    }
-
-    /// Which change what the editor knows of the disk is at, as [`ProjectFiles::revision`] is for
-    /// the files.
-    pub(crate) fn disk_revision(&self) -> u64 {
-        self.disk_revision
     }
 
     pub fn index(&self) -> Arc<FolderIndex> {
@@ -521,15 +513,6 @@ impl ProjectFiles {
             .collect()
     }
 
-    /// Every file and kept folder that differs from disk, by path.
-    pub fn unsaved(&self) -> Vec<String> {
-        self.changed
-            .iter()
-            .filter(|path| self.differs_from_disk(path))
-            .cloned()
-            .collect()
-    }
-
     /// Whether the file or kept folder at `path` differs from what is on disk.
     pub fn differs_from_disk(&self, path: &str) -> bool {
         match (self.entries.get(path), self.disk.get(path)) {
@@ -548,14 +531,6 @@ impl ProjectFiles {
         }
     }
 
-    /// The hash of the file at `path` as it stands on disk, as the editor last saw it.
-    pub(crate) fn disk_hash(&self, path: &str) -> Option<String> {
-        match self.disk.get(path)? {
-            OnDisk::File(file) => self.disk_file_hash(path, *file),
-            OnDisk::Folder => Some(hash(&[])),
-        }
-    }
-
     /// What the editor last saw on disk at `path`.
     pub(crate) fn on_disk(&self, path: &str) -> Option<OnDisk> {
         self.disk.get(path).copied()
@@ -569,15 +544,14 @@ impl ProjectFiles {
             .take_while(move |path| path.starts_with(prefix))
     }
 
-    /// Every path whose entry may differ from disk: what saving goes through.
+    /// Every path whose entry may differ from disk: what writing goes through.
     pub(crate) fn changed(&self) -> impl Iterator<Item = &String> {
         self.changed.iter()
     }
 
-    /// Takes in that the entry at `path` now stands on disk as `now`, written there by saving: its
-    /// bytes are read from disk again, and its JSON is kept as parsed.
+    /// Takes in that the entry at `path` now stands on disk as `now`, written there: its bytes
+    /// are read from disk again, and its JSON is kept as parsed.
     pub(crate) fn saved(&mut self, path: &str, now: Option<OnDisk>) {
-        self.disk_revision = next_revision();
         self.changed.remove(path);
         match (self.same_as(path), now) {
             (Some(same_as), Some(OnDisk::File(_))) => {
@@ -618,15 +592,53 @@ impl ProjectFiles {
         self.saved(path, now);
     }
 
-    /// Takes in what stands on disk at `path` now, keeping the entry there as the editor has it.
-    pub(crate) fn disk_moved_on(&mut self, path: &str, now: Option<OnDisk>) {
-        self.disk_revision = next_revision();
-        self.changed.insert(path.to_owned());
-        self.saved_as.remove(path);
-        match now {
-            Some(now) => self.disk.insert(path.to_owned(), now),
-            None => self.disk.remove(path),
+    /// Takes in what was written at `wrote`'s path: the entry there stands on disk now, unless an
+    /// edit has changed it since, which stands over what was written.
+    pub(crate) fn written(&mut self, wrote: &Written) {
+        if self.stamp_of(&wrote.path) == wrote.stamp {
+            self.saved(&wrote.path, wrote.now);
+            return;
+        }
+        self.changed.insert(wrote.path.clone());
+        match (wrote.same_as, wrote.now) {
+            (Some(same_as), Some(OnDisk::File(_))) => {
+                self.saved_as.insert(wrote.path.clone(), same_as)
+            }
+            _ => self.saved_as.remove(&wrote.path),
         };
+        match wrote.now {
+            Some(now) => self.disk.insert(wrote.path.clone(), now),
+            None => self.disk.remove(&wrote.path),
+        };
+    }
+
+    /// Takes in that the file at `path` stands on disk as `now`, holding what it held before.
+    pub(crate) fn touched_on_disk(&mut self, path: &str, now: DiskFile) {
+        if let Some(OnDisk::File(was)) = self.disk.insert(path.to_owned(), OnDisk::File(now))
+            && let Some(hash) = self.known_hash(path, was)
+        {
+            self.cache.hashes.insert((path.to_owned(), now), hash);
+        }
+        if let Some(Entry::OnDisk { stamp, .. }) = self.entries.get(path) {
+            let stamp = *stamp;
+            let entry = Entry::OnDisk { stamp, file: now };
+            self.entries.insert(path.to_owned(), entry);
+        }
+    }
+
+    /// The hash of what the file at `path` held when it stood on disk as `file`, where the editor
+    /// ever worked it out.
+    pub(crate) fn known_hash(&self, path: &str, file: DiskFile) -> Option<String> {
+        self.cache.hashes.get(&(path.to_owned(), file)).or_else(|| {
+            let (stamp, hash) = self.vouched.as_ref()?.files.get(path)?;
+            match self.entries.get(path)? {
+                Entry::OnDisk {
+                    stamp: now,
+                    file: at,
+                } if now == stamp && *at == file => Some(hash.hash.clone()),
+                _ => None,
+            }
+        })
     }
 
     /// The file at `path` as it stands on disk: read from the system's own cache of files, which
@@ -637,11 +649,18 @@ impl ProjectFiles {
             .map(FileBytes::from)
     }
 
+    /// The hash of the file at `path` as it stood on disk as `file`: none where it was never worked
+    /// out and the file has changed since.
     fn disk_file_hash(&self, path: &str, file: DiskFile) -> Option<String> {
         self.cache
             .hashes
             .get_or_insert_with(&(path.to_owned(), file), || {
-                std::fs::read(self.root.join(path)).map(|bytes| hash(&bytes))
+                let at = self.root.join(path);
+                let read = std::fs::read(&at).map_err(|_| ())?;
+                // Looked at once read, so what another program wrote meanwhile is never taken for
+                // what stood there.
+                let same = OnDisk::at(&at) == Some(OnDisk::File(file));
+                same.then(|| hash(&read)).ok_or(())
             })
             .ok()
     }
@@ -892,13 +911,16 @@ pub(crate) fn list(
     let listed = AtomicUsize::new(0);
     let mut out: Vec<(String, OnDisk)> = found
         .par_iter()
-        .enumerate()
-        .filter_map(|(at, (file, dir))| {
+        .filter_map(|(file, dir)| {
             if *dir {
+                let entry = folder_entry(file);
+                // Not always the next listed: a name may go on from the folder's with a character
+                // that sorts before the one parting a folder from what it holds.
+                let inside = found.partition_point(|(other, _)| *other < entry);
                 let holds = found
-                    .get(at + 1)
-                    .is_some_and(|(next, _)| next.starts_with(&folder_entry(file)));
-                return (!holds).then(|| Ok((folder_entry(file), OnDisk::Folder)));
+                    .get(inside)
+                    .is_some_and(|(first, _)| first.starts_with(&entry));
+                return (!holds).then_some(Ok((entry, OnDisk::Folder)));
             }
             let metadata = std::fs::metadata(root.join(file));
             progress(listed.fetch_add(1, Ordering::Relaxed) + 1);

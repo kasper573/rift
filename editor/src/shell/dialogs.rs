@@ -14,7 +14,7 @@ use engine::core::script::ScriptDef;
 use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::player::CharacterDef;
-use ui::egui::{Context, RichText, Ui};
+use ui::egui::{Context, Ui};
 use ui::glyph::{self, Mark};
 use ui::sheet;
 
@@ -363,159 +363,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                 None => Some(ModalDialog::Confirm(confirm)),
             }
         }
-        ModalDialog::Close(close) => {
-            let mut outcome = None;
-            dialog::window(ctx, "Unsaved changes", |ui| {
-                let count = editor.project.as_ref().map_or(0, |p| p.unsaved().len());
-                ui.label(format!("{count} files are unsaved."));
-                ui.horizontal(|ui| {
-                    if controls::primary(ui, "Save").clicked() {
-                        outcome = Some(Some(true));
-                    }
-                    if controls::button(ui, "Don't save").clicked() {
-                        outcome = Some(Some(false));
-                    }
-                    if controls::button(ui, "Cancel").clicked() {
-                        outcome = Some(None);
-                    }
-                });
-            });
-            match outcome {
-                Some(Some(true)) => {
-                    let then = close.then;
-                    editor.save_then(move |editor, saved| {
-                        if saved {
-                            shell::finish_close(editor, then);
-                        }
-                    });
-                    None
-                }
-                Some(Some(false)) => {
-                    shell::finish_close(editor, close.then);
-                    None
-                }
-                Some(None) => None,
-                None => Some(ModalDialog::Close(close)),
-            }
-        }
         ModalDialog::NewGame(dialog) => new_game(editor, ctx, dialog),
-        ModalDialog::Conflicts(mut conflicts) => {
-            let conflict = conflicts.first().cloned()?;
-            let name = conflict.file.clone();
-            let disk_text = conflict
-                .disk
-                .as_ref()
-                .and_then(|bytes| String::from_utf8(bytes.to_vec()).ok());
-            let mine_text = editor
-                .project
-                .as_ref()
-                .and_then(|project| project.files.text(&conflict.file));
-            let (disk_lines, mine_lines) =
-                differing_lines(disk_text.as_deref(), mine_text.as_deref());
-            let compare_id = egui::Id::new(("conflict-compare", &conflict.file));
-            let mut compare = ctx
-                .data(|d| d.get_temp::<bool>(compare_id))
-                .unwrap_or(false);
-            let mut decided: Option<bool> = None;
-            dialog::card(
-                ctx,
-                "conflict",
-                if compare { 1100.0 } else { 560.0 },
-                |ui| {
-                    dialog::title(ui, &format!("{name} changed on disk"));
-                    ui.label(
-                        theme::muted(
-                            "You have unsaved edits to this row, and the file on disk changed too.",
-                        )
-                        .size(13.5),
-                    );
-                    ui.add_space(8.0);
-                    if compare {
-                        ui.columns(2, |columns| {
-                            for (column, title, text) in [
-                                (0usize, "on disk", disk_text.as_deref()),
-                                (1, "yours", mine_text.as_deref()),
-                            ] {
-                                let ui = &mut columns[column];
-                                ui.label(theme::faint(title).monospace().size(12.0));
-                                egui::ScrollArea::vertical()
-                                    .id_salt(("compare", column))
-                                    .max_height(420.0)
-                                    .show(ui, |ui| {
-                                        panel::code_block(ui, text.unwrap_or("(the file is gone)"));
-                                    });
-                            }
-                        });
-                    } else {
-                        panel::well().show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            for (title, lines) in [("on disk", &disk_lines), ("yours", &mine_lines)]
-                            {
-                                ui.label(theme::faint(title).monospace().size(12.5));
-                                for line in lines {
-                                    ui.label(
-                                        RichText::new(format!("    {}", line.trim()))
-                                            .monospace()
-                                            .size(12.5)
-                                            .color(theme::TEXT),
-                                    );
-                                }
-                                if lines.is_empty() {
-                                    ui.label(theme::faint("    (nothing)").monospace().size(12.5));
-                                }
-                            }
-                        });
-                    }
-                    if conflicts.len() > 1 {
-                        ui.add_space(4.0);
-                        ui.label(
-                            theme::faint(format!(
-                                "{} more rows wait behind this one",
-                                conflicts.len() - 1
-                            ))
-                            .size(12.0),
-                        );
-                    }
-                    ui.add_space(10.0);
-                    ui.horizontal(|ui| {
-                        if controls::primary(ui, "Keep mine")
-                            .on_hover_text("The next save wins")
-                            .clicked()
-                        {
-                            decided = Some(false);
-                        }
-                        if controls::button(ui, "Take disk")
-                            .on_hover_text("The edits go")
-                            .clicked()
-                        {
-                            decided = Some(true);
-                        }
-                        if controls::button(
-                            ui,
-                            if compare {
-                                "Back to the summary"
-                            } else {
-                                "Open both side by side"
-                            },
-                        )
-                        .clicked()
-                        {
-                            compare = !compare;
-                            ctx.data_mut(|d| d.insert_temp(compare_id, compare));
-                        }
-                    });
-                },
-            );
-            let Some(take) = decided else {
-                return Some(ModalDialog::Conflicts(conflicts));
-            };
-            ctx.data_mut(|d| d.remove_temp::<bool>(compare_id));
-            conflicts.remove(0);
-            if take {
-                editor.take_disk(conflict);
-            }
-            (!conflicts.is_empty()).then_some(ModalDialog::Conflicts(conflicts))
-        }
         ModalDialog::Delete(mut dialog) => {
             let mut outcome = None;
             dialog::card(ctx, "delete", 620.0, |ui| {
@@ -751,17 +599,4 @@ fn confirmed(editor: &mut Editor, action: ConfirmAction) {
             script::delete_nodes_now(editor, &script, names)
         }
     }
-}
-
-fn differing_lines(a: Option<&str>, b: Option<&str>) -> (Vec<String>, Vec<String>) {
-    let a: Vec<&str> = a.unwrap_or("").lines().collect();
-    let b: Vec<&str> = b.unwrap_or("").lines().collect();
-    let only_in = |from: &[&str], other: &[&str]| -> Vec<String> {
-        from.iter()
-            .filter(|line| !other.contains(line))
-            .take(6)
-            .map(|line| (*line).to_owned())
-            .collect()
-    };
-    (only_in(&a, &b), only_in(&b, &a))
 }

@@ -52,10 +52,13 @@ fn a_sculpt_stroke_lands_in_the_height_map() {
     .expect("a sculpt stroke");
     laid(&mut stroke, &Brush::default(), at, 0.2);
     commit(&mut editor, &area(), stroke);
-    support::settled(&mut editor);
-    let written = editor.project.as_ref().expect("a project").files.unsaved();
+    let project = support::settled(&mut editor);
+    let step = project.history.steps().last().expect("a step");
+    let written: Vec<&String> = step.after.iter().map(|after| &after.file).collect();
     assert!(
-        !written.is_empty() && written.iter().all(|file| file.ends_with(".png")),
+        step.scenes.is_empty()
+            && !written.is_empty()
+            && written.iter().all(|file| file.ends_with(".png")),
         "a stroke writes only the maps of the ground it shapes, never the scene: {written:?}"
     );
     let raised = terrain(&editor);

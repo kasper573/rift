@@ -134,14 +134,22 @@ pub fn owner_label(path: &str, object: Option<&str>) -> String {
 }
 
 /// What saves call the scripts content calls `label`, a script file or an object of a row: the
-/// file by its identity.
-pub fn saved_label(content: &Content, label: &str) -> String {
-    let (path, object) = match label.split_once(OF_ROW) {
-        Some((path, object)) => (path, Some(object)),
+/// file by its identity, as `scope` knows it.
+pub fn saved_label(scope: &ContentScope, label: &str) -> String {
+    relabelled(label, |path| scope.identity_at(path))
+}
+
+/// What content calls the scripts saves call `label`: the file by the path `scope` knows it at.
+pub fn content_label(scope: &ContentScope, label: &str) -> String {
+    relabelled(label, |identity| scope.path_known_as(identity))
+}
+
+fn relabelled<'l>(label: &'l str, file: impl FnOnce(&'l str) -> Option<&'l str>) -> String {
+    let (name, object) = match label.split_once(OF_ROW) {
+        Some((name, object)) => (name, Some(object)),
         None => (label, None),
     };
-    let scope = ContentScope::of(content);
-    owner_label(scope.identity_at(path).unwrap_or(path), object)
+    owner_label(file(name).unwrap_or(name), object)
 }
 
 /// Parts a row's path from the object of it a label names.

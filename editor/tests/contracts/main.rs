@@ -17,6 +17,7 @@ mod new_game;
 mod opening;
 mod palette;
 mod perf_scene;
+mod play;
 mod project_edits;
 mod project_history;
 mod prop_view;

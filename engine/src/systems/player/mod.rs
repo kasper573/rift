@@ -7,6 +7,7 @@ pub mod roster;
 pub mod session;
 pub mod sheet;
 pub mod snapshot;
+pub mod standing;
 pub mod test_character;
 
 use std::any::TypeId;

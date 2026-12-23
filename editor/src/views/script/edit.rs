@@ -74,11 +74,7 @@ pub fn act(editor: &mut Editor, doc: &ScriptDoc, action: ScriptGraphAction) {
         }
         ScriptGraphAction::Duplicate(names) => duplicate(editor, doc, &names),
         ScriptGraphAction::Palette(open) => {
-            editor
-                .views
-                .script
-                .view_mut(&at, &editor.user, editor.project.as_ref())
-                .palette = Some(palette::NodePalette::new(open));
+            editor.views.script.view_mut(&at).palette = Some(palette::NodePalette::new(open));
         }
         ScriptGraphAction::AddLine(name) => {
             if let Some(Node::Dialogue(dialogue)) = script.nodes.get_mut(&name) {
@@ -156,10 +152,7 @@ pub fn duplicate(editor: &mut Editor, doc: &ScriptDoc, names: &[String]) {
         many => format!("Duplicate {} nodes in {}", many.len(), at.title()),
     };
     if write(editor, doc, script, label) {
-        let view = editor
-            .views
-            .script
-            .view_mut(&at, &editor.user, editor.project.as_ref());
+        let view = editor.views.script.view_mut(&at);
         for (name, fresh) in &copies {
             let at = beside(&view.graph, name);
             view.place_node(fresh, at);
@@ -274,10 +267,7 @@ pub fn add_node(
         None => format!("Add {kind} to {}", script_row.title()),
     };
     if write(editor, doc, script, label) {
-        let view = editor
-            .views
-            .script
-            .view_mut(&script_row, &editor.user, editor.project.as_ref());
+        let view = editor.views.script.view_mut(&script_row);
         let graph_pos = match (at, view.to_global) {
             (Some(at), Some(to_global)) => to_global.inverse() * at,
             (Some(at), None) => at,
@@ -333,11 +323,7 @@ pub fn rename_node(editor: &mut Editor, doc: &ScriptDoc, old: &str, new: &str) {
     let at = doc.at.clone();
     let label = format!("Rename {old} to {new} in {}", at.title());
     if write(editor, doc, script, label) {
-        editor
-            .views
-            .script
-            .view_mut(&at, &editor.user, editor.project.as_ref())
-            .rename_node(old, new);
+        editor.views.script.view_mut(&at).rename_node(old, new);
         select_nodes(editor, doc, &[new.to_owned()]);
     }
 }
@@ -348,11 +334,7 @@ pub fn select_nodes(editor: &mut Editor, doc: &ScriptDoc, names: &[String]) {
         &doc.at.key,
         names.iter().map(|name| format!("node:{name}")).collect(),
     ));
-    editor
-        .views
-        .script
-        .view_mut(&doc.at, &editor.user, editor.project.as_ref())
-        .selected = names.to_vec();
+    editor.views.script.view_mut(&doc.at).selected = names.to_vec();
 }
 
 pub fn is_node_selection(selection: &RowSelection) -> bool {

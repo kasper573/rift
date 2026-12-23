@@ -33,13 +33,19 @@ struct Options {
     folder: Option<PathBuf>,
     #[arg(long, value_name = "JSON", long_help = scene_help())]
     scene: Option<String>,
-    /// Keeps settings, journal and import records here instead of in the user's folder.
+    /// Keeps settings, undo histories and import records here instead of in the user's folder.
     #[arg(long, value_name = "PATH")]
     user_folder: Option<PathBuf>,
     /// Writes a line of JSON per frame: how long it took, the active tab, what the world holds and
     /// how its scenery stands.
     #[arg(long, value_name = "PATH")]
     frame_log: Option<PathBuf>,
+    /// Plays games on the game server and client in this folder instead of those beside the editor.
+    #[arg(long, value_name = "PATH")]
+    binaries: Option<PathBuf>,
+    /// Shows how many frames are drawn a second.
+    #[arg(long)]
+    frame_rate: bool,
     /// Answers the probe's driver listening at this address, as a client's probe does.
     #[arg(long, value_name = "ADDRESS")]
     probe: Option<SocketAddr>,
@@ -69,6 +75,8 @@ fn main() -> AppExit {
         scene,
         user: options.user_folder,
         frame_log: options.frame_log,
+        binaries: options.binaries,
+        frame_rate: options.frame_rate,
         probe: options.probe,
     };
     // The threads are shared out before the editor starts on its folder, which works on them.
@@ -99,6 +107,8 @@ fn main() -> AppExit {
                     present_mode: PresentMode::AutoNoVsync,
                     ..default()
                 }),
+                // The editor closes once everything done to the game is on disk.
+                close_when_requested: false,
                 ..default()
             })
             .set(ImagePlugin::default_nearest())

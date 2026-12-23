@@ -959,6 +959,7 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
     if turned.is_empty() {
         return;
     }
+    let reader = frame.reader.clone();
     nodes::change_scene(editor, &frame.bundle, |scene| {
         for node in &turned {
             match scene.module_mut(node)? {
@@ -973,7 +974,8 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
                 node => shapes::turn(&mut node.module, clockwise),
             }
         }
-        Some(format!("Turn {} modules", turned.len()))
+        let what = shapes::nodes_label(scene, &turned, reader.as_ref())?;
+        Some(format!("{what} turned"))
     });
 }
 

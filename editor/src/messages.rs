@@ -5,6 +5,7 @@ use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::moves;
 use crate::play;
+use crate::shell;
 use crate::tabs::EditorPage;
 
 #[derive(Default)]
@@ -32,6 +33,8 @@ pub enum MessageAction {
     PlayAgain,
     /// Points what names files that moved on disk at where they are now.
     PointThere,
+    /// Goes on closing, letting go of the edits that can't be written.
+    CloseAnyway,
 }
 
 impl MessageAction {
@@ -42,6 +45,7 @@ impl MessageAction {
             MessageAction::ShowPlayLog => "Show the play log",
             MessageAction::PlayAgain => "Play again",
             MessageAction::PointThere => "Point them there",
+            MessageAction::CloseAnyway => "Close without them",
         }
     }
 
@@ -62,6 +66,7 @@ impl MessageAction {
                 .project
                 .as_ref()
                 .is_some_and(|project| !project.moved_outside.is_empty()),
+            MessageAction::CloseAnyway => editor.closing.is_some(),
             _ => true,
         }
     }
@@ -71,8 +76,13 @@ impl MessageAction {
             MessageAction::Undo { .. } => editor.undo(),
             MessageAction::ShowProblems => editor.open_page(EditorPage::Problems),
             MessageAction::ShowPlayLog => editor.open_page(EditorPage::PlayLog),
-            MessageAction::PlayAgain => play::start(editor, editor.play.last_start),
+            MessageAction::PlayAgain => play::again(editor),
             MessageAction::PointThere => moves::point_there(editor),
+            MessageAction::CloseAnyway => {
+                if let Some(then) = editor.closing.take() {
+                    shell::finish_close(editor, then);
+                }
+            }
         }
     }
 }
@@ -80,6 +90,11 @@ impl MessageAction {
 impl Messages {
     pub fn newest(&self) -> Option<&EditorMessage> {
         self.told.last()
+    }
+
+    /// Takes off the line what was told in the words `text`.
+    pub(crate) fn withdraw(&mut self, text: &str) {
+        self.told.retain(|told| told.text != text);
     }
 
     pub fn waiting(&self) -> usize {

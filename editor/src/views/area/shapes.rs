@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 
 use super::camera::AreaCanvas;
+use super::nodes;
 use engine::core::content::name_of;
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
@@ -15,7 +16,9 @@ use engine::systems::population::{Lives, PopulationId};
 use engine::systems::way::Way;
 use ui::egui;
 use ui::egui::Stroke as EStroke;
+use ui::words;
 
+use crate::doc::SceneEdit;
 use crate::project::IdPaths;
 
 /// How many pixels across a shape's box must be on the screen before the shape is drawn.
@@ -169,6 +172,33 @@ pub(crate) fn node_label(node: &SceneNode, paths: &impl IdPaths) -> String {
         AreaModule::Blueprint(placement) => named(paths.path_of(placement.blueprint)),
         other => other.kind().tag().replace('_', " "),
     }
+}
+
+/// What the nodes of `scene` at `pointers` are in a sentence: one by its label, several counted,
+/// by their kind where they are all of one.
+pub(crate) fn nodes_label(
+    scene: &SceneEdit,
+    pointers: &[String],
+    paths: &impl IdPaths,
+) -> Option<String> {
+    let nodes: Vec<&SceneNode> = pointers
+        .iter()
+        .map(|pointer| nodes::node(scene, pointer))
+        .collect::<Option<_>>()?;
+    Some(counted_label(&nodes, paths))
+}
+
+pub(crate) fn counted_label(nodes: &[&SceneNode], paths: &impl IdPaths) -> String {
+    if let [one] = nodes {
+        return node_label(one, paths);
+    }
+    let kind = |node: &SceneNode| match node {
+        SceneNode::Folder(_) => "folder".to_owned(),
+        SceneNode::Module(module) => module.module.kind().tag().replace('_', " "),
+    };
+    let first = nodes.first().map(|node| kind(node));
+    let of_one = first.filter(|first| nodes.iter().all(|node| kind(node) == *first));
+    words::counted(nodes.len(), of_one.as_deref().unwrap_or("thing"))
 }
 
 /// What a module node's row says after its name: where a warp leads, how many a spawner keeps,

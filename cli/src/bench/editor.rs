@@ -22,8 +22,9 @@ use engine::systems::GameSettings;
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::launch::ProbeDriver;
 use engine::systems::probe::{
-    EditorFrameQuestion, EditorScenery, EditorSnapshot, EditorStage, EditorStageGlance,
-    EditorTrees, ProbeFrames, ProbeGlance, ProbeInputSeen, ProbeMeasures, ProbeUiElement,
+    EditorFrameQuestion, EditorSaved, EditorScenery, EditorSnapshot, EditorStage,
+    EditorStageGlance, EditorTrees, ProbeFrames, ProbeGlance, ProbeInputSeen, ProbeMeasures,
+    ProbeUiElement,
 };
 use serde::de::DeserializeOwned;
 use tempfile::TempDir;
@@ -182,8 +183,9 @@ const SAVE: &str = "editor-save";
 /// The scenario whose edit the save writes.
 const SAVED_EDIT: &str = "editor-place";
 
-/// Gates how long the editor takes to save one edit: the edit of [`SAVED_EDIT`] made in an editor
-/// on a copy of `game`, opened on `area` and stood as `worked` has it, then saved.
+/// Gates how long an edit takes to be on disk once it is made: the edits of [`SAVED_EDIT`] made in
+/// an editor on a copy of `game`, opened on `area` and stood as `worked` has it, the last of them
+/// timed.
 fn save(
     game: &Path,
     content: &Content,
@@ -206,15 +208,12 @@ fn save(
         driver.opened()?;
         (edit.setup)(&mut driver)?;
         (edit.script)(&mut driver)?;
-        hands::wait_for(&mut driver, "the edit to be made", BUDGET, |snapshot| {
-            (snapshot.unsaved > 0 && !snapshot.busy && !snapshot.checking).then_some(())
-        })?;
-        let asked = Instant::now();
-        driver.shortcut(CTRL, "s")?;
+        let made = Instant::now();
         hands::wait_for(&mut driver, "the edit to be saved", BUDGET, |snapshot| {
-            (snapshot.unsaved == 0 && !snapshot.busy).then_some(())
+            let bar = snapshot.top_bar.as_ref()?;
+            (bar.saved == EditorSaved::Saved && !snapshot.busy).then_some(())
         })?;
-        Ok(Seconds(asked.elapsed().as_secs_f32()))
+        Ok(Seconds(made.elapsed().as_secs_f32()))
     })();
     let report = report_of(
         report,

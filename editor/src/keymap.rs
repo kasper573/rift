@@ -8,7 +8,6 @@ use ui::keys::KeyCap;
 #[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray)]
 pub enum EditorKey {
     Search,
-    Save,
     Undo,
     Redo,
     CloseTab,
@@ -239,13 +238,11 @@ impl EditorKey {
     pub fn scope(self) -> KeyScope {
         use EditorKey::*;
         match self {
-            Search | Save | Undo | Redo | CloseTab | NextTab | Back | Forward | KeySheet
-            | WalkRegions | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | Rename
-            | New | Duplicate | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move
-            | Pick | Copy | Paste | SelectAll | ToggleSelection | ExtendSelection
-            | MoveUnmarked | MarkOne | FineStep | Unsnapped | Pan | Zoom | ContextMenu => {
-                KeyScope::Everywhere
-            }
+            Search | Undo | Redo | CloseTab | NextTab | Back | Forward | KeySheet | WalkRegions
+            | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | Rename | New | Duplicate
+            | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick | Copy | Paste
+            | SelectAll | ToggleSelection | ExtendSelection | MoveUnmarked | MarkOne | FineStep
+            | Unsnapped | Pan | Zoom | ContextMenu => KeyScope::Everywhere,
             SelectTool | ArmUnderPointer | SearchCatalogue | TakeBack | StoreyUp | StoreyDown
             | TurnClockwise | TurnCounter | WalkOverlay | ContoursOverlay | FootprintsOverlay
             | AutomaticOverlay | FlowOverlay | BrushSmaller | BrushLarger | FrameSelection
@@ -264,7 +261,6 @@ impl EditorKey {
         use EditorKey::*;
         match self {
             Search => "search everything",
-            Save => "save every unsaved file",
             Undo => "undo",
             Redo => "redo",
             CloseTab => "close the tab",
@@ -367,7 +363,6 @@ impl EditorKey {
         };
         match self {
             Search => press(command, Key::P),
-            Save => press(command, Key::S),
             Undo => press(command, Key::Z),
             Redo => press(command | Modifiers::SHIFT, Key::Z),
             CloseTab => press(command, Key::W),

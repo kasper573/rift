@@ -36,7 +36,7 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
     };
 
     let at_once = frame(&mut editor, Vec::new());
-    let saving = frame(&mut editor, support::key(Key::S, Modifiers::COMMAND));
+    let undoing = frame(&mut editor, support::key(Key::Z, Modifiers::COMMAND));
     std::thread::sleep(SHOWN_AFTER);
     // The work starts on the background pool whenever a thread there is free.
     telling.recv().expect("the work says what it does");
@@ -51,7 +51,7 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
         !at_once.any(|text| text == "Pondering"),
         "a short wait shows nothing"
     );
-    assert!(!saving.any(|text| text == "Pondering"));
+    assert!(!undoing.any(|text| text == "Pondering"));
     assert!(lasting.any(|text| text == "Pondering"), "{lasting:?}");
     assert!(
         lasting.any(|text| text == "Thinking it over"),
@@ -62,8 +62,10 @@ fn work_the_editor_waits_on_holds_its_input_and_says_what_it_waits_on_once_it_la
         editor.messages.newest().map(|told| told.text.as_str()),
         Some("Pondered")
     );
-    assert!(
-        editor.has_unsaved(),
+    let project = editor.project.as_ref().expect("a project");
+    assert_eq!(
+        project.history.applied(),
+        1,
         "the keys pressed meanwhile never reached the editor"
     );
 }

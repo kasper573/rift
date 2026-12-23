@@ -21,7 +21,6 @@ use crate::icons::{self, KindIcon};
 use crate::lists;
 use crate::moves::file_name;
 use crate::project::{ProjectFiles, RowSelection};
-use crate::user::UserFolder;
 use crate::views::script::ScriptRow;
 
 /// What a tab shows.
@@ -157,6 +156,14 @@ impl EditorPage {
         matches!(self, EditorPage::Row { table, key } if registry().default_of(key) == Some(table.as_str()))
     }
 
+    /// The path the page is opened again by, for one a file of the game has.
+    fn kept_as(&self) -> Option<String> {
+        match self {
+            EditorPage::Game => Some(SETTINGS_FILE.to_owned()),
+            other => other.file(),
+        }
+    }
+
     /// Whether the page is about one thing, which it goes by the name of.
     fn names_a_thing(&self) -> bool {
         match self {
@@ -273,14 +280,6 @@ struct PageStop {
     selection: RowSelection,
 }
 
-/// The pages open in a game as its designer left them.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
-#[serde(default)]
-pub struct OpenPages {
-    pub pages: Vec<EditorPage>,
-    pub front: usize,
-}
-
 impl PageTab {
     fn showing(page: EditorPage) -> PageTab {
         PageTab {
@@ -298,25 +297,20 @@ impl PageTab {
 }
 
 impl PageTabs {
-    pub fn restored(open: &OpenPages, files: &ProjectFiles) -> PageTabs {
-        let tabs: Vec<PageTab> = open
-            .pages
+    /// A tab for each of `files`, the pages they have, the first in front.
+    fn of_files(files: &ProjectFiles, paths: &[String]) -> PageTabs {
+        let pages = paths
             .iter()
-            .filter(|page| page.stands(files))
-            .cloned()
-            .map(PageTab::showing)
-            .collect();
+            .filter_map(|path| EditorPage::of_file(files, path));
         PageTabs {
-            front: open.front.min(tabs.len().saturating_sub(1)),
-            tabs,
+            tabs: pages.map(PageTab::showing).collect(),
+            front: 0,
         }
     }
 
-    pub fn open_pages(&self) -> OpenPages {
-        OpenPages {
-            pages: self.pages().cloned().collect(),
-            front: self.front,
-        }
+    /// The files the pages shown are about, in the tabs' order.
+    fn files(&self) -> Vec<String> {
+        self.pages().filter_map(EditorPage::kept_as).collect()
     }
 
     /// The page each tab shows, in the tabs' order.
@@ -510,35 +504,19 @@ impl Editor {
     }
 
     pub(crate) fn reopen_pages(&mut self) {
-        let Some(project) = &self.project else {
-            return;
-        };
-        let folder = UserFolder::folder_key(&project.root);
-        self.tabs = self
-            .settings
-            .open_pages
-            .get(&folder)
-            .map(|open| PageTabs::restored(open, &project.files))
+        let tabs = self.project.as_ref().zip(self.remembered());
+        self.tabs = tabs
+            .map(|(project, game)| PageTabs::of_files(&project.files, &game.tabs))
             .unwrap_or_default();
         self.arrive();
+        lists::open_at_page(self);
     }
 
     /// Remembers the pages open, for the next time the game opens.
     pub(crate) fn keep_open_pages(&mut self) {
-        let Some(project) = &self.project else {
-            return;
-        };
-        let folder = UserFolder::folder_key(&project.root);
-        let open = self.tabs.open_pages();
-        if self
-            .settings
-            .open_pages
-            .get(&folder)
-            .unwrap_or(&OpenPages::default())
-            != &open
-        {
-            self.settings.open_pages.insert(folder, open);
-            self.save_settings();
+        let open = self.tabs.files();
+        if self.remembered().is_none_or(|game| game.tabs != open) {
+            self.remember(|game| game.tabs = open);
         }
     }
 

@@ -1176,17 +1176,14 @@ pub fn toggle(editor: &mut Editor, bundle: &str, ids: &[String], toggle: RowTogg
             .iter()
             .all(|pointer| nodes::node(scene, pointer).is_some_and(|node| flag.of(node)));
         nodes::SceneTree::new(scene).set_flag(&pointers, flag, !all_on);
-        let verb = match (toggle, all_on) {
-            (RowToggle::Hide, false) => "Hide",
-            (RowToggle::Hide, true) => "Show",
-            (RowToggle::Lock, false) => "Lock",
-            (RowToggle::Lock, true) => "Unlock",
+        let done = match (toggle, all_on) {
+            (RowToggle::Hide, false) => "hidden",
+            (RowToggle::Hide, true) => "shown",
+            (RowToggle::Lock, false) => "locked",
+            (RowToggle::Lock, true) => "unlocked",
         };
-        let what = match pointers.as_slice() {
-            [one] => shapes::node_label(nodes::node(scene, one)?, reader.as_ref()),
-            many => format!("{} rows", many.len()),
-        };
-        Some(format!("{verb} {what}"))
+        let what = shapes::nodes_label(scene, &pointers, reader.as_ref())?;
+        Some(format!("{what} {done}"))
     });
 }
 
@@ -1244,11 +1241,7 @@ pub fn group(
 }
 
 fn group_step(count: usize, label: &str) -> String {
-    let what = match count {
-        1 => "1 row".to_owned(),
-        n => format!("{n} rows"),
-    };
-    format!("Group {what} into {label}")
+    format!("{} grouped into {label}", words::counted(count, "thing"))
 }
 
 /// Names the folder a grouping just made, folded into the grouping's own step.
@@ -1305,7 +1298,7 @@ pub fn ungroup(editor: &mut Editor, bundle: &str, ids: &[String]) {
         }
         let ((), moved) = nodes::restructure(scene, |tree| tree.ungroup(&pointers));
         remap = moved;
-        Some(format!("Ungroup {}", labels.join(", ")))
+        Some(format!("{} ungrouped", words::join_and(&labels)))
     });
     let selected: Vec<String> = editor
         .selection
@@ -1357,15 +1350,12 @@ pub(crate) fn move_rows(
     let mut remap = Remap::new();
     let mut landed = Vec::new();
     let applied = nodes::change_scene(editor, &bundle, |scene| {
-        let what = match pointers.as_slice() {
-            [one] => shapes::node_label(nodes::node(scene, one)?, reader.as_ref()),
-            many => format!("{} rows", many.len()),
-        };
+        let what = shapes::nodes_label(scene, &pointers, reader.as_ref())?;
         let (moved, map) =
             nodes::restructure(scene, |tree| tree.move_nodes(&pointers, &into, &landing));
         landed = moved?;
         remap = map;
-        Some(format!("Move {what} into {into_label}"))
+        Some(format!("{what} moved into {into_label}"))
     });
     if !applied {
         return Err("Nothing moved".to_owned());
@@ -1388,12 +1378,9 @@ fn level_prefix(snapshot: &AreaSnapshot, level: usize) -> String {
 
 /// Keeps the open folders of the scene at `level` open where a restructure moved them.
 fn follow(editor: &mut Editor, snapshot: &AreaSnapshot, level: usize, remap: &Remap) {
-    let Some(project) = &editor.project else {
-        return;
-    };
-    let key = tree_key(project, &snapshot.bundle);
     let prefix = level_prefix(snapshot, level);
-    if let Some(view) = editor.settings.scene_trees.get_mut(&key) {
+    let trees = editor.remembered_mut().map(|game| &mut game.scene_trees);
+    if let Some(view) = trees.and_then(|trees| trees.get_mut(&snapshot.bundle)) {
         view.moved(&|id: &str| {
             let pointer = id
                 .strip_prefix(prefix.as_str())
@@ -1407,12 +1394,12 @@ fn follow(editor: &mut Editor, snapshot: &AreaSnapshot, level: usize, remap: &Re
     }
 }
 
-/// The key a scene's open folders and Show choice are kept under, per user.
-pub(crate) fn tree_key(project: &Project, bundle: &str) -> String {
-    format!(
-        "{}:{bundle}",
-        crate::user::UserFolder::folder_key(&project.root)
-    )
+/// How the scene graph of `bundle` is shown.
+pub(crate) fn tree_view(editor: &Editor, bundle: &str) -> crate::user::TreeView {
+    editor
+        .remembered()
+        .and_then(|game| game.scene_trees.get(bundle).cloned())
+        .unwrap_or_default()
 }
 
 fn folder_is_place(snapshot: &AreaSnapshot, id: &str) -> bool {
@@ -1597,14 +1584,12 @@ pub fn paste_rows(editor: &mut Editor, snapshot: &AreaSnapshot, folder: &str) {
         pointer => vec![pointer.to_owned()],
     };
     nodes::select(editor, &bundle, parts);
-    let count = nodes_in.len();
-    if nodes::add(
-        editor,
-        &bundle,
-        nodes_in,
-        &format!("Paste {count} row{}", words::plural(count)),
-    ) && open > 0
-    {
+    let pasted: Vec<&SceneNode> = nodes_in.iter().collect();
+    let label = format!(
+        "{} added",
+        shapes::counted_label(&pasted, snapshot.reader.as_ref())
+    );
+    if nodes::add(editor, &bundle, nodes_in, &label) && open > 0 {
         super::select::tell_opened(editor, open);
     }
 }
@@ -1621,20 +1606,14 @@ pub(crate) fn duplicate_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: 
     let mut taken: HashSet<String> = snapshot.object_names();
     let mut made = Vec::new();
     let applied = nodes::change_scene(editor, &bundle, |scene| {
-        let label = match pointers.as_slice() {
-            [one] => format!(
-                "Duplicate {}",
-                shapes::node_label(nodes::node(scene, one)?, reader.as_ref())
-            ),
-            many => format!("Duplicate {} rows", many.len()),
-        };
+        let what = shapes::nodes_label(scene, &pointers, reader.as_ref())?;
         made = nodes::SceneTree::new(scene).duplicate(&pointers, |node| {
             let mut node = node.clone();
             super::blueprint::shift_tree(&mut node, 1.0, 1.0);
             rename_objects(&mut node, &mut taken);
             node
         });
-        Some(label)
+        Some(format!("{what} duplicated"))
     });
     if applied {
         let folder = made
@@ -1698,14 +1677,13 @@ pub fn delete_rows(editor: &mut Editor, snapshot: &AreaSnapshot, ids: &[String])
         }
         let label = match (pointers.as_slice(), folders.as_slice()) {
             ([_], [folder]) => format!(
-                "Delete folder {folder} and its {modules} module{}",
-                words::plural(modules)
+                "{folder} deleted with the {} in it",
+                words::counted(modules, "thing")
             ),
-            ([one], []) => format!(
-                "Delete {}",
-                shapes::node_label(nodes::node(scene, one)?, reader.as_ref())
+            _ => format!(
+                "{} deleted",
+                shapes::nodes_label(scene, &pointers, reader.as_ref())?
             ),
-            (many, _) => format!("Delete {} rows", many.len()),
         };
         nodes::SceneTree::new(scene).remove(&pointers);
         Some(label)
@@ -1779,7 +1757,7 @@ pub fn new_folder(editor: &mut Editor, snapshot: &AreaSnapshot, folder: &str) ->
     nodes::change_scene(editor, &bundle, |scene| {
         let label = nodes::free_label(NEW_FOLDER, nodes::children_in(scene, &into)?);
         made = nodes::SceneTree::new(scene).append(&into, vec![nodes::folder(label.clone())]);
-        Some(format!("New folder {label}"))
+        Some(format!("{label} added"))
     });
     let pointer = made.first()?.clone();
     nodes::select(editor, &bundle, vec![pointer.clone()]);
@@ -1817,7 +1795,7 @@ pub fn rename(editor: &mut Editor, snapshot: &AreaSnapshot, id: &str, typed: &st
         }
         let was = shapes::node_label(siblings.get(index)?, reader.as_ref());
         scene.change_head(&pointer, |head| head.label = Some(typed.to_owned()))?;
-        Some(format!("Rename {was} to {typed}"))
+        Some(format!("{was} renamed to {typed}"))
     });
     if let Some(refused) = refused {
         editor.warn(refused);
