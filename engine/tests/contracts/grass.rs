@@ -20,6 +20,8 @@ const SIZE: GroundSize = GroundSize {
 const GRASS: u8 = 3;
 const PER_SQUARE_METER: f32 = 16.0;
 const SIZES: (f32, f32) = (0.7, 1.3);
+/// How far a blade's root may round, in meters.
+const ROUNDING: f64 = 1e-4;
 
 /// A cover's blades grow on the GPU from the ground they stand on alone: only where their terrain
 /// paints it, about as thickly as the cover asks, each rooted on the ground and lit as it slopes
@@ -89,12 +91,19 @@ fn a_covers_blades_grow_on_the_gpu_where_its_terrain_paints_rooted_on_the_ground
             corner.x + f64::from(blade.root.x),
             corner.y + f64::from(blade.root.z),
         );
-        let (column, row) = (
-            ((at.x - GROUND_ORIGIN.x) / pixel).floor() as u32,
-            ((at.y - GROUND_ORIGIN.y) / pixel).floor() as u32,
-        );
+        let paints = |x: f64, y: f64| {
+            let (column, row) = (
+                ((x - GROUND_ORIGIN.x) / pixel).floor() as u32,
+                ((y - GROUND_ORIGIN.y) / pixel).floor() as u32,
+            );
+            column < columns && row < rows && painted(column, row)
+        };
+        // A root is an f32 from its cell's corner: one drawn at the far end of its pixel rounds
+        // onto the edge it shares with the next.
         assert!(
-            column < columns && row < rows && painted(column, row),
+            [0.0, -ROUNDING].into_iter().any(|x| [0.0, -ROUNDING]
+                .into_iter()
+                .any(|y| paints(at.x + x, at.y + y))),
             "a blade at {at:?} grows where its terrain doesn't paint",
         );
         let ground = heights.height_at(at).0;
