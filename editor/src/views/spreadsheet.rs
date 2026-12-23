@@ -1273,7 +1273,7 @@ fn edit_cell(
         }
         return CellEdit::Done;
     }
-    match changed.label(&row.key) {
+    match changed.label(&editor.name_of(&row.key)) {
         Some(label) => CellEdit::Committed(value, label),
         None => CellEdit::Open,
     }
@@ -1291,7 +1291,7 @@ fn tune_cell(
     };
     let mut sound = (*sound).clone();
     if tune::scalar(ui, (field.of)(&mut sound), &field.range) {
-        let label = format!("Edit {} of {}", field.name, file_title(&row.key));
+        let label = format!("Edit {} of {}", field.name, editor.name_of(&row.key));
         editor.write_content_as(ContentEdit::new(label).merging(), &row.key, &sound);
     }
     if ui.input(|i| EditorKey::Confirm.pressed(i)) {

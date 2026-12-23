@@ -739,7 +739,8 @@ pub fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<String, Str
     let old = editor.name_of(path);
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let name = name.trim();
-    let table = table_of(path).filter(|_| project.files.index().is_content(path));
+    let index = project.files.index();
+    let table = table_of(path).filter(|_| index.is_content(path));
     let to = match table {
         Some(table) => renamed_thing(project, table, path, name)?,
         None => renamed_file(project, path, name)?,
@@ -748,8 +749,14 @@ pub fn rename(editor: &mut Editor, path: &str, name: &str) -> Result<String, Str
     if to == path && called.is_none_or(|called| called == name) {
         return Ok(to);
     }
+    // A group goes by its folder's name as its list words it, before and after.
+    let (old, name) = if index.folders.contains(path) {
+        let called = |folder: &str| lists::group_in_open_list(editor, folder);
+        (called(path), called(&to))
+    } else {
+        (old, name.to_owned())
+    };
     let (table, step) = (table.map(str::to_owned), PathMove::new(path, to.clone()));
-    let name = name.to_owned();
     editor.act_when_settled(format!("Renaming {old}"), move |editor| {
         rename_settled(editor, step, table.as_deref(), (&old, &name))
     })?;
@@ -828,6 +835,9 @@ fn rename_settled(
     };
     editor.try_apply(edit)?;
     moves::follow(editor, steps);
+    if moved {
+        lists::show_moved(editor, std::slice::from_ref(&step.to));
+    }
     if made.is_none() {
         editor.tell_undoable(match planned.rewritten {
             0 => format!("{old} is now called {name}"),

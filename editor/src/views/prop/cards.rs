@@ -358,7 +358,7 @@ fn materials_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
             fields.insert(name.to_owned(), held.into());
         }
     });
-    if let Some(label) = changed.label(key) {
+    if let Some(label) = changed.label(&editor.name_of(key)) {
         let mut edit = ContentEdit::new(label);
         if let Some(project) = editor.project.as_ref() {
             edit.write_laid(project, key, &value);

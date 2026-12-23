@@ -120,7 +120,8 @@ impl FoldCard<'_> {
             (FieldState::HeldBySome { .. }, _) => 116.0,
             (FieldState::Lacking { .. }, FieldRoom::Page) => 168.0,
             (FieldState::Lacking { .. }, _) => 18.0,
-            (FieldState::Set { off: true }, _) | (_, FieldRoom::Narrow) => 18.0,
+            (FieldState::Set { off: true } | FieldState::SetForAll { .. }, _)
+            | (_, FieldRoom::Narrow) => 18.0,
             (FieldState::Changed { .. } | FieldState::TakenOff { .. }, _) => 132.0,
             (FieldState::Needed, _) => 190.0,
             (FieldState::Inherited { .. }, _) => 150.0,

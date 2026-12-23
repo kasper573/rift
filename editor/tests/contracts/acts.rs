@@ -142,12 +142,18 @@ fn a_thing_renamed_takes_its_file_and_all_that_names_it_along_and_saves_still_kn
     let mut editor = support::open(camp(), &scratch);
     let before = bytes_of(&mut editor);
     let (orc, ork) = (path("npc", "orc"), path("npc", "great_ork"));
+    editor.open_path(&orc);
 
     assert_eq!(
         rows::rename(&mut editor, &orc, "Great Ork"),
         Ok(ork.clone())
     );
 
+    let drawn = Window::new(1600.0).frame(&mut editor, Vec::new());
+    assert!(
+        drawn.rect("Used by 2").is_some(),
+        "what is known of it stays told while the game loads again: {drawn:?}"
+    );
     let fields = |editor: &mut Editor, path: &str| {
         let fields = support::files(editor).json(path).expect("a file");
         (*fields).clone()
@@ -208,8 +214,17 @@ fn deleting_takes_a_thing_out_of_all_that_named_it_and_one_undo_brings_every_byt
     };
     let was = chief(&mut editor);
 
+    editor.open_path(&orc);
+    let drawn = Window::new(1600.0).frame(&mut editor, Vec::new());
+    assert!(drawn.rect("Used by 2").is_some(), "{drawn:?}");
     let told = support::delete(&mut editor, vec![orc.clone()]);
-    assert_eq!(told.text, "Orc was deleted. It was in 1 place");
+    assert_eq!(told.text, "Orc was deleted. It was in 2 places");
+    let listed = told.deletion.as_ref().expect("what went").places.iter();
+    let listed: usize = listed.map(|place| place.times).sum();
+    assert_eq!(
+        listed, 2,
+        "its page, the line and the places shown count alike"
+    );
     assert!(
         !support::residents(&mut editor).contains(&orc),
         "its line in the area's list is taken out"
@@ -300,8 +315,23 @@ fn what_named_a_deleted_thing_can_name_another_instead_where_the_game_takes_it()
         .history
         .applied();
     let (boar, wolf) = (path("npc", "wilds/boar"), path("npc", "wilds/wolf"));
+    editor.answer_message(MessageAction::UseAnother);
+    let mut window = Window::new(1600.0);
+    let asked = window.told(&mut editor).picker;
+    let asked = asked.expect("the others to choose from are told as a list to pick in");
+    let offered: Vec<&str> = asked.rows.iter().map(|row| row.name.as_str()).collect();
+    assert!(
+        offered.contains(&"Boar") && !offered.contains(&"Orc"),
+        "{offered:?}"
+    );
+    window.press(&mut editor, Key::Escape, Modifiers::NONE);
     deletion::use_another(&mut editor, &told.deletion.expect("what went"), &boar);
     editor.finish_busy();
+    let line = editor.messages.newest().map(|told| told.text.as_str());
+    assert_eq!(
+        line,
+        Some("Orc was deleted. It was in 2 places, and 1 of them names Boar now")
+    );
     assert_eq!(support::residents(&mut editor), [boar, wolf]);
     assert!(!support::files(&mut editor).contains(&orc));
     let project = support::settled(&mut editor);
@@ -420,4 +450,24 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
         json!({ "type": "defeat", "count": 1 }),
         "the gap stays"
     );
+}
+
+/// The line and the steps call a thing what its designer reads: what every creature starts from
+/// by its kind, a group as its list words it.
+#[test]
+fn what_was_done_is_told_in_the_names_things_go_by() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(camp(), &scratch);
+    let mut page = Page::at(&mut editor, "npc", vec![default_file("npc")]);
+    page.type_in(&mut editor, "/leash", "5");
+    editor.undo();
+    let undone = editor.messages.newest().map(|told| told.text.as_str());
+    assert_eq!(undone, Some("Undone: Edit leash of Creature default"));
+
+    lists::show_list(&mut editor, lists::list_of_kind("npc").expect("a list"));
+    rows::rename(&mut editor, "wilds", "wastes").expect("renamed");
+    editor.finish_busy();
+    let told = editor.messages.newest().map(|told| told.text.clone());
+    let told = told.unwrap_or_default();
+    assert!(told.starts_with("Wilds is now called Wastes"), "{told}");
 }

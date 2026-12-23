@@ -38,8 +38,8 @@ use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
     FieldsFile, FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NEEDED,
-    NamedContent, ReadRow, SETTINGS, SETTINGS_FILE, Unreadable, Weight, fields_file, identified,
-    parent_of, table_of,
+    NamedContent, ReadRow, SETTINGS, SETTINGS_FILE, Unreadable, Weight, WrittenFiles, fields_file,
+    identified, parent_of, table_of,
 };
 use engine::core::content::{gltf, media};
 use engine::core::par;
@@ -71,7 +71,7 @@ use crate::moves::PathMove;
 use crate::schema::SchemaShapes;
 use crate::tabs::file_title;
 use crate::unused::UnusedContent;
-use crate::usages::ContentUsages;
+use crate::usages::{ContentUsage, ContentUsages};
 use crate::views::area::nodes::SceneBundle;
 use crate::views::script::nodes::NodeCatalogue;
 use ui::words;
@@ -89,8 +89,11 @@ pub struct ContentEdit {
     pub amends: Option<String>,
     /// Where it takes what moves.
     pub moves: Vec<PathMove>,
-    /// The files it writes from JSON, whose types have yet to say how they are written.
-    loose: BTreeSet<String>,
+    /// The files it holds as they are to be: those the game's own writer made, and one put back
+    /// as it last was. Every other file the game writes as JSON is laid out as that writer does
+    /// when the edit is prepared, so that whatever an act puts into a file, the file reads as the
+    /// game writes it.
+    as_is: BTreeSet<String>,
 }
 
 impl ContentEdit {
@@ -102,7 +105,7 @@ impl ContentEdit {
             merge: false,
             amends: None,
             moves: Vec::new(),
-            loose: BTreeSet::new(),
+            as_is: BTreeSet::new(),
         }
     }
 
@@ -131,9 +134,11 @@ impl ContentEdit {
         self
     }
 
+    /// Writes `file` with what `bytes` hold: where it is a file the game writes, as JSON or as the
+    /// fields code opens with, laid out as the game writes it once the edit is prepared.
     pub fn write(&mut self, file: impl Into<String>, bytes: FileBytes) -> &mut ContentEdit {
         let file = file.into();
-        self.loose.remove(&file);
+        self.as_is.remove(&file);
         self.changes.retain(|change| change.file != file);
         self.changes.push(FileChange {
             file,
@@ -142,10 +147,33 @@ impl ContentEdit {
         self
     }
 
-    /// Writes `file` with what `bytes` hold, laid out as the game writes it.
-    fn write_loose(&mut self, file: String, bytes: FileBytes) -> &mut ContentEdit {
+    /// Writes `file` with the very `bytes` given: those the game's own writer made, those the file
+    /// held before, for one put back as it was, or the text of a file as its designer types it.
+    pub(crate) fn write_as_is(&mut self, file: String, bytes: FileBytes) -> &mut ContentEdit {
         self.write(file.clone(), bytes);
-        self.loose.insert(file);
+        self.as_is.insert(file);
+        self
+    }
+
+    /// Takes in `files`, the files of a thing as the game's own writer made them.
+    pub(crate) fn take_written(&mut self, files: WrittenFiles) -> &mut ContentEdit {
+        for (file, bytes) in files.files {
+            self.write_as_is(file, FileBytes::from(bytes));
+        }
+        for file in files.removed {
+            self.remove(file);
+        }
+        self
+    }
+
+    /// Takes in `settings`, the game's settings file as the game's own writer made it.
+    pub(crate) fn take_written_settings(
+        &mut self,
+        settings: BTreeMap<String, Vec<u8>>,
+    ) -> &mut ContentEdit {
+        for (file, bytes) in settings {
+            self.write_as_is(file, FileBytes::from(bytes));
+        }
         self
     }
 
@@ -154,7 +182,7 @@ impl ContentEdit {
         file: impl Into<String>,
         value: &serde_json::Value,
     ) -> &mut ContentEdit {
-        self.write_loose(file.into(), json_bytes(value))
+        self.write(file, json_bytes(value))
     }
 
     pub fn update_json(
@@ -255,13 +283,13 @@ impl ContentEdit {
         let fields = json_bytes(value);
         let stated = with_fields(file, &text.unwrap_or_default(), &fields);
         // Whether a file that states nothing goes is known once the whole edit is laid out.
-        self.write_loose(file.to_owned(), stated.map_or(fields, FileBytes::from))
+        self.write(file.to_owned(), stated.map_or(fields, FileBytes::from))
     }
 
     /// Has the file of the thing at `path` hold what `stated` says, or be gone.
     pub(crate) fn hold(&mut self, path: &str, stated: FieldsFile) -> &mut ContentEdit {
         match stated {
-            FieldsFile::Holds(bytes) => self.write_loose(fields_file(path), FileBytes::from(bytes)),
+            FieldsFile::Holds(bytes) => self.write(fields_file(path), FileBytes::from(bytes)),
             FieldsFile::Gone => self.remove(fields_file(path)),
         }
     }
@@ -286,13 +314,7 @@ impl ContentEdit {
         let files = reader.write(path, row).map_err(|error| {
             format!("{} does not write: {error}", crate::tabs::shown_path(path))
         })?;
-        for (file, bytes) in files.files {
-            self.write(file, FileBytes::from(bytes));
-        }
-        for file in files.removed {
-            self.remove(file);
-        }
-        Ok(self)
+        Ok(self.take_written(files))
     }
 
     /// Writes the fields of `area`, the one at `path`, its ids among `reader`'s paths: its parts
@@ -306,7 +328,7 @@ impl ContentEdit {
         let (file, bytes) = reader.write_fields(path, &*area).map_err(|error| {
             format!("{} does not write: {error}", crate::tabs::shown_path(path))
         })?;
-        self.write(file, FileBytes::from(bytes));
+        self.write_as_is(file, FileBytes::from(bytes));
         self.change_scene(
             reader,
             path,
@@ -324,15 +346,12 @@ impl ContentEdit {
             .reader()
             .write_settings(settings)
             .map_err(|error| format!("the settings do not write: {error}"))?;
-        for (file, bytes) in files {
-            self.write(file, FileBytes::from(bytes));
-        }
-        Ok(self)
+        Ok(self.take_written_settings(files))
     }
 
     pub fn remove(&mut self, file: impl Into<String>) -> &mut ContentEdit {
         let file = file.into();
-        self.loose.remove(&file);
+        self.as_is.remove(&file);
         self.changes.retain(|change| change.file != file);
         self.changes.push(FileChange { file, bytes: None });
         self
@@ -485,6 +504,9 @@ pub struct Project {
     pub outside_rewrote: usize,
     /// The paths references name that were moved away on disk, while the folder doesn't load.
     pub moved_outside: Vec<MovedOutside>,
+    /// The moves made since the files the content and the usages in hand were loaded from, each
+    /// with the revision of the files it left.
+    moved_since_load: Vec<(u64, PathMove)>,
     pub catalogue: NodeCatalogue,
     typed: typed::TypedFiles,
     /// The files the content was loaded from.
@@ -650,6 +672,7 @@ impl Project {
             clips: Arc::default(),
             outside_rewrote: 0,
             moved_outside: Vec::new(),
+            moved_since_load: Vec::new(),
             catalogue,
             typed: typed::TypedFiles::default(),
             unverified: None,
@@ -1025,10 +1048,10 @@ impl Project {
             merge,
             amends,
             moves,
-            loose,
+            as_is,
         } = edit;
         let mut changes = changes;
-        self.lay_out(&mut changes, &loose);
+        self.lay_out(&mut changes, &as_is);
         let mut changes: Vec<FileChange> = changes
             .into_iter()
             .filter(
@@ -1109,16 +1132,20 @@ impl Project {
         }))
     }
 
-    /// Has each file of `loose` in `changes` written as the game writes it.
-    fn lay_out(&self, changes: &mut [FileChange], loose: &BTreeSet<String>) {
-        if loose.is_empty() {
+    /// Has each file `changes` write that the game writes, as JSON or as the fields code opens
+    /// with, written as the game writes it, and gone where the game keeps none, but for those of
+    /// `as_is`. A file that doesn't read whole stays as it is until it does.
+    fn lay_out(&self, changes: &mut [FileChange], as_is: &BTreeSet<String>) {
+        let laid = |change: &FileChange| {
+            change.bytes.is_some()
+                && (change.file.ends_with(".json") || files::holds_fields(&change.file))
+                && !as_is.contains(&change.file)
+        };
+        if !changes.iter().any(laid) {
             return;
         }
         let reader = self.reader_of(&self.files.with(changes));
-        for change in changes
-            .iter_mut()
-            .filter(|change| loose.contains(&change.file))
-        {
+        for change in changes.iter_mut().filter(|change| laid(change)) {
             match reader.as_written(&change.file) {
                 Some(FieldsFile::Holds(bytes)) => change.bytes = Some(FileBytes::from(bytes)),
                 Some(FieldsFile::Gone) => change.bytes = None,
@@ -1181,14 +1208,15 @@ impl Project {
         viewpoint: EditViewpoint,
     ) -> Result<(), Box<EditRefusal>> {
         if checked.from != self.files.revision() {
+            let laid = checked.changes.iter().map(|change| change.file.clone());
             let edit = ContentEdit {
                 label: checked.label,
+                as_is: laid.collect(),
                 changes: checked.changes,
                 scenes: checked.scenes,
                 merge: checked.merge,
                 amends: checked.amends,
                 moves: checked.moves,
-                loose: BTreeSet::new(),
             };
             return match self.prepare(edit)? {
                 Some(prepared) => self.commit(prepared.check(), viewpoint),
@@ -1254,6 +1282,7 @@ impl Project {
             })
             .collect();
         self.adopt(next);
+        self.paths_moved(moves.iter().cloned());
         self.typed.keep(&self.files, read);
         self.keep_scenes(&scenes);
         for scene in &scenes {
@@ -1307,6 +1336,8 @@ impl Project {
             self.history.forget_standing();
             return None;
         }
+        let back = |step: &PathMove| PathMove::new(&step.to, &step.from);
+        self.paths_moved(step.moves.iter().rev().map(back));
         self.history.undone(step);
         Some(applied)
     }
@@ -1332,6 +1363,7 @@ impl Project {
             self.history.forget_undone();
             return None;
         }
+        self.paths_moved(step.moves.iter().cloned());
         self.history.redone(step);
         Some(applied)
     }
@@ -1472,6 +1504,38 @@ impl Project {
         self.begin_load();
     }
 
+    /// Keeps `moves`, just made, until a load of the files they left is in.
+    fn paths_moved(&mut self, moves: impl IntoIterator<Item = PathMove>) {
+        let revision = self.files.revision();
+        let moves = moves.into_iter().map(|step| (revision, step));
+        self.moved_since_load.extend(moves);
+    }
+
+    /// The path the content and the usages in hand know what is at `path` by: where it was when
+    /// they were loaded, while a load after a rename or a move is on its way.
+    pub(crate) fn loaded_as(&self, path: &str) -> String {
+        let mut known = path.to_owned();
+        for (_, step) in self.moved_since_load.iter().rev() {
+            if let Some(before) = PathMove::new(&step.to, &step.from).moved(&known) {
+                known = before;
+            }
+        }
+        known
+    }
+
+    /// Every place that names the thing or the file at `path` from outside it: what is counted
+    /// as using it, wherever that is told.
+    pub(crate) fn places_naming(&self, path: &str) -> Vec<&ContentUsage> {
+        let known = self.loaded_as(path);
+        let own = self.files.files_of(path);
+        let own: HashSet<String> = own.iter().map(|file| self.loaded_as(file)).collect();
+        let named = self.usages.of_content(&known).iter();
+        named
+            .chain(self.usages.of_media(&known))
+            .filter(|usage| !own.contains(&usage.file))
+            .collect()
+    }
+
     fn begin_load(&mut self) {
         if self.loading.is_some() {
             self.stale = true;
@@ -1505,6 +1569,8 @@ impl Project {
             self.clips = clips;
         }
         self.moved_outside.clear();
+        self.moved_since_load
+            .retain(|(revision, _)| *revision > loaded.revision);
         self.last_load = Some(loaded.took);
         self.last_usages = Some(loaded.usages_took);
         let replaced = (

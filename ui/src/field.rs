@@ -16,6 +16,9 @@ use crate::{ink, theme};
 pub enum FieldState<'a> {
     /// Set here, over nothing. `off` is whether it may be taken off.
     Set { off: bool },
+    /// Set here for all that take it from here, and theirs to lose: `off` names what the mark
+    /// that takes it off does.
+    SetForAll { off: &'a str },
     /// Empty, and what holds it is waited for until it isn't.
     Needed,
     /// Empty, which the box says the meaning of.
@@ -233,6 +236,9 @@ pub fn beside_of(
         FieldState::Set { off: false } | FieldState::Empty => {}
         FieldState::Set { off: true } => {
             act(&mut beside, take_off(ui, label), FieldAct::TakeOff);
+        }
+        FieldState::SetForAll { off } => {
+            act(&mut beside, controls::remove(ui, off), FieldAct::TakeOff);
         }
         FieldState::Needed => {
             if wordy {

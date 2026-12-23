@@ -217,6 +217,36 @@ pub fn row_added_by_plus(ui: &mut Ui, cx: &mut FormCx, table: &str, path: &str) 
     (opened(ui, cx, &source, &mut pick, path, Opener::Plus) && !pick.is_empty()).then_some(pick.key)
 }
 
+/// Asks at `opener` which thing of `table` the entry being added at `path` is of, from the frame
+/// after `ask` says to: the file picked, when one just was.
+pub(crate) fn asked_at(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    opener: &egui::Response,
+    table: &str,
+    path: &str,
+    ask: bool,
+) -> Option<String> {
+    let id = ui.id().with(path).with("picker");
+    let source = RowSource::table(table, path).asking();
+    let held = PickedKey::new(table, "");
+    let shown = egui::Popup::from_response(opener)
+        .id(id)
+        .open_memory(None)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(WIDTH)
+        .show(|ui| choose(ui, cx, &source, &held, path, id));
+    // Opened after it was drawn, the list first shows in the next frame: the press or the key
+    // that asked is neither a press outside it nor its answer.
+    if ask {
+        egui::Popup::open_id(ui.ctx(), id);
+    }
+    match shown?.inner? {
+        Chosen::Pick(picked) => Some(picked.key),
+        Chosen::New(_) => None,
+    }
+}
+
 /// The same over several tables at once: the table the file picked is of, and the file.
 pub(crate) fn row_added_among(
     ui: &mut Ui,

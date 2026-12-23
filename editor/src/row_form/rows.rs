@@ -250,6 +250,7 @@ fn adds(
     shown::thing(ui.ctx(), |thing| {
         thing.add = Some(button.rect).filter(|rect| ui.clip_rect().intersects(*rect));
     });
+    forms::add_refused(ui, cx, &button, "");
     let mut picked = None;
     egui::Popup::from_toggle_button_response(&button)
         .id(ui.id().with("add"))
@@ -257,7 +258,7 @@ fn adds(
         .width(forms::ADDS_WIDTH)
         .show(|ui| picked = forms::adds(ui, absent, &kinds));
     match picked {
-        Some(Added::Part(index)) => forms::add_part(cx, &absent[index], value),
+        Some(Added::Part(index)) => forms::add_part(ui, cx, &button, absent, Some(index), value),
         Some(Added::Kind(index)) => {
             let Some((list, module)) =
                 list.and_then(|list| Some((list, modules::fresh(cx, list, table, index)?)))
@@ -334,6 +335,7 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
             }
             FormAction::PickPlace { .. }
             | FormAction::NewBase { .. }
+            | FormAction::TakeStarters { .. }
             | FormAction::NewScriptModule
             | FormAction::LetChoose { .. }
             | FormAction::RenameValue { .. }
@@ -358,6 +360,7 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
         return;
     };
     let pointer = done.changed.0.as_deref().unwrap_or_default();
+    let adder = editor.form.take_adder(pointer);
     let field = schema::title(pointer.split('/').nth(1).unwrap_or_default());
     let mut edit = ContentEdit::new(format!("Edit {} of {title}", field.to_lowercase()));
     let paths: Vec<&str> = several.paths().collect();
@@ -392,9 +395,10 @@ fn write(editor: &mut Editor, title: &str, several: &SeveralThings, done: &Done)
     }
     if let Err(reason) = editor.try_apply(edit) {
         let refused = done.value.pointer(&plain_pointer(pointer));
-        match refused.and_then(in_a_box) {
-            Some(text) => editor.form.refuse(pointer, text, reason),
-            None => editor.warn(format!("{title}: refused · {reason}")),
+        match (refused.and_then(in_a_box), adder) {
+            (Some(text), _) => editor.form.refuse(pointer, text, reason),
+            (None, Some(adder)) => editor.form.refuse_add(&adder, reason),
+            (None, None) => editor.warn(format!("{title}: refused · {reason}")),
         }
         return;
     }

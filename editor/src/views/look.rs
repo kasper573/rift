@@ -29,7 +29,6 @@ use crate::project::{ContentEdit, Project};
 use crate::row_form;
 use crate::rules;
 use crate::schema;
-use crate::tabs::file_title;
 
 /// The model editors open, by the file each edits, and the pictures of their choices.
 #[derive(Default)]
@@ -127,7 +126,7 @@ pub(crate) fn beside<Row: Looking>(
     match edit {
         LookEdit::None => {}
         LookEdit::Changed => {
-            let label = format!("Edit the look of {}", file_title(key));
+            let label = format!("Edit the look of {}", editor.name_of(key));
             editor.write_content_as(ContentEdit::new(label).merging(), key, &row);
         }
         LookEdit::Share => {

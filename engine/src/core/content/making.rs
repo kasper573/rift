@@ -1,7 +1,8 @@
 //! Loading a game that is still being made. A thing that lacks a value has no row, and one new
 //! creature without a look must not empty the area it stands in: such a thing is read as it last
-//! was when whole, or where it never was, the game is read without it and without whatever names
-//! it.
+//! was when whole, or else without the least in it that holds what lacks, as the line of a list,
+//! or where nothing less than the whole of it lacks, the game is read without it and without
+//! whatever names it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::io;
@@ -187,42 +188,71 @@ impl StandingIn {
         Some((loader.name(), path.to_owned()))
     }
 
-    /// Has each of the things `files` read as it last was when whole, or the game read without it.
+    /// Has each of the things `files` read as it last was when whole, or without what in it lacks
+    /// a value, or the game read without it.
     fn stand_in(&mut self, mut files: Vec<FileKey>) {
         files.retain(|file| !self.is_out(file));
         self.pin_followers(&files);
         self.listed = None;
         for file in files {
-            let listed = self.is_listed(&file);
-            let earlier = if self.kept.contains(&file) {
-                None
-            } else {
-                self.earlier_fields(&file)
-            };
-            match earlier {
-                Some(own) => {
-                    if listed {
-                        self.relist(&file, Some(own));
-                    } else {
-                        self.restate(&file, own);
-                    }
-                    self.kept.insert(file.clone());
+            if !self.as_it_last_was(&file) {
+                if file.0 == SETTINGS {
+                    continue;
                 }
-                None if file.0 == SETTINGS => continue,
-                None => {
-                    if listed {
-                        self.relist(&file, None);
-                        self.rows_out.insert(file.clone());
-                    } else {
-                        self.folder.left_out.insert(file.1.clone());
-                    }
-                    self.naming
-                        .extend(self.named_by.get(&file).into_iter().flatten().cloned());
+                if !self.without_what_lacks(&file) {
+                    self.leave_out(&file);
                 }
             }
             self.changed = true;
             self.touched.insert(file);
         }
+    }
+
+    /// Has `file` read as it was when the game last loaded, where it was whole then and still
+    /// reads so among the files as they stand: what it named may be gone since.
+    fn as_it_last_was(&mut self, file: &FileKey) -> bool {
+        if self.kept.contains(file) {
+            return false;
+        }
+        let Some(own) = self.earlier_fields(file) else {
+            return false;
+        };
+        let listed = self.is_listed(file);
+        let part = match file.0 {
+            SETTINGS => SETTINGS_FILE.to_owned(),
+            _ if listed => RULES_FILE.to_owned(),
+            _ => fields_file(&file.1),
+        };
+        let before = self.folder.patched.get(&part).cloned();
+        if listed {
+            self.relist(file, Some(own));
+        } else {
+            self.restate(file, own);
+        }
+        let loader = self.registry.loader_named(file.0);
+        let reads = loader.is_none_or(|loader| self.errors_of(loader, &file.1).is_empty());
+        if reads {
+            self.kept.insert(file.clone());
+        } else {
+            match before {
+                Some(bytes) => self.folder.patched.insert(part, bytes),
+                None => self.folder.patched.remove(&part),
+            };
+        }
+        reads
+    }
+
+    /// Has the game read without `file`, and marks what names it to be read without that.
+    fn leave_out(&mut self, file: &FileKey) {
+        if self.is_listed(file) {
+            self.relist(file, None);
+            self.rows_out.insert(file.clone());
+        } else {
+            self.folder.left_out.insert(file.1.clone());
+        }
+        self.listed = None;
+        self.naming
+            .extend(self.named_by.get(file).into_iter().flatten().cloned());
     }
 
     fn is_listed(&self, file: &FileKey) -> bool {
@@ -345,25 +375,44 @@ impl StandingIn {
     /// reads, though what lies alike in it goes alike. Fails where there is nothing less than the
     /// whole of it.
     fn prune(&mut self, file: &FileKey) -> bool {
-        let Some(loader) = self.registry.loader_named(file.0) else {
-            return false;
-        };
+        self.take_out_each(file, Self::names_left_out).is_some()
+    }
+
+    /// Takes out of `file` what in it lacks a value, as [`StandingIn::prune`] takes out what names
+    /// a file left out: a quest stays, less the goal that lost its creature, and whatever names
+    /// the quest stays as it is. Fails where nothing less than the whole of it lacks, or nothing
+    /// in it does.
+    fn without_what_lacks(&mut self, file: &FileKey) -> bool {
+        let lacks = |_: &StandingIn, error: &LoadError| error.problem.weight == Weight::Gap;
+        self.take_out_each(file, lacks)
+            .is_some_and(|taken| taken > 0)
+    }
+
+    /// Takes out of `file` whatever its errors that are `wanted` are at, each time the least that
+    /// leaves a file its type reads, until none of them is left: how many times it took, or
+    /// nothing where there is nothing less than the whole of the file.
+    fn take_out_each(
+        &mut self,
+        file: &FileKey,
+        wanted: impl Fn(&StandingIn, &LoadError) -> bool,
+    ) -> Option<usize> {
+        let loader = self.registry.loader_named(file.0)?;
+        let mut taken = 0;
         loop {
             let errors = self.errors_of(loader, &file.1);
-            let naming: Vec<&LoadError> = errors
-                .iter()
-                .filter(|error| self.names_left_out(error))
-                .collect();
-            let Some(first) = naming.first() else {
-                return true;
+            let found: Vec<&LoadError> =
+                errors.iter().filter(|error| wanted(self, error)).collect();
+            let Some(first) = found.first() else {
+                return Some(taken);
             };
             let part = first.file.clone();
-            let there = naming.iter().filter(|error| error.file == part);
+            let there = found.iter().filter(|error| error.file == part);
             let cuts = there.map(|error| error.at.pointer().to_owned()).collect();
             if !self.take_out(loader, file, &part, cuts, &errors) {
-                return false;
+                return None;
             }
             self.pruned.insert(file.clone());
+            taken += 1;
         }
     }
 

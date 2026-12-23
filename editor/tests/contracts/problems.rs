@@ -11,6 +11,7 @@ use serde_json::{Value, json};
 use testkit::{Game, path};
 use ui::egui::{Key, Modifiers};
 
+use crate::page::Page;
 use crate::support::{self, Window};
 
 fn camp() -> Game {
@@ -148,33 +149,51 @@ fn what_names_a_file_moved_outside_the_editor_is_pointed_there() {
     whole(&mut editor);
 }
 
+/// The starter's value is taken one way, from the line of the problems and from beside the field
+/// on the default's page: the value that lacks alone, whatever else the starter's states that the
+/// game's default doesn't.
 #[test]
 fn a_default_takes_the_starters_value_for_what_it_lacks_and_keeps_all_it_says() {
-    let starters = templates::starters_default("npc").expect("the starter's");
-    let mut own: Value = serde_json::from_slice(starters).expect("json");
-    let fields = own.as_object_mut().expect("fields");
-    let leash = fields.shift_remove("leash").expect("the starter says it");
-    fields.insert("attitude".to_owned(), json!("hostile"));
-    let scratch = tempfile::tempdir().expect("scratch");
+    type Act = fn(&mut Editor, &Finding);
     let file = default_file("npc");
-    let game = camp().file(&file, serde_json::to_vec_pretty(&own).expect("json"));
-    let mut editor = support::open_as_is(game, &scratch);
-    let before = bytes_of(&mut editor);
+    let from_the_line: Act = |editor, finding| press(editor, finding);
+    let from_beside_the_field: Act = |editor, _| {
+        let mut page = Page::at(editor, "npc", vec![default_file("npc")]);
+        page.take_offer(editor, "/leash");
+        editor.finish_busy();
+    };
+    for act in [from_the_line, from_beside_the_field] {
+        let starters = templates::starters_default("npc").expect("the starter's");
+        let mut own: Value = serde_json::from_slice(starters).expect("json");
+        let fields = own.as_object_mut().expect("fields");
+        let leash = fields.shift_remove("leash").expect("the starter says it");
+        fields.insert("attitude".to_owned(), json!("hostile"));
+        let stats = own["stats"].as_object_mut().expect("the starter's stats");
+        stats
+            .shift_remove("crafting_speed")
+            .expect("a stat the starter's states and no creature needs");
+        let scratch = tempfile::tempdir().expect("scratch");
+        let game = camp().file(&file, serde_json::to_vec_pretty(&own).expect("json"));
+        let mut editor = support::open_as_is(game, &scratch);
+        let before = bytes_of(&mut editor);
 
-    let finding = only(&mut editor);
-    assert_eq!(
-        (finding.name.as_str(), &finding.fields[..]),
-        ("Every creature", &["leash".to_owned()][..])
-    );
-    press(&mut editor, &finding);
+        let finding = only(&mut editor);
+        assert_eq!(
+            (finding.name.as_str(), &finding.fields[..]),
+            ("Every creature", &["leash".to_owned()][..])
+        );
+        act(&mut editor, &finding);
 
-    assert_eq!(changed(&mut editor, &before), std::slice::from_ref(&file));
-    own["leash"] = leash;
-    let taken = support::files(&mut editor)
-        .json(&file)
-        .expect("the default");
-    assert_eq!(*taken, own);
-    whole(&mut editor);
+        assert_eq!(changed(&mut editor, &before), std::slice::from_ref(&file));
+        own["leash"] = leash;
+        let taken = support::files(&mut editor)
+            .json(&file)
+            .expect("the default");
+        assert_eq!(*taken, own);
+        let told = editor.messages.newest().map(|told| told.text.as_str());
+        assert_eq!(told, Some("Every creature takes the starter's leash now"));
+        whole(&mut editor);
+    }
 }
 
 #[test]

@@ -566,7 +566,7 @@ fn editor_field(ctx: &egui::Context, field: ShownField) -> EditorField {
         label: field.label,
         rect: in_sight(ctx, field.rect),
         state: match field.stands {
-            Standing::Set { .. } => EditorFieldState::Own,
+            Standing::Set { .. } | Standing::Added { .. } => EditorFieldState::Own,
             Standing::Changed { back } => EditorFieldState::Changed { back },
             Standing::Inherited { from, .. } => EditorFieldState::Inherited { from },
             Standing::TakenOff { gone } => EditorFieldState::TakenOff { gone },

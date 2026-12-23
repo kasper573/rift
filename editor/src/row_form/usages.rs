@@ -11,16 +11,38 @@ use crate::app::Editor;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
 use crate::schema;
-use crate::tabs::shown_path;
 use crate::widgets;
 
-pub(crate) fn show_usages_grouped(editor: &mut Editor, ui: &mut Ui, key: &str) {
+/// How many places name the thing or the file at `path`: what its *Used by* says.
+pub(crate) fn count(editor: &Editor, path: &str) -> usize {
+    let project = editor.project.as_ref();
+    project.map_or(0, |project| project.places_naming(path).len())
+}
+
+/// The list *Used by* opens at `opener`: the places that name the thing or the file at `path`.
+pub(crate) fn used_by(editor: &mut Editor, opener: &egui::Response, path: &str) {
+    egui::Popup::from_toggle_button_response(opener)
+        .width(WIDTH)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show(|ui| {
+            ui.set_width(WIDTH);
+            places(editor, ui, path);
+        });
+}
+
+const WIDTH: f32 = 380.0;
+const TALLEST: f32 = 420.0;
+const ROW: f32 = 26.0;
+
+/// Every place that names the thing or the file at `path`, those a thing names it at in one field
+/// together: what *Used by* opens, and what a page that shows it standing draws.
+pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) {
     let Some(project) = &editor.project else {
         return;
     };
     let mut groups: Vec<FieldUsages> = Vec::new();
     let mut total = 0;
-    for usage in project.usages.of_content(key) {
+    for usage in project.places_naming(path) {
         total += 1;
         let field = crate::rows::field_of(project, &usage.file, &usage.pointer);
         match groups
@@ -38,49 +60,72 @@ pub(crate) fn show_usages_grouped(editor: &mut Editor, ui: &mut Ui, key: &str) {
     form::section_count(ui, "Used by", total);
     if groups.is_empty() {
         form::hint(ui, "nothing names this file");
+        return;
     }
     let mut open = None;
-    for group in &groups {
-        let row = content_holding(&group.file);
-        let name = match row {
-            Some(row) => editor.name_of(row),
-            None if group.file == RULES_FILE => "The rules".to_owned(),
-            None => title_of_file(&group.file),
-        };
-        let response = controls::pressable(ui, |ui| {
-            ui.horizontal(|ui| {
-                let table = row.and_then(engine::core::content::table_of);
-                if group.field.is_empty() {
-                    widgets::table_mark(ui, table.unwrap_or_default());
-                } else {
-                    widgets::badge(ui, Badge::of_tag(&group.field, table));
+    // The rows have one height, told to the list, so it is as tall as they are from the frame
+    // it opens in: no row is measured before it is drawn.
+    egui::ScrollArea::vertical().max_height(TALLEST).show_rows(
+        ui,
+        ROW,
+        groups.len(),
+        |ui, shown| {
+            for group in &groups[shown] {
+                if place(editor, ui, group).clicked() {
+                    open = content_holding(&group.file).map(str::to_owned);
                 }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if group.count > 1 {
-                        ui.label(
-                            theme::muted(format!("× {}", group.count))
-                                .monospace()
-                                .size(12.0),
-                        );
-                    }
-                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                        ui.label(face::body(name));
-                        if !group.field.is_empty() {
-                            let field = face::small_faint(schema::title(&group.field));
-                            ui.add(egui::Label::new(field).truncate());
-                        }
-                    });
-                });
-            })
-        })
-        .response;
-        if response.clicked() {
-            open = row.map(str::to_owned);
-        }
-    }
+            }
+        },
+    );
     if let Some(path) = open {
         editor.open_path(&path);
     }
+}
+
+fn place(editor: &mut Editor, ui: &mut Ui, group: &FieldUsages) -> egui::Response {
+    let row = content_holding(&group.file);
+    let name = match row {
+        Some(row) => editor.name_of(row),
+        None if group.file == RULES_FILE => "The rules".to_owned(),
+        None => title_of_file(&group.file),
+    };
+    let field = schema::title(&group.field);
+    let size = egui::vec2(ui.available_width(), ROW);
+    let response = controls::pressable(ui, |ui| {
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            let table = row.and_then(engine::core::content::table_of);
+            if group.field.is_empty() {
+                widgets::table_mark(ui, table.unwrap_or_default());
+            } else {
+                widgets::badge(ui, Badge::of_tag(&group.field, table));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if group.count > 1 {
+                    ui.label(
+                        theme::muted(format!("× {}", group.count))
+                            .monospace()
+                            .size(12.0),
+                    );
+                }
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.label(face::body(&name));
+                    if !group.field.is_empty() {
+                        let field = face::small_faint(&field);
+                        ui.add(egui::Label::new(field).truncate());
+                    }
+                });
+            });
+        })
+    })
+    .response;
+    let said = match (group.field.is_empty(), group.count) {
+        (true, 1) => name,
+        (true, count) => format!("{name} × {count}"),
+        (false, 1) => format!("{name} · {field}"),
+        (false, count) => format!("{name} · {field} × {count}"),
+    };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &said));
+    response
 }
 
 pub(crate) fn show_asset(editor: &mut Editor, ui: &mut Ui, path: &str) {
@@ -134,41 +179,8 @@ fn show_note(editor: &Editor, ui: &mut Ui, path: &str) {
     ui.add(egui::Label::new(face::mono(text).color(theme::TEXT)).wrap());
 }
 
-pub(crate) fn show_asset_usages(editor: &mut Editor, ui: &mut Ui, path: &str) {
-    let usages: Vec<(String, String)> = editor
-        .project
-        .as_ref()
-        .map(|project| {
-            project
-                .usages
-                .of_media(path)
-                .iter()
-                .map(|u| (u.file.clone(), u.pointer.clone()))
-                .collect()
-        })
-        .unwrap_or_default();
-    form::section_count(ui, "Used by", usages.len());
-    if usages.is_empty() {
-        form::hint(ui, "nothing names this file");
-    }
-    let mut open = None;
-    for (file, pointer) in &usages {
-        ui.horizontal(|ui| {
-            if ui.link(face::mono(shown_path(file))).clicked() {
-                open = Some(file.clone());
-            }
-            ui.label(theme::muted(pointer).monospace().size(12.0));
-        });
-    }
-    if let Some(file) = open
-        && let Some(path) = content_holding(&file)
-    {
-        editor.open_path(path);
-    }
-}
-
-/// The usages one file makes of a row from the same field.
-pub struct FieldUsages {
+/// The places in one file that name a thing from the same field.
+struct FieldUsages {
     file: String,
     field: String,
     count: usize,

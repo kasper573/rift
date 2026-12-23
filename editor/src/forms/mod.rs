@@ -31,6 +31,7 @@ use ui::fold::FoldCard;
 use ui::{controls, face, form, input, menu, sheet, theme};
 
 pub use self::holes::{FieldHole, FormHoles, HoleRequest};
+use self::lists::AskedFirst;
 pub(crate) use self::lists::entry_of;
 pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at, shared_rows};
 pub(crate) use self::standing::{
@@ -40,11 +41,10 @@ pub(crate) use self::starts::StartsFrom;
 pub use self::values::metres;
 pub(crate) use self::values::text_of;
 use crate::landing::{PageLanding, PagePlace};
-use crate::picker::LastUsed;
+use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
 use crate::schema::{self, KeptValues, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
-use crate::tabs::file_title;
 use crate::thumbs;
 use crate::usages::ContentUsages;
 use crate::views::script::nodes::NodeCatalogue;
@@ -324,6 +324,15 @@ pub struct FormState {
     /// The lists of the default file whose page is in front that the line told the reach of.
     pub(crate) lists_told: HashSet<String>,
     added: Option<takers::AddedRow>,
+    /// The adder the change in hand was made at: the pointer it changed, and that of the object
+    /// or the list the adder adds to.
+    adding: Option<(String, String)>,
+    /// Why what an adder was last asked for couldn't be added, by the pointer of the object or
+    /// the list it was to be added to: told beside the adder there.
+    add_refused: Option<(String, String)>,
+    /// The step the form last made at an adder: where it is told why, should the game take the
+    /// step back.
+    added_last: Option<AddedLast>,
     /// Whether the page in front is asked to open what its thing can be based on.
     pub(crate) base_asked: bool,
     /// The things used last in each kind's picker, the latest first.
@@ -331,6 +340,15 @@ pub struct FormState {
     laid: Option<OfFiles<String, Option<Arc<LaidFields>>>>,
     starts: Option<OfFiles<String, Option<Arc<StartsFrom>>>>,
     several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,
+}
+
+/// A step made at an adder, which the game has yet to load with.
+struct AddedLast {
+    label: String,
+    /// The pointer of the object or the list it added to.
+    adder: String,
+    /// The list of a default file whose reach the line told with the step.
+    reach_told: Option<String>,
 }
 
 /// What was worked out of the thing or the things `of` while the files stood as at `revision`.
@@ -373,6 +391,8 @@ impl FormState {
         self.typed.clear();
         self.lists_told.clear();
         self.added = None;
+        self.add_refused = None;
+        self.added_last = None;
     }
 
     /// Forgets what was wrong with the form as a whole, once an edit went through: a box that holds
@@ -380,6 +400,50 @@ impl FormState {
     pub fn went_through(&mut self) {
         let typed = &self.typed;
         self.errors.retain(|pointer, _| typed.contains_key(pointer));
+        self.add_refused = None;
+        self.added_last = None;
+    }
+
+    /// Keeps that the change in hand, at `changed`, is made at the adder of the object or the
+    /// list at `adder`.
+    pub(crate) fn adding_at(&mut self, changed: &str, adder: &str) {
+        self.adding = Some((changed.to_owned(), adder.to_owned()));
+    }
+
+    /// The object or the list whose adder the change at `changed` was made at, where it was made
+    /// at one; no change is in hand after.
+    pub(crate) fn take_adder(&mut self, changed: &str) -> Option<String> {
+        let (at, adder) = self.adding.take()?;
+        (at == changed).then_some(adder)
+    }
+
+    /// Keeps why nothing could be added to the object or the list at `pointer`, for its adder to
+    /// tell.
+    pub(crate) fn refuse_add(&mut self, pointer: &str, reason: String) {
+        self.add_refused = Some((pointer.to_owned(), reason));
+    }
+
+    /// Keeps that the step called `label` was made at the adder of the object or the list at
+    /// `pointer`, and the list of a default file whose reach was told with it, when one was.
+    pub(crate) fn added_at(&mut self, label: String, pointer: &str, reach_told: Option<String>) {
+        self.added_last = Some(AddedLast {
+            label,
+            adder: pointer.to_owned(),
+            reach_told,
+        });
+    }
+
+    /// Has the adder that made the step called `label` tell `reason`, why the game took the step
+    /// back: whether an adder of the page in front made it.
+    pub(crate) fn refuse_added(&mut self, label: &str, reason: &str) -> bool {
+        let Some(added) = self.added_last.take().filter(|added| added.label == label) else {
+            return false;
+        };
+        if let Some(list) = &added.reach_told {
+            self.lists_told.remove(list);
+        }
+        self.add_refused = Some((added.adder, reason.to_owned()));
+        true
     }
 
     /// Keeps `text` in the box at `path`, which can't be for `reason`.
@@ -477,6 +541,10 @@ pub enum FormAction {
         from: String,
         to: String,
     },
+    /// Has the default file the form is of state at `pointer` what the starter's states there.
+    TakeStarters {
+        pointer: String,
+    },
 }
 
 #[derive(Default)]
@@ -491,9 +559,9 @@ impl FormChange {
         self.0.is_some()
     }
 
-    /// The history step the change makes to the file `key`: the field it changed, by name, and
-    /// an entry of a list by its place counted from one ("layers #2 › duration").
-    pub fn label(&self, key: &str) -> Option<String> {
+    /// The history step the change makes to the thing called `name`: the field it changed, by
+    /// name, and an entry of a list by its place counted from one ("layers #2 › duration").
+    pub fn label(&self, name: &str) -> Option<String> {
         let mut field = String::new();
         for segment in self.0.as_deref()?.split('/').filter(|s| !s.is_empty()) {
             match segment.parse::<usize>() {
@@ -503,8 +571,8 @@ impl FormChange {
             }
         }
         Some(match field.as_str() {
-            "" => format!("Edit {}", file_title(key)),
-            field => format!("Edit {field} of {}", file_title(key)),
+            "" => format!("Edit {name}"),
+            field => format!("Edit {field} of {name}"),
         })
     }
 }
@@ -569,14 +637,14 @@ pub(crate) fn object_without(
     if !absent.is_empty() {
         let mut picked = None;
         let button = ui::list_row::adder(ui, true, "Add");
+        add_refused(ui, cx, &button, path);
         egui::Popup::from_toggle_button_response(&button)
             .id(ui.id().with(path).with("add"))
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .width(ADDS_WIDTH)
             .show(|ui| picked = adds(ui, &absent, &[]));
-        if let Some(Added::Part(index)) = picked {
-            changed |= add_part(cx, &absent[index], value);
-        }
+        let part = picked.and_then(Added::part);
+        changed |= add_part(ui, cx, &button, &absent, part, value);
     }
     changed
 }
@@ -588,6 +656,8 @@ pub(crate) struct AbsentPart {
     about: Option<String>,
     fresh: Value,
     path: String,
+    /// What its first entry is asked for before the part lands, where it is a list that asks.
+    asks: Option<AskedFirst>,
 }
 
 /// The rows and cards of `value` as `object_without` draws them: what it could have besides.
@@ -735,9 +805,11 @@ impl Holding {
 fn absent_part(cx: &FormCx, field: FieldOf, holding: Holding, path: String) -> AbsentPart {
     let held = schema::non_null(cx.root, field.schema);
     let start = SchemaMark::Start.on(field.schema);
+    let mut asks = None;
     let fresh = match schema::kind(cx.root, held) {
         _ if let Some(start) = start => start.clone(),
         SchemaKind::Array(items) if holding == Holding::List => {
+            asks = lists::asked_first(cx, items);
             Value::Array(vec![lists::fresh_item(cx, items, &[], &path)])
         }
         SchemaKind::Map(_) => Value::Object(Map::new()),
@@ -749,20 +821,76 @@ fn absent_part(cx: &FormCx, field: FieldOf, holding: Holding, path: String) -> A
         about: about(cx.root, field.schema).map(str::to_owned),
         fresh,
         path,
+        asks,
     }
 }
 
-/// Gives `value` the part `absent`, with only what the part can't be without.
-pub(crate) fn add_part(cx: &mut FormCx, absent: &AbsentPart, value: &mut Value) -> FormChange {
+impl AbsentPart {
+    /// Where the first entry of the part lands, when it is a list.
+    fn first_entry(&self) -> String {
+        format!("{}/0", self.path)
+    }
+}
+
+/// Gives `value` the one of `parts` that was `picked` in the list `opener` opens, with only what
+/// the part can't be without: at once, or, where its first entry is asked which thing it is of,
+/// once one is picked in the list that opens there for it.
+pub(crate) fn add_part(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    opener: &egui::Response,
+    parts: &[AbsentPart],
+    picked: Option<usize>,
+    value: &mut Value,
+) -> FormChange {
+    let mut changed = FormChange::default();
+    for (index, part) in parts.iter().enumerate() {
+        let picked = picked == Some(index);
+        let Some(asks) = &part.asks else {
+            if picked {
+                changed |= put_part(cx, part, part.fresh.clone(), value);
+            }
+            continue;
+        };
+        let first = part.first_entry();
+        let answer = picker::asked_at(ui, cx, opener, &asks.table, &first, picked);
+        if let Some((key, entries)) = answer.zip(part.fresh.as_array()) {
+            let entries = entries.iter().cloned();
+            let whole = entries.map(|entry| asks.answered(entry, key.clone()));
+            changed |= put_part(cx, part, Value::Array(whole.collect()), value);
+        }
+    }
+    changed
+}
+
+/// Says beside `adder`, the adder of the object or the list at `path`, why what it was last asked
+/// for couldn't be added: until something else is done there, or the adder is pressed again.
+pub(crate) fn add_refused(ui: &mut Ui, cx: &mut FormCx, adder: &egui::Response, path: &str) {
+    if adder.clicked() {
+        cx.state.add_refused = None;
+    }
+    if let Some((of, reason)) = &cx.state.add_refused
+        && of == path
+    {
+        ui.colored_label(theme::DANGER, reason);
+    }
+}
+
+fn put_part(cx: &mut FormCx, absent: &AbsentPart, fresh: Value, value: &mut Value) -> FormChange {
     let Some(fields) = value.as_object_mut() else {
         return FormChange::default();
     };
+    let around = absent
+        .path
+        .rsplit_once('/')
+        .map_or("", |(around, _)| around);
+    cx.state.adding_at(&absent.path, around);
     let folds = cx.folds_at(&absent.path);
     cx.state.folded.remove(&folds);
-    if absent.fresh.as_object().is_some_and(Map::is_empty) {
+    if fresh.as_object().is_some_and(Map::is_empty) {
         cx.state.unfolded.insert(folds);
     }
-    fields.insert(absent.name.clone(), absent.fresh.clone());
+    fields.insert(absent.name.clone(), fresh);
     cx.come_to(&absent.path);
     FormChange::at(&absent.path)
 }
@@ -780,6 +908,16 @@ pub(crate) struct AddedKind {
 pub(crate) enum Added {
     Part(usize),
     Kind(usize),
+}
+
+impl Added {
+    /// Which of the parts offered it is, when it is one.
+    pub(crate) fn part(self) -> Option<usize> {
+        match self {
+            Added::Part(index) => Some(index),
+            Added::Kind(_) => None,
+        }
+    }
 }
 
 pub(crate) const ADDS_WIDTH: f32 = 320.0;
@@ -1211,14 +1349,19 @@ pub(crate) fn settled(
     };
     cx.state.accept(path);
     match act {
-        FieldAct::BackToInherited | FieldAct::TakeOffered
+        FieldAct::BackToInherited
             if let Some(starters) =
                 (cx.starts.as_ref()).and_then(|starts| starts.starters(path)) =>
         {
             object.insert(name.to_owned(), starters.clone());
             FormChange::at(path)
         }
-        FieldAct::TakeOffered => FormChange::default(),
+        FieldAct::TakeOffered => {
+            cx.actions.push(FormAction::TakeStarters {
+                pointer: path.to_owned(),
+            });
+            FormChange::default()
+        }
         FieldAct::AddToAll => {
             cx.add_to_all(path);
             FormChange::at(path)

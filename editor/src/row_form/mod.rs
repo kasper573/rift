@@ -38,6 +38,7 @@ pub use self::rows::show_rows_tab;
 use self::scripts::{module_lines, speaker_of};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::{Clipboard, ModuleClip};
+use crate::findings;
 use crate::forms::{self, Added, FormAction, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use crate::modal::{ConfirmAction, ConfirmDialog, ModalDialog, TextComparison};
@@ -354,20 +355,17 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             shown::thing(ui.ctx(), |thing| {
                 thing.add = Some(button.rect).filter(|rect| ui.clip_rect().intersects(*rect));
             });
+            forms::add_refused(ui, &mut cx, &button, "");
             let mut picked = None;
             egui::Popup::from_toggle_button_response(&button)
                 .id(ui.id().with("add"))
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .width(forms::ADDS_WIDTH)
                 .show(|ui| picked = forms::adds(ui, &absent, &kinds));
-            match (picked, &mut held) {
-                (Some(Added::Part(index)), _) => {
-                    changed |= forms::add_part(&mut cx, &absent[index], &mut value);
-                }
-                (Some(Added::Kind(index)), Some((does, Ok(held)))) => {
-                    modules_changed |= modules::add(&mut cx, *does, table, held, index);
-                }
-                _ => {}
+            let part = picked.and_then(Added::part);
+            changed |= forms::add_part(ui, &mut cx, &button, &absent, part, &mut value);
+            if let (Some(Added::Kind(index)), Some((does, Ok(held)))) = (picked, &mut held) {
+                modules_changed |= modules::add(&mut cx, *does, table, held, index);
             }
         });
     }
@@ -402,7 +400,8 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     }
     if let Some(write) = typed {
         write(editor);
-    } else if let Some(label) = changed.label(key) {
+    } else if changed.is_some() {
+        let label = changed.label(&editor.name_of(key)).unwrap_or_default();
         write_changed(
             editor,
             (table, key),
@@ -437,34 +436,39 @@ fn write_changed(
     let Some(pointer) = &changed.0 else {
         return;
     };
+    let adder = editor.form.take_adder(pointer);
+    let held = value.pointer(pointer);
     match editor.try_apply(edit) {
-        Ok(()) if default => tell_reached(editor, key, pointer, &value),
-        Ok(()) => {}
-        Err(reason) => match value.pointer(pointer).and_then(in_a_box) {
-            Some(text) => editor.form.refuse(pointer, text, reason),
-            None => editor.warn(format!("{label}: refused · {reason}")),
+        Ok(()) => {
+            let reach_told = default
+                .then(|| tell_reached(editor, key, pointer, &value))
+                .flatten();
+            if let Some(adder) = adder {
+                editor.form.added_at(label, &adder, reach_told);
+            }
+        }
+        Err(reason) => match (held.and_then(in_a_box), adder) {
+            (Some(text), _) => editor.form.refuse(pointer, text, reason),
+            (None, Some(adder)) => editor.form.refuse_add(&adder, reason),
+            (None, None) => editor.warn(format!("{label}: refused · {reason}")),
         },
     }
 }
 
 /// Tells how many things the change at `pointer` of the default file at `key` reaches, the first
-/// time one of its lists is changed, as nothing on the page of any of them says so.
-fn tell_reached(editor: &mut Editor, key: &str, pointer: &str, value: &Value) {
+/// time one of its lists is changed, as nothing on the page of any of them says so: the list it
+/// told of, when it did.
+fn tell_reached(editor: &mut Editor, key: &str, pointer: &str, value: &Value) -> Option<String> {
     let Editor { project, form, .. } = &mut *editor;
-    let Some(starts) = project
+    let starts = project
         .as_ref()
-        .and_then(|project| form.starts(project, key))
-    else {
-        return;
-    };
+        .and_then(|project| form.starts(project, key))?;
     let ends = pointer.match_indices('/').map(|(at, _)| at).skip(1);
     let mut places = ends.chain([pointer.len()]).map(|end| &pointer[..end]);
     let list = places.find(|place| value.pointer(place).is_some_and(Value::is_array));
-    let Some((list, uses)) = list.and_then(|list| Some((list, starts.use_of(list)?))) else {
-        return;
-    };
+    let (list, uses) = list.and_then(|list| Some((list, starts.use_of(list)?)))?;
     if !form.lists_told.insert(list.to_owned()) {
-        return;
+        return None;
     }
     let field = schema::title(list.rsplit('/').next().unwrap_or_default());
     let things = words::counted(starts.things, &starts.one);
@@ -472,6 +476,7 @@ fn tell_reached(editor: &mut Editor, key: &str, pointer: &str, value: &Value) {
         "{field}: this list reaches {} of {things}, all that state none of their own",
         words::thousands(uses.taken),
     ));
+    Some(list.to_owned())
 }
 
 /// `value` as its box shows it, for one that is typed in a box.
@@ -532,10 +537,11 @@ fn apart(
     match table {
         SfxDef::TABLE => {
             let (changed, asked) = sound::fields(ui, cx, key, &mut views.sound, value);
+            let name = forms::name_of_thing(cx.project, key);
             let key = key.to_owned();
             if let Some(asked) = asked {
                 *typed = Some(Box::new(move |editor| sound::act(editor, &key, asked)));
-            } else if let Some(label) = changed.label(&key) {
+            } else if let Some(label) = changed.label(&name) {
                 let value = value.clone();
                 *typed = Some(Box::new(move |editor| {
                     let edit = ContentEdit::new(label).merging();
@@ -621,7 +627,8 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
             }
         }
         FormAction::BackToInherited { pointer } => {
-            let label = FormChange::at(&pointer).label(key).unwrap_or_default();
+            let name = editor.name_of(key);
+            let label = FormChange::at(&pointer).label(&name).unwrap_or_default();
             let without = editor
                 .reader()
                 .and_then(|reader| reader.without(key, &pointer));
@@ -638,6 +645,11 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
         }
         FormAction::RenameValue { from, to } => {
             if let Err(error) = vfx::rename_value(editor, key, &from, &to) {
+                editor.warn(error);
+            }
+        }
+        FormAction::TakeStarters { pointer } => {
+            if let Err(error) = findings::take_starters(editor, table, &[pointer]) {
                 editor.warn(error);
             }
         }

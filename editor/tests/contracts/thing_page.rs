@@ -652,3 +652,24 @@ fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
     assert_eq!(place.pointer, "/requires");
     assert!(shown.is_some(), "and in sight");
 }
+
+/// The list a thing's *Used by* opens is as tall as its rows, while the window has room for them.
+#[test]
+fn the_places_a_thing_is_used_by_all_show_at_once_while_there_is_room() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let plank = path("prop", "plank");
+    let game = support::game().prop("plank", json!([]));
+    let game = (1..=6).fold(game, |game, n| {
+        let cap = json!({ "name": format!("Cap {n}"), "category": "material", "look": plank });
+        game.item(&format!("cap_{n}"), cap)
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "prop", "plank");
+
+    page.click_on(&mut editor, "Used by 6");
+
+    for n in 1..=6 {
+        let cap = format!("Cap {n}");
+        assert!(page.drawn.seen(&cap).is_some(), "{cap}: {:?}", page.drawn);
+    }
+}

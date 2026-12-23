@@ -202,31 +202,11 @@ fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
     let Some(project) = &editor.project else {
         return;
     };
-    let index = project.files.index();
-    let is_content = index.is_content(file);
-    let menu = ThingMenu::of(&index, file);
-    let uses = if is_content {
-        project.usages.of_content(file).len()
-    } else {
-        project.usages.of_media(file).len()
-    };
+    let menu = ThingMenu::of(&project.files.index(), file);
+    let uses = row_form::usages::count(editor, file);
     let keyed = page_in_front(editor).is_some_and(|page| page.takes_keys());
     let used = controls::button(ui, format!("Used by {}", words::thousands(uses)));
-    egui::Popup::from_toggle_button_response(&used)
-        .width(USES_WIDTH)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(420.0)
-                .show(ui, |ui| {
-                    ui.set_width(USES_WIDTH);
-                    if is_content {
-                        row_form::usages::show_usages_grouped(editor, ui, file);
-                    } else {
-                        row_form::usages::show_asset_usages(editor, ui, file);
-                    }
-                });
-        });
+    row_form::usages::used_by(editor, &used, file);
     let more = controls::tool(ui, Mark::More, "What can be done to it", true);
     let mut picked = None;
     egui::Popup::menu(&more).show(|ui| picked = menu.show(ui, MenuOn::Page { keyed }));
@@ -234,8 +214,6 @@ fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
         thing_menu::act(editor, file, action);
     }
 }
-
-const USES_WIDTH: f32 = 380.0;
 
 /// Whether the page tells its keys or where the pointer is at its foot.
 fn speaks_at_foot(page: &EditorPage) -> bool {

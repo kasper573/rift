@@ -148,10 +148,11 @@ fn each_kind_is_renamed_copied_based_on_another_and_deleted_with_all_that_names_
         let after = bytes_of(&mut editor);
         assert_eq!(naming(&after, &moved), named, "{table}: all follow it");
         assert_eq!(naming(&after, &key), [] as [String; 0], "{table}");
+        support::written_as_the_game_writes_it(&mut editor, &format!("{table} renamed"));
         undone(&mut editor, table);
 
         let copy = rows::duplicate(&mut editor, &key).expect("a copy");
-        support::settled(&mut editor);
+        support::written_as_the_game_writes_it(&mut editor, &format!("{table} copied"));
         let after = bytes_of(&mut editor);
         let copied = after.keys().filter(|file| file.starts_with(&copy)).count();
         assert_eq!(copied, own, "{table}: every file of it");
@@ -169,6 +170,7 @@ fn each_kind_is_renamed_copied_based_on_another_and_deleted_with_all_that_names_
         page.click(&mut editor, row.expect("the other").rect.center());
         assert_eq!(page.file(&mut editor)["based_on"], json!(other), "{table}");
         assert_eq!(laid(&editor, &key), was, "{table}: no value changes");
+        support::written_as_the_game_writes_it(&mut editor, &format!("{table} based on another"));
         undone(&mut editor, table);
 
         let told = support::delete(&mut editor, vec![key.clone()]).text;

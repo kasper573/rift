@@ -13,6 +13,7 @@ use super::standing::{FieldOf, Standing, says_nothing, worded};
 use crate::findings;
 use crate::lists::one_of_kind;
 use crate::project::Project;
+use crate::schema;
 use crate::templates;
 
 pub(crate) struct StartsFrom {
@@ -111,7 +112,16 @@ impl StartsFrom {
                     },
                 }
             }
-            (Some(_), _) => Standing::Set { off },
+            // What the starter's states too is what the kind needs: it is changed, never taken
+            // off. The cross stands on what was added besides, and says whom it reaches.
+            (Some(_), None) if off => Standing::Added {
+                off: format!(
+                    "Take {} off every {}",
+                    schema::title(field.name).to_lowercase(),
+                    self.one
+                ),
+            },
+            (Some(_), _) => Standing::Set { off: false },
         }
     }
 

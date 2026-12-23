@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-use engine::core::content::{FolderReader, LoadPurpose, LoadReport, load, version};
+use engine::core::content::{FolderReader, LoadPurpose, LoadReport, load, load_making, version};
+use engine::core::script::ScriptDef;
 use engine::systems::area::AreaDef;
 use engine::systems::npc::NpcDef;
+use engine::systems::quest::QuestDef;
 use serde_json::{Value, json};
 use testkit::{Game, Map, path, png};
 
@@ -161,6 +163,75 @@ fn a_game_that_lacks_a_value_is_not_played() {
         assert_eq!(report.errors.len(), 1, "{report}");
         assert_eq!(report.errors[0].file, "orc.npc.json");
         assert!(report.to_string().contains("orc has no look"), "{report}");
+    }
+}
+
+/// Whoever makes a game works on it while a line of a list still lacks its value: the thing is
+/// read without the line, so what names the thing is read as it stands, and what is lacking is
+/// told all the same. So it is too once the game has loaded with the line whole, and what the
+/// line named is gone since.
+#[test]
+fn a_thing_whose_line_lacks_a_value_is_read_without_the_line_while_the_game_is_made() {
+    let hunted = |bear: Option<Value>| {
+        let asks = json!({
+            "met": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "ask" },
+            "ask": { "type": "accept_quest", "quest": path("quest", "hunt") },
+        });
+        let runs = json!([{ "type": "script", "script": path("script", "asks") }]);
+        let mut second = json!({ "type": "defeat", "count": 1 });
+        let game = match bear {
+            Some(bear) => {
+                second["npc"] = bear;
+                game().npc("bear", 5.0, json!([]))
+            }
+            None => game(),
+        };
+        game.npc("wolf", 5.0, json!([]))
+            .script("asks", "npc", asks)
+            .npc("warden", 5.0, runs)
+            .quest(
+                "hunt",
+                json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [
+                    { "type": "defeat", "npc": path("npc", "wolf"), "count": 2 },
+                    second,
+                    { "type": "hand_over", "text": "Done." },
+                ] }),
+            )
+    };
+    let made = |game: &Game, earlier| {
+        load_making(
+            game.registry(),
+            Arc::new(game.folder()),
+            version::build(),
+            "the game did not load",
+            LoadPurpose::Check,
+            earlier,
+            |_| None,
+        )
+        .unwrap_or_else(|report| panic!("{report}"))
+    };
+    let whole = made(&hunted(Some(json!(path("npc", "bear")))), None);
+    assert!(whole.gaps().is_empty());
+
+    for (case, earlier) in [("never whole", None), ("whole before", Some(whole))] {
+        let made = made(&hunted(None), earlier);
+
+        let lacking: Vec<(&str, &str)> = made
+            .gaps()
+            .iter()
+            .map(|gap| (gap.file.as_str(), gap.at.pointer()))
+            .collect();
+        assert_eq!(lacking, [("hunt.quest.json", "/modules/1/npc")], "{case}");
+        let hunt = made
+            .by_path::<QuestDef>(&path("quest", "hunt"))
+            .expect("the quest is read");
+        assert_eq!(hunt.get(&made).modules.len(), 2, "{case}: less the line");
+        let asks = made.by_path::<ScriptDef>(&path("script", "asks"));
+        assert!(asks.is_some(), "{case}: the script that names the quest");
+        let warden = made
+            .by_path::<NpcDef>(&path("npc", "warden"))
+            .expect("the warden");
+        assert_eq!(warden.get(&made).modules.len(), 1, "{case}: who runs it");
     }
 }
 

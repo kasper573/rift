@@ -822,7 +822,7 @@ fn layer_fields(
             }
         });
     }
-    changed |= add_part(ui, cx, absent, held);
+    changed |= add_part(ui, cx, absent, held, path);
     changed
 }
 
@@ -842,11 +842,14 @@ fn with_part(held: &mut Value, name: &str, edit: impl FnOnce(&mut Value)) {
     }
 }
 
+/// The adder of the layer at `path`, for the parts it lacks: `absent`, each with the part of the
+/// layer it goes into, where that isn't the layer itself.
 fn add_part(
     ui: &mut Ui,
     cx: &mut FormCx,
     absent: Vec<(Option<&str>, AbsentPart)>,
     held: &mut Value,
+    path: &str,
 ) -> FormChange {
     let mut changed = FormChange::default();
     if absent.is_empty() {
@@ -854,18 +857,27 @@ fn add_part(
     }
     ui.add_space(4.0);
     let button = controls::marked(ui, Mark::Plus, "Add");
-    let mut picked = None;
     let (within, offered): (Vec<Option<&str>>, Vec<AbsentPart>) = absent.into_iter().unzip();
+    let around: BTreeSet<String> = within
+        .iter()
+        .map(|part| part.map_or_else(|| path.to_owned(), |part| format!("{path}/{part}")))
+        .collect();
+    for around in &around {
+        forms::add_refused(ui, cx, &button, around);
+    }
+    let mut picked = None;
     egui::Popup::from_toggle_button_response(&button)
         .id(ui.id().with("add to the layer"))
         .width(forms::ADDS_WIDTH)
         .show(|ui| picked = forms::adds(ui, &offered, &[]));
-    if let Some(Added::Part(index)) = picked {
-        let part = &offered[index];
-        match within[index] {
-            None => changed = forms::add_part(cx, part, held),
+    let picked = picked.and_then(Added::part);
+    for (index, (within, part)) in within.iter().zip(&offered).enumerate() {
+        let picked = (picked == Some(index)).then_some(0);
+        let part = std::slice::from_ref(part);
+        match within {
+            None => changed |= forms::add_part(ui, cx, &button, part, picked, held),
             Some(name) => with_part(held, name, |object| {
-                changed = forms::add_part(cx, part, object);
+                changed |= forms::add_part(ui, cx, &button, part, picked, object);
             }),
         }
     }

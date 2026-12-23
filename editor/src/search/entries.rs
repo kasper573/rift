@@ -7,8 +7,8 @@ use engine::core::content::id::LeafKind;
 use engine::core::content::locate::escape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    ContentFile, FolderReader, RULES_FILE, Reference, SETTINGS_FILE, SchemaMark, fields_file,
-    row_pointer, table_of, with_content,
+    ContentFile, FolderReader, RULES_FILE, Reference, SETTINGS_FILE, SchemaMark, Worded,
+    fields_file, row_pointer, table_of, with_content,
 };
 use engine::core::script::{Node, ScriptDef};
 use engine::systems::area::group::CHILDREN;
@@ -176,8 +176,12 @@ impl FileEntries {
                 };
                 let shape = shapes.shape_of(ty.table);
                 let mut reading = Reading::new(reader, shape, &references);
-                if let Value::Object(fields) = row {
-                    reading.fields(&at, fields);
+                // A row is found by what its type states, never by the word or the identity its
+                // list keeps it under, which no designer reads.
+                if let Ok(worded) =
+                    serde_json::from_value::<Worded<Map<String, Value>>>(row.clone())
+                {
+                    reading.fields(&at, &worded.own);
                 }
                 let mut entries = FileEntries {
                     file: RULES_FILE.to_owned(),

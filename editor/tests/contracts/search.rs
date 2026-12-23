@@ -27,7 +27,11 @@ fn village() -> Game {
         .row(
             "damage_types",
             "oven",
-            json!({ "name": "Embers", "icon": "icons/oven.png" }),
+            json!({
+                "name": "Embers",
+                "icon": "icons/oven.png",
+                "id": "kiln/embers.damage_type.json",
+            }),
         )
         .asset("icons/oven.png", png(32, 32))
         .script(
@@ -112,6 +116,15 @@ fn a_thing_is_found_by_its_name_its_file_and_its_kind_the_start_of_a_word_first(
         things.retain(|thing| thing.kind.as_deref() != Some("picture"));
         assert_eq!(names(&things), found, "{typed}");
     }
+    let by_identity = search::answers(&mut editor, "kiln");
+    let found: Vec<&str> = by_identity
+        .iter()
+        .flat_map(|group| names(&group.answers))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "no designer reads where a row was made: {found:?}"
+    );
 }
 
 #[test]

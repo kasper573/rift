@@ -17,6 +17,7 @@ use super::{FormChange, FormCx, Holding, choices, error_line, several, value, va
 use crate::body_names::{self, NameChoice, NameKind};
 use crate::condition;
 use crate::keymap::EditorKey;
+use crate::picker;
 use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownList, ShownListRow};
 use crate::views::vfx;
@@ -191,12 +192,22 @@ pub(super) fn items(
             },
         );
     }
-    if adder.clicked() {
-        held.push(fresh_item(cx, item_of, held, path));
+    super::add_refused(ui, cx, &adder, path);
+    let added = format!("{path}/{}", held.len());
+    let fresh = match asked_first(cx, item_of) {
+        Some(asked) => {
+            let ask = adder.clicked();
+            let picked = picker::asked_at(ui, cx, &adder, &asked.table, &added, ask);
+            picked.map(|key| asked.answered(fresh_item(cx, item_of, held, path), key))
+        }
+        None => adder.clicked().then(|| fresh_item(cx, item_of, held, path)),
+    };
+    if let Some(fresh) = fresh {
+        held.push(fresh);
         list_row::mark(ui, id, Some(held.len() - 1));
-        let added = format!("{path}/{}", held.len() - 1);
         cx.come_to(&added);
         cx.row_added(added);
+        cx.state.adding_at(path, path);
         changed = FormChange::at(path);
     }
     if let Some(edit) = edit {
@@ -216,6 +227,7 @@ pub(super) fn items(
             Some(index) => list_row::focus(ui, id, index),
             None => list_row::mark(ui, id, None),
         }
+        cx.state.adding_at(path, path);
         changed = FormChange::at(path);
     }
     changed
@@ -698,6 +710,52 @@ fn unlisted(cx: &FormCx, item: &Value, held: &[Value], path: &str) -> Option<Opt
 fn names(cx: &FormCx, kind: NameKind, path: &str) -> Option<Vec<NameChoice>> {
     let row = cx.row_table.as_deref().zip(cx.row_key.as_deref());
     body_names::choices(cx.content.as_ref()?, kind, row, path)
+}
+
+/// Which thing a new entry of a list is of, asked before the entry lands.
+pub(super) struct AskedFirst {
+    /// The field of the entry that names the thing: none where the entry is the name itself.
+    field: Option<String>,
+    pub table: String,
+}
+
+impl AskedFirst {
+    /// The entry `fresh` as one of the thing at `key`.
+    pub fn answered(&self, mut fresh: Value, key: String) -> Value {
+        let Some(field) = &self.field else {
+            return Value::String(key);
+        };
+        if let Some(fields) = fresh.as_object_mut() {
+            fields.insert(field.clone(), Value::String(key));
+        }
+        fresh
+    }
+}
+
+/// What a new entry of a list of `item_of` is asked for before it lands: which thing it is of,
+/// on the page of what every thing of a kind starts from, where no row can wait for it as one of
+/// a thing does, and the nearest thing is no better a guess for a whole kind than any other.
+/// Nothing where an entry names no thing.
+pub(super) fn asked_first(cx: &FormCx, item_of: &Value) -> Option<AskedFirst> {
+    cx.starts.as_ref()?;
+    let item = schema::resolve(cx.root, item_of);
+    if let Some(table) = schema::table_of(item) {
+        return Some(AskedFirst {
+            field: None,
+            table: table.to_owned(),
+        });
+    }
+    let needed = schema::required(item);
+    let mut named = schema::properties(item)
+        .into_iter()
+        .filter_map(|(name, field)| {
+            let table = schema::table_of(schema::non_null(cx.root, field))?;
+            needed.contains(&name.as_str()).then(|| AskedFirst {
+                field: Some(name.clone()),
+                table: table.to_owned(),
+            })
+        });
+    named.next()
 }
 
 /// A new entry of the list at `path`, valid as it lands and told from the others.

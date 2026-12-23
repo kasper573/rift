@@ -250,7 +250,7 @@ impl Editor {
 
     /// Takes off every message that offers nothing to do any more, as the undo of a step another
     /// came after.
-    fn drop_answered_messages(&mut self) {
+    pub(crate) fn drop_answered_messages(&mut self) {
         let told = std::mem::take(&mut self.messages.told);
         self.messages.told = told
             .into_iter()

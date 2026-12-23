@@ -114,17 +114,21 @@ pub(crate) fn is_shown(table: &str) -> bool {
 /// The row as the game shows it, beside its form: the actor, item or quest card it stands for, a
 /// status effect on an actor, a skill cast over and over.
 pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    // The game in hand knows a thing just renamed or moved by the path it had when it loaded:
+    // what is drawn from it stays drawn while the load after the move is on its way.
+    let project = editor.project.as_ref();
+    let loaded = project.map_or_else(|| key.to_owned(), |project| project.loaded_as(key));
     match table {
-        StatusEffectDef::TABLE => return show_status(editor, ui, key),
-        SkillDef::TABLE => return show_skill(editor, ui, key),
-        SfxDef::TABLE => return super::usages::show_usages_grouped(editor, ui, key),
-        LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key),
-        TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key),
+        StatusEffectDef::TABLE => return show_status(editor, ui, &loaded),
+        SkillDef::TABLE => return show_skill(editor, ui, &loaded),
+        SfxDef::TABLE => return super::usages::places(editor, ui, key),
+        LiquidDef::TABLE => return grounds::show_liquid(editor, ui, &loaded),
+        TerrainDef::TABLE => return grounds::show_terrain(editor, ui, &loaded),
         MaterialDef::TABLE
         | WallDef::TABLE
         | FloorDef::TABLE
         | WayDef::TABLE
-        | BuildingDef::TABLE => return built::show(editor, ui, table, key),
+        | BuildingDef::TABLE => return built::show(editor, ui, table, &loaded),
         _ => {}
     }
     let now = ui.input(|i| i.time);
@@ -133,7 +137,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         action: state.action,
         playing: state.playing,
     };
-    draw_preview(editor, ui, table, key, &pose);
+    draw_preview(editor, ui, table, (key, &loaded), &pose);
     if table == QuestDef::TABLE {
         quest_parties_sections(editor, ui, key);
     }
@@ -234,7 +238,14 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
     reads::skill(ui, &content, skill);
 }
 
-fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: &Pose) {
+/// Draws the thing at `key`, which the game in hand knows as `loaded`.
+fn draw_preview(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    table: &str,
+    (key, loaded): (&str, &str),
+    pose: &Pose,
+) {
     let ctx = ui.ctx().clone();
     let Some(content) = editor.loaded() else {
         return;
@@ -249,17 +260,17 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
             files: &project.as_ref().expect("a project").files,
             thumbnails,
         };
-        let Some(quest) = content.by_path::<QuestDef>(key) else {
+        let Some(quest) = content.by_path::<QuestDef>(loaded) else {
             return;
         };
         let material = quest::card::style_of(&content, quest).material;
         styles::on_stage(staged, ui, &material, |ui| {
-            quest_card(ui, &mut images, &content, key);
+            quest_card(ui, &mut images, &content, loaded);
         });
         return;
     }
     let show_equipment = editor.views.preview.show_equipment;
-    let Some(dressed) = dressed(&content, table, key, show_equipment) else {
+    let Some(dressed) = dressed(&content, table, loaded, show_equipment) else {
         ui.label(theme::muted("the preview stands once the row loads"));
         return;
     };

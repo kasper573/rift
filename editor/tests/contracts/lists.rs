@@ -240,6 +240,21 @@ fn a_group_counts_what_the_filter_leaves_in_it_and_a_moved_thing_is_shown_in_its
         Some(format!("{yard}/{orc}"))
     );
 
+    let renamed = rows::rename(&mut editor, &format!("{yard}/{orc}"), "Great Ogre");
+    let renamed = renamed.expect("renamed");
+    let drawn = (0..10)
+        .map(|_| window.frame(&mut editor, Vec::new()))
+        .last()
+        .expect("a frame");
+    assert!(
+        drawn.leftmost("Great Ogre").x < LIST_ENDS,
+        "so it is once renamed, by its new name before the game has loaded again"
+    );
+    let list = lists::list_of_kind("npc").expect("a list");
+    assert_eq!(editor.lists.marked(list), [renamed], "with the mark on it");
+    support::settled(&mut editor);
+    let name = "Great Ogre".to_owned();
+
     let count = |editor: &mut Editor| {
         let shown = lists::listed(editor, "");
         let group = shown.into_iter().find(|(path, _)| *path == yard);

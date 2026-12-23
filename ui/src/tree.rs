@@ -585,12 +585,16 @@ fn pressed(
 ) {
     let list = places.list;
     let modifiers = ui.input(|input| input.modifiers);
+    let pressed = response.clicked()
+        || response.secondary_clicked()
+        || response.middle_clicked()
+        || response.drag_started();
+    if pressed {
+        ui.memory_mut(|memory| memory.request_focus(id));
+    }
     if response.middle_clicked() && !line.folder {
         out.apart = vec![line.id.clone()];
         return;
-    }
-    if response.clicked() || response.secondary_clicked() || response.drag_started() {
-        ui.memory_mut(|memory| memory.request_focus(id));
     }
     if response.double_clicked() {
         out.activated = state.selected.clone();

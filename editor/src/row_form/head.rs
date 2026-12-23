@@ -24,7 +24,6 @@ use crate::views::area::{catalogue, kinds};
 use crate::{lists, naming, schema};
 
 const PICTURE: f32 = 58.0;
-const LISTS_WIDTH: f32 = 380.0;
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     shown::thing(ui.ctx(), |thing| {
@@ -182,25 +181,12 @@ fn menu_of(editor: &mut Editor, ui: &mut Ui, page: &EditorPage, key: &str) {
 }
 
 fn used_by(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let Some(project) = &editor.project else {
-        return;
-    };
-    let text = match project.usages.of_content(key).len() {
+    let text = match usages::count(editor, key) {
         0 => "Used by nothing yet".to_owned(),
         uses => format!("Used by {}", words::thousands(uses)),
     };
     let used = chip::picker(ui, text, theme::INPUT, theme::MUTED);
-    egui::Popup::from_toggle_button_response(&used)
-        .width(LISTS_WIDTH)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            egui::ScrollArea::vertical()
-                .max_height(420.0)
-                .show(ui, |ui| {
-                    ui.set_width(LISTS_WIDTH);
-                    usages::show_usages_grouped(editor, ui, key);
-                });
-        });
+    usages::used_by(editor, &used, key);
 }
 
 /// The button that opens the area worked in last with the thing in hand, for a kind an area is

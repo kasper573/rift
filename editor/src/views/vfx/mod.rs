@@ -33,7 +33,6 @@ use self::preview::{Previewed, preview};
 use crate::app::Editor;
 use crate::project::ContentEdit;
 use crate::row_form;
-use crate::tabs::file_title;
 use crate::widgets;
 
 const HEADING_HEIGHT: f32 = 24.0;
@@ -77,7 +76,7 @@ pub(crate) fn show_vfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
         crate::shell::preview_heading(ui);
         show_played(editor, ui, key);
         ui.add_space(6.0);
-        crate::row_form::usages::show_usages_grouped(editor, ui, key);
+        crate::row_form::usages::places(editor, ui, key);
     });
 }
 
@@ -236,8 +235,9 @@ fn code_pane(
     }
     if response.changed() || put.is_some() {
         let text = format!("{above}{code}");
-        let mut edit = ContentEdit::new(format!("Edit the code of {}", file_title(key))).merging();
-        edit.write(file.to_owned(), Arc::from(text.as_bytes()));
+        let label = format!("Edit the code of {}", editor.name_of(key));
+        let mut edit = ContentEdit::new(label).merging();
+        edit.write_as_is(file.to_owned(), Arc::from(text.as_bytes()));
         editor.apply(edit);
     }
     let status = match &verdict {

@@ -750,18 +750,22 @@ impl Editor {
 
     pub fn undo(&mut self) {
         self.revisit(Travel {
-            may: |project| project.history.applied() > 0,
-            go: Project::undo,
-            did: "Undone",
-            cannot: "What was done last can't be undone any more: what it changed isn't as it left it",
+            did: Some("Undone"),
+            ..UNDO
         });
+    }
+
+    /// Takes the last step back without a word of it, for an act that puts another step in its
+    /// place and tells of that one.
+    pub(crate) fn undo_quietly(&mut self) {
+        self.revisit(UNDO);
     }
 
     pub fn redo(&mut self) {
         self.revisit(Travel {
             may: |project| project.history.applied() < project.history.steps().len(),
             go: Project::redo,
-            did: "Done again",
+            did: Some("Done again"),
             cannot: "What was undone last can't be done again: what it changed isn't as it was",
         });
     }
@@ -833,7 +837,9 @@ impl Editor {
             Some(applied) => {
                 let label = applied.label.clone();
                 self.return_to(applied);
-                self.tell(format!("{}: {label}", travel.did));
+                if let Some(did) = travel.did {
+                    self.tell(format!("{did}: {label}"));
+                }
             }
             None => self.warn(travel.cannot),
         }
@@ -1035,7 +1041,12 @@ impl Editor {
             return;
         };
         let reason = self.refused(&refused.refusal);
-        self.warn(format!("{}: refused · {reason}", refused.label));
+        if self.form.refuse_added(&refused.label, &reason) {
+            // What the line told of the step tells of nothing now.
+            self.drop_answered_messages();
+        } else {
+            self.warn(format!("{}: refused · {reason}", refused.label));
+        }
     }
 
     fn poll_outside(&mut self) {
@@ -1175,9 +1186,17 @@ struct Travel {
     /// Whether there is a step that way.
     may: fn(&Project) -> bool,
     go: fn(&mut Project) -> Option<AppliedStep>,
-    did: &'static str,
+    /// What the line says it did, where it says so.
+    did: Option<&'static str>,
     cannot: &'static str,
 }
+
+const UNDO: Travel = Travel {
+    may: |project| project.history.applied() > 0,
+    go: Project::undo,
+    did: None,
+    cannot: "What was done last can't be undone any more: what it changed isn't as it left it",
+};
 
 fn editor_ui(world: &mut World) {
     let Some(ctx) = primary_context(world) else {

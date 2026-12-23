@@ -126,7 +126,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     for action in actions {
         row_form::act(editor, action, AreaDef::TABLE, &bundle);
     }
-    if let Some(label) = changed.label(&bundle) {
+    if let Some(label) = changed.label(&editor.name_of(&bundle)) {
         editor.write_area_fields(&label, &bundle, Arc::new(edited));
     }
 }

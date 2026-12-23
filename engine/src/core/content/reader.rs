@@ -11,8 +11,8 @@ use super::MODULES;
 use super::based::{Laid, Layer, Sources};
 use super::files::{
     DATA_PART, FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
-    files_beside, list_files, may_be_left_out, parent_of, part_file, relist_bundles, shape_of,
-    table_of, with_fields, without_extension,
+    files_beside, list_files, may_be_left_out, part_file, relist_bundles, shape_of, table_of,
+    with_fields, without_extension,
 };
 use super::id::{ContentId, ContentScope, with_content};
 use super::identity::{Filed, Header, Heads, apart, read_header};
@@ -483,8 +483,8 @@ impl FolderReader {
     }
 
     /// What becomes of `file` once it is written as the game writes it, all it holds in the order its
-    /// type has it: the fields of a content file, the settings, the rules or a default file. None
-    /// where it is none of them or doesn't read whole.
+    /// type has it: the fields of a content file, a part of a bundle kept as JSON, the settings, the
+    /// rules or a default file. None where it is none of them or doesn't read whole.
     pub fn as_written(&self, file: &str) -> Option<FieldsFile> {
         if file == SETTINGS_FILE {
             let written = self.rewritten_settings(&BTreeMap::new()).ok()?.remove(file);
@@ -502,29 +502,46 @@ impl FolderReader {
             return json_bytes(&ordered).map(FieldsFile::Holds);
         }
         let whole = table_of(file).is_some_and(|table| self.registry.loader_named(table).is_some());
-        let path = match without_extension(file) {
-            Some(path) => path,
-            None if whole => file,
-            None => parent_of(file),
+        let (path, part) = match without_extension(file) {
+            Some(path) => (path, None),
+            None if whole => (file, None),
+            None => {
+                let (bundle, part) = self.registry.bundle_of(file)?;
+                (bundle, Some(part))
+            }
         };
-        if fields_file(path) != file {
+        let loader = self.registry.loader_named(table_of(path)?)?;
+        let fields = fields_file(path) == file;
+        let kept = file.ends_with(".json")
+            && part.is_some_and(|part| {
+                let parts = loader.written_parts();
+                parts.iter().any(|spec| spec.matches(part))
+            });
+        if !fields && !kept {
             return None;
         }
-        let loader = self.registry.loader_named(table_of(path)?)?;
         let parsed = self.parse_in(loader, path, scope);
         if parsed.gapped {
             return None;
         }
         let row = read_whole(parsed.row, parsed.errors, path).ok()?;
         let stated = |laying: &dyn Laying, path: &str| self.stated(loader, laying, path, scope);
-        let written = write_in(scope, FileWriter::in_memory(), |writer| {
-            loader.write_fields(row.as_ref(), path, &States::Own(&stated), writer)
+        let wanted = file.to_owned();
+        let writer = FileWriter::in_memory().only(move |written| written == wanted);
+        let states = States::Own(&stated);
+        let written = write_in(scope, writer, |writer| {
+            if fields {
+                loader.write_fields(row.as_ref(), path, &states, writer)
+            } else {
+                loader.write_row(row.as_ref(), path, &states, writer)
+            }
         });
-        Some(match written.ok()?.remove(file) {
-            Some(bytes) => FieldsFile::Holds(bytes),
-            None if self.is_fields_alone(path) => FieldsFile::Holds(NO_FIELDS.to_vec()),
-            None => FieldsFile::Gone,
-        })
+        match written.ok()?.remove(file) {
+            Some(bytes) => Some(FieldsFile::Holds(bytes)),
+            None if !fields => None,
+            None if self.is_fields_alone(path) => Some(FieldsFile::Holds(NO_FIELDS.to_vec())),
+            None => Some(FieldsFile::Gone),
+        }
     }
 
     /// The default file at `path`, or the rules, once every path `renames` names as a key is written

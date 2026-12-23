@@ -432,9 +432,8 @@ fn renamed(editor: &mut Editor, list: &'static EditorList, path: &str, name: &st
         Ok(renamed) => {
             let state = editor.lists.state(list);
             if state.made_groups.remove(path) {
-                state.made_groups.insert(renamed.clone());
+                state.made_groups.insert(renamed);
             }
-            editor.lists.state(list).tree.reveal(&renamed);
         }
         Err(error) => {
             editor.warn(error.clone());

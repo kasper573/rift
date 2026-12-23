@@ -217,6 +217,11 @@ pub enum Standing {
     Lacking {
         offered: bool,
     },
+    /// A default file states it though nothing asks it to, for all that take it from there: `off`
+    /// names what taking it off does.
+    Added {
+        off: String,
+    },
     /// Only a thing of the kind can say it, not what all of them start from.
     EachItsOwn {
         said: String,
@@ -235,6 +240,7 @@ impl Standing {
             Standing::Mixed { .. } => FieldState::Mixed { said: None },
             Standing::HeldBySome { said, .. } => FieldState::HeldBySome { said },
             Standing::Lacking { offered } => FieldState::Lacking { offered: *offered },
+            Standing::Added { off } => FieldState::SetForAll { off },
             Standing::EachItsOwn { said } => FieldState::NotHere { said },
         }
     }

@@ -22,6 +22,7 @@ use crate::modal::{CloseThen, ConfirmAction, ModalDialog, NewGameDialog, PickRow
 use crate::project::ContentEdit;
 use crate::rows;
 use crate::shell::{self, start};
+use crate::shown::{self, ShownPicker, ShownPickerRow};
 use crate::widgets;
 
 use crate::tabs::shown_path;
@@ -278,6 +279,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                 if let Some(to) = moved_to {
                     dialog.picked = Some(pickable[to].to_owned());
                 }
+                let mut told: Vec<ShownPickerRow> = Vec::new();
                 egui::ScrollArea::vertical()
                     .max_height(320.0)
                     .auto_shrink([false, true])
@@ -295,8 +297,18 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                     }
                                 }
                             };
+                            let mut tell = |rect: egui::Rect, lit: bool| {
+                                told.push(ShownPickerRow {
+                                    group: None,
+                                    name: shown.clone(),
+                                    file: Some(key.clone()),
+                                    lit,
+                                    refused: refused.clone(),
+                                    rect,
+                                });
+                            };
                             if let Some(reason) = refused {
-                                ui.add_enabled_ui(false, |ui| {
+                                let drawn = ui.add_enabled_ui(false, |ui| {
                                     widgets::kind_option(
                                         ui,
                                         kind,
@@ -304,11 +316,13 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                         false,
                                     )
                                 });
+                                tell(drawn.response.rect, false);
                                 continue;
                             }
                             let picked = dialog.picked.as_deref() == Some(key.as_str());
                             let response = widgets::kind_option(ui, kind, shown, picked)
                                 .on_hover_text(shown_path(key));
+                            tell(response.rect, picked);
                             if picked && step.is_some() {
                                 response.scroll_to_me(None);
                             }
@@ -324,6 +338,22 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                             ui.label(theme::muted("nothing matches"));
                         }
                     });
+                if shown::probed(ui.ctx()) {
+                    let in_sight = ui.clip_rect();
+                    told.retain(|row| in_sight.intersects(row.rect));
+                    shown::picker(
+                        ui.ctx(),
+                        ShownPicker {
+                            pointer: String::new(),
+                            rect: ui.min_rect(),
+                            search: search.rect,
+                            typed: dialog.search.clone(),
+                            new: None,
+                            groups: Vec::new(),
+                            rows: told,
+                        },
+                    );
+                }
                 match dialog::AnswerRow::new("Pick", crate::modal::CANCEL)
                     .enabled(dialog.picked.is_some())
                     .show(ui)

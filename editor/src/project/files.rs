@@ -9,8 +9,8 @@ use std::time::SystemTime;
 
 use engine::core::content::files;
 use engine::core::content::{
-    BundlePartLists, ContentFolder, FileHash, FileHashes, FileShape, FileVersion, FolderEntry,
-    RULES_FILE, SETTINGS_FILE, entries_in, table_of,
+    BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, RULES_FILE,
+    SETTINGS_FILE, entries_in, table_of,
 };
 use engine::core::par;
 use engine::core::work::{Work, WorkKind, WorkStep};
@@ -491,14 +491,14 @@ impl ProjectFiles {
         files
     }
 
-    /// Every file that makes up what is at `path`: a file itself, a bundle's every part, or a media
-    /// file with the one beside it.
+    /// Every file that makes up what is at `path`: a file itself, a bundle's every part, or the
+    /// files beside each other of a thing whose path leaves their extension out.
     pub fn files_of(&self, path: &str) -> Vec<String> {
         if self.entries.contains_key(path) {
             return vec![path.to_owned()];
         }
         let parts = match files::shape_of(path) {
-            Some(FileShape::Media(_)) => format!("{path}."),
+            Some(shape) if shape.leaves_extension_out() => format!("{path}."),
             _ => folder_entry(path),
         };
         self.paths_under(&parts).cloned().collect()

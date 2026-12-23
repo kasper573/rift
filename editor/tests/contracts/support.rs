@@ -13,8 +13,9 @@ use editor::schema::SchemaShapes;
 use editor::user::{EditorSettings, UserFolder};
 use editor::views::area::AreaSnapshot;
 use editor::views::area::nodes::SceneTree;
+use engine::core::content::files::without_extension;
 use engine::core::content::over::Over;
-use engine::core::content::{Content, ContentScope};
+use engine::core::content::{Content, ContentScope, fields_file, write};
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters, Storey};
 use engine::core::work::Work;
@@ -24,6 +25,7 @@ use engine::systems::area::scene::{SceneGroup, SceneNode};
 use engine::systems::area::thing::Thing;
 use engine::systems::interact::ThingUse;
 use engine::systems::movement::Bodies;
+use engine::systems::registry;
 use serde_json::json;
 use testkit::{Game, Map};
 
@@ -58,6 +60,46 @@ pub fn game_name(folder: &Path) -> String {
         .settings::<GameSettings>()
         .expect("the settings read")
         .name
+}
+
+/// The game the editor holds as the loader's writer writes it, which is what the check of a whole
+/// game holds every file to.
+fn as_the_game_writes(editor: &mut Editor) -> tempfile::TempDir {
+    let folder = tempfile::tempdir().expect("a folder to write to");
+    let project = settled(editor);
+    assert_eq!(*project.gaps, [], "the game lacks nothing");
+    let content = project.content.clone().expect("the folder loads");
+    write(registry(), content, folder.path()).expect("the game writes");
+    folder
+}
+
+/// Holds every file `act`, the last step, wrote, of those that state what a thing holds as JSON or
+/// as the fields its code opens with, to what the loader's writer makes of it: how many it held.
+pub fn written_as_the_game_writes_it(editor: &mut Editor, act: &str) -> usize {
+    let written = as_the_game_writes(editor);
+    let project = editor.project.as_ref().expect("a project");
+    let step = project.history.steps()[..project.history.applied()]
+        .last()
+        .unwrap_or_else(|| panic!("{act} is a step"));
+    let states = |file: &str| {
+        file.ends_with(".json") || without_extension(file).is_some_and(|of| fields_file(of) == file)
+    };
+    let files: Vec<&str> = step
+        .after
+        .iter()
+        .map(|after| after.file.as_str())
+        .filter(|file| states(file) && project.files.contains(file))
+        .collect();
+    for file in &files {
+        let ours = project.files.get(file).expect("its bytes");
+        let games = std::fs::read(written.path().join(file)).expect("the game writes it");
+        assert_eq!(
+            String::from_utf8_lossy(&ours),
+            String::from_utf8_lossy(&games),
+            "{act}: {file}"
+        );
+    }
+    files.len()
 }
 
 /// `game` written into `scratch` and open in an editor, its folder loading whole.
@@ -514,6 +556,18 @@ impl Window {
             editor::shown::begin(ui.ctx(), false, Vec::new());
             editor::shell::show(editor, ui.ctx());
         })
+    }
+
+    /// Draws a frame and gives what it tells a probe of itself.
+    pub fn told(&mut self, editor: &mut Editor) -> editor::shown::ShownPass {
+        self.frame(editor, Vec::new());
+        let mut told = editor::shown::ShownPass::default();
+        self.0.run(Vec::new(), |ui| {
+            editor::shown::begin(ui.ctx(), true, Vec::new());
+            editor::shell::show(editor, ui.ctx());
+            told = editor::shown::pass(ui.ctx());
+        });
+        told
     }
 
     pub fn press(&mut self, editor: &mut Editor, pressed: egui::Key, held: egui::Modifiers) {

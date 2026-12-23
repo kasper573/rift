@@ -341,6 +341,12 @@ fn marks_stay_while_the_keys_move_among_them() {
     let said = tree.press(at, PointerButton::Middle, Modifiers::NONE);
     assert_eq!(said.apart, ids(&["f0/3"]));
     assert_eq!(tree.state.selected(), ids(&["f0/0"]));
+    let said = tree.key(Key::Enter, Modifiers::NONE);
+    assert_eq!(
+        said.activated,
+        ids(&["f0/0"]),
+        "the keys stay with the tree"
+    );
 }
 
 /// As a list its things may stand side by side as cards under their group's heading: the arrows

@@ -21,6 +21,7 @@ use crate::names::title_of_file;
 use crate::picker::Dragged;
 use crate::project::Project;
 use crate::project::files::{FolderIndex, content_holding};
+use crate::rows::shown_name;
 use crate::tabs::file_title;
 use crate::thing_menu::{MenuOn, ThingAction, ThingMenu};
 use crate::thumbs::{self, Renders, Thumbnails};
@@ -287,9 +288,15 @@ impl<'a> ListRows<'a> {
         if let Some(list) = self.defaulted(id) {
             return words::capitalised(list.one);
         }
+        // The game as it last loaded knows nothing of what was made, renamed or moved since: such
+        // a thing is called what its file states.
+        let stated = || {
+            let table = table_of(id).filter(|table| registry().name_field(table).is_some())?;
+            shown_name(self.project, table, id)
+        };
         match self.list.holds {
             ListedThings::Notes => file_name(id).to_owned(),
-            _ => title_of_file(id),
+            _ => stated().unwrap_or_else(|| title_of_file(id)),
         }
     }
 

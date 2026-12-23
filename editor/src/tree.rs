@@ -426,9 +426,11 @@ pub fn show<S: TreeSource>(
         hovered: said.hovered,
     };
     match renamed {
-        Some(RenameEnd::Typed(id, text)) => {
-            out.renamed = Some((id, text));
+        Some(RenameEnd::Typed(row, text)) => {
+            out.renamed = Some((row, text));
             *renaming = None;
+            // The keys were in the name's box: they stay with the tree it stood in.
+            ui.memory_mut(|memory| memory.request_focus(id));
         }
         Some(RenameEnd::Left) => *renaming = None,
         None => {}

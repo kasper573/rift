@@ -23,6 +23,7 @@ pub struct RowSource {
     tables: Vec<String>,
     path: String,
     adds: bool,
+    makes: bool,
 }
 
 impl RowSource {
@@ -35,12 +36,23 @@ impl RowSource {
             tables: tables.iter().map(|table| (*table).to_string()).collect(),
             path: path.to_owned(),
             adds: false,
+            makes: true,
         }
     }
 
     /// The source of a field that holds nothing itself, each pick being one more of a list.
     pub fn adding(self) -> RowSource {
         RowSource { adds: true, ..self }
+    }
+
+    /// The source of a list that asks which of the things there are its next entry is of: no new
+    /// one is made from it.
+    pub fn asking(self) -> RowSource {
+        RowSource {
+            adds: true,
+            makes: false,
+            ..self
+        }
     }
 
     fn spoken(&self) -> String {
@@ -107,7 +119,7 @@ impl PickSource for RowSource {
                 _ => of(at),
             }
         };
-        if !named_in_a_file(cx, &self.path, takes) {
+        if !self.makes || !named_in_a_file(cx, &self.path, takes) {
             return None;
         }
         let one = lists::one_of_kind(table);

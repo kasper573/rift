@@ -46,8 +46,10 @@ pub struct Deletion {
     /// Every content file and media file that goes with them, with what each was called.
     gone: Vec<(String, String)>,
     pub places: Vec<DeletedPlace>,
-    /// How many of them named what went, each by itself.
+    /// How many places named what went, each by itself.
     named: usize,
+    /// What stands in for it in those places, where something does, as it is called.
+    instead: Option<String>,
     /// How many steps stood once it was deleted: none where it couldn't be.
     pub(crate) applied: Option<usize>,
 }
@@ -120,7 +122,7 @@ pub fn delete(editor: &mut Editor, paths: Vec<String>) {
 /// one step in the place of the one that deleted it.
 pub fn use_another(editor: &mut Editor, deletion: &Deletion, to: &str) {
     if deletion.applied.is_some() {
-        editor.undo();
+        editor.undo_quietly();
     }
     let (paths, to) = (deletion.paths.clone(), to.to_owned());
     editor.when_settled("Pointing at another", move |editor| {
@@ -200,11 +202,23 @@ impl Deletion {
             "were"
         };
         let mut said = format!("{} {were} deleted", self.title());
-        if self.gone.len() == 1 && self.named > 0 {
-            said.push_str(&format!(
-                ". It was in {}",
-                words::counted(self.named, "place")
-            ));
+        let places: usize = self.places.iter().map(|place| place.times).sum();
+        if self.gone.len() == 1 && places > 0 {
+            let was_in = words::counted(places, "place");
+            said.push_str(&match &self.instead {
+                None => format!(". It was in {was_in}"),
+                Some(other) if places == 1 => {
+                    format!(". It was in {was_in}, which names {other} now")
+                }
+                Some(other) if self.named == places => {
+                    format!(". It was in {was_in}, and all of them name {other} now")
+                }
+                Some(other) => format!(
+                    ". It was in {was_in}, and {} of them {} {other} now",
+                    self.named,
+                    if self.named == 1 { "names" } else { "name" }
+                ),
+            });
         }
         let had = |path: &str| table_of(path).is_some_and(|table| HAD.contains(&table));
         if self.gone.iter().any(|(path, _)| had(path)) {
@@ -400,6 +414,7 @@ impl Deletion {
             paths,
             places: Vec::new(),
             named,
+            instead: None,
             applied: None,
         }
     }
@@ -437,6 +452,7 @@ fn plan_deletion(
             for (file, usages) in &by_file {
                 places.add(file, PlaceLeft::Another, usages.len());
             }
+            deletion.instead = Some(thing_name(project, names, to));
         }
         None => {
             for (file, usages) in &by_file {
@@ -501,12 +517,8 @@ fn named_from_outside<'p>(project: &'p Project, gone: &[String]) -> Vec<&'p Cont
         .iter()
         .flat_map(|path| project.files.files_of(path))
         .collect();
-    let usages = &project.usages;
     gone.iter()
-        .flat_map(|path| match table_of(path) {
-            Some(_) => usages.of_content(path),
-            None => usages.of_media(path),
-        })
+        .flat_map(|path| project.places_naming(path))
         .filter(|usage| !own.contains(&usage.file) && !bases(usage))
         .collect()
 }

@@ -388,9 +388,7 @@ pub(crate) fn rewrite_renamed<'f>(
     let reader = project.reader_after(edit);
     for holder in &holders {
         if *holder == SETTINGS_FILE {
-            for (file, bytes) in reader.rewritten_settings(renames)? {
-                edit.write(file, FileBytes::from(bytes));
-            }
+            edit.take_written_settings(reader.rewritten_settings(renames)?);
             continue;
         }
         if is_whole(holder) {
@@ -399,13 +397,7 @@ pub(crate) fn rewrite_renamed<'f>(
             }
             continue;
         }
-        let written = reader.rewritten(holder, renames)?;
-        for (file, bytes) in written.files {
-            edit.write(file, FileBytes::from(bytes));
-        }
-        for file in written.removed {
-            edit.remove(file);
-        }
+        edit.take_written(reader.rewritten(holder, renames)?);
     }
     Ok(holders.len())
 }

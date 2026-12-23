@@ -15,13 +15,14 @@ use serde_json::Value;
 use ui::words;
 
 use crate::app::Editor;
+use crate::forms::put_at;
 use crate::landing::PagePlace;
 use crate::lists::one_of_kind;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
-use crate::project::{ContentEdit, FileBytes, Project, RowSelection};
+use crate::project::{ContentEdit, Project, RowSelection};
 use crate::rows::shown_name;
 use crate::rules;
 use crate::schema::{self, SchemaKind};
@@ -52,8 +53,11 @@ pub enum Mend {
     PointTo { thing: String, missing: String },
     /// Has everything that names a file moved outside the editor name it where it is.
     PointThere,
-    /// Writes what a kind's default file lacks as the starter's states it.
-    TakeStarters { table: String },
+    /// Writes what a kind's default file lacks at `pointers` as the starter's states it.
+    TakeStarters {
+        table: String,
+        pointers: Vec<String>,
+    },
     /// Moves the thing of an area where it would be fine.
     MoveThere(Problem),
 }
@@ -143,7 +147,7 @@ pub fn mend(editor: &mut Editor, mend: &Mend) {
             moves::point_there(editor);
             Ok(())
         }
-        Mend::TakeStarters { table } => take_starters(editor, table),
+        Mend::TakeStarters { table, pointers } => take_starters(editor, table, pointers),
         Mend::MoveThere(problem) => {
             problems::move_there(editor, problem);
             Ok(())
@@ -161,24 +165,41 @@ fn put_back(editor: &mut Editor, file: &str) -> Result<(), String> {
         .ok_or("The editor never read a good one")?;
     let name = editor.name_of(content_holding(file).unwrap_or(file));
     let mut edit = ContentEdit::new(format!("Put back {name}"));
-    edit.write(file.to_owned(), good);
+    edit.write_as_is(file.to_owned(), good);
     editor.try_apply(edit)?;
     editor.tell_undoable(format!("{name} is back as it last read"));
     Ok(())
 }
 
-fn take_starters(editor: &mut Editor, table: &str) -> Result<(), String> {
+/// Has the default file of `table` state at each of `pointers` what the starter's states there,
+/// and nothing else: the one way a value is taken from the starter, wherever it is asked for.
+pub(crate) fn take_starters(
+    editor: &mut Editor,
+    table: &str,
+    pointers: &[String],
+) -> Result<(), String> {
     let starters = templates::starters_default(table).ok_or("The starter has no such default")?;
+    let starters: Value =
+        serde_json::from_slice(starters).map_err(|_| "The starter's default doesn't read")?;
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let whole = project
-        .reader()
-        .completed_default(table, starters)
+    let file = default_file(table);
+    let mut states = project
+        .files
+        .json_owned(&file)
         .ok_or("Its default file doesn't read")?;
+    for pointer in pointers {
+        let value = starters
+            .pointer(pointer)
+            .ok_or("The starter states no such value")?;
+        put_at(&mut states, pointer, Some(value.clone()));
+    }
     let one = one_of_kind(table);
-    let mut edit = ContentEdit::new(format!("Take the starter's value for every {one}"));
-    edit.write(default_file(table), FileBytes::from(whole));
+    let fields: Vec<String> = pointers.iter().map(|at| in_words(at)).collect();
+    let fields = words::join_and(&fields);
+    let mut edit = ContentEdit::new(format!("Take the starter's {fields} for every {one}"));
+    edit.write_json(file, &states);
     editor.try_apply(edit)?;
-    editor.tell_undoable(format!("Every {one} takes the starter's value now"));
+    editor.tell_undoable(format!("Every {one} takes the starter's {fields} now"));
     Ok(())
 }
 
@@ -382,6 +403,7 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
         let said = format!("needs {}{says}", words::join_and(&wants));
         let mend = Mend::TakeStarters {
             table: table.to_owned(),
+            pointers: pointers.iter().map(|at| (*at).to_owned()).collect(),
         };
         return Some(told(fields, said, Some(mend), lacking));
     }
