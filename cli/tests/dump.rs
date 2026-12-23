@@ -3,7 +3,8 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use engine::core::content::{FileHash, RULES_FILE};
+use engine::core::content::files::with_fields;
+use engine::core::content::{FileHash, FileShape, RULES_FILE, fields_file, shape_of};
 use serde_json::{Value, json};
 use testkit::{APEX, BODY, CLIP, Game, Map, clip, path, plain_png, rig_clips, strewn_over};
 use walkdir::WalkDir;
@@ -136,13 +137,15 @@ fn a_game_saying_all_its_files_leave_out_is_the_same_game() {
         if path.starts_with(RULES_FILE) {
             continue;
         }
-        let bundle = folder.join(path.trim_end_matches(".json"));
-        let file = if bundle.is_dir() {
-            bundle.join("config.json")
-        } else {
-            folder.join(path)
+        let thing = path.trim_end_matches(".json");
+        let file = match shape_of(thing) {
+            None | Some(FileShape::Json) => path.to_owned(),
+            Some(_) => fields_file(thing),
         };
-        fs::write(file, text).expect("a file of the game");
+        let held = fs::read_to_string(folder.join(&file)).unwrap_or_default();
+        let saying =
+            with_fields(&file, &held, text.as_bytes()).expect("a definition says something");
+        fs::write(folder.join(file), saying).expect("a file of the game");
     }
     let said = dump(&folder, &scratch.path().join("said"));
 
