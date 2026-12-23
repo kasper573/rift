@@ -5,9 +5,6 @@ use std::time::Duration;
 
 use engine::core::content::ContentFile;
 use engine::core::vfx::{VfxDef, VfxShaderDef};
-use engine::systems::actor::preset::ModelPresetDef;
-use engine::systems::actor::skeleton::SkeletonDef;
-use engine::systems::actor::stance::StanceDef;
 use engine::systems::class::ClassDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
@@ -30,8 +27,8 @@ use crate::shown;
 use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, MenuOn, ThingAction, ThingMenu};
 use crate::views::{
-    area, character, class, item, model, model_part, model_preset, npc, prop, recipe_book, script,
-    skeleton, spreadsheet, stance, vfx,
+    area, body as body_view, character, class, item, npc, prop, recipe_book, script, spreadsheet,
+    vfx,
 };
 use crate::widgets::VIEW_PADDING;
 
@@ -247,10 +244,10 @@ fn speaks_at_foot(page: &EditorPage) -> bool {
         | EditorPage::Group { .. }
         | EditorPage::Script(_)
         | EditorPage::Spreadsheet { .. }
-        | EditorPage::Model { .. }
+        | EditorPage::Body { .. }
         | EditorPage::Prop { .. } => true,
         EditorPage::Row { table, .. } => {
-            [ClassDef::TABLE, SkeletonDef::TABLE, TestCharacterDef::TABLE].contains(&table.as_str())
+            [ClassDef::TABLE, TestCharacterDef::TABLE].contains(&table.as_str())
         }
         _ => false,
     }
@@ -304,15 +301,11 @@ fn working_on(editor: &Editor) -> Option<String> {
 /// Whether the page is a thing's own, which has its head on it.
 fn heads_itself(editor: &Editor, page: &EditorPage) -> bool {
     match page {
-        EditorPage::Model { .. }
-        | EditorPage::ModelPart { .. }
-        | EditorPage::Prop { .. }
-        | EditorPage::Rows { .. } => true,
+        EditorPage::Body { .. } | EditorPage::Prop { .. } | EditorPage::Rows { .. } => true,
         EditorPage::Row { table, key } if table == ClassDef::TABLE => {
             editor.views.class.page(key) == class::ClassPage::Levels
         }
         EditorPage::Row { table, .. } => ![
-            SkeletonDef::TABLE,
             RecipeBookDef::TABLE,
             TestCharacterDef::TABLE,
             Messages::TABLE,
@@ -329,8 +322,7 @@ fn lays_itself_out(page: &EditorPage) -> bool {
         EditorPage::Area { .. }
         | EditorPage::Group { .. }
         | EditorPage::Script(_)
-        | EditorPage::Model { .. }
-        | EditorPage::ModelPart { .. }
+        | EditorPage::Body { .. }
         | EditorPage::Prop { .. }
         | EditorPage::Spreadsheet { .. }
         | EditorPage::Rows { .. }
@@ -348,8 +340,7 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
     match page {
         EditorPage::Area { key } | EditorPage::Group { key } => area::show(editor, ui, key),
         EditorPage::Script(owner) => script::show(editor, ui, owner),
-        EditorPage::Model { key } => model::show(editor, ui, key),
-        EditorPage::ModelPart { key } => model_part::show(editor, ui, key),
+        EditorPage::Body { key } => body_view::show(editor, ui, key),
         EditorPage::Prop { key } => prop::show(editor, ui, key),
         EditorPage::Spreadsheet { table } => spreadsheet::show(editor, ui, table),
         EditorPage::Interface => crate::views::interface::show(editor, ui),
@@ -378,9 +369,6 @@ fn row(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         ClassDef::TABLE => class::show(editor, ui, key),
         ItemDef::TABLE => item::show(editor, ui, key),
         NpcDef::TABLE => npc::show(editor, ui, key),
-        ModelPresetDef::TABLE => model_preset::show(editor, ui, key),
-        SkeletonDef::TABLE => skeleton::show(editor, ui, key),
-        StanceDef::TABLE => stance::show(editor, ui, key),
         RecipeBookDef::TABLE => recipe_book::show(editor, ui, key),
         TestCharacterDef::TABLE => padded(ui, |ui| character::show(editor, ui, key)),
         VfxDef::TABLE => vfx::show_vfx(editor, ui, key),

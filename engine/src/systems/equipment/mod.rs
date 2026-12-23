@@ -55,8 +55,8 @@ pub struct EquipRequest {
     pub hand: Option<HandIndex>,
 }
 
-/// A place a character wears an item: one of its body's hands, in the skeleton's order, one of the
-/// slots its skeleton lists, or the one place every body keeps a tool.
+/// A place a character wears an item: one of its body's hands, in the body's order, one of the
+/// slots its body lists, or the one place every body keeps a tool.
 #[derive(
     JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord,
 )]
@@ -156,7 +156,7 @@ pub fn in_slot(world: &World, actor: Entity, slot: &EquipmentPlace) -> Option<It
         .and_then(|equipment| equipment.slots.get(slot).copied())
 }
 
-/// The hand slots a character's body gives it: one per hand of its skeleton, and one still on a body
+/// The hand slots a character's body gives it: one per hand of its body, and one still on a body
 /// with none, where a held item is worn and never shown.
 pub fn hand_slots(world: &World, player: Entity) -> usize {
     held::hands_of(world, player).len().max(1)
@@ -237,10 +237,9 @@ pub fn equip(
     Ok(())
 }
 
-/// The slots items are worn in on the actor's body: its skeleton's.
+/// The slots items are worn in on the actor's body.
 pub fn body_slots(world: &World, actor: Entity) -> Vec<EquipmentSlot> {
-    appearance::model_of(world, actor)
-        .map_or_else(Vec::new, |model| model.skeleton().def.slots.clone())
+    appearance::model_of(world, actor).map_or_else(Vec::new, |model| model.def().slots.clone())
 }
 
 /// Where items put on one after another are worn on `body`, each as equipping puts it: what it
@@ -256,7 +255,7 @@ pub struct PutOn {
 
 pub fn put_on(content: &Content, body: &ActorModel, items: &[ItemId]) -> PutOn {
     let hand_slots = body.hands().len().max(1);
-    let body_slots = &body.skeleton().def.slots;
+    let body_slots = &body.def().slots;
     let mut put = PutOn::default();
     for &item in items {
         match item.get(content).wear(content) {
@@ -319,9 +318,8 @@ pub fn check_put_on(
             "no such slot",
             format!("{} is worn in a slot the body lacks", item.path(content)),
             format!(
-                "items worn in the slots of the body's skeleton: {}",
-                body.skeleton()
-                    .def
+                "items worn in the slots of the body: {}",
+                body.def()
                     .slots
                     .iter()
                     .map(EquipmentSlot::as_str)

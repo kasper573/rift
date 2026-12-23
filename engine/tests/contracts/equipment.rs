@@ -8,7 +8,7 @@ use engine::systems::item::{self, Inventory, ItemDef, ItemId};
 use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::status;
 use serde_json::json;
-use testkit::{BODY, Game, Map, Sim};
+use testkit::{Game, Map, Sim};
 
 #[test]
 fn a_lowered_maximum_pulls_health_and_mana_down_to_it() {
@@ -166,8 +166,8 @@ fn dressing_room() -> Sim {
     let content = Game::new()
         .area("room", &Map::open(5, 5), json!([]))
         .hero("room", 2.0, 2.0)
-        .slots(BODY, &["head"])
-        .skeleton("biped")
+        .slots("hero", &["head"])
+        .body("biped", 2.0)
         .slots("biped", &["feet"])
         .sfx("ui_refuse")
         .worn(

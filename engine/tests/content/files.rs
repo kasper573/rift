@@ -18,7 +18,7 @@ fn a_game_folder_holds_anything_beside_its_content_each_file_named_by_its_path()
     let content = game()
         .file(
             "world/forest/npcs/orc.npc.json",
-            npc_fields("Orc", &path("model", "hero")),
+            npc_fields("Orc", &path("body", "hero")),
         )
         .file("world/forest/notes.md", "Orcs live here.")
         .file("todo.txt", "later")
@@ -48,7 +48,7 @@ fn a_game_folder_holds_anything_beside_its_content_each_file_named_by_its_path()
 
 #[test]
 fn a_file_the_loader_cannot_place_by_its_name_or_where_it_lies_is_refused() {
-    let npc = || npc_fields("Orc", &path("model", "hero"));
+    let npc = || npc_fields("Orc", &path("body", "hero"));
     let mut cases: Vec<(String, Game, &str)> = vec![
         (
             "orc.ncp.json".to_owned(),
@@ -124,7 +124,7 @@ fn a_file_the_loader_cannot_place_by_its_name_or_where_it_lies_is_refused() {
 fn npc_fields(name: &str, model: &str) -> Vec<u8> {
     serde_json::to_vec_pretty(&json!({
         "name": name,
-        "appearance": { "model": model },
+        "look": { "body": model },
         "stats": testkit::stats(10.0),
         "leash": 8.0,
         "attitude": "friendly",

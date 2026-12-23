@@ -3,11 +3,9 @@ use std::path::PathBuf;
 use engine::core::content::ContentFile;
 use engine::core::math::Pos;
 use engine::core::script::ScriptDef;
-use engine::core::units::{Degrees, HourOfDay, Meters};
-use engine::systems::actor::Action;
-use engine::systems::actor::model::ModelDef;
-use engine::systems::actor::skeleton::{BuildName, Clip, SkeletonDef};
-use engine::systems::actor::stance::HandIndex;
+use engine::core::units::{Degrees, HourOfDay, Meters, Millis};
+use engine::systems::actor::BodyDef;
+use engine::systems::actor::skeleton::{ClipName, PlayName};
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::PropDef;
@@ -32,12 +30,12 @@ use crate::user::TableFilter;
 use crate::views::area::StagePart;
 use crate::views::area::resize::ResizeDialog;
 use crate::views::area::{self as area_view, reuse};
+use crate::views::body::motion::PlayedMotion;
+use crate::views::body::{self as body_view, Tried};
 use crate::views::character::CharacterSection;
 use crate::views::class;
 use crate::views::item::{self, ItemPage};
 use crate::views::script::{ScriptPart, ScriptRow, session::PendingScriptAction};
-use crate::views::skeleton::preview::PreviewPlays;
-use crate::views::skeleton::{self, SkeletonPage};
 use crate::{import, rows};
 
 #[derive(Clone, Debug, Deserialize, Serialize, VariantNames)]
@@ -140,9 +138,7 @@ pub enum SceneStep {
     ScriptPart(ScriptPart),
     /// Shows this under the stage of an area or a saved group.
     StagePart(StagePart),
-    /// Opens the body at this path.
-    Model(String),
-    Skeleton(SkeletonStep),
+    Body(BodyStep),
     /// Opens the item at `key` on `page`.
     Item {
         key: String,
@@ -212,33 +208,24 @@ pub enum WindowMenu {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SkeletonStep {
+pub enum BodyStep {
     Open(String),
-    Page(SkeletonPage),
-    /// Plays this clip on the preview, none standing the rig at rest.
-    Clip(Option<Clip>),
-    /// Plays this action on the preview, as the model's sets name its clip.
-    Action(Action),
-    /// Shows the rig as the model at this path.
-    Model(String),
-    /// Puts the item at this path in the hand at this place in the list.
-    Held {
-        hand: usize,
-        item: String,
-    },
-    /// Shows the sets page's cells of this build, none for the first.
-    Build(Option<BuildName>),
-    /// Chooses the hand at this place in the list on the hands page.
-    Hand(usize),
-    /// Chooses the layer at this place in the list on the layers page.
-    Layer(usize),
-    /// Opens the picker of the sets page's cell for this row in the stance at this path, base when
-    /// none.
-    Cell {
-        row: skeleton::sets::SetRow,
+    /// Has the body play what it does under this name, in the stance of this word or always.
+    Plays {
+        name: PlayName,
         #[serde(default)]
         stance: Option<String>,
     },
+    /// Shows this clip on the strip, held at a moment where one is given.
+    Clip {
+        name: ClipName,
+        #[serde(default)]
+        at: Option<Millis>,
+    },
+    /// Tries the item at this path on the body.
+    Item(String),
+    /// Puts somebody on it.
+    Rider,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -467,8 +454,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
         ),
         SceneStep::ScriptPart(part) => editor.views.script.part = *part,
         SceneStep::StagePart(part) => editor.views.area.under = *part,
-        SceneStep::Model(key) => editor.open_row(ModelDef::TABLE, key),
-        SceneStep::Skeleton(step) => skeleton_step(editor, step),
+        SceneStep::Body(step) => body_step(editor, step),
         SceneStep::Item { key, page } => {
             editor.open_row(ItemDef::TABLE, key);
             item::ensure_view(editor, key);
@@ -607,44 +593,30 @@ fn sheet_step(editor: &mut Editor, step: &SheetStep) {
     });
 }
 
-fn skeleton_step(editor: &mut Editor, step: &SkeletonStep) {
-    if let SkeletonStep::Open(key) = step {
-        editor.open_row(SkeletonDef::TABLE, key);
-        skeleton::ensure_view(editor, key);
+fn body_step(editor: &mut Editor, step: &BodyStep) {
+    if let BodyStep::Open(key) = step {
+        editor.open_row(BodyDef::TABLE, key);
+        body_view::ensure_view(editor, key);
         return;
     }
-    let key = match page_in_front(editor) {
-        Some(EditorPage::Row { table, key }) if table == SkeletonDef::TABLE => key,
-        _ if editor.selection.table == SkeletonDef::TABLE && !editor.selection.keys.is_empty() => {
-            editor.selection.keys[0].clone()
-        }
-        _ => return,
+    let Some(EditorPage::Body { key }) = page_in_front(editor) else {
+        return;
     };
-    skeleton::ensure_view(editor, &key);
-    let view = editor.views.skeleton.views.view_mut(&key);
+    body_view::ensure_view(editor, &key);
+    let view = editor.views.body.views.view_mut(&key);
     match step {
-        SkeletonStep::Open(_) => {}
-        SkeletonStep::Page(page) => view.page = *page,
-        SkeletonStep::Clip(clip) => {
-            view.preview.plays = PreviewPlays::Clip;
-            view.preview.clip = clip.clone();
+        BodyStep::Open(_) => {}
+        BodyStep::Plays { name, stance } => {
+            view.show_play(PlayedMotion::named(name), stance.clone());
         }
-        SkeletonStep::Action(action) => {
-            view.preview.plays = PreviewPlays::Action;
-            view.preview.action = *action;
+        BodyStep::Clip { name, at } => {
+            view.show_clip(name.clone());
+            if let Some(at) = at {
+                view.scrub.playing = false;
+                view.scrub.playhead = *at;
+            }
         }
-        SkeletonStep::Model(model) => view.preview.model = Some(model.clone()),
-        SkeletonStep::Held { hand, item } => {
-            view.preview
-                .held
-                .insert(HandIndex(*hand as u8), item.clone());
-        }
-        SkeletonStep::Build(build) => view.sets.build = build.clone(),
-        SkeletonStep::Hand(hand) => view.hand = *hand,
-        SkeletonStep::Layer(layer) => view.layers.layer = *layer,
-        SkeletonStep::Cell { row, stance } => {
-            view.page = SkeletonPage::Sets;
-            view.sets.open = Some((row.clone(), stance.clone()));
-        }
+        BodyStep::Item(item) => view.tried = Some(Tried::Item(item.clone())),
+        BodyStep::Rider => view.tried = Some(Tried::Rider),
     }
 }

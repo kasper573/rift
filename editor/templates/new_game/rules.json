@@ -22,7 +22,7 @@
       "word": "sword",
       "name": "Sword",
       "held": "hand",
-      "stance": "combat/sword.stance.json",
+      "stance": "sword",
       "sounds": "step"
     }
   ],
@@ -59,6 +59,12 @@
       "name": "Attack",
       "icon": "blank.png",
       "description": "A plain blow with what is in hand."
+    }
+  ],
+  "stances": [
+    {
+      "word": "sword",
+      "name": "Sword"
     }
   ]
 }

@@ -18,6 +18,8 @@ use engine::core::units::{Meters, MetersPerSec};
 use engine::core::units::{Millis, Seconds};
 use engine::core::vfx::Stage;
 use engine::systems::actor::Action;
+use engine::systems::actor::body::BODY_GLB;
+use engine::systems::actor::model::name_of_action;
 use engine::systems::area;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
@@ -29,8 +31,9 @@ use engine::systems::notification::pop::PopShader;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
-use crate::art::{glb, library_glb, png, rig, rig_glb, skin_glb, wav, wav_of};
+use crate::art::{glb, png, pose_glb, rig, skin_glb, wav, wav_of};
 use crate::{defaults, interface};
+use bevy_math::Quat;
 
 /// A game folder held in memory, of only the files a test declares, loaded by the engine's own
 /// loader against every type a game is made of. A file the test leaves out is simply absent, so a
@@ -58,13 +61,13 @@ impl Declared for Content {
     }
 }
 
-/// How long every clip of a declared model plays.
+/// How long every clip of a declared body plays.
 pub const CLIP: Millis = Millis(300.0);
 
-/// When a declared model's attack lands.
+/// When a declared body's attack lands.
 pub const APEX: Millis = Millis(100.0);
 
-/// The ground a declared skeleton's walk and run cover, at scale 1.
+/// The ground a declared body's walk and run cover, at size 1.
 pub const WALK_PACE: MetersPerSec = MetersPerSec(Meters(1.0));
 pub const RUN_PACE: MetersPerSec = MetersPerSec(Meters(3.0));
 
@@ -76,35 +79,16 @@ pub const HEIGHTS: Relief = Relief {
     roughness: 0,
 };
 
-/// The skeleton every declared model wears unless the test names another.
-pub const BODY: &str = "body";
-
-/// The glTF file a declared skeleton's rig is read from.
-pub fn rig_file(skeleton: &str) -> String {
-    format!("rigs/{skeleton}.glb")
+/// The glTF file of the piece of clothing declared as `name`.
+pub fn piece_file(name: &str) -> String {
+    format!("clothes/{name}.glb")
 }
 
-/// The clip named `name` of the skeleton declared as `skeleton`: a file of its own, made on the
-/// test rig.
-pub fn clip_on(skeleton: &str, name: &str) -> String {
-    format!("clips/{skeleton}/{name}.glb")
-}
-
-/// The clip named `name` of the plain skeleton [`BODY`].
-pub fn clip(name: &str) -> String {
-    clip_on(BODY, name)
-}
-
-/// The glTF file of the mesh of a part declared as `name`.
-pub fn part_file(name: &str) -> String {
-    format!("parts/{name}.glb")
-}
-
-/// The clips a declared skeleton carries: one per action, each `CLIP` long.
-pub fn rig_clips() -> Vec<(&'static str, Seconds)> {
+/// The clips a declared body carries: one per action, named as a body plays it, each `CLIP` long.
+pub fn body_clips() -> Vec<(&'static str, Seconds)> {
     Action::VARIANTS
         .iter()
-        .map(|action| (action.as_ref(), CLIP.seconds()))
+        .map(|action| (name_of_action(*action), CLIP.seconds()))
         .collect()
 }
 
@@ -310,22 +294,24 @@ impl Game {
         self
     }
 
-    /// A playable class, the preset it starts in, and settings that start every new character of it at
-    /// `x`, `y` in `area`.
+    /// A playable class, the body it starts in, which is the one the test declared as `hero` before
+    /// where it did, and settings that start every new character of it at `x`, `y` in `area`.
     pub fn hero(self, area: &str, x: f64, y: f64) -> Game {
-        self.model_of_radius("hero", 0.35, 2.0, json!([]))
-            .row(
-                "model_preset",
-                "hero",
-                json!({ "model": path("model", "hero") }),
-            )
+        let declared = self.files.contains_key(&fields_path("body", "hero"));
+        let game = if declared {
+            self
+        } else {
+            self.body_of("hero", &body_clips(), json!({}))
+        };
+        let hitbox = json!({ "radius": 0.35, "height": 2.0 });
+        game.edit("body", "hero", |hero| hero["hitbox"] = hitbox)
             .row(
                 "class",
                 "hero",
                 json!({
                     "name": "Hero",
                     "icon": "icons/hero.png",
-                    "look": { "preset": path("model_preset", "hero") },
+                    "look": { "body": path("body", "hero") },
                     "xp": [0],
                     "skill_points": [1],
                 }),
@@ -369,79 +355,116 @@ impl Game {
             }),
         )
         .asset("icons/strike.png", png(1, 1))
-        .stance("sword", 1, "main")
+        .stance("sword", "main_hand")
         .equipment(
             "sword",
-            json!({ "stance": path("stance", "sword"), "skills": [path("skill", "strike")] }),
+            json!({ "stance": path("stances", "sword"), "skills": [path("skill", "strike")] }),
         )
     }
 
-    /// A stance of `hands` hands whose clips were made for `hand` (`main`, `off` or `either`),
-    /// pairing with nothing.
-    pub fn stance(self, name: &str, hands: u8, hand: &str) -> Game {
-        self.row(
-            "stance",
-            name,
-            json!({ "name": name, "hands": hands, "hand": hand }),
-        )
+    /// A stance of what is held in `held_in`, as a stance of the rules says it, made of no others.
+    pub fn stance(self, name: &str, held_in: &str) -> Game {
+        self.row("stances", name, json!({ "name": name, "held_in": held_in }))
     }
 
-    /// A skeleton of the test rig, with a right and a left hand, carrying a clip named after every
-    /// action, each [`CLIP`] long, which its base set plays; its attack lands at [`APEX`].
-    pub fn skeleton(self, name: &str) -> Game {
-        self.skeleton_of(name, &rig_clips(), json!({}))
+    /// A stance a body is in when neighbouring hands show the two stances `parts`.
+    pub fn stance_of(self, name: &str, parts: [&str; 2]) -> Game {
+        self.row("stances", name, json!({ "name": name, "made_of": parts }))
     }
 
-    /// A skeleton of the test rig carrying `clips`, each a file of its own at [`clip_on`], of
-    /// `fields` over the plain skeleton's: a right and a left hand, a base set playing each
-    /// action's clip of its name, the attack landing at [`APEX`], its walk and run covering
-    /// [`WALK_PACE`] and [`RUN_PACE`].
-    pub fn skeleton_of(self, name: &str, clips: &[(&str, Seconds)], fields: Value) -> Game {
-        let base: serde_json::Map<String, Value> = Action::VARIANTS
+    /// A body nobody would notice, half a metre around and `height` tall, of the test rig, with a
+    /// right and a left hand, carrying a clip named after every action, each [`CLIP`] long, which it
+    /// plays for it; its attack lands at [`APEX`], and its walk and run cover [`WALK_PACE`] and
+    /// [`RUN_PACE`].
+    pub fn body(self, name: &str, height: f32) -> Game {
+        let hitbox = json!({ "radius": 0.5, "height": height });
+        self.body_of(name, &body_clips(), json!({ "hitbox": hitbox }))
+    }
+
+    /// A body as [`Game::body`] makes one two metres tall, carrying `clips` in place of a clip for
+    /// every action, of `fields` over the plain body's.
+    pub fn body_of(self, name: &str, clips: &[(&str, Seconds)], fields: Value) -> Game {
+        let plays: serde_json::Map<String, Value> = Action::VARIANTS
             .iter()
-            .map(|action| {
-                (
-                    action.as_ref().to_owned(),
-                    json!(clip_on(name, action.as_ref())),
-                )
-            })
+            .map(|&action| name_of_action(action))
+            .map(|action| (action.to_owned(), json!(action)))
             .collect();
-        let paced = |gait: &str, pace: MetersPerSec| json!({ "clip": clip_on(name, gait), "pace": pace.0.0 });
         let mut row = json!({
-            "name": name,
-            "rig": { "files": [rig_file(name)] },
+            "hitbox": { "radius": 0.5, "height": 2.0 },
             "hands": [
-                { "name": "right", "joint": "hand.r" },
-                { "name": "left", "joint": "hand.l" },
+                { "name": "right", "at": { "joint": "hand.r" } },
+                { "name": "left", "at": { "joint": "hand.l" } },
             ],
-            "base": { "clips": base },
-            "cues": [{ "clip": clip_on(name, "attack"), "cues": [{ "at": APEX.0, "apex": true }] }],
-            "paces": [
-                paced("walk", WALK_PACE),
-                paced("run", RUN_PACE),
-            ],
-            "easing": {
-                "turn": 0.12, "crossfade": 0.1, "rest": 0.4, "shift": 0.6, "clasp": 0.15,
-                "curve": "eased",
+            "plays": plays,
+            "marks": {
+                "attack": { "hit": APEX.0 },
+                "walk": { "pace": WALK_PACE.0.0 },
+                "run": { "pace": RUN_PACE.0.0 },
             },
-            "loop_start": "at_start",
         });
-        for (field, value) in fields.as_object().expect("a skeleton's fields") {
+        for (field, value) in fields.as_object().expect("a body's fields") {
             row[field] = value.clone();
         }
-        let tree = rig();
-        let mut game = self
-            .row("skeleton", name, row)
-            .asset(&rig_file(name), rig_glb(&tree));
-        for &(clip, length) in clips {
-            game = game.asset(&clip_on(name, clip), library_glb(&tree, &[(clip, length)]));
-        }
-        game
+        self.body_file(name, skin_glb(&rig(), clips), row)
     }
 
-    /// Gives the skeleton declared as `skeleton` the equipment slots `slots`, in their draw order.
-    pub fn slots(self, skeleton: &str, slots: &[&str]) -> Game {
-        self.edit("skeleton", skeleton, |row| row["slots"] = json!(slots))
+    /// Has the body declared as `body` play each of `plays` for the name it stands by, beside what
+    /// it plays.
+    pub fn plays(self, body: &str, plays: Value) -> Game {
+        self.edit("body", body, |body| lay(&mut body["plays"], plays))
+    }
+
+    /// Has the body declared as `body` ridden as `ridden` says.
+    pub fn ridden(self, body: &str, ridden: Value) -> Game {
+        self.edit("body", body, |body| body["ridden"] = ridden)
+    }
+
+    /// Marks the clips `marks` names of the body declared as `body`, beside those marked.
+    pub fn marks(self, body: &str, marks: Value) -> Game {
+        self.edit("body", body, |body| lay(&mut body["marks"], marks))
+    }
+
+    /// Gives the body declared as `body` a clip called `name` that holds each joint `turns` names at
+    /// its turn, in a file of its own made on the same rig.
+    pub fn pose(self, body: &str, name: &str, turns: &[(&str, Quat)]) -> Game {
+        let (rig, file) = (rig(), format!("poses/{name}.glb"));
+        let joints: serde_json::Map<String, Value> = (rig.nodes.iter())
+            .map(|joint| (joint.name.clone(), json!(joint.name)))
+            .collect();
+        let made = json!({ "clips": [file], "joints": joints });
+        self.edit("body", body, |body| match &mut body["retarget"] {
+            Value::Array(made_elsewhere) => made_elsewhere.push(made),
+            none => *none = json!([made]),
+        })
+        .asset(&file, pose_glb(&rig, name, turns))
+    }
+
+    /// A body of the model `model`, signed as one taken in, its row `fields`.
+    pub fn body_file(self, name: &str, model: Vec<u8>, fields: Value) -> Game {
+        let signed = gltf::sign(&model).unwrap_or(model);
+        self.row("body", name, fields)
+            .part("body", name, &BODY_GLB.named("", "glb"), signed)
+    }
+
+    /// Gives the body declared as `body` the equipment slots `slots`, in their draw order.
+    pub fn slots(self, body: &str, slots: &[&str]) -> Game {
+        self.edit("body", body, |row| row["slots"] = json!(slots))
+    }
+
+    /// Gives the body declared as `body` clothes nobody would notice for `region`: a group named
+    /// after it, of `pieces`, each a model at [`piece_file`].
+    pub fn clothes(self, body: &str, region: &str, pieces: &[&str]) -> Game {
+        let files = |piece: &&str| {
+            let files = json!({ "files": [piece_file(piece)] });
+            ((*piece).to_owned(), files)
+        };
+        let made: serde_json::Map<String, Value> = pieces.iter().map(files).collect();
+        let game = self.edit("body", body, |row| {
+            row["wardrobe"][region] = json!({ "covers": [region], "pieces": made });
+        });
+        pieces.iter().fold(game, |game, piece| {
+            game.asset(&piece_file(piece), skin_glb(&rig(), &[]))
+        })
     }
 
     /// A memory of whether something happened, forgotten as `forgets` says (`never`, `daily` or
@@ -516,14 +539,14 @@ impl Game {
     pub fn tool(self, name: &str, fields: Value) -> Game {
         let work = category_of(&fields);
         self.sounds()
-            .stance(GEAR, 1, "main")
+            .stance(GEAR, "main_hand")
             .row(
                 "categories",
                 &work,
                 json!({
                     "name": work,
                     "held": "tool",
-                    "stance": path("stance", GEAR),
+                    "stance": path("stances", GEAR),
                     "work": work,
                     "sounds": QUIET,
                 }),
@@ -533,13 +556,13 @@ impl Game {
 
     /// A category of what is held in the hand, named after its word.
     pub fn equipment_category(self, name: &str) -> Game {
-        self.sounds().stance(GEAR, 1, "main").row(
+        self.sounds().stance(GEAR, "main_hand").row(
             "categories",
             name,
             json!({
                 "name": name,
                 "held": "hand",
-                "stance": path("stance", GEAR),
+                "stance": path("stances", GEAR),
                 "sounds": QUIET,
             }),
         )
@@ -661,12 +684,12 @@ impl Game {
     /// A character of `health`, drawn with a model of its own of the same name, that does only what
     /// its `modules` make it do.
     pub fn npc(self, name: &str, health: f32, modules: Value) -> Game {
-        self.model(name, 1.5, json!([])).row(
+        self.body(name, 1.5).row(
             "npc",
             name,
             json!({
                 "name": name,
-                "appearance": { "model": path("model", name) },
+                "look": { "body": path("body", name) },
                 "stats": stats(health),
                 "modules": modules,
                 "leash": 8.0,
@@ -729,57 +752,6 @@ impl Game {
             "radius": 4.0,
         });
         self.row("effect", name, json!({ "lasts": 1.0, "layers": [light] }))
-    }
-
-    /// A model nobody would notice on the plain skeleton [`BODY`], declared with it unless the test
-    /// declared it before, half a metre around and `height` tall.
-    pub fn model(self, name: &str, height: f32, modules: Value) -> Game {
-        self.model_of_radius(name, 0.5, height, modules)
-    }
-
-    fn model_of_radius(self, name: &str, radius: f32, height: f32, modules: Value) -> Game {
-        let game = if self.files.contains_key(&fields_path("skeleton", BODY)) {
-            self
-        } else {
-            self.skeleton(BODY)
-        };
-        game.model_shaped(name, BODY, radius, height, modules)
-    }
-
-    /// A model nobody would notice on the skeleton declared as `skeleton`, half a metre around and
-    /// `height` tall, of one part of its own name.
-    pub fn model_on(self, name: &str, skeleton: &str, height: f32, modules: Value) -> Game {
-        self.model_shaped(name, skeleton, 0.5, height, modules)
-    }
-
-    fn model_shaped(
-        self,
-        name: &str,
-        skeleton: &str,
-        radius: f32,
-        height: f32,
-        modules: Value,
-    ) -> Game {
-        self.model_part(name, skeleton).row(
-            "model",
-            name,
-            json!({
-                "skeleton": path("skeleton", skeleton),
-                "hitbox": { "radius": radius, "height": height },
-                "parts": [path("model_part", name)],
-                "modules": modules,
-            }),
-        )
-    }
-
-    /// A part nobody would notice on the skeleton declared as `skeleton`, one mesh for every build.
-    pub fn model_part(self, name: &str, skeleton: &str) -> Game {
-        self.row(
-            "model_part",
-            name,
-            json!({ "skeleton": path("skeleton", skeleton), "meshes": [part_file(name)] }),
-        )
-        .asset(&part_file(name), skin_glb(&rig(), &[]))
     }
 
     /// A prop of a model nobody would notice, taking up `footprint` of the ground.
@@ -1215,6 +1187,16 @@ fn holding(file: &str) -> Option<&str> {
         .map(|(at, _)| &file[..at])
         .chain([without_extension(file).unwrap_or(file)])
         .find_map(table_of)
+}
+
+/// Puts each entry of the map `over` into the map `under`, which may not be there yet.
+fn lay(under: &mut Value, over: Value) {
+    let Value::Object(entries) = over else {
+        panic!("not a map: {over}");
+    };
+    for (key, value) in entries {
+        under[key] = value;
+    }
 }
 
 /// The file holding the fields of the file of type `table` named `name`.

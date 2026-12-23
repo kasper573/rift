@@ -4,7 +4,8 @@ use serde::{Deserialize, Serialize};
 use crate::core::content::Content;
 use crate::core::content::SchemaMark;
 use crate::core::script::{DialogueCamera, Expr, ScriptFault, WordsDef};
-use crate::systems::actor::skeleton::{Declared, GestureName};
+use crate::systems::actor::model::Declared;
+use crate::systems::actor::skeleton::GestureName;
 use crate::systems::dialogue::text::ScriptText;
 use crate::systems::npc::NpcId;
 
@@ -86,19 +87,11 @@ impl From<ScriptLine> for LineRow {
 }
 
 impl ScriptLine {
-    /// What refuses the line: a gesture no skeleton's set declares.
+    /// What refuses the line: a gesture no body plays.
     pub fn fault(&self, content: &Content) -> Option<ScriptFault> {
         let gesture = self.gesture.as_ref()?;
-        let declared = content.built::<Declared>();
-        (!declared.gestures.contains(gesture)).then(|| {
-            ScriptFault::new(
-                "undeclared gesture",
-                format!(
-                    "a gesture some skeleton's set declares; a line is said with gesture {}, which no skeleton's set declares",
-                    gesture.as_str()
-                ),
-            )
-        })
+        let problem = Declared::problem(content, &gesture.into())?;
+        Some(ScriptFault::new(problem.rule, problem.told()))
     }
 }
 

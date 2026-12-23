@@ -92,7 +92,7 @@ impl StartsFrom {
                 None => Standing::Needed,
             };
         }
-        if field.essential(cx.root) {
+        if field.essential(cx.root) || field.of_base(cx.root) {
             return Standing::EachItsOwn {
                 said: format!("each {} says its own", self.one),
             };

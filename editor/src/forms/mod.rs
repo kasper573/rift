@@ -1260,6 +1260,18 @@ pub(crate) fn tell_field(
     report(ui, cx, told, value, &FieldShown { rect, beside });
 }
 
+/// Tells the landing and a probe of a field drawn in `rect` as something else than a row or a card.
+pub(crate) fn tell_shown(
+    ui: &Ui,
+    cx: &mut FormCx,
+    told: (&str, &Standing, &str),
+    value: Option<String>,
+    rect: egui::Rect,
+) {
+    let beside = Beside::default();
+    report(ui, cx, told, value, &FieldShown { rect, beside });
+}
+
 pub(crate) fn report(
     ui: &Ui,
     cx: &mut FormCx,

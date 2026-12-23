@@ -9,7 +9,8 @@ use crate::core::content::{
     SchemaMark,
 };
 use crate::core::text::LineText;
-use crate::systems::actor::skeleton::{EquipmentSlot, SkeletonDef};
+use crate::systems::actor::BodyDef;
+use crate::systems::actor::skeleton::EquipmentSlot;
 use crate::systems::actor::stance::StanceId;
 use crate::systems::area::PropId;
 use crate::systems::combat::damage_type::DamageTypeId;
@@ -150,9 +151,9 @@ pub fn equips_any(world: &World, actor: Entity, categories: &[EquipmentCategoryI
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let slots: BTreeSet<&EquipmentSlot> = content
-        .table::<SkeletonDef>()
+        .table::<BodyDef>()
         .rows()
-        .flat_map(|skeleton| &skeleton.slots)
+        .flat_map(|body| &body.slots)
         .collect();
     for (id, category) in loading.rows::<EquipmentCategoryDef>(&content) {
         if let Some(slot) = category.slot.as_ref().filter(|slot| !slots.contains(slot)) {

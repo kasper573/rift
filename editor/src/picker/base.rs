@@ -1,5 +1,4 @@
-use engine::core::content::{ContentFile, parent_of};
-use engine::systems::actor::ModelDef;
+use engine::core::content::parent_of;
 
 use super::rows::{called, new_label};
 use super::{Dragged, PickSource, PickedKey, PickerCandidate, PickerNew};
@@ -22,12 +21,7 @@ impl BaseSource<'_> {
             let base = name_of_thing(cx.project, base);
             return Some(format!("is based on {base}, so nothing can be based on it"));
         }
-        if self.table != ModelDef::TABLE {
-            return None;
-        }
-        let moves_on = |path: &str| Some(cx.project.read::<ModelDef>(path).ok()?.skeleton);
-        let (own, other) = (moves_on(self.key)?, moves_on(path)?);
-        (own != other).then(|| "is a body of another skeleton".to_owned())
+        None
     }
 }
 

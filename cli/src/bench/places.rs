@@ -7,10 +7,11 @@ use engine::core::math::{Pos, Rect};
 use engine::core::render::transition::ScreenTransitionPhase;
 use engine::core::script::{OwnerRow, Scripts};
 use engine::core::units::{MeterPos, Meters};
+use engine::systems::actor::BodyId;
 use engine::systems::area;
 use engine::systems::area::{LaidModule, Place};
 use engine::systems::interact::Interactive;
-use engine::systems::mount::{MountDef, MountId, Travels};
+use engine::systems::mount::{self, Travels};
 use engine::systems::movement::WalkLimits;
 use engine::systems::probe::ProbeSnapshot;
 use engine::systems::sleep;
@@ -245,10 +246,8 @@ pub fn homes(content: &Content, area: area::AreaId) -> (Vec<Place>, Vec<Place>) 
 }
 
 /// The first of the game's mounts that travels as `kind` does.
-pub fn mount_travelling(content: &Content, kind: fn(&Travels) -> bool) -> Option<MountId> {
-    content
-        .table::<MountDef>()
-        .iter()
+pub fn mount_travelling(content: &Content, kind: fn(&Travels) -> bool) -> Option<BodyId> {
+    mount::mounts(content)
         .find(|(_, mount)| kind(&mount.travels))
         .map(|(id, _)| id)
 }

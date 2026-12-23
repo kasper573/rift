@@ -5,7 +5,7 @@
 //! The shot names its area, the lens the picture is taken through, its eye and target set above the
 //! ground beneath them, and each body standing on the ground in it: its model, where it stands, the
 //! spot it faces, the items in its hands, and the moment it holds of its stance's idle or of another
-//! clip its skeleton plays. A shot may stand at an hour of the day, and film the day turning from
+//! clip it plays. A shot may stand at an hour of the day, and film the day turning from
 //! it: a picture a frame into the folder `out` names, `0000.png` on. It may hold the area's weather
 //! at a spell of its weather, part way through it, with its clouds drifted for a while and lightning
 //! striking at a frame; be drawn at any video settings; and arrive: stand the area for one lens,
@@ -47,7 +47,7 @@ use engine::core::time::{ServerClock, UnixMillis, real_uptime};
 use engine::core::units::{DayHours, Degrees, HourOfDay, Meters, Radians, Seconds};
 use engine::core::vfx::render::VfxRenderPlugin;
 use engine::systems::GameSettings;
-use engine::systems::actor::skeleton::Clip;
+use engine::systems::actor::skeleton::ClipName;
 use engine::systems::area::rain::{RainField, Shelter};
 use engine::systems::area::render::view_reach;
 use engine::systems::area::scenery::{self, Eyes, SceneryPlugin, Sight};
@@ -264,13 +264,13 @@ pub struct Lens {
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Standing {
-    pub model: String,
+    pub body: String,
     pub at: Place,
     pub faces: Place,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clip: Option<Clip>,
+    pub clip: Option<ClipName>,
     pub moment: Seconds,
 }
 
@@ -375,7 +375,7 @@ impl Standing {
             (faces.y - at.y).atan2(faces.x - at.x) as f32,
         )));
         let posed = Posed {
-            model: &self.model,
+            body: &self.body,
             held: &self.held,
             clip: self.clip.as_ref(),
             moment: Some(self.moment),

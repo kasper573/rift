@@ -26,8 +26,8 @@ fn files(editor: &mut Editor) -> ProjectFiles {
     support::files(editor).clone()
 }
 
-/// The path of the model the orc wears.
-fn orc_model(editor: &mut Editor) -> String {
+/// The path of the orc's body.
+fn orc_body(editor: &mut Editor) -> String {
     support::files(editor);
     let npc = editor
         .read::<NpcDef>(&path("npc", "orc"))
@@ -35,17 +35,15 @@ fn orc_model(editor: &mut Editor) -> String {
         .expect("the orc reads");
     let reader = editor.reader().expect("a reader");
     reader
-        .path_of(npc.appearance.own().expect("its own look").model)
-        .expect("a model")
+        .path_of(npc.look.body.expect("a body of its own"))
+        .expect("a body")
         .to_owned()
 }
 
 fn camp() -> Game {
     support::game()
         .npc("orc", 10.0, json!([]))
-        .edit("skeleton", testkit::BODY, |body| {
-            body["base"]["moves"] = json!({ "chop": testkit::clip("attack") });
-        })
+        .plays("orc", json!({ "chop": "attack" }))
         .prop("plank", box_footprint(1.0, 1.0))
         .prop_of(
             "hatch",
@@ -70,13 +68,13 @@ fn an_edit_the_loader_would_refuse_is_refused_and_one_that_leaves_a_thing_lackin
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
     let before = files(&mut editor);
-    let config = fields_file(&path("model", "orc"));
-    let mut edit = ContentEdit::new("give the model a sheet");
-    edit.update_json(&before, &config, |model| {
-        model["sprites"] = json!("icons/cap.png");
+    let config = fields_file(&path("body", "orc"));
+    let mut edit = ContentEdit::new("give the body a sheet");
+    edit.update_json(&before, &config, |body| {
+        body["sprites"] = json!("icons/cap.png");
         Some(())
     })
-    .expect("the model is there");
+    .expect("the body is there");
 
     let refused = editor.try_apply(edit).expect_err("refused");
     assert!(refused.contains("unknown field"), "{refused}");
@@ -153,7 +151,10 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
 fn a_vfx_layer_switched_to_any_of_its_kinds_holds_as_it_is() {
     let scratch = tempfile::tempdir().expect("scratch");
     let effect = templates::starters_default(VfxDef::TABLE).expect("the starter's");
-    let game = camp().vfx("spark").shader_on("blade", Stage::EFFECT);
+    let game = camp()
+        .vfx("spark")
+        .shader_on("blade", Stage::EFFECT)
+        .asset("models/shard.glb", testkit::glb(&[]));
     let game = game.file(&default_file(VfxDef::TABLE), effect.to_vec());
     let mut editor = support::open(game, &scratch);
     let vfx = path("effect", "spark");
@@ -231,12 +232,12 @@ fn a_clip_put_in_place_of_a_sounds_leaves_one_under_the_name_everything_calls_it
     assert!(refused.contains("a WAV or a FLAC"), "{refused}");
 }
 
-/// The orc's npc made to wear `model`, applied but not yet loaded.
-fn orc_wearing(editor: &mut Editor, model: &str) {
+/// The orc's npc given `body`, applied but not yet loaded.
+fn orc_of(editor: &mut Editor, body: &str) {
     let before = editor.project.as_ref().expect("a project").files.clone();
     let mut edit = ContentEdit::new("dress the orc");
     edit.update_json(&before, &fields_file(&path("npc", "orc")), |npc| {
-        npc["appearance"]["model"] = json!(path("model", model));
+        npc["look"]["body"] = json!(path("body", body));
         Some(())
     })
     .expect("the npc is there");
@@ -247,18 +248,16 @@ fn orc_wearing(editor: &mut Editor, model: &str) {
 fn removing_or_renaming_what_another_file_names_holds_to_it_even_while_that_file_is_still_loading()
 {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = camp()
-        .model("elf", 1.5, json!([]))
-        .model("imp", 1.0, json!([]));
+    let game = camp().body("elf", 1.5).body("imp", 1.0);
     let mut editor = support::open(game, &scratch);
-    let remove = |editor: &mut Editor, model: &str| {
-        let mut edit = ContentEdit::new("remove a model");
+    let remove = |editor: &mut Editor, body: &str| {
+        let mut edit = ContentEdit::new("remove a body");
         for file in editor
             .project
             .as_ref()
             .expect("a project")
             .files
-            .files_of(model)
+            .files_of(body)
         {
             edit.remove(file);
         }
@@ -267,20 +266,20 @@ fn removing_or_renaming_what_another_file_names_holds_to_it_even_while_that_file
         editor.last_refusal.take().expect("refused").sentence()
     };
 
-    let orc = path("model", "orc");
+    let orc = path("body", "orc");
     let refused = remove(&mut editor, &orc);
     assert!(refused.contains("missing file"), "{refused}");
     assert!(files(&mut editor).contains(&fields_file(&orc)));
 
-    orc_wearing(&mut editor, "elf");
-    let refused = remove(&mut editor, &path("model", "elf"));
+    orc_of(&mut editor, "elf");
+    let refused = remove(&mut editor, &path("body", "elf"));
     assert!(refused.contains("missing file"), "{refused}");
 
-    orc_wearing(&mut editor, "imp");
-    let renamed = rows::rename(&mut editor, &path("model", "imp"), "fae").expect("renames");
+    orc_of(&mut editor, "imp");
+    let renamed = rows::rename(&mut editor, &path("body", "imp"), "fae").expect("renames");
     support::settled(&mut editor);
     assert_eq!(
-        orc_model(&mut editor),
+        orc_body(&mut editor),
         renamed,
         "renaming what an edit still loading names rewrites that edit too"
     );

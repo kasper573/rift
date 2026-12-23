@@ -6,10 +6,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
+    Content, ContentFile, ContentId, FileShape, ImageRef, Loading, NamedContent, RowCheck,
+    SchemaMark,
 };
 use crate::core::text::LineText;
-use crate::systems::actor::skeleton::{Declared, GestureName};
+use crate::systems::actor::body;
+use crate::systems::actor::model::Declared;
+use crate::systems::actor::skeleton::{GestureName, PlayName};
 use crate::systems::actor::{
     Action, Actor, ActorModel, Appearance, Motion, Playing, Pose, held, playing,
 };
@@ -18,34 +21,47 @@ use crate::systems::player::RequestNeeds;
 use crate::systems::player::{PlayedBy, player_requests};
 use crate::systems::{movement, reach};
 
-pub type EmoteId = ContentId<EmoteDef>;
+pub type EmoteId = ContentId<EmoteRow>;
 
 pub fn register(app: &mut App) {
     use bevy_replication::AppMessageExt;
     app.add_client_message::<EmoteRequest>();
 }
 
-/// Something a player has their character do on a whim, picked off the wheel of emotes: a
-/// gesture made once, or a pose held until the character moves or does anything else. A
-/// character is offered the emotes its body has a clip for.
+/// Something a player has their character do on a whim, picked off the wheel of emotes: a gesture
+/// made once, or a resting pose held until the character moves or does anything else. A character
+/// is offered the emotes its body plays something for.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct EmoteDef {
-    /// The emote's name, as players see it.
+#[serde(deny_unknown_fields)]
+pub struct EmoteRow {
+    /// What a player reads.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     /// The picture that stands for it on the wheel.
     pub icon: ImageRef,
-    #[serde(flatten)]
-    pub does: EmoteMotion,
+    /// What the character does. Sitting, resting and sleeping are held, anything else is made
+    /// once.
+    pub plays: PlayName,
 }
 
-#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+/// What an emote has a character do.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EmoteMotion {
-    /// A gesture by the name a skeleton's sets give it, made once.
+    /// A gesture made once.
     Gesture(GestureName),
     /// A pose taken and held; picked again while held, it is left.
     Pose(Pose),
+}
+
+impl EmoteRow {
+    pub fn does(&self) -> EmoteMotion {
+        match self.plays.as_str() {
+            body::SIT => EmoteMotion::Pose(Pose::Sit),
+            body::REST => EmoteMotion::Pose(Pose::Rest),
+            body::SLEEP => EmoteMotion::Pose(Pose::Sleep),
+            gesture => EmoteMotion::Gesture(GestureName::new(gesture)),
+        }
+    }
 }
 
 #[derive(JsonSchema, Message, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -69,7 +85,7 @@ pub fn perform(world: &mut World, actor: Entity, emote: EmoteId) -> Result<(), L
     }
     reach::drop_intent(world, actor);
     movement::halt(world, actor);
-    match &def.does {
+    match &def.does() {
         EmoteMotion::Gesture(gesture) => {
             if let Some(mut standing) = world.get_mut::<Actor>(actor) {
                 standing.pose = Pose::Idle;
@@ -89,17 +105,17 @@ pub fn perform(world: &mut World, actor: Entity, emote: EmoteId) -> Result<(), L
     Ok(())
 }
 
-/// Whether an actor's body can do the emote: it has a clip for the gesture, or for holding the
-/// pose.
-pub fn offered(world: &World, actor: Entity, emote: &EmoteDef) -> bool {
-    match &emote.does {
+/// Whether an actor's body can do the emote: it plays something for the gesture, or for
+/// holding the pose.
+pub fn offered(world: &World, actor: Entity, emote: &EmoteRow) -> bool {
+    match &emote.does() {
         EmoteMotion::Gesture(gesture) => {
             playing::plays(world, actor, &Motion::Gesture(gesture.clone()))
         }
         EmoteMotion::Pose(pose) => {
             let content = world.resource::<Content>();
             world.get::<Appearance>(actor).is_some_and(|appearance| {
-                ActorModel::get(content, appearance.model)
+                ActorModel::get(content, appearance.body)
                     .holds(held::stance_of(world, actor), *pose)
             })
         }
@@ -129,40 +145,27 @@ pub fn rise(world: &mut World, posed: &mut QueryState<(Entity, &Actor), With<Pla
     }
 }
 
-/// Every emote makes a gesture some skeleton's sets declare, or takes a pose other than idling.
+/// Every emote plays something some body does.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
-    let declared = content.built::<Declared>();
-    for (id, emote) in loading.rows::<EmoteDef>(&content) {
-        let mut check = RowCheck::default();
-        match &emote.does {
-            EmoteMotion::Gesture(gesture) if !declared.gestures.contains(gesture) => check.error(
-                "/gesture",
-                "undeclared gesture",
-                gesture.as_str(),
-                "a gesture some skeleton's set declares",
-            ),
-            EmoteMotion::Pose(Pose::Idle) => check.error(
-                "/pose",
-                "no pose",
-                "idle",
-                "a pose to take: idling is what leaving one comes back to",
-            ),
-            _ => {}
+    for (id, emote) in loading.rows::<EmoteRow>(&content) {
+        if let Some(problem) = Declared::problem(&content, &emote.plays) {
+            loading.row_error(id, "/plays", problem);
         }
-        loading.row_errors(id, check);
     }
 }
 
-impl ContentFile for EmoteDef {
-    const TABLE: &'static str = "emote";
+impl ContentFile for EmoteRow {
+    const TABLE: &'static str = "emotes";
+    const ONE: &'static str = "emote";
+    const SHAPE: FileShape = FileShape::Row;
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 24);
     }
 }
 
-impl NamedContent for EmoteDef {
+impl NamedContent for EmoteRow {
     fn shown_name(&self) -> &str {
         &self.name
     }

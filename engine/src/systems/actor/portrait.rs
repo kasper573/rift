@@ -29,7 +29,7 @@ impl Plugin for PortraitPlugin {
 
 /// The stills taken so far, by the appearance each is of and how it is framed, and those being
 /// taken, all at once, each on a layer of its own: a sheet of choices is asked for in one frame,
-/// and shows whole as soon as its bodies stand. An appearance whose skeleton shows nothing in a
+/// and shows whole as soon as its bodies stand. An appearance whose body shows nothing in a
 /// portrait is kept without one.
 #[derive(Resource, Default)]
 pub struct ActorPortraits {
@@ -160,7 +160,7 @@ fn sit(world: &mut World) {
 }
 
 /// The meshes a face of a body looking as `appearance` is drawn with, as its portrait shows it:
-/// none until its model is loaded, or when its skeleton shows nothing in a portrait.
+/// none until its model is loaded, or when its body shows nothing in a portrait.
 pub fn face_meshes(content: &Content, appearance: &Appearance) -> Vec<String> {
     let sitter = Sitter {
         appearance: appearance.clone(),
@@ -173,7 +173,7 @@ pub fn face_meshes(content: &Content, appearance: &Appearance) -> Vec<String> {
 
 /// The square a still of a body looking as `appearance`, framed as `framing`, fits from the front,
 /// at the size its model is made, its feet at the origin: none until its model is loaded, or for a
-/// face, when its skeleton shows nothing in a portrait.
+/// face, when its body shows nothing in a portrait.
 pub fn frame_of(
     content: &Content,
     appearance: &Appearance,
@@ -190,19 +190,25 @@ pub fn frame_of(
 }
 
 /// What a still of `of` shows, and the square it fits from the front: the parts the appearance
-/// alone lays on its model, and of those for a face only the ones that cover a region its
-/// skeleton's portrait shows.
+/// alone lays on its body, and of those for a face only the ones that cover a region the body's
+/// portrait shows.
 fn framed(content: &Content, of: &Sitter) -> Option<(Figure, StillFrame)> {
-    let model = ActorModel::loaded(content, of.appearance.model)?;
-    let shown = &model.skeleton().def.portrait;
+    let model = ActorModel::loaded(content, of.appearance.body)?;
     let mut bare = look(content, &of.appearance, &BTreeMap::new());
-    if of.framing == LookFraming::Face {
-        bare.parts.retain(|laid| {
-            let covers = &laid.part.get(content).covers;
-            covers.iter().any(|region| shown.contains(region))
-        });
-    }
-    let figure = model.dressed(content, &bare);
+    let figure = match of.framing {
+        LookFraming::Body => model.dressed(&bare),
+        LookFraming::Face => {
+            let shown = model.def().shown_in_portrait();
+            bare.pieces.retain(|laid| {
+                let worn = model.piece(laid.piece);
+                worn.is_some_and(|worn| worn.covers_any(&shown))
+            });
+            Figure {
+                rig: model.rig().tree.clone(),
+                skins: model.clothes(&bare),
+            }
+        }
+    };
     let models = &content.built::<GltfInfos>().0;
     let bounds = figure
         .skins

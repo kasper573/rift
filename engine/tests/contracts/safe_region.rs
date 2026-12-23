@@ -157,13 +157,8 @@ fn border(modules: Value) -> Sim {
         .edit("npc", "hunter", |hunter| {
             hunter["basic_attack"] = json!(path("skill", "strike"))
         })
-        .skeleton_of(
-            "wings",
-            &testkit::rig_clips(),
-            json!({ "modules": [{ "type": "airborne" }] }),
-        )
         .npc("bat", 8.0, json!([]))
-        .model_on("bat", "wings", 1.5, json!([]))
+        .edit("body", "bat", |bat| bat["flies"] = json!(true))
         .shader("damage_pop")
         .vfx("defeated")
         .load();

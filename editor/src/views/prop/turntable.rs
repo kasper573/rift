@@ -17,7 +17,7 @@ use super::super::stage::{self, Turntable};
 use crate::app::Editor;
 use crate::import::model::{Face, Model};
 use crate::keymap::EditorKey;
-use crate::shown::{self, ShownPreview};
+use crate::shown::{self, ShownHandle, ShownPreview};
 
 /// How close to a handle, in points, the pointer takes it.
 const GRIP: f32 = 10.0;
@@ -63,6 +63,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     );
     let mut preview = ShownPreview {
         rect: turntable.rect,
+        plays: None,
         handles: Vec::new(),
         pieces: Vec::new(),
     };
@@ -97,7 +98,7 @@ fn place_effects(
     key: &str,
     row: &PropDef,
     turntable: &Turntable,
-) -> Vec<(String, Pos2)> {
+) -> Vec<ShownHandle> {
     let of_model = super::geometry(editor, key).map(|geometry| geometry.model.points());
     let Some(content) = (editor.project.as_ref()).and_then(|project| project.content.clone())
     else {
@@ -162,9 +163,14 @@ fn place_effects(
     {
         super::play_at(editor, key, index, point);
     }
-    let named =
-        |(_, name, point): (usize, String, EffectPoint)| (name, stood_at(turntable, &point));
-    placed.into_iter().map(named).collect()
+    placed
+        .into_iter()
+        .map(|(index, moves, point)| ShownHandle {
+            moves,
+            picked: held.is_some_and(|(of, _)| of == index),
+            at: stood_at(turntable, &point),
+        })
+        .collect()
 }
 
 fn world_of(turntable: &Turntable, point: &EffectPoint) -> Vec3 {

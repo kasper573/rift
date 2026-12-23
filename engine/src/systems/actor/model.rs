@@ -1,98 +1,47 @@
-//! A model: a body put together from parts on one skeleton, in one of its builds, with the capsule
-//! it is hit in. What it plays and how it times its hits are its skeleton's.
+//! The bodies of a game as it plays them: each put together from its file, with the joints it
+//! moves on, what it plays for each thing it does in each stance, how it is dressed and what it is
+//! hit in.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
-use std::ops::RangeInclusive;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use bevy::math::Quat;
 
-use super::appearance::{self, BodyLook, LaidPart};
-use super::material;
-use super::part::{MAX_PART_BYTES, ModelPartDef, ModelPartId};
+use super::appearance::BodyLook;
+use super::body::{
+    self, BodyDef, BodyId, CarriedArm, Doing, FeetGait, MAX_PIECE_BYTES, OneOrMore, PieceTexture,
+    Play, Plays, WardrobeGroup, WardrobePiece,
+};
+use super::pieces::{PieceId, Pieces};
 use super::playing::Motion;
-use super::rigging::BuiltSkeleton;
+use super::rigging::{self, BodyRig, RigFiles};
 use super::skeleton::{
-    self, BuildName, Clip, ClipCell, Colours, Cue, Declared, GroupName, Hand, JointName, MoveName,
-    Naming, SkeletonDef, SkeletonId,
+    self, BodyEasing, BodyRegion, Clasp, ClipCell, ClipJoin, ClipName, Colours, Cue, Hand,
+    JointName, KeptClip, KeptTo, Layer, PlayName, Rung, TintName,
 };
-use super::stance::StanceId;
+use super::stance::{StanceId, StanceRow};
 use super::{Action, Pose};
-use crate::core::content::FileSize;
-use crate::core::content::gltf::{self, GltfInfo};
+use crate::core::content::gltf::{self, GltfInfo, NodeTree};
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, FileHashes, Loading, ModuleRule, ModuleSet,
-    RowCheck, SchemaMark,
-};
+use crate::core::content::{Content, ContentProblem, FileHashes, FileSize, Loading, RowCheck};
 use crate::core::geometry::Capsule;
 use crate::core::render::world::body::{Figure, Skin};
+use crate::core::render::world::paint::{Paint, PaintLayer};
 use crate::core::units::{MetersPerSec, Millis, PlaybackRate, Seconds};
-use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
-use crate::systems::area::prop::MAX_EFFECTS;
-use crate::systems::build::{self, BuildingDef, Climbed};
-use crate::systems::mount::{self, MountDef};
-use crate::systems::skill::{self, SkillDef};
-use crate::systems::way::WayDef;
-
-pub type ModelId = ContentId<ModelDef>;
-
-/// A body of `parts` on `skeleton`, each drawn as cut for `build` and painted in `colours` over the
-/// skeleton's, hit in `hitbox`.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModelDef {
-    /// The skeleton the body moves on.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub skeleton: SkeletonId,
-    /// One of the skeleton's builds, which a skeleton declaring any must be given.
-    #[schemars(transform = SchemaMark::Blank.with("no build"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub build: Option<BuildName>,
-    /// The space the body is hit in.
-    pub hitbox: Capsule,
-    /// The pieces the body is put together from.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub parts: Vec<ModelPartId>,
-    /// The colours its tints are painted in, where they are not as its skeleton has them.
-    #[schemars(extend("default" = Colours::default()))]
-    #[serde(default, skip_serializing_if = "Colours::is_empty")]
-    pub colours: Colours,
-    /// Changes to how the model is shown.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<ModelModule>,
-    /// The vfx whoever wears the body plays over and over wherever they are seen: the embers of
-    /// a thing of fire, the glow of a ghost.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub effects: Vec<VfxPlay>,
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ModelModule {
-    /// Draws the model larger or smaller.
-    Scale {
-        /// How many times its made size it is drawn.
-        factor: f32,
-    },
-}
+use crate::core::vfx::{SiteKind, check_play, check_played};
 
 // A character is downloaded by every client that sees it, and drawn many times a frame.
 pub const MAX_CHARACTER_TRIANGLES: usize = 8000;
 
-/// The radii a model's hitbox may take.
-pub const HITBOX_RADII: RangeInclusive<f64> = 0.1..=4.0;
-/// The heights a model's hitbox may take.
-pub const HITBOX_HEIGHTS: RangeInclusive<f64> = 0.2..=8.0;
+// A mask of a body's graph has 64 bits, one of them for the joints no clip is kept to.
+const MAX_SPLITS: usize = 63;
 
-/// Refuses a layer of a model's vfx that the object they play on cannot carry, and a play that
-/// fills what its vfx doesn't declare.
+/// Refuses an effect of a body that the body cannot carry, and one given what it doesn't declare.
 pub fn check_vfx(loading: &mut Loading) {
     let content = loading.content();
-    for (id, model) in loading.rows::<ModelDef>(&content) {
+    for (id, body) in loading.rows::<BodyDef>(&content) {
         let mut check = RowCheck::default();
-        for (index, play) in model.effects.iter().enumerate() {
+        for (index, play) in body.effects.iter().enumerate() {
             check_played(loading, play.effect, &[SiteKind::Object], id.path(&content));
             check_play(&content, play, &format!("/effects/{index}"), &mut check);
         }
@@ -100,451 +49,686 @@ pub fn check_vfx(loading: &mut Loading) {
     }
 }
 
-impl ContentFile for ModelDef {
-    const TABLE: &'static str = "model";
-    const SAVED: bool = true;
-    const BASED: bool = true;
-    const DEFAULTED: bool = true;
+pub struct Models(Vec<Option<ActorModel>>);
 
-    fn check(&self, cx: &mut RowCheck) {
-        cx.count("/effects", self.effects.len(), 0, MAX_EFFECTS, "vfx");
-        let radius = &HITBOX_RADII;
-        let height = &HITBOX_HEIGHTS;
-        cx.range(
-            "/hitbox/radius",
-            self.hitbox.radius.0,
-            *radius.start(),
-            *radius.end(),
-            "m",
-        );
-        cx.range(
-            "/hitbox/height",
-            self.hitbox.height.0,
-            *height.start(),
-            *height.end(),
-            "m",
-        );
-        cx.count("/parts", self.parts.len(), 1, 64, "parts");
-        let mut seen = HashSet::new();
-        for (index, part) in self.parts.iter().enumerate() {
-            if !seen.insert(part) {
-                cx.error(
-                    format!("/parts/{index}"),
-                    "part twice",
-                    part.raw(),
-                    "every part listed once",
-                );
+/// Every name some body plays something under, besides those only the engine asks for: what a move
+/// or a gesture may be asked for by. With each, a clip some body plays for it that lands no hit.
+pub struct Declared(BTreeMap<PlayName, Option<ClipName>>);
+
+impl Declared {
+    fn of<'b>(bodies: impl IntoIterator<Item = &'b BodyDef>) -> Declared {
+        let mut declared: BTreeMap<PlayName, Option<ClipName>> = BTreeMap::new();
+        for body in bodies {
+            for (_, name, play) in body.every_play() {
+                if is_engines(name) {
+                    continue;
+                }
+                let lands = |clip: &&ClipName| {
+                    let marks = body.marks.get(*clip);
+                    marks.is_some_and(|marks| marks.hit.is_some())
+                };
+                let missed = play.clips().iter().find(|clip| !lands(clip));
+                let known = declared.entry(name.clone()).or_default();
+                *known = known.take().or(missed.cloned());
             }
         }
-        for (index, module) in self.modules.iter().enumerate() {
-            let ModelModule::Scale { factor } = module;
-            cx.range(
-                format!("/modules/{index}/factor"),
-                *factor,
-                0.1,
-                10.0,
-                "a scale",
-            );
+        Declared(declared)
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &PlayName> {
+        self.0.keys()
+    }
+
+    /// Why nothing can ask for `name` to be played: no body plays it, or only the engine asks for
+    /// it.
+    pub fn problem(content: &Content, name: &PlayName) -> Option<ContentProblem> {
+        if is_engines(name) {
+            return Some(ContentProblem::new(
+                "played by the engine",
+                format!("{name} is played by the engine"),
+                "a move, a gesture or a resting play",
+            ));
         }
-    }
-}
-
-impl ModuleSet for ModelDef {
-    type Module = ModelModule;
-
-    fn modules(&self) -> &[ModelModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<ModelModule> {
-        &mut self.modules
-    }
-
-    fn rule(_: &ModelModule) -> ModuleRule {
-        ModuleRule::AtMostOne
-    }
-}
-
-impl ModelDef {
-    /// Its own parts, each painted in its colours.
-    pub fn laid_parts(&self) -> impl Iterator<Item = LaidPart> + '_ {
-        self.parts.iter().map(|&part| LaidPart {
-            part,
-            colours: self.colours.clone(),
+        let declared = content.built::<Declared>();
+        (!declared.0.contains_key(name)).then(|| {
+            let mut problem = rigging::unknown("play", name.as_str(), declared.names());
+            problem.rule = "undeclared play";
+            problem.found = format!("no body plays {name}");
+            problem.expected = "a move or a gesture some body plays".to_owned();
+            problem
         })
     }
 
-    pub fn scale(&self) -> f32 {
-        self.modules
-            .iter()
-            .map(|module| match module {
-                ModelModule::Scale { factor } => *factor,
-            })
-            .next()
-            .unwrap_or(1.0)
+    /// Why nothing can wait for `name` to land: a clip some body plays for it has no hit.
+    pub fn never_lands(content: &Content, name: &PlayName) -> Option<ContentProblem> {
+        let clip = content.built::<Declared>().0.get(name)?.as_ref()?;
+        Some(ContentProblem::new(
+            "no hit",
+            format!("{clip} has no hit to wait for"),
+            "a move whose every clip marks when its blow lands",
+        ))
     }
 }
 
-pub struct Models(pub Vec<Option<ActorModel>>);
-
-/// Every skeleton that loaded, by its id: its rig and every clip it plays.
-pub struct Skeletons(pub Vec<Option<Arc<BuiltSkeleton>>>);
-
-impl Skeletons {
-    /// The skeleton, when it loaded.
-    pub fn loaded(content: &Content, skeleton: SkeletonId) -> Option<&Arc<BuiltSkeleton>> {
-        content.has_built::<Skeletons>().then_some(())?;
-        content
-            .built::<Skeletons>()
-            .0
-            .get(skeleton.index())
-            .and_then(Option::as_ref)
-    }
+fn is_engines(name: &PlayName) -> bool {
+    let name = name.as_str();
+    body::ENGINE_PLAYS.contains(&name) && !body::RESTING_PLAYS.contains(&name)
 }
 
-/// Builds every skeleton, holds each part's meshes to its skeleton's rig and builds, and builds
-/// every model from parts of its skeleton.
+/// Builds every body: those based on another on the rig they share with it.
 pub fn build_all(loading: &mut Loading) {
     let content = loading.content();
-    let infos = content.built::<GltfInfos>();
+    let infos = &content.built::<GltfInfos>().0;
     let hashes = content.built::<FileHashes>();
-    let skeletons = build_skeletons(loading, &content, infos);
-    let loaded_skeletons: HashSet<SkeletonId> = loading
-        .rows::<SkeletonDef>(&content)
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    for (id, part) in loading.rows::<ModelPartDef>(&content) {
-        if !loaded_skeletons.contains(&part.skeleton) {
-            loading.fail(id);
-            continue;
-        }
+    let table = content.table::<BodyDef>();
+    let rows = loading.rows::<BodyDef>(&content);
+    let loaded: BTreeSet<BodyId> = rows.iter().map(|(id, _)| *id).collect();
+    let base_of = |id: BodyId| table.based_on(id).map(|base| (base, base.get(&content)));
+    let pieces = Pieces::of_bodies(
+        &content,
+        rows.iter()
+            .map(|&(id, def)| (id, def, base_of(id).map(|(_, base)| base))),
+    );
+    let mut families: Vec<Family> = Vec::new();
+    let mut refused: BTreeMap<BodyId, RowCheck> = BTreeMap::new();
+    let (bases, variants): (Vec<_>, Vec<_>) =
+        rows.iter().partition(|(id, _)| base_of(*id).is_none());
+    for (id, def) in bases.into_iter().chain(variants) {
         let mut check = RowCheck::default();
-        let skeleton_def = part.skeleton.get(&content);
-        if let Some(skeleton) = skeletons.get(part.skeleton.index()).cloned().flatten() {
-            let skeleton_path = part.skeleton.path(&content);
-            check_meshes(part, &skeleton, skeleton_path, infos, hashes, &mut check);
+        let base = base_of(id);
+        // What a body is based on was refused at its own file already.
+        let based =
+            base.is_none_or(|(base, _)| loaded.contains(&base) && !refused.contains_key(&base));
+        let family = families.iter().position(|family| family.files.serve(def));
+        let family = family.or_else(|| {
+            let files = RigFiles::read(def, infos, &mut check)?;
+            families.push(Family {
+                files,
+                bodies: Vec::new(),
+            });
+            Some(families.len() - 1)
+        });
+        let Some(family) = family.filter(|_| based) else {
+            refused.insert(id, check);
+            continue;
+        };
+        let files = &mut families[family].files;
+        let base = base.map(|(_, base)| base);
+        if check.is_empty() {
+            rigging::check_joints(def, files.tree(), &mut check);
+            rigging::check_clips(def, base, files, &mut check);
+            check_drawn(
+                def,
+                base,
+                id.path(&content),
+                files.tree(),
+                infos,
+                hashes,
+                &mut check,
+            );
         }
-        check_part(&content, part, skeleton_def, &mut check);
+        if check.is_empty() {
+            let moves = Moves::of(&content, def, files);
+            moves.check(def, &mut check);
+            if files.splits() > MAX_SPLITS {
+                check.error(
+                    "/plays",
+                    "too many parts",
+                    format!(
+                        "what it plays is kept to parts that cut the body into {} sets of joints",
+                        files.splits()
+                    ),
+                    format!("at most {MAX_SPLITS}"),
+                );
+            }
+            families[family].bodies.push((id, moves));
+        }
         if !check.is_empty() {
-            loading.row_errors(id, check);
-            loading.fail(id);
+            refused.insert(id, check);
         }
     }
-    let built_parts: HashSet<ModelPartId> = loading
-        .rows::<ModelPartDef>(&content)
-        .into_iter()
-        .map(|(id, _)| id)
-        .collect();
-    let mut models: Vec<Option<ActorModel>> = content.ids::<ModelDef>().map(|_| None).collect();
-    for (id, def) in loading.rows::<ModelDef>(&content) {
-        // A skeleton or part that did not load was refused at its own file already.
-        if !loaded_skeletons.contains(&def.skeleton)
-            || !def.parts.iter().all(|part| built_parts.contains(part))
-        {
-            loading.fail(id);
-            continue;
-        }
-        let mut check = RowCheck::default();
-        check_finished(&content, def.skeleton, &mut check);
-        check_meshed(&content, &def.parts, "/parts", &mut check);
-        let skeleton = skeletons.get(def.skeleton.index()).cloned().flatten();
-        if let Some(skeleton) = &skeleton {
-            check_model(&content, def, skeleton, infos, &mut check);
-        }
-        match skeleton {
-            Some(skeleton) if check.is_empty() => {
-                models[id.index()] = Some(ActorModel::new(&content, def, skeleton));
+    let mut models: Vec<Option<ActorModel>> = table.ids().map(|_| None).collect();
+    for Family { files, bodies } in families {
+        let rig = files.build();
+        for (id, moves) in bodies {
+            if refused.contains_key(&id) {
+                continue;
             }
-            _ => {
-                loading.row_errors(id, check);
-                loading.fail(id);
-            }
+            let model = ActorModel::new(&content, id, &pieces, rig.clone(), moves, infos);
+            models[id.index()] = Some(model);
         }
     }
-    let skeleton_defs = loading.rows::<SkeletonDef>(&content);
-    loading.built(Declared {
-        moves: skeleton_defs
-            .iter()
-            .flat_map(|(_, def)| def.moves().cloned())
-            .collect(),
-        gestures: skeleton_defs
-            .iter()
-            .flat_map(|(_, def)| def.gestures().cloned())
-            .collect(),
-    });
-    loading.built(Skeletons(skeletons));
+    for (id, check) in refused {
+        loading.row_errors(id, check);
+        loading.fail(id);
+    }
+    loading.built(Declared::of(rows.iter().map(|(_, def)| *def)));
+    loading.built(pieces);
     loading.built(Models(models));
 }
 
-fn build_skeletons(
-    loading: &mut Loading,
-    content: &Content,
-    infos: &GltfInfos,
-) -> Vec<Option<Arc<BuiltSkeleton>>> {
-    let mut built: Vec<Option<Arc<BuiltSkeleton>>> =
-        content.ids::<SkeletonDef>().map(|_| None).collect();
-    for (id, def) in loading.rows::<SkeletonDef>(content) {
-        match BuiltSkeleton::build(def, &infos.0) {
-            Ok(skeleton) => built[id.index()] = skeleton.map(Arc::new),
-            Err(check) => {
-                loading.row_errors(id, check);
-                loading.fail(id);
+/// The bodies that move on one rig, and what each of them does on it.
+struct Family<'i> {
+    files: RigFiles<'i>,
+    bodies: Vec<(BodyId, Moves)>,
+}
+
+type Cells = BTreeMap<PlayName, ClipCell>;
+
+/// The joints a body holds still, each by its place in the rig with the turn it is held at.
+pub type HeldJoints = Vec<(usize, Quat)>;
+
+/// Everything a body does with its joints, worked out from its file and the files of its rig.
+struct Moves {
+    always: Cells,
+    stances: HashMap<StanceId, Cells>,
+    hands: Vec<Hand>,
+    clasps: Vec<HeldJoints>,
+    straps: Vec<HeldJoints>,
+    layers: Vec<Layer>,
+    carries: Vec<HeldJoints>,
+}
+
+impl Moves {
+    fn of(content: &Content, def: &BodyDef, files: &mut RigFiles) -> Moves {
+        let named = def.clips().into_iter().map(|(_, clip)| clip);
+        for clip in named.chain(def.marks.keys()) {
+            files.play(clip);
+        }
+        let mut cells = |plays: &Plays| -> Cells {
+            let plays = plays.0.iter();
+            plays
+                .map(|(name, play)| (name.clone(), cell(play, files)))
+                .collect()
+        };
+        let mut always = cells(&def.plays);
+        let own: HashMap<StanceId, Cells> = def
+            .stances
+            .iter()
+            .map(|(&stance, plays)| (stance, cells(plays)))
+            .collect();
+        if let Some(walk) = always.get(&PlayName::new(body::WALK)).cloned() {
+            always.entry(PlayName::new(body::RUN)).or_insert(walk);
+        }
+        let hands: Vec<Hand> = def.hands.iter().map(|hand| built_hand(def, hand)).collect();
+        let tree = files.tree();
+        let clasps = hands.iter().map(|hand| {
+            hand.clasp.as_ref().map_or_else(Vec::new, |clasp| {
+                let fingers: BTreeSet<usize> = files.under(&clasp.fingers).collect();
+                files.opening(&clasp.clip, |joint| fingers.contains(&joint))
+            })
+        });
+        let straps = hands.iter().map(|hand| {
+            hand.strap.as_ref().map_or_else(Vec::new, |strap| {
+                let held = tree.named(hand.joint.as_str());
+                files.opening(strap, |joint| Some(joint) == held)
+            })
+        });
+        let layers = layers(content, def);
+        let carries = layers.iter().map(|layer| match layer {
+            Layer::Carry { from, clip, .. } => {
+                let arm: BTreeSet<usize> = files.under(std::slice::from_ref(from)).collect();
+                files.opening(clip, |joint| arm.contains(&joint))
+            }
+            _ => Vec::new(),
+        });
+        Moves {
+            stances: made(content, own),
+            clasps: clasps.collect(),
+            straps: straps.collect(),
+            carries: carries.collect(),
+            always,
+            layers,
+            hands,
+        }
+    }
+
+    /// Every pose something is held in turns a joint it holds.
+    fn check(&self, def: &BodyDef, cx: &mut RowCheck) {
+        for (index, hand) in self.hands.iter().enumerate() {
+            if let Some(strap) = hand
+                .strap
+                .as_ref()
+                .filter(|_| self.straps[index].is_empty())
+            {
+                cx.error(
+                    format!("/hands/{index}/strap/as"),
+                    "strap holds no joints",
+                    format!("{strap} turns no joint of this arm"),
+                    "a clip that turns the hand",
+                );
+            }
+            if let Some(clasp) = &hand.clasp
+                && !clasp.fingers.is_empty()
+                && self.clasps[index].is_empty()
+            {
+                cx.error(
+                    format!("/hands/{index}/clasp/as"),
+                    "clasp turns no fingers",
+                    format!("{} turns none of these fingers", clasp.clip),
+                    "a clip that turns the fingers",
+                );
             }
         }
-    }
-    built
-}
-
-/// What a part's meshes must be to its skeleton: each cut for one of its builds, light enough to
-/// download, within the joint budget, and binding only joints of its rig where the rig rests them.
-fn check_meshes(
-    part: &ModelPartDef,
-    skeleton: &BuiltSkeleton,
-    skeleton_path: &str,
-    infos: &GltfInfos,
-    hashes: &FileHashes,
-    cx: &mut RowCheck,
-) {
-    let mut counted: BTreeMap<Option<&BuildName>, usize> = BTreeMap::new();
-    for (build, mesh) in part.all_meshes() {
-        let index = counted.entry(build).or_default();
-        let pointer = match build {
-            Some(build) => format!("/builds/{}/{index}", build.0),
-            None => format!("/meshes/{index}"),
-        };
-        *index += 1;
-        if let Some(build) = build
-            && !skeleton.def.builds.contains(build)
-        {
-            cx.error(
-                pointer.clone(),
-                "unknown build",
-                format!("a mesh for build {build}"),
-                expected_build(&skeleton.def.builds, skeleton_path),
-            );
-        }
-        if let Some(hashed) = hashes.0.get(mesh.as_str())
-            && FileSize(hashed.size as usize) > MAX_PART_BYTES
-        {
-            cx.error(
-                pointer.clone(),
-                "mesh too heavy",
-                format!("{mesh:?} weighs {}", FileSize(hashed.size as usize)),
-                format!("at most {MAX_PART_BYTES}"),
-            );
-        }
-        let Some(info) = infos.0.get(mesh.as_str()) else {
-            continue;
-        };
-        if info.joints() > skeleton::MAX_JOINTS {
-            cx.error(
-                pointer.clone(),
-                "too many joints",
-                format!("{mesh:?} has {} joints", info.joints()),
-                format!("at most {}", skeleton::MAX_JOINTS),
-            );
-        }
-        for problem in fit_report(skeleton, skeleton_path, mesh.as_str(), info).problems {
-            cx.problem(pointer.clone(), problem);
-        }
-    }
-}
-
-/// The moves the game has a body make over and over for as long as something lasts, which land
-/// nowhere and so need no apex: a rider's seat on a mount, a caster's cast, a climber's way up
-/// a ladder.
-pub fn repeated_moves<'a>(
-    mounts: impl IntoIterator<Item = &'a MountDef>,
-    skills: impl IntoIterator<Item = &'a SkillDef>,
-    climbed: impl IntoIterator<Item = Option<Climbed>>,
-) -> BTreeSet<MoveName> {
-    let mut moves = mount::sat_moves(mounts);
-    moves.extend(skill::cast_moves(skills));
-    moves.extend(build::climbed_moves(climbed));
-    moves
-}
-
-/// The moves `content`'s game has a body make over and over.
-pub fn repeated_in(content: &Content) -> BTreeSet<MoveName> {
-    repeated_moves(
-        content.table::<MountDef>().rows(),
-        content.table::<SkillDef>().rows(),
-        build::climbed_in(
-            content.table::<WayDef>().rows(),
-            content.table::<BuildingDef>().rows(),
-        ),
-    )
-}
-
-/// What a body needs of the skeleton it is made on, which may be unfinished while it is made.
-fn check_finished(content: &Content, skeleton: SkeletonId, cx: &mut RowCheck) {
-    let skeleton_path = skeleton.path(content);
-    let repeated = repeated_in(content);
-    for lacking in skeleton.get(content).unfinished(&repeated) {
-        cx.error(
-            "/skeleton",
-            "unfinished skeleton",
-            format!("{skeleton_path} {lacking}"),
-            "a skeleton a body can wear: a rig, a base clip for every action a body must play, an \
-             apex on every clip played as a hit, and a pace for every gait",
-        );
-    }
-}
-
-/// Every part laid on a body has a mesh, which a part may lack while it is made. `at` is where the
-/// parts are listed.
-pub fn check_meshed(content: &Content, parts: &[ModelPartId], at: &str, cx: &mut RowCheck) {
-    for (index, part) in parts.iter().enumerate() {
-        if part.get(content).all_meshes().next().is_none() {
-            cx.error(
-                format!("{at}/{index}"),
-                "unfinished part",
-                format!("{} has no mesh", part.path(content)),
-                "a part with a mesh for every build, or one for each build it is cut for",
-            );
-        }
-    }
-}
-
-/// Every region a part covers or hides is one of its skeleton's, and its material is made on its
-/// skeleton.
-fn check_part(content: &Content, part: &ModelPartDef, skeleton: &SkeletonDef, cx: &mut RowCheck) {
-    if let Some(material) = part.material {
-        let made_on = material.get(content).skeleton;
-        if made_on != part.skeleton {
-            cx.error(
-                "/material",
-                "material of another skeleton",
-                format!(
-                    "{} is made on {}",
-                    material.path(content),
-                    made_on.path(content)
-                ),
-                format!("a material made on {}", part.skeleton.path(content)),
-            );
-        }
-    }
-    for (field, regions) in [("covers", &part.covers), ("hides", &part.hides)] {
-        for (index, region) in regions.iter().enumerate() {
-            if !skeleton.regions.contains(region) {
+        for (layer, carried) in self.layers.iter().zip(&self.carries) {
+            let Layer::Carry { from, clip, .. } = layer else {
+                continue;
+            };
+            let arms = def.carries.iter();
+            let arm = arms
+                .zip(0..)
+                .find(|(arm, _)| arm.from == *from && arm.r#as == *clip);
+            if let Some((_, index)) = arm.filter(|_| carried.is_empty()) {
                 cx.error(
-                    format!("/{field}/{index}"),
-                    "unknown region",
-                    region.as_str(),
-                    expected_name("regions", &skeleton.regions, part.skeleton.path(content)),
+                    format!("/carries/{index}/as"),
+                    "carry holds no joints",
+                    format!("{clip} turns none of the joints under {from}"),
+                    "a clip that turns the arm",
                 );
             }
         }
     }
 }
 
-/// What a model must be to its skeleton and parts: every part made on its skeleton, a build of the
-/// skeleton when it declares any, and the meshes of the parts it draws within the triangle budget.
-fn check_model(
-    content: &Content,
-    def: &ModelDef,
-    skeleton: &BuiltSkeleton,
-    infos: &GltfInfos,
-    cx: &mut RowCheck,
-) {
-    let skeleton_path = def.skeleton.path(content);
-    let builds = &skeleton.def.builds;
-    match &def.build {
-        Some(build) if !builds.contains(build) => cx.error(
-            "/build",
-            "unknown build",
-            build.as_str(),
-            expected_build(builds, skeleton_path),
-        ),
-        None if !builds.is_empty() => cx.error(
-            "/build",
-            "missing build",
-            "no build",
-            format!("one of the builds of {skeleton_path}: {}", listed(builds)),
-        ),
-        _ => {}
+/// What a play plays, each clip kept to the part of the body the play says.
+fn cell(play: &Play, files: &mut RigFiles) -> ClipCell {
+    let Some(turns) = play.turns() else {
+        return once(play.clips(), None);
+    };
+    let only = turns.only.as_ref().map_or(&[][..], OneOrMore::all);
+    let whole = files.keep(only);
+    let clips = turns.clips.iter().map(|clip| KeptClip {
+        clip: clip.clone(),
+        only: match turns.clips_only.get(clip) {
+            Some(own) => files.keep(own),
+            None => whole,
+        },
+    });
+    let way = |way: &Option<OneOrMore<ClipName>>| {
+        way.as_ref().map(|way| Box::new(once(way.all(), whole)))
+    };
+    ClipCell {
+        clips: clips.collect(),
+        in_turn: turns.in_turn,
+        times: turns.times,
+        joins: turns
+            .joins
+            .iter()
+            .map(|join| ClipJoin {
+                from: join.from.clone(),
+                to: join.to.clone(),
+                clip: join.clip.clone(),
+            })
+            .collect(),
+        begins: way(&turns.begins),
+        ends: way(&turns.ends),
     }
-    material::check_colours(content, def.skeleton, &def.colours, "/colours", cx);
-    for (index, &part) in def.parts.iter().enumerate() {
-        let part_def = part.get(content);
-        if part_def.skeleton != def.skeleton {
-            cx.error(
-                format!("/parts/{index}"),
-                "part of another skeleton",
-                format!(
-                    "{} is made on {}",
-                    part.path(content),
-                    part_def.skeleton.path(content)
-                ),
-                format!("a part made on {skeleton_path}"),
-            );
+}
+
+/// Any one of `clips`, each time it is played.
+fn once(clips: &[ClipName], only: Option<KeptTo>) -> ClipCell {
+    let kept = clips.iter().map(|clip| KeptClip {
+        clip: clip.clone(),
+        only,
+    });
+    ClipCell {
+        clips: kept.collect(),
+        in_turn: false,
+        times: Default::default(),
+        joins: Vec::new(),
+        begins: None,
+        ends: None,
+    }
+}
+
+/// What a body plays in each stance, given what its file says of each: one made of two plays what
+/// it says itself, then what it says for the first of them, then for the second.
+fn made(content: &Content, own: HashMap<StanceId, Cells>) -> HashMap<StanceId, Cells> {
+    let mut stances = own.clone();
+    for (id, row) in content.table::<StanceRow>().iter() {
+        let Some(parts) = row.pairs().first() else {
+            continue;
+        };
+        let mut cells = own.get(&id).cloned().unwrap_or_default();
+        for (name, cell) in parts.iter().filter_map(|part| own.get(part)).flatten() {
+            cells.entry(name.clone()).or_insert_with(|| cell.clone());
+        }
+        if !cells.is_empty() {
+            stances.insert(id, cells);
         }
     }
-    let triangles = appearance::laid(content, def.laid_parts())
-        .parts
-        .iter()
-        .flat_map(|laid| laid.part.get(content).meshes_for(def.build.as_ref()))
-        .filter_map(|mesh| infos.0.get(mesh.as_str()))
-        .map(|info| info.triangles)
-        .sum();
-    cx.range("/parts", triangles, 0, MAX_CHARACTER_TRIANGLES, "triangles");
+    stances
 }
 
-fn expected_build(builds: &[BuildName], skeleton_path: &str) -> String {
-    expected_name("builds", builds, skeleton_path)
-}
-
-/// What a name must be to a list of its skeleton's.
-pub fn expected_name<N: AsRef<str>>(list: &str, names: &[N], skeleton_path: &str) -> String {
-    if names.is_empty() {
-        format!("none: {skeleton_path} declares no {list}")
-    } else {
-        format!("one of the {list} of {skeleton_path}: {}", listed(names))
+fn built_hand(def: &BodyDef, hand: &body::BodyHand) -> Hand {
+    Hand {
+        name: hand.name.clone(),
+        joint: hand.at.joint.clone(),
+        offset: hand.at.offset,
+        turn: hand.at.turn,
+        mirrored: hand.mirrored,
+        strap: hand.strap.as_ref().map(|strap| strap.r#as.clone()),
+        clasp: hand.clasp.as_ref().map(|clasp| Clasp {
+            clip: clasp.r#as.clone(),
+            fingers: clasp.fingers.clone(),
+        }),
+        chest: def.chest.clone(),
     }
 }
 
-/// How a mesh's joints fit the skeleton at `skeleton_path`, with the loader's word on each joint
-/// that does not.
+/// The layers over a body's clips in the order they run, since each moves what those before it
+/// left.
+fn layers(content: &Content, def: &BodyDef) -> Vec<Layer> {
+    let mut layers = Vec::new();
+    if let Some(feet) = &def.feet {
+        layers.push(Layer::Feet {
+            legs: feet.legs.clone(),
+            gait: FeetGait::of(feet.gait),
+            stride: feet.stride,
+            lift: feet.lift,
+            step: feet.step,
+            lead: feet.lead,
+            rise: feet.rise,
+            pitch: feet.pitch,
+            roll: feet.roll,
+            settle: feet.settle,
+            during: actions(&feet.during),
+        });
+        layers.extend(feet.more.iter().map(|more| Layer::Feet {
+            legs: more.legs.clone(),
+            gait: FeetGait::of(more.gait.or(feet.gait)),
+            stride: more.stride.unwrap_or(feet.stride),
+            lift: more.lift.unwrap_or(feet.lift),
+            step: more.step.unwrap_or(feet.step),
+            lead: more.lead.unwrap_or(feet.lead),
+            rise: more.rise.unwrap_or(feet.rise),
+            pitch: more.pitch.unwrap_or(feet.pitch),
+            roll: more.roll.unwrap_or(feet.roll),
+            settle: more.settle.unwrap_or(feet.settle),
+            during: actions(more.during.as_ref().map_or(&feet.during, |_| &more.during)),
+        }));
+    }
+    for spring in &def.springs {
+        layers.extend(spring.from.iter().map(|from| Layer::Chain {
+            from: from.clone(),
+            follow: spring.follow,
+            stiffness: spring.stiffness,
+            drag: spring.drag,
+            gravity: spring.gravity,
+            during: actions(&spring.during),
+        }));
+    }
+    for sway in &def.sways {
+        layers.extend(sway.from.iter().map(|from| Layer::Wave {
+            from: from.clone(),
+            amplitude: sway.amplitude,
+            hz: sway.hz,
+            lag: sway.lag,
+            during: actions(&sway.during),
+        }));
+    }
+    if let Some(squash) = &def.squash {
+        layers.push(Layer::Squash {
+            joint: squash.joint.clone(),
+            by_speed: squash.by_speed,
+            on_step: squash.on_step,
+            ease: squash.ease,
+            most: squash.most,
+            during: actions(&squash.during),
+        });
+        layers.extend(squash.more.iter().map(|more| {
+            Layer::Squash {
+                joint: more.joint.clone(),
+                by_speed: more.by_speed.unwrap_or(squash.by_speed),
+                on_step: more.on_step.unwrap_or(squash.on_step),
+                ease: more.ease.unwrap_or(squash.ease),
+                most: more.most.unwrap_or(squash.most),
+                during: actions(
+                    more.during
+                        .as_ref()
+                        .map_or(&squash.during, |_| &more.during),
+                ),
+            }
+        }));
+    }
+    layers.extend(
+        def.carries
+            .iter()
+            .enumerate()
+            .map(|(index, arm)| Layer::Carry {
+                from: arm.from.clone(),
+                clip: arm.r#as.clone(),
+                stances: carried_in(content, &def.carries, index),
+                ease: def.eases.carry,
+                during: actions(&arm.during),
+            }),
+    );
+    layers
+}
+
+/// The stances the arm at `index` of `arms` is held in: its own, and each made of it, but for one
+/// another row holds the same arm in first.
+fn carried_in(content: &Content, arms: &[CarriedArm], index: usize) -> Vec<StanceId> {
+    let of = |stance: StanceId| {
+        let same = |arm: &CarriedArm| arm.r#in == stance && arm.from == arms[index].from;
+        arms.iter().position(same)
+    };
+    let holds = |stance: StanceId, row: &StanceRow| {
+        let parts = row.pairs().first().into_iter().flatten();
+        std::iter::once(stance).chain(parts.copied()).find_map(of) == Some(index)
+    };
+    let mut stances = vec![arms[index].r#in];
+    let rows = content.table::<StanceRow>().iter();
+    stances.extend(
+        rows.filter(|&(id, row)| id != arms[index].r#in && holds(id, row))
+            .map(|(id, _)| id),
+    );
+    stances
+}
+
+fn actions(during: &Option<Vec<Doing>>) -> Vec<Action> {
+    let during = during.as_deref().unwrap_or(&Doing::CALM);
+    during.iter().map(|&doing| doing.into()).collect()
+}
+
+/// What a body is drawn as fits its rig, and is light enough to download and to draw: its own
+/// model where it moves on another's, and each piece of its wardrobe its base doesn't have alike.
+fn check_drawn(
+    def: &BodyDef,
+    base: Option<&BodyDef>,
+    path: &str,
+    tree: &NodeTree,
+    infos: &HashMap<String, GltfInfo>,
+    hashes: &FileHashes,
+    cx: &mut RowCheck,
+) {
+    let drawn = def
+        .model
+        .drawn()
+        .and_then(|model| infos.get(model.as_str()));
+    if let (Some(own), Some(info), true) = (&def.model.own, drawn, base.is_some()) {
+        for problem in fit_report(tree, path, own.as_str(), info).problems {
+            cx.problem("", problem);
+        }
+    }
+    let alike = |key: &skeleton::PieceKey, piece: &WardrobePiece| {
+        base.is_some_and(|base| {
+            let mut pieces = base.pieces();
+            pieces.any(|(_, known, of)| known == key && of.files == piece.files)
+        })
+    };
+    for (group, key, piece) in def.pieces().filter(|(_, key, piece)| !alike(key, piece)) {
+        for (index, file) in piece.files.iter().enumerate() {
+            let at = format!("/wardrobe/{group}/pieces/{key}/files/{index}");
+            if let Some(hashed) = hashes.0.get(file.as_str())
+                && FileSize(hashed.size as usize) > MAX_PIECE_BYTES
+            {
+                cx.error(
+                    at.clone(),
+                    "piece too heavy",
+                    format!("weighs {}", FileSize(hashed.size as usize)),
+                    format!("at most {MAX_PIECE_BYTES}"),
+                );
+            }
+            let Some(info) = infos.get(file.as_str()) else {
+                continue;
+            };
+            if info.joints() > skeleton::MAX_JOINTS {
+                cx.error(
+                    at.clone(),
+                    "too many joints",
+                    format!("this model has {} joints", info.joints()),
+                    format!("at most {}", skeleton::MAX_JOINTS),
+                );
+            }
+            for problem in fit_report(tree, path, file.as_str(), info).problems {
+                cx.problem(at.clone(), problem);
+            }
+        }
+    }
+    let worn = def.pieces().filter(|(_, key, _)| def.wears.contains(key));
+    let worn = worn.flat_map(|(.., piece)| &piece.files);
+    let worn = worn.filter_map(|file| infos.get(file.as_str()));
+    let triangles: usize = drawn
+        .into_iter()
+        .chain(worn)
+        .map(|info| info.triangles)
+        .sum();
+    let at = if def.wears.is_empty() { "" } else { "/wears" };
+    cx.range(at, triangles, 0, MAX_CHARACTER_TRIANGLES, "triangles");
+}
+
+/// How a model's joints fit the rig of a body, with the loader's word on each joint that does not.
 pub struct FitReport {
     pub fit: gltf::Fit,
     pub problems: Vec<ContentProblem>,
 }
 
-/// How the skins of the mesh `file` carries as `info` fit the skeleton at `skeleton_path`.
-pub fn fit_report(
-    skeleton: &BuiltSkeleton,
-    skeleton_path: &str,
-    file: &str,
-    info: &GltfInfo,
-) -> FitReport {
-    let fit = gltf::fit_skin(&skeleton.rig, info);
-    let skeleton_file = format!(
-        "the rig of {}",
-        crate::core::content::name_of(skeleton_path)
-    );
-    let problems = fit
-        .misfits
+/// How the skins of the model `file` carries as `info` fit `tree`, the rig of the body at `path`.
+pub fn fit_report(tree: &NodeTree, path: &str, file: &str, info: &GltfInfo) -> FitReport {
+    let fit = gltf::fit_skin(tree, info);
+    let of = format!("the rig of {}", crate::core::content::name_of(path));
+    let bound = info
+        .skin_joints
         .iter()
-        .map(|misfit| skeleton::misfit_problem(file, &skeleton_file, misfit))
+        .map(|&node| &info.tree.nodes[node].name);
+    let missing = bound.filter(|name| tree.named(name).is_none()).map(|name| {
+        ContentProblem::new(
+            "unknown joint",
+            format!("{file}: its joint {name} is none of {of}"),
+            "a model bound to the body's joints alone",
+        )
+    });
+    let misfits = fit.misfits.iter();
+    let problems = missing
+        .chain(misfits.map(|misfit| skeleton::misfit_problem(file, &of, misfit)))
         .collect();
     FitReport { fit, problems }
 }
 
+/// A body as the game plays it.
 pub struct ActorModel {
-    def: ModelDef,
-    skeleton: Arc<BuiltSkeleton>,
-    /// The skins the model draws bare: those of the parts left showing once its own are laid, each
-    /// as cut for its build.
-    skins: Vec<Skin>,
+    id: BodyId,
+    def: Arc<BodyDef>,
+    rig: Arc<BodyRig>,
+    moves: Moves,
+    /// The moments marked on each clip of the rig, and the pace it covers ground at, by its place
+    /// there.
+    marked: Vec<(Vec<Cue>, Option<MetersPerSec>)>,
+    gaits: HashMap<Option<StanceId>, Vec<Paced>>,
+    wears: Vec<PieceId>,
+    pieces: HashMap<PieceId, WornPiece>,
+    /// The model drawn under everything the body wears, where it has a mesh.
+    skin: Option<Skin>,
 }
 
-/// What plays for a motion: the clip, the group it is kept to, its place among the skeleton's
-/// clips, how long it plays once, and its cues.
+/// A gait a body may cover ground in, with the ground its clip covers at scale 1.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Paced {
+    pub gait: Action,
+    pub pace: MetersPerSec,
+}
+
+/// A piece as one body wears it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WornPiece {
+    pub covers: Vec<BodyRegion>,
+    pub hides: Vec<BodyRegion>,
+    pub files: Vec<String>,
+    /// The picture its files are painted over, and where each paint lies on it, in the order of
+    /// the body's paints. None draws them in their own material.
+    pub painted: Option<(String, Vec<PaintedWhere>)>,
+}
+
+/// Where one paint lies on a picture, and whether it shines as metal.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PaintedWhere {
+    pub paint: TintName,
+    pub mask: String,
+    pub metal: bool,
+}
+
+impl WornPiece {
+    fn of(def: &BodyDef, group: &WardrobeGroup, piece: &WardrobePiece) -> WornPiece {
+        let painted = match &piece.texture {
+            Some(PieceTexture::Own(_)) => None,
+            Some(PieceTexture::Picture(picture)) => Some((picture, true)),
+            None => def.texture.as_ref().map(|texture| (texture, false)),
+        };
+        let painted = painted.map(|(picture, own)| {
+            let paints = def.paints.iter().filter_map(|(paint, of)| {
+                let mask = if own {
+                    piece.masks.get(paint)
+                } else {
+                    of.mask.as_ref()
+                };
+                Some(PaintedWhere {
+                    paint: paint.clone(),
+                    mask: mask?.path(),
+                    metal: of.metal,
+                })
+            });
+            (picture.path(), paints.collect())
+        });
+        WornPiece {
+            covers: piece.covers.as_ref().unwrap_or(&group.covers).clone(),
+            hides: piece.hides.as_ref().unwrap_or(&group.hides).clone(),
+            files: piece.files.iter().map(|file| file.path()).collect(),
+            painted,
+        }
+    }
+
+    pub fn covers_any(&self, regions: &[BodyRegion]) -> bool {
+        self.covers.iter().any(|region| regions.contains(region))
+    }
+
+    fn skins(&self, colours: &Colours) -> impl Iterator<Item = Skin> + '_ {
+        let paint = self.painted.as_ref().map(|(base, paints)| Paint {
+            base: base.clone(),
+            layers: paints
+                .iter()
+                .filter_map(|of| {
+                    Some(PaintLayer {
+                        mask: of.mask.clone(),
+                        colour: *colours.0.get(&of.paint)?,
+                        metal: of.metal,
+                    })
+                })
+                .collect(),
+        });
+        self.files.iter().map(move |mesh| Skin {
+            mesh: mesh.clone(),
+            paint: paint.clone(),
+        })
+    }
+}
+
+/// What plays for a motion: the clip, the part it is kept to, its place among the rig's clips, how
+/// long it plays once, and its cues.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Resolved<'a> {
-    pub clip: &'a Clip,
-    pub only: Option<&'a GroupName>,
+    pub clip: &'a ClipName,
+    pub only: Option<KeptTo>,
     pub played: usize,
     pub length: Seconds,
     pub cues: &'a [Cue],
@@ -553,116 +737,197 @@ pub struct Resolved<'a> {
 }
 
 impl ActorModel {
-    pub fn get(content: &Content, model: ModelId) -> &ActorModel {
-        content
-            .built::<Models>()
-            .0
-            .get(model.index())
-            .and_then(Option::as_ref)
-            .unwrap_or_else(|| panic!("model {} failed to load", model.path(content)))
+    pub fn get(content: &Content, body: BodyId) -> &ActorModel {
+        ActorModel::loaded(content, body)
+            .unwrap_or_else(|| panic!("body {} failed to load", body.path(content)))
     }
 
-    /// The model, when it loaded: what checks across files ask, which run on a game that may hold
+    /// The body, when it loaded: what checks across files ask, which run on a game that may hold
     /// refused rows.
-    pub fn loaded(content: &Content, model: ModelId) -> Option<&ActorModel> {
-        content.has_built::<Models>().then_some(())?;
-        content
-            .built::<Models>()
-            .0
-            .get(model.index())
-            .and_then(Option::as_ref)
+    pub fn loaded(content: &Content, body: BodyId) -> Option<&ActorModel> {
+        let models = content.try_built::<Models>()?;
+        models.0.get(body.index()).and_then(Option::as_ref)
     }
 
-    fn new(content: &Content, def: &ModelDef, skeleton: Arc<BuiltSkeleton>) -> ActorModel {
-        let look = appearance::laid(content, def.laid_parts());
-        let skins = skins(content, def, &skeleton.def, &look);
-        ActorModel {
-            def: def.clone(),
-            skeleton,
-            skins,
-        }
+    fn new(
+        content: &Content,
+        id: BodyId,
+        pieces: &Pieces,
+        rig: Arc<BodyRig>,
+        moves: Moves,
+        infos: &HashMap<String, GltfInfo>,
+    ) -> ActorModel {
+        let def = content.table::<BodyDef>().row(id);
+        let of = |key| pieces.of(content, id, key);
+        let worn = def.wardrobe.values().flat_map(|group| {
+            let of = &of;
+            group
+                .pieces
+                .iter()
+                .filter_map(move |(key, piece)| Some((of(key)?, WornPiece::of(def, group, piece))))
+        });
+        let marked = rig.clips.iter().map(|clip| {
+            let marks = def.marks.get(&clip.name);
+            let cues = marks.map_or_else(Vec::new, cues_of);
+            (cues, marks.and_then(|marks| marks.pace))
+        });
+        let drawn = def.model.drawn().filter(|drawn| {
+            let info = infos.get(drawn.as_str());
+            info.is_some_and(|info| info.triangles > 0)
+        });
+        let mut model = ActorModel {
+            id,
+            wears: def.wears.iter().filter_map(of).collect(),
+            pieces: worn.collect(),
+            marked: marked.collect(),
+            gaits: HashMap::new(),
+            skin: drawn.map(|drawn| Skin {
+                mesh: drawn.path(),
+                paint: None,
+            }),
+            def: Arc::new(def.clone()),
+            rig,
+            moves,
+        };
+        let stances = model.moves.stances.keys().copied().map(Some);
+        model.gaits = std::iter::once(None)
+            .chain(stances)
+            .map(|stance| (stance, model.gaits_of(stance)))
+            .collect();
+        model
     }
 
-    pub fn def(&self) -> &ModelDef {
+    pub fn id(&self) -> BodyId {
+        self.id
+    }
+
+    pub fn def(&self) -> &BodyDef {
         &self.def
     }
 
+    pub fn rig(&self) -> &Arc<BodyRig> {
+        &self.rig
+    }
+
     pub fn hitbox(&self) -> Capsule {
-        self.def.hitbox
+        self.def.hitbox.into()
     }
 
-    /// Whether the model's rig has a joint called `joint`.
+    /// Whether the model has a joint called `joint`.
     pub fn has_joint(&self, joint: &JointName) -> bool {
-        self.skeleton.rig.named(joint.as_str()).is_some()
+        self.rig.tree.named(joint.as_str()).is_some()
     }
 
-    /// What the model is drawn as bare: its skeleton's rig and the skins of its own parts.
-    pub fn body(&self) -> Figure {
+    /// The pieces the body has on of itself.
+    pub fn wears(&self) -> &[PieceId] {
+        &self.wears
+    }
+
+    /// `piece` as this body wears it: none for one it can't.
+    pub fn piece(&self, piece: PieceId) -> Option<&WornPiece> {
+        self.pieces.get(&piece)
+    }
+
+    /// Every piece the body can wear, in the order of their ids.
+    pub fn wardrobe(&self) -> Vec<(PieceId, &WornPiece)> {
+        let mut pieces: Vec<_> = self.pieces.iter().map(|(&id, piece)| (id, piece)).collect();
+        pieces.sort_by_key(|(id, _)| *id);
+        pieces
+    }
+
+    /// What a body looking as `look` is drawn as: its rig, its own mesh, and the pieces of the
+    /// look, each painted in its colours over the body's.
+    pub fn dressed(&self, look: &BodyLook) -> Figure {
+        let own = self.skin.iter().cloned();
         Figure {
-            rig: self.skeleton.rig.clone(),
-            skins: self.skins.clone(),
+            rig: self.rig.tree.clone(),
+            skins: own.chain(self.clothes(look)).collect(),
         }
     }
 
-    /// What a body of the model looking as `look` is drawn as: its skeleton's rig and the meshes
-    /// of the look's parts as cut for the model's build, each painted in its colours.
-    pub fn dressed(&self, content: &Content, look: &BodyLook) -> Figure {
-        Figure {
-            rig: self.skeleton.rig.clone(),
-            skins: skins(content, &self.def, &self.skeleton.def, look),
-        }
+    /// The pieces of `look` alone, without the body's own mesh.
+    pub fn clothes(&self, look: &BodyLook) -> Vec<Skin> {
+        let paints = self.def.paint_colours();
+        let worn = look.pieces.iter().filter_map(|laid| {
+            let colours = laid.colours.over(&paints);
+            Some((self.piece(laid.piece)?, colours))
+        });
+        worn.flat_map(|(piece, colours)| piece.skins(&colours).collect::<Vec<_>>())
+            .collect()
     }
 
-    pub fn skeleton_id(&self) -> SkeletonId {
-        self.def.skeleton
-    }
-
-    pub fn skeleton(&self) -> &Arc<BuiltSkeleton> {
-        &self.skeleton
-    }
-
-    pub fn build(&self) -> Option<&BuildName> {
-        self.def.build.as_ref()
-    }
-
-    /// Whether its build is given clips of its own, over those of its skeleton's first build.
-    pub fn build_has_clips(&self) -> bool {
-        self.build()
-            .is_some_and(|build| self.skeleton.def.build_has_clips(build))
+    /// The cues and the pace of each of its rig's clips as the body plays it, by the clip's place.
+    pub fn marked(&self) -> &[(Vec<Cue>, Option<MetersPerSec>)] {
+        &self.marked
     }
 
     pub fn hands(&self) -> &[Hand] {
-        &self.skeleton.def.hands
+        &self.moves.hands
     }
 
+    /// What each hand's clasp turns, by the hand's place: none for a hand without one.
+    pub fn clasps(&self) -> &[HeldJoints] {
+        &self.moves.clasps
+    }
+
+    /// What each hand's strap holds, by the hand's place: none for a hand without one.
+    pub fn straps(&self) -> &[HeldJoints] {
+        &self.moves.straps
+    }
+
+    pub fn layers(&self) -> &[Layer] {
+        &self.moves.layers
+    }
+
+    /// What each layer that carries holds, by the layer's place: none for any other.
+    pub fn carries(&self) -> &[HeldJoints] {
+        &self.moves.carries
+    }
+
+    pub fn easing(&self) -> &BodyEasing {
+        &self.def.eases
+    }
+
+    /// Whether bodies that begin a motion together play it together.
+    pub fn in_step(&self) -> bool {
+        self.def.in_step
+    }
+
+    /// Whether the body walks over ground that is blocked for others.
     pub fn airborne(&self) -> bool {
-        self.skeleton.def.airborne()
+        self.def.flies
     }
 
     pub fn scale(&self) -> f32 {
-        self.def.scale()
+        self.def.size.0
     }
 
-    /// Where among its skeleton's clips is the clip a turntable stands the model in for `motion` in
+    /// Where among its rig's clips is the clip a turntable stands the body in for `motion` in
     /// `stance` and `pose`.
     pub fn standing_clip(&self, stance: Option<StanceId>, motion: &Motion, pose: Pose) -> usize {
         self.resolve(stance, motion, pose, 0).played
     }
 
-    /// Whether the model's sets name the clip of `motion` in `stance`, for a motion that plays only
-    /// where one is named.
+    /// Whether the body plays something of its own for `motion` in `stance`, for a motion made only
+    /// where it does: taking or leaving a pose, which a body without a clip for it does at once,
+    /// and a gesture, which it then never makes. Any other motion always has a clip.
     pub fn plays(&self, stance: Option<StanceId>, motion: &Motion) -> bool {
-        self.skeleton.def.plays(self.build(), stance, motion)
+        match motion {
+            Motion::Begin(pose) => self.way_in(stance, *pose).is_some(),
+            Motion::End(pose) => self.way_out(stance, *pose).is_some(),
+            Motion::Gesture(name) => self.find(stance, &name.0).is_some(),
+            Motion::Action(_) | Motion::Move(_) => true,
+        }
     }
 
-    /// Whether the model's sets name a clip for holding `pose` in `stance`.
+    /// Whether the body plays something for holding `pose` in `stance`.
     pub fn holds(&self, stance: Option<StanceId>, pose: Pose) -> bool {
-        self.skeleton.def.holds(self.build(), stance, pose)
+        self.find(stance, name_of_pose(pose)).is_some()
     }
 
-    /// Whether the model's sets name a clip for `action` in `stance`.
+    /// Whether the body plays something of its own for `action` in `stance`.
     pub fn names(&self, stance: Option<StanceId>, action: Action) -> bool {
-        self.skeleton.def.names(self.build(), stance, action)
+        self.find(stance, name_of_action(action)).is_some()
     }
 
     /// The cell that plays `motion` in `stance`, holding `pose` while idle.
@@ -670,14 +935,31 @@ impl ActorModel {
         self.named(stance, motion, pose).0
     }
 
-    /// Where the sets named the cell that plays `motion` in `stance`, holding `pose` while idle.
-    pub fn naming(&self, stance: Option<StanceId>, motion: &Motion, pose: Pose) -> Naming {
+    /// Where the cell that plays `motion` in `stance`, holding `pose` while idle, was found.
+    pub fn rung(&self, stance: Option<StanceId>, motion: &Motion, pose: Pose) -> Rung {
         self.named(stance, motion, pose).1
     }
 
-    /// What plays as the clip picked at `pick` among `motion`'s in `stance`, holding `pose` while idle:
-    /// the stance's set names it, else the base set; a move neither names plays the stance's
-    /// attack, else the base's.
+    /// Whether the body plays anything of its own in `stance`.
+    pub fn has_stance(&self, stance: StanceId) -> bool {
+        self.moves.stances.contains_key(&stance)
+    }
+
+    /// Every stance the body plays something of its own in, in the order of the rules.
+    pub fn stances(&self) -> Vec<StanceId> {
+        let mut stances: Vec<StanceId> = self.moves.stances.keys().copied().collect();
+        stances.sort();
+        stances
+    }
+
+    /// Every name the body plays something under, always or in some stance.
+    pub fn play_names(&self) -> BTreeSet<&PlayName> {
+        let stances = self.moves.stances.values().flat_map(Cells::keys);
+        self.moves.always.keys().chain(stances).collect()
+    }
+
+    /// What plays as the clip picked at `pick` among `motion`'s in `stance`, holding `pose` while
+    /// idle.
     pub fn resolve(
         &self,
         stance: Option<StanceId>,
@@ -687,18 +969,25 @@ impl ActorModel {
     ) -> Resolved<'_> {
         let picked = self.cell(stance, motion, pose).nth(pick);
         let played = self
-            .skeleton
+            .rig
             .played(picked.clip)
-            .expect("a skeleton that built plays every clip it names");
-        let found = &self.skeleton.clips[played];
+            .expect("a body that built plays every clip it names");
+        let (cues, pace) = &self.marked[played];
+        let found = &self.rig.clips[played];
         Resolved {
-            clip: &found.clip,
+            clip: &found.name,
             only: picked.only,
             played,
             length: found.length,
-            cues: &found.cues,
-            pace: found.pace,
+            cues,
+            pace: *pace,
         }
+    }
+
+    /// The gaits the body may cover ground in, in `stance`.
+    pub fn gaits(&self, stance: Option<StanceId>) -> &[Paced] {
+        let gaits = self.gaits.get(&stance).or_else(|| self.gaits.get(&None));
+        gaits.map_or(&[], Vec::as_slice)
     }
 
     /// The gait a body of this model covers ground at `speed` in, in `stance`: the one whose clip,
@@ -709,8 +998,7 @@ impl ActorModel {
                 .ln()
                 .abs()
         };
-        self.skeleton
-            .gaits(self.build(), stance)
+        self.gaits(stance)
             .iter()
             .map(|paced| (paced.gait, mismatch(paced.pace)))
             .min_by(|(_, a), (_, b)| a.total_cmp(b))
@@ -812,35 +1100,123 @@ fn crossed(once: bool, total: Millis, at: Millis, prev: Option<Millis>, now: Mil
     count(now) > prev.map_or(0, count)
 }
 
-/// The skins of each part of `look` that draws on the model's build, painted in the part's colours
-/// over the skeleton's when the part has a material.
-fn skins(content: &Content, def: &ModelDef, skeleton: &SkeletonDef, look: &BodyLook) -> Vec<Skin> {
-    look.parts
-        .iter()
-        .flat_map(|laid| {
-            let part = laid.part.get(content);
-            let paint = part
-                .material
-                .map(|material| material.get(content).paint(skeleton, &laid.colours));
-            part.meshes_for(def.build.as_ref())
-                .iter()
-                .map(move |mesh| Skin {
-                    mesh: mesh.path(),
-                    paint: paint.clone(),
-                })
-        })
-        .collect()
+/// The moments `marks` name, in order, those of one time as one.
+pub fn cues_of(marks: &body::ClipMarks) -> Vec<Cue> {
+    let plain = |at: Millis| Cue {
+        at,
+        step: false,
+        apex: false,
+        sound: None,
+    };
+    let steps = marks.steps.iter().map(|&at| Cue {
+        step: true,
+        ..plain(at)
+    });
+    let hit = marks.hit.map(|at| Cue {
+        apex: true,
+        ..plain(at)
+    });
+    let sounds = marks.sounds.iter().map(|sound| Cue {
+        sound: Some(sound.sound),
+        ..plain(marks.heard_at(sound))
+    });
+    let mut cues: Vec<Cue> = Vec::new();
+    for cue in steps.chain(hit).chain(sounds) {
+        let same = cues
+            .iter_mut()
+            .find(|known| known.at == cue.at && (known.sound.is_none() || cue.sound.is_none()));
+        match same {
+            Some(known) => {
+                known.step |= cue.step;
+                known.apex |= cue.apex;
+                known.sound = known.sound.or(cue.sound);
+            }
+            None => cues.push(cue),
+        }
+    }
+    cues.sort_by(|a, b| a.at.0.total_cmp(&b.at.0));
+    cues
 }
 
-fn listed<T: AsRef<str>>(all: &[T]) -> String {
-    all.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(", ")
+/// What a body plays an action under.
+pub fn name_of_action(action: Action) -> &'static str {
+    match action {
+        Action::Idle => body::IDLE,
+        Action::Walk => body::WALK,
+        Action::Run => body::RUN,
+        Action::Attack => body::ATTACK,
+        Action::Dead => body::DEATH,
+        Action::Talk => body::TALK,
+        Action::Hurt => body::HURT,
+    }
+}
+
+/// What a body plays under while it holds `pose`.
+pub fn name_of_pose(pose: Pose) -> &'static str {
+    match pose {
+        Pose::Idle => body::IDLE,
+        Pose::Sit => body::SIT,
+        Pose::Rest => body::REST,
+        Pose::Sleep => body::SLEEP,
+    }
 }
 
 impl ActorModel {
-    fn named(&self, stance: Option<StanceId>, motion: &Motion, pose: Pose) -> (&ClipCell, Naming) {
-        self.skeleton
-            .def
-            .named(self.build(), stance, motion, pose)
-            .expect("a skeleton that built names every action in base")
+    /// What the body plays under `name` in `stance`: what it says for the stance, else what it
+    /// always plays.
+    fn find(&self, stance: Option<StanceId>, name: &str) -> Option<(&ClipCell, Rung)> {
+        let name = PlayName::new(name);
+        let in_stance = stance.and_then(|stance| self.moves.stances.get(&stance)?.get(&name));
+        let always = || Some((self.moves.always.get(&name)?, Rung::Always));
+        in_stance.map(|cell| (cell, Rung::Stance)).or_else(always)
+    }
+
+    fn way_in(&self, stance: Option<StanceId>, pose: Pose) -> Option<(&ClipCell, Rung)> {
+        let (cell, rung) = self.find(stance, name_of_pose(pose))?;
+        Some((cell.begins.as_deref()?, rung))
+    }
+
+    fn way_out(&self, stance: Option<StanceId>, pose: Pose) -> Option<(&ClipCell, Rung)> {
+        let (cell, rung) = self.find(stance, name_of_pose(pose))?;
+        Some((cell.ends.as_deref()?, rung))
+    }
+
+    /// What plays for `motion` in `stance`, holding `pose` while idle. A move the body doesn't name
+    /// plays its attack, and anything else it doesn't name its idle.
+    fn named(&self, stance: Option<StanceId>, motion: &Motion, pose: Pose) -> (&ClipCell, Rung) {
+        let idle = || {
+            self.find(stance, body::IDLE)
+                .expect("a body that built plays something when idle")
+        };
+        let fallen = |(cell, _)| (cell, Rung::Fallback);
+        match motion {
+            Motion::Action(Action::Idle) => {
+                self.find(stance, name_of_pose(pose)).unwrap_or_else(idle)
+            }
+            Motion::Action(action) => self
+                .find(stance, name_of_action(*action))
+                .unwrap_or_else(|| fallen(idle())),
+            Motion::Begin(posed) => self
+                .way_in(stance, *posed)
+                .or_else(|| self.find(stance, name_of_pose(*posed)))
+                .unwrap_or_else(idle),
+            Motion::End(posed) => self.way_out(stance, *posed).unwrap_or_else(idle),
+            Motion::Gesture(name) => self.find(stance, &name.0).unwrap_or_else(|| fallen(idle())),
+            Motion::Move(name) => self
+                .find(stance, &name.0)
+                .unwrap_or_else(|| fallen(self.find(stance, body::ATTACK).unwrap_or_else(idle))),
+        }
+    }
+
+    fn gaits_of(&self, stance: Option<StanceId>) -> Vec<Paced> {
+        let gaits = Action::GAITS.into_iter();
+        gaits
+            .filter_map(|gait| {
+                let (cell, _) = self.named(stance, &Motion::Action(gait), Pose::Idle);
+                let played = self.rig.played(cell.nth(0).clip)?;
+                let pace = self.marked[played].1?;
+                Some(Paced { gait, pace })
+            })
+            .collect()
     }
 }

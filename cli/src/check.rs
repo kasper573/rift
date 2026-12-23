@@ -10,10 +10,6 @@ use engine::core::content::{
 use engine::core::derived::{self, DerivedKey, DerivedStore};
 use engine::core::timeline;
 use engine::core::vfx;
-use engine::systems::actor::model::{ActorModel, ModelDef};
-use engine::systems::actor::skeleton::{SkeletonDef, SkeletonId};
-use engine::systems::actor::stance;
-use engine::systems::item::ItemDef;
 use engine::systems::{GameSettings, registry};
 use rayon::prelude::*;
 use walkdir::WalkDir;
@@ -99,7 +95,6 @@ fn problems(game: &Path) -> (Vec<String>, Vec<String>) {
         .iter()
         .map(ToString::to_string)
         .collect();
-    timeline::time("check: bodies", || check_bodies(&content, &mut out));
     timeline::time("check: shaders", || check_shaders(&content, &mut out));
     let rewritten = as_the_editor_writes(game, content);
     for file in &rewritten.unwritten {
@@ -166,39 +161,6 @@ fn as_the_editor_writes(game: &Path, content: Content) -> Rewritten {
         unwritten: shipped.difference(&written).cloned().collect(),
         differing,
         scratch,
-    }
-}
-
-/// What a game's bodies must be beyond what loads: every skeleton worn by a model, and a set on the
-/// character's skeleton for every stance an item names, so no weapon falls back to the base set.
-fn check_bodies(content: &Content, out: &mut Vec<String>) {
-    let worn: BTreeSet<SkeletonId> = content
-        .table::<ModelDef>()
-        .rows()
-        .map(|model| model.skeleton)
-        .collect();
-    for skeleton in content.table::<SkeletonDef>().ids() {
-        if !worn.contains(&skeleton) {
-            out.push(format!(
-                "{}: no model wears this skeleton",
-                skeleton.path(content)
-            ));
-        }
-    }
-    let first = content.built::<GameSettings>().player.first_class();
-    let look = first.get(content).look.resolve(content);
-    let body = ActorModel::get(content, look.model).skeleton();
-    for item in content.table::<ItemDef>().ids() {
-        let Some(stance) = stance::of_item(content, item) else {
-            continue;
-        };
-        if body.def.set(stance).is_none() {
-            out.push(format!(
-                "{}: its stance {} has no set on the character's skeleton",
-                item.path(content),
-                stance.path(content)
-            ));
-        }
     }
 }
 

@@ -1,6 +1,6 @@
 use engine::core::content::gltf::externalize;
 use serde_json::json;
-use testkit::{Game, glb, glb_naming_image, glb_with_image_inside, part_file, path, png, wav};
+use testkit::{Game, glb, glb_naming_image, glb_with_image_inside, path, png, wav};
 
 /// The rule and file of every error the game is refused for.
 fn refusals(game: Game) -> Vec<(&'static str, String)> {
@@ -87,10 +87,11 @@ fn an_image_a_model_or_a_sound_that_cannot_be_read_whole_is_refused() {
     {
         let mut cut = glb(&[]);
         cut.truncate(cut.len() - 20);
-        let game = Game::new()
-            .model("orc", 1.0, json!([]))
-            .file(&part_file("orc"), cut);
-        assert_eq!(refusals(game), [("unreadable model", part_file("orc"))]);
+        let game = Game::new().body("orc", 1.0).file("orc.body.glb", cut);
+        assert_eq!(
+            refusals(game),
+            [("unreadable model", "orc.body.glb".to_owned())]
+        );
     }
     {
         let hit = format!("{}.wav", path("sound", "hit"));

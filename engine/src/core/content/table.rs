@@ -53,6 +53,12 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     ) {
     }
 
+    /// What `base`, the fields of the file another is based on, states for that other, whose own
+    /// fields are `own`: nothing where it states just what it states for itself.
+    fn lent(_base: &Map<String, Value>, _own: &Map<String, Value>) -> Option<Map<String, Value>> {
+        None
+    }
+
     /// Reads `value`, the type's own fields of a file.
     fn parse(value: &Value) -> Result<Self, ParseError> {
         parse_value(value)

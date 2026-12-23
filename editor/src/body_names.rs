@@ -1,17 +1,17 @@
-//! The names a body's fields may hold: the moves and gestures any skeleton's sets declare, and the
-//! joints, groups, builds, regions, slots and tints of the skeleton a form edits.
+//! The names a body's fields may hold: what bodies play, and the clips, joints, clothes, regions,
+//! slots and paints of the body a form is about.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use engine::core::content::SchemaMark;
-use engine::core::content::{Content, ContentFile, ContentNames, NamedContent};
+use engine::core::content::media::GltfInfos;
+use engine::core::content::{Content, ContentFile, ContentNames, RowCheck, SchemaMark};
+use engine::systems::actor::body::{BodyDef, BodyId, ENGINE_PLAYS, RESTING_PLAYS};
 use engine::systems::actor::look;
-use engine::systems::actor::model::Skeletons;
-use engine::systems::actor::preset::ModelPresetDef;
+use engine::systems::actor::model::Declared;
+use engine::systems::actor::rigging::RigFiles;
 pub use engine::systems::actor::skeleton::NameKind;
-use engine::systems::actor::skeleton::{ClipSet, MoveName, Rung, SkeletonDef, SkeletonId};
-use engine::systems::actor::{BodyMaterialDef, ModelDef, ModelId, ModelPartDef};
-use engine::systems::actor::{Motion, Pose};
+use engine::systems::actor::skeleton::{ClipName, MoveName, PlayName, Rung};
+use engine::systems::actor::{ActorModel, LookDef, LookRow, Motion, Pose};
 use engine::systems::class::ClassDef;
 use engine::systems::item::{ItemDef, Wear};
 use engine::systems::npc::NpcDef;
@@ -25,14 +25,6 @@ pub(crate) fn kind_of_schema(schema: &serde_json::Value) -> Option<NameKind> {
         .find_map(|key| SchemaMark::of_key(key).and_then(NameKind::of_mark))
 }
 
-/// Whether names of `kind` are made up where a skeleton lists them, rather than picked.
-fn listed_by_skeleton(kind: NameKind) -> bool {
-    matches!(
-        kind,
-        NameKind::Build | NameKind::Region | NameKind::Slot | NameKind::Tint | NameKind::LookOption
-    )
-}
-
 /// A name a field may take, with what it is.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NameChoice {
@@ -40,290 +32,232 @@ pub struct NameChoice {
     pub note: String,
 }
 
-/// Where each name a set declares, as `named` reads a set's names, is declared: by each skeleton,
-/// the sets that name it, base or a stance.
-pub fn declarations<N: Ord>(
-    content: &Content,
-    named: impl Fn(&ClipSet) -> Vec<N>,
-) -> BTreeMap<N, Vec<(String, Vec<String>)>> {
-    let mut declared: BTreeMap<N, Vec<(String, Vec<String>)>> = BTreeMap::new();
-    for (_, skeleton) in content.table::<SkeletonDef>().iter() {
-        let mut sets: BTreeMap<N, Vec<String>> = BTreeMap::new();
-        for name in named(&skeleton.base) {
-            sets.entry(name).or_default().push("base".to_owned());
-        }
-        for set in &skeleton.stances {
-            for name in named(&set.set) {
-                sets.entry(name)
-                    .or_default()
-                    .push(content.name_of(set.stance));
-            }
-        }
-        for (name, sets) in sets {
-            declared
-                .entry(name)
-                .or_default()
-                .push((skeleton.shown_name().to_owned(), sets));
+impl NameChoice {
+    fn new(name: impl Into<String>, note: impl Into<String>) -> NameChoice {
+        NameChoice {
+            name: name.into(),
+            note: note.into(),
         }
     }
-    declared
 }
 
-/// Where each move is declared.
-pub(crate) fn move_declarations(
-    content: &Content,
-) -> BTreeMap<MoveName, Vec<(String, Vec<String>)>> {
-    declarations(content, |set| set.moves.keys().cloned().collect())
-}
-
-/// What a skeleton plays for a move: in its base set and in each stance it has a set for, the clip
-/// the ladder finds and whether that set names the move itself.
+/// What a body plays for a move: always and in each stance it has something for, the clips found
+/// and whether that is where the body names the move itself.
 pub struct MoveCoverage {
-    pub skeleton: String,
+    pub body: String,
     pub cells: Vec<(String, String, bool)>,
 }
 
-/// What every skeleton that loaded plays for the move `name`.
+/// What every body that loaded plays for the move `name`.
 pub fn coverage(content: &Content, name: &MoveName) -> Vec<MoveCoverage> {
     let motion = Motion::Move(name.clone());
-    content
-        .table::<SkeletonDef>()
-        .iter()
-        .filter(|(id, _)| Skeletons::loaded(content, *id).is_some())
-        .map(|(_, skeleton)| {
-            let columns =
-                std::iter::once(None).chain(skeleton.stances.iter().map(|set| Some(set.stance)));
-            MoveCoverage {
-                skeleton: skeleton.shown_name().to_owned(),
-                cells: columns
-                    .filter_map(|stance| {
-                        let (clip, naming) = skeleton.named(None, stance, &motion, Pose::Idle)?;
-                        let set =
-                            stance.map_or("base".to_owned(), |stance| content.name_of(stance));
-                        let own = match stance {
-                            Some(_) => naming.rung == Rung::Stance,
-                            None => naming.rung == Rung::Base,
-                        };
-                        let names: Vec<String> = clip
-                            .clips()
-                            .iter()
-                            .map(|variant| variant.clip().shown())
-                            .collect();
-                        Some((set, names.join(" / "), own))
-                    })
-                    .collect(),
-            }
-        })
-        .collect()
+    let models = content.table::<BodyDef>().ids();
+    let models = models.filter_map(|id| Some((id, ActorModel::loaded(content, id)?)));
+    let covered = models.map(|(id, model)| {
+        let columns = std::iter::once(None).chain(model.stances().into_iter().map(Some));
+        let cells = columns.map(|stance| {
+            let named = stance.map_or("Always".to_owned(), |stance| content.name_of(stance));
+            let clips = model.cell(stance, &motion, Pose::Idle).clips.iter();
+            let clips: Vec<&str> = clips.map(|kept| kept.clip.as_str()).collect();
+            let own = match stance {
+                Some(_) => Rung::Stance,
+                None => Rung::Always,
+            };
+            let found = model.rung(stance, &motion, Pose::Idle);
+            (named, clips.join(" / "), found == own)
+        });
+        MoveCoverage {
+            body: id.name(content).to_owned(),
+            cells: cells.collect(),
+        }
+    });
+    covered.collect()
 }
 
 /// The names a field of `kind` at `path` may hold in the form editing the row at `row`, or none
-/// when the form knows no skeleton to take them from, or the field is where its skeleton lists them.
+/// when the form knows no body to take them from, or the field is where its body makes them up.
 pub fn choices(
     content: &Content,
     kind: NameKind,
     row: Option<(&str, &str)>,
     path: &str,
 ) -> Option<Vec<NameChoice>> {
-    let declared = match kind {
-        NameKind::Move => Some(declarations(content, |set| {
-            set.moves.keys().map(|name| name.0.clone()).collect()
-        })),
-        NameKind::Gesture => Some(declarations(content, |set| {
-            set.gestures.keys().map(|name| name.0.clone()).collect()
-        })),
-        _ => None,
-    };
-    if let Some(declared) = declared {
-        return Some(
-            declared
-                .into_iter()
-                .map(|(name, by)| NameChoice {
-                    name,
-                    note: by
-                        .iter()
-                        .map(|(skeleton, sets)| format!("{skeleton} ({})", sets.join(", ")))
-                        .collect::<Vec<_>>()
-                        .join(" · "),
-                })
-                .collect(),
-        );
-    }
-    let (table, key) = row?;
-    if table == SkeletonDef::TABLE && listed_by_skeleton(kind) {
-        return None;
-    }
-    if table == ItemDef::TABLE && kind == NameKind::Slot {
-        return Some(every_slot(content));
-    }
-    let skeleton = skeleton_of(content, (table, key), path)?;
-    let def = skeleton.get(content);
-    let listed = |names: Vec<(String, String)>| {
-        names
-            .into_iter()
-            .map(|(name, note)| NameChoice { name, note })
-            .collect()
-    };
-    match kind {
-        NameKind::Region => {
-            return Some(listed(
-                def.regions
-                    .iter()
-                    .map(|region| (region.0.clone(), "a region of the skeleton".to_owned()))
-                    .collect(),
-            ));
-        }
-        NameKind::Slot => {
-            return Some(listed(
-                def.slots
-                    .iter()
-                    .map(|slot| (slot.0.clone(), "a slot of the skeleton".to_owned()))
-                    .collect(),
-            ));
-        }
-        NameKind::Tint => {
-            return Some(listed(
-                def.tints
-                    .iter()
-                    .map(|tint| {
-                        let [r, g, b] = tint.colour.0;
-                        (
-                            tint.name.0.clone(),
-                            format!("#{r:02x}{g:02x}{b:02x} unless painted"),
-                        )
-                    })
-                    .collect(),
-            ));
-        }
-        NameKind::LookOption => {
-            return Some(listed(
-                look::offered(def)
-                    .iter()
-                    .map(|option| {
-                        (
-                            option.key().as_str().to_owned(),
-                            format!("a look option of the skeleton: {}", option.label()),
-                        )
-                    })
-                    .collect(),
-            ));
-        }
+    known(content, kind, row, path).filter(|_| !made_up(kind, row, path))
+}
+
+/// Every name of `kind` there is where [`choices`] says, also where new ones are made up.
+pub fn known(
+    content: &Content,
+    kind: NameKind,
+    row: Option<(&str, &str)>,
+    path: &str,
+) -> Option<Vec<NameChoice>> {
+    match (kind, row) {
+        (NameKind::Move | NameKind::Gesture, _) => return Some(asked(content)),
+        (NameKind::Slot, Some((ItemDef::TABLE, _))) => return Some(every_slot(content)),
         _ => {}
     }
-    let built = Skeletons::loaded(content, skeleton)?;
+    let body = body_of(content, row?, path)?;
+    let def = body.get(content);
     Some(match kind {
-        NameKind::Joint => built
-            .rig
-            .joints()
-            .map(|joint| NameChoice {
-                name: built.rig.nodes[joint].name.clone(),
-                note: format!("under {}", built.rig.parent_name(joint)),
-            })
-            .collect(),
-        NameKind::Group => built
-            .def
-            .groups
-            .iter()
-            .map(|(name, roots)| NameChoice {
-                name: name.0.clone(),
-                note: roots
-                    .iter()
-                    .map(|root| root.0.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", "),
-            })
-            .collect(),
-        NameKind::Build => built
-            .def
-            .builds
-            .iter()
-            .map(|build| NameChoice {
-                name: build.0.clone(),
-                note: "a build of the skeleton".to_owned(),
-            })
-            .collect(),
-        NameKind::Move | NameKind::Gesture => unreachable!("answered above from every skeleton"),
-        NameKind::Region | NameKind::Slot | NameKind::Tint | NameKind::LookOption => {
-            unreachable!("named from the skeleton's file above")
+        NameKind::Move | NameKind::Gesture => return None,
+        NameKind::Play => {
+            let names = def.every_play().map(|(_, name, _)| name.as_str());
+            let names: BTreeSet<&str> = names.chain(ENGINE_PLAYS).collect();
+            names
+                .into_iter()
+                .map(|name| NameChoice::new(name, about(name)))
+                .collect()
         }
+        NameKind::Clip => clips(content, def),
+        NameKind::Joint => {
+            let tree = &ActorModel::loaded(content, body)?.rig().tree;
+            tree.joints()
+                .map(|joint| {
+                    let under = format!("under {}", tree.parent_name(joint));
+                    NameChoice::new(&tree.nodes[joint].name, under)
+                })
+                .collect()
+        }
+        NameKind::Group => (def.wardrobe.iter())
+            .map(|(group, of)| NameChoice::new(group.as_str(), &of.label))
+            .collect(),
+        NameKind::Piece => (def.pieces())
+            .map(|(group, key, _)| NameChoice::new(key.as_str(), format!("of {group}")))
+            .collect(),
+        NameKind::Region => {
+            let groups = def.wardrobe.values();
+            let regions: BTreeSet<&str> = groups
+                .flat_map(|group| group.covers.iter().chain(&group.hides))
+                .map(|region| region.as_str())
+                .collect();
+            regions
+                .into_iter()
+                .map(|region| NameChoice::new(region, ""))
+                .collect()
+        }
+        NameKind::Slot => (def.slots.iter())
+            .map(|slot| NameChoice::new(slot.as_str(), ""))
+            .collect(),
+        NameKind::Tint => (def.paints.iter())
+            .map(|(paint, of)| {
+                let [r, g, b] = of.colour.0;
+                NameChoice::new(
+                    paint.as_str(),
+                    format!("#{r:02x}{g:02x}{b:02x} unless painted"),
+                )
+            })
+            .collect(),
+        NameKind::LookOption => (look::offered(def).iter())
+            .map(|option| NameChoice::new(option.key.as_str(), "what players may choose"))
+            .collect(),
     })
 }
 
-/// Every slot any skeleton lists, with the skeletons that list it: an item names its slot by
-/// name, the same on every body that has it.
-fn every_slot(content: &Content) -> Vec<NameChoice> {
-    let mut slots: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    for (_, skeleton) in content.table::<SkeletonDef>().iter() {
-        for slot in &skeleton.slots {
-            slots
-                .entry(slot.0.clone())
-                .or_default()
-                .push(skeleton.shown_name().to_owned());
+/// Whether a name of `kind` at `path` of the body `row` is made up there rather than picked.
+pub fn made_up(kind: NameKind, row: Option<(&str, &str)>, path: &str) -> bool {
+    if !matches!(row, Some((BodyDef::TABLE, _))) {
+        return false;
+    }
+    match kind {
+        NameKind::Slot => true,
+        NameKind::Region => path.starts_with("/wardrobe"),
+        NameKind::Play => path.starts_with("/plays") || path.starts_with("/stances"),
+        NameKind::Tint => path.starts_with("/paints"),
+        NameKind::Group | NameKind::Piece => path.starts_with("/wardrobe"),
+        _ => false,
+    }
+}
+
+/// Everything a move or a gesture can ask a body for, with the bodies that play it.
+fn asked(content: &Content) -> Vec<NameChoice> {
+    let mut by: BTreeMap<&PlayName, Vec<&str>> = BTreeMap::new();
+    if let Some(declared) = content.try_built::<Declared>() {
+        by.extend(declared.names().map(|name| (name, Vec::new())));
+    }
+    for (id, body) in content.table::<BodyDef>().iter() {
+        for (_, name, _) in body.every_play() {
+            let engines = ENGINE_PLAYS.contains(&name.as_str());
+            if engines && !RESTING_PLAYS.contains(&name.as_str()) {
+                continue;
+            }
+            let bodies = by.entry(name).or_default();
+            let named = id.name(content);
+            if !bodies.contains(&named) {
+                bodies.push(named);
+            }
         }
     }
-    slots
+    let named = by.into_iter();
+    named
+        .map(|(name, by)| NameChoice::new(name.as_str(), by.join(", ")))
+        .collect()
+}
+
+fn about(name: &str) -> &'static str {
+    if ENGINE_PLAYS.contains(&name) {
+        "asked for by the game"
+    } else {
+        "a move or a gesture"
+    }
+}
+
+/// Every clip in the files of `body`, those nothing plays first, with the file that holds each.
+fn clips(content: &Content, body: &BodyDef) -> Vec<NameChoice> {
+    let infos = &content.built::<GltfInfos>().0;
+    let Some(files) = RigFiles::read(body, infos, &mut RowCheck::default()) else {
+        return Vec::new();
+    };
+    let played: BTreeSet<&ClipName> = body.clips().into_iter().map(|(_, clip)| clip).collect();
+    let (used, unused): (Vec<_>, Vec<_>) =
+        files.clips().partition(|clip| played.contains(&clip.name));
+    unused
         .into_iter()
-        .map(|(name, skeletons)| NameChoice {
-            name,
-            note: format!("on {}", skeletons.join(", ")),
+        .chain(used)
+        .map(|clip| {
+            let file = crate::tabs::file_title(clip.file.as_str());
+            NameChoice::new(clip.name.as_str(), format!("in {file}"))
         })
         .collect()
 }
 
-/// The skeleton the names of the field at `path` of a row belong to: the row itself; the skeleton
-/// a model, part or material is made on; the one an npc's or test character's model is, or a
-/// class's starts as; the one a worn item's look at `path` is for.
-fn skeleton_of(content: &Content, (table, key): (&str, &str), path: &str) -> Option<SkeletonId> {
-    let model_skeleton = |model: ModelId| model.get(content).skeleton;
+/// Every slot any body has, with the bodies that have it: an item names its slot by the word a
+/// player reads, the same on every body.
+fn every_slot(content: &Content) -> Vec<NameChoice> {
+    let mut slots: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for (id, body) in content.table::<BodyDef>().iter() {
+        for slot in &body.slots {
+            slots
+                .entry(slot.as_str())
+                .or_default()
+                .push(id.name(content));
+        }
+    }
+    let slots = slots.into_iter();
+    slots
+        .map(|(name, bodies)| NameChoice::new(name, format!("on {}", bodies.join(", "))))
+        .collect()
+}
+
+/// The body the names of the field at `path` of a row belong to: the row itself, the one somebody
+/// looks as, or the one a worn item's look at `path` is for.
+fn body_of(content: &Content, (table, key): (&str, &str), path: &str) -> Option<BodyId> {
+    let of_look = |look: &LookDef| look.laid(content).map(|laid| laid.body);
     match table {
-        SkeletonDef::TABLE => content.by_path::<SkeletonDef>(key),
-        ModelDef::TABLE => Some(content.by_path::<ModelDef>(key)?.get(content).skeleton),
-        ModelPartDef::TABLE => Some(content.by_path::<ModelPartDef>(key)?.get(content).skeleton),
-        BodyMaterialDef::TABLE => Some(
-            content
-                .by_path::<BodyMaterialDef>(key)?
-                .get(content)
-                .skeleton,
-        ),
-        NpcDef::TABLE => Some(model_skeleton(
-            content
-                .by_path::<NpcDef>(key)?
-                .get(content)
-                .look(content)
-                .model,
-        )),
-        TestCharacterDef::TABLE => Some(model_skeleton(
-            content
-                .by_path::<TestCharacterDef>(key)?
-                .get(content)
-                .look(content)
-                .resolve(content)
-                .model,
-        )),
-        ClassDef::TABLE => Some(model_skeleton(
-            content
-                .by_path::<ClassDef>(key)?
-                .get(content)
-                .look
-                .resolve(content)
-                .model,
-        )),
-        ModelPresetDef::TABLE => Some(model_skeleton(
-            content.by_path::<ModelPresetDef>(key)?.get(content).0.model,
-        )),
+        BodyDef::TABLE => content.by_path::<BodyDef>(key),
+        NpcDef::TABLE => of_look(&content.by_path::<NpcDef>(key)?.get(content).look),
+        ClassDef::TABLE => of_look(&content.by_path::<ClassDef>(key)?.get(content).look),
+        LookRow::TABLE => of_look(&content.by_path::<LookRow>(key)?.get(content).look),
+        TestCharacterDef::TABLE => {
+            let character = content.by_path::<TestCharacterDef>(key)?.get(content);
+            of_look(character.look(content))
+        }
         ItemDef::TABLE => {
-            let index: usize = path
-                .strip_prefix("/looks/")?
-                .split('/')
-                .next()?
-                .parse()
-                .ok()?;
-            match content
-                .by_path::<ItemDef>(key)?
-                .get(content)
-                .wear(content)?
-            {
-                Wear::Worn { looks, .. } => Some(looks.get(index)?.skeleton),
+            let index = path.strip_prefix("/looks/")?.split('/').next()?;
+            let index: usize = index.parse().ok()?;
+            let item = content.by_path::<ItemDef>(key)?.get(content);
+            match item.wear(content)? {
+                Wear::Worn { looks, .. } => of_look(looks.get(index)?),
                 Wear::Held { .. } | Wear::Tool { .. } => None,
             }
         }

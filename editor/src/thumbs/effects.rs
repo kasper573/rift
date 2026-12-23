@@ -12,13 +12,13 @@ use engine::core::math::Offset;
 use engine::core::units::{Degrees, Meters, Seconds};
 use engine::core::vfx::render::VfxPreview;
 use engine::core::vfx::{VfxDef, VfxId, VfxParams};
-use engine::systems::actor::ModelDef;
+use engine::systems::actor::BodyDef;
 use ui::egui;
 
 use crate::app::Editor;
 use crate::project::files::FileStamp;
 use crate::project::{Project, ProjectFiles};
-use crate::row_form::preview::starting_model;
+use crate::row_form::preview::starting_body;
 use crate::stage::{self, PosedVfx};
 use crate::views::area::camera::OrbitCamera;
 use crate::views::stage as view_stage;
@@ -270,7 +270,7 @@ impl Drawing {
         effect: VfxId,
     ) -> Option<view_stage::StageShot> {
         let picture = editor.views.stage.picture(content, self.generation)?;
-        let model = content.by_path::<ModelDef>(&starting_model(content));
+        let model = content.by_path::<BodyDef>(&starting_body(content));
         let (mut posed, on, _) = self.on.pose(content, model, Default::default());
         posed.vfx = self.empty.as_ref().map(|_| PosedVfx {
             effect,

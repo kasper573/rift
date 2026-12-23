@@ -9,8 +9,8 @@ use crate::core::script::{Value, ValueType};
 use crate::core::time::{GameDay, UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::systems::account::AccountId;
-use crate::systems::actor::preset::LookSource;
-use crate::systems::actor::{ActorModel, Name};
+use crate::systems::actor::skeleton::Colours;
+use crate::systems::actor::{ActorModel, Appearance, BodyId, BodySize, Name, Pieces};
 use crate::systems::area::CharacterPlaceIndex;
 use crate::systems::area::Place;
 use crate::systems::area::{AreaId, transition::Discovered};
@@ -48,7 +48,7 @@ use crate::systems::{GameSettings, WorldArea};
 pub struct CharacterSnapshot {
     pub name: String,
     pub class: ClassId,
-    pub appearance: LookSource,
+    pub appearance: SavedLook,
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub xp: u32,
@@ -106,6 +106,54 @@ pub struct CharacterSnapshot {
     pub start: CharacterStart,
 }
 
+/// A look as a save holds it: its body and its pieces by their identities, which no renaming
+/// changes.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SavedLook {
+    pub model: BodyId,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
+    #[schemars(extend("default" = Colours::default()))]
+    #[serde(default, skip_serializing_if = "Colours::is_empty")]
+    pub colours: Colours,
+    #[schemars(extend("default" = BodySize::default()))]
+    #[serde(default, skip_serializing_if = "BodySize::is_own")]
+    pub size: BodySize,
+}
+
+impl SavedLook {
+    pub fn of(content: &Content, look: &Appearance) -> SavedLook {
+        let pieces = content.built::<Pieces>();
+        let parts = look.pieces.iter().filter_map(|&piece| pieces.get(piece));
+        SavedLook {
+            model: look.body,
+            parts: parts.map(|piece| piece.identity.clone()).collect(),
+            colours: look.colours.clone(),
+            size: look.size,
+        }
+    }
+
+    /// The first piece the game no longer has.
+    pub fn missing(&self, content: &Content) -> Option<&String> {
+        let pieces = content.built::<Pieces>();
+        let mut parts = self.parts.iter();
+        parts.find(|part| pieces.identified(part).is_none())
+    }
+
+    /// The look under the game `content` holds, without the pieces it is missing.
+    pub fn look(&self, content: &Content) -> Appearance {
+        let pieces = content.built::<Pieces>();
+        let parts = self.parts.iter();
+        Appearance {
+            body: self.model,
+            pieces: parts.filter_map(|part| pieces.identified(part)).collect(),
+            colours: self.colours.clone(),
+            size: self.size,
+        }
+    }
+}
+
 impl CharacterSnapshot {
     /// A character as the settings make it: of the first class it offers, made as that class
     /// makes one.
@@ -119,7 +167,7 @@ impl CharacterSnapshot {
         CharacterSnapshot {
             name: name.to_owned(),
             class,
-            appearance: LookSource::Own(def.look.resolve(content).clone()),
+            appearance: SavedLook::of(content, &def.look.resolve(content)),
             xp: 0,
             skills: Vec::new(),
             recipe_masteries: SavedList::default(),
@@ -697,11 +745,12 @@ pub fn materialize(
         }
     }
     let (statuses, carried) = statuses(snapshot, clock.now);
+    let appearance = snapshot.appearance.look(content);
     CharacterState {
         name: Name {
             name: snapshot.name.clone(),
         },
-        appearance: snapshot.appearance.resolve(content).clone(),
+        appearance: appearance.clone(),
         spawn: SpawnPoint(
             snapshot
                 .rises_at
@@ -716,7 +765,7 @@ pub fn materialize(
         equipment: Equipment {
             slots: equipment::put_on(
                 content,
-                ActorModel::get(content, snapshot.appearance.resolve(content).model),
+                ActorModel::get(content, appearance.body),
                 &snapshot.equipped,
             )
             .slots,
@@ -848,7 +897,7 @@ impl CharacterSnapshot {
         let mut snapshot = CharacterSnapshot {
             name: state.name.name.clone(),
             class: state.class.def,
-            appearance: LookSource::Own(state.appearance.clone()),
+            appearance: SavedLook::of(world.resource::<Content>(), &state.appearance),
             xp: state.xp.amount,
             skills: state
                 .learned

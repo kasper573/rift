@@ -977,11 +977,11 @@ fn clinic() -> (Sim, Entity) {
             }),
         )
         .script("wing_boost", "item", boosting("movement_speed", 0.5))
-        .stance("sword", 1, "main")
+        .stance("sword", "main_hand")
         .equipment(
             "blade",
             json!({
-                "stance": "sword.stance.json",
+                "stance": "sword",
                 "scripts": [{ "script": "blade_boost.script.json" }],
             }),
         )

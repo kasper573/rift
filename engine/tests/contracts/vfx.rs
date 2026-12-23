@@ -531,24 +531,24 @@ fn a_vfx_sheet_is_read_against_the_game_it_films() {
             }),
         )
         .load();
-    let body = json!({ "model": "hero.model.json" });
+    let body = json!({ "body": path("body", "hero") });
     let tile = |label: &str, vfx: &str, on: Value| json!({ "label": label, "effect": path("effect", vfx), "on": on });
     let sheet = json!({
         "columns": 2,
         "rows": 2,
         "tile": { "width": 320, "height": 240 },
         "tiles": [
-            tile("Held: glow", "glow", json!({ "type": "body", "model": "hero.model.json" })),
+            tile("Held: glow", "glow", json!({ "type": "body", "body": path("body", "hero") })),
             tile(
                 "Hit: glow",
                 "glow",
-                json!({ "type": "body", "model": "hero.model.json", "dealer": { "model": "hero.model.json", "away": 4.0 } }),
+                json!({ "type": "body", "body": path("body", "hero"), "dealer": { "body": path("body", "hero"), "away": 4.0 } }),
             ),
             tile("Prop: sheen", "sheen", json!({ "type": "prop", "prop": "crate.prop.json" })),
             tile("Ground: glow", "glow", json!({ "type": "ground", "shape": { "type": "circle", "radius": 2.0 } })),
             tile("Path: glow", "glow", json!({ "type": "path", "dealer": body, "away": 6.0 })),
             tile("Path: sheen", "sheen", json!({ "type": "path", "dealer": body, "to": body, "away": 6.0 })),
-            tile("Hit: nothing", "nothing", json!({ "type": "body", "model": "hero.model.json" })),
+            tile("Hit: nothing", "nothing", json!({ "type": "body", "body": path("body", "hero") })),
         ],
     });
     let sheet = VfxSheet::read(sheet.to_string().as_bytes()).expect("a sheet");

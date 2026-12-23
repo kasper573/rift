@@ -670,8 +670,9 @@ fn may_add(cx: &FormCx, item: &Value, held: &[Value], path: &str) -> bool {
 }
 
 /// What a new entry of a list of names or files is so that it is valid as it lands: the first name
-/// the skeleton lists that the list doesn't hold yet, or none when it holds them all; or the
-/// nearest file it doesn't hold yet, else the nearest. None for a list of anything else.
+/// the body lists that the list doesn't hold yet, or none when it holds them all; or the
+/// nearest file it doesn't hold yet, else the nearest. None for a list of anything else, and for
+/// one of names made up in it once it holds all there are.
 fn unlisted(cx: &FormCx, item: &Value, held: &[Value], path: &str) -> Option<Option<String>> {
     let listed: Vec<&str> = held.iter().filter_map(Value::as_str).collect();
     if let Some(table) = schema::table_of(item) {
@@ -683,13 +684,15 @@ fn unlisted(cx: &FormCx, item: &Value, held: &[Value], path: &str) -> Option<Opt
         );
     }
     let kind = schema::marker(item).and_then(NameKind::of_mark)?;
-    let choices = names(cx, kind, &format!("{path}/{}", held.len())).unwrap_or_default();
-    Some(
-        choices
-            .into_iter()
-            .map(|choice| choice.name)
-            .find(|name| !listed.contains(&name.as_str())),
-    )
+    let at = format!("{path}/{}", held.len());
+    let row = cx.row_table.as_deref().zip(cx.row_key.as_deref());
+    let known = (cx.content.as_ref())
+        .and_then(|content| body_names::known(content, kind, row, &at))
+        .unwrap_or_default();
+    let next = (known.into_iter())
+        .map(|choice| choice.name)
+        .find(|name| !listed.contains(&name.as_str()));
+    (next.is_some() || !body_names::made_up(kind, row, &at)).then_some(next)
 }
 
 fn names(cx: &FormCx, kind: NameKind, path: &str) -> Option<Vec<NameChoice>> {
@@ -724,7 +727,7 @@ pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &st
     fresh
 }
 
-/// A map's entries, each under its name: typed, or picked among the names a skeleton lists when
+/// A map's entries, each under its name: typed, or picked among the names a body lists when
 /// `keys` says which kind of them they are.
 pub(super) fn entries(
     ui: &mut Ui,
@@ -760,7 +763,7 @@ pub(super) fn entries(
                         let color = note.map_or(theme::DANGER, |_| theme::TEXT);
                         let label = theme::muted(name.as_str()).color(color);
                         ui.add(egui::Label::new(label).truncate())
-                            .on_hover_text(note.unwrap_or("Not one the skeleton lists"));
+                            .on_hover_text(note.unwrap_or("Not one the body lists"));
                     }
                     None => {
                         let id = ui.id().with(&at).with("key");

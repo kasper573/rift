@@ -50,6 +50,13 @@ impl RunnerSpec {
         })
     }
 
+    /// The owner that is a file of `Row`, called what `name` says of it.
+    pub fn row_named<Row: ScriptedRow>(
+        name: fn(&Content, OwnerRow) -> Option<String>,
+    ) -> RunnerSpec {
+        RunnerSpec::at(row_site::<Row>, name)
+    }
+
     /// The owner that is a file of `Row`, which has no name of its own.
     pub fn unnamed_row<Row: ScriptedRow>() -> RunnerSpec {
         RunnerSpec::at(row_site::<Row>, |_, _| None)

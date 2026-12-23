@@ -96,6 +96,7 @@ formatjs_icu_messageformat.workspace = true
 formatjs_icu_messageformat_parser.workspace = true
 icu_collator.workspace = true
 icu_locale_core.workspace = true
+indexmap.workspace = true
 strsim.workspace = true
 renet2.workspace = true
 renet2_netcode.workspace = true
@@ -108,7 +109,7 @@ dotenvy = "0.15"
 jsonc-parser = "0.34"
 blake3 = "1"
 quick_cache = "0.7"
-schemars = "1"
+schemars = { version = "1", features = ["indexmap2"] }
 naga = { version = "30", features = ["wgsl-in"] }
 png = "0.18"
 tar.workspace = true

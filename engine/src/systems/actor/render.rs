@@ -1,5 +1,5 @@
-//! Actors as the client draws them: each stands its model's body, its parts' skins over its
-//! skeleton's rig, played through an animation graph of its own that holds the clips it plays,
+//! Actors as the client draws them: each stands its body, the skins of what it wears
+//! over its rig, played through an animation graph of its own that holds the clips it plays,
 //! resolving the clip of what it does in the stance its hands show as the server did; it turns the short way round to face where it
 //! faces, sounds its clip's cues as they pass, and hangs from each hand the prop of what the hand
 //! shows.
@@ -17,14 +17,13 @@ use super::held::{self, HandsAtWork, Held, ToolInHand, Wielded};
 use super::layering::{self, HandHold, Layering};
 use super::look_change::LookTrial;
 use super::model::Resolved;
-use super::rigging::BuiltSkeleton;
-use super::skeleton::{Cue, GroupName, Hand, LocalOffset, LocalTurn, LoopStart, SkeletonId};
+use super::rigging::BodyRig;
+use super::skeleton::{Cue, Hand, KeptTo, LocalOffset, LocalTurn};
 use super::skeleton::{EquipmentSlot, GestureName, MoveName};
-use super::stance::{self, HandIndex, PropHand, StanceId};
-use super::{Action, Actor, ActorModel, Appearance, Hurt, ModelId, Motion, Playing, Pose};
+use super::stance::{self, HandIndex, StanceId};
+use super::{Action, Actor, ActorModel, Appearance, BodyId, Hurt, Motion, Playing, Pose};
 use crate::core::audio::playback::{PlaySfx, SfxId, SfxPlace};
 use crate::core::content::Content;
-use crate::core::content::gltf::NodeTree;
 use crate::core::interpolate::{Interpolate, InterpolatePlugin};
 use crate::core::math::Rng;
 use crate::core::render::sample::FrameWork;
@@ -44,7 +43,7 @@ use crate::core::vfx::standing::StandingVfx;
 use crate::systems::area::scenery::ShowsProp;
 use crate::systems::area::{self, Area, PropId};
 use crate::systems::equipment::{self, Equipment};
-use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Steady, Wear};
+use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Wear};
 use crate::systems::mount;
 use crate::systems::movement::RenderPosition;
 use crate::systems::screen;
@@ -90,28 +89,63 @@ impl Interpolate for RenderActor {
     }
 }
 
-/// What the bodies of each skeleton play, gathered when the first of them dresses.
-#[derive(Resource, Default)]
-struct SkeletonPlays(HashMap<SkeletonId, Arc<SkeletonClips>>);
-
-/// What every body of one skeleton plays: its clips made for its rig, by their place among the
-/// skeleton's, its groups, and the group each joint lies under, for a clip a set plays on a
-/// group alone.
-pub struct SkeletonClips {
+/// What every body of one rig plays: the rig's clips made for it, by their place there, and for a
+/// clip kept to a part of the body, which joints that is. The joints are split into sets no part
+/// cuts, each a bit of a mask, those of no part the last of them.
+pub struct RigPlays {
     clips: Vec<Handle<AnimationClip>>,
-    groups: Vec<GroupName>,
-    joints: Vec<(Option<u32>, AnimationTargetId)>,
+    joints: Vec<(u32, AnimationTargetId)>,
+    /// The bits of the joints in each part, by its place among the rig's.
+    parts: Vec<u64>,
+    every: u64,
 }
 
-impl SkeletonClips {
-    /// The clip at `played` as a body plays it: whole, or kept to a group or kept off it.
-    fn part(&self, played: usize, kept: Option<(&GroupName, bool)>) -> Option<Part> {
+impl RigPlays {
+    fn of(rig: &BodyRig, clips: Vec<Handle<AnimationClip>>) -> RigPlays {
+        let parts_of = |joint: usize| -> Vec<usize> {
+            let kept = rig.kept.iter().enumerate();
+            kept.filter(|(_, part)| part.contains(&joint))
+                .map(|(at, _)| at)
+                .collect()
+        };
+        let mut sets: Vec<Vec<usize>> = rig.tree.joints().map(parts_of).collect();
+        sets.sort_by(|a, b| b.cmp(a));
+        sets.dedup();
+        if sets.last().is_none_or(|last| !last.is_empty()) {
+            sets.push(Vec::new());
+        }
+        let set_of = |joint: usize| {
+            let parts = parts_of(joint);
+            sets.iter().position(|set| *set == parts).unwrap_or(0) as u32
+        };
+        let bits = |holds: &dyn Fn(&Vec<usize>) -> bool| {
+            let held = sets.iter().enumerate().filter(|(_, set)| holds(set));
+            held.fold(0u64, |bits, (bit, _)| bits | 1 << bit)
+        };
+        RigPlays {
+            joints: rig
+                .tree
+                .joints()
+                .map(|joint| {
+                    let target = AnimationTargetId::from_iter(rig.tree.path(joint));
+                    (set_of(joint), target)
+                })
+                .collect(),
+            parts: (0..rig.kept.len())
+                .map(|part| bits(&|set| set.contains(&part)))
+                .collect(),
+            every: bits(&|_| true),
+            clips,
+        }
+    }
+
+    /// The clip at `played` as a body plays it: whole, or kept to a part or kept off it.
+    fn part(&self, played: usize, kept: Option<(KeptTo, bool)>) -> Option<Part> {
         let masked = match kept {
             None => 0,
-            Some((group, only)) => {
-                let bit = 1u64 << self.groups.iter().position(|known| known == group)?;
-                let every = (1u64 << (self.groups.len() + 1)) - 1;
-                if only { every & !bit } else { bit }
+            Some((part, only)) => {
+                let own = *self.parts.get(part.0)?;
+                if only { self.every & !own } else { own }
             }
         };
         (played < self.clips.len()).then_some(Part { played, masked })
@@ -120,83 +154,78 @@ impl SkeletonClips {
     /// A graph for one body to play the clips through, playing none yet.
     fn graph(&self) -> AnimationGraph {
         let mut graph = AnimationGraph::new();
-        let rest = self.groups.len() as u32;
-        for (group, joint) in &self.joints {
-            graph.add_target_to_mask_group(*joint, group.unwrap_or(rest));
+        for (set, joint) in &self.joints {
+            graph.add_target_to_mask_group(*joint, *set);
         }
         graph
     }
 }
 
-/// What a node of a body's graph plays: the clip at `played` among its skeleton's, on every
-/// joint but those of the groups `masked` holds.
+/// What a node of a body's graph plays: the clip at `played` among its rig's, on every
+/// joint but those of the sets `masked` holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Part {
     played: usize,
     masked: u64,
 }
 
-/// Every clip made for a skeleton's rig so far, each made once from its file's keyframes: by the
-/// skeleton, which the entry holds so no other is made where it was, and the clip's place among
-/// its clips.
+/// Every clip made for a rig so far, each made once from its file's keyframes: by the rig, which
+/// the entry holds so no other is made where it was, and the clip's place among its clips.
 #[derive(Resource, Default)]
 struct RigClips(HashMap<usize, MadeClips>);
 
-/// The clips made for one skeleton's rig, by their place among its clips.
+/// The clips made for one rig, by their place among its clips, and what its bodies play, gathered
+/// when the first of them dresses.
 struct MadeClips {
-    skeleton: Arc<BuiltSkeleton>,
+    rig: Arc<BodyRig>,
     clips: HashMap<usize, Handle<AnimationClip>>,
+    plays: Option<Arc<RigPlays>>,
 }
 
-/// The clip at `played` among `skeleton`'s, made for its rig the first time it is asked for: its
-/// own keyframes on the joints of ours they name, or a source rig's played through its pairs.
-pub fn rig_clip(
-    world: &mut World,
-    skeleton: &Arc<BuiltSkeleton>,
-    played: usize,
-) -> Handle<AnimationClip> {
-    let key = Arc::as_ptr(skeleton) as usize;
+/// The clip at `played` among `rig`'s, made for it the first time it is asked for: its own
+/// keyframes on the joints they name, or those made on another rig played through its pairs.
+pub fn rig_clip(world: &mut World, rig: &Arc<BodyRig>, played: usize) -> Handle<AnimationClip> {
+    let key = Arc::as_ptr(rig) as usize;
     let mut clips = world.get_resource_or_init::<RigClips>();
-    clips.0.retain(|_, made| {
-        Arc::strong_count(&made.skeleton) > 1 || Arc::ptr_eq(&made.skeleton, skeleton)
-    });
+    clips
+        .0
+        .retain(|_, made| Arc::strong_count(&made.rig) > 1 || Arc::ptr_eq(&made.rig, rig));
     if let Some(handle) = clips.0.get(&key).and_then(|made| made.clips.get(&played)) {
         return handle.clone();
     }
-    let clip = &skeleton.clips[played];
-    let pairs = clip
-        .source
-        .map(|source| skeleton.def.sources[source].joint_pairs());
+    let clip = &rig.clips[played];
+    let pairs = clip.source.map(|source| rig.joint_pairs(source));
     let handle = rig_clip::rig_clip(
         world,
-        skeleton.rig.clone(),
-        clip.clip.file().as_str(),
+        rig.tree.clone(),
+        clip.file.as_str(),
         clip.animation,
-        rig_clip::maker(skeleton.rig.clone(), pairs),
+        rig_clip::maker(rig.tree.clone(), pairs),
     );
     world
         .resource_mut::<RigClips>()
         .0
         .entry(key)
         .or_insert_with(|| MadeClips {
-            skeleton: skeleton.clone(),
+            rig: rig.clone(),
             clips: HashMap::new(),
+            plays: None,
         })
         .clips
         .insert(played, handle.clone());
     handle
 }
 
-/// The body an actor wears: the appearance and worn items it was dressed in, what its skeleton
+/// The body an actor wears: the appearance and worn items it was dressed in, what its rig
 /// plays, the graph it plays through and what each of the graph's nodes plays or last played,
 /// what plays and how far each clip has faded in, and the props its hands hold. The graph is the
 /// body's own and holds a node only for each clip fading in or out on it: every joint blends
-/// every clip of its graph every frame, playing or not, so one graph of all a skeleton's clips
+/// every clip of its graph every frame, playing or not, so one graph of all a rig's clips
 /// would cost each of its bodies all of them.
 #[derive(Component)]
 pub struct Puppet {
     dressed: Dressed,
-    clips: Arc<SkeletonClips>,
+    clips: Arc<RigPlays>,
     graph: Handle<AnimationGraph>,
     slots: Vec<(AnimationNodeIndex, Part)>,
     playing: Option<Play>,
@@ -251,15 +280,9 @@ impl Hung {
         }
     }
 
-    /// How the hand it hangs from carries it.
-    fn hold(self, content: &Content) -> PropHold {
-        self.look(content)
-            .map_or(PropHold::Gripped, |(_, grip)| grip.hold)
-    }
-
-    /// How the hand it hangs from holds it out steady, if it does.
-    fn steady(self, content: &Content) -> Option<Steady> {
-        self.look(content).and_then(|(_, grip)| grip.steady)
+    /// How the hand it hangs from carries it: none in its closed fist.
+    fn hold(self, content: &Content) -> Option<PropHold> {
+        self.look(content).and_then(|(_, grip)| grip.hold)
     }
 }
 
@@ -303,7 +326,7 @@ struct Flinch {
 }
 
 /// A line a body says, on the line being typed: the body talks while the line types, and makes the
-/// gesture the line is said with from when it began, when its sets name one.
+/// gesture the line is said with from when it began, when it plays something for one.
 #[derive(Component, Clone, Debug)]
 pub struct Said {
     pub by: Entity,
@@ -368,8 +391,8 @@ impl Puppet {
     }
 }
 
-/// Stands a body on every actor of the shown area that lacks one, or wears another model's: its
-/// look over its skeleton's rig, played through its skeleton's graph. A body whose appearance or
+/// Stands a body on every actor of the shown area that lacks one, or has another's: its look
+/// over its rig, played through its rig's graph. A body whose appearance or
 /// worn items change keeps its rig and swaps its skins for those of its new look.
 pub fn dress(world: &mut World) {
     let content = world.resource::<Content>().clone();
@@ -389,7 +412,7 @@ pub fn dress(world: &mut World) {
             let equipment = equipment.filter(|_| !trial.is_some_and(|trial| trial.bare));
             let worn = || equipment.into_iter().flat_map(equipment::worn_slots);
             let same_model =
-                puppet.is_some_and(|puppet| puppet.dressed.appearance.model == appearance.model);
+                puppet.is_some_and(|puppet| puppet.dressed.appearance.body == appearance.body);
             let same_look = puppet.is_some_and(|puppet| {
                 puppet.dressed.appearance == *appearance && puppet.dressed.worn.iter().eq(worn())
             });
@@ -403,11 +426,8 @@ pub fn dress(world: &mut World) {
         })
         .collect();
     for (entity, dressed, facing, fresh) in changed {
-        let actor_model = ActorModel::get(&content, dressed.appearance.model);
-        let files = actor_model.dressed(
-            &content,
-            &look(&content, &dressed.appearance, &dressed.worn),
-        );
+        let actor_model = ActorModel::get(&content, dressed.appearance.body);
+        let files = actor_model.dressed(&look(&content, &dressed.appearance, &dressed.worn));
         if !fresh {
             body::reskin(world, entity, &files.skins);
             if let Some(mut puppet) = world.get_mut::<Puppet>(entity) {
@@ -415,7 +435,7 @@ pub fn dress(world: &mut World) {
             }
             continue;
         }
-        let clips = skeleton_clips(world, &content, actor_model.skeleton_id());
+        let clips = rig_plays(world, actor_model.rig());
         let graph = world
             .resource_mut::<Assets<AnimationGraph>>()
             .add(clips.graph());
@@ -458,34 +478,19 @@ pub fn dress(world: &mut World) {
     }
 }
 
-/// What the bodies of `skeleton` play, gathered the first time one of them dresses.
-fn skeleton_clips(
-    world: &mut World,
-    content: &Content,
-    skeleton: SkeletonId,
-) -> Arc<SkeletonClips> {
-    if let Some(clips) = world
-        .get_resource_or_init::<SkeletonPlays>()
-        .0
-        .get(&skeleton)
-    {
-        return clips.clone();
+/// What the bodies on `rig` play, gathered the first time one of them dresses.
+fn rig_plays(world: &mut World, rig: &Arc<BodyRig>) -> Arc<RigPlays> {
+    let key = Arc::as_ptr(rig) as usize;
+    let made = world.get_resource_or_init::<RigClips>();
+    if let Some(plays) = made.0.get(&key).and_then(|made| made.plays.clone()) {
+        return plays;
     }
-    let built = super::model::Skeletons::loaded(content, skeleton)
-        .cloned()
-        .unwrap_or_else(|| panic!("skeleton {} failed to load", skeleton.path(content)));
-    let clips = Arc::new(SkeletonClips {
-        clips: (0..built.clips.len())
-            .map(|played| rig_clip(world, &built, played))
-            .collect(),
-        groups: built.def.groups.keys().cloned().collect(),
-        joints: mask_groups(&built.rig, &built.def.groups),
-    });
-    world
-        .resource_mut::<SkeletonPlays>()
-        .0
-        .insert(skeleton, clips.clone());
-    clips
+    let clips = (0..rig.clips.len()).map(|played| rig_clip(world, rig, played));
+    let plays = Arc::new(RigPlays::of(rig, clips.collect()));
+    if let Some(made) = world.resource_mut::<RigClips>().0.get_mut(&key) {
+        made.plays = Some(plays.clone());
+    }
+    plays
 }
 
 /// The nodes of `entity`'s graph that play `parts`, in their order, while `tracks` play on it:
@@ -548,33 +553,7 @@ fn nodes_for(
     nodes
 }
 
-/// Every joint of `rig` as a clip targets it, with the group whose root it lies under, if any.
-fn mask_groups(
-    rig: &NodeTree,
-    groups: &BTreeMap<GroupName, Vec<super::skeleton::JointName>>,
-) -> Vec<(Option<u32>, AnimationTargetId)> {
-    let roots: Vec<(u32, usize)> = groups
-        .values()
-        .enumerate()
-        .flat_map(|(bit, roots)| {
-            roots.iter().filter_map(move |root| {
-                let at = (0..rig.nodes.len()).find(|&at| rig.nodes[at].name == root.0)?;
-                Some((bit as u32, at))
-            })
-        })
-        .collect();
-    rig.joints()
-        .map(|joint| {
-            let group = roots
-                .iter()
-                .find(|(_, root)| rig.descends(joint, *root))
-                .map(|(bit, _)| *bit);
-            (group, AnimationTargetId::from_iter(rig.path(joint)))
-        })
-        .collect()
-}
-
-/// A body's rig, once it stands, plays through the skeleton's graph, and the skeleton's layers take
+/// A body's rig, once it stands, plays through its graph, and its layers take
 /// its joints.
 pub fn adopt_character(
     ready: On<RigReady>,
@@ -593,7 +572,7 @@ pub fn adopt_character(
         .insert(AnimationGraphHandle(puppet.graph.clone()));
     puppet.playing = None;
     puppet.tracks.clear();
-    let model = ActorModel::get(&content, puppet.dressed.appearance.model);
+    let model = ActorModel::get(&content, puppet.dressed.appearance.body);
     match layering::layered(model, body.joints()) {
         Some(layers) => commands.entity(ready.entity).insert(layers),
         None => commands
@@ -674,7 +653,7 @@ fn shown_playing(world: &mut World, actor: Entity, told: Option<&Playing>) -> Op
 struct PoseInputs {
     shown: RenderActor,
     at: RenderPosition,
-    model: ModelId,
+    model: BodyId,
     size: BodySize,
     pose: Pose,
     attack_rate: PlaybackRate,
@@ -694,7 +673,7 @@ type ShownActor = (
     RenderActor,
     RenderPosition,
     Actor,
-    ModelId,
+    BodyId,
     BodySize,
     Option<Playing>,
 );
@@ -722,7 +701,7 @@ pub fn pose(world: &mut World) {
                 *shown,
                 *at,
                 actor.clone(),
-                appearance.model,
+                appearance.body,
                 appearance.size,
                 playing.cloned(),
             )
@@ -732,7 +711,7 @@ pub fn pose(world: &mut World) {
     let mut sounds = Vec::new();
     for (entity, shown, at, actor, model_id, size, playing) in shown {
         let model = ActorModel::get(&content, model_id);
-        let easing = model.skeleton().def.easing;
+        let easing = *model.easing();
         let stance = held::stance_of(world, entity);
         let ground = super::foot_height(world, entity, at.0);
         let climbing = climbing(world, &content, entity, at);
@@ -755,7 +734,7 @@ pub fn pose(world: &mut World) {
         let holding: Vec<HandHold> = world.get::<Puppet>(entity).map_or_else(Vec::new, |puppet| {
             puppet
                 .held()
-                .map(|(hand, hung, _)| (hand, hung.hold(&content), hung.steady(&content)))
+                .map(|(hand, hung, _)| (hand, hung.hold(&content)))
                 .collect()
         });
         // Clips play in the stance the server plays them in, which the gear a mount carries keeps;
@@ -792,7 +771,7 @@ pub fn pose(world: &mut World) {
         }
         let flinched = flinched(world, entity, blows, now);
         let flinch = Motion::Action(Action::Hurt);
-        let flinch_pick = blows as usize % model.cell(stance, &flinch, actor.pose).clips().len();
+        let flinch_pick = blows as usize % model.cell(stance, &flinch, actor.pose).clips.len();
         let flinching = given.is_none()
             && matches!(shown.action, Action::Idle | Action::Talk)
             && model.names(stance, Action::Hurt)
@@ -810,7 +789,7 @@ pub fn pose(world: &mut World) {
             .and_then(|(line, gesture, since)| {
                 let gesture = Motion::Gesture(gesture.clone());
                 let pick = line.index_u32() as usize
-                    % model.cell(stance, &gesture, actor.pose).clips().len();
+                    % model.cell(stance, &gesture, actor.pose).clips.len();
                 let length = model.resolve(stance, &gesture, actor.pose, pick).length;
                 (model.plays(stance, &gesture) && now - *since < length)
                     .then_some((*line, gesture, pick))
@@ -866,14 +845,14 @@ pub fn pose(world: &mut World) {
             resolved.length / rate_of(&resolved)
         };
         let anywhere = |pick| {
-            model.skeleton().def.loop_start == LoopStart::Anywhere
+            !model.in_step()
                 && model
                     .resolve(stance, &motion, actor.pose, pick)
                     .cues
                     .is_empty()
         };
         let mut next = |last, rng: &mut Rng| cell.turn_after(last, rng);
-        let looping_turns = !once && cell.clips().len() > 1;
+        let looping_turns = !once && cell.clips.len() > 1;
         let loops = (!once).then_some(Loops {
             length: &played_once,
             anywhere: &anywhere,
@@ -949,9 +928,9 @@ pub fn pose(world: &mut World) {
         let parts: Vec<Part> = {
             let clips = &puppet.clips;
             match (resolved.only, resting) {
-                (Some(group), Some(resting)) => [
-                    clips.part(resting.played, Some((group, false))),
-                    clips.part(resolved.played, Some((group, true))),
+                (Some(part), Some(resting)) => [
+                    clips.part(resting.played, Some((part, false))),
+                    clips.part(resolved.played, Some((part, true))),
                 ]
                 .into_iter()
                 .flatten()
@@ -1169,12 +1148,12 @@ pub fn hang(world: &mut World) {
         Option<&'a HandsAtWork>,
         Option<&'a Wielded>,
     );
-    let dressed: Vec<(Entity, ModelId, BTreeMap<HandIndex, Hung>)> = world
+    let dressed: Vec<(Entity, BodyId, BTreeMap<HandIndex, Hung>)> = world
         .query::<Dressed>()
         .iter(world)
         .filter(|(_, _, body, ..)| body.player().is_some())
         .map(|(entity, appearance, _, held, at_work, wielded)| {
-            let model = ActorModel::get(&content, appearance.model);
+            let model = ActorModel::get(&content, appearance.body);
             let tool = match (wielded, at_work) {
                 (Some(wielded), _) => Some(Some(wielded.tool)),
                 (None, Some(at_work)) => Some(at_work.tool),
@@ -1193,7 +1172,7 @@ pub fn hang(world: &mut World) {
                     .map(|(hand, item)| (hand, Hung::Item(item)))
                     .collect(),
             };
-            (entity, appearance.model, shown)
+            (entity, appearance.body, shown)
         })
         .collect();
     for (entity, model, wanted) in dressed {
@@ -1343,17 +1322,14 @@ fn hangs_from(
     let Some(stance) = stance::of_item(content, item) else {
         return true;
     };
-    let stance = stance.get(content);
-    let span = stance.hands.0.max(1);
+    let held_in = stance.get(content).held_in;
+    let span = held_in.hands();
     let mut before = 0;
     while hand.0 > before && shown.get(&HandIndex(hand.0 - before - 1)) == Some(&item) {
         before += 1;
     }
     let at = before % span;
-    match stance.prop {
-        PropHand::First => at == 0,
-        PropHand::Last => at == span - 1,
-    }
+    at == if held_in.hangs_last() { span - 1 } else { 0 }
 }
 
 /// Where a prop held by `grip` sits under the joint of `hand` on `model`: moved and turned as the
@@ -1376,7 +1352,7 @@ pub fn held_at(model: &ActorModel, hand: &Hand, grip: &Grip) -> Transform {
 /// How a prop held by `grip` hangs under the joint of `hand` on `model` when it hangs plumb: from
 /// where the hand grips, as `held_at` lays it there.
 pub fn plumb_from(model: &ActorModel, hand: &Hand, grip: &Grip) -> Option<Plumb> {
-    (grip.hold == PropHold::Plumb).then(|| Plumb {
+    matches!(grip.hold, Some(PropHold::Hangs(_))).then(|| Plumb {
         rigid: held_at(model, hand, grip),
         pivot: grip_frame(hand).w_axis.truncate() / rest_scale(model, hand),
     })
@@ -1405,7 +1381,7 @@ fn placed(offset: &LocalOffset, turn: &LocalTurn) -> Mat4 {
 /// How much the rig scales the hand's joint at rest, which a prop held there undoes so it keeps the
 /// size it has lying on the ground.
 fn rest_scale(model: &ActorModel, hand: &Hand) -> f32 {
-    let tree = &model.skeleton().rig;
+    let tree = &model.rig().tree;
     let Some(joint) = tree.named(&hand.joint.0) else {
         return 1.0;
     };

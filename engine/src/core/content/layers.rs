@@ -111,6 +111,26 @@ impl LayerFile {
         });
     }
 
+    /// The file as it lies under `own`, one of `loader`'s type based on it.
+    pub fn lent_to(self: &Arc<LayerFile>, loader: &dyn Laying, own: &LayerFile) -> Arc<LayerFile> {
+        let lent = self
+            .fields()
+            .zip(own.fields())
+            .and_then(|(base, own)| loader.lent(base, own));
+        lent.map_or_else(
+            || self.clone(),
+            |fields| {
+                Arc::new(LayerFile {
+                    file: self.file.clone(),
+                    header: self.header.clone(),
+                    own: Some(Value::Object(fields)),
+                    index: self.index.clone(),
+                    errors: Vec::new(),
+                })
+            },
+        )
+    }
+
     pub fn fields(&self) -> Option<&Map<String, Value>> {
         self.own.as_ref().and_then(Value::as_object)
     }
@@ -197,7 +217,7 @@ impl Under {
                     })));
                 }
                 match self.bases.get(base) {
-                    Some(file) if file.fields().is_some() => Some(file.clone()),
+                    Some(file) if file.fields().is_some() => Some(file.lent_to(loader, &own)),
                     // The base's own file tells what is wrong with it.
                     _ => return Err(None),
                 }

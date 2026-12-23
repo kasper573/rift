@@ -10,7 +10,7 @@ use engine::core::math::Offset;
 use engine::core::units::{Degrees, Meters, Seconds};
 use engine::core::vfx::render::VfxPreview;
 use engine::core::vfx::{ParamValue, SiteKind, VfxDef, VfxId, VfxParams};
-use engine::systems::actor::{ModelDef, ModelId};
+use engine::systems::actor::{BodyDef, BodyId};
 use engine::systems::area::PropDef;
 use strum::VariantArray;
 use ui::egui::{self, Pos2, Stroke, Ui};
@@ -22,7 +22,7 @@ use super::page::EffectView;
 use super::params::{ParamSpec, param_control};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
-use crate::row_form::preview::starting_model;
+use crate::row_form::preview::starting_body;
 use crate::stage::{self, PosedActor, PosedScene, PosedVfx, Scene};
 use crate::tabs::file_title;
 use crate::views::area::viewport::PlayedOn;
@@ -107,11 +107,11 @@ impl PlayedOnKind {
     pub(crate) fn pose(
         self,
         content: &Content,
-        model: Option<ModelId>,
+        model: Option<BodyId>,
         ground: Ground,
     ) -> (PosedScene, PlayedOn, Option<PlacedShape>) {
         let center = stage::center(content);
-        let model = model.or_else(|| content.table::<ModelDef>().ids().next());
+        let model = model.or_else(|| content.table::<BodyDef>().ids().next());
         let mut posed = PosedScene::default();
         let mut footprint = None;
         let played = match self {
@@ -137,7 +137,7 @@ impl PlayedOnKind {
                     facing: ground.facing.radians(),
                     shape: ground.shape,
                 };
-                let stands: Vec<_> = content.table::<ModelDef>().ids().collect();
+                let stands: Vec<_> = content.table::<BodyDef>().ids().collect();
                 if !stands.is_empty() {
                     for (index, at) in placed.spread(ground.crowd).into_iter().enumerate() {
                         let model = stands[index % stands.len()];
@@ -195,7 +195,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         inside,
         specs,
     } = shown;
-    let models: Vec<String> = content.table::<ModelDef>().paths().to_vec();
+    let models: Vec<String> = content.table::<BodyDef>().paths().to_vec();
     let views = &mut editor.views.vfx;
     let fits = PlayedOnKind::fitting(&def);
     let Some(on) = fits
@@ -224,7 +224,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         }
     });
     if views.model.is_empty() {
-        views.model = starting_model(&content);
+        views.model = starting_body(&content);
     }
     ui.horizontal_wrapped(|ui| match on {
         PlayedOnKind::Person | PlayedOnKind::Path => {
@@ -279,7 +279,7 @@ pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
         })
         .collect();
     let params = VfxParams(params);
-    let model = content.by_path::<ModelDef>(&views.model);
+    let model = content.by_path::<BodyDef>(&views.model);
     let ground = Ground {
         shape: views.shape,
         facing: views.facing,

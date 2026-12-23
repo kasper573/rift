@@ -24,9 +24,9 @@ use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::Position;
 use engine::systems::player::snapshot::{
     AtInitialSpawn, BagEntry, CharacterSnapshot, CharacterStart, HeardLine, JoinAs, JoinOrigin,
-    MemoryValue, QuestState, RunningStatus, ShopStock, SnapshotBeat, SnapshotCommandCooldown,
-    SnapshotCooldown, SnapshotInstanceCooldown, SnapshotMemory, SnapshotQuest, SnapshotRecord,
-    SnapshotShop, SnapshotSkill, SnapshotSlot, SnapshotStatus,
+    MemoryValue, QuestState, RunningStatus, SavedLook, ShopStock, SnapshotBeat,
+    SnapshotCommandCooldown, SnapshotCooldown, SnapshotInstanceCooldown, SnapshotMemory,
+    SnapshotQuest, SnapshotRecord, SnapshotShop, SnapshotSkill, SnapshotSlot, SnapshotStatus,
 };
 use engine::systems::player::standing::{GameNames, StandingCharacter};
 use engine::systems::player::{CharacterState, ClientId, SpawnPoint, SpawnPolicy, SpawnRules, Xp};
@@ -545,8 +545,8 @@ fn returning_to(area: &str) -> Sim {
             json!({ "category": "material", "stack": 50 }),
         )
         .item("bone", json!({ "category": "material" }))
-        .stance("shield", 1, "off")
-        .equipment("shield", json!({ "stance": "shield.stance.json" }))
+        .stance("shield", "off_hand")
+        .equipment("shield", json!({ "stance": "shield" }))
         .npc("chief", 60.0, json!([]))
         .quest("errand",
             json!({
@@ -734,7 +734,7 @@ fn tess(content: &Content, start: Place) -> CharacterSnapshot {
     CharacterSnapshot {
         name: "Tess".to_owned(),
         class: id(content, "hero"),
-        appearance: Appearance::of(id(content, "hero")).into(),
+        appearance: SavedLook::of(content, &Appearance::of(id(content, "hero"))),
         xp: 60,
         skills: vec![
             SnapshotSkill {

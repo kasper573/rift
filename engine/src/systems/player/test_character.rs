@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use super::snapshot::{
     AtInitialSpawn, BagEntry, CharacterSnapshot, CharacterStart, MemoryValue, QuestState,
-    SnapshotMemory, SnapshotQuest, SnapshotSkill, SnapshotSlot, SnapshotStatus, learned,
+    SavedLook, SnapshotMemory, SnapshotQuest, SnapshotSkill, SnapshotSlot, SnapshotStatus, learned,
 };
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SavedList,
@@ -14,8 +14,7 @@ use crate::core::content::{
 };
 use crate::core::units::Seconds;
 use crate::systems::GameSettings;
-use crate::systems::actor::preset::LookSource;
-use crate::systems::actor::{ActorModel, appearance, model};
+use crate::systems::actor::{ActorModel, LookDef};
 use crate::systems::area::{self, AreaId, Place};
 use crate::systems::area_instance;
 use crate::systems::class::{self, ClassId, NodeKey};
@@ -50,7 +49,7 @@ pub struct TestCharacterDef {
     /// How the character looks.
     #[schemars(transform = SchemaMark::Blank.with("the class's"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub look: Option<LookSource>,
+    pub look: Option<LookDef>,
     /// What the character has on, put on in order, each where equipping puts it.
     #[schemars(transform = SchemaMark::Blank.with("the class's starting items"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -296,7 +295,7 @@ impl TestCharacterDef {
         self.class.unwrap_or_else(first)
     }
 
-    pub fn look<'a>(&'a self, content: &'a Content) -> &'a LookSource {
+    pub fn look<'a>(&'a self, content: &'a Content) -> &'a LookDef {
         let of_class = || &self.class(content).get(content).look;
         self.look.as_ref().unwrap_or_else(of_class)
     }
@@ -313,14 +312,14 @@ impl TestCharacterDef {
     pub fn snapshot(&self, content: &Content) -> CharacterSnapshot {
         let class = self.class(content);
         let worn = self.worn(content);
-        let body = self.look(content).resolve(content).model;
-        let on = ActorModel::loaded(content, body)
+        let look = self.look(content).resolve(content);
+        let on = ActorModel::loaded(content, look.body)
             .map(|body| equipment::put_on(content, body, worn).slots)
             .unwrap_or_default();
         CharacterSnapshot {
             name: self.name.clone(),
             class,
-            appearance: LookSource::Own(self.look(content).resolve(content).clone()),
+            appearance: SavedLook::of(content, &look),
             xp: self.xp,
             skills: self.learned(content),
             recipe_masteries: self.recipes.clone().into(),
@@ -396,7 +395,10 @@ impl TestCharacterDef {
             name: snapshot.name,
             class: Some(snapshot.class),
             xp: snapshot.xp,
-            look: Some(snapshot.appearance),
+            look: Some(LookDef::of_appearance(
+                content,
+                &snapshot.appearance.look(content),
+            )),
             wears: Some(snapshot.equipped.to_vec()),
             bag: bag.into_iter().map(BagEntry::stack).collect(),
             skills: snapshot
@@ -622,16 +624,12 @@ fn check_bag(content: &Content, character: &TestCharacterDef, check: &mut RowChe
 }
 
 fn check_worn(content: &Content, character: &TestCharacterDef, check: &mut RowCheck) {
-    let look = character.look(content).resolve(content);
-    if ActorModel::loaded(content, look.model).is_none() {
-        return;
-    }
-    if let Some(own) = character.look.as_ref().and_then(LookSource::own) {
-        appearance::check(content, own, "/look", check);
-        model::check_meshed(content, &own.parts, "/look/parts", check);
+    if let Some(look) = &character.look {
+        look.check(content, "/look", check);
     }
     if let Some(wears) = &character.wears {
-        class::check_worn(content, "/wears", wears, look.model, check);
+        let body = character.look(content).laid(content).map(|look| look.body);
+        class::check_worn(content, "/wears", wears, body, check);
     }
 }
 

@@ -1,22 +1,22 @@
 use engine::core::math::Rgb;
 use engine::systems::actor::look::LookRefusal;
 use engine::systems::actor::look_change::{self, ChangeLook, LookChangeSession, LookChangeView};
-use engine::systems::actor::skeleton::{LookOptionKey, TintName};
+use engine::systems::actor::skeleton::{LookOptionKey, PieceKey, TintName};
 use engine::systems::actor::stance::HandIndex;
-use engine::systems::actor::{Appearance, Hitbox, ModelDef, ModelPartDef, held::Held};
+use engine::systems::actor::{Appearance, BodyDef, Hitbox, Pieces, held::Held};
 use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
 use engine::systems::item::ItemDef;
 use engine::systems::{held_ground, movement, window};
 use serde_json::{Value, json};
-use testkit::{Game, Map, Sim, path, rig, rig_clips, skin_glb};
+use testkit::{Game, Map, Sim, path};
 
 #[test]
 fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
     struct Case {
         case: &'static str,
         nodes: Value,
-        model: &'static str,
+        body: &'static str,
         height: f64,
         hands: &'static [(HandIndex, &'static str)],
     }
@@ -25,10 +25,10 @@ fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
             case: "a new body, then a sword in hand",
             nodes: json!({
                 "started": { "type": "on", "event": "started", "next": "dress" },
-                "dress": { "type": "set_appearance", "appearance": { "model": path("model", "giant") }, "next": "arm" },
+                "dress": { "type": "set_appearance", "look": { "body": path("body", "giant") }, "next": "arm" },
                 "arm": { "type": "set_held", "items": [path("item", "sword")] },
             }),
-            model: "giant",
+            body: "giant",
             height: 4.0,
             hands: &[(HandIndex::MAIN, "sword")],
         },
@@ -37,9 +37,9 @@ fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
             nodes: json!({
                 "started": { "type": "on", "event": "started", "next": "arm" },
                 "arm": { "type": "set_held", "items": [path("item", "sword")], "next": "dress" },
-                "dress": { "type": "set_appearance", "appearance": { "model": path("model", "slime") } },
+                "dress": { "type": "set_appearance", "look": { "body": path("body", "slime") } },
             }),
-            model: "slime",
+            body: "slime",
             height: 1.0,
             hands: &[],
         },
@@ -53,10 +53,10 @@ fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
         let guard = sim.npc("guard");
         sim.tick();
 
-        let model = sim.id::<ModelDef>(case.model);
+        let body = sim.id::<BodyDef>(case.body);
         assert_eq!(
             sim.world.get::<Appearance>(guard),
-            Some(&Appearance::of(model)),
+            Some(&Appearance::of(body)),
             "{}",
             case.case
         );
@@ -65,7 +65,7 @@ fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
                 .get::<Hitbox>(guard)
                 .map(|hitbox| hitbox.0.height.0),
             Some(case.height),
-            "{}: hit as the new model is",
+            "{}: hit as the new body is",
             case.case
         );
         let hands = case
@@ -83,12 +83,12 @@ fn an_npcs_script_dresses_it_anew_and_fills_its_hands() {
 }
 
 #[test]
-fn a_script_dressing_an_npc_in_a_look_its_model_cannot_wear_is_refused() {
+fn a_script_dressing_an_npc_in_a_look_its_body_cannot_wear_is_refused() {
     let report = game(json!({
         "started": { "type": "on", "event": "started", "next": "dress" },
         "dress": {
             "type": "set_appearance",
-            "appearance": { "model": path("model", "giant"), "colours": { "fur": [1, 2, 3] } },
+            "look": { "body": path("body", "giant"), "colours": { "fur": [1, 2, 3] } },
         },
     }))
     .try_load()
@@ -100,7 +100,7 @@ fn a_script_dressing_an_npc_in_a_look_its_model_cannot_wear_is_refused() {
         .filter(|error| error.file == path("script", "guard_start"))
         .map(|error| error.problem.rule)
         .collect();
-    assert_eq!(rules, ["unknown tint"], "{report}");
+    assert_eq!(rules, ["unknown paint"], "{report}");
 }
 
 #[test]
@@ -130,7 +130,11 @@ fn a_look_opened_for_change_takes_a_change_of_what_was_opened_and_refuses_any_ot
     let view = open(&mut sim);
     assert_eq!(view.first, Some(LookOptionKey::new("hair")));
     let mut long_hair = worn(&sim);
-    long_hair.parts = vec![sim.id::<ModelPartDef>("long_hair")];
+    long_hair.pieces = {
+        let (hero, key) = (sim.id::<BodyDef>("hero"), PieceKey::new("long_hair"));
+        let pieces = sim.content().built::<Pieces>();
+        vec![pieces.of(sim.content(), hero, &key).expect("a piece")]
+    };
     sim.send(
         conn,
         ChangeLook {
@@ -174,10 +178,9 @@ fn a_look_opened_for_change_takes_a_change_of_what_was_opened_and_refuses_any_ot
     );
 }
 
-/// A room with a stand that opens its user's hair for change, and a hero made on a skeleton whose
-/// look offers hair and skin.
+/// A room with a stand that opens its user's hair for change, and a hero whose body lets its player
+/// choose hair and skin.
 fn changing_room() -> Sim {
-    let frame = path("skeleton", "frame");
     let content = Game::new()
         .area(
             "room",
@@ -200,47 +203,15 @@ fn changing_room() -> Sim {
         )
         .prop("stand", json!([]))
         .hero("room", 4.0, 3.0)
-        .skeleton_of(
-            "frame",
-            &rig_clips(),
-            json!({
-                "builds": ["male"],
-                "regions": ["head", "hair"],
-                "tints": [{ "name": "skin", "label": "Skin", "colour": PALE.0, "swatches": [
-                    { "label": "Pale", "colour": PALE.0 },
-                    { "label": "Dark", "colour": DARK.0 },
-                ] }],
-                "look": [
-                    { "type": "parts", "key": "hair", "label": "Hair", "regions": ["hair"] },
-                    { "type": "tint", "key": "skin", "label": "Skin", "tint": "skin" },
-                ],
-            }),
-        )
-        .row(
-            "model_part",
-            "long_hair",
-            json!({ "skeleton": frame, "covers": ["hair"], "meshes": ["parts/long_hair.glb"] }),
-        )
-        .asset("parts/long_hair.glb", skin_glb(&rig(), &[]))
-        .row(
-            "model_part",
-            "head",
-            json!({ "skeleton": frame, "covers": ["head"], "meshes": ["parts/head.glb"] }),
-        )
-        .asset("parts/head.glb", skin_glb(&rig(), &[]))
-        .row(
-            "model",
-            "man",
-            json!({
-                "skeleton": frame,
-                "build": "male",
-                "hitbox": { "radius": 0.35, "height": 2.0 },
-                "parts": [path("model_part", "head")],
-                "colours": { "skin": PALE.0 },
-            }),
-        )
-        .edit("model_preset", "hero", |preset| {
-            preset["model"] = json!(path("model", "man"));
+        .clothes("hero", "hair", &["long_hair"])
+        .clothes("hero", "head", &["bald"])
+        .edit("body", "hero", |hero| {
+            hero["wears"] = json!(["bald"]);
+            hero["paints"] = json!({ "skin": { "label": "Skin", "colour": PALE.0, "swatches": [
+                { "label": "Pale", "colour": PALE.0 },
+                { "label": "Dark", "colour": DARK.0 },
+            ] } });
+            hero["players_choose"] = json!([{ "clothes": "hair" }, { "paint": "skin" }]);
         })
         .load();
     let mut sim = Sim::new(content);
@@ -281,10 +252,9 @@ fn game(nodes: Value) -> Game {
             json!([{ "type": "life", "who": [{ "what": "guard.npc.json" }], "at": { "x": 6.0, "y": 6.0 } }]),
         )
         .hero("room", 2.0, 2.0)
-        .skeleton("beast")
-        .model_on("giant", "beast", 4.0, json!([]))
-        .skeleton_of("blob", &rig_clips(), json!({ "hands": [] }))
-        .model_on("slime", "blob", 1.0, json!([]))
+        .body("giant", 4.0)
+        .body("slime", 1.0)
+        .edit("body", "slime", |slime| slime["hands"] = json!([]))
         .sword()
         .npc(
             "guard",

@@ -184,7 +184,7 @@ impl Lays {
         for (name, field) in &self.fields {
             let at = under(pointer, name);
             match (default.get(name), &field.group) {
-                (Some(_), _) if field.essential || self.either.contains(name) => {
+                (Some(_), _) if field.essential || field.of_base || self.either.contains(name) => {
                     faults.essential.push(at);
                 }
                 (Some(Value::Object(held)), Some(group)) => group.fault(held, &at, faults),

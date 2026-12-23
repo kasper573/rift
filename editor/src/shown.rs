@@ -7,7 +7,7 @@ use std::time::Duration;
 use bevy::math::Mat4;
 use engine::core::content::DefaultUse;
 use engine::core::math::Pos;
-use engine::core::units::Meters;
+use engine::core::units::{Meters, Millis};
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, Pos2, Rect};
 use ui::list_row::RowMarks;
@@ -41,9 +41,10 @@ pub struct ShownPass {
     pub covers: Vec<Rect>,
     pub trees: Vec<ShownTree>,
     pub stage: Option<ShownStage>,
-    pub preview: Option<ShownPreview>,
     pub catalogue: Option<ShownCatalogue>,
     pub timelines: Vec<ShownTimeline>,
+    pub preview: Option<ShownPreview>,
+    pub strip: Option<ShownStrip>,
     pub tree_time: Duration,
     pub overlay_time: Duration,
 }
@@ -296,16 +297,6 @@ pub struct ShownRow {
     pub open: bool,
 }
 
-/// The preview of a prop, with what of it takes a click or a drag.
-#[derive(Clone)]
-pub struct ShownPreview {
-    pub rect: Rect,
-    /// The handles on the model, by what each moves.
-    pub handles: Vec<(String, Pos2)>,
-    /// The pieces of the model a click changes, where a probe asked.
-    pub pieces: Vec<Pos2>,
-}
-
 #[derive(Clone)]
 pub struct ShownStage {
     pub rect: Rect,
@@ -360,6 +351,42 @@ pub struct ShownSlot {
     pub pinned: bool,
     pub armed: bool,
     pub rect: Rect,
+}
+
+/// The preview of a thing on its page: the clip it plays and the handles over it.
+#[derive(Clone)]
+pub struct ShownPreview {
+    pub rect: Rect,
+    pub plays: Option<String>,
+    pub handles: Vec<ShownHandle>,
+    /// The pieces of the model a click changes, where a probe asked.
+    pub pieces: Vec<Pos2>,
+}
+
+#[derive(Clone)]
+pub struct ShownHandle {
+    pub moves: String,
+    pub picked: bool,
+    pub at: Pos2,
+}
+
+/// The strip of the clip a preview plays.
+#[derive(Clone)]
+pub struct ShownStrip {
+    pub rect: Rect,
+    pub clip: String,
+    pub lasts: Millis,
+    pub playing: bool,
+    pub playhead: (Millis, Pos2),
+    pub marks: Vec<ShownStripMark>,
+}
+
+#[derive(Clone)]
+pub struct ShownStripMark {
+    pub kind: &'static str,
+    pub picked: bool,
+    pub time: Millis,
+    pub at: Pos2,
 }
 
 /// Begins a pass, reporting what only a probe reads when `probed`: when a probe asked for it,
@@ -546,6 +573,10 @@ pub fn stage(ctx: &Context, stage: ShownStage) {
 
 pub fn preview(ctx: &Context, preview: ShownPreview) {
     with_pass(ctx, |pass| pass.preview = Some(preview));
+}
+
+pub fn strip(ctx: &Context, strip: ShownStrip) {
+    with_pass(ctx, |pass| pass.strip = Some(strip));
 }
 
 /// Tells the pass of the catalogue it draws, where a probe asked for it.

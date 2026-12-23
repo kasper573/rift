@@ -41,8 +41,7 @@ use crate::core::time;
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
 use crate::systems::actor::held::{self, Held};
-use crate::systems::actor::preset::LookSource;
-use crate::systems::actor::{self, Action, Actor, ActorModel, Appearance, Pose, appearance};
+use crate::systems::actor::{self, Action, Actor, ActorModel, Appearance, BodySize, LookDef, Pose};
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::{self, Area, AreaId, AreaTag, ReachEnd, Resident};
 use crate::systems::combat::{self, Attitude, Dead, Died};
@@ -82,8 +81,9 @@ pub fn check_all(loading: &mut Loading) {
                 listed.rank,
             );
         }
-        if ActorModel::loaded(&content, def.look(&content).model).is_some() {
-            appearance::check(&content, def.look(&content), "/appearance", &mut check);
+        def.look.check(&content, "/look", &mut check);
+        if let Some(size) = def.size.filter(|size| size.0 <= 0.0) {
+            check.error("/size", "out of range", size.0, "a size above 0");
         }
         check_held(&content, loading, id, def, &mut check);
         for (index, module) in def.modules.iter().enumerate() {
@@ -124,11 +124,12 @@ fn check_held(
             );
         }
     }
-    let Some(model) = ActorModel::loaded(content, def.look(content).model) else {
+    let body = def.look.laid(content).map(|look| look.body);
+    let Some(model) = body.and_then(|body| ActorModel::loaded(content, body)) else {
         return;
     };
     let hands = model.hands().len();
-    let skeleton = model.skeleton_id();
+    let body = model.id();
     if hands == 0 {
         for (index, &item) in def.held.iter().enumerate() {
             loading.row_warning(
@@ -137,9 +138,9 @@ fn check_held(
                 ContentProblem::new(
                     "never shown",
                     format!(
-                        "held lists {}, but {}.skeleton has no hands: listed, never shown",
+                        "held lists {}, but {} has no hands: listed, never shown",
                         item.name(content),
-                        skeleton.name(content)
+                        body.name(content)
                     ),
                     "a body with hands, for the item to show",
                 ),
@@ -163,7 +164,7 @@ fn check_held(
                 "held lists {}, but placed as equipping places them in the {hands} hands of {}, {} \
                  is put back",
                 names(&def.held),
-                skeleton.name(content),
+                body.name(content),
                 names(&left_out),
             ),
             "items the hands show together, each where its stance puts it",
@@ -266,7 +267,11 @@ pub struct NpcDef {
     pub name: String,
     /// What the npc looks like.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub appearance: LookSource,
+    pub look: LookDef,
+    /// How many times its body's own size the npc stands.
+    #[schemars(transform = SchemaMark::Blank.with("the look's"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<BodySize>,
     /// The npc's base stats.
     pub stats: Stats,
     /// The skill it attacks with.
@@ -422,9 +427,13 @@ pub enum NameplateShown {
 }
 
 impl NpcDef {
-    /// What the npc looks like: its own look, or its preset's.
-    pub fn look<'c>(&'c self, content: &'c Content) -> &'c Appearance {
-        self.appearance.resolve(content)
+    /// What the npc looks like, at the size it stands.
+    pub fn appearance(&self, content: &Content) -> Appearance {
+        let look = self.look.resolve(content);
+        Appearance {
+            size: self.size.unwrap_or(look.size),
+            ..look
+        }
     }
 
     /// When the npc's nameplate shows, if it wears one.
@@ -719,8 +728,8 @@ impl Planner for ApproachWatchers {
 }
 
 fn actor_bundle(content: &Content, def: &NpcDef, at: StoreyPos, area: AreaId) -> impl Bundle {
-    let look = def.look(content);
-    let model = ActorModel::get(content, look.model);
+    let look = def.appearance(content);
+    let model = ActorModel::get(content, look.body);
     let shown = Held {
         hands: held::listed(content, model.hands().len(), &def.held).hands,
     };
@@ -741,7 +750,7 @@ fn actor_bundle(content: &Content, def: &NpcDef, at: StoreyPos, area: AreaId) ->
             speed: MetersPerSec::default(),
         },
         look.hitbox(content),
-        look.clone(),
+        look,
         def.stats.clone(),
         shown,
     )

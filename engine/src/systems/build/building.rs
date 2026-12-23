@@ -15,7 +15,7 @@ use crate::core::content::{
 };
 use crate::core::math::{Offset, Pos, Rect, Rgb, Size};
 use crate::core::units::{Degrees, Meters};
-use crate::systems::actor::skeleton::Declared;
+use crate::systems::actor::model::Declared;
 use crate::systems::area::automatic::LeftOut;
 use crate::systems::area::lighting::Grade;
 use crate::systems::area::prop::{LetsThrough, OpeningPasses, PropId, Scatter};
@@ -673,7 +673,7 @@ impl Building {
             })
         });
         let openings = openings.collect();
-        let declared = content.try_built::<Declared>();
+        let bodies_built = content.try_built::<Declared>().is_some();
         let flights = held
             .stairs
             .iter()
@@ -695,8 +695,8 @@ impl Building {
                 })?;
                 if stairs.steps.is_some() {
                     check_stairs(&at, &steps, cx);
-                    if let Some(declared) = declared {
-                        steps.check_made(content, declared, &at, cx);
+                    if bodies_built {
+                        steps.check_made(content, &at, cx);
                     }
                 }
                 Some(LaidFlight {

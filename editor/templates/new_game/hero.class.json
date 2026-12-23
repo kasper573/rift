@@ -1,8 +1,8 @@
 {
   "name": "Hero",
-  "icon": "hero/icon.png",
+  "icon": "hero.png",
   "look": {
-    "preset": "hero.model_preset.json"
+    "body": "hero.body"
   },
   "starting_items": [
     "practice_sword.item.json"

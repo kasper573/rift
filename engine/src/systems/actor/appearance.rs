@@ -1,281 +1,236 @@
-//! What an actor looks like: its own appearance, a model and the parts it wears besides, with what
+//! What an actor looks like: its own appearance, a body and the pieces it wears besides, with what
 //! it has on laid over it.
 
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use bevy_ecs::prelude::*;
-use schemars::{JsonSchema, Schema, SchemaGenerator};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::Hitbox;
+use super::body::{BodyDef, BodyId};
 use super::held::{self, Held};
-use super::material;
-use super::part::ModelPartId;
-use super::skeleton::{Colours, EquipmentSlot};
-use super::{ActorModel, Hitbox, ModelId};
-use crate::core::content::SchemaMark;
-use crate::core::content::{Content, RowCheck};
+use super::look_def::{LaidLook, LookDef};
+use super::model::{ActorModel, WornPiece};
+use super::pieces::{PieceId, Pieces};
+use super::rigging;
+use super::skeleton::{Colours, EquipmentSlot, PieceKey};
+use crate::core::content::{Content, ContentProblem, RowCheck, SchemaMark};
 use crate::core::geometry::Capsule;
 use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault};
 use crate::core::script::{EffectCall, RunnerKind};
 use crate::core::units::Meters;
-use crate::systems::item::{ItemId, Wear, WornLook};
-use crate::systems::npc::NPC_RUNNER;
+use crate::systems::item::{ItemId, Wear};
+use crate::systems::npc::{NPC_RUNNER, Npc};
 
-/// An actor's own look without its gear: a model, parts of the model's skeleton laid over the
-/// model's, colours painted over the model's, and how much bigger than the model it stands.
-#[derive(Component, Clone, Debug, PartialEq)]
+/// An actor's own look without its gear: a body, pieces of its wardrobe laid over those it has on of
+/// itself, colours painted over the body's, and how many times the body's own size it stands.
+#[derive(Component, JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Appearance {
-    pub model: ModelId,
-    pub parts: Vec<ModelPartId>,
+    pub body: BodyId,
+    pub pieces: Vec<PieceId>,
     pub colours: Colours,
     pub size: BodySize,
 }
 
 impl Appearance {
-    pub fn of(model: ModelId) -> Appearance {
+    pub fn of(body: BodyId) -> Appearance {
         Appearance {
-            model,
-            parts: Vec::new(),
+            body,
+            pieces: Vec::new(),
             colours: Colours::default(),
-            size: BodySize::MODEL,
+            size: BodySize::OWN,
         }
     }
 
-    /// The capsule the body is hit in: its model's, grown with it.
+    /// The capsule the body is hit in, grown with it.
     pub fn hitbox(&self, content: &Content) -> Hitbox {
-        let model = ActorModel::get(content, self.model).hitbox();
+        let body = ActorModel::get(content, self.body).hitbox();
         Hitbox(Capsule {
-            radius: Meters(model.radius.0 * f64::from(self.size.0)),
-            height: Meters(model.height.0 * f64::from(self.size.0)),
+            radius: Meters(body.radius.0 * f64::from(self.size.0)),
+            height: Meters(body.height.0 * f64::from(self.size.0)),
         })
     }
 }
 
-/// How many times its model's size a body stands, its hitbox grown with it.
+/// How many times its own size a body stands, its hitbox grown with it.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, PartialOrd, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct BodySize(pub f32);
 
 impl BodySize {
-    /// The size its model is made at.
-    pub const MODEL: BodySize = BodySize(1.0);
+    /// The size a body is made at.
+    pub const OWN: BodySize = BodySize(1.0);
 
-    pub fn is_model(&self) -> bool {
-        *self == BodySize::MODEL
+    pub fn is_own(&self) -> bool {
+        *self == BodySize::OWN
     }
 }
 
 impl Default for BodySize {
     fn default() -> BodySize {
-        BodySize::MODEL
+        BodySize::OWN
     }
 }
 
-/// The file form leaves out what is empty; the wire form always carries it, as a binary format
-/// cannot tell an omitted field from a missing one.
-#[derive(JsonSchema, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(title = "Its own")]
-struct AppearanceRow {
-    /// The body it is made on.
-    model: ModelId,
-    /// Model parts laid over the body.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    parts: Vec<ModelPartId>,
-    #[schemars(extend("default" = Colours::default()))]
-    #[serde(default, skip_serializing_if = "Colours::is_empty")]
-    colours: Colours,
-    #[schemars(extend("default" = BodySize::default()))]
-    #[serde(default, skip_serializing_if = "BodySize::is_model")]
-    size: BodySize,
-}
-
-impl Serialize for Appearance {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        if serializer.is_human_readable() {
-            return AppearanceRow {
-                model: self.model,
-                parts: self.parts.clone(),
-                colours: self.colours.clone(),
-                size: self.size,
-            }
-            .serialize(serializer);
-        }
-        (self.model, &self.parts, &self.colours, self.size).serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Appearance {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Appearance, D::Error> {
-        if deserializer.is_human_readable() {
-            let AppearanceRow {
-                model,
-                parts,
-                colours,
-                size,
-            } = AppearanceRow::deserialize(deserializer)?;
-            return Ok(Appearance {
-                model,
-                parts,
-                colours,
-                size,
-            });
-        }
-        let (model, parts, colours, size) =
-            <(ModelId, Vec<ModelPartId>, Colours, BodySize)>::deserialize(deserializer)?;
-        Ok(Appearance {
-            model,
-            parts,
-            colours,
-            size,
-        })
-    }
-}
-
-impl JsonSchema for Appearance {
-    fn schema_name() -> Cow<'static, str> {
-        Cow::Borrowed("Appearance")
-    }
-
-    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        AppearanceRow::json_schema(generator)
-    }
-
-    fn inline_schema() -> bool {
-        true
-    }
-}
-
-/// The parts a body draws, in the order they were laid.
+/// The pieces a body draws, in the order they were laid.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct BodyLook {
-    pub parts: Vec<LaidPart>,
+    pub pieces: Vec<LaidPiece>,
 }
 
-/// A part a body draws, and the colours it is painted in over its skeleton's.
+/// A piece a body draws, and the colours it is painted in over the body's.
 #[derive(Clone, Debug, PartialEq)]
-pub struct LaidPart {
-    pub part: ModelPartId,
+pub struct LaidPiece {
+    pub piece: PieceId,
     pub colours: Colours,
 }
 
-/// What a body looks like wearing `worn`: laid in order, its model's parts, then its appearance's,
-/// then those of each worn item that has a look on the model's skeleton, in the order the skeleton
-/// lists its slots. Every part is painted in the appearance's colours over the model's, and a worn
-/// item's parts in the item's colours over those.
+/// What a body looks like wearing `worn`: laid in order, what it has on of itself, then what its
+/// appearance adds, then the pieces of each worn item that has a look for the body, in the order the
+/// body lists its slots. Every piece is painted in the appearance's colours over the body's, and a
+/// worn item's pieces in the item's colours over those.
 pub fn look(
     content: &Content,
     appearance: &Appearance,
     worn: &BTreeMap<EquipmentSlot, ItemId>,
 ) -> BodyLook {
-    let model = appearance.model.get(content);
-    let skeleton = model.skeleton.get(content);
-    let colours = appearance.colours.over(&model.colours);
-    let own = model
-        .parts
-        .iter()
-        .chain(&appearance.parts)
-        .map(|&part| LaidPart {
-            part,
-            colours: colours.clone(),
-        });
-    let worn_parts = skeleton
-        .slots
+    let model = ActorModel::get(content, appearance.body);
+    let colours = &appearance.colours;
+    let own = model.wears().iter().chain(&appearance.pieces);
+    let own = own.map(|&piece| LaidPiece {
+        piece,
+        colours: colours.clone(),
+    });
+    let slots = &appearance.body.get(content).slots;
+    let worn_pieces = slots
         .iter()
         .filter_map(|slot| worn.get(slot))
-        .filter_map(|item| worn_look(content, *item, appearance.model))
+        .filter_map(|item| worn_look(content, *item, appearance.body))
         .flat_map(|look| {
-            let colours = look.colours.over(&colours);
-            look.parts.iter().map(move |&part| LaidPart {
-                part,
+            let colours = look.colours.over(colours);
+            let pieces = pieces_in(content, &look, appearance.body);
+            pieces.into_iter().map(move |piece| LaidPiece {
+                piece,
                 colours: colours.clone(),
             })
         });
-    laid(content, own.chain(worn_parts).collect::<Vec<_>>())
+    laid(model, own.chain(worn_pieces))
 }
 
-/// The parts left showing once `layers` are laid in order: each part replaces the parts before it
-/// that cover any region it covers, and once all are laid, every part covering a region one of them
-/// hides is taken off.
-pub fn laid(content: &Content, layers: impl IntoIterator<Item = LaidPart>) -> BodyLook {
-    let mut parts: Vec<LaidPart> = Vec::new();
+/// The pieces left showing once `layers` are laid in order on `model`: each piece replaces the
+/// pieces before it that cover any region it covers, and once all are laid, every piece covering a
+/// region one of them hides is taken off. One the body can't wear is not laid.
+pub fn laid(model: &ActorModel, layers: impl IntoIterator<Item = LaidPiece>) -> BodyLook {
+    let of = |laid: &LaidPiece| model.piece(laid.piece);
+    let mut pieces: Vec<LaidPiece> = Vec::new();
     for layer in layers {
-        let covers = &layer.part.get(content).covers;
-        parts.retain(|laid| {
-            laid.part != layer.part
-                && !laid
-                    .part
-                    .get(content)
-                    .covers
-                    .iter()
-                    .any(|region| covers.contains(region))
+        let Some(WornPiece { covers, .. }) = of(&layer) else {
+            continue;
+        };
+        pieces.retain(|laid| {
+            laid.piece != layer.piece && !of(laid).is_some_and(|worn| worn.covers_any(covers))
         });
-        parts.push(layer);
+        pieces.push(layer);
     }
-    let hidden: Vec<_> = parts
+    let hidden: Vec<_> = pieces
         .iter()
-        .flat_map(|laid| laid.part.get(content).hides.iter().cloned())
+        .filter_map(of)
+        .flat_map(|worn| worn.hides.iter().cloned())
         .collect();
-    parts.retain(|laid| {
-        !laid
-            .part
-            .get(content)
-            .covers
-            .iter()
-            .any(|region| hidden.contains(region))
-    });
-    BodyLook { parts }
+    pieces.retain(|laid| !of(laid).is_some_and(|worn| worn.covers_any(&hidden)));
+    BodyLook { pieces }
 }
 
-/// The parts `item` lays over a body of `model`: those of its look on the model's skeleton, none
-/// when it has no look there or is not worn on the body.
-pub fn worn_parts(content: &Content, item: ItemId, model: ModelId) -> Vec<ModelPartId> {
-    worn_look(content, item, model).map_or_else(Vec::new, |look| look.parts.clone())
+/// The pieces `item` lays over `body`: those of its look for it, none when it has no look for it or
+/// is not worn on the body.
+pub fn worn_pieces(content: &Content, item: ItemId, body: BodyId) -> Vec<PieceId> {
+    worn_look(content, item, body).map_or_else(Vec::new, |look| pieces_in(content, &look, body))
 }
 
-fn worn_look(content: &Content, item: ItemId, model: ModelId) -> Option<&WornLook> {
-    let skeleton = model.get(content).skeleton;
-    match item.get(content).wear(content) {
-        Some(Wear::Worn { looks, .. }) => looks.iter().find(|look| look.skeleton == skeleton),
-        _ => None,
-    }
+fn pieces_in(content: &Content, look: &LaidLook, body: BodyId) -> Vec<PieceId> {
+    let pieces = content.built::<Pieces>();
+    look.wears
+        .iter()
+        .filter_map(|key| pieces.of(content, body, key))
+        .collect()
 }
 
-/// Every part an appearance lays over its model is made on the model's skeleton, and every colour
-/// it paints is one of that skeleton's tints.
-pub fn check(content: &Content, appearance: &Appearance, pointer: &str, cx: &mut RowCheck) {
-    let skeleton = appearance.model.get(content).skeleton;
-    material::check_colours(
-        content,
-        skeleton,
-        &appearance.colours,
-        &format!("{pointer}/colours"),
-        cx,
-    );
-    for (index, part) in appearance.parts.iter().enumerate() {
-        let made_on = part.get(content).skeleton;
-        if made_on != skeleton {
-            cx.error(
-                format!("{pointer}/parts/{index}"),
-                "part of another skeleton",
-                format!(
-                    "{} is made on {}",
-                    part.path(content),
-                    made_on.path(content)
-                ),
-                format!("a part made on {}", skeleton.path(content)),
-            );
+/// The look `item` has for `body`: the one for the body itself, else the one for what it is based
+/// on.
+fn worn_look(content: &Content, item: ItemId, body: BodyId) -> Option<LaidLook> {
+    let Some(Wear::Worn { looks, .. }) = item.get(content).wear(content) else {
+        return None;
+    };
+    let for_body = |body: BodyId| {
+        let mut looks = looks.iter().filter_map(|look| look.laid(content));
+        looks.find(|look| look.body == body)
+    };
+    for_body(body).or_else(|| for_body(content.table::<BodyDef>().based_on(body)?))
+}
+
+/// Every piece of `wears`, listed at `at`, is one `body` can wear.
+pub fn check_wears(
+    content: &Content,
+    body: BodyId,
+    wears: &[PieceKey],
+    at: &str,
+    cx: &mut RowCheck,
+) {
+    let def = body.get(content);
+    cx.count(at, wears.len(), 0, super::body::MAX_PIECES, "pieces");
+    for (index, key) in wears.iter().enumerate() {
+        if def.pieces().any(|(_, known, _)| known == key) {
+            continue;
         }
+        let base = content.table::<BodyDef>().based_on(body);
+        let left_behind = base.filter(|base| {
+            let mut pieces = base.get(content).pieces();
+            pieces.any(|(_, known, piece)| known == key && piece.only_here)
+        });
+        let problem = match left_behind {
+            Some(base) => ContentProblem::new(
+                "piece of another body",
+                format!(
+                    "{} can't wear {key}: it is only for {}",
+                    body.name(content),
+                    base.name(content)
+                ),
+                format!("a piece {} has", body.name(content)),
+            ),
+            None => rigging::unknown("piece", key.as_str(), def.pieces().map(|(_, key, _)| key)),
+        };
+        cx.problem(format!("{at}/{index}"), problem);
     }
 }
 
-/// Dresses the npc whose script this is in a new appearance; one its model cannot wear is refused
-/// as the game loads.
+/// Every colour `colours` names, stated at `at`, is for a paint `body` has.
+pub fn check_colours(
+    content: &Content,
+    body: BodyId,
+    colours: &Colours,
+    at: &str,
+    cx: &mut RowCheck,
+) {
+    let def = body.get(content);
+    for paint in colours
+        .0
+        .keys()
+        .filter(|paint| !def.paints.contains_key(*paint))
+    {
+        let mut problem = rigging::unknown("paint", paint.as_str(), def.paints.keys());
+        problem.found = format!("{} has no paint {paint}", body.name(content));
+        cx.problem(format!("{at}/{paint}"), problem);
+    }
+}
+
+/// Dresses the npc whose script this is in another look, in which it stands at its own size where the
+/// look says none.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("npc body"))]
 pub struct SetAppearance {
-    pub appearance: Appearance,
+    /// The look it takes.
+    pub look: LookDef,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
 }
@@ -290,25 +245,40 @@ impl EffectDef for SetAppearance {
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let mut fits = RowCheck::default();
-        check(cx.content, &self.appearance, "/appearance", &mut fits);
+        self.look.check(cx.content, "/look", &mut fits);
         if let Some(error) = fits.into_errors().into_iter().next() {
             return Err(ScriptFault::new(error.problem.rule, error.problem.expected));
         }
-        let appearance = self.appearance.clone();
+        let taken = self.look.resolve(cx.content);
+        let sized = self
+            .look
+            .laid(cx.content)
+            .is_some_and(|look| look.size.is_some());
         Ok(Box::new(move |world, _, cx| {
             if let Some(npc) = cx.owner {
-                change(world, npc, appearance.clone());
+                let own = world
+                    .get::<Npc>(npc)
+                    .and_then(|npc| npc.def.get(world.resource::<Content>()).size);
+                let size = own.filter(|_| !sized).unwrap_or(taken.size);
+                change(
+                    world,
+                    npc,
+                    Appearance {
+                        size,
+                        ..taken.clone()
+                    },
+                );
             }
             EffectStep::Done
         }))
     }
 }
 
-/// Gives `actor` a new appearance: it is hit as the new model is, and its hands show what they held
+/// Gives `actor` a new appearance: it is hit as the new body is, and its hands show what they held
 /// as far as the new body has hands.
 pub fn change(world: &mut World, actor: Entity, appearance: Appearance) {
     let content = world.resource::<Content>().clone();
-    let model = ActorModel::get(&content, appearance.model);
+    let model = ActorModel::get(&content, appearance.body);
     if let Some(shown) = world.get::<Held>(actor) {
         let mut items: Vec<ItemId> = Vec::new();
         for &item in shown.hands.values() {
@@ -325,11 +295,11 @@ pub fn change(world: &mut World, actor: Entity, appearance: Appearance) {
     world.entity_mut(actor).insert((hitbox, appearance));
 }
 
-/// The model an actor wears, when it has an appearance.
+/// The body an actor has, when it has an appearance.
 pub fn model_of(world: &World, actor: Entity) -> Option<&ActorModel> {
     let appearance = world.get::<Appearance>(actor)?;
     Some(ActorModel::get(
         world.resource::<Content>(),
-        appearance.model,
+        appearance.body,
     ))
 }

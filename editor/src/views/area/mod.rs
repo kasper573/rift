@@ -1411,7 +1411,7 @@ fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<Ca
             .reader
             .path_of(npc)
             .and_then(|npc| content.by_path::<NpcDef>(npc))?;
-        let body = ActorModel::get(content, npc.get(content).look(content).model).hitbox();
+        let body = ActorModel::get(content, npc.get(content).appearance(content).body).hitbox();
         Some(Meters(body.height.0.max(body.radius.0 * 2.0)))
     };
     let model = |prop: PropId| {
@@ -1489,20 +1489,20 @@ fn stand_spot(
     };
     let stand = |npc: engine::systems::npc::NpcId, at: Pos<Meters>, facing: Degrees, pose| {
         let def = npc.get(content);
-        let model = ActorModel::get(content, def.look(content).model);
+        let model = ActorModel::get(content, def.appearance(content).body);
         let ground = area.heights.height_at(at);
         let body = model.hitbox();
         let hands = held::listed(content, model.hands().len(), &def.held).hands;
         let stance = stance::of_hands(content, &hands);
         let clip = StageClip::played(
-            model.skeleton(),
+            model.rig(),
             model.standing_clip(stance, &Motion::Action(Action::Idle), pose),
         );
         Standing {
             middle: DVec3::new(at.x, ground.0 + body.height.0 / 2.0, at.y),
             extent: Meters(body.height.0.max(body.radius.0 * 2.0)),
             actor: StandingActor {
-                body: model.dressed(content, &look(content, def.look(content), &BTreeMap::new())),
+                body: model.dressed(&look(content, &def.appearance(content), &BTreeMap::new())),
                 clip: Some(clip),
                 place: WorldPlace {
                     rotation: facing_rotation(facing.radians()),
@@ -2505,7 +2505,7 @@ fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule
             .and_then(|(npc, _)| reader.path_of(npc))
             .and_then(|npc| content.by_path::<NpcDef>(npc))
             .map_or(0.0, |npc| {
-                ActorModel::get(content, npc.get(content).look(content).model)
+                ActorModel::get(content, npc.get(content).appearance(content).body)
                     .hitbox()
                     .height
                     .0

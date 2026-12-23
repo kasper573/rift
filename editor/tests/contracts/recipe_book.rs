@@ -4,7 +4,7 @@ use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::{ItemDef, ItemStack};
 use engine::systems::resource::work::WorkDef;
 use serde_json::json;
-use testkit::{BODY, Game, Map, path, said};
+use testkit::{Game, Map, path, said};
 use ui::egui;
 
 use crate::support::{self, Frames};
@@ -210,12 +210,7 @@ fn a_recipe_book_is_a_list_edited_a_recipe_at_a_time_and_refuses_what_the_loader
 fn game() -> Game {
     let stack = |item: &str, count: u32| json!({ "item": path("item", item), "count": count });
     let mut game = support::game()
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({
-                "forge": testkit::clip("attack"),
-                "whittle": testkit::clip("attack"),
-            });
-        })
+        .plays("hero", json!({ "forge": "attack", "whittle": "attack" }))
         .area(
             support::AREA,
             &Map::open(8, 8),

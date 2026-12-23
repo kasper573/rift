@@ -10,7 +10,7 @@ use strum::VariantArray;
 use super::{ProbeInput, ProbeUiElement};
 use crate::core::math::{MatrixSchema, Offset, Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::render::world::OnItsWay;
-use crate::core::units::{Bytes, Meters, Radians, Seconds, WindowPx};
+use crate::core::units::{Bytes, Meters, Millis, Radians, Seconds, WindowPx};
 use crate::core::work::ProbeWork;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -100,8 +100,6 @@ pub struct EditorSnapshot {
     pub keyboard: EditorKeyboard,
     /// The stage of the area or saved group view in front, when one shows.
     pub stage: Option<EditorStage>,
-    /// The preview of the prop in front, when one shows.
-    pub preview: Option<EditorPreview>,
     /// The catalogue of the view in front, when it shows.
     pub catalogue: Option<EditorCatalogue>,
     /// The strips of time in sight, in reading order.
@@ -110,6 +108,10 @@ pub struct EditorSnapshot {
     pub sounding: Vec<EditorSounding>,
     /// The files dragged over the window from another program, while any are.
     pub dragged: Option<EditorDragged>,
+    /// What the page in front shows of a thing on a stage of its own, when it does.
+    pub preview: Option<EditorPreview>,
+    /// The strip of the clip the preview plays, when it shows.
+    pub strip: Option<EditorStrip>,
     pub scenery: EditorScenery,
     /// How many views' sceneries have yet to stand what their sight takes in.
     pub sceneries_standing: u32,
@@ -747,27 +749,6 @@ pub struct EditorDrawing {
     pub inside: Option<String>,
 }
 
-/// The preview of a prop: where it shows in the window, and what of the model takes the pointer.
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorPreview {
-    #[schemars(with = "RectSchema")]
-    pub viewport: Rect<WindowPx>,
-    /// The handles on the model that can be dragged.
-    pub handles: Vec<EditorHandle>,
-    /// Where each piece of the model in sight can be clicked, while a click on one changes whether
-    /// it glows.
-    #[schemars(with = "Vec<PosSchema>")]
-    pub pieces: Vec<Pos<WindowPx>>,
-}
-
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
-pub struct EditorHandle {
-    /// What it moves, such as the name of an effect.
-    pub moves: String,
-    #[schemars(with = "PosSchema")]
-    pub at: Pos<WindowPx>,
-}
-
 /// The catalogue under a stage: its shelves, the cards it shows and the hotbar.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorCatalogue {
@@ -839,6 +820,60 @@ pub struct EditorStageMark {
     pub row: String,
     #[schemars(with = "PosSchema")]
     pub at: Pos<WindowPx>,
+}
+
+/// The preview of a thing on its page.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorPreview {
+    #[schemars(with = "RectSchema")]
+    pub viewport: Rect<WindowPx>,
+    /// The clip it plays, by its name.
+    pub plays: Option<String>,
+    /// The handles over it that can be dragged.
+    pub handles: Vec<EditorHandle>,
+    /// Where each piece of the model in sight can be clicked, while a click on one changes whether
+    /// it glows.
+    #[schemars(with = "Vec<PosSchema>")]
+    pub pieces: Vec<Pos<WindowPx>>,
+}
+
+/// A handle of a preview that can be picked and dragged.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorHandle {
+    /// What it moves, such as the name of a hand or of an effect.
+    pub moves: String,
+    pub picked: bool,
+    #[schemars(with = "PosSchema")]
+    pub at: Pos<WindowPx>,
+}
+
+/// A clip laid out over its time.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorStrip {
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub clip: String,
+    pub lasts: Millis,
+    pub playing: bool,
+    pub playhead: EditorMoment,
+    pub marks: Vec<EditorStripMark>,
+}
+
+/// A moment of a strip, and where it shows.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorMoment {
+    pub time: Millis,
+    #[schemars(with = "PosSchema")]
+    pub at: Pos<WindowPx>,
+}
+
+/// A moment marked on a strip, by the word its row of the table says.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorStripMark {
+    pub kind: String,
+    pub picked: bool,
+    #[serde(flatten)]
+    pub moment: EditorMoment,
 }
 
 /// How the scenery of the views stands.

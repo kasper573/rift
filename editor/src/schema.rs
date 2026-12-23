@@ -809,7 +809,7 @@ pub fn table_of(schema: &Value) -> Option<&str> {
     SchemaMark::Table.text_on(schema)
 }
 
-/// The kind of name a map's keys are, when they are names a skeleton lists.
+/// The kind of name a map's keys are, when they are names a body lists.
 pub fn key_names(map: &Value) -> Option<crate::body_names::NameKind> {
     crate::body_names::kind_of_schema(map.get("propertyNames")?)
 }

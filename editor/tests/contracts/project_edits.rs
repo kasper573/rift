@@ -113,7 +113,7 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(camp(), &scratch);
     let orc = path("npc", "orc");
-    let look = fields(&mut editor, &orc)["appearance"].clone();
+    let look = fields(&mut editor, &orc)["look"].clone();
     let area = support::area();
     let standing = |editor: &mut Editor| {
         let read = editor.read::<AreaDef>(&area).expect("a project");
@@ -130,7 +130,7 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
     };
     let lost = |editor: &mut Editor| {
         change(editor, &orc, |orc| {
-            orc.as_object_mut().expect("fields").remove("appearance");
+            orc.as_object_mut().expect("fields").remove("look");
         })
         .expect("written")
     };
@@ -141,7 +141,7 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
     assert!(project.take_refused().is_none() && project.loads());
     let listed = problems(&editor);
     assert_eq!(listed.len(), 1, "{listed:?}");
-    assert!(listed[0].contains("orc has no appearance"), "{listed:?}");
+    assert!(listed[0].contains("orc has no look"), "{listed:?}");
     assert_eq!(standing(&mut editor), Err(vec![orc.clone()]));
 
     change(&mut editor, &area, |area| {
@@ -157,7 +157,7 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
     let mut editor = support::reopen(&scratch);
     assert_eq!(problems(&editor), listed, "opened anew it is as it was");
     assert_eq!(standing(&mut editor), Err(vec![orc.clone()]));
-    change(&mut editor, &orc, |orc| orc["appearance"] = look).expect("written");
+    change(&mut editor, &orc, |orc| orc["look"] = look).expect("written");
     support::settled(&mut editor);
     assert_eq!(problems(&editor), Vec::<String>::new());
     assert_eq!(standing(&mut editor), Ok(()));
@@ -197,7 +197,7 @@ fn a_file_goes_by_where_it_was_made_as_it_moves_and_one_made_or_copied_there_goe
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
         .item("sword", json!({ "category": "material" }))
-        .model("orc", 1.8, json!([]))
+        .body("orc", 1.8)
         .prop("plank", json!([]));
     let mut editor = support::open(game, &scratch);
     let item = |name: &str| path("item", name);
@@ -251,11 +251,11 @@ fn a_file_goes_by_where_it_was_made_as_it_moves_and_one_made_or_copied_there_goe
         stated(&mut editor, &item("sword")),
         Some(format!("{}#3", item("sword")))
     );
-    rename(&mut editor, &path("model", "orc"), "ogre");
+    rename(&mut editor, &path("body", "orc"), "ogre");
     rename(&mut editor, &path("prop", "plank"), "board");
     assert_eq!(
-        stated(&mut editor, &path("model", "ogre")),
-        Some(path("model", "orc"))
+        stated(&mut editor, &path("body", "ogre")),
+        Some(path("body", "orc"))
     );
     assert_eq!(
         stated(&mut editor, &path("prop", "board")),

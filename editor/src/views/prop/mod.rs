@@ -1,7 +1,7 @@
 //! The prop view: the prop turning on a stage of the game's first terrain, the ground it takes up
 //! shaped from above with handles or fitted to its model, and what the loader makes of its model.
 
-mod cards;
+pub(crate) mod cards;
 pub mod footprint;
 pub mod turntable;
 
@@ -246,7 +246,7 @@ pub fn glow(editor: &mut Editor, key: &str, face: Face) -> bool {
     write_model(editor, key, model, ContentEdit::new(label))
 }
 
-/// The file the model of the prop at `key` lies in.
+/// The file the model of the prop or the body at `key` lies in.
 pub(crate) fn model_file(key: &str) -> String {
     part_file(key, ".glb")
 }

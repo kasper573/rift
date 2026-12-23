@@ -5,11 +5,11 @@ use crate::core::script::Vocabulary;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::MountId;
 use super::Mounts;
 use crate::core::content::{Content, SchemaMark};
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, REFUSED, ScriptFault};
 use crate::core::script::{EffectCall, Expr};
+use crate::systems::actor::BodyId;
 use crate::systems::aim::{self as effects, Aimed, Reaching};
 use crate::systems::item::USED_POINT;
 use crate::systems::messages;
@@ -23,7 +23,7 @@ pub struct Mount {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
-    pub mount: MountId,
+    pub mount: BodyId,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
     /// Taken when the mount cannot be called here, with the caster told why.
@@ -40,6 +40,13 @@ impl EffectDef for Mount {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim(cx, &self.who)?;
         let (mount, refused) = (self.mount, self.refused.clone());
+        if mount.get(cx.content).ridden.is_none() {
+            let name = mount.name(cx.content);
+            return Err(ScriptFault::new(
+                "not ridden",
+                format!("a body that can be ridden; {name} can't be"),
+            ));
+        }
         Ok(Box::new(move |world, flow, cx| {
             let aimed =
                 effects::aimed_character(world, cx, &who).map_or(Aimed::Nobody, Aimed::Here);

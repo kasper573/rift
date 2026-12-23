@@ -1,5 +1,6 @@
 use engine::core::content::{ContentFile, LoadError};
 use engine::core::script::RunnerKind;
+use engine::systems::actor::BodyDef;
 use engine::systems::area::AREA_RUNNER;
 use engine::systems::area::OBJECT_RUNNER;
 use engine::systems::area::prop::PropDef;
@@ -11,7 +12,6 @@ use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ITEM_RUNNER;
 use engine::systems::item::ItemDef;
 use engine::systems::mount::MOUNT_RUNNER;
-use engine::systems::mount::MountDef;
 use engine::systems::npc::NPC_RUNNER;
 use engine::systems::npc::NpcDef;
 use engine::systems::quest::QUEST_RUNNER;
@@ -182,7 +182,7 @@ pub(crate) fn runner_mark(kind: RunnerKind) -> KindMark {
         RECIPE_BOOK_RUNNER => RecipeBookDef::TABLE,
         SKILL_RUNNER => SkillDef::TABLE,
         STATUS_EFFECT_RUNNER => StatusEffectDef::TABLE,
-        MOUNT_RUNNER => MountDef::TABLE,
+        MOUNT_RUNNER => BodyDef::TABLE,
         COMMAND_RUNNER => TerminalCommandDef::TABLE,
         _ => return KindMark::Badge(Badge::of_tag(kind.name(), None)),
     };

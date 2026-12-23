@@ -7,17 +7,25 @@ use std::io;
 use std::path::Path;
 
 use engine::core::content::Content;
+use engine::core::content::ModelRef;
 use engine::core::content::gltf::{ClipKeys, ClipLibrary, Keys, NodeTree};
 use engine::core::content::serial::json_of;
 use engine::core::render::world::body::Skin;
+use engine::core::script::{Node, ScriptDef};
 use engine::core::units::{Degrees, Meters, MetersPerSec, Millis, Seconds};
 use engine::systems::actor::appearance::{self, Appearance};
-use engine::systems::actor::look::{self, LookChoice, LookOption};
-use engine::systems::actor::model::{ActorModel, ModelDef, ModelId};
+use engine::systems::actor::body::{BodyDef, BodyId, ENGINE_PLAYS, SizeRange};
+use engine::systems::actor::look::{self, LookChoice, LookOption, LookOptionOf};
+use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::playing::Motion;
-use engine::systems::actor::skeleton::{Clip, Hand, Layer, SkeletonDef};
+use engine::systems::actor::skeleton::{
+    self, ClipName, GestureName, Hand, KeptTo, Layer, MoveName, PlayName, Times,
+};
 use engine::systems::actor::stance::StanceId;
-use engine::systems::actor::{Action, Pose};
+use engine::systems::actor::{Action, PieceId, Pieces, Pose};
+use engine::systems::dialogue::line::ScriptLine;
+use engine::systems::emote::EmoteRow;
+use engine::systems::messages;
 use rayon::prelude::*;
 use serde::Serialize;
 use serde_json::Value;
@@ -31,11 +39,12 @@ use crate::dump::canonical;
 /// many.
 pub fn write(content: &Content, game: &Path, folder: &Path) -> io::Result<usize> {
     let keys = ClipHashes::read(content, game)?;
-    let bodies = content.table::<ModelDef>();
+    let bodies = content.table::<BodyDef>();
+    let gestures = gestures_asked(content);
     for (id, _) in bodies.iter() {
         canonical::write(
             &file_in(folder, id.path(content)),
-            &Body::of(content, id, &keys)?,
+            &Body::of(content, id, &keys, &gestures)?,
         )?;
     }
     Ok(bodies.len())
@@ -43,7 +52,7 @@ pub fn write(content: &Content, game: &Path, folder: &Path) -> io::Result<usize>
 
 #[derive(Serialize)]
 struct Body {
-    build: Option<String>,
+    based_on: Option<String>,
     radius: Meters,
     height: Meters,
     scale: f32,
@@ -74,7 +83,6 @@ struct Joint {
 
 #[derive(Serialize)]
 struct HandHeld {
-    name: String,
     label: String,
     joint: String,
     offset: [Meters; 3],
@@ -87,13 +95,14 @@ struct HandHeld {
 
 #[derive(Serialize)]
 struct Strap {
-    arm: String,
-    clip: ClipName,
+    /// The joint the hand hangs from.
+    arm: Option<String>,
+    clip: ClipOfFile,
 }
 
 #[derive(Serialize)]
 struct Clasp {
-    clip: ClipName,
+    clip: ClipOfFile,
     fingers: Vec<String>,
 }
 
@@ -116,10 +125,26 @@ struct Gait {
 struct Cell {
     does: Does,
     clips: Vec<Picked>,
-    turns: Value,
+    turns: Turns,
     at_least: u32,
     at_most: u32,
     joins: Vec<Join>,
+}
+
+/// How a body picks among the clips of a cell.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Turns {
+    Random,
+    InTurn,
+}
+
+/// Where in a looping clip a body begins.
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum LoopStart {
+    Anywhere,
+    AtStart,
 }
 
 #[derive(Serialize)]
@@ -136,7 +161,7 @@ enum Does {
 #[derive(Serialize)]
 struct Picked {
     #[serde(flatten)]
-    clip: ClipName,
+    clip: ClipOfFile,
     /// The part of the body it is kept to.
     part: Option<Part>,
     lasts: Seconds,
@@ -147,19 +172,19 @@ struct Picked {
 
 #[derive(Serialize)]
 struct Part {
-    name: String,
+    /// The joints it begins at, each with all under it.
     joints: Vec<String>,
 }
 
 #[derive(Serialize)]
 struct Join {
-    from: ClipName,
-    to: ClipName,
-    by: ClipName,
+    from: ClipOfFile,
+    to: ClipOfFile,
+    by: ClipOfFile,
 }
 
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-struct ClipName {
+struct ClipOfFile {
     clip: String,
     file: String,
 }
@@ -167,7 +192,7 @@ struct ClipName {
 #[derive(Serialize)]
 struct PlayedClip {
     #[serde(flatten)]
-    clip: ClipName,
+    clip: ClipOfFile,
     /// A hash of how it moves every joint of the rig it was made on.
     keys: String,
     lasts: Seconds,
@@ -196,7 +221,7 @@ struct Moving {
 #[serde(rename_all = "snake_case")]
 enum Movement {
     Feet {
-        legs: Vec<Leg>,
+        legs: Vec<Vec<String>>,
         gait: Value,
         stride: Meters,
         lift: Meters,
@@ -229,16 +254,10 @@ enum Movement {
     },
     Carry {
         from: String,
-        clip: ClipName,
+        clip: ClipOfFile,
         stance: String,
         ease: Seconds,
     },
-}
-
-#[derive(Serialize)]
-struct Leg {
-    name: String,
-    joints: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -249,7 +268,7 @@ struct Easing {
     shift: Seconds,
     clasp: Seconds,
     curve: Value,
-    loops_start: Value,
+    loops_start: LoopStart,
 }
 
 /// A mesh the body is drawn with, and what it is painted with.
@@ -268,8 +287,6 @@ struct Paint {
 #[derive(Clone, PartialEq, Serialize)]
 struct PaintLayer {
     mask: String,
-    channel: usize,
-    inverted: bool,
     color: [u8; 3],
     metal: bool,
 }
@@ -321,19 +338,36 @@ struct Plays {
     fill: BTreeMap<String, Value>,
 }
 
-/// A hash of the keys of every clip some skeleton plays, by what names it.
-struct ClipHashes(HashMap<Clip, String>);
+/// What plays as a gesture, which gives way to idling where a body has none: every play an emote or a
+/// line of a dialogue asks for.
+fn gestures_asked(content: &Content) -> BTreeSet<PlayName> {
+    let emotes = content.table::<EmoteRow>().rows();
+    let emotes = emotes.map(|emote| emote.plays.clone());
+    let nodes = content.table::<ScriptDef>().rows();
+    let nodes = nodes.flat_map(|script| script.nodes.values());
+    let lines = nodes.flat_map(|node| match node {
+        Node::Dialogue(talk) => talk.lines.as_slice(),
+        _ => &[],
+    });
+    let gestures = lines
+        .filter_map(|line| line.downcast_ref::<ScriptLine>()?.gesture.as_ref())
+        .map(PlayName::from);
+    emotes.chain(gestures).collect()
+}
+
+/// A hash of the keys of every clip some body plays, by its file and its place there.
+struct ClipHashes(HashMap<(ModelRef, usize), String>);
 
 impl ClipHashes {
     /// Reads each glTF file once, however many of its clips play.
     fn read(content: &Content, game: &Path) -> io::Result<ClipHashes> {
-        let mut played: BTreeMap<String, BTreeMap<Clip, usize>> = BTreeMap::new();
-        for id in content.ids::<ModelDef>() {
-            for clip in &ActorModel::get(content, id).skeleton().clips {
+        let mut played: BTreeMap<String, BTreeSet<(ModelRef, usize)>> = BTreeMap::new();
+        for id in content.ids::<BodyDef>() {
+            for clip in &ActorModel::get(content, id).rig().clips {
                 played
-                    .entry(clip.clip.file().path())
+                    .entry(clip.file.path())
                     .or_default()
-                    .insert(clip.clip.clone(), clip.animation);
+                    .insert((clip.file.clone(), clip.animation));
             }
         }
         let hashes = played
@@ -344,8 +378,8 @@ impl ClipHashes {
                 let tree = library.tree();
                 clips
                     .into_iter()
-                    .map(|(clip, animation)| {
-                        let keys = library.keys(animation).map_err(unread)?;
+                    .map(|clip| {
+                        let keys = library.keys(clip.1).map_err(unread)?;
                         Ok((clip, hash(&key_bytes(&tree, &keys))))
                     })
                     .collect::<io::Result<Vec<_>>>()
@@ -390,64 +424,78 @@ fn key_bytes(tree: &NodeTree, keys: &ClipKeys) -> Vec<u8> {
     bytes
 }
 
-impl ClipName {
-    fn of(clip: &Clip) -> ClipName {
-        let file = clip.file().path();
-        let name = match clip.take() {
-            Some(take) => take.0.clone(),
-            None => {
-                let name = file.rsplit('/').next().unwrap_or(&file);
-                name.rsplit_once('.')
-                    .map_or(name, |(stem, _)| stem)
-                    .to_owned()
-            }
-        };
-        ClipName { clip: name, file }
+impl ClipOfFile {
+    fn of(model: &ActorModel, clip: &ClipName) -> io::Result<ClipOfFile> {
+        let rig = model.rig();
+        let played = rig.played(clip).ok_or_else(|| {
+            io::Error::other(format!("{clip} is played and not a clip of its body"))
+        })?;
+        Ok(ClipOfFile {
+            clip: clip.0.clone(),
+            file: rig.clips[played].file.path(),
+        })
     }
 }
 
 impl Body {
-    fn of(content: &Content, id: ModelId, keys: &ClipHashes) -> io::Result<Body> {
+    fn of(
+        content: &Content,
+        id: BodyId,
+        keys: &ClipHashes,
+        gestures: &BTreeSet<PlayName>,
+    ) -> io::Result<Body> {
         let model = ActorModel::get(content, id);
-        let skeleton = model.skeleton();
-        let def = &skeleton.def;
+        let def = model.def();
+        let easing = model.easing();
+        let base = content.table::<BodyDef>().based_on(id);
         let bare = Appearance::of(id);
         Ok(Body {
-            build: model.build().map(|build| build.0.clone()),
+            based_on: base.map(|base| base.path(content).to_owned()),
             radius: model.hitbox().radius,
             height: model.hitbox().height,
             scale: model.scale(),
             airborne: model.airborne(),
-            joints: joints_of(&skeleton.rig),
-            hands: def.hands.iter().map(HandHeld::of).collect(),
+            joints: joints_of(&model.rig().tree),
+            hands: model
+                .hands()
+                .iter()
+                .map(|hand| HandHeld::of(model, hand))
+                .collect::<io::Result<_>>()?,
             stances: std::iter::once(None)
-                .chain(def.stances.iter().map(|set| Some(set.stance)))
-                .map(|stance| Stance::of(content, model, stance))
+                .chain(model.stances().into_iter().map(Some))
+                .map(|stance| Stance::of(content, model, stance, gestures))
                 .collect::<io::Result<_>>()?,
             clips: clips_of(content, model, keys),
-            moves_beyond_clips: def
-                .layers
+            moves_beyond_clips: model
+                .layers()
                 .iter()
-                .map(|layer| Moving::of(content, layer))
-                .collect::<io::Result<_>>()?,
+                .map(|layer| Moving::all_of(content, model, layer))
+                .collect::<io::Result<Vec<_>>>()?
+                .into_iter()
+                .flatten()
+                .collect(),
             easing: Easing {
-                turn: def.easing.turn,
-                crossfade: def.easing.crossfade,
-                rest: def.easing.rest,
-                shift: def.easing.shift,
-                clasp: def.easing.clasp,
-                curve: json_of(&def.easing.curve)?,
-                loops_start: json_of(&def.loop_start)?,
+                turn: easing.turn,
+                crossfade: easing.crossfade,
+                rest: easing.rest,
+                shift: easing.shift,
+                clasp: easing.clasp,
+                curve: json_of(&easing.curve)?,
+                loops_start: if model.in_step() {
+                    LoopStart::AtStart
+                } else {
+                    LoopStart::Anywhere
+                },
             },
-            pieces: pieces_of(&model.body().skins),
+            pieces: pieces_of(&drawn(content, model, &bare)),
             tints: def
-                .tints
+                .paints
                 .iter()
-                .map(|tint| Tint {
-                    name: tint.name.0.clone(),
-                    label: tint.label.clone(),
-                    color: tint.colour.0,
-                    metal: tint.metal,
+                .map(|(paint, of)| Tint {
+                    name: paint.0.clone(),
+                    label: of.label.clone(),
+                    color: of.colour.0,
+                    metal: of.metal,
                 })
                 .collect(),
             look: look::offered(def)
@@ -474,6 +522,11 @@ impl Body {
     }
 }
 
+fn drawn(content: &Content, model: &ActorModel, look: &Appearance) -> Vec<Skin> {
+    let look = appearance::look(content, look, &BTreeMap::new());
+    model.dressed(&look).skins
+}
+
 fn joints_of(rig: &NodeTree) -> Vec<Joint> {
     let mut joints: Vec<Joint> = rig
         .nodes
@@ -491,23 +544,27 @@ fn joints_of(rig: &NodeTree) -> Vec<Joint> {
 }
 
 fn clips_of(content: &Content, model: &ActorModel, keys: &ClipHashes) -> Vec<PlayedClip> {
-    let skeleton = model.skeleton();
-    let mut clips: Vec<PlayedClip> = skeleton
+    let rig = model.rig();
+    let mut clips: Vec<PlayedClip> = rig
         .clips
         .iter()
-        .map(|played| PlayedClip {
-            clip: ClipName::of(&played.clip),
-            keys: keys.0.get(&played.clip).cloned().unwrap_or_default(),
+        .zip(model.marked())
+        .map(|(played, (cues, pace))| PlayedClip {
+            clip: ClipOfFile {
+                clip: played.name.0.clone(),
+                file: played.file.path(),
+            },
+            keys: keys
+                .0
+                .get(&(played.file.clone(), played.animation))
+                .cloned()
+                .unwrap_or_default(),
             lasts: played.length,
             moves: played.source.map(|source| {
-                skeleton.def.sources[source]
-                    .pairs
-                    .iter()
-                    .map(|(theirs, ours)| (theirs.0.clone(), ours.0.clone()))
-                    .collect()
+                let pairs = rig.joint_pairs(source).into_iter();
+                pairs.map(|(ours, theirs)| (theirs, ours)).collect()
             }),
-            marks: played
-                .cues
+            marks: cues
                 .iter()
                 .map(|cue| Mark {
                     at: cue.at,
@@ -516,7 +573,7 @@ fn clips_of(content: &Content, model: &ActorModel, keys: &ClipHashes) -> Vec<Pla
                     sound: cue.sound.map(|sound| sound.path(content).to_owned()),
                 })
                 .collect(),
-            pace: played.pace,
+            pace: *pace,
         })
         .collect();
     clips.sort_by(|a, b| a.clip.cmp(&b.clip));
@@ -535,8 +592,6 @@ fn pieces_of(skins: &[Skin]) -> Vec<Piece> {
                     .iter()
                     .map(|layer| PaintLayer {
                         mask: layer.mask.clone(),
-                        channel: layer.channel,
-                        inverted: layer.inverted,
                         color: layer.colour.0,
                         metal: layer.metal,
                     })
@@ -547,30 +602,42 @@ fn pieces_of(skins: &[Skin]) -> Vec<Piece> {
 }
 
 impl HandHeld {
-    fn of(hand: &Hand) -> HandHeld {
-        HandHeld {
-            name: hand.name.clone(),
-            label: hand.label().to_owned(),
+    fn of(model: &ActorModel, hand: &Hand) -> io::Result<HandHeld> {
+        let tree = &model.rig().tree;
+        let arm = tree.named(hand.joint.as_str());
+        let arm = arm.and_then(|joint| tree.nodes[joint].parent);
+        let strap = |clip| {
+            io::Result::Ok(Strap {
+                arm: arm.map(|joint| tree.nodes[joint].name.clone()),
+                clip: ClipOfFile::of(model, clip)?,
+            })
+        };
+        let clasp = |clasp: &skeleton::Clasp| {
+            io::Result::Ok(Clasp {
+                clip: ClipOfFile::of(model, &clasp.clip)?,
+                fingers: clasp.fingers.iter().map(|joint| joint.0.clone()).collect(),
+            })
+        };
+        Ok(HandHeld {
+            label: hand.name.clone(),
             joint: hand.joint.0.clone(),
             offset: hand.offset.0,
             turn: hand.turn.0,
             mirrored: hand.mirrored,
-            strap: hand.strap.as_ref().map(|strap| Strap {
-                arm: strap.arm.0.clone(),
-                clip: ClipName::of(&strap.clip),
-            }),
-            clasp: hand.clasp.as_ref().map(|clasp| Clasp {
-                clip: ClipName::of(&clasp.clip),
-                fingers: clasp.fingers.iter().map(|joint| joint.0.clone()).collect(),
-            }),
+            strap: hand.strap.as_ref().map(strap).transpose()?,
+            clasp: hand.clasp.as_ref().map(clasp).transpose()?,
             chest: hand.chest.as_ref().map(|chest| chest.0.clone()),
-        }
+        })
     }
 }
 
 impl Stance {
-    fn of(content: &Content, model: &ActorModel, stance: Option<StanceId>) -> io::Result<Stance> {
-        let def = &model.skeleton().def;
+    fn of(
+        content: &Content,
+        model: &ActorModel,
+        stance: Option<StanceId>,
+        gestures: &BTreeSet<PlayName>,
+    ) -> io::Result<Stance> {
         let mut plays = Vec::new();
         for &action in Action::VARIANTS {
             let motion = Motion::Action(action);
@@ -592,13 +659,16 @@ impl Stance {
                 }
             }
         }
-        for name in def.moves().collect::<BTreeSet<_>>() {
-            let motion = Motion::Move(name.clone());
+        let named = model.play_names().into_iter();
+        let named = named.filter(|name| !ENGINE_PLAYS.contains(&name.as_str()));
+        let (gestures, moves): (Vec<_>, Vec<_>) = named.partition(|name| gestures.contains(*name));
+        for name in moves {
+            let motion = Motion::Move(MoveName::new(name.0.clone()));
             let does = Does::Move(name.0.clone());
             plays.push(Cell::of(model, stance, &motion, Pose::Idle, does)?);
         }
-        for name in def.gestures().collect::<BTreeSet<_>>() {
-            let motion = Motion::Gesture(name.clone());
+        for name in gestures {
+            let motion = Motion::Gesture(GestureName::new(name.0.clone()));
             if model.plays(stance, &motion) {
                 let does = Does::Gesture(name.0.clone());
                 plays.push(Cell::of(model, stance, &motion, Pose::Idle, does)?);
@@ -608,8 +678,7 @@ impl Stance {
             stance: stance.map(|stance| stance.path(content).to_owned()),
             plays,
             gaits: model
-                .skeleton()
-                .gaits(model.build(), stance)
+                .gaits(stance)
                 .iter()
                 .map(|paced| {
                     Ok(Gait {
@@ -631,57 +700,98 @@ impl Cell {
         does: Does,
     ) -> io::Result<Cell> {
         let cell = model.cell(stance, motion, pose);
-        let plays = cell.plays();
+        let Times([at_least, at_most]) = cell.times;
         Ok(Cell {
             does,
-            clips: (0..cell.clips().len())
+            clips: (0..cell.clips.len())
                 .map(|pick| {
                     let resolved = model.resolve(stance, motion, pose, pick);
                     let lands = resolved.cues.iter().find(|cue| cue.apex);
-                    Picked {
-                        clip: ClipName::of(resolved.clip),
-                        part: resolved
-                            .only
-                            .map(|group| Part::of(&model.skeleton().def, &group.0)),
+                    Ok(Picked {
+                        clip: ClipOfFile::of(model, resolved.clip)?,
+                        part: resolved.only.map(|part| Part::of(model, part)),
                         lasts: resolved.length,
                         lands: lands.map_or(Seconds(0.0), |cue| cue.at.seconds()),
                         pace: resolved.pace,
-                    }
+                    })
                 })
-                .collect(),
-            turns: json_of(&cell.order())?,
-            at_least: plays.min,
-            at_most: plays.max,
+                .collect::<io::Result<_>>()?,
+            turns: if cell.in_turn {
+                Turns::InTurn
+            } else {
+                Turns::Random
+            },
+            at_least,
+            at_most,
             joins: cell
-                .transitions()
+                .joins
                 .iter()
-                .map(|join| Join {
-                    from: ClipName::of(&join.from),
-                    to: ClipName::of(&join.to),
-                    by: ClipName::of(&join.clip),
+                .map(|join| {
+                    Ok(Join {
+                        from: ClipOfFile::of(model, &join.from)?,
+                        to: ClipOfFile::of(model, &join.to)?,
+                        by: ClipOfFile::of(model, &join.clip)?,
+                    })
                 })
-                .collect(),
+                .collect::<io::Result<_>>()?,
         })
     }
 }
 
 impl Part {
-    fn of(def: &SkeletonDef, group: &str) -> Part {
+    fn of(model: &ActorModel, part: KeptTo) -> Part {
+        let rig = model.rig();
+        let joints = rig.part(part);
+        let nodes = &rig.tree.nodes;
+        let begins = |joint: &&usize| {
+            let parent = nodes[**joint].parent;
+            parent.is_none_or(|parent| !joints.contains(&parent))
+        };
+        let begin = joints.iter().filter(begins);
         Part {
-            name: group.to_owned(),
-            joints: def
-                .groups
-                .iter()
-                .filter(|(name, _)| name.0 == group)
-                .flat_map(|(_, joints)| joints.iter().map(|joint| joint.0.clone()))
-                .collect(),
+            joints: begin.map(|&joint| nodes[joint].name.clone()).collect(),
         }
     }
 }
 
 impl Moving {
-    fn of(content: &Content, layer: &Layer) -> io::Result<Moving> {
-        let how = match layer {
+    /// What `layer` moves: one of each, but for an arm carried in several stances, one of each
+    /// stance.
+    fn all_of(content: &Content, model: &ActorModel, layer: &Layer) -> io::Result<Vec<Moving>> {
+        let during: Vec<Value> = (layer.during().iter())
+            .map(|action| Ok(json_of(action)?))
+            .collect::<io::Result<_>>()?;
+        let moved = Movement::all_of(content, model, layer)?.into_iter();
+        Ok(moved
+            .map(|how| Moving {
+                how,
+                during: during.clone(),
+            })
+            .collect())
+    }
+}
+
+impl Movement {
+    fn all_of(content: &Content, model: &ActorModel, layer: &Layer) -> io::Result<Vec<Movement>> {
+        let alone = match layer {
+            Layer::Carry {
+                from,
+                clip,
+                stances,
+                ease,
+                during: _,
+            } => {
+                return (stances.iter())
+                    .map(|stance| {
+                        Ok(Movement::Carry {
+                            from: from.0.clone(),
+                            clip: ClipOfFile::of(model, clip)?,
+                            stance: stance.path(content).to_owned(),
+                            ease: *ease,
+                        })
+                    })
+                    .collect();
+            }
             Layer::Feet {
                 legs,
                 gait,
@@ -689,27 +799,24 @@ impl Moving {
                 lift,
                 step,
                 lead,
-                most_rise,
-                most_pitch,
-                most_roll,
+                rise,
+                pitch,
+                roll,
                 settle,
                 during: _,
             } => Movement::Feet {
                 legs: legs
                     .iter()
-                    .map(|leg| Leg {
-                        name: leg.name.clone(),
-                        joints: leg.joints.iter().map(|joint| joint.0.clone()).collect(),
-                    })
+                    .map(|leg| leg.iter().map(|joint| joint.0.clone()).collect())
                     .collect(),
                 gait: json_of(gait)?,
                 stride: *stride,
                 lift: *lift,
                 step: *step,
                 lead: *lead,
-                most_rise: *most_rise,
-                most_pitch: *most_pitch,
-                most_roll: *most_roll,
+                most_rise: *rise,
+                most_pitch: *pitch,
+                most_roll: *roll,
                 settle: *settle,
             },
             Layer::Chain {
@@ -752,27 +859,8 @@ impl Moving {
                 ease: *ease,
                 most: *most,
             },
-            Layer::Carry {
-                from,
-                clip,
-                stance,
-                ease,
-                during: _,
-            } => Movement::Carry {
-                from: from.0.clone(),
-                clip: ClipName::of(clip),
-                stance: stance.path(content).to_owned(),
-                ease: *ease,
-            },
         };
-        Ok(Moving {
-            how,
-            during: layer
-                .during()
-                .iter()
-                .map(|action| Ok(json_of(action)?))
-                .collect::<io::Result<_>>()?,
-        })
+        Ok(vec![alone])
     }
 }
 
@@ -784,28 +872,27 @@ impl LookOffer {
         bare: &Appearance,
     ) -> LookOffer {
         let choices = look::choices(content, option, bare);
-        let offers = match option {
-            LookOption::Model { .. } => Offers::Bodies(
+        let offers = match &option.of {
+            LookOptionOf::Body => Offers::Bodies(
                 choices
                     .iter()
                     .filter_map(|choice| match choice {
-                        LookChoice::Model(body) => Some(body.path(content).to_owned()),
+                        LookChoice::Body(body) => Some(body.path(content).to_owned()),
                         _ => None,
                     })
                     .collect(),
             ),
-            LookOption::Parts { .. } => {
-                let own = pieces_of(&model.body().skins);
+            LookOptionOf::Clothes { .. } => {
+                let own = pieces_of(&drawn(content, model, bare));
                 Offers::Parts(
                     choices
                         .iter()
                         .map(|choice| {
                             let (worn, _) = look::with_choice(content, option, bare, choice);
-                            let look = appearance::look(content, &worn, &BTreeMap::new());
-                            let drawn = pieces_of(&model.dressed(content, &look).skins);
+                            let drawn = pieces_of(&drawn(content, model, &worn));
                             PartChoice {
                                 part: match choice {
-                                    LookChoice::Part(part) => Some(part.path(content).to_owned()),
+                                    LookChoice::Piece(piece) => Some(identity(content, *piece)),
                                     _ => None,
                                 },
                                 takes_off: own
@@ -822,8 +909,8 @@ impl LookOffer {
                         .collect(),
                 )
             }
-            LookOption::Tint { tint, .. } => Offers::Colors {
-                tint: tint.0.clone(),
+            LookOptionOf::Paint { paint, .. } => Offers::Colors {
+                tint: paint.0.clone(),
                 swatches: choices
                     .iter()
                     .filter_map(|choice| match choice {
@@ -835,15 +922,21 @@ impl LookOffer {
                     })
                     .collect(),
             },
-            LookOption::Size { least, most, .. } => Offers::Sizes {
-                least: least.0,
-                most: most.0,
+            LookOptionOf::Size(SizeRange { from, to }) => Offers::Sizes {
+                least: from.0,
+                most: to.0,
             },
         };
         LookOffer {
-            key: option.key().0.clone(),
-            label: option.label().to_owned(),
+            key: option.key.0.clone(),
+            label: option.label(&messages::of(content).look).to_owned(),
             offers,
         }
     }
+}
+
+/// What saves name `piece` by.
+fn identity(content: &Content, piece: PieceId) -> String {
+    let piece = content.built::<Pieces>().get(piece);
+    piece.map_or_else(String::new, |piece| piece.identity.clone())
 }

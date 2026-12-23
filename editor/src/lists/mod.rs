@@ -12,7 +12,9 @@ use engine::core::card::CardStyleRow;
 use engine::core::content::{
     AssetKind, ContentFile, STARTER_DIR, default_file, parent_of, table_of,
 };
+use engine::systems::actor::{LookRow, StanceRow};
 use engine::systems::combat::damage_type::DamageTypeDef;
+use engine::systems::emote::EmoteRow;
 use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::rarity::ItemRarityDef;
 use engine::systems::item::sounds::ItemSoundsDef;
@@ -157,20 +159,13 @@ pub const LISTS: &[EditorList] = {
         list(World, "Saved groups", "saved group", Kind("group"), "A saved group is a piece of an area to place again elsewhere."),
 
         list(Creatures, "Creatures and people", "creature", Kind("npc"), "A creature is anyone who lives in the world, a villager or a wolf."),
-        list(Creatures, "Bodies", "body", Kind("model"), "A body is what a creature or a player looks like."),
-        list(Creatures, "Mounts", "mount", Kind("mount"), "A mount is something a player rides."),
-        list(Creatures, "Body parts", "body part", Kind("model_part"), "A body part is a mesh bodies are put together from."),
-        list(Creatures, "Body presets", "body preset", Kind("model_preset"), "A body preset is a whole look, for any creature to wear."),
-        list(Creatures, "Body materials", "body material", Kind("body_material"), "A body material is what a body part is painted with."),
-        list(Creatures, "Skeletons", "skeleton", Kind("skeleton"), "A skeleton is what bodies move on."),
-        list(Creatures, "Stances", "stance", Kind("stance"), "A stance is how a body holds what it carries."),
+        list(Creatures, "Bodies", "body", Kind("body"), "A body is what a creature, a player or a mount looks like and how it moves."),
 
         list(Items, "Items", "item", Kind("item"), "An item is a thing a player carries, wears or uses."),
 
         list(Abilities, "Skills", "skill", Kind("skill"), "A skill is something a player or a creature can do."),
         list(Abilities, "Statuses", "status", Kind("status_effect"), "A status is a state someone carries for a while, such as poison."),
         list(Abilities, "Classes", "class", Kind("class"), "A class is what a player grows in: its levels and its skills."),
-        list(Abilities, "Emotes", "emote", Kind("emote"), "An emote is a gesture a player makes on a whim."),
         list(Abilities, "Scripts", "script", Kind("script"), "A script is what happens, step by step, when something is used, met or said."),
 
         list(Story, "Quests", "quest", Kind("quest"), "A quest asks a player for something and rewards it."),
@@ -212,6 +207,9 @@ const PAGE_KINDS: &[&str] = &[
     SkillTypeDef::TABLE,
     StatusTypeDef::TABLE,
     MemoryDef::TABLE,
+    StanceRow::TABLE,
+    EmoteRow::TABLE,
+    LookRow::TABLE,
 ];
 
 impl EditorList {

@@ -34,7 +34,7 @@ use bevy_ecs::world::World;
 use bevy_replication::Replicated;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use strum::{IntoStaticStr, VariantArray};
+use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
 
 use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
@@ -50,9 +50,9 @@ use crate::core::text::LineText;
 use crate::core::time::{self, UnixMillis, WallClock};
 use crate::core::units::{Hertz, MeterPos, Meters, Percent, Seconds, StoreyPos};
 use crate::systems::GameSettings;
-use crate::systems::actor::part::ModelPartId;
-use crate::systems::actor::skeleton::{Colours, EquipmentSlot, LocalOffset, LocalTurn, SkeletonId};
+use crate::systems::actor::skeleton::{EquipmentSlot, LocalOffset, LocalTurn};
 use crate::systems::actor::stance::StanceId;
+use crate::systems::actor::{LookDef, rigging};
 use crate::systems::area::{self, AreaId, AreaTag, PropId};
 use crate::systems::equipment;
 use crate::systems::interface::InterfaceMessages;
@@ -994,9 +994,9 @@ pub struct ItemDef {
     #[schemars(transform = SchemaMark::Blank.with("no skill"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub casts: Option<SkillId>,
-    /// What of it is seen on the body it is worn on.
+    /// What of it is seen on whoever wears it, one entry a body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    looks: Vec<WornLook>,
+    looks: Vec<LookDef>,
     /// How it sits in the hand.
     #[schemars(extend("default" = Grip::default()))]
     #[serde(default, skip_serializing_if = "Grip::is_identity")]
@@ -1107,22 +1107,16 @@ impl ContentFile for ItemDef {
     const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
-        if let Some(Steady { sway, .. }) = self.grip.steady {
-            let pointer = "/grip/steady/sway";
-            cx.range(
-                format!("{pointer}/hz"),
-                sway.hz.0,
-                f32::EPSILON,
-                f32::MAX,
-                "a rate",
-            );
-            cx.range(
-                format!("{pointer}/damping"),
-                sway.damping,
-                0.0,
-                1.0,
-                "a damping",
-            );
+        self.grip.check("/grip", cx);
+        for (index, look) in self.looks.iter().enumerate() {
+            if look.size.is_some() {
+                cx.error(
+                    format!("/looks/{index}/size"),
+                    "sizes its wearer",
+                    "a size",
+                    "no size, since what is worn doesn't change its wearer's",
+                );
+            }
         }
         if let Some(stack) = self.stack {
             cx.at_least("/stack", stack, 1, "items");
@@ -1258,8 +1252,8 @@ pub fn check_pictures(loading: &mut Loading) {
     }
 }
 
-/// Every look of a worn item is on a skeleton that has the item's slot, one look a skeleton, and
-/// lays parts made on that skeleton in colours of its tints.
+/// Every look of a worn item is of a body that has the item's slot, one look a body, and is one
+/// that body can wear.
 pub fn check_looks(loading: &mut Loading) {
     let content = loading.content();
     for (id, item) in loading.rows::<ItemDef>(&content) {
@@ -1267,55 +1261,28 @@ pub fn check_looks(loading: &mut Loading) {
             continue;
         };
         let mut check = RowCheck::default();
-        let mut skeletons = std::collections::BTreeSet::new();
+        let mut bodies = std::collections::BTreeSet::new();
         for (index, look) in looks.iter().enumerate() {
             let at = format!("/looks/{index}");
-            let skeleton_path = look.skeleton.path(&content);
-            if !skeletons.insert(look.skeleton) {
+            look.check(&content, &at, &mut check);
+            let Some(body) = look.laid(&content).map(|look| look.body) else {
+                continue;
+            };
+            let name = body.name(&content);
+            if !bodies.insert(body) {
                 check.error(
-                    format!("{at}/skeleton"),
+                    format!("{at}/body"),
                     "body twice",
-                    skeleton_path,
+                    format!("two looks for {name}"),
                     "one look for each body",
                 );
             }
-            let slots = &look.skeleton.get(&content).slots;
+            let slots = &body.get(&content).slots;
             if !slots.contains(slot) {
-                check.error(
-                    format!("{at}/skeleton"),
-                    "no such slot",
-                    format!("{skeleton_path} has no slot {slot}"),
-                    crate::systems::actor::model::expected_name("slots", slots, skeleton_path),
-                );
+                let mut problem = rigging::unknown("slot", slot.as_str(), slots);
+                problem.found = format!("{name} has no slot {slot}");
+                check.problem(format!("{at}/body"), problem);
             }
-            for (part_index, part) in look.parts.iter().enumerate() {
-                let made_on = part.get(&content).skeleton;
-                if made_on != look.skeleton {
-                    check.error(
-                        format!("{at}/parts/{part_index}"),
-                        "part of another skeleton",
-                        format!(
-                            "{} is made on {}",
-                            part.path(&content),
-                            made_on.path(&content)
-                        ),
-                        format!("a part made on {skeleton_path}"),
-                    );
-                }
-            }
-            crate::systems::actor::model::check_meshed(
-                &content,
-                &look.parts,
-                &format!("{at}/parts"),
-                &mut check,
-            );
-            crate::systems::actor::material::check_colours(
-                &content,
-                look.skeleton,
-                &look.colours,
-                &format!("{at}/colours"),
-                &mut check,
-            );
         }
         loading.row_errors(id, check);
     }
@@ -1482,9 +1449,9 @@ pub enum ItemKind<'a> {
 }
 
 /// How an item is worn: held in a hand, putting its wearer in a stance and hanging from the hand by
-/// its grip, worn in one of the body's slots, laying the parts of its look on the wearer's
-/// skeleton over the body, or kept in the tool slot. A worn item with no look on the wearer's
-/// skeleton counts all the same, and is never drawn.
+/// its grip, worn in one of the body's slots, laying the pieces of its look for the
+/// wearer's body over it, or kept in the tool slot. A worn item with no look for the wearer's body
+/// counts all the same, and is never drawn.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Wear<'a> {
     Held {
@@ -1498,7 +1465,7 @@ pub enum Wear<'a> {
     /// Worn on the body.
     Worn {
         slot: &'a EquipmentSlot,
-        looks: &'a [WornLook],
+        looks: &'a [LookDef],
     },
     /// Kept in the tool slot, and in the hand its stance names only while its wearer works with it.
     Tool {
@@ -1509,95 +1476,82 @@ pub enum Wear<'a> {
     },
 }
 
-/// The parts a worn item lays over a body of `skeleton`, and the colours they are painted in over
-/// the wearer's.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WornLook {
-    /// The skeleton this look is for.
-    pub skeleton: SkeletonId,
-    /// The model parts laid over the body.
-    pub parts: Vec<ModelPartId>,
-    /// The colours its parts are painted in, where they are not as the skeleton has them.
-    #[schemars(extend("default" = Colours::default()))]
-    #[serde(default, skip_serializing_if = "Colours::is_empty")]
-    pub colours: Colours,
-}
-
-/// How a prop sits in the hand it hangs from, in the hand's grip frame: nothing to change for a prop
-/// whose handle is at its origin with its length along +Y, its face, where it has one, toward +Z, and
-/// the edge that leads a blow toward +X.
+/// How a held thing sits in the hand: nothing to change for one whose handle is at its origin with
+/// its length along its second axis, its face, where it has one, along its third, and the edge that
+/// leads a blow along its first.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 #[serde(deny_unknown_fields)]
 pub struct Grip {
+    /// How far it is moved in the hand.
+    #[schemars(transform = SchemaMark::Blank.with("at the model's origin"))]
     #[schemars(extend("default" = LocalOffset::default()))]
     #[serde(default, skip_serializing_if = "LocalOffset::is_zero")]
     pub offset: LocalOffset,
+    /// How it is turned in the hand.
+    #[schemars(transform = SchemaMark::Blank.with("as the model stands"))]
     #[schemars(extend("default" = LocalTurn::default()))]
     #[serde(default, skip_serializing_if = "LocalTurn::is_zero")]
     pub turn: LocalTurn,
-    /// The axis of its own frame the prop is its own mirror image across, so a mirrored hand holds
-    /// it turned over that way rather than inside out.
+    /// The axis the thing is its own mirror image across, so the other hand turns it over that
+    /// way.
     #[schemars(extend("default" = PropAxis::default()))]
     #[serde(default, skip_serializing_if = "PropAxis::is_z")]
     pub symmetry: PropAxis,
-    #[schemars(extend("default" = PropHold::default()))]
-    #[serde(default, skip_serializing_if = "PropHold::is_gripped")]
-    pub hold: PropHold,
+    /// How the hand carries it.
+    #[schemars(transform = SchemaMark::Blank.with("in the closed fist"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub steady: Option<Steady>,
+    pub hold: Option<PropHold>,
 }
 
-/// A prop held out steady, as a lantern is: while the body stands and neither attacks nor lies
-/// dead, its hand is kept at its resting place off the chest of the body, whatever the
-/// body's clips swing the arm through, and follows the chest there on a spring its sway tunes.
+/// How a hand carries a thing other than in its closed fist.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize, EnumDiscriminants)]
+#[strum_discriminants(name(PropHoldKind), derive(VariantArray, IntoStaticStr))]
+#[serde(rename_all = "snake_case")]
+pub enum PropHold {
+    /// On the arm, as a shield is.
+    #[schemars(title = "Strapped to the arm")]
+    Strapped(KeptOff),
+    /// Hanging straight down from the hand, as a lantern does from its ring.
+    #[schemars(title = "Hanging")]
+    Hangs(KeptOff),
+    /// In the closed fist of a hand held steady, as a torch is.
+    #[schemars(title = "Steady in the fist")]
+    Steady(Steady),
+}
+
+/// Where a hand that carries something is kept off the chest, if it is.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[schemars(transform = crate::core::content::laid_as_value)]
+#[serde(deny_unknown_fields)]
+pub struct KeptOff {
+    /// Where the hand rests off the chest: outward, up and ahead.
+    #[schemars(transform = SchemaMark::Blank.with("the hand goes where the clip takes it"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<[Meters; 3]>,
+    /// How often the hand swings back and forth when let go.
+    #[schemars(transform = SchemaMark::Blank.with("no spring"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hz: Option<Hertz>,
+    /// How much of each swing it loses, from none at 0 to all at 1.
+    #[schemars(transform = SchemaMark::Blank.with("no spring"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damping: Option<f32>,
+}
+
+/// A hand kept at its resting place off the chest while the body stands and neither attacks nor
+/// lies dead, whatever the body's clips swing the arm through, following the chest there on a
+/// spring.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 #[serde(deny_unknown_fields)]
 pub struct Steady {
-    /// Where the hand rests off the chest: out toward its own side, up, and ahead.
+    /// Where the hand rests off the chest: outward, up and ahead.
     pub at: [Meters; 3],
-    pub sway: Sway,
-}
-
-/// A spring a held hand follows its rest point on: how often it swings back and forth when let
-/// go, and how much of each swing it loses, 0 for none and 1 for all, so it comes to rest without
-/// passing the point.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sway {
-    /// How often it swings back and forth each second when let go.
+    /// How often the hand swings back and forth when let go.
     pub hz: Hertz,
-    /// How much of each swing is lost, from 0 for none to 1 for all.
+    /// How much of each swing it loses, from none at 0 to all at 1.
     pub damping: f32,
-}
-
-/// How the hand that holds a prop carries it.
-#[derive(
-    JsonSchema,
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    VariantArray,
-    IntoStaticStr,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum PropHold {
-    /// In the fist, turning with the hand: a sword.
-    #[default]
-    Gripped,
-    /// Hanging plumb from the hand, by the point of it the grip puts there: a lantern from its
-    /// bail.
-    Plumb,
-    /// Strapped to the arm the hand is on, the hand held as its strap poses it, so the prop turns
-    /// with the arm alone: a shield. In the fist of a hand that has no strap.
-    Strapped,
 }
 
 /// An axis of a prop's own frame.
@@ -1655,11 +1609,39 @@ impl<'a> Wear<'a> {
 
 impl Grip {
     pub fn is_identity(&self) -> bool {
-        self.offset.is_zero()
-            && self.turn.is_zero()
-            && self.symmetry.is_z()
-            && self.hold.is_gripped()
-            && self.steady.is_none()
+        *self == Grip::default()
+    }
+
+    /// The rules a grip stated at `at` follows that its schema can't state.
+    pub fn check(&self, at: &str, cx: &mut RowCheck) {
+        let (kind, hz, damping) = match self.hold {
+            None => return,
+            Some(PropHold::Steady(steady)) => ("steady", Some(steady.hz), Some(steady.damping)),
+            Some(hold @ (PropHold::Strapped(kept) | PropHold::Hangs(kept))) => {
+                let kind = match hold {
+                    PropHold::Strapped(_) => "strapped",
+                    _ => "hangs",
+                };
+                let sprung = kept.hz.is_some() && kept.damping.is_some();
+                if kept.at.is_some() && !sprung {
+                    cx.error(
+                        format!("{at}/hold/{kind}/at"),
+                        "no spring",
+                        "a hand kept off the chest without a spring",
+                        "a spring too: how often it swings, and how much of each swing it loses",
+                    );
+                }
+                (kind, kept.hz, kept.damping)
+            }
+        };
+        if let Some(hz) = hz {
+            let at = format!("{at}/hold/{kind}/hz");
+            cx.range(at, hz.0, f32::EPSILON, f32::MAX, "times a second, from");
+        }
+        if let Some(damping) = damping {
+            let at = format!("{at}/hold/{kind}/damping");
+            cx.range(at, damping, 0.0, 1.0, "a share of each swing, from");
+        }
     }
 }
 
@@ -1670,8 +1652,17 @@ impl PropAxis {
 }
 
 impl PropHold {
-    pub fn is_gripped(&self) -> bool {
-        *self == PropHold::Gripped
+    /// How it has the hand held steady, if it does.
+    pub fn steady(self) -> Option<Steady> {
+        match self {
+            PropHold::Steady(steady) => Some(steady),
+            PropHold::Strapped(KeptOff { at, hz, damping })
+            | PropHold::Hangs(KeptOff { at, hz, damping }) => Some(Steady {
+                at: at?,
+                hz: hz?,
+                damping: damping?,
+            }),
+        }
     }
 }
 

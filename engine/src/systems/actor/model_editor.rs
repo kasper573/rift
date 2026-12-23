@@ -12,7 +12,8 @@ use ui::keys::KeyCap;
 use ui::{controls, dialog, ink, pick};
 
 use super::appearance::{Appearance, BodySize};
-use super::look::{self, LookChoice, LookFraming, LookOption, LookPicked};
+use super::body::SizeRange;
+use super::look::{self, LookChoice, LookFraming, LookOption, LookOptionOf, LookPicked};
 use super::portrait::ActorPortraits;
 use super::skeleton::LookOptionKey;
 use crate::core::content::Content;
@@ -27,8 +28,10 @@ messages! {
         face,
         /// The heading over the options that frame the whole body.
         body,
-        /// The body option of a skeleton that lists no look options of its own.
+        /// The option that chooses the body.
         body_option,
+        /// The option that chooses how large the body stands.
+        size_option,
         /// How many choices the open option offers, `{count}`.
         choices(count: Number),
         /// How many colours the open option offers, `{count}`.
@@ -59,7 +62,7 @@ messages! {
         show_equipment,
         /// The hint that dragging turns the body.
         drag_to_turn,
-        /// A body's size, `{size}` times its model's.
+        /// A body's size, `{size}` times its own.
         size(size: Number),
         /// The title of the window a look is changed in.
         change_title,
@@ -157,7 +160,7 @@ impl ModelEditor {
         let offered = offered(content, look, only);
         self.open
             .as_ref()
-            .and_then(|key| offered.iter().find(|option| option.key() == key))
+            .and_then(|key| offered.iter().find(|option| option.key == *key))
             .or(offered.first())
             .cloned()
     }
@@ -294,7 +297,7 @@ impl ModelEditor {
             if !list.intersects(row) {
                 continue;
             }
-            let id = ui.id().with(("look option", option.key()));
+            let id = ui.id().with(("look option", &option.key));
             let response = ui.interact(row.intersect(list), id, Sense::click());
             let is_open = open.as_ref() == Some(option);
             if is_open {
@@ -326,27 +329,27 @@ impl ModelEditor {
                 1.0
             };
             let shade = below.min(above).clamp(0.15, 1.0);
-            let label = option_label(words, option);
+            let label = option.label(words);
             painter.text(
                 Pos2::new(row.min.x + 12.0, row.center().y),
                 Align2::LEFT_CENTER,
-                &label,
+                label,
                 font,
                 ink::INK.gamma_multiply(shade),
             );
             response.widget_info(|| {
-                egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_open, &label)
+                egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, is_open, label)
             });
             if response.clicked() {
-                self.open = Some(option.key().clone());
+                self.open = Some(option.key.clone());
             }
             let lock = Rect::from_center_size(
                 Pos2::new(row.max.x - 20.0, row.center().y),
                 Vec2::new(30.0, 22.0),
             );
-            let locked = self.locks.contains(option.key());
+            let locked = self.locks.contains(&option.key);
             let lock_response = ui.interact(lock.intersect(list), id.with("lock"), Sense::click());
-            let keep = words.keep_option(&label);
+            let keep = words.keep_option(label);
             lock_response.widget_info(|| {
                 egui::WidgetInfo::selected(egui::WidgetType::Checkbox, true, locked, &keep)
             });
@@ -355,9 +358,9 @@ impl ModelEditor {
             }
             if lock_response.clicked() {
                 if locked {
-                    self.locks.remove(option.key());
+                    self.locks.remove(&option.key);
                 } else {
-                    self.locks.insert(option.key().clone());
+                    self.locks.insert(option.key.clone());
                 }
             }
         }
@@ -376,14 +379,14 @@ impl ModelEditor {
         painter.text(
             rect.min + Vec2::new(0.0, 2.0),
             Align2::LEFT_TOP,
-            option_label(words, option),
+            option.label(words),
             TextRole::NoteTitle.font_id(),
             ink::INK,
         );
         let choices = look::choices(cx.content, option, look);
-        let counted = match option {
-            LookOption::Tint { .. } => words.colours(choices.len()),
-            LookOption::Size { .. } => String::new(),
+        let counted = match option.of {
+            LookOptionOf::Paint { .. } => words.colours(choices.len()),
+            LookOptionOf::Size(_) => String::new(),
             _ => words.choices(choices.len()),
         };
         painter.text(
@@ -398,13 +401,11 @@ impl ModelEditor {
             Pos2::new(rect.max.x, rect.max.y - 52.0),
         );
         let now = ui.input(|input| input.time);
-        match option {
-            LookOption::Tint { .. } => {
+        match &option.of {
+            LookOptionOf::Paint { .. } => {
                 self.swatches(ui, cx.content, words, option, &choices, look, body)
             }
-            LookOption::Size { least, most, .. } => {
-                size_slider(ui, words, look, *least, *most, body)
-            }
+            LookOptionOf::Size(range) => size_slider(ui, words, look, *range, body),
             _ => self.tiles(ui, cx, words, option, &choices, look, body, now),
         }
         let foot = Rect::from_min_max(Pos2::new(rect.min.x, rect.max.y - 34.0), rect.max);
@@ -449,7 +450,7 @@ impl ModelEditor {
         let mut chosen = None;
         ui.scope_builder(UiBuilder::new().max_rect(rect), |ui| {
             egui::ScrollArea::vertical()
-                .id_salt(("look tiles", option.key()))
+                .id_salt(("look tiles", &option.key))
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     let (area, _) = ui.allocate_exact_size(
@@ -478,7 +479,7 @@ impl ModelEditor {
                         };
                         let response = ui.interact(
                             frame,
-                            ui.id().with((option.key(), "tile", place)),
+                            ui.id().with((&option.key, "tile", place)),
                             Sense::click(),
                         );
                         response.widget_info(|| {
@@ -556,8 +557,8 @@ impl ModelEditor {
                 Note {
                     lines: went_back
                         .iter()
-                        .filter_map(|key| offered.iter().find(|option| option.key() == key))
-                        .map(|gone| words.went_back(option_label(words, gone), &label))
+                        .filter_map(|key| offered.iter().find(|option| option.key == *key))
+                        .map(|gone| words.went_back(gone.label(words), &label))
                         .collect(),
                     until: now + f64::from(NOTE_LASTS.0),
                 }
@@ -578,7 +579,7 @@ impl ModelEditor {
     ) {
         let picked = look::picked(content, option, look);
         let painter = ui.painter_at(rect.expand(8.0));
-        let label = option_label(words, option);
+        let label = option.label(words);
         let across = ((rect.width() + SWATCH_GAP) / (SWATCH + SWATCH_GAP))
             .floor()
             .max(1.0) as usize;
@@ -601,7 +602,7 @@ impl ModelEditor {
             let disc = Rect::from_center_size(center, Vec2::splat(SWATCH));
             let response = ui.interact(
                 disc,
-                ui.id().with((option.key(), "swatch", index)),
+                ui.id().with((&option.key, "swatch", index)),
                 Sense::click(),
             );
             let selected = picked == LookPicked::Choice(index);
@@ -631,8 +632,8 @@ impl ModelEditor {
         let mut places = choices.len();
         if picked == LookPicked::Custom {
             places += 1;
-            if let LookOption::Tint { tint, .. } = option
-                && let Some(colour) = look.colours.0.get(tint)
+            if let LookOptionOf::Paint { paint, .. } = &option.of
+                && let Some(colour) = look.colours.0.get(paint)
             {
                 pick::swatch(
                     &painter,
@@ -670,7 +671,7 @@ impl ModelEditor {
                 look::offered_for(content, look)
                     .iter()
                     .filter(|option| !offered.contains(option))
-                    .map(|option| option.key().clone()),
+                    .map(|option| option.key.clone()),
             )
             .collect();
         *look = look::randomized(content, look, &locked, &mut self.rng);
@@ -702,16 +703,8 @@ impl ModelEditor {
 fn offered(content: &Content, look: &Appearance, only: &[LookOptionKey]) -> Vec<LookOption> {
     look::offered_for(content, look)
         .into_iter()
-        .filter(|option| only.is_empty() || only.contains(option.key()))
+        .filter(|option| only.is_empty() || only.contains(&option.key))
         .collect()
-}
-
-/// What an option is called: its own label, or for a skeleton's own body option, the game's word.
-fn option_label(words: &LookMessages, option: &LookOption) -> String {
-    match option.label() {
-        "" => words.body_option().to_owned(),
-        label => label.to_owned(),
-    }
 }
 
 /// What a choice of `option` is called.
@@ -723,8 +716,8 @@ pub fn choice_label(
 ) -> String {
     match &choices[index] {
         LookChoice::Plain => words.plain().to_owned(),
-        LookChoice::Model(_) => words.body_choice(index + 1),
-        LookChoice::Part(_) => words.choice(option_label(words, option), index),
+        LookChoice::Body(_) => words.body_choice(index + 1),
+        LookChoice::Piece(_) => words.choice(option.label(words), index),
         LookChoice::Swatch(swatch) => swatch.label.clone(),
     }
 }
@@ -733,8 +726,7 @@ fn size_slider(
     ui: &mut Ui,
     words: &LookMessages,
     look: &mut Appearance,
-    least: BodySize,
-    most: BodySize,
+    range: SizeRange,
     rect: Rect,
 ) {
     let row = Rect::from_min_size(
@@ -745,7 +737,7 @@ fn size_slider(
     ui.scope_builder(UiBuilder::new().max_rect(row), |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().slider_width = (row.width() - 100.0).max(120.0);
-            controls::slider(ui, &mut size, least.0..=most.0);
+            controls::slider(ui, &mut size, range.from.0..=range.to.0);
             ui.label(TextRole::Body.rich(words.size(size)).color(ink::INK));
         });
     });

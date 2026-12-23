@@ -22,7 +22,7 @@ use engine::systems::skill::{
 use engine::systems::stat;
 use engine::systems::status::{self, StatusEffectDef};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, Game, Map, Sim, path, rig_clips};
+use testkit::{Game, Map, Sim, body_clips, path};
 
 const HOME: Pos<Meters> = Pos::new(4.0, 4.0);
 const AWAY: Pos<Meters> = Pos::new(10.0, 4.0);
@@ -382,22 +382,12 @@ fn yard() -> (Sim, Entity, Entity) {
     };
     let marks =
         |mark: &str| json!({ "type": "apply_status", "effect": path("status_effect", mark) });
-    let mut clips = rig_clips();
+    let mut clips = body_clips();
     clips.push(("chant", Seconds(2.0)));
     let mut game = Game::new()
-        .skeleton_of(
-            BODY,
-            &clips,
-            json!({
-                "cues": [
-                    { "clip": testkit::clip("attack"), "cues": [{ "at": APEX.0, "apex": true }] },
-                    { "clip": testkit::clip("chant"), "cues": [{ "at": 1500.0, "apex": true }] },
-                ],
-            }),
-        )
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({ "chant": testkit::clip("chant") });
-        })
+        .body_of("hero", &clips, json!({}))
+        .plays("hero", json!({ "chant": "chant" }))
+        .marks("hero", json!({ "chant": { "hit": 1500.0 } }))
         .area("yard", &Map::open(16, 9), json!([]))
         .hero("yard", HOME.x, HOME.y)
         .edit("class", "hero", |hero| {

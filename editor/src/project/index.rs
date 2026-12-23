@@ -212,7 +212,7 @@ struct Node<'a> {
 
 #[derive(Clone, Copy)]
 enum NodeKind {
-    /// A file, or when `dir` what is kept in several: a bundle, or a clip or code by the path that
+    /// A file, or when `dir` what is kept in several: a bundle, or a model, a clip or code by the path that
     /// leaves out the extension of its files.
     File {
         dir: bool,

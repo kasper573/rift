@@ -158,6 +158,13 @@ impl ContentProblem {
         ContentProblem { spot, ..self }
     }
 
+    /// What it says besides the name of its rule.
+    pub fn told(&self) -> String {
+        let nearest = self.nearest.as_ref();
+        let nearest = nearest.map_or_else(String::new, |nearest| format!(" (nearest {nearest})"));
+        format!("{}; expected {}{nearest}", self.found, self.expected)
+    }
+
     /// What it asks for, without what else would do: *an icon*, of a thing that lacks one.
     pub fn wanted(&self) -> &str {
         let wanted = self.expected.split_once(", ");
@@ -176,15 +183,7 @@ impl ContentProblem {
 
 impl Display for ContentProblem {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
-        write!(
-            f,
-            "{}: {}; expected {}",
-            self.rule, self.found, self.expected
-        )?;
-        if let Some(nearest) = &self.nearest {
-            write!(f, " (nearest {nearest})")?;
-        }
-        Ok(())
+        write!(f, "{}: {}", self.rule, self.told())
     }
 }
 

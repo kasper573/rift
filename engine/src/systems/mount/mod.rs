@@ -11,7 +11,6 @@ use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
 use crate::systems::player::session;
-use std::collections::BTreeSet;
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
@@ -20,19 +19,18 @@ use serde::{Deserialize, Serialize};
 use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    RowCheck, SchemaMark,
+    Content, ContentProblem, Loading, RowCheck, SchemaMark, laid_as_group, laid_as_value,
 };
 use crate::core::math::Pos;
-use crate::core::script::{
-    OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts, module_scripts,
-};
+use crate::core::script::{OwnerRow, RunnerKind, ScriptModule, Scripts};
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds, Storey};
-use crate::systems::actor::model::{ActorModel, ModelId};
-use crate::systems::actor::skeleton::{Declared, JointName, MoveName};
+use crate::systems::actor::body::{BodyDef, BodyId, Point};
+use crate::systems::actor::model::{ActorModel, Declared};
+use crate::systems::actor::rigging;
+use crate::systems::actor::skeleton::{Hand, PlayName};
 use crate::systems::actor::{Appearance, Hitbox, playing};
 use crate::systems::area::Place;
 use crate::systems::area::{self, AreaId, AreaTag, AreaWalk};
@@ -74,40 +72,54 @@ pub fn register(app: &mut App) {
         .add_client_message::<seat::MountRequest>();
 }
 
-pub type MountId = ContentId<MountDef>;
-
-/// Something a player rides. Whatever it changes about its rider comes from its script, which
-/// runs on the rider for as long as they ride it.
+/// What makes a body something players ride. Whatever it changes about its rider comes from its
+/// scripts, which run on the rider for as long as they ride it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = laid_as_group)]
 #[serde(deny_unknown_fields)]
-pub struct MountDef {
-    /// The mount's name, as players see it.
+pub struct Ridden {
+    /// What the rider reads.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
-    /// The model the mount is seen as.
-    pub look: ModelId,
+    /// Where the rider's feet are, and which way they face.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub seat: Point,
+    /// What the rider plays over and over while they sit.
+    #[schemars(title = "Rider plays")]
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub rides: PlayName,
+    /// Over ground, through the air, or on liquid.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub travels: Travels,
-    /// How far from the mount its rider may step off it.
+    /// How far from it a rider may step off.
+    #[schemars(title = "Steps off within")]
     pub reach: Meters,
-    /// Where its rider sits, and what they may do from there.
-    pub rider: MountSeat,
-    /// What comes of a rider doing what their seat does not let them.
+    /// The hands that carry what the rider holds, by name: the first takes what the rider's first
+    /// hand holds, and so on. None of them leaves it with the rider.
+    #[schemars(title = "Carries the rider's things in")]
+    #[schemars(transform = SchemaMark::Blank.with("all its hands, in order"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gear: Option<Vec<String>>,
+    /// What the rider may do from the seat.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("only ride"))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub may: Vec<RiderAct>,
+    /// What comes of doing something else.
+    #[schemars(title = "Otherwise")]
     pub barred: BarredAct,
-    /// Where the mount carries what its rider holds while they ride: the hands of its model's
-    /// skeleton, by name, the first taking what the rider's first hand holds and so on, each
-    /// holding it as a hand holds it. The rider's hands are then free, and what they hold stays
-    /// theirs, held. A hand of the rider's past the last keeps what it holds, as every hand does on
-    /// a mount that names none.
+    /// What it does for its rider while they ride.
+    #[schemars(title = "While riding")]
+    #[schemars(transform = SchemaMark::Blank.with("does nothing"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub gear: Vec<String>,
-    /// Scripts that run on the rider while they ride.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<MountModule>,
+    pub scripts: Vec<ScriptModule>,
 }
 
-/// How a mount travels, and so where it may go.
+/// How something ridden travels, and so where it may go.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize, EnumDiscriminants)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[schemars(transform = laid_as_value)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 #[strum_discriminants(
     name(MountKind),
     derive(JsonSchema, Serialize, Deserialize, Hash, IntoStaticStr, VariantArray),
@@ -117,35 +129,18 @@ pub struct MountDef {
 pub enum Travels {
     /// Over the ground a walker walks.
     Riding,
-    /// Over everything within the area's bounds. Its riders are drawn `height` over the land or
-    /// the liquid below, their drawn height following what lies below over `eases`.
+    /// Through the air, over everything.
     Flying {
-        /// How high above the land or water its riders are drawn.
+        /// How high riders are drawn over the land or liquid below.
         height: Meters,
-        /// How long it takes to rise or sink as the ground below changes.
+        /// How slowly that height follows what lies below.
         eases: Seconds,
     },
-    /// Wherever liquid stands at least `draught` deep.
+    /// On liquid.
     Floating {
-        /// The shallowest liquid it can float in.
+        /// The least depth it floats in.
         draught: Meters,
     },
-}
-
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct MountSeat {
-    /// The joint of the mount's model its rider sits on: their feet at the joint, facing the way
-    /// it faces.
-    pub joint: JointName,
-    /// The move its rider makes over and over for as long as they sit there, in place of
-    /// standing and walking.
-    pub rides: MoveName,
-    /// What its rider may do from it. Anything else is barred.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(transform = SchemaMark::Unordered.with(true))]
-    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
-    pub may: Vec<RiderAct>,
 }
 
 /// What a seat may let its rider do. A rider may always steer, chat, emote, open their menus and
@@ -187,77 +182,59 @@ pub enum BarredAct {
     StepOff,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum MountModule {
-    Script(ScriptModule),
-}
-
-impl ContentFile for MountDef {
-    const TABLE: &'static str = "mount";
-
-    fn check(&self, check: &mut RowCheck) {
-        check.text("/name", &self.name, 1, 40);
-        check.at_least("/reach", self.reach.0, 0.0, "meters");
+impl Ridden {
+    /// The rules it follows, stated at `at`, that its schema can't state.
+    pub(crate) fn check(&self, at: &str, cx: &mut RowCheck) {
+        cx.text(format!("{at}/name"), &self.name, 1, 40);
+        cx.at_least(format!("{at}/reach"), self.reach.0, 0.0, "m");
         match self.travels {
             Travels::Riding => {}
             Travels::Flying { height, eases } => {
-                check.at_least("/travels/height", height.0, 0.0, "meters");
-                check.at_least("/travels/eases", eases.0, 0.0, "seconds");
+                let at = format!("{at}/travels/flying");
+                cx.at_least(format!("{at}/height"), height.0, 0.0, "m");
+                cx.at_least(format!("{at}/eases"), eases.0, 0.0, "s");
             }
             Travels::Floating { draught } => {
-                check.at_least("/travels/draught", draught.0, 0.0, "meters");
+                cx.at_least(
+                    format!("{at}/travels/floating/draught"),
+                    draught.0,
+                    0.0,
+                    "m",
+                );
             }
+        }
+    }
+
+    /// The hands of a body with `hands` that carry what its rider holds, by their place: every one
+    /// where it names none.
+    pub fn carries_in(&self, hands: &[Hand]) -> Vec<usize> {
+        match &self.gear {
+            None => (0..hands.len()).collect(),
+            Some(named) => named
+                .iter()
+                .filter_map(|name| hands.iter().position(|hand| hand.name == *name))
+                .collect(),
         }
     }
 }
 
-impl NamedContent for MountDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
+/// What riding `mount` is like.
+pub fn ridden(content: &Content, mount: BodyId) -> &Ridden {
+    let ridden = mount.get(content).ridden.as_ref();
+    ridden.unwrap_or_else(|| panic!("{} can't be ridden", mount.path(content)))
 }
 
-impl ModuleSet for MountDef {
-    type Module = MountModule;
-
-    fn modules(&self) -> &[MountModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<MountModule> {
-        &mut self.modules
-    }
-
-    fn rule(_: &MountModule) -> ModuleRule {
-        ModuleRule::AnyNumber
-    }
+/// Every body that can be ridden.
+pub fn mounts(content: &Content) -> impl Iterator<Item = (BodyId, &Ridden)> {
+    let bodies = content.table::<BodyDef>().iter();
+    bodies.filter_map(|(id, body)| Some((id, body.ridden.as_ref()?)))
 }
 
-impl ScriptedRow for MountDef {
-    const OWNER: RunnerKind = MOUNT_RUNNER;
-
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        module_scripts(&self.modules, |module| match module {
-            MountModule::Script(script) => Some(script),
-        })
-    }
-}
-
-/// On every rider: the mount they ride. Both the server and every client pick a rider's mesh and
+/// On every rider: the body of the mount they ride. Both the server and every client pick a rider's mesh and
 /// pace from it.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Riding {
-    pub mount: MountId,
-}
-
-/// The moves `mounts` are ridden with: made over and over for as long as a rider sits, where any
-/// other move is made once and lands.
-pub fn sat_moves<'a>(mounts: impl IntoIterator<Item = &'a MountDef>) -> BTreeSet<MoveName> {
-    mounts
-        .into_iter()
-        .map(|mount| mount.rider.rides.clone())
-        .collect()
+    pub mount: BodyId,
 }
 
 /// Whether `entity` sits on a mount.
@@ -269,7 +246,7 @@ pub fn rides(world: &World, entity: Entity) -> bool {
 pub fn travels(content: &Content, world: &World, entity: Entity) -> Option<Travels> {
     world
         .get::<Riding>(entity)
-        .map(|riding| riding.mount.get(content).travels)
+        .map(|riding| ridden(content, riding.mount).travels)
 }
 
 /// Whether what `entity` rides carries them over liquid and steep ground alike: a mount that
@@ -284,7 +261,7 @@ pub fn lifted(content: &Content, world: &World, entity: Entity) -> bool {
 /// How far from their mount `rider` may step off it.
 pub fn reach_of(world: &World, rider: Entity) -> Option<Meters> {
     let riding = world.get::<Riding>(rider)?;
-    Some(riding.mount.get(world.resource::<Content>()).reach)
+    Some(ridden(world.resource::<Content>(), riding.mount).reach)
 }
 
 /// Whether what `rider` rides is on its way somewhere.
@@ -294,10 +271,8 @@ pub fn under_way(world: &World, rider: Entity) -> bool {
 
 /// Every depth of liquid some mount of the game floats at, the shallowest first.
 pub fn draughts(content: &Content) -> Vec<Meters> {
-    let mut draughts: Vec<Meters> = content
-        .table::<MountDef>()
-        .rows()
-        .filter_map(|mount| match mount.travels {
+    let mut draughts: Vec<Meters> = mounts(content)
+        .filter_map(|(_, mount)| match mount.travels {
             Travels::Floating { draught } => Some(draught),
             Travels::Riding | Travels::Flying { .. } => None,
         })
@@ -334,7 +309,7 @@ fn walk_on(
 }
 
 /// The skills that call `mount`: those whose script's `mount` effect names it.
-pub fn callers(content: &Content, mount: MountId) -> Vec<SkillId> {
+pub fn callers(content: &Content, mount: BodyId) -> Vec<SkillId> {
     let scripts = content.built::<Scripts>();
     content
         .ids::<SkillDef>()
@@ -348,7 +323,7 @@ pub fn callers(content: &Content, mount: MountId) -> Vec<SkillId> {
 }
 
 /// The mount a skill calls: the one its script's `mount` effect names.
-pub fn called_by(world: &World, skill: SkillId) -> Option<MountId> {
+pub fn called_by(world: &World, skill: SkillId) -> Option<BodyId> {
     let scripts = world.resource::<Scripts>();
     scripts
         .may_do(OwnerRow::of_row(skill))
@@ -363,7 +338,7 @@ pub fn left_by(world: &World, rider: Entity, skill: SkillId) -> bool {
 }
 
 /// Whether `rider` rides a `mount`.
-pub fn rides_on(world: &World, rider: Entity, mount: MountId) -> bool {
+pub fn rides_on(world: &World, rider: Entity, mount: BodyId) -> bool {
     world
         .get::<Riding>(rider)
         .is_some_and(|riding| riding.mount == mount)
@@ -382,13 +357,13 @@ pub fn shut(world: &World, actor: Entity, skill: SkillId) -> Option<LineText> {
 }
 
 /// Why `caster` may not call `mount` at `aim`, in the game's words.
-pub fn uncallable(world: &World, caster: Entity, mount: MountId, aim: CastAim) -> Option<LineText> {
+pub fn uncallable(world: &World, caster: Entity, mount: BodyId, aim: CastAim) -> Option<LineText> {
     if let Some(refusal) = unwelcome(world, caster, mount) {
         return Some(refusal);
     }
     let content = world.resource::<Content>();
     let words = &messages::of(world.resource::<Content>()).mount;
-    let def = mount.get(content);
+    let def = ridden(content, mount);
     let tag = world.get::<AreaTag>(caster)?;
     match def.travels {
         Travels::Riding | Travels::Flying { .. } => None,
@@ -407,13 +382,13 @@ pub fn uncallable(world: &World, caster: Entity, mount: MountId, aim: CastAim) -
 /// Why `caster` may call no `mount` where they are, wherever they would call it to, in the
 /// game's words: they already ride, or their area or the building they stand in bars mounts of
 /// its kind.
-fn unwelcome(world: &World, caster: Entity, mount: MountId) -> Option<LineText> {
+fn unwelcome(world: &World, caster: Entity, mount: BodyId) -> Option<LineText> {
     let content = world.resource::<Content>();
     let words = &messages::of(world.resource::<Content>()).mount;
     if world.get::<Riding>(caster).is_some() {
         return Some(words.step_off_first().into());
     }
-    let travels = mount.get(content).travels;
+    let travels = ridden(content, mount).travels;
     let welcome = standing(world, caster).is_some_and(|place| welcome_at(content, place, travels));
     (!welcome).then(|| words.barred_here().into())
 }
@@ -423,14 +398,14 @@ fn unwelcome(world: &World, caster: Entity, mount: MountId) -> Option<LineText> 
 pub fn call(
     world: &mut World,
     caster: Entity,
-    mount: MountId,
+    mount: BodyId,
     aim: CastAim,
 ) -> Result<(), LineText> {
     if let Some(refusal) = uncallable(world, caster, mount, aim) {
         return Err(refusal);
     }
     let riding = Riding { mount };
-    let travels = mount.get(world.resource::<Content>()).travels;
+    let travels = ridden(world.resource::<Content>(), mount).travels;
     match (travels, aim) {
         (Travels::Floating { .. }, CastAim::Point(spot)) => {
             movement::hop(world, caster, StoreyPos::ground(spot.pos))
@@ -482,7 +457,7 @@ pub fn landing(
     let spot = movement::place_beside(world, tag.area, &ground, toward);
     // What flies or floats comes down through no roof and no floor.
     let covered = lifted(content, world, rider) && area.covered(spot);
-    if covered || from.distance(spot) > riding.mount.get(content).reach {
+    if covered || from.distance(spot) > ridden(content, riding.mount).reach {
         return Err(refusal());
     }
     Ok(spot)
@@ -498,7 +473,7 @@ pub fn carried_to(content: &Content, place: Place, travels: Travels) -> bool {
 /// What a rider takes through a warp into another world, to ride on once they arrive.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CrossingRide {
-    pub mount: MountId,
+    pub mount: BodyId,
 }
 
 /// The ride `rider` would take into another world with them.
@@ -516,7 +491,7 @@ pub fn arrive(world: &mut World, rider: Entity, ride: CrossingRide) {
     let Some(place) = standing(world, rider) else {
         return;
     };
-    let travels = ride.mount.get(&content).travels;
+    let travels = ridden(&content, ride.mount).travels;
     if carried_to(&content, place, travels) {
         seat(world, rider, Riding { mount: ride.mount });
     } else {
@@ -536,7 +511,7 @@ pub fn warping(world: &mut World, actor: Entity, to: Place) {
         return;
     }
     let content = world.resource::<Content>().clone();
-    if !welcome_in(&content, to.area, riding.mount.get(&content).travels) {
+    if !welcome_in(&content, to.area, ridden(&content, riding.mount).travels) {
         unseat(world, actor);
         tell_on_foot(world, actor, riding.mount, to);
     }
@@ -553,7 +528,7 @@ pub fn put_down(world: &mut World, rider: Entity, at: StoreyPos) {
     };
     let place = Place::on(tag.area, at);
     let content = world.resource::<Content>().clone();
-    if !carried_to(&content, place, riding.mount.get(&content).travels) {
+    if !carried_to(&content, place, ridden(&content, riding.mount).travels) {
         unseat(world, rider);
         tell_on_foot(world, rider, riding.mount, place);
     }
@@ -578,7 +553,7 @@ pub fn over_ground(world: &World, rider: Entity) -> bool {
 pub struct UnseatRiders {
     riders: Cached<(Entity, &'static Riding), ()>,
     fallen: Vec<Entity>,
-    barred: Vec<(Entity, MountId, Place)>,
+    barred: Vec<(Entity, BodyId, Place)>,
 }
 
 impl Planner for UnseatRiders {
@@ -597,7 +572,7 @@ impl Planner for UnseatRiders {
             }
             // Only a mount that goes over the ground comes into a room: one that flies passes
             // over its roof.
-            let travels = riding.mount.get(content).travels;
+            let travels = ridden(content, riding.mount).travels;
             if !matches!(travels, Travels::Riding) {
                 continue;
             }
@@ -620,54 +595,40 @@ impl Planner for UnseatRiders {
     }
 }
 
-/// What every mount must hold against the rest of the game: its rider seated on a joint of its own
-/// model, their gear carried on hands of it, riding with a move some skeleton declares, and a
-/// skill that calls it aimed as it travels.
+/// What every mount must hold against the rest of the game: the rider's things carried on hands of
+/// its own, each once, ridden with something some body plays, and called by a skill aimed as it
+/// travels.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
-    let declared = content.built::<Declared>();
-    for (id, mount) in loading.rows::<MountDef>(&content) {
-        let model = ActorModel::loaded(&content, mount.look);
-        let seat = &mount.rider;
-        if !model.is_none_or(|model| model.has_joint(&seat.joint)) {
-            loading.row_error(
-                id,
-                "/rider/joint",
-                ContentProblem::new(
-                    "unknown joint",
-                    seat.joint.as_str(),
-                    "a joint of the mount's model",
-                ),
-            );
-        }
-        for (index, hand) in mount.gear.iter().enumerate() {
-            if !model.is_none_or(|model| model.hands().iter().any(|held| held.name == *hand)) {
-                loading.row_error(
-                    id,
-                    &format!("/gear/{index}"),
-                    ContentProblem::new("unknown hand", hand, "a hand of the mount's model"),
-                );
+    for (id, body) in loading.rows::<BodyDef>(&content) {
+        let Some(ridden) = &body.ridden else {
+            continue;
+        };
+        let mut check = RowCheck::default();
+        let mut carrying = std::collections::BTreeSet::new();
+        for (index, hand) in ridden.gear.iter().flatten().enumerate() {
+            let at = format!("/ridden/gear/{index}");
+            if !carrying.insert(hand) {
+                check.error(at, "hand twice", format!("{hand} twice"), "each hand once");
+            } else if !body.hands.iter().any(|held| held.name == *hand) {
+                let hands = body.hands.iter().map(|hand| &hand.name);
+                let mut problem = rigging::unknown("hand", hand, hands);
+                problem.found = format!("{} has no hand called {hand}", id.name(&content));
+                check.problem(at, problem);
             }
         }
-        if !declared.moves.contains(&seat.rides) {
-            loading.row_error(
-                id,
-                "/rider/rides",
-                ContentProblem::new(
-                    "undeclared move",
-                    seat.rides.as_str(),
-                    "a move some skeleton's set declares",
-                ),
-            );
+        if let Some(problem) = Declared::problem(&content, &ridden.rides) {
+            check.problem("/ridden/rides", problem);
         }
+        loading.row_errors(id, check);
     }
     let scripts = content.built::<Scripts>();
     for (id, _) in loading.rows::<SkillDef>(&content) {
         let target = id.targeting(&content);
         let may_do = scripts.may_do(OwnerRow::of_row(id));
-        let mounts: Vec<MountId> = may_do.reaching::<Mounts>().map(|mounts| mounts.0).collect();
+        let mounts: Vec<BodyId> = may_do.reaching::<Mounts>().map(|mounts| mounts.0).collect();
         for mount in mounts {
-            let floats = matches!(mount.get(&content).travels, Travels::Floating { .. });
+            let floats = matches!(ridden(&content, mount).travels, Travels::Floating { .. });
             let (aimed, wanted) = if floats {
                 (target == Targeting::Spot, "spot")
             } else {
@@ -754,8 +715,7 @@ impl MountsAllowed {
 fn seat(world: &mut World, rider: Entity, riding: Riding) {
     playing::cut_short(world, rider);
     let content = world.resource::<Content>().clone();
-    let look = riding.mount.get(&content).look;
-    let hitbox = Hitbox(ActorModel::get(&content, look).hitbox());
+    let hitbox = Hitbox(ActorModel::get(&content, riding.mount).hitbox());
     world.entity_mut(rider).insert((riding, hitbox));
     aspect::resettle(world, rider);
 }
@@ -779,9 +739,9 @@ pub(crate) fn unseat(world: &mut World, rider: Entity) {
 
 /// Tells `rider` they are on foot at `place`, their `mount` left behind: its area or the
 /// building it lies in bars its kind, or the spot is none it travels over.
-fn tell_on_foot(world: &mut World, rider: Entity, mount: MountId, place: Place) {
+fn tell_on_foot(world: &mut World, rider: Entity, mount: BodyId, place: Place) {
     let content = world.resource::<Content>().clone();
-    let def = mount.get(&content);
+    let def = ridden(&content, mount);
     let words = &messages::of(world.resource::<Content>()).mount;
     let said = if welcome_at(&content, place, def.travels) {
         words.not_here(&def.name)
@@ -803,7 +763,7 @@ pub const MOUNT_RUNNER: RunnerKind = RunnerKind::new("mount");
 
 /// A script that may seat someone on a mount.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Mounts(pub MountId);
+pub struct Mounts(pub BodyId);
 
 impl ReachDef for Mounts {}
 
@@ -812,18 +772,21 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .runner(
             MOUNT_RUNNER,
-            RunnerSpec::named_row::<MountDef>()
-                .stateless()
-                .starting_with_world(),
+            RunnerSpec::row_named::<BodyDef>(|content, body| {
+                let ridden = body.id::<BodyDef>().get(content).ridden.as_ref()?;
+                Some(ridden.name.clone())
+            })
+            .stateless()
+            .starting_with_world(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<MountDef>(loading, content));
+        .binder(|loading, content, bind| bind.bind_table::<BodyDef>(loading, content));
     effect::scripting(vocabulary);
 }
 
 /// The mount the player's character rides, as the plate shows it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
 pub struct ShownMount {
-    pub mount: MountId,
+    pub mount: BodyId,
     pub kind: MountKind,
     /// Why they cannot step off where they are, in the game's words.
     pub step_off_shut: Option<String>,
@@ -832,7 +795,7 @@ pub struct ShownMount {
 pub fn shown(world: &mut World) -> Option<ShownMount> {
     let me = session::me(world)?;
     let riding = riding(world)?;
-    let def = riding.mount.get(world.resource::<Content>());
+    let def = ridden(world.resource::<Content>(), riding.mount);
     Some(ShownMount {
         mount: riding.mount,
         kind: MountKind::from(def.travels),

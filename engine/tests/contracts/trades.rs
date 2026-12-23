@@ -2,12 +2,13 @@ use bevy_ecs::prelude::*;
 use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::units::{MeterPos, Meters, Seconds};
+use engine::systems::actor::BodyDef;
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::combat::Blow;
 use engine::systems::item::{Inventory, ItemDef, ItemStack};
 use engine::systems::mail::InboxView;
-use engine::systems::mount::{self, MountDef};
+use engine::systems::mount;
 use engine::systems::movement::{self, position};
 use engine::systems::player::{ClientId, Players};
 use engine::systems::skill::CastAim;
@@ -15,7 +16,7 @@ use engine::systems::social_request::RequestAnswer;
 use engine::systems::trade::{self, TradeAsk, TradeRequest, TradeView};
 use engine::systems::{combat, request_sources};
 use serde_json::json;
-use testkit::{BODY, Game, Map, rig_clips};
+use testkit::{Game, Map, body_clips};
 
 use crate::server::Server;
 
@@ -221,7 +222,7 @@ fn a_trade_ends_for_both_when_either_cancels_or_can_no_longer_trade() {
             &["The trade with Wren ended: Hale got on a mount."],
             |host| {
                 let hale = host.character(2);
-                let horse = host.server.village.id::<MountDef>("horse");
+                let horse = host.server.village.id::<BodyDef>("horse");
                 mount::call(&mut host.server.village.world, hale, horse, CastAim::None)
                     .expect("a horse to ride");
             },
@@ -426,13 +427,11 @@ impl Host {
 /// stacks.
 fn game() -> Game {
     let single = json!({ "category": "material" });
-    let mut clips = rig_clips();
+    let mut clips = body_clips();
     clips.push(("sit", Seconds(0.4)));
     Game::new()
-        .skeleton_of(BODY, &clips, json!({}))
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({ "sit": testkit::clip("sit") });
-        })
+        .body_of("hero", &clips, json!({}))
+        .plays("hero", json!({ "perch": "sit" }))
         .area("village", &Map::open(18, 9), json!([]))
         .area("forest", &Map::open(9, 9), json!([]))
         .hero("village", 2.0, 4.0)
@@ -453,17 +452,15 @@ fn game() -> Game {
         .edit("item", "sword", |sword| sword["name"] = json!("Iron Sword"))
         .edit("item", "dagger", |dagger| dagger["name"] = json!("Dagger"))
         .edit("item", "map", |map| map["name"] = json!("Tattered Map"))
-        .model("horse", 2.0, json!([]))
-        .row(
-            "mount",
+        .body("horse", 2.0)
+        .ridden(
             "horse",
             json!({
                 "name": "Horse",
-                "look": testkit::path("model", "horse"),
-                "travels": { "type": "riding" },
+                "seat": { "joint": "body" },
+                "rides": "perch",
+                "travels": "riding",
                 "reach": 3.0,
-                "rider": { "joint": "body", "rides": "sit", "may": [] },
-                "barred": "refuse",
             }),
         )
         .edit_settings(|settings| {

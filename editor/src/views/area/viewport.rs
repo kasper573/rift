@@ -37,12 +37,11 @@ use engine::core::vfx::render::{DrawnOver, SiteExtent, VfxPreview};
 use engine::core::vfx::{PathStop, VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::layering::{self, HandHold, Layering};
-use engine::systems::actor::model::{ActorModel, ModelId};
 use engine::systems::actor::render;
-use engine::systems::actor::rigging::BuiltSkeleton;
+use engine::systems::actor::rigging::BodyRig;
 use engine::systems::actor::skeleton::Cue;
 use engine::systems::actor::stance::{HandIndex, StanceId};
-use engine::systems::actor::{Action, Pose};
+use engine::systems::actor::{Action, ActorModel, BodyId, Pose};
 use engine::systems::area::prop::PropId;
 use engine::systems::area::render::view_reach;
 use engine::systems::area::scenery::ShapedGround;
@@ -51,7 +50,7 @@ use engine::systems::area::sky;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{Area, Picture, PlayedGround, Weather};
 use engine::systems::area::{TerrainDef, TerrainId};
-use engine::systems::item::{PropHold, Steady};
+use engine::systems::item::PropHold;
 use engine::systems::liquid::{LiquidDef, LiquidId};
 use ui::egui;
 
@@ -170,12 +169,12 @@ pub struct StandingActor {
     /// body in the game does.
     pub crossed: Vec<Cue>,
     pub props: Vec<StandingProp>,
-    /// The layers of its skeleton the rig runs over its clip, when a stage asks for them.
+    /// The layers of its body the rig runs over its clip, when a stage asks for them.
     pub layers: Option<StageLayers>,
 }
 
 /// A clip a stage plays on a rig: the animation at `animation` of the glTF file at `file`, played
-/// as a skeleton plays it, through `pairs` of our joints and his when it is made on a source rig.
+/// through `pairs` of our joints and his when it was made on others.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StageClip {
     pub file: String,
@@ -184,24 +183,22 @@ pub struct StageClip {
 }
 
 impl StageClip {
-    /// The clip at `played` among `skeleton`'s, as the game plays it.
-    pub fn played(skeleton: &BuiltSkeleton, played: usize) -> StageClip {
-        let clip = &skeleton.clips[played];
+    /// The clip at `played` among `rig`'s, as the game plays it.
+    pub fn played(rig: &BodyRig, played: usize) -> StageClip {
+        let clip = &rig.clips[played];
         StageClip {
-            file: clip.clip.file().as_str().to_owned(),
+            file: clip.file.as_str().to_owned(),
             animation: clip.animation,
-            pairs: clip
-                .source
-                .map(|source| skeleton.def.sources[source].joint_pairs()),
+            pairs: clip.source.map(|source| rig.joint_pairs(source)),
         }
     }
 }
 
-/// What a stood rig's layers are told each frame, as the game tells a puppet's: the model whose
-/// skeleton lists them, the action shown, the stance it is shown in, and whether a foot came down.
+/// What a stood rig's layers are told each frame, as the game tells a puppet's: the body that
+/// has them, the action shown, the stance it is shown in, and whether a foot came down.
 #[derive(Clone, Copy, PartialEq)]
 pub struct StageLayers {
-    pub model: ModelId,
+    pub body: BodyId,
     pub action: Action,
     pub stance: Option<StanceId>,
     pub stepped: bool,
@@ -214,9 +211,9 @@ struct StageLayering {
     put: bool,
 }
 
-/// A prop a standing rig holds in `hand`, as `hold` has the hand carry it: the scene of `model` under
+/// A prop a standing rig holds in `hand`, as `hold` has the hand carry it: the scene of `prop` under
 /// the rig's joint `joint`, placed there by `transform`, hanging plumb from there by `plumb` if it
-/// does, and held out by `steady` if it is.
+/// does.
 #[derive(Clone, PartialEq)]
 pub struct StandingProp {
     pub hand: HandIndex,
@@ -224,8 +221,7 @@ pub struct StandingProp {
     pub prop: PropId,
     pub transform: Transform,
     pub plumb: Option<Plumb>,
-    pub hold: PropHold,
-    pub steady: Option<Steady>,
+    pub hold: Option<PropHold>,
 }
 
 /// The props a stood rig holds, and those hung so far.
@@ -1054,7 +1050,7 @@ fn ask_layers(world: &mut World, rig: Entity, asked: Option<StageLayers>) {
     };
     match asked {
         Some(asked) => match entity.get_mut::<StageLayering>() {
-            Some(mut layering) if layering.asked.model == asked.model => layering.asked = asked,
+            Some(mut layering) if layering.asked.body == asked.body => layering.asked = asked,
             _ => {
                 entity
                     .insert(StageLayering { asked, put: false })
@@ -1073,24 +1069,23 @@ fn run_layers(world: &mut World) {
     let Some(content) = world.get_resource::<Content>().cloned() else {
         return;
     };
-    let waiting: Vec<(Entity, ModelId)> = world
+    let waiting: Vec<(Entity, BodyId)> = world
         .query::<(Entity, &StageLayering)>()
         .iter(world)
         .filter(|(_, layering)| !layering.put)
-        .map(|(rig, layering)| (rig, layering.asked.model))
+        .map(|(rig, layering)| (rig, layering.asked.body))
         .collect();
-    for (rig, model) in waiting {
-        let Some(model) = ActorModel::loaded(&content, model) else {
+    for (rig, body) in waiting {
+        let Some(model) = ActorModel::loaded(&content, body) else {
             continue;
         };
         let Some(joints) = world.get::<Body>(rig).map(|body| body.joints().clone()) else {
             continue;
         };
-        let rigged = model
-            .skeleton()
-            .rig
+        let tree = &model.rig().tree;
+        let rigged = tree
             .joints()
-            .all(|joint| joints.contains_key(&model.skeleton().rig.nodes[joint].name));
+            .all(|joint| joints.contains_key(&tree.nodes[joint].name));
         if !rigged {
             continue;
         }
@@ -1109,7 +1104,7 @@ fn run_layers(world: &mut World) {
         let holding: Vec<HandHold> = props
             .map_or(&[][..], |props| props.props.as_slice())
             .iter()
-            .map(|prop| (prop.hand, prop.hold, prop.steady))
+            .map(|prop| (prop.hand, prop.hold))
             .collect();
         layering::drive(
             &mut layered,

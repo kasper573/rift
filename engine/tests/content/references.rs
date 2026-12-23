@@ -19,12 +19,12 @@ fn a_reference_is_placed_where_it_is_read_even_in_what_a_copy_says_of_its_own() 
 
         let references = registry().references(&reader, &file, &text);
 
-        let models: Vec<&str> = references
+        let bodies: Vec<&str> = references
             .iter()
-            .filter(|reference| reference.kind == LeafKind::Row("model"))
+            .filter(|reference| reference.kind == LeafKind::Row("body"))
             .map(|reference| reference.pointer.as_str())
             .collect();
-        assert_eq!(models, ["/appearance/model"]);
+        assert_eq!(bodies, ["/look/body"]);
     }
     {
         let game = || {
@@ -86,20 +86,20 @@ fn a_reference_is_told_once_at_the_file_that_says_it() {
 
     let based = json!({ "based_on": wolf, "name": "Dire wolf" });
     assert_eq!(named(&dire, based.clone()), [of("/based_on", &wolf)]);
-    assert!(named(&wolf, based.clone()).contains(&of("/appearance/model", &path("model", "wolf"))));
+    assert!(named(&wolf, based.clone()).contains(&of("/look/body", &path("body", "wolf"))));
     let weather = of("/weather", &path("weather", "start"));
     assert!(!named(&area, based.clone()).contains(&weather));
     assert!(named(default, based).contains(&weather));
 
     let astray = json!({
         "based_on": "gone.npc.json", "name": "Dire wolf",
-        "appearance": { "model": path("model", "wolf") },
+        "look": { "body": path("body", "wolf") },
     });
     assert_eq!(
         named(&dire, astray),
         [
             of("/based_on", "gone.npc.json"),
-            of("/appearance/model", &path("model", "wolf"))
+            of("/look/body", &path("body", "wolf"))
         ],
         "one based on nothing the folder holds still names what it says"
     );

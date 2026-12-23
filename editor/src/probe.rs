@@ -19,13 +19,13 @@ use engine::systems::probe::{
     EditorDrawing, EditorDrop, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
     EditorFrameQuestion, EditorHandle, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry,
     EditorLine, EditorLineButton, EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow,
-    EditorNaming, EditorPicker, EditorPickerRow, EditorPlace, EditorPreview, EditorProblem,
-    EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchBox,
-    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf, EditorSnapshot,
-    EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorThing,
-    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTree,
-    EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
-    ProbeInterfacePlugin, ReadsUi,
+    EditorMoment, EditorNaming, EditorPicker, EditorPickerRow, EditorPlace, EditorPreview,
+    EditorProblem, EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer,
+    EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf,
+    EditorSnapshot, EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorStrip,
+    EditorStripMark, EditorTab, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
+    EditorTimelineRow, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance,
+    ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -33,7 +33,9 @@ use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
 use crate::drops::FileDrop;
 use crate::forms::Standing;
 use crate::landing::PagePlace;
-use crate::shown::{ShownField, ShownPicker, ShownPickerRow, ShownThing, ShownTimeline};
+use crate::shown::{
+    ShownField, ShownPicker, ShownPickerRow, ShownStrip, ShownThing, ShownTimeline,
+};
 use crate::{drops, lists, shell, shown};
 
 /// Marks an editor a probe watches: whether the probe asked this frame for what only a probe reads
@@ -392,18 +394,6 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             }),
         keyboard,
         stage: shown.stage.map(|stage| editor_stage(ctx, stage)),
-        preview: shown.preview.map(|preview| EditorPreview {
-            viewport: at(preview.rect),
-            handles: (preview.handles.into_iter())
-                .map(|(moves, at)| EditorHandle {
-                    moves,
-                    at: window_pos(ctx, at),
-                })
-                .collect(),
-            pieces: (preview.pieces.into_iter())
-                .map(|at| window_pos(ctx, at))
-                .collect(),
-        }),
         catalogue: shown
             .catalogue
             .map(|catalogue| editor_catalogue(ctx, catalogue)),
@@ -417,6 +407,21 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             .map(|(path, since)| EditorSounding { path, since })
             .collect(),
         dragged,
+        preview: shown.preview.map(|preview| EditorPreview {
+            viewport: at(preview.rect),
+            plays: preview.plays,
+            handles: (preview.handles.into_iter())
+                .map(|handle| EditorHandle {
+                    moves: handle.moves,
+                    picked: handle.picked,
+                    at: window_pos(ctx, handle.at),
+                })
+                .collect(),
+            pieces: (preview.pieces.into_iter())
+                .map(|at| window_pos(ctx, at))
+                .collect(),
+        }),
+        strip: shown.strip.map(|strip| editor_strip(ctx, strip)),
         scenery: latest
             .as_ref()
             .map_or(EditorScenery::None, |pass| pass.scenery),
@@ -524,6 +529,27 @@ fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
             })
             .collect(),
         starts: thing.starts,
+    }
+}
+
+fn editor_strip(ctx: &egui::Context, strip: ShownStrip) -> EditorStrip {
+    let moment = |time, at| EditorMoment {
+        time,
+        at: window_pos(ctx, at),
+    };
+    EditorStrip {
+        rect: gui::zoomed_window_rect(ctx, strip.rect),
+        clip: strip.clip,
+        lasts: strip.lasts,
+        playing: strip.playing,
+        playhead: moment(strip.playhead.0, strip.playhead.1),
+        marks: (strip.marks.into_iter())
+            .map(|mark| EditorStripMark {
+                kind: mark.kind.to_owned(),
+                picked: mark.picked,
+                moment: moment(mark.time, mark.at),
+            })
+            .collect(),
     }
 }
 

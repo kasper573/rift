@@ -11,10 +11,11 @@ use crate::core::script::ScriptId;
 use crate::core::time::{TimeCourse, WallClock, WeatherClock};
 use crate::core::units::StoreyPos;
 use crate::core::units::{HourOfDay, MeterPos, Meters, Storey};
+use crate::systems::actor::BodyId;
 use crate::systems::area;
 use crate::systems::area::Place;
 use crate::systems::combat::{self, AttackRequest, Relation};
-use crate::systems::mount::{self, MountId};
+use crate::systems::mount;
 use crate::systems::movement::{self, MoveRequest, MoveSeq, Position};
 use crate::systems::notification::{self, notice};
 use crate::systems::npc::Npc;
@@ -60,7 +61,7 @@ pub enum Staging {
     /// places its text leaves for the script's values.
     Notify { script: ScriptId, step: String },
     /// Seats the character on a `mount` of their own where they stand, as calling it does.
-    Mount { mount: MountId },
+    Mount { mount: BodyId },
     /// Takes the character off their mount onto the free ground nearest them, if they ride.
     Dismount,
 }
@@ -140,6 +141,9 @@ pub fn stage(world: &mut World, conn: Entity, staging: Staging) -> Result<(), St
                 .notification(content, None, &[])
                 .ok_or("the notice is said by whoever owns its script")?;
             notification::notify(world, player, None, told);
+        }
+        Staging::Mount { mount } if mount.get(world.resource::<Content>()).ridden.is_none() => {
+            return Err("nobody can ride that body".to_owned());
         }
         Staging::Mount { mount } => mount::call(world, player, mount, CastAim::None)
             .map_err(|refusal| refusal.plain_words(world.resource::<Content>()))?,

@@ -11,13 +11,13 @@ pub use editor::{
     EditorDrop, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
     EditorFrameQuestion, EditorHandle, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry,
     EditorLine, EditorLineButton, EditorLinePlace, EditorListChip, EditorListShown,
-    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming, EditorPicker, EditorPickerRow,
-    EditorPlace, EditorPlay, EditorPreview, EditorProblem, EditorRegion, EditorRegionShown,
-    EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchBox,
-    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf, EditorSnapshot,
-    EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorThing,
-    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTopBar,
-    EditorTree, EditorTreeRow, EditorTrees,
+    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorMoment, EditorNaming, EditorPicker,
+    EditorPickerRow, EditorPlace, EditorPlay, EditorPreview, EditorProblem, EditorRegion,
+    EditorRegionShown, EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer,
+    EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf,
+    EditorSnapshot, EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorStrip,
+    EditorStripMark, EditorTab, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
+    EditorTimelineRow, EditorTopBar, EditorTree, EditorTreeRow, EditorTrees,
 };
 
 pub use frames::{
@@ -94,7 +94,7 @@ use crate::core::vfx::{VfxId, VfxInstance, VfxSite};
 use crate::core::work::{ProbeWork, Work, WorkKind, WorkStep, WorkUnderWay};
 use crate::systems::actor::held::{self};
 use crate::systems::actor::render::{Hung, Puppet, RenderActor};
-use crate::systems::actor::skeleton::{Clip, Naming};
+use crate::systems::actor::skeleton::{ClipName, Rung};
 use crate::systems::actor::stance::HandIndex;
 use crate::systems::actor::{self, Actor, ActorModel, Aloft, Appearance, Hitbox, Motion, Playing};
 use crate::systems::area::rain::{RainField, Shelter};
@@ -583,11 +583,11 @@ pub struct ProbeDrawnBody {
     /// just landed on it.
     pub shown: Motion,
     /// The clip it plays for the motion it shows, as its stance resolves it.
-    pub clip: Clip,
+    pub clip: ClipName,
     /// How fast that clip plays: a hit at its attack speed, a gait as fast as covers its speed.
     pub rate: PlaybackRate,
-    /// Where its skeleton's sets named that clip.
-    pub naming: Naming,
+    /// Where its body found that clip.
+    pub rung: Rung,
     /// Where its feet and the top of its head show in the window, as drawn: nowhere, behind the
     /// camera.
     #[schemars(with = "Option<PosSchema>")]
@@ -1585,7 +1585,7 @@ fn drawn_body(world: &World, entity: Entity, view: Option<&ProbeView>) -> Option
         |aloft| aloft.0,
     );
     let appearance = entity.get::<Appearance>()?;
-    let built = ActorModel::get(world.resource::<Content>(), appearance.model);
+    let built = ActorModel::get(world.resource::<Content>(), appearance.body);
     let stance = held::stance_of(world, entity.id());
     let shown = entity
         .get::<Puppet>()
@@ -1633,7 +1633,7 @@ fn drawn_body(world: &World, entity: Entity, view: Option<&ProbeView>) -> Option
         facing: entity
             .get::<RenderActor>()
             .map_or(actor.facing, |shown| shown.facing),
-        naming: built.naming(stance, &shown, actor.pose),
+        rung: built.rung(stance, &shown, actor.pose),
         rate: built.rate(&shown, &resolved, actor.attack_rate, actor.speed),
         clip: resolved.clip.clone(),
         shown,

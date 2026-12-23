@@ -4,10 +4,6 @@ use engine::core::script::RunnerKind;
 use engine::core::script::ScriptDef;
 use engine::core::script::Scripts;
 use engine::field;
-use engine::systems::actor::ModelDef;
-use engine::systems::actor::material::BodyMaterialDef;
-use engine::systems::actor::part::ModelPartDef;
-use engine::systems::actor::skeleton::SkeletonId;
 use engine::systems::area::group::GroupDef;
 use engine::systems::class::{ClassDef, SkillNode};
 use engine::systems::npc::{self, NpcDef};
@@ -260,34 +256,11 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
             (!npc::can_be_fought(scripts, id))
                 .then(|| "can't be fought: no script sets it hostile".to_owned())
         }
-        ModelPartDef::TABLE => {
-            let part = cx.project.read::<ModelPartDef>(key).ok()?;
-            of_another_skeleton(cx, part.skeleton)
-        }
-        BodyMaterialDef::TABLE => {
-            let material = cx.project.read::<BodyMaterialDef>(key).ok()?;
-            of_another_skeleton(cx, material.skeleton)
-        }
         GroupDef::TABLE => {
             crate::views::area::placement::holds_itself(cx.project, cx.row_key.as_deref()?, key)
         }
         _ => None,
     }
-}
-
-/// Why what is made on the skeleton `made_on` doesn't fit the body, or the part of one, the form is
-/// of.
-fn of_another_skeleton(cx: &FormCx, made_on: SkeletonId) -> Option<String> {
-    let of = cx.row_key.as_deref().and_then(|key| {
-        let project = cx.project;
-        match cx.row_table.as_deref()? {
-            ModelDef::TABLE => Some(project.read::<ModelDef>(key).ok()?.skeleton),
-            ModelPartDef::TABLE => Some(project.read::<ModelPartDef>(key).ok()?.skeleton),
-            _ => None,
-        }
-    });
-    of.filter(|of| *of != made_on)
-        .map(|_| "is made on another skeleton".to_owned())
 }
 
 fn runner_kind(owner: &str) -> RunnerKind {

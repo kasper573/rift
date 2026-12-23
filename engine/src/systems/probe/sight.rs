@@ -15,10 +15,9 @@ use crate::core::math::{Pos, PosSchema, Rect, RectSchema};
 use crate::core::time;
 use crate::core::units::{Meters, Percent, Radians, Seconds, Storey};
 use crate::systems::actor::held::{self, Held};
-use crate::systems::actor::skeleton::SkeletonId;
 use crate::systems::actor::stance::{HandIndex, StanceId};
 use crate::systems::actor::{
-    self, Action, Actor, ActorModel, Appearance, Hitbox, Motion, Playing, Pose,
+    self, Action, Actor, ActorModel, Appearance, BodyId, Hitbox, LookDef, Motion, Playing, Pose,
 };
 use crate::systems::area::PropId;
 use crate::systems::area::{self, AreaId, AreaObject, AreaTag, TimeOfDayName};
@@ -39,7 +38,7 @@ use crate::systems::item::{self, DroppedItem, ItemId, ItemStack, Reservation};
 use crate::systems::mail::{self, InboxSender, LetterId, LetterTexts};
 use crate::systems::market::{self, ShownMarket};
 use crate::systems::messages;
-use crate::systems::mount::{self, MountId, Riding, ShownMount};
+use crate::systems::mount::{self, Riding, ShownMount};
 use crate::systems::movement::Position;
 use crate::systems::movement::displace::Displacement;
 use crate::systems::npc::{Npc, NpcId};
@@ -146,7 +145,7 @@ pub struct ProbeBody {
     #[schemars(with = "u64")]
     pub id: Entity,
     pub name: String,
-    pub appearance: Appearance,
+    pub look: LookDef,
     pub flies: bool,
     pub player: bool,
     /// The number other players name its account by, when it is a player's character.
@@ -174,7 +173,7 @@ pub struct ProbeBody {
     /// Whether it stands still rather than walks.
     pub resting: bool,
     /// The mount it rides.
-    pub rides: Option<MountId>,
+    pub rides: Option<BodyId>,
     /// How many times it was put where it stands rather than walked there: a warp, a respawn.
     #[schemars(with = "u32")]
     pub jumps: Jumps,
@@ -193,7 +192,7 @@ pub struct ProbeBody {
     /// The marks its plate shows, most pressing first: the first drawn large over its name, the
     /// rest as pips after it.
     pub plate_marks: Vec<String>,
-    pub skeleton: SkeletonId,
+    pub body: BodyId,
     /// The stance its hands or a script put it in.
     pub stance: Option<StanceId>,
     /// The motion it was told to play, if any.
@@ -211,13 +210,11 @@ pub struct ProbeBody {
     pub casting: Option<ProbeCasting>,
 }
 
-/// A hand of a body, as its skeleton declares it.
+/// A hand of a body.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeHand {
-    /// What its skeleton calls it.
-    pub name: String,
     /// What the player calls it, as the equipment panel heads it.
-    pub label: String,
+    pub name: String,
 }
 
 /// An item a hand of a body holds.
@@ -573,8 +570,9 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
     let entity = world.get_entity(entity).ok()?;
     let actor = entity.get::<Actor>()?;
     let position = entity.get::<Position>()?;
-    let appearance = entity.get::<Appearance>()?.clone();
-    let built = ActorModel::get(world.resource::<Content>(), appearance.model);
+    let appearance = entity.get::<Appearance>()?;
+    let content = world.resource::<Content>();
+    let built = ActorModel::get(content, appearance.body);
     Some(ProbeBody {
         id: entity.id(),
         engaged: entity.get::<Engaged>().map(|engaged| engaged.0),
@@ -618,7 +616,7 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
             .get::<StatusBadges>()
             .map(|badges| super::told(world, &badges.0))
             .unwrap_or_default(),
-        skeleton: built.skeleton_id(),
+        body: appearance.body,
         stance: held::stance_of(world, entity.id()),
         motion: entity
             .get::<Playing>()
@@ -629,7 +627,6 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
             .iter()
             .map(|hand| ProbeHand {
                 name: hand.name.clone(),
-                label: hand.label().to_owned(),
             })
             .collect(),
         wearing: entity
@@ -655,7 +652,7 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
                 progress: time::share_done(now, cast.since, cast.until),
             })
         }),
-        appearance,
+        look: LookDef::of_appearance(content, appearance),
     })
 }
 

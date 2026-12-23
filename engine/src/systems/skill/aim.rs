@@ -17,7 +17,7 @@ use crate::core::time::{self};
 use crate::core::units::{MeterPos, Meters, Radians, Storey, StoreyPos};
 use crate::core::vfx::{ParamValue, VfxInstance, VfxParams, VfxPart, VfxSite};
 use crate::core::{gui, render};
-use crate::systems::actor::{self, Actor, Hitbox};
+use crate::systems::actor::{self, Actor, BodyId, Hitbox};
 use crate::systems::input::claims::{Claimant, ClickClaim, Cursor};
 use crate::systems::input::escape::{self, Dismissal};
 use crate::systems::input::map::{self, InputAction};
@@ -25,7 +25,7 @@ use crate::systems::interface::{CursorShape, InterfaceEffect, InterfaceSound};
 use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::mount::seat::MountRequest;
-use crate::systems::mount::{self, MountId, Travels};
+use crate::systems::mount::{self, Travels};
 use crate::systems::movement::RenderPosition;
 use crate::systems::movement::displace;
 use crate::systems::player::session;
@@ -549,7 +549,12 @@ const PROMPT_WIDTH: f32 = 380.0;
 /// Names what a spot is being picked for, and what a click and stepping out of the aim do.
 fn prompt(world: &mut World, gui: &egui::Context, me: Entity, aimed: Aimed) {
     let content = world.resource::<Content>().clone();
-    let floats = |mount: MountId| matches!(mount.get(&content).travels, Travels::Floating { .. });
+    let floats = |mount: BodyId| {
+        matches!(
+            mount::ridden(&content, mount).travels,
+            Travels::Floating { .. }
+        )
+    };
     let words = &messages::of(&content).skill;
     let (asks, click, leaves) = match aimed {
         Aimed::Landing => (words.pick_shore(), words.step_off(), words.stay_aboard()),
@@ -589,7 +594,7 @@ fn good_spot(world: &World, me: Entity, aimed: Aimed) -> Option<String> {
     match aimed {
         Aimed::Skill { skill, .. } if !mount::left_by(world, me, skill) => {
             let mount = mount::called_by(world, skill)?;
-            Some(words.mount_here(&mount.get(content).name))
+            Some(words.mount_here(&mount::ridden(content, mount).name))
         }
         Aimed::Skill { .. } | Aimed::Landing => Some(words.step_off_here().to_owned()),
     }

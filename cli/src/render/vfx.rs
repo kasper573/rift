@@ -633,26 +633,26 @@ fn stand(world: &mut World, content: &Content, slot: usize, tile: &Staged) -> Sh
     };
     match &tile.on {
         VfxCarrier::Body {
-            model,
+            body,
             held,
             dealer: None,
             ..
         } => {
-            let body = shown.body(world, content, model, held, placed);
+            let body = shown.body(world, content, body, held, placed);
             world
                 .entity_mut(body)
                 .insert(StandingVfx::playing(vec![tile.play.clone()]));
         }
         VfxCarrier::Body {
-            model,
+            body,
             held,
             dealer: Some(dealer),
             ..
         } => {
             let (from, to) = apart(at, dealer.away);
             let (stands, faces) = (facing(world, from, to), facing(world, to, from));
-            let dealer = shown.body(world, content, &dealer.model, &dealer.held, stands);
-            let body = shown.body(world, content, model, held, faces);
+            let dealer = shown.body(world, content, &dealer.body, &dealer.held, stands);
+            let body = shown.body(world, content, body, held, faces);
             shown.dealt = Some(Dealt {
                 instance: VfxInstance {
                     dealer: Some(dealer),
@@ -665,9 +665,9 @@ fn stand(world: &mut World, content: &Content, slot: usize, tile: &Staged) -> Sh
         VfxCarrier::Path { dealer, to, away } => {
             let (from, end) = apart(at, *away);
             let (stands, faces) = (facing(world, from, end), facing(world, end, from));
-            let dealer = shown.body(world, content, &dealer.model, &dealer.held, stands);
+            let dealer = shown.body(world, content, &dealer.body, &dealer.held, stands);
             let stop = match to {
-                Some(to) => PathStop::Actor(shown.body(world, content, &to.model, &to.held, faces)),
+                Some(to) => PathStop::Actor(shown.body(world, content, &to.body, &to.held, faces)),
                 None => PathStop::Point(end),
             };
             shown.dealt = Some(Dealt {
@@ -731,17 +731,17 @@ fn facing(world: &World, at: Pos<Meters>, toward: Pos<Meters>) -> Transform {
 }
 
 impl Shown {
-    /// Stands a body of `model` holding `held` at `placed`, as one of the tile's.
+    /// Stands the body at `path` holding `held` at `placed`, as one of the tile's.
     fn body(
         &mut self,
         world: &mut World,
         content: &Content,
-        model: &str,
+        path: &str,
         held: &[Option<String>],
         placed: Transform,
     ) -> Entity {
         let posed = Posed {
-            model,
+            body: path,
             held,
             clip: None,
             moment: None,

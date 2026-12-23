@@ -26,7 +26,7 @@ use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind, Stats};
 use engine::systems::{actor, held_ground, player};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, Game, HEIGHTS, Map, Sim, path, rig_clips, round_footprint};
+use testkit::{APEX, Game, HEIGHTS, Map, Sim, body_clips, path, round_footprint};
 
 const TAKES: f32 = 2.0;
 /// How wide a vein stands round its middle, where it takes room.
@@ -626,36 +626,29 @@ fn game(fields: Value) -> Game {
             "ran_out_sound": path("sound", "crumble"),
         })
     };
-    let held = |stance: &str| json!({ "stance": path("stance", stance) });
-    let tool = |work: &str| json!({ "category": work, "stance": path("stance", "swing") });
-    let mut clips = rig_clips();
+    let held = |stance: &str| json!({ "stance": path("stances", stance) });
+    let tool = |work: &str| json!({ "category": work, "stance": path("stances", "swing") });
+    let mut clips = body_clips();
     clips.extend(["mine", "hew", "pluck"].map(|swing| (swing, Seconds(SWING))));
-    let lands = |clip: &str| json!({ "clip": testkit::clip(clip), "cues": [{ "at": APEX.0, "apex": true }] });
+    let hit = json!({ "hit": APEX.0 });
     Game::new()
-        .skeleton_of(
-            BODY,
+        .body_of(
+            "hero",
             &clips,
-            json!({
-                "stances": [{
-                    "stance": path("stance", "swing"),
-                    "set": { "moves": { "mine": testkit::clip("mine"), "hew": testkit::clip("hew") } },
-                }],
-                "cues": [lands("attack"), lands("mine"), lands("hew"), lands("pluck")],
-            }),
+            json!({ "stances": { "swing": { "mine": "mine", "hew": "hew" } } }),
         )
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({ "pluck": testkit::clip("pluck") });
-        })
+        .plays("hero", json!({ "pluck": "pluck" }))
+        .marks("hero", json!({ "mine": hit, "hew": hit, "pluck": hit }))
         .area("meadow", &Map::open(20, 10), json!([]))
         .hero("meadow", 2.0, 5.0)
-        .stance("swing", 1, "main")
+        .stance("swing", "main_hand")
         .row("work", "mine", work("mine"))
         .row("work", "hew", work("hew"))
         .row("work", "pluck", work("pluck"))
         .asset("dig.png", testkit::png(1, 1))
         .tool("pickaxe", tool("mine"))
         .tool("hatchet", tool("hew"))
-        .stance("guard", 1, "off")
+        .stance("guard", "off_hand")
         .equipment("blade", held("swing"))
         .equipment("buckler", held("guard"))
         .resource("ore", 20)

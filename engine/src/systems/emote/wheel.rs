@@ -6,7 +6,7 @@ use bevy_egui::EguiPrimaryContextPass;
 use ui::egui;
 use ui::wheel::{self, WheelPick};
 
-use super::{EmoteDef, EmoteId, EmoteRequest};
+use super::{EmoteId, EmoteRequest, EmoteRow};
 use crate::core::content::Content;
 use crate::core::gui::{self, Band, GuiImage};
 use crate::core::render::window_point;
@@ -38,8 +38,8 @@ fn draw(world: &mut World) {
         return;
     }
     let content = world.resource::<Content>().clone();
-    let offered: Vec<(EmoteId, &EmoteDef)> = content
-        .ids::<EmoteDef>()
+    let offered: Vec<(EmoteId, &EmoteRow)> = content
+        .ids::<EmoteRow>()
         .map(|emote| (emote, emote.get(&content)))
         .filter(|(_, emote)| super::offered(world, me, emote))
         .collect();

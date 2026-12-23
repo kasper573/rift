@@ -25,9 +25,7 @@ use crate::core::content::{Content, ContentFile, ContentId, Loading, NamedConten
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, ValueType};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances};
 use crate::core::vfx::VfxSite;
-use crate::systems::actor::model::{self, ActorModel, ModelId};
-use crate::systems::actor::preset::LookSource;
-use crate::systems::actor::{appearance, look};
+use crate::systems::actor::{ActorModel, BodyId, LookDef, appearance, look};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::area::vfx::play_interface;
 use crate::systems::interface::InterfaceEffect;
@@ -64,7 +62,7 @@ pub struct ClassDef {
     pub flavour: String,
     /// The look a new character of the class starts in.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub look: LookSource,
+    pub look: LookDef,
     /// What a new character of the class has on when it is made: at most one item a slot or a
     /// hand, each with a look on the class's own body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -279,12 +277,12 @@ pub fn check_all(loading: &mut Loading) {
                 );
             }
         }
-        let model = def.look.resolve(&content).model;
+        let body = def.look.laid(&content).map(|look| look.body);
         check_worn(
             &content,
             "/starting_items",
             &def.starting_items,
-            model,
+            body,
             &mut check,
         );
         check_look(&content, def, &mut check);
@@ -392,37 +390,35 @@ pub fn min_level(part: &Expr) -> Option<u32> {
 
 /// The look is one a player may hold, so a new character starts in a look they could have picked.
 fn check_look(content: &Content, def: &ClassDef, check: &mut RowCheck) {
-    let held = def.look.resolve(content);
-    if ActorModel::loaded(content, held.model).is_none() {
+    def.look.check(content, "/look", check);
+    let body = def.look.laid(content).map(|look| look.body);
+    if body.is_none_or(|body| ActorModel::loaded(content, body).is_none()) {
         return;
     }
-    if let Some(own) = def.look.own() {
-        appearance::check(content, own, "/look", check);
-        model::check_meshed(content, &own.parts, "/look/parts", check);
-    }
-    if let Err(refusal) = look::check(content, held) {
+    if let Err(refusal) = look::check(content, &def.look.resolve(content)) {
         let option = refusal.option.map_or_else(
-            || "a part or colour no option offers".to_owned(),
+            || "clothes, a colour or a size no option offers".to_owned(),
             |key| format!("its {key} option"),
         );
         check.error(
             "/look",
             "not a player's look",
             option,
-            "a look of choices its skeleton's look options offer",
+            "a look made of what its body lets players choose",
         );
     }
 }
 
 /// Each of `items`, which `pointer` lists, is worn or held where no other is, and a worn one shows on
-/// the body of `model`, so whoever has them on is seen in all of it.
+/// `body`, so whoever has them on is seen in all of it.
 pub fn check_worn(
     content: &Content,
     pointer: &str,
     items: &[ItemId],
-    model: ModelId,
+    body: Option<BodyId>,
     check: &mut RowCheck,
 ) {
+    let body = body.filter(|&body| ActorModel::loaded(content, body).is_some());
     let mut slots = Vec::new();
     let (mut held, mut tools) = (0, 0);
     for (index, &item) in items.iter().enumerate() {
@@ -452,13 +448,9 @@ pub fn check_worn(
                     );
                 }
                 slots.push(slot);
-                if appearance::worn_parts(content, item, model).is_empty() {
-                    check.error(
-                        at,
-                        "no worn look",
-                        path,
-                        "an item with a look on the body's skeleton",
-                    );
+                if body.is_some_and(|body| appearance::worn_pieces(content, item, body).is_empty())
+                {
+                    check.error(at, "no worn look", path, "an item with a look for the body");
                 }
             }
         }

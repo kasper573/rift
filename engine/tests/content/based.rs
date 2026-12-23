@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use engine::core::content::{
-    FolderReader, Layer, LoadReport, MemoryFolder, content_path, fields_file,
+    FolderReader, Layer, LoadReport, MemoryFolder, SchemaMark, content_path, fields_file,
 };
 use engine::systems::combat::Attitude;
 use engine::systems::item::ItemDef;
@@ -23,14 +23,14 @@ fn wolves(follower: Value) -> Game {
     }
     game()
         .sword()
-        .equipment("club", json!({ "stance": path("stance", "sword") }))
-        .model("wolf", 1.0, json!([]))
+        .equipment("club", json!({ "stance": path("stances", "sword") }))
+        .body("wolf", 1.0)
         .row(
             "npc",
             "wolf",
             json!({
                 "name": "Wolf",
-                "appearance": { "model": path("model", "wolf") },
+                "look": { "body": path("body", "wolf") },
                 "stats": { "damage": 4.0, "armor": 7.0 },
                 "held": [path("item", "sword")],
                 "climbs": true,
@@ -129,7 +129,7 @@ fn a_base_is_another_thing_of_the_type_that_stands_alone() {
         ),
         (
             "a thing of another type",
-            based(&path("model", "wolf"), None),
+            based(&path("body", "wolf"), None),
             vec![(&dire, "missing file")],
         ),
         (
@@ -202,12 +202,12 @@ fn a_thing_based_on_another_or_made_to_stand_alone_stays_what_it_was() {
         .iter()
         .filter(|shape| shape.based)
         .collect();
-    assert_eq!(based.len(), 24);
+    assert_eq!(based.len(), 23);
     for shape in based {
         let table = shape.table.as_str();
         let kept = registry().shape_of(table).expect("a type of the game");
         let [one, other] = ["one", "other"].map(|name| content_path("", name, table, kept));
-        let names = names_in(&shape.own_shape());
+        let names = names_of_its_own(&shape.own_shape());
         for turn in 0..3 {
             let mut files = BTreeMap::from([
                 (fields_file(&one), said_of(table, &names, turn)),
@@ -252,12 +252,14 @@ fn a_thing_based_on_another_or_made_to_stand_alone_stays_what_it_was() {
     }
 }
 
-fn names_in(shape: &Value) -> Vec<String> {
+/// The fields of the type `shape` describes, but those that say how a base is taken: they go with it.
+fn names_of_its_own(shape: &Value) -> Vec<String> {
     let properties = shape.pointer("/properties").and_then(Value::as_object);
     properties
         .expect("a type of fields")
-        .keys()
-        .cloned()
+        .iter()
+        .filter(|(_, field)| !SchemaMark::OfBase.is_on(field))
+        .map(|(name, _)| name.clone())
         .collect()
 }
 

@@ -5,15 +5,14 @@ use engine::systems::actor::held::Held;
 use engine::systems::actor::playing::Playing;
 use engine::systems::actor::skeleton::GestureName;
 use engine::systems::actor::{self, Actor, Motion, Pose};
-use engine::systems::emote::{self, EmoteDef, EmoteRequest};
+use engine::systems::emote::{self, EmoteRequest, EmoteRow};
 use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, MoveSeq, position};
 use serde_json::{Value, json};
-use strum::VariantArray;
-use testkit::{BODY, Game, Map, Sim, clip, path, rig_clips};
+use testkit::{Game, Map, Sim, body_clips, path};
 
 #[test]
-fn a_script_sits_a_body_down_and_stands_it_up_through_the_clips_its_skeleton_names() {
+fn a_script_sits_a_body_down_and_stands_it_up_through_the_clips_it_names() {
     struct Case {
         case: &'static str,
         placed: &'static str,
@@ -23,21 +22,21 @@ fn a_script_sits_a_body_down_and_stands_it_up_through_the_clips_its_skeleton_nam
     }
     let cases = [
         Case {
-            case: "sitting down plays the sit-down clip, then the script goes on",
+            case: "sitting down plays the sit-down then the script goes on",
             placed: "idle",
             pose: "sit",
             shift: Some(Motion::Begin(Pose::Sit)),
             then: Pose::Sit,
         },
         Case {
-            case: "standing up plays the stand-up clip, then the script goes on",
+            case: "standing up plays the stand-up then the script goes on",
             placed: "sit",
             pose: "idle",
             shift: Some(Motion::End(Pose::Sit)),
             then: Pose::Idle,
         },
         Case {
-            case: "a pose the skeleton names no clip for taking is taken at once",
+            case: "a pose the body names no clip for taking is taken at once",
             placed: "idle",
             pose: "sleep",
             shift: None,
@@ -93,9 +92,9 @@ fn a_player_picks_an_emote_and_their_character_makes_the_gesture_or_holds_the_po
  {
     let content = game("idle", "idle")
         .asset("icons/emote.png", testkit::png(1, 1))
-        .row("emote", "wave", emote(json!({ "gesture": "wave" })))
-        .row("emote", "sit", emote(json!({ "pose": "sit" })))
-        .row("emote", "nap", emote(json!({ "pose": "sleep" })))
+        .row("emotes", "wave", emote("wave"))
+        .row("emotes", "sit", emote("sit"))
+        .row("emotes", "nap", emote("sleep"))
         .sfx("ui_refuse")
         .load();
     let mut sim = Sim::new(content);
@@ -112,7 +111,7 @@ fn a_player_picks_an_emote_and_their_character_makes_the_gesture_or_holds_the_po
     let player = sim.join(1);
     let conn = sim.conn(1);
     let ask = |sim: &mut Sim, emote: &str| {
-        let emote = sim.id::<EmoteDef>(emote);
+        let emote = sim.id::<EmoteRow>(emote);
         sim.send(conn, EmoteRequest { emote });
         sim.tick();
     };
@@ -189,22 +188,17 @@ fn a_player_picks_an_emote_and_their_character_makes_the_gesture_or_holds_the_po
     );
 }
 
-fn emote(does: Value) -> Value {
-    let mut emote = json!({ "name": "Emote", "icon": "icons/emote.png" });
-    emote
-        .as_object_mut()
-        .expect("an object")
-        .extend(does.as_object().expect("an object").clone());
-    emote
+fn emote(plays: &str) -> Value {
+    json!({ "name": "Emote", "icon": "icons/emote.png", "plays": plays })
 }
 
 /// How long sitting down and standing up take.
 const SHIFT: Millis = Millis(400.0);
 
 /// A room where a guard, placed in `placed`, takes `pose` as it wakes, waiting for it before it
-/// arms itself; every body's skeleton sits down and stands up through clips of their own.
+/// arms itself; every body sits down and stands up through clips of their own.
 fn game(placed: &str, pose: &str) -> Game {
-    let clips: Vec<(&str, Seconds)> = rig_clips()
+    let clips: Vec<(&str, Seconds)> = body_clips()
         .into_iter()
         .chain([
             ("sit_down", SHIFT.seconds()),
@@ -213,10 +207,8 @@ fn game(placed: &str, pose: &str) -> Game {
             ("wave", SHIFT.seconds()),
         ])
         .collect();
-    let base: serde_json::Map<String, Value> = actor::Action::VARIANTS
-        .iter()
-        .map(|action| (action.as_ref().to_owned(), json!(clip(action.as_ref()))))
-        .collect();
+    let sit = json!({ "clips": ["sit"], "begins": "sit_down", "ends": "stand_up" });
+    let sits = json!({ "sit": sit, "wave": "wave" });
     Game::new()
         .area(
             "room",
@@ -224,18 +216,10 @@ fn game(placed: &str, pose: &str) -> Game {
             json!([{ "type": "life", "who": [{ "what": "guard.npc.json" }], "at": { "x": 6.0, "y": 6.0 }, "pose": placed }]),
         )
         .hero("room", 2.0, 2.0)
-        .skeleton_of(
-            BODY,
+        .body_of(
+            "hero",
             &clips,
-            json!({
-                "base": {
-                    "clips": base,
-                    "poses": { "sit": clip("sit") },
-                    "begins": { "sit": clip("sit_down") },
-                    "ends": { "sit": clip("stand_up") },
-                    "gestures": { "wave": clip("wave") },
-                },
-            }),
+            json!({}),
         )
         .sword()
         .npc(
@@ -243,6 +227,11 @@ fn game(placed: &str, pose: &str) -> Game {
             30.0,
             json!([{ "type": "script", "script": path("script", "guard_start") }]),
         )
+        .body_of("guard", &clips, json!({}))
+        .plays("guard", sits.clone())
+        .plays("hero", sits)
+        .body("dozer", 2.0)
+        .plays("dozer", json!({ "sleep": "idle" }))
         .script(
             "guard_start",
             "npc",

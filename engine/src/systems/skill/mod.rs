@@ -21,7 +21,7 @@ use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
 use std::borrow::Borrow;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::ops::RangeInclusive;
 
 use bevy_app::App;
@@ -50,7 +50,8 @@ use crate::core::time::UnixMillis;
 use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterPos, Meters, Seconds};
 use crate::core::vfx::{SiteKind, VfxId, check_played};
-use crate::systems::actor::skeleton::{Declared, MoveName};
+use crate::systems::actor::model::Declared;
+use crate::systems::actor::skeleton::MoveName;
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::{self, AreaTag, ReachEnd};
 use crate::systems::class::{self, NodeKey, SkillPoints, SkillTree};
@@ -1295,16 +1296,6 @@ pub fn unknown(skill: SkillId, content: &Content) -> LineText {
         .unknown_skill(Mention::Skill(skill).span(content))
 }
 
-/// The moves `skills` are readied with over their cast times: made over and over until the cast
-/// ends, where any other move is made once and lands.
-pub fn cast_moves<'a>(skills: impl IntoIterator<Item = &'a SkillDef>) -> BTreeSet<MoveName> {
-    skills
-        .into_iter()
-        .filter_map(|skill| skill.cast_time.as_ref())
-        .map(|cast| cast.r#move.clone())
-        .collect()
-}
-
 pub fn rank_of(world: &World, actor: Entity, skill: SkillId) -> Rank {
     known(world, actor)
         .get(&skill)
@@ -1484,7 +1475,6 @@ fn used_rank(cx: &FlowCx) -> Rank {
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>();
-    let declared = content.built::<Declared>();
     for (id, def) in loading.rows::<SkillDef>(&content) {
         let mut check = RowCheck::default();
         if let Some(finish) = &def.finish {
@@ -1492,13 +1482,8 @@ pub fn check_all(loading: &mut Loading) {
             finish.check(&content, "/finish", worn, &mut check);
         }
         if let Some(cast) = &def.cast_time {
-            if !declared.moves.contains(&cast.r#move) {
-                check.error(
-                    "/cast_time/move",
-                    "undeclared move",
-                    cast.r#move.as_str(),
-                    "a move some skeleton's set declares",
-                );
+            if let Some(problem) = Declared::problem(&content, &(&cast.r#move).into()) {
+                check.problem("/cast_time/move", problem);
             }
             if let Some(vfx) = cast.effect {
                 let site = if id.targeting(&content).on_ground() {

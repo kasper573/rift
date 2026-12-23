@@ -13,7 +13,7 @@ use bevy::transform::TransformPlugin;
 use bevy::window::PrimaryWindow;
 use bevy::world_serialization::WorldSerializationPlugin;
 use engine::core::audio::playback::{Listener, PlaySfx, SfxDef, SfxId, SfxPlace};
-use engine::core::content::gltf::PLACEHOLDER_LIFT;
+use engine::core::content::gltf::{self, PLACEHOLDER_LIFT};
 use engine::core::geometry::Capsule;
 use engine::core::ground::{
     GroundHeight, GroundSize, Heightfield, LiquidSurface, Relief, SAMPLES_PER_METER,
@@ -36,28 +36,30 @@ use engine::core::time::UnixMillis;
 use engine::core::units::{
     Degrees, MeterPos, Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey,
 };
+use engine::core::vfx::standing::StandingVfx;
+use engine::core::vfx::{VfxDef, VfxId};
 use engine::systems::actor::Hitbox;
 use engine::systems::actor::held::{HandsAtWork, Held, ToolInHand};
 use engine::systems::actor::render::{self, Puppet, RenderActor};
 use engine::systems::actor::skeleton::GestureName;
 use engine::systems::actor::stance::HandIndex;
 use engine::systems::actor::{
-    Action, Actor, Aloft, Appearance, Hurt, ModelDef, Motion, Playing, Pose,
+    Action, Actor, Aloft, Appearance, BodyDef, Hurt, Motion, Playing, Pose,
 };
 use engine::systems::area::scenery::ShowsProp;
 use engine::systems::area::{self, AreaDef, AreaTag};
 use engine::systems::area::{PropDef, PropId};
 use engine::systems::identity::{self, GlobalId, Names};
 use engine::systems::item::{Grip, ItemDef};
+use engine::systems::mount::Riding;
 use engine::systems::mount::render::{MountRenderPlugin, gear_places};
-use engine::systems::mount::{MountDef, Riding};
 use engine::systems::movement::{Position, RenderPosition};
 use engine::systems::player::session::MyCharacter;
 use engine::systems::screen::ClientScreen;
 use engine::systems::view::CameraFollowPlugin;
 use engine::systems::visibility::Concealed;
 use serde_json::json;
-use testkit::{APEX, BODY, CLIP, Game, HEIGHTS, Map, RUN_PACE, WALK_PACE, path, png};
+use testkit::{APEX, CLIP, Game, HEIGHTS, Map, RUN_PACE, WALK_PACE, path, png};
 
 const SIZE: GroundSize = GroundSize {
     width: 32,
@@ -783,28 +785,19 @@ fn a_model_fronts_the_way_its_actor_faces() {
 }
 
 #[test]
-fn a_body_wears_the_paint_its_material_bakes_from_the_games_images() {
+fn a_body_wears_the_paint_its_clothes_bake_from_the_games_images() {
     const CLOTH: [u8; 3] = [200, 30, 40];
     let game = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
         .hero("field", 2.0, 2.0)
-        .edit("skeleton", BODY, |body| {
-            body["tints"] = json!([{ "name": "cloth", "colour": CLOTH }])
+        .clothes("hero", "torso", &["shirt"])
+        .edit("body", "hero", |body| {
+            body["wears"] = json!(["shirt"]);
+            body["texture"] = json!("clothes/base.png");
+            body["paints"] = json!({ "cloth": { "colour": CLOTH, "mask": "clothes/mask.png" } });
         })
-        .row(
-            "body_material",
-            "cloth",
-            json!({
-                "skeleton": path("skeleton", BODY),
-                "base": "materials/base.png",
-                "masks": [{ "image": "materials/mask.png", "inverted": true, "r": "cloth" }],
-            }),
-        )
-        .asset("materials/base.png", png(4, 4))
-        .asset("materials/mask.png", png(4, 4))
-        .edit("model_part", "hero", |part| {
-            part["material"] = json!(path("body_material", "cloth"))
-        });
+        .asset("clothes/base.png", png(4, 4))
+        .asset("clothes/mask.png", testkit::plain_png(4, 4, [255; 4]));
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, content) = viewer(game, folder.path());
     app.insert_resource(testkit::look());
@@ -838,12 +831,8 @@ fn a_held_prop_hangs_from_its_hand_and_leaves_with_it() {
         .area("field", &Map::open(5, 5), json!([]))
         .hero("field", 2.0, 2.0)
         .sword()
-        .row(
-            "stance",
-            "bow",
-            json!({ "name": "bow", "hands": 2, "hand": "main", "prop": "last" }),
-        )
-        .equipment("bow", json!({ "stance": path("stance", "bow") }));
+        .stance("bow", "both_hands_off")
+        .equipment("bow", json!({ "stance": path("stances", "bow") }));
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, content) = viewer(game, folder.path());
     let sword = testkit::Declared::declared::<ItemDef>(&content, "sword").expect("a sword");
@@ -909,7 +898,7 @@ fn a_rider_lays_what_they_hold_on_their_mount_and_keeps_the_tool_they_work_with_
     });
     let sword = testkit::Declared::declared::<ItemDef>(&content, "sword").expect("a sword");
     let rod = testkit::Declared::declared::<PropDef>(&content, "rod").expect("a rod");
-    let boat = testkit::Declared::declared::<MountDef>(&content, "boat").expect("a boat");
+    let boat = testkit::Declared::declared::<BodyDef>(&content, "boat").expect("a boat");
     let rider = spawn_hero(&mut app, &content, Action::Idle);
     app.world_mut().entity_mut(rider).insert((
         Riding { mount: boat },
@@ -986,6 +975,83 @@ fn a_rider_lays_what_they_hold_on_their_mount_and_keeps_the_tool_they_work_with_
     );
 }
 
+#[test]
+fn a_mount_carries_its_riders_things_in_every_hand_it_has_in_those_named_or_in_none() {
+    let cases = [
+        (
+            "a mount naming no hands",
+            None,
+            vec!["hand.l", "hand.r"],
+            vec![],
+        ),
+        (
+            "naming one, which takes what the rider's first hand holds",
+            Some(json!(["left"])),
+            vec!["hand.l"],
+            vec!["hand.l"],
+        ),
+        (
+            "naming none",
+            Some(json!([])),
+            vec![],
+            vec!["hand.l", "hand.r"],
+        ),
+    ];
+    for (case, gear, on_the_mount, in_hand) in cases {
+        let game = boat_game().edit("body", "boat", |boat| match gear {
+            Some(gear) => boat["ridden"]["gear"] = gear,
+            None => {
+                let ridden = boat["ridden"].as_object_mut().expect("ridden");
+                ridden.remove("gear");
+            }
+        });
+        let folder = tempfile::tempdir().expect("a scratch folder");
+        let (mut app, content) = viewer_with(game, folder.path(), |app| {
+            app.add_plugins((StatesPlugin, MountRenderPlugin))
+                .insert_state(ClientScreen::Area);
+        });
+        let sword = testkit::Declared::declared::<ItemDef>(&content, "sword").expect("a sword");
+        let boat = testkit::Declared::declared::<BodyDef>(&content, "boat").expect("a boat");
+        let rider = spawn_hero(&mut app, &content, Action::Idle);
+        app.world_mut().entity_mut(rider).insert((
+            Riding { mount: boat },
+            Held {
+                hands: BTreeMap::from([(HandIndex::MAIN, sword), (HandIndex::OFF, sword)]),
+            },
+        ));
+        let mut steed = None;
+        testkit::until(&mut app, |app| {
+            app.world_mut()
+                .run_system_cached(render::dress)
+                .expect("dressed");
+            let mut bodies = app
+                .world_mut()
+                .query_filtered::<Entity, (With<Appearance>, With<Puppet>)>();
+            steed = bodies.iter(app.world()).find(|body| *body != rider);
+            steed.is_some_and(|steed| joint_of(app, steed, "hand.l").is_some())
+                && joint_of(app, rider, "hand.r").is_some()
+        });
+        let steed = steed.expect("the boat stands under its rider");
+        app.world_mut()
+            .run_system_cached(render::hang)
+            .expect("hung");
+        let world = app.world_mut();
+        let mut hung: Vec<Entity> = world
+            .query_filtered::<&ChildOf, With<HeldPiece>>()
+            .iter(world)
+            .map(ChildOf::parent)
+            .collect();
+        let mut wanted: Vec<Entity> = [(steed, on_the_mount), (rider, in_hand)]
+            .into_iter()
+            .flat_map(|(body, hands)| hands.into_iter().map(move |hand| (body, hand)))
+            .map(|(body, hand)| joint_of(&mut app, body, hand).expect("a hand"))
+            .collect();
+        hung.sort();
+        wanted.sort();
+        assert_eq!(hung, wanted, "{case}");
+    }
+}
+
 /// The frame a rider mounts, their mount stands under them drawn whole, and they sit on its seat
 /// as it is posed that frame; the frame they step off, it is gone.
 #[test]
@@ -1001,8 +1067,7 @@ fn a_rider_mounts_onto_a_mount_drawn_whole_in_its_seat_and_leaves_it_at_once() {
                     .in_set(WorldViewSystems),
             );
     });
-    let boat = testkit::Declared::declared::<MountDef>(&content, "boat").expect("a boat");
-    let look = boat.get(&content).look;
+    let boat = testkit::Declared::declared::<BodyDef>(&content, "boat").expect("a boat");
     let rider = spawn_hero(&mut app, &content, Action::Idle);
     for _ in 0..LOADING_FRAMES {
         app.update();
@@ -1010,7 +1075,7 @@ fn a_rider_mounts_onto_a_mount_drawn_whole_in_its_seat_and_leaves_it_at_once() {
         let ready = world
             .query::<(&Appearance, &Body)>()
             .iter(world)
-            .any(|(shown, body)| shown.model == look && body.drawn());
+            .any(|(shown, body)| shown.body == boat && body.drawn());
         if ready && joint_of(&mut app, rider, "hand.r").is_some() {
             break;
         }
@@ -1049,7 +1114,7 @@ fn a_rider_mounts_onto_a_mount_drawn_whole_in_its_seat_and_leaves_it_at_once() {
 }
 
 #[test]
-fn a_body_moves_by_the_clip_its_skeleton_plays_for_what_it_does() {
+fn a_body_moves_by_the_clip_it_plays_for_what_it_does() {
     let game = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
         .hero("field", 2.0, 2.0);
@@ -1076,7 +1141,7 @@ fn a_body_moves_by_the_clip_its_skeleton_plays_for_what_it_does() {
     assert_eq!(
         shown.map(|y| (y * 1000.0).round() / 1000.0),
         Some(held),
-        "the body stands where its idle clip, cut from the skeleton's library, holds it"
+        "the body stands where its idle clip, cut from its model, holds it"
     );
 }
 
@@ -1089,27 +1154,15 @@ fn a_body_holding_an_item_closes_its_hand_as_the_clasp_poses_it_and_carries_it_a
         .area("field", &Map::open(5, 5), json!([]))
         .hero("field", 2.0, 2.0)
         .sword()
-        .stance("wand", 1, "main")
-        .equipment("wand", json!({ "stance": path("stance", "wand") }))
-        .edit("skeleton", BODY, |skeleton| {
-            skeleton["hands"][0]["clasp"] =
-                json!({ "clip": testkit::clip("clasp"), "fingers": ["finger.r"] });
-            skeleton["layers"] = json!([{
-                "type": "carry",
-                "from": "hand.l",
-                "clip": testkit::clip("carry"),
-                "stance": path("stance", "sword"),
-                "ease": 0.05,
-            }]);
+        .stance("wand", "main_hand")
+        .equipment("wand", json!({ "stance": path("stances", "wand") }))
+        .edit("body", "hero", |hero| {
+            hero["hands"][0]["clasp"] = json!({ "as": "clasp", "fingers": ["finger.r"] });
+            hero["carries"] = json!([{ "in": "sword", "from": "hand.l", "as": "carry" }]);
+            hero["eases"] = json!({ "carry": 0.05 });
         })
-        .asset(
-            &testkit::clip("clasp"),
-            testkit::pose_glb(&testkit::rig(), "clasp", &[("finger.r", closed)]),
-        )
-        .asset(
-            &testkit::clip("carry"),
-            testkit::pose_glb(&testkit::rig(), "carry", &[("hand.l", raised)]),
-        );
+        .pose("hero", "clasp", &[("finger.r", closed)])
+        .pose("hero", "carry", &[("hand.l", raised)]);
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, content) = viewer(game, folder.path());
     let sword = testkit::Declared::declared::<ItemDef>(&content, "sword").expect("a sword");
@@ -1184,7 +1237,7 @@ fn a_prop_strapped_to_the_arm_turns_with_the_arm_and_the_hand_holding_it_as_its_
     let cases = [
         (
             "a hand without a strap",
-            json!({ "name": "right", "joint": "hand.r" }),
+            json!({ "name": "right", "at": { "joint": "hand.r" } }),
             None,
             vec![("hand.r", bent)],
         ),
@@ -1192,28 +1245,28 @@ fn a_prop_strapped_to_the_arm_turns_with_the_arm_and_the_hand_holding_it_as_its_
             "a hand right under its arm",
             json!({
                 "name": "right",
-                "joint": "hand.r",
-                "strap": { "arm": "body", "clip": testkit::clip("strap") },
+                "at": { "joint": "hand.r" },
+                "strap": { "as": "strap" },
             }),
             None,
             vec![("hand.r", strapped)],
         ),
         (
-            "a hand two joints under its arm",
+            "a hand on a finger, whose arm is the hand the finger hangs from",
             json!({
                 "name": "right",
-                "joint": "finger.r",
-                "strap": { "arm": "body", "clip": testkit::clip("strap") },
+                "at": { "joint": "finger.r" },
+                "strap": { "as": "strap" },
             }),
             None,
-            vec![("hand.r", strapped), ("finger.r", strapped)],
+            vec![("hand.r", bent), ("finger.r", strapped)],
         ),
         (
             "a hand its stance carries as well",
             json!({
                 "name": "right",
-                "joint": "hand.r",
-                "strap": { "arm": "body", "clip": testkit::clip("strap") },
+                "at": { "joint": "hand.r" },
+                "strap": { "as": "strap" },
             }),
             Some(raised),
             vec![("hand.r", strapped)],
@@ -1236,36 +1289,23 @@ fn a_prop_strapped_to_the_arm_turns_with_the_arm_and_the_hand_holding_it_as_its_
             .sword()
             .equipment(
                 "shield",
-                json!({ "stance": path("stance", "sword"), "grip": { "hold": "strapped" } }),
+                json!({ "stance": path("stances", "sword"), "grip": { "hold": { "strapped": {} } } }),
             )
-            .edit("skeleton", BODY, move |skeleton| {
-                skeleton["hands"][0] = hand;
+            .edit("body", "hero", move |hero| {
+                hero["hands"][0] = hand;
                 if carried.is_some() {
-                    skeleton["layers"] = json!([{
-                        "type": "carry",
-                        "from": "hand.r",
-                        "clip": testkit::clip("carry"),
-                        "stance": path("stance", "sword"),
-                        "ease": 0.05,
-                    }]);
+                    hero["carries"] = json!([{ "in": "sword", "from": "hand.r", "as": "carry" }]);
+                    hero["eases"] = json!({ "carry": 0.05 });
                 }
             })
-            .asset(
-                &testkit::clip("idle"),
-                testkit::pose_glb(&rig, "idle", &[("hand.r", bent), ("finger.r", bent)]),
+            .plays("hero", json!({ "idle": "bent" }))
+            .pose("hero", "bent", &[("hand.r", bent), ("finger.r", bent)])
+            .pose(
+                "hero",
+                "strap",
+                &[("hand.r", strapped), ("finger.r", strapped)],
             )
-            .asset(
-                &testkit::clip("strap"),
-                testkit::pose_glb(
-                    &rig,
-                    "strap",
-                    &[("hand.r", strapped), ("finger.r", strapped)],
-                ),
-            )
-            .asset(
-                &testkit::clip("carry"),
-                testkit::pose_glb(&rig, "carry", &[("hand.r", raised)]),
-            );
+            .pose("hero", "carry", &[("hand.r", raised)]);
         let folder = tempfile::tempdir().expect("a scratch folder");
         let (mut app, content) = viewer(game, folder.path());
         let sword = testkit::Declared::declared::<ItemDef>(&content, "sword").expect("a sword");
@@ -1316,8 +1356,108 @@ fn a_prop_strapped_to_the_arm_turns_with_the_arm_and_the_hand_holding_it_as_its_
     }
 }
 
+#[test]
+fn a_body_always_shows_the_effects_its_file_gives_it() {
+    let game = Game::new()
+        .area("field", &Map::open(5, 5), json!([]))
+        .hero("field", 2.0, 2.0)
+        .vfx("embers")
+        .edit("body", "hero", |hero| {
+            hero["effects"] = json!([{ "effect": path("effect", "embers") }])
+        });
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, content) = viewer(game, folder.path());
+    let body = spawn_hero(&mut app, &content, Action::Idle);
+    app.world_mut()
+        .run_system_cached(render::dress)
+        .expect("dressed");
+    let embers = testkit::Declared::declared::<VfxDef>(&content, "embers").expect("embers");
+    let playing = app.world().get::<StandingVfx>(body);
+    let playing: Vec<VfxId> = playing
+        .into_iter()
+        .flat_map(|standing| standing.plays.iter().map(|play| play.effect))
+        .collect();
+    assert_eq!(playing, [embers]);
+}
+
+#[test]
+fn a_hand_that_carries_something_steady_is_kept_off_the_chest_whether_the_thing_hangs_or_not() {
+    let mut tree = testkit::rig();
+    for (name, above, at) in [
+        ("arm.r", "body", [-0.3, 0.4, 0.0]),
+        ("forearm.r", "arm.r", [0.0, -0.3, 0.0]),
+        ("fist.r", "forearm.r", [0.0, -0.3, 0.0]),
+    ] {
+        let parent = tree.named(above);
+        let mut joint = tree.nodes[0].clone();
+        joint.name = name.to_owned();
+        joint.parent = parent;
+        joint.rest.translation = Vec3::from(at);
+        tree.nodes.push(joint);
+    }
+    let spring = json!({ "at": [0.2, 0.1, 0.3], "hz": 4.0, "damping": 1.0 });
+    let game = Game::new()
+        .area("field", &Map::open(5, 5), json!([]))
+        .hero("field", 2.0, 2.0)
+        .sword()
+        .equipment(
+            "torch",
+            json!({ "stance": path("stances", "sword"), "grip": { "hold": { "steady": spring } } }),
+        )
+        .equipment(
+            "lantern",
+            json!({ "stance": path("stances", "sword"), "grip": { "hold": { "hangs": spring } } }),
+        )
+        .edit("body", "hero", |hero| {
+            hero["chest"] = json!("body");
+            hero["hands"] = json!([{ "name": "right", "at": { "joint": "fist.r" } }]);
+        })
+        .part(
+            "body",
+            "hero",
+            ".glb",
+            gltf::sign(&testkit::skin_glb(&tree, &testkit::body_clips())).expect("a model"),
+        );
+    let folder = tempfile::tempdir().expect("a scratch folder");
+    let (mut app, content) = viewer(game, folder.path());
+    let body = spawn_hero(&mut app, &content, Action::Idle);
+    app.world_mut()
+        .run_system_cached(render::dress)
+        .expect("dressed");
+    testkit::until(&mut app, |app| joint(app, "fist.r").is_some());
+    let chest = joint(&mut app, "body").expect("the rig stands");
+    let fist = joint(&mut app, "fist.r").expect("the rig stands");
+    for (item, rests) in [
+        ("sword", Vec3::new(-0.3, -0.2, 0.0)),
+        ("torch", Vec3::new(-0.2, 0.1, 0.3)),
+        ("lantern", Vec3::new(-0.2, 0.1, 0.3)),
+        ("sword", Vec3::new(-0.3, -0.2, 0.0)),
+    ] {
+        let held = testkit::Declared::declared::<ItemDef>(&content, item).expect("an item");
+        app.world_mut().entity_mut(body).insert(Held {
+            hands: BTreeMap::from([(HandIndex::MAIN, held)]),
+        });
+        app.world_mut()
+            .run_system_cached(render::hang)
+            .expect("hung");
+        let mut stands = Vec3::NAN;
+        testkit::until(&mut app, |app| {
+            app.world_mut()
+                .run_system_cached(render::pose)
+                .expect("posed");
+            let placed = placed_under(app.world(), fist, chest).expect("a joint under it");
+            stands = placed.w_axis.truncate();
+            stands.abs_diff_eq(rests, 1.0e-2)
+        });
+        assert!(
+            stands.abs_diff_eq(rests, 1.0e-2),
+            "the hand holding a {item} rests at {rests} off the chest, not {stands}"
+        );
+    }
+}
+
 /// A client's world drawing `game`, written to `folder`: its bodies stand their rigs and skins,
-/// and play their skeletons' clips and layers.
+/// and play their clips and layers.
 fn viewer(game: Game, folder: &std::path::Path) -> (App, engine::core::content::Content) {
     viewer_with(game, folder, |_| {})
 }
@@ -1362,13 +1502,11 @@ const LOADING_FRAMES: usize = 600;
 /// A field with a hero, a sword and a rod, and a boat ridden from the joint of its body, the
 /// rider sitting, that lays its rider's gear in its left hand.
 fn boat_game() -> Game {
-    let mut clips = testkit::rig_clips();
+    let mut clips = testkit::body_clips();
     clips.push(("sit", Seconds(0.4)));
     Game::new()
-        .skeleton_of(BODY, &clips, json!({}))
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({ "sit": testkit::clip("sit") });
-        })
+        .body_of("hero", &clips, json!({}))
+        .plays("hero", json!({ "perch": "sit" }))
         .area("field", &Map::open(5, 5), json!([]))
         .hero("field", 2.0, 2.0)
         .sword()
@@ -1379,7 +1517,7 @@ fn boat_game() -> Game {
             "work",
             "line",
             json!({
-                "move": "sit",
+                "move": "perch",
                 "cursor": { "picture": "cast.png" },
                 "lands_sound": path("sound", "reel"),
                 "ran_out_sound": path("sound", "reel"),
@@ -1387,19 +1525,18 @@ fn boat_game() -> Game {
         )
         .tool(
             "fishing_rod",
-            json!({ "category": "line", "stance": path("stance", "sword") }),
+            json!({ "category": "line", "stance": path("stances", "sword") }),
         )
-        .model("boat", 1.0, json!([]))
-        .row(
-            "mount",
+        .body("boat", 1.0)
+        .ridden(
             "boat",
             json!({
                 "name": "Boat",
-                "look": path("model", "boat"),
-                "travels": { "type": "riding" },
+                "seat": { "joint": "body" },
+                "rides": "perch",
+                "travels": "riding",
                 "reach": 3.0,
-                "rider": { "joint": "body", "rides": "sit", "may": ["gather", "items"] },
-                "barred": "refuse",
+                "may": ["gather", "items"],
                 "gear": ["left"],
             }),
         )
@@ -1407,7 +1544,7 @@ fn boat_game() -> Game {
 
 /// The declared hero, standing at the middle of the field doing `action`.
 fn spawn_hero(app: &mut App, content: &engine::core::content::Content, action: Action) -> Entity {
-    let hero = testkit::Declared::declared::<ModelDef>(content, "hero").expect("a hero");
+    let hero = testkit::Declared::declared::<BodyDef>(content, "hero").expect("a hero");
     app.world_mut()
         .spawn((
             Actor {
@@ -1443,20 +1580,14 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liq
         .sfx("whoosh")
         .sfx("thud")
         .sfx("crash")
-        .skeleton_of(
-            BODY,
-            &testkit::rig_clips(),
-            json!({ "cues": [
-                { "clip": testkit::clip("walk"), "cues": [{ "at": 100.0, "step": true }] },
-                {
-                    "clip": testkit::clip("attack"),
-                    "cues": [{ "at": APEX.0, "apex": true, "sound": path("sound", "whoosh") }],
-                },
-                {
-                    "clip": testkit::clip("death"),
-                    "cues": [{ "at": 0.0, "sound": path("sound", "crash") }],
-                },
-            ] }),
+        .body_of(
+            "hero",
+            &testkit::body_clips(),
+            json!({ "marks": {
+                "walk": { "steps": [100.0], "pace": WALK_PACE.0.0 },
+                "attack": { "hit": APEX.0, "sounds": [{ "sound": path("sound", "whoosh") }] },
+                "death": { "sounds": [{ "sound": path("sound", "crash") }] },
+            } }),
         )
         .hero("field", 2.0, 2.0);
     let content = game.load();
@@ -1469,7 +1600,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liq
         .init_resource::<RenderOrigin>()
         .add_message::<PlaySfx>()
         .insert_resource(content.clone());
-    let hero = testkit::Declared::declared::<ModelDef>(&content, "hero").expect("a hero");
+    let hero = testkit::Declared::declared::<BodyDef>(&content, "hero").expect("a hero");
     let field = testkit::Declared::declared::<AreaDef>(&content, "field").expect("a field");
     let walker = Pos::new(1.5, 1.5);
     let hurrier = Pos::new(1.5, 3.5);
@@ -1608,61 +1739,48 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liq
 }
 
 /// A hero whose idle is `idle`, a cell of the clips hum, tap and slide, each sounding the sound it
-/// is named after as it plays through, on a skeleton with `fields` over the usual.
-fn idler(idle: serde_json::Value, cued: bool, mut fields: serde_json::Value) -> Game {
+/// is named after as it plays through, a body with `fields` over the usual.
+fn idler(idle: serde_json::Value, marked: bool, fields: serde_json::Value) -> Game {
     const SOUNDS: [&str; 3] = ["hum", "tap", "slide"];
-    let clips: Vec<(&str, Seconds)> = testkit::rig_clips()
+    let clips: Vec<(&str, Seconds)> = testkit::body_clips()
         .into_iter()
         .chain(SOUNDS.map(|sound| (sound, CLIP.seconds())))
         .collect();
-    let mut base: serde_json::Map<String, serde_json::Value> =
-        <Action as strum::VariantArray>::VARIANTS
-            .iter()
-            .map(|action| {
-                (
-                    action.as_ref().to_owned(),
-                    json!(testkit::clip(action.as_ref())),
-                )
-            })
-            .collect();
-    base.insert("idle".to_owned(), idle);
-    let cue = |sound: &str| json!({ "clip": testkit::clip(sound), "cues": [{ "at": 100.0, "sound": path("sound", sound) }] });
-    let cues: Vec<serde_json::Value> = iter::once(attacked())
-        .chain(SOUNDS.iter().filter(|_| cued).map(|sound| cue(sound)))
-        .collect();
-    fields["base"] = json!({ "clips": base });
-    fields["cues"] = json!(cues);
+    let mark = |sound: &str| {
+        let sounds = json!([{ "at": 100.0, "sound": path("sound", sound) }]);
+        (sound.to_owned(), json!({ "sounds": sounds }))
+    };
+    let marks: serde_json::Map<String, serde_json::Value> =
+        (SOUNDS.iter().filter(|_| marked).map(|sound| mark(sound))).collect();
     SOUNDS
         .iter()
         .fold(Game::new(), |game, sound| game.sfx(sound))
         .area("field", &Map::open(5, 5), json!([]))
-        .skeleton_of(BODY, &clips, fields)
+        .body_of("hero", &clips, fields)
+        .plays("hero", json!({ "idle": idle }))
+        .marks("hero", marks.into())
         .hero("field", 2.0, 2.0)
 }
 
 #[test]
 fn a_looping_cells_clips_take_turns_each_for_its_plays_by_way_of_the_transition_between_them() {
-    let (hum, tap, slide) = (
-        testkit::clip("hum"),
-        testkit::clip("tap"),
-        testkit::clip("slide"),
-    );
+    let (hum, tap, slide) = ("hum", "tap", "slide");
     let cases = [
         (
-            json!({ "clips": [hum, tap], "order": "in_turn" }),
+            json!({ "clips": [hum, tap], "in_turn": true }),
             vec!["hum", "tap"],
             "a turn a loop",
         ),
         (
-            json!({ "clips": [hum, tap], "order": "in_turn", "plays": { "min": 2, "max": 2 } }),
+            json!({ "clips": [hum, tap], "in_turn": true, "times": [2, 2] }),
             vec!["hum", "hum", "tap", "tap"],
             "each clip plays through twice on its turn",
         ),
         (
             json!({
                 "clips": [hum, tap],
-                "order": "in_turn",
-                "transitions": [{ "from": hum, "to": tap, "clip": slide }],
+                "in_turn": true,
+                "joins": [{ "from": hum, "to": tap, "clip": slide }],
             }),
             vec!["hum", "slide", "tap"],
             "the transition plays once between the two clips it joins, and nothing between two it doesn't",
@@ -1679,7 +1797,7 @@ fn a_looping_cells_clips_take_turns_each_for_its_plays_by_way_of_the_transition_
             .init_resource::<RenderOrigin>()
             .add_message::<PlaySfx>()
             .insert_resource(content.clone());
-        let hero = testkit::Declared::declared::<ModelDef>(&content, "hero").expect("a hero");
+        let hero = testkit::Declared::declared::<BodyDef>(&content, "hero").expect("a hero");
         let field = testkit::Declared::declared::<AreaDef>(&content, "field").expect("a field");
         app.world_mut().spawn((
             Actor {
@@ -1728,10 +1846,10 @@ fn a_looping_cells_clips_take_turns_each_for_its_plays_by_way_of_the_transition_
 }
 
 #[test]
-fn bodies_begin_a_loop_in_step_or_each_anywhere_in_it_as_their_skeleton_has_them() {
-    let idle = json!({ "clips": [testkit::clip("hum"), testkit::clip("tap")], "order": "in_turn" });
-    for (loop_start, in_step) in [("at_start", true), ("anywhere", false)] {
-        let game = idler(idle.clone(), false, json!({ "loop_start": loop_start }));
+fn bodies_begin_a_loop_in_step_or_each_anywhere_in_it_as_their_file_has_them() {
+    let idle = json!({ "clips": ["hum", "tap"], "in_turn": true });
+    for in_step in [true, false] {
+        let game = idler(idle.clone(), false, json!({ "in_step": in_step }));
         let folder = tempfile::tempdir().expect("a scratch folder");
         let (mut app, content) = viewer(game, folder.path());
         app.insert_resource(TimeUpdateStrategy::ManualDuration(Duration::from_millis(
@@ -1766,7 +1884,7 @@ fn bodies_begin_a_loop_in_step_or_each_anywhere_in_it_as_their_skeleton_has_them
         assert_eq!(
             apart,
             !in_step,
-            "bodies that begin {loop_start} take their turns {}",
+            "bodies in step or not take their turns {}",
             if in_step { "together" } else { "apart" }
         );
     }
@@ -1774,54 +1892,24 @@ fn bodies_begin_a_loop_in_step_or_each_anywhere_in_it_as_their_skeleton_has_them
 
 #[test]
 fn a_standing_body_flinches_once_at_each_new_blow() {
-    let clips: Vec<(&str, engine::core::units::Seconds)> = testkit::rig_clips()
+    let clips: Vec<(&str, engine::core::units::Seconds)> = testkit::body_clips()
         .into_iter()
         .chain([("flinch", CLIP.seconds())])
         .collect();
-    let mut base: serde_json::Map<String, serde_json::Value> =
-        <Action as strum::VariantArray>::VARIANTS
-            .iter()
-            .filter(|action| **action != Action::Hurt)
-            .map(|action| {
-                (
-                    action.as_ref().to_owned(),
-                    json!(testkit::clip(action.as_ref())),
-                )
-            })
-            .collect();
-    base.insert("hurt".to_owned(), json!(testkit::clip("flinch")));
-    let stoic_base: serde_json::Map<String, serde_json::Value> =
-        <Action as strum::VariantArray>::VARIANTS
-            .iter()
-            .filter(|action| **action != Action::Hurt)
-            .map(|action| {
-                let clip = testkit::clip_on("stoic", action.as_ref());
-                (action.as_ref().to_owned(), json!(clip))
-            })
-            .collect();
     let game = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
         .sfx("ow")
-        .skeleton_of(
-            BODY,
-            &clips,
-            json!({
-                "base": { "clips": base },
-                "cues": [
-                    attacked(),
-                    {
-                        "clip": testkit::clip("flinch"),
-                        "cues": [{ "at": 50.0, "sound": path("sound", "ow") }],
-                    },
-                ],
-            }),
+        .body_of("hero", &clips, json!({}))
+        .plays("hero", json!({ "hurt": "flinch" }))
+        .marks(
+            "hero",
+            json!({ "flinch": { "sounds": [{ "at": 50.0, "sound": path("sound", "ow") }] } }),
         )
-        .skeleton_of(
-            "stoic",
-            &testkit::rig_clips(),
-            json!({ "base": { "clips": stoic_base } }),
-        )
-        .model_on("stoic", "stoic", 1.8, json!([]))
+        .body("stoic", 1.8)
+        .edit("body", "stoic", |stoic| {
+            let plays = stoic["plays"].as_object_mut().expect("plays");
+            plays.remove("hurt");
+        })
         .hero("field", 2.0, 2.0);
     let content = game.load();
     let mut app = App::new();
@@ -1833,8 +1921,8 @@ fn a_standing_body_flinches_once_at_each_new_blow() {
         .init_resource::<RenderOrigin>()
         .add_message::<PlaySfx>()
         .insert_resource(content.clone());
-    let hero = testkit::Declared::declared::<ModelDef>(&content, "hero").expect("a hero");
-    let stoic = testkit::Declared::declared::<ModelDef>(&content, "stoic").expect("a stoic");
+    let hero = testkit::Declared::declared::<BodyDef>(&content, "hero").expect("a hero");
+    let stoic = testkit::Declared::declared::<BodyDef>(&content, "stoic").expect("a stoic");
     let field = testkit::Declared::declared::<AreaDef>(&content, "field").expect("a field");
     let mut body = |model, at: Pos<Meters>, blows: u32| {
         app.world_mut()
@@ -1899,41 +1987,20 @@ fn a_standing_body_flinches_once_at_each_new_blow() {
 
 #[test]
 fn a_body_talks_only_while_its_line_types_and_makes_the_gesture_it_is_said_with() {
-    let clips: Vec<(&str, engine::core::units::Seconds)> = testkit::rig_clips()
+    let clips: Vec<(&str, engine::core::units::Seconds)> = testkit::body_clips()
         .into_iter()
         .chain([("cheer", CLIP.seconds())])
         .collect();
-    let base: serde_json::Map<String, serde_json::Value> =
-        <Action as strum::VariantArray>::VARIANTS
-            .iter()
-            .map(|action| {
-                (
-                    action.as_ref().to_owned(),
-                    json!(testkit::clip(action.as_ref())),
-                )
-            })
-            .collect();
+    let sounds = |sound: &str| json!({ "sounds": [{ "at": 50.0, "sound": path("sound", sound) }] });
     let game = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
         .sfx("chatter")
         .sfx("yay")
-        .skeleton_of(
-            BODY,
-            &clips,
-            json!({
-                "base": { "clips": base, "gestures": { "happy": testkit::clip("cheer") } },
-                "cues": [
-                    attacked(),
-                    {
-                        "clip": testkit::clip("talk"),
-                        "cues": [{ "at": 50.0, "sound": path("sound", "chatter") }],
-                    },
-                    {
-                        "clip": testkit::clip("cheer"),
-                        "cues": [{ "at": 50.0, "sound": path("sound", "yay") }],
-                    },
-                ],
-            }),
+        .body_of("hero", &clips, json!({}))
+        .plays("hero", json!({ "happy": "cheer" }))
+        .marks(
+            "hero",
+            json!({ "talk": sounds("chatter"), "cheer": sounds("yay") }),
         )
         .hero("field", 2.0, 2.0);
     let content = game.load();
@@ -2028,17 +2095,22 @@ fn joint(app: &mut App, name: &str) -> Option<Entity> {
 /// joint it hangs from.
 fn prop_under(app: &mut App, above: Entity) -> Option<(Mat4, Mat4)> {
     let world = app.world_mut();
-    let (in_hand, mut at) = world
-        .query_filtered::<(&Transform, &ChildOf), With<HeldPiece>>()
+    let (prop, in_hand) = world
+        .query_filtered::<(Entity, &Transform), With<HeldPiece>>()
         .iter(world)
         .next()
-        .map(|(placed, hand)| (placed.to_matrix(), hand.parent()))?;
-    let mut placed = in_hand;
+        .map(|(prop, placed)| (prop, placed.to_matrix()))?;
+    Some((placed_under(world, prop, above)?, in_hand))
+}
+
+/// Where `thing` lies in the frame of `above`, which it hangs somewhere under.
+fn placed_under(world: &World, thing: Entity, above: Entity) -> Option<Mat4> {
+    let (mut placed, mut at) = (Mat4::IDENTITY, thing);
     while at != above {
         placed = world.get::<Transform>(at)?.to_matrix() * placed;
         at = world.get::<ChildOf>(at)?.parent();
     }
-    Some((placed, in_hand))
+    Some(placed)
 }
 
 /// The joint named `name` of the rig of `body`.
@@ -2097,9 +2169,4 @@ fn props(app: &mut App) -> Vec<(Entity, engine::systems::item::ItemId)> {
             (joint, item)
         })
         .collect()
-}
-
-/// The cues of the plain skeleton's attack: its apex.
-fn attacked() -> serde_json::Value {
-    json!({ "clip": testkit::clip("attack"), "cues": [{ "at": APEX.0, "apex": true }] })
 }

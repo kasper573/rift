@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use bevy::math::Vec3;
+use engine::core::content::gltf::placeholder_body;
 use engine::core::content::{Content, ErrorPlace, LoadReport, RULES_FILE, SETTINGS_FILE};
 use engine::core::ground::{GroundSize, PaintMap, TileKey};
 use engine::core::vfx::Stage;
@@ -8,7 +9,9 @@ use engine::systems::actor::model::MAX_CHARACTER_TRIANGLES;
 use engine::systems::area::prop::MAX_PROP_TRIANGLES;
 use engine::systems::area::{self, AreaDef};
 use serde_json::{Value, json};
-use testkit::{BoxedNode, Game, Map, ROCK, TURF, glb_of, named_boxes_glb, path, png};
+use testkit::{
+    BoxedNode, Game, Map, ROCK, TURF, body_clips, glb_of, named_boxes_glb, path, png, rig,
+};
 
 use crate::support::game;
 
@@ -344,8 +347,8 @@ fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_i
     let rock = format!("{}.glb", path("prop", "rock"));
     let report = game()
         .file(
-            &testkit::part_file("hero"),
-            glb_of(MAX_CHARACTER_TRIANGLES + 1, &[]),
+            "hero.body.glb",
+            placeholder_body(&rig(), &body_clips(), MAX_CHARACTER_TRIANGLES + 1, None),
         )
         .prop("rock", json!([]))
         .file(&rock, glb_of(MAX_PROP_TRIANGLES + 1, &[]))
@@ -374,7 +377,7 @@ fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_i
         refused,
         [
             ("no such node", format!("{}.json", path("prop", "door"))),
-            ("out of range", path("model", "hero")),
+            ("out of range", "hero.body.json".to_owned()),
             ("out of range", format!("{}.json", path("prop", "rock"))),
         ]
     );
@@ -838,7 +841,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
 fn a_file_that_did_not_load_is_reported_alone() {
     let dressing = json!({
         "started": { "type": "on", "event": "started", "next": "dress" },
-        "dress": { "type": "set_appearance", "appearance": { "model": path("model", "giant") } },
+        "dress": { "type": "set_appearance", "look": { "body": path("body", "giant") } },
     });
     let keeping = json!({
         "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "shop" },
@@ -876,20 +879,17 @@ fn a_file_that_did_not_load_is_reported_alone() {
             "broken.script.json",
         ),
         (
-            "an npc dressed by its script in a body on a skeleton",
+            "an npc dressed by its script in a body whose clip is not there",
             game()
-                .skeleton("broken")
-                .edit("skeleton", "broken", |skeleton| {
-                    skeleton["base"]["clips"]["sprint"] = json!(testkit::clip("run"));
-                })
-                .model_on("giant", "broken", 4.0, json!([]))
+                .body("giant", 4.0)
+                .plays("giant", json!({ "run": "sprint" }))
                 .npc(
                     "guard",
                     10.0,
                     json!([{ "type": "script", "script": path("script", "dress") }]),
                 )
                 .script("dress", "npc", dressing),
-            "broken.skeleton",
+            "giant.body.json",
         ),
         (
             "a character starting where the settings name an area",

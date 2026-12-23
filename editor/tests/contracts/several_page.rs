@@ -246,7 +246,7 @@ fn delete_and_duplicate_at_the_head_reach_every_one_even_of_different_kinds() {
     editor.undo();
     assert_eq!(support::files(&mut editor).paths_of("npc").len(), 3);
 
-    let mixed = vec![path("npc", "bear"), path("model", "bear")];
+    let mixed = vec![path("npc", "bear"), path("body", "bear")];
     let mut page = Page::at(&mut editor, "", mixed.clone());
     assert!(page.drawn.rect("2 things").is_some(), "{:?}", page.drawn);
     assert!(page.thing.fields.is_empty(), "nothing in common to edit");

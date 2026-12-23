@@ -12,15 +12,14 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, skill};
 use serde_json::json;
-use strum::VariantArray;
-use testkit::{APEX, BODY, CLIP, Game, Map, Sim, clip, drawn_seed, hunting, path, rig_clips};
+use testkit::{APEX, CLIP, Game, Map, Sim, body_clips, drawn_seed, hunting, path};
 
 #[test]
 fn an_attacks_clips_take_turns_each_timed_by_its_own_clip() {
-    for (order, plays) in [("in_turn", vec![0, 1, 2, 0, 1]), ("random", Vec::new())] {
+    for (in_turn, plays) in [(true, vec![0, 1, 2, 0, 1]), (false, Vec::new())] {
         let content = swinging(
             Game::new().area("field", &Map::open(7, 7), json!([])),
-            order,
+            in_turn,
         )
         .hero("field", 3.0, 3.0)
         .load();
@@ -54,24 +53,24 @@ fn an_attacks_clips_take_turns_each_timed_by_its_own_clip() {
             let clip = if *pick == 2 { LUNGE } else { CLIP };
             assert!(
                 (apex - APEX.0 / speed).abs() <= 1.0,
-                "{order}: pick {pick} strikes at its clip's apex: {played:?}"
+                "in turn {in_turn}: pick {pick} strikes at its clip's apex: {played:?}"
             );
             assert!(
                 (lasts - clip.0 / speed).abs() <= 1.0,
-                "{order}: pick {pick} lasts as its clip does: {played:?}"
+                "in turn {in_turn}: pick {pick} lasts as its clip does: {played:?}"
             );
         }
         let picks: Vec<usize> = played.iter().map(|(pick, ..)| *pick).collect();
         if !plays.is_empty() {
-            assert_eq!(picks[..plays.len()], plays[..], "{order}");
+            assert_eq!(picks[..plays.len()], plays[..], "in turn {in_turn}");
         }
         assert!(
             picks.windows(2).all(|pair| pair[0] != pair[1]),
-            "{order}: no clip plays twice running: {picks:?}"
+            "in turn {in_turn}: no clip plays twice running: {picks:?}"
         );
         assert!(
             (0..3).all(|pick| picks.contains(&pick)),
-            "{order}: every clip takes its turn: {picks:?}"
+            "in turn {in_turn}: every clip takes its turn: {picks:?}"
         );
     }
 }
@@ -155,7 +154,7 @@ fn a_crowds_fight_on_one_seed_plays_out_alike_from_run_to_run() {
     const FIGHTERS: u32 = 8;
     let content = swinging(
         Game::new().area("field", &Map::open(30, 30), json!([])),
-        "random",
+        false,
     )
     .hero("field", 5.0, 5.0)
     .sword()
@@ -460,29 +459,17 @@ fn fighting(sim: &mut Sim) {
 /// How long the last of the swings of [`swinging`] lasts.
 const LUNGE: Millis = Millis(CLIP.0 * 2.0);
 
-/// `game` with a body whose attack takes one of three clips, by `order`.
-fn swinging(game: Game, order: &str) -> Game {
-    let clips: Vec<(&str, Seconds)> = rig_clips()
+/// `game` with a body whose attack takes one of three clips, in turn or drawn.
+fn swinging(game: Game, in_turn: bool) -> Game {
+    let clips: Vec<(&str, Seconds)> = body_clips()
         .into_iter()
         .chain([("thrust", CLIP.seconds()), ("lunge", LUNGE.seconds())])
         .collect();
-    let mut base: serde_json::Map<String, serde_json::Value> = actor::Action::VARIANTS
-        .iter()
-        .map(|action| (action.as_ref().to_owned(), json!(clip(action.as_ref()))))
-        .collect();
-    base.insert(
-        "attack".to_owned(),
-        json!({ "clips": [clip("attack"), clip("thrust"), clip("lunge")], "order": order }),
-    );
-    let apex = |name: &str| json!({ "clip": clip(name), "cues": [{ "at": APEX.0, "apex": true }] });
-    game.skeleton_of(
-        BODY,
-        &clips,
-        json!({
-            "base": { "clips": base },
-            "cues": [apex("attack"), apex("thrust"), apex("lunge")],
-        }),
-    )
+    let hit = json!({ "hit": APEX.0 });
+    let attack = json!({ "clips": ["attack", "thrust", "lunge"], "in_turn": in_turn });
+    game.body_of("hero", &clips, json!({}))
+        .plays("hero", json!({ "attack": attack }))
+        .marks("hero", json!({ "thrust": hit, "lunge": hit }))
 }
 
 /// The modules of a monster that hunts, and runs the script `noticed` on whoever comes near.

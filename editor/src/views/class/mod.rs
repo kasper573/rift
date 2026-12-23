@@ -14,7 +14,7 @@ use crate::app::Editor;
 use crate::project::{ContentEdit, RowSelection};
 use crate::row_form;
 use crate::tabs::shown_path;
-use crate::views::ViewMap;
+use crate::views::{ViewMap, look};
 
 pub const TREE_PART: &str = "/tree/";
 
@@ -94,7 +94,10 @@ fn page_body(editor: &mut Editor, ui: &mut Ui, key: &str, page: ClassPage) {
     });
     ui.add_space(4.0);
     match page {
-        ClassPage::Levels => row_form::show_row_tab(editor, ui, ClassDef::TABLE, key),
+        ClassPage::Levels => {
+            row_form::page_beside(editor, ui, ClassDef::TABLE, key);
+            look::beside::<ClassDef>(editor, ui, key, |_, _, _| {});
+        }
         ClassPage::Tree => tree::show(editor, ui, key),
     }
 }

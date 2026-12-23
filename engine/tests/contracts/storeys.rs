@@ -18,6 +18,7 @@ use engine::core::time::{TimeCourse, WeatherClock};
 use engine::core::units::StoreyPos;
 use engine::core::units::{Degrees, MeterSize, Meters, Radians, Seconds, Storey};
 use engine::core::vfx::{VfxInstance, VfxPlay, VfxSite};
+use engine::systems::actor::BodyDef;
 use engine::systems::area::prop::{PropDef, PropPlacement};
 use engine::systems::area::rain::falling_on;
 use engine::systems::area::scenery::IndoorLight;
@@ -30,8 +31,8 @@ use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::interface::InterfaceSound;
 use engine::systems::item::DroppedItem;
+use engine::systems::mount;
 use engine::systems::mount::seat::MountRequest;
-use engine::systems::mount::{self, MountDef};
 use engine::systems::movement::field::{CELL, WalkChunkAt};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, standing};
 use engine::systems::npc::{self, NpcDef};
@@ -45,7 +46,7 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, held_ground, reward};
 use serde_json::{Value, json};
-use testkit::{BODY, Game, Map, Sim, box_footprint, box_glb, hunting, path, rig_clips};
+use testkit::{Game, Map, Sim, body_clips, box_footprint, box_glb, hunting, path};
 
 /// Where the house stands: 8 m east and 5 m south from here, two storeys, a flight up from its
 /// west end and a door in its south wall.
@@ -401,7 +402,7 @@ fn nobody_reaches_a_storey_but_over_a_climb_they_may_take() {
     status::remove(&mut sim.world, player, rooted);
     sim.run(0.2);
 
-    let mare = sim.id::<MountDef>("mare");
+    let mare = sim.id::<BodyDef>("mare");
     mount::call(&mut sim.world, player, mare, CastAim::None).expect("a mare called");
     sim.run(0.2);
     assert!(
@@ -423,7 +424,7 @@ fn a_house_takes_in_no_mount_its_kind_bars_and_nobody_through_its_roof() {
         house["mounts"] = json!(["floating"]);
     });
     let (mut sim, player) = play(barring);
-    let (mare, crow) = (sim.id::<MountDef>("mare"), sim.id::<MountDef>("crow"));
+    let (mare, crow) = (sim.id::<BodyDef>("mare"), sim.id::<BodyDef>("crow"));
     mount::call(&mut sim.world, player, mare, CastAim::None).expect("a mare called in the lane");
     assert!(
         walks(&mut sim, player, StoreyPos::ground(HALL)) && !mount::rides(&sim.world, player),
@@ -438,7 +439,7 @@ fn a_house_takes_in_no_mount_its_kind_bars_and_nobody_through_its_roof() {
     }
 
     let (mut sim, player) = play(town(house(true, "shut", false)));
-    let crow = sim.id::<MountDef>("crow");
+    let crow = sim.id::<BodyDef>("crow");
     mount::call(&mut sim.world, player, crow, CastAim::None).expect("a crow called in the lane");
     assert!(
         walks(&mut sim, player, StoreyPos::ground(HALL)),
@@ -1366,18 +1367,12 @@ fn town(house: Value) -> Game {
             "points": [point(Pos::new(39.3, 10.0)), point(Pos::new(41.7, 10.0))],
         },
     ]);
-    let mut clips = rig_clips();
+    let mut clips = body_clips();
     clips.extend(["sit", "climb"].map(|made| (made, Seconds(0.4))));
     let hunts = |kind: &str| json!([{ "type": "script", "script": path("script", &format!("{kind}_hunts")) }]);
-    let seat = json!({ "joint": "body", "rides": "sit" });
     let game = Game::new()
-        .skeleton_of(BODY, &clips, json!({}))
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({
-                "sit": testkit::clip("sit"),
-                "climb": testkit::clip("climb"),
-            });
-        })
+        .body_of("hero", &clips, json!({}))
+        .plays("hero", json!({ "perch": "sit", "climb": "climb" }))
         .sfx("creak")
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
@@ -1486,30 +1481,27 @@ fn town(house: Value) -> Game {
                 "hold": { "type": "ban", "acts": ["move"] },
             }),
         )
-        .model("mare", 2.0, json!([]))
-        .model("crow", 2.0, json!([]))
-        .row(
-            "mount",
+        .body("mare", 2.0)
+        .body("crow", 2.0)
+        .ridden(
             "mare",
             json!({
                 "name": "Grey Mare",
-                "look": path("model", "mare"),
-                "travels": { "type": "riding" },
+                "seat": { "joint": "body" },
+                "rides": "perch",
+                "travels": "riding",
                 "reach": 3.0,
-                "rider": seat,
                 "barred": "step_off",
             }),
         )
-        .row(
-            "mount",
+        .ridden(
             "crow",
             json!({
                 "name": "Stormcrow",
-                "look": path("model", "crow"),
-                "travels": { "type": "flying", "height": 6.0, "eases": 1.0 },
+                "seat": { "joint": "body" },
+                "rides": "perch",
+                "travels": { "flying": { "height": 6.0, "eases": 1.0 } },
                 "reach": 3.0,
-                "rider": seat,
-                "barred": "refuse",
             }),
         )
         .sfx("ui_refuse")

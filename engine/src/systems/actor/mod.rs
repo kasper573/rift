@@ -2,35 +2,37 @@ use crate::core::script::Vocabulary;
 use std::collections::{HashMap, HashSet};
 
 pub mod appearance;
+pub mod body;
+mod findings;
 pub mod held;
 pub mod layering;
 pub mod look;
 pub mod look_change;
 pub mod look_change_window;
+pub mod look_def;
 pub mod look_shot;
-pub mod material;
 pub mod model;
 pub mod model_editor;
 pub mod options;
-pub mod part;
+pub mod paints;
+pub mod pieces;
 pub mod plate;
 pub mod playing;
 pub mod portrait;
-pub mod preset;
 pub mod query;
 pub mod render;
 pub mod rigging;
 pub mod skeleton;
 pub mod stance;
 
-pub use appearance::Appearance;
+pub use appearance::{Appearance, BodySize};
+pub use body::{BodyDef, BodyId};
 pub use held::{HandsAtWork, Held};
-pub use material::{BodyMaterialDef, BodyMaterialId};
-pub use model::{ActorModel, ModelDef, ModelId, Timing};
-pub use part::{ModelPartDef, ModelPartId};
+pub use look_def::{LookDef, LookId, LookRow};
+pub use model::{ActorModel, Timing};
+pub use pieces::{PieceId, Pieces};
 pub use playing::{Animate, LastAction, Motion, Playing, Wait};
-pub use skeleton::{SkeletonDef, SkeletonId};
-pub use stance::{StanceDef, StanceId};
+pub use stance::{StanceId, StanceRow};
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
@@ -77,20 +79,16 @@ pub fn register(app: &mut App) {
 
 pub fn content(registry: &mut ContentRegistry) {
     registry
-        .file::<SkeletonDef>()
-        .named::<SkeletonDef>()
-        .modules::<SkeletonDef>()
-        .file::<StanceDef>()
-        .named::<StanceDef>()
-        .file::<BodyMaterialDef>()
-        .file::<ModelPartDef>()
-        .file::<ModelDef>()
-        .modules::<ModelDef>()
-        .file::<preset::ModelPresetDef>()
+        .bundle::<BodyDef>()
+        .row::<StanceRow>()
+        .named::<StanceRow>()
+        .row::<LookRow>()
+        .named::<LookRow>()
         .hook(LoadStep::Files, model::build_all)
-        .hook(LoadStep::Across, material::check_all)
-        .hook(LoadStep::Across, material::find_shown)
-        .hook(LoadStep::Across, preset::check_all);
+        .hook(LoadStep::Across, stance::check_all)
+        .hook(LoadStep::Across, paints::find_shown)
+        .hook(LoadStep::Across, look_def::check_all)
+        .hook(LoadStep::Whole, findings::look_over);
 }
 
 #[derive(
@@ -122,7 +120,7 @@ pub enum Action {
     #[strum(serialize = "death")]
     Dead,
     Talk,
-    /// A flinch at a blow landing, shown by a standing body whose skeleton has a clip for it.
+    /// A flinch at a blow landing, shown by a standing body that plays something for it.
     Hurt,
 }
 
@@ -130,20 +128,9 @@ impl Action {
     /// The gaits a body may cover ground in, slowest first.
     pub const GAITS: [Action; 2] = [Action::Walk, Action::Run];
 
-    /// Whether the action's clip marks the moment its hit lands.
-    pub fn takes_apex(self) -> bool {
-        self == Action::Attack
-    }
-
     /// Whether the action carries the body over the ground.
     pub fn moves(self) -> bool {
         Action::GAITS.contains(&self)
-    }
-
-    /// Whether every skeleton's base set must name a clip for the action: all but the flinch, which
-    /// a body without one never shows.
-    pub fn required(self) -> bool {
-        self != Action::Hurt
     }
 }
 

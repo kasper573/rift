@@ -1402,6 +1402,7 @@
     "face": "Face",
     "body": "Body",
     "body_option": "Body",
+    "size_option": "Size",
     "choices": "{count, plural, one {# choice} other {# choices}}",
     "colours": "{count, plural, one {# color} other {# colors}}",
     "plain": "Plain",

@@ -1,5 +1,5 @@
 //! Mounts as the client draws them: a body of the mount's model stood under each rider, the rider
-//! hung on the joint of their seat making their seat's move, and both drawn as high as the mount
+//! hung on their seat making the seat's move, and both drawn as high as the mount
 //! travels, over the land for one that flies and on the liquid for one that floats.
 //!
 //! A body of every mount's look waits in a stable out of sight, loaded, dressed and drawn, and a
@@ -12,7 +12,7 @@ use bevy::camera::visibility::NoFrustumCulling;
 use bevy::math::Affine3A;
 use bevy::prelude::*;
 
-use super::{MountDef, Riding, Travels};
+use super::{Riding, Travels, mounts, ridden};
 use crate::core::content::Content;
 use crate::core::interpolate::RenderValueSystems;
 use crate::core::render::transition::WorldViewSystems;
@@ -21,8 +21,10 @@ use crate::core::render::world::afloat::{Aboard, Afloat};
 use crate::core::render::world::body::Body;
 use crate::core::render::{CameraRigSystems, GroundHeights, facing_rotation};
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds};
+use crate::systems::actor::body::Point;
 use crate::systems::actor::render::{self as bodies, RenderActor, Seated};
-use crate::systems::actor::{Action, Actor, ActorModel, Aloft, Appearance, ModelId, Pose};
+use crate::systems::actor::skeleton::MoveName;
+use crate::systems::actor::{Action, Actor, ActorModel, Aloft, Appearance, BodyId, Pose};
 use crate::systems::area::AreaTag;
 use crate::systems::movement::RenderPosition;
 use crate::systems::movement::displace::Displacement;
@@ -78,30 +80,25 @@ pub(crate) struct Steed {
 #[derive(Clone, Debug, PartialEq)]
 pub struct GearPlaces {
     pub steed: Entity,
-    pub look: ModelId,
+    pub look: BodyId,
     pub hands: Vec<usize>,
 }
 
 /// Where the mount `rider` rides carries their gear, if it carries it and its body stands.
 pub fn gear_places(world: &mut World, rider: Entity) -> Option<GearPlaces> {
     let content = world.resource::<Content>().clone();
-    let def = world.get::<Riding>(rider)?.mount.get(&content);
-    if def.gear.is_empty() {
+    let mount = world.get::<Riding>(rider)?.mount;
+    let hands = ridden(&content, mount).carries_in(ActorModel::get(&content, mount).hands());
+    if hands.is_empty() {
         return None;
     }
     let steed = steeds(world)
         .into_iter()
         .find(|(_, ridden)| *ridden == rider)
         .map(|(steed, _)| steed)?;
-    let model = ActorModel::get(&content, def.look);
-    let hands = def
-        .gear
-        .iter()
-        .filter_map(|name| model.hands().iter().position(|hand| hand.name == *name))
-        .collect();
     Some(GearPlaces {
         steed,
-        look: def.look,
+        look: mount,
         hands,
     })
 }
@@ -126,7 +123,7 @@ fn carry(world: &mut World) {
         };
         let ground = world.resource::<GroundHeights>();
         let (land, surface) = (ground.height_at(at), ground.surface_at(at));
-        let aloft = match riding.mount.get(&content).travels {
+        let aloft = match ridden(&content, riding.mount).travels {
             Travels::Riding => None,
             Travels::Floating { .. } => Some(Aloft(surface)),
             Travels::Flying { height, eases } => {
@@ -140,7 +137,10 @@ fn carry(world: &mut World) {
                 Some(Aloft(Meters(risen.max(surface.0))))
             }
         };
-        let floats = matches!(riding.mount.get(&content).travels, Travels::Floating { .. });
+        let floats = matches!(
+            ridden(&content, riding.mount).travels,
+            Travels::Floating { .. }
+        );
         let mut rider = world.entity_mut(*rider);
         match aloft {
             Some(aloft) => rider.insert(aloft),
@@ -178,31 +178,29 @@ fn stable(world: &mut World) {
         .collect();
     let mut steeds = steeds(world);
     for (steed, rider) in steeds.clone() {
-        let looks = world
-            .get::<Riding>(rider)
-            .map(|riding| riding.mount.get(&content).look);
-        let stands = world.get::<Appearance>(steed).map(|shown| shown.model);
+        let looks = world.get::<Riding>(rider).map(|riding| riding.mount);
+        let stands = world.get::<Appearance>(steed).map(|shown| shown.body);
         if looks.is_none() || looks != stands {
             world.despawn(steed);
             steeds.retain(|(_, ridden)| *ridden != rider);
         }
     }
     for (rider, riding) in &riders {
-        let def = riding.mount.get(&content);
+        let def = ridden(&content, riding.mount);
         world
             .entity_mut(*rider)
-            .insert(Seated(def.rider.rides.clone()));
+            .insert(Seated(MoveName(def.rides.0.clone())));
         let steed = steeds
             .iter()
             .find(|(_, ridden)| ridden == rider)
             .map(|(steed, _)| *steed)
             .unwrap_or_else(|| {
-                let steed = untie(world, def.look)
-                    .unwrap_or_else(|| world.spawn(Appearance::of(def.look)).id());
+                let steed = untie(world, riding.mount)
+                    .unwrap_or_else(|| world.spawn(Appearance::of(riding.mount)).id());
                 world.entity_mut(steed).insert(Steed { rider: *rider });
                 steed
             });
-        lead(world, steed, *rider, def);
+        lead(world, steed, *rider, riding.mount);
     }
     restock(world, &content);
     let stood: Vec<Entity> = world
@@ -216,7 +214,7 @@ fn stable(world: &mut World) {
 
 /// Shows `steed` where `rider` shows, facing as they face, at the gait its own body covers the
 /// ground with as fast as they go.
-fn lead(world: &mut World, steed: Entity, rider: Entity, def: &MountDef) {
+fn lead(world: &mut World, steed: Entity, rider: Entity, mount: BodyId) {
     let content = world.resource::<Content>().clone();
     let (Some(shown), Some(at), Some(actor)) = (
         world.get::<RenderActor>(rider).copied(),
@@ -226,7 +224,7 @@ fn lead(world: &mut World, steed: Entity, rider: Entity, def: &MountDef) {
         return;
     };
     let action = if shown.action.moves() {
-        ActorModel::get(&content, def.look).gait(None, actor.speed)
+        ActorModel::get(&content, mount).gait(None, actor.speed)
     } else {
         Action::Idle
     };
@@ -252,7 +250,7 @@ fn lead(world: &mut World, steed: Entity, rider: Entity, def: &MountDef) {
         None => steed.remove::<Aloft>(),
     };
     let afloat = aloft
-        .filter(|_| matches!(def.travels, Travels::Floating { .. }))
+        .filter(|_| matches!(ridden(&content, mount).travels, Travels::Floating { .. }))
         .map(|aloft| Afloat { level: aloft.0 });
     match afloat {
         Some(afloat) => steed.insert(afloat),
@@ -283,13 +281,13 @@ fn seat(world: &mut World) {
         let Some(stands) = world.get::<Transform>(steed).copied() else {
             continue;
         };
-        let def = riding.mount.get(&content);
+        let def = ridden(&content, riding.mount);
         let joint = world
             .get::<Body>(steed)
-            .and_then(|body| body.joint(def.rider.joint.as_str()));
+            .and_then(|body| body.joint(def.seat.joint.as_str()));
         let on_mount = joint.and_then(|joint| placed_under(world, joint, steed));
         let sits = match on_mount {
-            Some(on_mount) => stands.compute_affine() * on_mount,
+            Some(on_mount) => stands.compute_affine() * on_mount * seated_at(&def.seat),
             None => stands.compute_affine(),
         };
         let (_, seated, translation) = sits.to_scale_rotation_translation();
@@ -309,12 +307,19 @@ fn seat(world: &mut World) {
     }
 }
 
+/// Where a rider sits in the frame of the joint of their seat.
+fn seated_at(seat: &Point) -> Affine3A {
+    let [x, y, z] = seat.turn.array().map(f32::to_radians);
+    let turn = Quat::from_euler(EulerRot::XYZ, x, y, z);
+    Affine3A::from_rotation_translation(turn, Vec3::from(seat.offset.array()))
+}
+
 /// Takes a body drawn as `look` out of the stable, one already drawn whole when one is.
-fn untie(world: &mut World, look: ModelId) -> Option<Entity> {
+fn untie(world: &mut World, look: BodyId) -> Option<Entity> {
     let mut waiting: Vec<(Entity, bool)> = world
         .query_filtered::<(Entity, &Appearance, Option<&Body>), With<Stalled>>()
         .iter(world)
-        .filter(|(_, shown, _)| shown.model == look)
+        .filter(|(_, shown, _)| shown.body == look)
         .map(|(stalled, _, body)| (stalled, body.is_some_and(Body::drawn)))
         .collect();
     waiting.sort_by_key(|(_, drawn)| !drawn);
@@ -328,11 +333,7 @@ fn untie(world: &mut World, look: ModelId) -> Option<Entity> {
 
 /// Keeps a body of every mount's look waiting in the stable, and none of a look no mount has.
 fn restock(world: &mut World, content: &Content) {
-    let looks: HashSet<ModelId> = content
-        .table::<MountDef>()
-        .rows()
-        .map(|mount| mount.look)
-        .collect();
+    let looks: HashSet<BodyId> = mounts(content).map(|(mount, _)| mount).collect();
     let stable = match world
         .query_filtered::<Entity, With<Stable>>()
         .iter(world)
@@ -347,10 +348,10 @@ fn restock(world: &mut World, content: &Content) {
             ))
             .id(),
     };
-    let waiting: Vec<(Entity, ModelId)> = world
+    let waiting: Vec<(Entity, BodyId)> = world
         .query_filtered::<(Entity, &Appearance), With<Stalled>>()
         .iter(world)
-        .map(|(stalled, shown)| (stalled, shown.model))
+        .map(|(stalled, shown)| (stalled, shown.body))
         .collect();
     for (stalled, look) in &waiting {
         if !looks.contains(look) {

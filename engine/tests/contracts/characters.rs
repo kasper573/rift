@@ -14,7 +14,7 @@ use engine::systems::player::characters::{
 };
 use engine::systems::save::DepartedCharacters;
 use serde_json::json;
-use testkit::{BODY, Declared, Game, Map, path};
+use testkit::{Declared, Game, Map, path};
 
 #[test]
 fn an_account_makes_characters_at_free_places_each_named_a_name_no_other_has() {
@@ -231,7 +231,7 @@ fn an_account_waits_with_one_sign_in_at_a_time_however_many_it_asks_for() {
 const NOW: UnixMillis = UnixMillis(1_000_000_000);
 const JOINS_WITHIN: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// The characters of a game whose scene has three places and whose hero's skeleton offers its
+/// The characters of a game whose scene has three places and whose hero offers its
 /// bodies and a size, kept in a store of their own.
 struct Desk {
     runtime: tokio::runtime::Runtime,
@@ -296,11 +296,8 @@ fn game() -> Game {
         .area("start", &Map::open(8, 8), json!([]))
         .hero("start", 1.0, 1.0)
         .engine_rows()
-        .edit("skeleton", BODY, |skeleton| {
-            skeleton["look"] = json!([
-                { "type": "model", "key": "body", "label": "Body" },
-                { "type": "size", "key": "size", "label": "Size", "least": 0.9, "most": 1.1 },
-            ])
+        .edit("body", "hero", |hero| {
+            hero["players_choose"] = json!(["body", { "size": { "from": 0.9, "to": 1.1 } }])
         })
         .row(
             "class",
@@ -308,7 +305,7 @@ fn game() -> Game {
             json!({
                 "name": "Rogue",
                 "icon": "icons/hero.png",
-                "look": { "preset": path("model_preset", "hero") },
+                "look": { "body": path("body", "hero") },
                 "xp": [0],
                 "skill_points": [1],
             }),

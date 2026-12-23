@@ -685,7 +685,7 @@ fn yard() -> (Sim, Entity) {
             "wand",
             json!({
                 "category": path("categories", "blade"),
-                "stance": path("stance", "sword"),
+                "stance": path("stances", "sword"),
                 "skills": [path("skill", "zap")],
             }),
         )
@@ -693,7 +693,7 @@ fn yard() -> (Sim, Entity) {
             "pike",
             json!({
                 "category": path("categories", "spear"),
-                "stance": path("stance", "sword"),
+                "stance": path("stances", "sword"),
             }),
         )
         .row("skill", "guard", self_skill("Guard", "guard_breathe"))

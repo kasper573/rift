@@ -181,7 +181,7 @@ fn offer(ui: &mut egui::Ui, content: &Content, creator: &mut Creator, draft: Dra
         ui.label(TextRole::Body.rich(words.carry_on_body()).color(ink::INK2));
         ui.horizontal(|ui| {
             if controls::primary(ui, words.carry_on()).clicked() {
-                creator.carry_on(draft);
+                creator.carry_on(content, draft);
             }
             if controls::button(ui, words.start_over()).clicked() {
                 creator.offered = None;

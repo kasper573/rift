@@ -3,18 +3,17 @@
 //! engine builds the meshes from them, so a house needs no model of its own, and a wall or a
 //! floor is laid on an area as a line or an outline.
 
-use std::collections::BTreeSet;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading, RowCheck,
-    SchemaMark, serial,
+    Content, ContentFile, ContentId, ContentRegistry, LoadStep, Loading, RowCheck, SchemaMark,
+    serial,
 };
 use crate::core::ground::GROUNDWORK_REACH;
 use crate::core::units::{Degrees, Meters, Storey};
-use crate::systems::actor::skeleton::{Declared, MoveName};
+use crate::systems::actor::model::Declared;
+use crate::systems::actor::skeleton::MoveName;
 use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropId};
 use crate::systems::area::terrain::{TerrainDef, TerrainId};
@@ -574,52 +573,17 @@ impl StepsOf {
         }
     }
 
-    /// Holds what the steps name in `content` to what a body and a model can do: `declared` has
-    /// every move a body has.
-    pub fn check_made(
-        &self,
-        content: &Content,
-        declared: &Declared,
-        pointer: &str,
-        cx: &mut RowCheck,
-    ) {
+    /// Holds what the steps name in `content` to what some body and a model can do.
+    pub fn check_made(&self, content: &Content, pointer: &str, cx: &mut RowCheck) {
         if let MadeOf::Prop(piece) = self.made_of {
             check_piece(content, piece, &format!("{pointer}/made_of"), cx);
         }
         if let Some(climbed) = &self.climbed
-            && !declared.moves.contains(&climbed.cue)
+            && let Some(problem) = Declared::problem(content, &(&climbed.cue).into())
         {
-            cx.problem(
-                format!("{pointer}/climbed/move"),
-                ContentProblem::new(
-                    "undeclared move",
-                    climbed.cue.as_str(),
-                    "a move some skeleton's set declares",
-                ),
-            );
+            cx.problem(format!("{pointer}/climbed/move"), problem);
         }
     }
-}
-
-/// The moves the steps of `content`'s ways and buildings have a body make over and over for as
-/// long as it is on them, where any other move is made once and lands.
-pub fn climbed_moves(steps: impl IntoIterator<Item = Option<Climbed>>) -> BTreeSet<MoveName> {
-    let climbed = steps.into_iter().flatten();
-    climbed.map(|climbed| climbed.cue).collect()
-}
-
-/// How the steps of every way and building in `ways` and `buildings` are climbed.
-pub fn climbed_in<'a>(
-    ways: impl IntoIterator<Item = &'a WayDef>,
-    buildings: impl IntoIterator<Item = &'a BuildingDef>,
-) -> impl Iterator<Item = Option<Climbed>> {
-    let of_ways = ways.into_iter().map(|way| way.steps.as_ref());
-    let of_buildings = buildings
-        .into_iter()
-        .map(|building| building.stairs.as_ref());
-    of_ways
-        .chain(of_buildings)
-        .map(|steps| steps.and_then(|steps| steps.climbed.clone()))
 }
 
 /// Every wall and every wall's gate, post and length is a prop with a model.
@@ -646,21 +610,20 @@ fn check_piece(content: &Content, piece: PropId, pointer: &str, cx: &mut RowChec
     }
 }
 
-/// Every way's and every building's steps are climbed with a move some skeleton declares.
+/// Every way's and every building's steps are climbed with a move some body plays.
 fn check_climbed(loading: &mut Loading) {
     let content = loading.content();
-    let declared = content.built::<Declared>();
     for (id, way) in loading.rows::<WayDef>(&content) {
         if let Some(steps) = &way.steps {
             let mut check = RowCheck::default();
-            steps.check_made(&content, declared, "/steps", &mut check);
+            steps.check_made(&content, "/steps", &mut check);
             loading.row_errors(id, check);
         }
     }
     for (id, building) in loading.rows::<BuildingDef>(&content) {
         if let Some(stairs) = &building.stairs {
             let mut check = RowCheck::default();
-            stairs.check_made(&content, declared, "/stairs", &mut check);
+            stairs.check_made(&content, "/stairs", &mut check);
             loading.row_errors(id, check);
         }
     }

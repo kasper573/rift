@@ -1,354 +1,502 @@
-//! A skeleton as the game plays it: our rig put together from the joints of its files, every clip
-//! it names found in its file and matched to the rig it is made on, and what each hand's strap
-//! and clasp turn.
+//! What a body moves on, as the game plays it: the joints of its model, every clip its files hold
+//! by its name, and what the clips played on it are made for.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use bevy::math::{Mat4, Quat};
+use bevy::math::Quat;
 
-use super::skeleton::{
-    BuildName, Clip, Cue, GroupName, Hand, JointName, Layer, MAX_CLIP, MAX_JOINTS, MIN_CLIP, Rig,
-    SkeletonDef, SourceRig, check_cue_times,
-};
-use super::stance::StanceId;
-use super::{Action, Motion, Pose};
-use crate::core::content::RowCheck;
-use crate::core::content::gltf::{GltfInfo, NodeTree, REST_SHIFT, REST_TURN, Rest, TreeNode};
-use crate::core::content::retarget;
-use crate::core::units::{MetersPerSec, Seconds};
+use super::body::{BodyDef, BorrowedClips, Swapped};
+use super::skeleton::{ClipName, JointName, KeptTo, MAX_CLIP, MAX_JOINTS, MIN_CLIP};
+use crate::core::content::gltf::{GltfClip, GltfInfo, NodeTree, Rest, TreeNode};
+use crate::core::content::{ContentProblem, ModelRef, RowCheck, nearest, retarget};
+use crate::core::units::Seconds;
 
-/// A skeleton put together: our rig, every clip it names as it plays, and what each hand's clasp
-/// and each carrying layer turns.
-pub struct BuiltSkeleton {
-    pub def: SkeletonDef,
-    /// Our rig: every joint of the rig's files, with each top but the body's hung where it hangs.
-    pub rig: Arc<NodeTree>,
-    /// Every clip the skeleton names, each once, by its place here.
+/// The joints a body and every body based on it move on, and every clip any of them plays. They
+/// share one, since what is drawn from it is made once for each.
+pub struct BodyRig {
+    pub tree: Arc<NodeTree>,
+    /// Every clip played on it, each once, by its place here.
     pub clips: Vec<PlayedClip>,
-    index: HashMap<Clip, usize>,
-    /// What each hand's clasp turns, by the hand's place among the hands: each joint of its fingers
-    /// the clasp's clip turns, by the joint's index in the rig, with the turn it opens on. Empty for
-    /// a hand without a clasp, or whose clasp turns none of its fingers.
-    pub clasps: Vec<Vec<(usize, Quat)>>,
-    /// What each hand's strap holds, by the hand's place among the hands: each joint from the one
-    /// under its arm down to the hand's own that the strap's clip turns, by the joint's index in
-    /// the rig, with the turn it opens on. Empty for a hand without a strap.
-    pub straps: Vec<Vec<(usize, Quat)>>,
-    /// What each layer that carries holds, by the layer's place among the layers: each joint under
-    /// the one it holds from that its clip turns, by the joint's index in the rig, with the turn
-    /// it opens on. Empty for every other layer.
-    pub carries: Vec<Vec<(usize, Quat)>>,
-    gaits: HashMap<(Option<BuildName>, Option<StanceId>), Vec<Paced>>,
+    /// The parts of a body some clip is kept to, each the joints it begins at with all under them.
+    pub kept: Vec<BTreeSet<usize>>,
+    index: HashMap<ClipName, usize>,
+    retarget: Vec<BorrowedClips>,
 }
 
-/// A clip as a skeleton plays it: which animation of its file it is, how long it plays, its cues
-/// and pace, and the source rig it was made on when that is not ours.
+/// A clip as a rig plays it: which animation of which file it is, how long it plays, and the
+/// joints it was made on when those are not the rig's own.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlayedClip {
-    pub clip: Clip,
+    pub name: ClipName,
+    pub file: ModelRef,
     pub animation: usize,
     pub length: Seconds,
+    /// Which of its body's `retarget` it was made on.
     pub source: Option<usize>,
-    pub cues: Vec<Cue>,
-    pub pace: Option<MetersPerSec>,
 }
 
-/// A gait a body may cover ground in, with the ground its clip covers at scale 1.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Paced {
-    pub gait: Action,
-    pub pace: MetersPerSec,
-}
-
-impl BuiltSkeleton {
-    /// The skeleton `def` put together from the files `infos` holds, by their paths, none while it
-    /// has no rig to put together, or every problem that keeps it from playing, at its place in
-    /// the skeleton's file.
-    pub fn build(
-        def: &SkeletonDef,
-        infos: &HashMap<String, GltfInfo>,
-    ) -> Result<Option<BuiltSkeleton>, RowCheck> {
-        let mut cx = RowCheck::default();
-        check_apexes(def, &mut cx);
-        let rig = read_rig(&def.rig, infos, &mut cx);
-        if let Some(rig) = &rig {
-            check_joints(def, rig, &mut cx);
-        }
-        let clips = rig
-            .as_ref()
-            .map(|rig| played_clips(def, rig, infos, &mut cx))
-            .unwrap_or_default();
-        if !cx.is_empty() {
-            return Err(cx);
-        }
-        let Some(rig) = rig else {
-            return Ok(None);
-        };
-        let index: HashMap<Clip, usize> = clips
-            .iter()
-            .enumerate()
-            .map(|(at, played)| (played.clip.clone(), at))
-            .collect();
-        let mut built = BuiltSkeleton {
-            def: def.clone(),
-            rig: Arc::new(rig),
-            clips,
-            index,
-            clasps: Vec::new(),
-            straps: Vec::new(),
-            carries: Vec::new(),
-            gaits: HashMap::new(),
-        };
-        built.clasps = def
-            .hands
-            .iter()
-            .map(|hand| {
-                hand.clasp.as_ref().map_or_else(Vec::new, |clasp| {
-                    built.opening(&clasp.clip, built.under(&clasp.fingers), infos)
-                })
-            })
-            .collect();
-        built.straps = def
-            .hands
-            .iter()
-            .map(|hand| {
-                hand.strap.as_ref().map_or_else(Vec::new, |strap| {
-                    let strapped = built.strapped(hand, &strap.arm);
-                    built.opening(&strap.clip, |joint| strapped.contains(&joint), infos)
-                })
-            })
-            .collect();
-        built.carries = def
-            .layers
-            .iter()
-            .map(|layer| match layer {
-                Layer::Carry { from, clip, .. } => {
-                    built.opening(clip, built.under(std::slice::from_ref(from)), infos)
-                }
-                _ => Vec::new(),
-            })
-            .collect();
-        for (index, layer) in def.layers.iter().enumerate() {
-            if let Layer::Carry { from, clip, .. } = layer
-                && built.carries[index].is_empty()
-            {
-                cx.error(
-                    format!("/layers/{index}/clip"),
-                    "carry holds no joints",
-                    format!("{clip} turns none of the joints under {from}"),
-                    "a clip turning the joints the layer holds",
-                );
-            }
-        }
-        for (index, hand) in def.hands.iter().enumerate() {
-            if let Some(strap) = &hand.strap
-                && built.straps[index].is_empty()
-            {
-                cx.error(
-                    format!("/hands/{index}/strap/clip"),
-                    "strap holds no joints",
-                    format!(
-                        "{} turns none of the joints from {} up to {}",
-                        strap.clip, hand.joint, strap.arm
-                    ),
-                    "a clip turning the joints between the hand and its arm",
-                );
-            }
-            if let Some(clasp) = &hand.clasp
-                && !clasp.fingers.is_empty()
-                && built.clasps[index].is_empty()
-            {
-                cx.error(
-                    format!("/hands/{index}/clasp/clip"),
-                    "clasp turns no fingers",
-                    format!(
-                        "{} turns none of hand {:?}'s fingers",
-                        clasp.clip, hand.name
-                    ),
-                    "a clip turning the joints of the clasp's fingers",
-                );
-            }
-        }
-        if !cx.is_empty() {
-            return Err(cx);
-        }
-        let builds: Vec<Option<BuildName>> = if def.builds.is_empty() {
-            vec![None]
-        } else {
-            def.builds.iter().cloned().map(Some).collect()
-        };
-        let stances: Vec<Option<StanceId>> = std::iter::once(None)
-            .chain(def.stances.iter().map(|set| Some(set.stance)))
-            .collect();
-        for build in &builds {
-            for &stance in &stances {
-                let gaits = gaits_of(def, build.as_ref(), stance);
-                built.gaits.insert((build.clone(), stance), gaits);
-            }
-        }
-        Ok(Some(built))
-    }
-
-    /// The gaits a body of `build` in `stance` may cover ground in.
-    pub fn gaits(&self, build: Option<&BuildName>, stance: Option<StanceId>) -> &[Paced] {
-        let build = build.cloned().or_else(|| self.def.builds.first().cloned());
-        self.gaits
-            .get(&(build.clone(), stance))
-            .or_else(|| self.gaits.get(&(build, None)))
-            .map_or(&[], Vec::as_slice)
-    }
-
-    /// Where among the skeleton's clips `clip` is, when the skeleton names it.
-    pub fn played(&self, clip: &Clip) -> Option<usize> {
+impl BodyRig {
+    /// Where among its clips `clip` is, when some body on it plays or marks it.
+    pub fn played(&self, clip: &ClipName) -> Option<usize> {
         self.index.get(clip).copied()
     }
 
-    /// The joints of ours each joint of source rig `source` moves, as pairs of a joint of our rig
-    /// and a node of `file`, a file made on that rig, both by index.
-    pub fn pairs(&self, source: usize, file: &NodeTree) -> Vec<(usize, usize)> {
-        self.def.sources[source]
-            .pairs
-            .iter()
-            .filter_map(|(his, ours)| Some((self.rig.named(&ours.0)?, file.named(&his.0)?)))
-            .collect()
+    /// Each joint of ours one of those the clips of `source` are made on moves, with that joint of
+    /// theirs, by name.
+    pub fn joint_pairs(&self, source: usize) -> Vec<(String, String)> {
+        joint_pairs(&self.retarget[source])
     }
 
-    /// Each joint from the one under `arm` down to the joint of `hand`.
-    fn strapped(&self, hand: &Hand, arm: &JointName) -> Vec<usize> {
-        let (Some(joint), Some(arm)) = (self.rig.named(&hand.joint.0), self.rig.named(&arm.0))
-        else {
-            return Vec::new();
+    /// The joints a clip kept to `part` moves.
+    pub fn part(&self, part: KeptTo) -> &BTreeSet<usize> {
+        &self.kept[part.0]
+    }
+}
+
+/// The joints of a body's model and every clip its files hold, before it is known which are played.
+pub struct RigFiles<'i> {
+    infos: &'i HashMap<String, GltfInfo>,
+    model: ModelRef,
+    retarget: Vec<BorrowedClips>,
+    tree: Arc<NodeTree>,
+    held: BTreeMap<ClipName, PlayedClip>,
+    played: BTreeSet<ClipName>,
+    kept: Vec<BTreeSet<usize>>,
+}
+
+impl<'i> RigFiles<'i> {
+    /// What the files of `body` hold: nothing where it has no model, or one that didn't decode,
+    /// which that file's own error tells of. What is wrong with them is said of `body`.
+    pub fn read(
+        body: &BodyDef,
+        infos: &'i HashMap<String, GltfInfo>,
+        cx: &mut RowCheck,
+    ) -> Option<RigFiles<'i>> {
+        let model = body.model.rig()?;
+        let info = infos.get(model.as_str())?;
+        let tree = Arc::new(read_joints(info));
+        check_rig(&tree, cx);
+        let mut held: BTreeMap<ClipName, PlayedClip> = BTreeMap::new();
+        let mut twice = BTreeSet::new();
+        let borrowed = body.retarget.iter().enumerate();
+        let borrowed =
+            borrowed.flat_map(|(source, of)| of.clips.iter().map(move |file| (file, Some(source))));
+        for (file, source) in std::iter::once((model, None)).chain(borrowed) {
+            let Some(info) = infos.get(file.as_str()) else {
+                continue;
+            };
+            for (animation, clip) in info.clips.iter().enumerate() {
+                let name = ClipName::new(clip.name.clone());
+                let played = PlayedClip {
+                    name: name.clone(),
+                    file: file.clone(),
+                    animation,
+                    length: clip.length,
+                    source,
+                };
+                if let Some(first) = held.get(&name) {
+                    if twice.insert(name.clone()) {
+                        cx.error(
+                            "",
+                            "clip twice",
+                            format!(
+                                "two files hold a clip {name}: {} and {}",
+                                file_name(first.file.as_str()),
+                                file_name(file.as_str())
+                            ),
+                            "a name of its own for each clip, so rename one",
+                        );
+                    }
+                    continue;
+                }
+                held.insert(name, played);
+            }
+        }
+        let files = RigFiles {
+            infos,
+            model: model.clone(),
+            retarget: body.retarget.clone(),
+            tree,
+            held,
+            played: BTreeSet::new(),
+            kept: Vec::new(),
         };
-        std::iter::successors(Some(joint), |&at| self.rig.nodes[at].parent)
-            .take_while(|&at| at != arm)
-            .collect()
+        files.check_borrowed(cx);
+        Some(files)
     }
 
-    /// Whether a joint lies under one of `roots`, or is one.
-    fn under(&self, roots: &[JointName]) -> impl Fn(usize) -> bool + '_ {
+    /// Whether `body` moves on the same files.
+    pub fn serve(&self, body: &BodyDef) -> bool {
+        body.model.rig() == Some(&self.model) && body.retarget == self.retarget
+    }
+
+    pub fn tree(&self) -> &NodeTree {
+        &self.tree
+    }
+
+    /// Every clip the files hold.
+    pub fn clips(&self) -> impl Iterator<Item = &PlayedClip> {
+        self.held.values()
+    }
+
+    pub fn clip(&self, name: &ClipName) -> Option<&PlayedClip> {
+        self.held.get(name)
+    }
+
+    /// Has `clip` among those played.
+    pub fn play(&mut self, clip: &ClipName) {
+        self.played.insert(clip.clone());
+    }
+
+    /// The part of the body from `roots` down, as one a clip is kept to. None is the whole body.
+    pub fn keep(&mut self, roots: &[JointName]) -> Option<KeptTo> {
+        if roots.is_empty() {
+            return None;
+        }
+        let part: BTreeSet<usize> = self.under(roots).collect();
+        let known = self.kept.iter().position(|kept| *kept == part);
+        Some(KeptTo(known.unwrap_or_else(|| {
+            self.kept.push(part);
+            self.kept.len() - 1
+        })))
+    }
+
+    /// Each joint of `roots`, and all under them.
+    pub fn under(&self, roots: &[JointName]) -> impl Iterator<Item = usize> {
         let roots: Vec<usize> = roots
             .iter()
-            .filter_map(|root| self.rig.named(&root.0))
+            .filter_map(|root| self.tree.named(root.as_str()))
             .collect();
-        move |joint| roots.iter().any(|&root| self.rig.descends(joint, root))
+        self.tree
+            .joints()
+            .filter(move |&joint| roots.iter().any(|&root| self.tree.descends(joint, root)))
     }
 
     /// Each joint `held` picks that `clip` turns at its first moment, with that turn.
-    fn opening(
-        &self,
-        clip: &Clip,
-        held: impl Fn(usize) -> bool,
-        infos: &HashMap<String, GltfInfo>,
-    ) -> Vec<(usize, Quat)> {
-        let Some(played) = self.played(clip).map(|at| &self.clips[at]) else {
-            return Vec::new();
-        };
-        let Some(info) = infos.get(played.clip.file().as_str()) else {
+    pub fn opening(&self, clip: &ClipName, held: impl Fn(usize) -> bool) -> Vec<(usize, Quat)> {
+        let Some((played, info)) = self.info_of(clip) else {
             return Vec::new();
         };
         let opening = &info.clips[played.animation].opening;
-        let held = self.rig.joints().filter(|&joint| held(joint));
-        match played.source {
-            None => held
+        let held = self.tree.joints().filter(|&joint| held(joint));
+        let Some(source) = played.source else {
+            return held
                 .filter_map(|joint| {
-                    let name = &self.rig.nodes[joint].name;
+                    let name = &self.tree.nodes[joint].name;
                     opening
                         .iter()
                         .find(|(node, _)| info.tree.nodes[*node].name == *name)
                         .map(|(_, turn)| (joint, *turn))
                 })
-                .collect(),
+                .collect();
+        };
+        let pairs: Vec<(usize, usize)> = joint_pairs(&self.retarget[source])
+            .into_iter()
+            .filter_map(|(ours, his)| Some((self.tree.named(&ours)?, info.tree.named(&his)?)))
+            .collect();
+        let mut pose: Vec<Rest> = info.tree.nodes.iter().map(|node| node.rest).collect();
+        for (node, turn) in opening {
+            pose[*node].rotation = *turn;
+        }
+        let ours = retarget::retargeted_pose(&self.tree, &info.tree, &pairs, &pose);
+        held.filter(|joint| {
+            pairs
+                .iter()
+                .any(|(ours, his)| ours == joint && opening.iter().any(|(node, _)| node == his))
+        })
+        .map(|joint| (joint, ours[joint].rotation))
+        .collect()
+    }
+
+    /// Every joint `clip` moves, by its place among ours.
+    pub fn moved(&self, clip: &ClipName) -> BTreeSet<usize> {
+        let Some((played, info)) = self.info_of(clip) else {
+            return BTreeSet::new();
+        };
+        let targets = info.clips[played.animation].targets.iter();
+        let names = targets.map(|&node| info.tree.nodes[node].name.as_str());
+        match played.source {
+            None => names.filter_map(|name| self.tree.named(name)).collect(),
             Some(source) => {
-                let pairs = self.pairs(source, &info.tree);
-                let mut pose: Vec<Rest> = info.tree.nodes.iter().map(|node| node.rest).collect();
-                for (node, turn) in opening {
-                    pose[*node].rotation = *turn;
-                }
-                let ours = retarget::retargeted_pose(&self.rig, &info.tree, &pairs, &pose);
-                held.filter(|joint| {
-                    pairs.iter().any(|(ours, his)| {
-                        ours == joint && opening.iter().any(|(node, _)| node == his)
-                    })
-                })
-                .map(|joint| (joint, ours[joint].rotation))
+                let joints = &self.retarget[source].joints;
+                names
+                    .filter_map(|name| joints.get(&JointName::new(name)))
+                    .filter_map(|ours| self.tree.named(ours.as_str()))
+                    .collect()
+            }
+        }
+    }
+
+    /// The sets of joints no part a clip is kept to cuts in two, as many as a mask of a body has
+    /// bits for beside the joints of no part.
+    pub fn splits(&self) -> usize {
+        let parts_of = |joint: usize| -> Vec<usize> {
+            let kept = self.kept.iter().enumerate();
+            kept.filter(|(_, part)| part.contains(&joint))
+                .map(|(at, _)| at)
                 .collect()
+        };
+        let split: BTreeSet<Vec<usize>> = self.tree.joints().map(parts_of).collect();
+        split.iter().filter(|parts| !parts.is_empty()).count()
+    }
+
+    /// The rig, with the clips and the parts the bodies on it were found to play.
+    pub fn build(self) -> Arc<BodyRig> {
+        let mut held = self.held;
+        let clips: Vec<PlayedClip> = self
+            .played
+            .iter()
+            .filter_map(|clip| held.remove(clip))
+            .collect();
+        Arc::new(BodyRig {
+            tree: self.tree,
+            index: clips
+                .iter()
+                .enumerate()
+                .map(|(at, played)| (played.name.clone(), at))
+                .collect(),
+            clips,
+            kept: self.kept,
+            retarget: self.retarget,
+        })
+    }
+
+    fn info_of(&self, clip: &ClipName) -> Option<(&PlayedClip, &'i GltfInfo)> {
+        let played = self.held.get(clip)?;
+        Some((played, self.infos.get(played.file.as_str())?))
+    }
+
+    /// Every pair of joints is one of theirs and one of ours.
+    fn check_borrowed(&self, cx: &mut RowCheck) {
+        for (index, borrowed) in self.retarget.iter().enumerate() {
+            let infos: Vec<&GltfInfo> = borrowed
+                .clips
+                .iter()
+                .filter_map(|file| self.infos.get(file.as_str()))
+                .collect();
+            let theirs: BTreeSet<JointName> = infos
+                .iter()
+                .flat_map(|info| info.tree.joints().map(|at| &info.tree.nodes[at].name))
+                .map(JointName::new)
+                .collect();
+            for (his, ours) in &borrowed.joints {
+                let at = format!("/retarget/{index}/joints/{his}");
+                if !infos.is_empty() && !theirs.contains(his) {
+                    let mut problem = unknown("joint", his.as_str(), &theirs);
+                    problem.found = format!("the clips have no joint {his}");
+                    cx.problem(at.clone(), problem);
+                }
+                check_joint(&self.tree, at, ours, cx);
             }
         }
     }
 }
 
-/// Our rig as `rig` reads it from its files: every joint any of them holds, where they all agree
-/// on its parent and its rest, with each top but the body's hung where `rig` hangs it.
-pub fn read_rig(
-    rig: &Rig,
-    infos: &HashMap<String, GltfInfo>,
-    cx: &mut RowCheck,
-) -> Option<NodeTree> {
-    let mut tree = read_joints(rig, infos, cx)?;
-    hang(&mut tree, &rig.hangs, cx);
-    let tops: Vec<&str> = tree
-        .nodes
-        .iter()
-        .filter(|node| node.parent.is_none())
-        .map(|node| node.name.as_str())
+/// What is wrong with `name`, which is no `what` of those `known`, with the nearest that is.
+pub fn unknown<N: AsRef<str>>(
+    what: &str,
+    name: &str,
+    known: impl IntoIterator<Item = N>,
+) -> ContentProblem {
+    let known: Vec<String> = known
+        .into_iter()
+        .map(|known| known.as_ref().to_owned())
         .collect();
-    if tops.len() > 1 {
-        cx.error(
-            "/rig/hangs",
-            "tops unhung",
-            format!("{} have no parent", tops.join(", ")),
-            "one top joint carrying the body, every other hung on a joint of ours",
-        );
-    }
-    if tree.nodes.len() > MAX_JOINTS {
-        cx.error(
-            "/rig/files",
-            "too many joints",
-            format!("{} joints", tree.nodes.len()),
-            format!("at most {MAX_JOINTS}"),
-        );
-    }
-    cx.is_empty().then_some(tree)
+    let rule = match what {
+        "clip" => "unknown clip",
+        "joint" => "unknown joint",
+        "piece" => "unknown piece",
+        "paint" => "unknown paint",
+        "group" => "unknown group",
+        "hand" => "unknown hand",
+        "slot" => "unknown slot",
+        _ => "unknown name",
+    };
+    let nearest = nearest(&known, name);
+    let expected = if known.is_empty() {
+        format!("none, since there is no {what} at all")
+    } else {
+        format!("a {what} there is")
+    };
+    ContentProblem::new(rule, format!("there is no {what} {name}"), expected).near(nearest)
 }
 
-/// Every joint the files of `rig` hold, where they all agree on its parent and its rest, each top
-/// hanging under nothing.
-pub fn read_joints(
-    rig: &Rig,
-    infos: &HashMap<String, GltfInfo>,
-    cx: &mut RowCheck,
-) -> Option<NodeTree> {
-    if rig.files.is_empty() {
-        return None;
-    }
-    let mut nodes: Vec<TreeNode> = Vec::new();
-    let mut parents: Vec<Option<String>> = Vec::new();
-    let mut read_from: Vec<usize> = Vec::new();
-    let mut named: HashMap<String, usize> = HashMap::new();
-    let mut disagreed = false;
-    for (at, file) in rig.files.iter().enumerate() {
-        let Some(info) = infos.get(file.as_str()) else {
+/// Every joint `body` names is one of its model's, and every leg a chain down it.
+pub fn check_joints(body: &BodyDef, tree: &NodeTree, cx: &mut RowCheck) {
+    for (at, _, play) in body.every_play() {
+        let Some(turns) = play.turns() else {
             continue;
         };
-        let tree = &info.tree;
-        let joints: Vec<usize> = tree.joints().collect();
-        if joints.is_empty() {
-            cx.error(
-                format!("/rig/files/{at}"),
-                "no joints",
-                format!("{:?} holds no node without a mesh", file.as_str()),
-                "a file holding joints of the rig",
+        if let Some(only) = &turns.only {
+            match only.all() {
+                [one] => check_joint(tree, format!("{at}/only"), one, cx),
+                several => check_each(tree, &format!("{at}/only"), several, cx),
+            }
+        }
+        for (clip, joints) in &turns.clips_only {
+            check_each(tree, &format!("{at}/clips_only/{clip}"), joints, cx);
+        }
+    }
+    for (index, arm) in body.carries.iter().enumerate() {
+        check_joint(tree, format!("/carries/{index}/from"), &arm.from, cx);
+    }
+    for (index, hand) in body.hands.iter().enumerate() {
+        let at = format!("/hands/{index}");
+        check_joint(tree, format!("{at}/at/joint"), &hand.at.joint, cx);
+        if let Some(clasp) = &hand.clasp {
+            check_each(tree, &format!("{at}/clasp/fingers"), &clasp.fingers, cx);
+        }
+    }
+    if let Some(chest) = &body.chest {
+        check_chest(body, tree, chest, cx);
+    }
+    if let Some(feet) = &body.feet {
+        let mut planted = BTreeSet::new();
+        check_legs(tree, "/feet/legs", &feet.legs, &mut planted, cx);
+        for (index, more) in feet.more.iter().enumerate() {
+            check_legs(
+                tree,
+                &format!("/feet/more/{index}/legs"),
+                &more.legs,
+                &mut planted,
+                cx,
             );
+        }
+    }
+    for (index, spring) in body.springs.iter().enumerate() {
+        check_each(tree, &format!("/springs/{index}/from"), &spring.from, cx);
+    }
+    for (index, sway) in body.sways.iter().enumerate() {
+        check_each(tree, &format!("/sways/{index}/from"), &sway.from, cx);
+    }
+    if let Some(squash) = &body.squash {
+        check_joint(tree, "/squash/joint".to_owned(), &squash.joint, cx);
+        for (index, more) in squash.more.iter().enumerate() {
+            check_joint(tree, format!("/squash/more/{index}/joint"), &more.joint, cx);
+        }
+    }
+    if let Some(ridden) = &body.ridden {
+        check_joint(
+            tree,
+            "/ridden/seat/joint".to_owned(),
+            &ridden.seat.joint,
+            cx,
+        );
+    }
+}
+
+/// Every clip `body` names, and every one it marks, is in one of its files, short enough and long
+/// enough to play, and moves only joints it can. `base` is the body it is based on.
+pub fn check_clips(body: &BodyDef, base: Option<&BodyDef>, files: &RigFiles, cx: &mut RowCheck) {
+    let swapped = Swapped::of(&body.swap);
+    let twin_of = |clip: &ClipName| {
+        let bases = base
+            .into_iter()
+            .flat_map(BodyDef::clips)
+            .map(|(_, own)| own);
+        let marked = base.into_iter().flat_map(|base| base.marks.keys());
+        bases
+            .chain(marked)
+            .find(|own| *own != clip && swapped.word(own.as_str()) == clip.0)
+    };
+    let mut seen = BTreeSet::new();
+    for (at, clip) in body.clips() {
+        let first = seen.insert(clip);
+        let Some(played) = files.clip(clip) else {
+            match twin_of(clip) {
+                // The words that call for the twin are this body's own, where the clip may be named
+                // by the one it is based on alone.
+                Some(own) if first => cx.error(
+                    "/swap",
+                    "missing twin",
+                    format!("the twin {clip} of {own} is missing"),
+                    "a clip of that name in the body's files, or another clip played instead",
+                ),
+                Some(_) => {}
+                None => {
+                    let known = files.clips().map(|clip| &clip.name);
+                    cx.problem(at, unknown("clip", clip.as_str(), known));
+                }
+            }
+            continue;
+        };
+        if !first {
             continue;
         }
-        let worlds = tree.worlds();
-        for joint in joints {
+        let length = played.length.millis();
+        if length < MIN_CLIP || length > MAX_CLIP {
+            cx.error(
+                at.clone(),
+                "clip length",
+                format!("{clip} runs {:.0} ms", length.0),
+                "a clip that runs 100 ms to 60 s",
+            );
+        }
+        if played.source.is_none()
+            && let Some(stray) = stray_of(files, played)
+        {
+            cx.error(
+                at,
+                "moves no joint",
+                format!("{clip} moves {stray}, which draws a mesh"),
+                "a clip that moves only joints of the model",
+            );
+        }
+    }
+    for (clip, marks) in &body.marks {
+        let at = format!("/marks/{clip}");
+        let Some(played) = files.clip(clip) else {
+            if twin_of(clip).is_none() {
+                let known = files.clips().map(|clip| &clip.name);
+                cx.problem(at, unknown("clip", clip.as_str(), known));
+            }
+            continue;
+        };
+        let length = played.length.millis();
+        let steps = marks.steps.iter().enumerate();
+        let sounds = marks.sounds.iter().enumerate();
+        let moments = marks
+            .hit
+            .map(|hit| ("hit".to_owned(), "the hit", hit))
+            .into_iter()
+            .chain(steps.map(|(index, step)| (format!("steps/{index}"), "a footstep", *step)))
+            .chain(sounds.filter_map(|(index, sound)| {
+                Some((format!("sounds/{index}/at"), "a sound", sound.at?))
+            }));
+        for (field, what, moment) in moments.filter(|(.., moment)| *moment > length) {
+            cx.error(
+                format!("{at}/{field}"),
+                "mark past the clip",
+                format!(
+                    "{what} is at {:.0} ms, and {clip} ends at {:.0} ms",
+                    moment.0, length.0
+                ),
+                "a moment within the clip",
+            );
+        }
+    }
+}
+
+/// Each joint of ours one of those `borrowed` is made on moves, with that joint of theirs, by name.
+pub fn joint_pairs(borrowed: &BorrowedClips) -> Vec<(String, String)> {
+    borrowed
+        .joints
+        .iter()
+        .map(|(his, ours)| (ours.0.clone(), his.0.clone()))
+        .collect()
+}
+
+/// Every joint a model holds. One hanging under a mesh hangs under nothing, where it stands.
+pub fn read_joints(info: &GltfInfo) -> NodeTree {
+    let tree = &info.tree;
+    let worlds = tree.worlds();
+    let joints: Vec<usize> = tree.joints().collect();
+    let place = |node: usize| joints.iter().position(|&joint| joint == node);
+    let nodes = joints
+        .iter()
+        .map(|&joint| {
             let node = &tree.nodes[joint];
-            let parent = node
-                .parent
-                .filter(|&parent| !tree.nodes[parent].mesh)
-                .map(|parent| tree.nodes[parent].name.clone());
             let rest = match node.parent {
                 Some(parent) if tree.nodes[parent].mesh => {
                     let (scale, rotation, translation) =
@@ -361,422 +509,148 @@ pub fn read_joints(
                 }
                 _ => node.rest,
             };
-            match named.get(&node.name) {
-                None => {
-                    named.insert(node.name.clone(), nodes.len());
-                    nodes.push(TreeNode {
-                        name: node.name.clone(),
-                        parent: None,
-                        rest,
-                        mesh: false,
-                    });
-                    parents.push(parent);
-                    read_from.push(at);
-                }
-                Some(&known) if !disagreed => {
-                    let first = rig.files[read_from[known]].as_str();
-                    let file = file.as_str();
-                    let under = |parent: &Option<String>| {
-                        parent.clone().unwrap_or_else(|| "nothing".to_owned())
-                    };
-                    let found = if parents[known] != parent {
-                        Some(format!(
-                            "{} hangs under {} in {file:?}, under {} in {first:?}",
-                            node.name,
-                            under(&parent),
-                            under(&parents[known]),
-                        ))
-                    } else {
-                        rests_apart(&nodes[known].rest, &rest).map(|(turn, shift)| {
-                            format!(
-                                "{} rests {turn:.1}° and {:.1} mm apart in {file:?} and {first:?}",
-                                node.name,
-                                shift * 1000.0
-                            )
-                        })
-                    };
-                    if let Some(found) = found {
-                        disagreed = true;
-                        cx.error(
-                            format!("/rig/files/{at}"),
-                            "files disagree",
-                            found,
-                            "every file placing each joint under the same parent, resting alike \
-                             within 2° and 2 mm",
-                        );
-                    }
-                }
-                Some(_) => {}
+            TreeNode {
+                name: node.name.clone(),
+                parent: node.parent.and_then(place),
+                rest,
+                mesh: false,
             }
-        }
-    }
-    for (node, parent) in parents.iter().enumerate() {
-        nodes[node].parent = parent
-            .as_ref()
-            .and_then(|parent| named.get(parent).copied());
-    }
-    (!disagreed && !nodes.is_empty()).then_some(NodeTree { nodes })
+        })
+        .collect();
+    NodeTree { nodes }
 }
 
-/// Hangs each top `hangs` names on its joint, standing where that joint stands, turned as it rests,
-/// a top hung on a joint under another hung top after that one.
-pub fn hang(tree: &mut NodeTree, hangs: &BTreeMap<JointName, JointName>, cx: &mut RowCheck) {
-    let mut waiting: Vec<(&JointName, &JointName)> = Vec::new();
-    for (top, onto) in hangs {
-        let pointer = format!("/rig/hangs/{}", top.0);
-        match (tree.named(&top.0), tree.named(&onto.0)) {
-            (None, _) => cx.error(
-                pointer,
-                "unknown joint",
-                format!("{top} is not a joint of the rig"),
-                "a top joint of the rig's files",
-            ),
-            (Some(at), _) if tree.nodes[at].parent.is_some() => cx.error(
-                pointer,
-                "not a top",
-                format!("{top} hangs under {} already", tree.parent_name(at)),
-                "a joint with no parent in the rig's files",
-            ),
-            (_, None) => cx.error(
-                pointer,
-                "unknown joint",
-                format!("{top} hangs on {onto}, not a joint of the rig"),
-                "a joint of the rig",
-            ),
-            (Some(at), Some(on)) if tree.descends(on, at) => cx.error(
-                pointer,
-                "hung on itself",
-                format!("{onto} lies under {top}"),
-                "a joint outside what hangs",
-            ),
-            _ => waiting.push((top, onto)),
+fn check_rig(tree: &NodeTree, cx: &mut RowCheck) {
+    if tree.nodes.is_empty() {
+        cx.error(
+            "",
+            "no joints",
+            "the model has no joint",
+            "a model with joints to move",
+        );
+        return;
+    }
+    let tops: Vec<&str> = tree
+        .nodes
+        .iter()
+        .filter(|node| node.parent.is_none())
+        .map(|node| node.name.as_str())
+        .collect();
+    if tops.len() > 1 {
+        cx.error(
+            "",
+            "several tops",
+            format!("{} have no parent", tops.join(", ")),
+            "one top joint carrying the body, with every other joint under it",
+        );
+    }
+    let mut names = BTreeSet::new();
+    for node in &tree.nodes {
+        if !names.insert(&node.name) {
+            cx.error(
+                "",
+                "joint twice",
+                format!("two joints are called {}", node.name),
+                "a name of its own for each joint",
+            );
         }
     }
-    while !waiting.is_empty() {
-        let ready = waiting.iter().position(|(_, onto)| {
-            let on = tree.named(&onto.0).expect("checked above");
-            !waiting.iter().any(|(top, _)| {
-                let top = tree.named(&top.0).expect("checked above");
-                tree.descends(on, top)
-            })
-        });
-        let Some(ready) = ready else {
+    if tree.nodes.len() > MAX_JOINTS {
+        cx.error(
+            "",
+            "too many joints",
+            format!("this model has {} joints", tree.nodes.len()),
+            format!("at most {MAX_JOINTS}"),
+        );
+    }
+}
+
+fn check_joint(tree: &NodeTree, at: String, joint: &JointName, cx: &mut RowCheck) {
+    if tree.named(joint.as_str()).is_none() {
+        let known = tree.nodes.iter().map(|node| &node.name);
+        let mut problem = unknown("joint", joint.as_str(), known);
+        problem.found = format!("the model has no joint {joint}");
+        cx.problem(at, problem);
+    }
+}
+
+fn check_each(tree: &NodeTree, at: &str, joints: &[JointName], cx: &mut RowCheck) {
+    for (index, joint) in joints.iter().enumerate() {
+        check_joint(tree, format!("{at}/{index}"), joint, cx);
+    }
+}
+
+/// The upper arm of a hand lies under the chest what it holds is kept off.
+fn check_chest(body: &BodyDef, tree: &NodeTree, chest: &JointName, cx: &mut RowCheck) {
+    let Some(above) = tree.named(chest.as_str()) else {
+        check_joint(tree, "/chest".to_owned(), chest, cx);
+        return;
+    };
+    for hand in &body.hands {
+        let upper = tree
+            .named(hand.at.joint.as_str())
+            .and_then(|held| tree.nodes[held].parent)
+            .and_then(|forearm| tree.nodes[forearm].parent);
+        if !upper.is_some_and(|upper| upper != above && tree.descends(upper, above)) {
             cx.error(
-                "/rig/hangs",
-                "hung in a ring",
-                "tops each hung under another",
-                "every top hung, in the end, under the body's",
+                "/chest",
+                "chest not above the arm",
+                format!("the upper arm of {} is not under {chest}", hand.name),
+                "a joint every hand's upper arm lies under",
             );
             return;
-        };
-        let (top, onto) = waiting.remove(ready);
-        let at = tree.named(&top.0).expect("checked above");
-        let on = tree.named(&onto.0).expect("checked above");
-        let held = tree.worlds()[on];
-        let rest = tree.nodes[at].rest;
-        let standing = Mat4::from_scale_rotation_translation(
-            rest.scale,
-            rest.rotation,
-            held.w_axis.truncate(),
-        );
-        let (scale, rotation, translation) =
-            (held.inverse() * standing).to_scale_rotation_translation();
-        tree.nodes[at].parent = Some(on);
-        tree.nodes[at].rest = Rest {
-            translation,
-            rotation,
-            scale,
-        };
+        }
     }
 }
 
-/// How far apart two rests turn and stand, when further than the rig allows.
-fn rests_apart(a: &Rest, b: &Rest) -> Option<(f32, f32)> {
-    let turn = a.rotation.angle_between(b.rotation).to_degrees();
-    let shift = a.translation.distance(b.translation);
-    let scaled = !a.scale.abs_diff_eq(b.scale, 1.0e-3);
-    (turn > REST_TURN.0 || shift > REST_SHIFT.0 as f32 || scaled).then_some((turn, shift))
-}
-
-/// Every joint the skeleton names is one of our rig's, every leg a chain down it, and no joint in
-/// two groups.
-fn check_joints(def: &SkeletonDef, tree: &NodeTree, cx: &mut RowCheck) {
-    let joint = |name: &JointName| tree.named(&name.0);
-    let unknown = |cx: &mut RowCheck, pointer: String, name: &JointName| {
-        if joint(name).is_none() {
+fn check_legs<'l>(
+    tree: &NodeTree,
+    at: &str,
+    legs: &'l [Vec<JointName>],
+    planted: &mut BTreeSet<&'l JointName>,
+    cx: &mut RowCheck,
+) {
+    for (index, leg) in legs.iter().enumerate() {
+        let at = format!("{at}/{index}");
+        check_each(tree, &at, leg, cx);
+        let joints: Option<Vec<usize>> = leg.iter().map(|name| tree.named(name.as_str())).collect();
+        let Some(joints) = joints else {
+            continue;
+        };
+        let chained = |pair: &[usize]| pair[0] != pair[1] && tree.descends(pair[1], pair[0]);
+        if !joints.windows(2).all(chained) {
             cx.error(
-                pointer,
-                "unknown joint",
-                format!("{name} is not a joint of our rig"),
-                "a joint of our rig",
+                at.clone(),
+                "not a chain",
+                format!(
+                    "leg {} isn't a chain of joints from the hip down",
+                    index + 1
+                ),
+                "each joint of a leg beneath the one before",
             );
         }
-    };
-    for (index, hand) in def.hands.iter().enumerate() {
-        unknown(cx, format!("/hands/{index}/joint"), &hand.joint);
-        if let Some(arm) = hand.strap.as_ref().map(|strap| &strap.arm) {
-            let pointer = format!("/hands/{index}/strap/arm");
-            match (joint(arm), joint(&hand.joint)) {
-                (None, _) => unknown(cx, pointer, arm),
-                (Some(above), Some(held)) if above == held || !tree.descends(held, above) => cx
-                    .error(
-                        pointer,
-                        "arm not above the hand",
-                        format!("{} is not under {arm}", hand.joint),
-                        "a joint the hand's joint lies under",
-                    ),
-                _ => {}
-            }
-        }
-        if let Some(chest) = &hand.chest {
-            let pointer = format!("/hands/{index}/chest");
-            let upper_arm = joint(&hand.joint)
-                .and_then(|held| tree.nodes[held].parent)
-                .and_then(|forearm| tree.nodes[forearm].parent);
-            match (joint(chest), upper_arm) {
-                (None, _) => unknown(cx, pointer, chest),
-                (Some(above), Some(upper)) if above != upper && tree.descends(upper, above) => {}
-                _ => cx.error(
-                    pointer,
-                    "chest not above the arm",
-                    format!("{}'s upper arm is not under {chest}", hand.joint),
-                    "a joint the hand's upper arm lies under",
-                ),
-            }
-        }
-        let fingers = hand.clasp.iter().flat_map(|clasp| &clasp.fingers);
-        for (at, finger) in fingers.enumerate() {
-            unknown(cx, format!("/hands/{index}/clasp/fingers/{at}"), finger);
-        }
-    }
-    for (index, source) in def.sources.iter().enumerate() {
-        for (his, ours) in &source.pairs {
-            unknown(cx, format!("/sources/{index}/pairs/{}", his.0), ours);
-        }
-    }
-    let mut grouped: BTreeMap<usize, &GroupName> = BTreeMap::new();
-    for (group, roots) in &def.groups {
-        for (at, root) in roots.iter().enumerate() {
-            let pointer = format!("/groups/{}/{at}", group.0);
-            let Some(root) = joint(root) else {
-                unknown(cx, pointer, root);
-                continue;
-            };
-            for under in tree.joints().filter(|&node| tree.descends(node, root)) {
-                if let Some(other) = grouped.insert(under, group)
-                    && other != group
-                {
-                    cx.error(
-                        pointer.clone(),
-                        "groups overlap",
-                        format!(
-                            "joint {} is in groups {other} and {group}",
-                            tree.nodes[under].name
-                        ),
-                        "every joint in one group at most",
-                    );
-                    break;
-                }
-            }
-        }
-    }
-    for (index, layer) in def.layers.iter().enumerate() {
-        for (pointer, name) in layer.joints() {
-            unknown(cx, format!("/layers/{index}{pointer}"), name);
-        }
-        if let Layer::Feet { legs, .. } = layer {
-            for (at, leg) in legs.iter().enumerate() {
-                for pair in leg.joints.windows(2) {
-                    let (Some(upper), Some(lower)) = (joint(&pair[0]), joint(&pair[1])) else {
-                        continue;
-                    };
-                    if !tree.descends(lower, upper) || lower == upper {
-                        cx.error(
-                            format!("/layers/{index}/legs/{at}/joints"),
-                            "not a chain",
-                            format!(
-                                "leg {:?}: {} is not a descendant of {}",
-                                leg.name, pair[1], pair[0]
-                            ),
-                            "a leg's joints each beneath the one before",
-                        );
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-/// Every clip the skeleton names, each once, as it plays: found in its file, within the length
-/// allowed, and moving only joints of ours or only joints of one source rig.
-fn played_clips(
-    def: &SkeletonDef,
-    rig: &NodeTree,
-    infos: &HashMap<String, GltfInfo>,
-    cx: &mut RowCheck,
-) -> Vec<PlayedClip> {
-    let mut played: Vec<PlayedClip> = Vec::new();
-    let mut seen: HashMap<&Clip, bool> = HashMap::new();
-    for (pointer, clip) in def.clips() {
-        if seen.contains_key(clip) {
-            continue;
-        }
-        let found = play(def, rig, infos, clip);
-        seen.insert(clip, found.is_ok());
-        match found {
-            Ok(Some(clip)) => {
-                for (index, cues) in def.cues.iter().enumerate() {
-                    if cues.clip == clip.clip {
-                        check_cue_times(
-                            &format!("/cues/{index}/cues"),
-                            &cues.cues,
-                            clip.length,
-                            cx,
-                        );
-                    }
-                }
-                played.push(clip);
-            }
-            Ok(None) => {}
-            Err((rule, found, expected)) => cx.error(pointer, rule, found, expected),
-        }
-    }
-    played
-}
-
-type ClipProblem = (&'static str, String, String);
-
-/// `clip` as the skeleton plays it, or why it can't; nothing for a file that didn't decode, which
-/// its own error reports.
-fn play(
-    def: &SkeletonDef,
-    rig: &NodeTree,
-    infos: &HashMap<String, GltfInfo>,
-    clip: &Clip,
-) -> Result<Option<PlayedClip>, ClipProblem> {
-    let file = clip.file().as_str();
-    let Some(info) = infos.get(file) else {
-        return Ok(None);
-    };
-    let names: Vec<&str> = info.clips.iter().map(|clip| clip.name.as_str()).collect();
-    let animation = match clip.take() {
-        Some(take) => names
-            .iter()
-            .position(|name| *name == take.as_str())
-            .ok_or_else(|| {
-                (
-                    "unknown take",
-                    format!("{file} holds no animation named {take}"),
-                    format!("one of {}", names.join(", ")),
-                )
-            })?,
-        None => match names.len() {
-            1 => 0,
-            0 => {
-                return Err((
-                    "no clip",
-                    format!("{file} holds no animation"),
-                    "a file holding a clip".to_owned(),
-                ));
-            }
-            _ => {
-                return Err((
-                    "which take",
-                    format!("{file} holds {} animations", names.len()),
-                    format!("the take named, one of {}", names.join(", ")),
-                ));
-            }
-        },
-    };
-    let animated = &info.clips[animation];
-    let length = animated.length.millis();
-    if length < MIN_CLIP || length > MAX_CLIP {
-        return Err((
-            "clip length",
-            format!("{clip} plays {} ms", length.0),
-            format!("{} ms to {} ms", MIN_CLIP.0, MAX_CLIP.0),
-        ));
-    }
-    let moved: Vec<&str> = animated
-        .targets
-        .iter()
-        .map(|&node| info.tree.nodes[node].name.as_str())
-        .collect();
-    let source = plays_on(def, rig, &moved).map_err(|stray| {
-        (
-            "plays on no rig",
-            format!("{clip} moves {stray}"),
-            "a clip moving only joints of our rig, or only joints of one source rig".to_owned(),
-        )
-    })?;
-    Ok(Some(PlayedClip {
-        clip: clip.clone(),
-        animation,
-        length: animated.length,
-        source,
-        cues: def.cues_of(clip).to_vec(),
-        pace: def.pace(clip),
-    }))
-}
-
-/// The rig a clip moving the joints named `moved` plays on: ours, or the source rig at the index
-/// given, when every joint it moves is that rig's; otherwise a joint it moves that keeps it from
-/// playing on any.
-pub fn plays_on<'m>(
-    def: &SkeletonDef,
-    rig: &NodeTree,
-    moved: &[&'m str],
-) -> Result<Option<usize>, &'m str> {
-    let ours = |name: &&str| rig.named(name).is_some();
-    if moved.iter().all(ours) {
-        return Ok(None);
-    }
-    let his = |source: &SourceRig, name: &str| source.joints.iter().any(|joint| joint.0 == name);
-    if let Some(source) = def
-        .sources
-        .iter()
-        .position(|source| moved.iter().all(|name| his(source, name)))
-    {
-        return Ok(Some(source));
-    }
-    let stray = moved
-        .iter()
-        .find(|name| !ours(name) && !def.sources.iter().any(|source| his(source, name)))
-        .or_else(|| moved.iter().find(|name| !ours(name)))
-        .copied()
-        .unwrap_or_default();
-    Err(stray)
-}
-
-/// No clip that plays as a hit lands more than once; one that marks no apex yet leaves the skeleton
-/// unfinished.
-fn check_apexes(def: &SkeletonDef, cx: &mut RowCheck) {
-    for (pointer, set) in def.sets() {
-        for (entry, clip) in set.attacks() {
-            let clip = clip.clip();
-            let apexes = def.cues_of(clip).iter().filter(|cue| cue.apex).count();
-            if apexes > 1 {
+        for (place, joint) in leg.iter().enumerate() {
+            if !planted.insert(joint) {
                 cx.error(
-                    format!("{pointer}{entry}"),
-                    "apex out of place",
-                    format!("{clip} plays as an attack but has {apexes} apex cues"),
-                    "one, where the hit lands",
+                    format!("{at}/{place}"),
+                    "driven twice",
+                    format!("{joint} is in two legs"),
+                    "each joint in one leg",
                 );
             }
         }
     }
 }
 
-/// The gaits a body of `build` in `stance` may cover ground in, each with its clip's pace.
-fn gaits_of(def: &SkeletonDef, build: Option<&BuildName>, stance: Option<StanceId>) -> Vec<Paced> {
-    Action::GAITS
-        .into_iter()
-        .filter(|&gait| gait.required() || def.names(build, stance, gait))
-        .filter_map(|gait| {
-            let (cell, _) = def.named(build, stance, &Motion::Action(gait), Pose::Idle)?;
-            let pace = def.pace(cell.nth(0).clip)?;
-            Some(Paced { gait, pace })
-        })
-        .collect()
+/// A thing `played` moves that is no joint, where it moves one.
+fn stray_of<'i>(files: &RigFiles<'i>, played: &PlayedClip) -> Option<&'i str> {
+    let info = files.infos.get(played.file.as_str())?;
+    let clip: &GltfClip = &info.clips[played.animation];
+    let mut targets = clip.targets.iter();
+    let stray = targets.find(|&&node| info.tree.nodes[node].mesh)?;
+    Some(info.tree.nodes[*stray].name.as_str())
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit('/').next().unwrap_or(path)
 }

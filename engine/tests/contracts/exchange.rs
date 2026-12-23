@@ -252,7 +252,7 @@ fn a_sort_lays_the_whole_bag_out_once_in_the_order_picked() {
                 json!({
                     "name": "Crown",
                     "rarity": path("rarities", "rare"),
-                    "stance": "sword.stance.json",
+                    "stance": "sword",
                 }),
             )
             .item(
@@ -463,8 +463,8 @@ fn goods() -> Game {
         )
         .item("tusk", json!({ "category": "material", "stack": 50 }))
         .item("bone", json!({ "category": "material" }))
-        .stance("sword", 1, "main")
-        .equipment("sword", json!({ "stance": "sword.stance.json" }))
+        .stance("sword", "main_hand")
+        .equipment("sword", json!({ "stance": "sword" }))
 }
 
 fn items<const N: usize>(content: &Content, keys: [&str; N]) -> [ItemId; N] {

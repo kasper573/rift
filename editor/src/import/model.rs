@@ -1,6 +1,12 @@
-//! A model of a prop as the editor changes it: how it is set right without the program it was made
-//! in, which of its triangles glow, and what an import owes it. Everything it holds that nothing
-//! here changes stays as its program wrote it.
+//! A model of a thing or a body as the editor changes it: how it is set right without the program it
+//! was made in, which of its triangles glow, how its joints rest and what its clips move, and what an
+//! import owes it. Everything it holds that nothing here changes stays as its program wrote it.
+
+mod clips;
+mod skin;
+
+pub use clips::ClipChange;
+pub use skin::MovedRest;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -99,6 +105,17 @@ impl Model {
     /// The model as a file, signed as taken in.
     pub fn write(mut self) -> Vec<u8> {
         self.compact();
+        self.root.buffers = if self.root.buffer_views.is_empty() {
+            Vec::new()
+        } else {
+            vec![json::Buffer {
+                byte_length: USize64::from(self.bin.len()),
+                extensions: None,
+                extras: Default::default(),
+                name: None,
+                uri: None,
+            }]
+        };
         let written = glb(&self.root, self.bin);
         sign(&written).unwrap_or(written)
     }
@@ -211,6 +228,11 @@ impl Model {
                 let Some(shape) = shape else {
                     continue;
                 };
+                let stood = self.on_joints(node, primitive, &shape.positions);
+                let place = |corner: u32| match &stood {
+                    Some(stood) => stood[corner as usize],
+                    None => world.transform_point3(shape.positions[corner as usize]),
+                };
                 for (triangle, corners) in shape.indices.as_chunks::<3>().0.iter().enumerate() {
                     let glows = (shape.alphas.as_ref()).is_some_and(|alphas| {
                         corners.iter().all(|&corner| alphas[corner as usize] < 0.5)
@@ -221,8 +243,7 @@ impl Model {
                             primitive,
                             triangle,
                         },
-                        corners: corners
-                            .map(|corner| world.transform_point3(shape.positions[corner as usize])),
+                        corners: corners.map(place),
                         glows,
                     });
                 }
@@ -605,6 +626,7 @@ impl Model {
             });
         }
         self.root.meshes[here].primitives = primitives;
+        self.hang_as(here, other, there);
     }
 
     fn adopted(
@@ -943,9 +965,6 @@ impl Model {
         });
         self.root.accessors = kept;
         self.root.buffer_views = kept_views;
-        if let Some(buffer) = self.root.buffers.first_mut() {
-            buffer.byte_length = USize64::from(bin.len());
-        }
         self.bin = bin;
     }
 

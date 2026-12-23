@@ -1,26 +1,41 @@
 use engine::core::content::fields_file;
-use engine::systems::actor::preset::ModelPresetDef;
+use engine::systems::actor::appearance::BodySize;
+use engine::systems::actor::skeleton::PieceKey;
+use engine::systems::actor::{BodyDef, Pieces};
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use serde_json::{Value, json};
-use testkit::{BODY, Declared, Game, path};
+use testkit::{Declared, Game, path};
 
 use crate::support::game;
 
 #[test]
-fn a_new_character_starts_in_its_classs_preset_wearing_its_starting_items() {
+fn a_new_character_starts_in_its_classs_look_wearing_its_starting_items() {
     let content = dressing(game())
+        .edit("body", "hero", |hero| {
+            hero["players_choose"] = json!([
+                { "clothes": "head" },
+                { "size": { "from": 0.8, "to": 1.2 } },
+            ])
+        })
         .edit("class", "hero", |hero| {
-            hero["starting_items"] = json!([path("item", "mail"), path("item", "helm")])
+            hero["starting_items"] = json!([path("item", "mail"), path("item", "helm")]);
+            hero["look"] = json!({ "body": path("body", "hero"), "wears": ["cap"], "size": 1.2 });
         })
         .load();
     let hero = content.declared::<ClassDef>("hero").expect("declared");
-    let preset = content
-        .declared::<ModelPresetDef>("hero")
-        .expect("declared");
     let made = CharacterSnapshot::of_class(&content, "Wynn", hero);
-    assert_eq!(made.appearance.resolve(&content), &preset.get(&content).0);
+    let look = made.appearance.look(&content);
+    let body = content.declared::<BodyDef>("hero");
+    let cap =
+        content
+            .built::<Pieces>()
+            .of(&content, body.expect("declared"), &PieceKey::new("cap"));
+    assert_eq!(
+        (Some(look.body), look.pieces, look.size),
+        (body, vec![cap.expect("a cap")], BodySize(1.2))
+    );
     let items = ["mail", "helm"].map(|item| content.declared::<ItemDef>(item).expect("declared"));
     assert_eq!(made.equipped.iter().copied().collect::<Vec<_>>(), items);
 }
@@ -60,24 +75,22 @@ fn a_class_starts_a_character_only_in_items_it_can_be_seen_wearing() {
     }
 }
 
-/// Slots for the chest and the head on the hero's skeleton, and items: a mail and a vest for the
+/// Slots for the chest and the head on the hero's body, and items: a mail and a vest for the
 /// chest and a helm for the head, each with a look on it, a ring worn on the chest with no look
 /// there, and a potion.
 fn dressing(game: Game) -> Game {
     let game = game
-        .slots(BODY, &["chest", "head"])
-        .model_part("mail", BODY)
-        .model_part("helm", BODY);
-    let worn = |slot: &str, parts: Value| {
-        let looks = match parts {
-            Value::Null => json!([]),
-            parts => json!([{ "skeleton": path("skeleton", BODY), "parts": parts }]),
-        };
+        .slots("hero", &["chest", "head"])
+        .clothes("hero", "torso", &["mail"])
+        .clothes("hero", "head", &["helm", "cap"]);
+    let worn = |slot: &str, piece: Option<&str>| {
+        let look = |piece| json!({ "body": path("body", "hero"), "wears": [piece] });
+        let looks: Vec<Value> = piece.map(look).into_iter().collect();
         json!({ "category": slot, "looks": looks })
     };
-    game.worn("mail", worn("chest", json!([path("model_part", "mail")])))
-        .worn("vest", worn("chest", json!([path("model_part", "mail")])))
-        .worn("helm", worn("head", json!([path("model_part", "helm")])))
-        .worn("ring", worn("chest", Value::Null))
+    game.worn("mail", worn("chest", Some("mail")))
+        .worn("vest", worn("chest", Some("mail")))
+        .worn("helm", worn("head", Some("helm")))
+        .worn("ring", worn("chest", None))
         .item("potion", json!({ "category": "material" }))
 }

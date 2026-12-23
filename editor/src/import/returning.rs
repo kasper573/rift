@@ -2,14 +2,12 @@
 //! given back what its export lost, and each difference kept as it was or taken as it came, as
 //! whoever edits it says.
 
-use std::collections::BTreeSet;
 use std::path::Path;
 
 use engine::core::content::gltf;
 use engine::systems::area::prop::{Footprint, PropDef};
 
-use super::model::Model;
-use super::repair::{self, ModelChange, ModelPart};
+use super::repair::{self, ModelPart, RepairedModel};
 use super::taking::taken_in;
 use crate::app::Editor;
 use crate::project::files::content_holding;
@@ -18,11 +16,7 @@ use crate::views::prop;
 
 /// A model another program saved, beside the version it was before.
 pub struct ReturnedModel {
-    was: Model,
-    came: Model,
-    pub changes: Vec<ModelChange>,
-    /// What is kept as it was.
-    pub kept: BTreeSet<ModelPart>,
+    pub repaired: RepairedModel,
     /// Whether the list of what changed is put away.
     pub put_away: bool,
 }
@@ -80,31 +74,22 @@ pub fn choose(
     let returned = editor.views.prop.returned.get_mut(path);
     let returned = returned.ok_or("what changed is no longer known")?;
     if as_it_was {
-        returned.kept.insert(part.clone());
+        returned.repaired.kept.insert(part.clone());
     } else {
-        returned.kept.remove(part);
+        returned.repaired.kept.remove(part);
     }
     write_back(editor, path)
 }
 
 fn take_back(editor: &mut Editor, path: &str, was: &[u8], came: &[u8]) -> Result<(), String> {
-    let was = Model::read(was).map_err(|reason| format!("the old file: {reason}"))?;
-    let mut came = Model::read(came)?;
-    let meant = came.take_mark();
-    let changes = repair::changes(&was, &came);
-    let lost = changes.iter().filter(|change| change.lost && !meant);
-    let kept = lost.map(|change| change.part.clone()).collect();
     let returned = ReturnedModel {
-        was,
-        came,
-        changes,
-        kept,
+        repaired: repair::repaired(was, came)?,
         put_away: false,
     };
     editor.views.prop.returned.insert(path.to_owned(), returned);
     write_back(editor, path)?;
     let returned = &editor.views.prop.returned[path];
-    let put_back = returned.kept.len();
+    let put_back = returned.repaired.kept.len();
     let said = match put_back {
         0 => format!("{} came back from another program", named(editor, path)),
         _ => format!(
@@ -123,7 +108,7 @@ fn write_back(editor: &mut Editor, path: &str) -> Result<(), String> {
     let returned = editor.views.prop.returned.get(path);
     let returned = returned.ok_or("what changed is no longer known")?;
     let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let model = repair::keeping(&returned.was, returned.came.clone(), &returned.kept);
+    let model = returned.repaired.model();
     let taken = taken_in(&project.files, path, model)?;
     let label = saved_label(path);
     let mut edit = ContentEdit::new(label.clone()).amending(&label);
@@ -131,7 +116,7 @@ fn write_back(editor: &mut Editor, path: &str) -> Result<(), String> {
     if let (Some(tall), Ok(row)) = (tall, project.read::<PropDef>(key)) {
         let fitted = |bytes: &[u8]| Footprint::fitted(&gltf::triangles(bytes).ok()?, tall);
         let now = project.files.get(path).and_then(|now| fitted(&now));
-        let was = fitted(&returned.was.clone().write());
+        let was = fitted(&returned.repaired.was().clone().write());
         let follows = [was, now].contains(&Some(row.footprint.clone()));
         if follows && let Some(footprint) = fitted(&taken.glb) {
             let mut prop = (*row).clone();

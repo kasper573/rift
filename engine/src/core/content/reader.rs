@@ -458,7 +458,7 @@ impl FolderReader {
         let parts = self.listed.listing.parts.get(path);
         let files = match parts {
             Some(parts) => parts.iter().map(|part| part_file(path, part)).collect(),
-            None => vec![path.to_owned()],
+            None => vec![fields_file(path)],
         };
         let written = files.into_iter().filter_map(|file| {
             if !self.registry.names_content(&file) {
@@ -714,7 +714,8 @@ impl FolderReader {
     pub fn based_on(&self, path: &str, base: &str) -> Option<Vec<u8>> {
         let (laying, layers) = self.layers_at(path)?;
         let under = LayerFile::read(self.folder.as_ref(), &fields_file(base), laying.heads());
-        let base_layers = Layers::of(laying, layers.default.clone(), None, Arc::new(under));
+        let under = Arc::new(under).lent_to(laying, &layers.own);
+        let base_layers = Layers::of(laying, layers.default.clone(), None, under);
         let laid = laid_of(&layers)?;
         let own = laying.lays().based_on(&laid, &laid_of(&base_layers)?)?;
         let own = layers.unlaid(laying, own);

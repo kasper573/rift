@@ -6,7 +6,7 @@ use std::process::Command;
 use engine::core::content::files::with_fields;
 use engine::core::content::{FileHash, FileShape, RULES_FILE, fields_file, shape_of};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, CLIP, Game, Map, clip, path, plain_png, rig_clips, strewn_over};
+use testkit::{APEX, CLIP, Game, Map, body_clips, path, plain_png, strewn_over};
 use walkdir::WalkDir;
 
 #[test]
@@ -177,7 +177,7 @@ fn a_value_moved_to_what_every_file_of_the_type_starts_from_is_the_same_game() {
 
 #[test]
 fn a_change_to_content_is_found_in_what_is_built_of_it_alone() {
-    let hero = path("model", "hero");
+    let hero = path("body", "hero");
     let strike = path("skill", "strike");
     let yard = Yard::default();
     let cases = [
@@ -232,8 +232,8 @@ fn what_is_built_says_where_things_stand_and_what_plays_by_name() {
             vec!["\"arc\": 2.4,".to_owned(), "\"seconds\": 0.55,".to_owned()],
         ),
         (
-            built("bodies", &path("model", "hero")),
-            vec![path("stance", "blade"), clip("lunge")],
+            built("bodies", &path("body", "hero")),
+            vec![path("stances", "blade"), "\"lunge\"".to_owned()],
         ),
     ] {
         for said in said {
@@ -355,10 +355,9 @@ impl Default for Yard {
 
 impl Yard {
     fn game(self) -> Game {
-        let mut clips = rig_clips();
+        let mut clips = body_clips();
         clips.push((self.lunge, CLIP.seconds()));
-        let lands =
-            |name: &str| json!({ "clip": clip(name), "cues": [{ "at": APEX.0, "apex": true }] });
+        let lands = json!({ "hit": APEX.0 });
         let scene = json!([
             { "type": "thing", "prop": path("prop", "crate"), "at": { "x": self.crate_at, "y": 3.0 } },
             strewn_over(
@@ -368,16 +367,13 @@ impl Yard {
             ),
         ]);
         Game::new()
-            .stance("blade", 1, "main")
-            .skeleton_of(
-                BODY,
+            .stance("blade", "main_hand")
+            .body_of(
+                "hero",
                 &clips,
                 json!({
-                    "stances": [{
-                        "stance": path("stance", "blade"),
-                        "set": { "moves": { "lunge": clip(self.lunge) } },
-                    }],
-                    "cues": [lands("attack"), lands(self.lunge)],
+                    "stances": { (path("stances", "blade")): { "lunge": self.lunge } },
+                    "marks": { "attack": lands, (self.lunge): lands },
                 }),
             )
             .prop("crate", json!([]))

@@ -7,7 +7,7 @@ use engine::core::store::{Record, RecordRow};
 use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::Seconds;
 use engine::systems::account::{AccountId, AccountIdentity};
-use engine::systems::actor::plate;
+use engine::systems::actor::{BodyDef, Pieces, plate};
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::class::{ClassDef, NodeKey};
@@ -499,6 +499,71 @@ fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_thos
         .map(|cooling| cooling.skill.path(&after))
         .collect();
     assert_eq!(cooling, ["parry.skill.json"]);
+    assert_eq!(
+        RecordRow::of(&loaded.saved, &ContentScope::saves(&after)).body,
+        saved,
+        "and her record is the one she was saved as"
+    );
+}
+
+#[test]
+fn a_character_looks_as_they_did_once_their_body_and_what_they_wear_are_renamed() {
+    let open = || {
+        game(None)
+            .clothes("hero", "torso", &["shirt", "coat"])
+            .clothes("hero", "head", &["hat"])
+            .edit("body", "hero", |hero| {
+                hero["players_choose"] = json!([
+                    { "clothes": "torso" },
+                    { "clothes": "head" },
+                    { "size": { "from": 0.9, "to": 1.1 } },
+                ])
+            })
+            .edit("class", "hero", |hero| {
+                hero["look"]["wears"] = json!(["coat", "hat"]);
+                hero["look"]["size"] = json!(1.1);
+            })
+    };
+    let before = open().load();
+    let wren = SavedCharacter {
+        id: testkit::saved_as().id,
+        place: testkit::saved_as().place,
+        account: AccountId("wren".to_owned()),
+        saved_at: UnixMillis(1_000_000_000),
+        character: CharacterSnapshot::of_def(&before, "Wren", player::def(&before)),
+        told: Vec::new(),
+    };
+    let saved = RecordRow::of(&wren, &ContentScope::saves(&before)).body;
+
+    let made_at = testkit::path("body", "hero");
+    let renamed = open()
+        .rename("body", "hero", "knight")
+        .edit("body", "knight", |knight| {
+            let torso = knight["wardrobe"]["torso"]["pieces"]
+                .as_object_mut()
+                .expect("pieces");
+            let mut coat = torso.remove("coat").expect("a coat");
+            coat["id"] = json!(format!("{made_at}#coat"));
+            torso.insert("cloak".to_owned(), coat);
+            let shirt = torso.remove("shirt").expect("a shirt");
+            torso.insert("coat".to_owned(), shirt);
+            torso["coat"]["id"] = json!(format!("{made_at}#shirt"));
+        })
+        .edit("class", "hero", |hero| {
+            hero["look"]["wears"] = json!(["cloak"]);
+        });
+    let after = renamed.load();
+    let loaded = load::load(&after, &saved).expect("she still loads");
+    assert_eq!(loaded.changes, [], "the game lost nothing of hers");
+    let look = loaded.saved.character.appearance.look(&after);
+    let pieces = after.built::<Pieces>();
+    let worn: Vec<&str> = look
+        .pieces
+        .iter()
+        .map(|&piece| pieces.name(piece))
+        .collect();
+    assert_eq!(look.body, id::<BodyDef>(&after, "knight"));
+    assert_eq!(worn, ["cloak", "hat"], "not what is now called a coat");
     assert_eq!(
         RecordRow::of(&loaded.saved, &ContentScope::saves(&after)).body,
         saved,

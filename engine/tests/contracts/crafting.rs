@@ -18,7 +18,7 @@ use engine::systems::skill::{self, Rank};
 use engine::systems::stat::{StatKind, Stats};
 use engine::systems::{GameSettings, held_ground, movement, player, window};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, Game, Map, Sim, path, rig_clips, said, sent};
+use testkit::{APEX, Game, Map, Sim, body_clips, path, said, sent};
 
 const INGOT: (&str, &str) = ("smithing", "ingot");
 const PLANK: (&str, &str) = ("smithing", "plank");
@@ -576,7 +576,7 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
     assert_eq!(rules(&elsewhere), ["not in the book"]);
 
     let unmoved = refused(game(|_| {}).edit("work", "forge", |work| work["move"] = json!("knit")));
-    assert_eq!(rules(&unmoved), ["undeclared move"]);
+    assert_eq!(rules(&unmoved), ["undeclared play"]);
 
     for (rule, recipe) in [
         ("unknown recipe", "daggr"),
@@ -665,23 +665,19 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
     };
     let talks = |name: &str| json!([{ "type": "script", "script": path("script", &format!("{name}_talk")) }]);
     let resident = |name: &str, x: f32| json!({ "type": "life", "who": [{ "what": path("npc", name) }], "at": { "x": x, "y": 4.0 } });
-    let mut clips = rig_clips();
+    let mut clips = body_clips();
     clips.extend(["forge", "whittle"].map(|work| (work, Seconds(0.4))));
-    let lands = |clip: &str| json!({ "clip": testkit::clip(clip), "cues": [{ "at": APEX.0, "apex": true }] });
+    let hit = json!({ "hit": APEX.0 });
     let mut game = Game::new()
         .row("work", "forge", json!({ "move": "forge" }))
         .row("work", "whittle", json!({ "move": "whittle" }))
-        .skeleton_of(
-            BODY,
+        .body_of(
+            "hero",
             &clips,
-            json!({ "cues": [lands("attack"), lands("forge"), lands("whittle")] }),
+            json!({}),
         )
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({
-                "forge": testkit::clip("forge"),
-                "whittle": testkit::clip("whittle"),
-            });
-        })
+        .plays("hero", json!({ "forge": "forge", "whittle": "whittle" }))
+        .marks("hero", json!({ "forge": hit, "whittle": hit }))
         .area(
             "forge",
             &Map::open(16, 12),

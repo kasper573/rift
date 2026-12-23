@@ -4,6 +4,7 @@ use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::script::Value as Recalled;
 use engine::core::units::{MeterPos, Meters, Seconds, Storey};
+use engine::systems::actor::BodyDef;
 use engine::systems::area::Place;
 use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef};
@@ -11,7 +12,7 @@ use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::item::{self, UseItemRequest};
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::mount::seat::MountRequest;
-use engine::systems::mount::{self, MountDef, MountKind, Riding};
+use engine::systems::mount::{self, MountKind, Riding};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, SnapshotSpot};
@@ -22,7 +23,7 @@ use engine::systems::skill::{self, CastAim, SkillDef, UseSkillRequest};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{actor, reach, request_sources, status};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, Game, HEIGHTS, Map, Sim, path, rig_clips};
+use testkit::{APEX, Game, HEIGHTS, Map, Sim, body_clips, path};
 
 use crate::server::Server;
 
@@ -192,7 +193,7 @@ fn a_rider_called_onto_their_mount_by_a_cast_sits_at_once() {
     let mut server = server_of(game().edit("script", "call_mare_used", |script| {
         script["nodes"]["call"] =
             json!({ "type": "animate", "move": "angle", "wait": "apex", "next": "seat" });
-        script["nodes"]["seat"] = json!({ "type": "mount", "mount": path("mount", "mare") });
+        script["nodes"]["seat"] = json!({ "type": "mount", "mount": path("body", "mare") });
     }));
     let wren = server.sign_in(1, "Wren", "village");
     stand(&mut server, wren, BEACH);
@@ -744,7 +745,7 @@ fn the_game_answers_where_each_of_its_mounts_goes() {
         .by_path::<AreaDef>(&path("area", "forest"))
         .expect("the forest");
     let goes = |mount: Option<&str>, area, at| -> bool {
-        let riding = mount.and_then(|mount| content.by_path::<MountDef>(&path("mount", mount)));
+        let riding = mount.and_then(|mount| content.by_path::<BodyDef>(&path("body", mount)));
         asked(&content, &ProbeGameQuestion::Walkable { area, riding, at })
     };
     let everywhere = [BEACH, ROCK, FAR_OUT];
@@ -782,9 +783,8 @@ fn asked<Answer: serde::de::DeserializeOwned>(
 /// bank and closed to feet past its shallows, and a forest that bars whatever flies; a mare, a
 /// crow and a boat to ride, each called by a skill an item casts.
 fn game() -> Game {
-    let mut clips = rig_clips();
+    let mut clips = body_clips();
     clips.extend(["sit", "row", "angle"].map(|made| (made, Seconds(0.4))));
-    let lands = |clip: &str| json!({ "clip": testkit::clip(clip), "cues": [{ "at": APEX.0, "apex": true }] });
     let calls = |name: &str, mount: &str, fields: Value| {
         let mut row = json!({
             "name": name,
@@ -797,12 +797,11 @@ fn game() -> Game {
         }
         let script = json!({
             "used": { "type": "on", "event": "used", "next": "call" },
-            "call": { "type": "mount", "mount": path("mount", mount) },
+            "call": { "type": "mount", "mount": path("body", mount) },
         });
         (row, script)
     };
     let casts = |skill: &str| json!({ "category": "material", "casts": path("skill", skill) });
-    let seat = |joint: &str, rides: &str, may: Value| json!({ "joint": joint, "rides": rides, "may": may });
     let liquid = LiquidSurface::from_fn(
         GroundSize {
             width: 24,
@@ -829,18 +828,12 @@ fn game() -> Game {
     }
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
     let game = Game::new()
-        .skeleton_of(
-            BODY,
-            &clips,
-            json!({ "cues": [lands("attack"), lands("angle")] }),
+        .body_of("hero", &clips, json!({}))
+        .plays(
+            "hero",
+            json!({ "perch": "sit", "row": "row", "angle": "angle" }),
         )
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({
-                "sit": testkit::clip("sit"),
-                "row": testkit::clip("row"),
-                "angle": testkit::clip("angle"),
-            });
-        })
+        .marks("hero", json!({ "angle": { "hit": APEX.0 } }))
         .area("village", &Map::of(&rows), json!([]))
         .area("forest", &Map::open(12, 12), json!([]))
         .edit("area", "forest", |forest| {
@@ -856,20 +849,20 @@ fn game() -> Game {
         .edit_settings(|settings| {
             settings["lingers_for"] = json!(30.0);
         })
-        .model("mare", 2.0, json!([]))
-        .model("crow", 2.0, json!([]))
-        .model("boat", 1.0, json!([]))
-        .row(
-            "mount",
+        .body("mare", 2.0)
+        .body("crow", 2.0)
+        .body("boat", 1.0)
+        .ridden(
             "mare",
             json!({
                 "name": "Grey Mare",
-                "look": path("model", "mare"),
-                "travels": { "type": "riding" },
+                "seat": { "joint": "body" },
+                "rides": "perch",
+                "travels": "riding",
                 "reach": 3.0,
-                "rider": seat("body", "sit", json!(["items"])),
+                "may": ["items"],
                 "barred": "step_off",
-                "modules": [{ "type": "script", "script": path("script", "mare_ridden") }],
+                "scripts": [{ "script": path("script", "mare_ridden") }],
             }),
         )
         .script(
@@ -880,28 +873,24 @@ fn game() -> Game {
                 "quicken": { "type": "boost", "stat": "movement_speed", "by": 4.0 },
             }),
         )
-        .row(
-            "mount",
+        .ridden(
             "crow",
             json!({
                 "name": "Stormcrow",
-                "look": path("model", "crow"),
-                "travels": { "type": "flying", "height": 6.0, "eases": 1.0 },
+                "seat": { "joint": "body" },
+                "rides": "perch",
+                "travels": { "flying": { "height": 6.0, "eases": 1.0 } },
                 "reach": 3.0,
-                "rider": seat("body", "sit", json!([])),
-                "barred": "refuse",
             }),
         )
-        .row(
-            "mount",
+        .ridden(
             "boat",
             json!({
                 "name": "Rowboat",
-                "look": path("model", "boat"),
-                "travels": { "type": "floating", "draught": 0.5 },
-                "reach": 4.0,
-                "rider": seat("body", "row", json!(["gather", "items"])),
-                "barred": "refuse",
+                "seat": { "joint": "body" },
+                "rides": "row",
+                "travels": { "floating": { "draught": 0.5 } },
+                "may": ["gather", "items"],
             }),
         )
         .row(
@@ -1139,7 +1128,7 @@ fn rides(sim: &Sim, who: Entity) -> Option<&'static str> {
     let riding = sim.world.get::<Riding>(who)?;
     ["mare", "crow", "boat"]
         .into_iter()
-        .find(|mount| sim.id::<MountDef>(mount) == riding.mount)
+        .find(|mount| sim.id::<BodyDef>(mount) == riding.mount)
 }
 
 fn walkable(server: &Server, at: Pos<Meters>) -> bool {

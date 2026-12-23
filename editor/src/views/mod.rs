@@ -1,4 +1,5 @@
 pub mod area;
+pub mod body;
 pub mod character;
 pub mod class;
 pub mod controls;
@@ -7,20 +8,15 @@ pub mod interface;
 pub mod item;
 pub mod letters;
 pub mod look;
-pub mod model;
-pub mod model_part;
-pub mod model_preset;
 pub mod navigation;
 pub mod npc;
 pub(crate) mod own_row;
 pub mod prop;
 pub mod recipe_book;
 pub mod script;
-pub mod skeleton;
 pub mod sound;
 pub mod spreadsheet;
 pub mod stage;
-pub mod stance;
 pub mod text;
 mod view_map;
 pub use view_map::ViewMap;
@@ -70,9 +66,7 @@ pub struct EditorViews {
     shared_files: Option<(u64, crate::project::ProjectFiles)>,
     pub area: area::AreaViews,
     pub script: script::ScriptViews,
-    pub model: ViewMap<model::ModelView>,
-    pub model_part: ViewMap<model_part::ModelPartView>,
-    pub skeleton: skeleton::SkeletonViews,
+    pub body: body::BodyViews,
     pub prop: prop::PropViews,
     pub spreadsheet: ViewMap<spreadsheet::SpreadsheetState>,
     pub sound: sound::SoundViews,

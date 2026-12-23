@@ -20,7 +20,7 @@ use engine::core::content::serial::TypeTag;
 use engine::core::content::{AssetKind, ContentFile, ModuleRule, fields_file, name_of};
 use engine::core::script::{RunnerKind, ScriptDef, ScriptId};
 use engine::core::vfx::{VfxDef, VfxShaderDef};
-use engine::systems::actor::ModelDef;
+use engine::systems::actor::body::BodyDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::class::ClassDef;
 use engine::systems::npc::NpcDef;
@@ -47,6 +47,7 @@ use crate::schema;
 use crate::shown;
 use crate::tabs::shown_path;
 use crate::views::EditorViews;
+use crate::views::body::page;
 use crate::views::sound;
 use crate::views::vfx::{self, page::EFFECT_FIELDS};
 
@@ -86,25 +87,6 @@ pub(crate) fn page_after(
 ) {
     panel::page_column(ui, "thing page", |ui| {
         padded(ui, |ui| show_row_after(editor, ui, table, key, first));
-    });
-}
-
-/// The page as `page_beside` lays it, `fields` under its head in place of the form of its type:
-/// a kind edited whole by an editor of its own.
-pub(crate) fn page_of_its_own(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    table: &str,
-    key: &str,
-    fields: impl FnOnce(&mut Editor, &mut Ui),
-) {
-    panel::page_column(ui, "thing page", |ui| {
-        padded(ui, |ui| {
-            head::show(editor, ui, table, key);
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| fields(editor, ui));
-        });
     });
 }
 
@@ -152,6 +134,9 @@ fn show_fields_after(
     let name = editor.name_of(key);
     with_legend(editor, ui, (key, &name), |editor, ui| {
         first(editor, ui);
+        if table == BodyDef::TABLE {
+            page::show(editor, ui, key);
+        }
         row_form(editor, ui, table, key);
     });
 }
@@ -506,24 +491,27 @@ type TypedWrite = Box<dyn FnOnce(&mut Editor)>;
 /// form of its type leaves out: none while the thing lacks what it can't be without, as those parts
 /// work on it whole.
 fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
+    if table == BodyDef::TABLE && registry().default_of(key).is_none() {
+        return project
+            .read::<BodyDef>(key)
+            .map_or_else(|_| Vec::new(), |body| page::apart(&body));
+    }
     let reads = match table {
         ClassDef::TABLE => project.read::<ClassDef>(key).is_ok(),
         VfxDef::TABLE => project.read::<VfxDef>(key).is_ok(),
         VfxShaderDef::TABLE => project.read::<VfxShaderDef>(key).is_ok(),
         SfxDef::TABLE => project.read::<SfxDef>(key).is_ok(),
-        ModelDef::TABLE => project.read::<ModelDef>(key).is_ok(),
         NpcDef::TABLE => project.read::<NpcDef>(key).is_ok(),
         PropDef::TABLE => project.read::<PropDef>(key).is_ok(),
         _ => false,
     };
     let apart: &[&str] = match table {
         _ if !reads || registry().default_of(key).is_some() => &[],
-        ClassDef::TABLE => &["tree", "backdrop", "backdrop_frame"],
+        ClassDef::TABLE => &["look", "tree", "backdrop", "backdrop_frame"],
         VfxDef::TABLE => &EFFECT_FIELDS,
         VfxShaderDef::TABLE => &["params"],
         SfxDef::TABLE => &["volume", "pitch"],
-        ModelDef::TABLE => &["hitbox"],
-        NpcDef::TABLE => &["appearance"],
+        NpcDef::TABLE => &["look", "size"],
         PropDef::TABLE => &["materials", "footprint"],
         _ => &[],
     };

@@ -106,7 +106,19 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
         "way" => json!({ "steepest": 30.0, "shoulder": 1.0 }),
         "floor" => json!({ "thick": 0.2 }),
         "material" => json!({ "tile": 2.0 }),
-        "body_material" | "model" => json!({}),
+        "body" => json!({
+            "plays": {},
+            "eases": {
+                "turn": 0.12, "crossfade": 0.1, "rest": 0.4, "shift": 0.6, "clasp": 0.15,
+                "carry": 0.25,
+            },
+            "feet": {
+                "stride": 0.45, "lift": 0.12, "step": 0.2, "settle": 0.12, "rise": 0.5,
+                "pitch": 0.5, "roll": 0.0, "lead": 0.5,
+            },
+            "squash": { "by_speed": 0.08, "on_step": 0.25, "ease": 0.15, "most": 0.6 },
+            "ridden": { "reach": 4.0, "barred": "refuse" },
+        }),
         _ => return None,
     })
 }

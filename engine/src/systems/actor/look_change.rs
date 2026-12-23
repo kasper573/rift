@@ -9,8 +9,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::appearance::{self, Appearance};
+use super::body::BodyDef;
 use super::look::{self, LookFraming, LookRefusal};
-use super::skeleton::{LookOptionKey, SkeletonDef};
+use super::skeleton::LookOptionKey;
 use crate::core::content::{Content, SchemaMark};
 use crate::core::script::{
     Answer, Arrow, CLOSED, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, Instances,
@@ -65,16 +66,16 @@ impl EffectDef for OpenLookChange {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let content = cx.content;
         let known = |key: &LookOptionKey| {
-            content.ids::<SkeletonDef>().any(|skeleton| {
-                look::offered(skeleton.get(content))
+            content.ids::<BodyDef>().any(|body| {
+                look::offered(body.get(content))
                     .iter()
-                    .any(|option| option.key() == key)
+                    .any(|option| option.key == *key)
             })
         };
         if let Some(unknown) = self.opens.iter().chain(&self.first).find(|key| !known(key)) {
             return Err(ScriptFault::new(
                 "unknown look option",
-                format!("a look option a skeleton offers, got {}", unknown.as_str()),
+                format!("a look option a body offers, got {}", unknown.as_str()),
             ));
         }
         if let Some(first) = &self.first
@@ -205,14 +206,14 @@ pub fn requests(world: &mut World) {
 }
 
 /// Whether a character looking as `before` may change to `after` with `opens` open: a look the
-/// game takes from a new character, on the same skeleton, differing only in what was opened.
+/// game takes from a new character, on a body of the same family, differing only in what was opened.
 fn allowed(
     content: &Content,
     before: &Appearance,
     after: &Appearance,
     opens: &[LookOptionKey],
 ) -> Result<(), LookRefusal> {
-    if look::skeleton_of(content, before) != look::skeleton_of(content, after) {
+    if !look::kin(content, before.body, after.body) {
         return Err(LookRefusal { option: None });
     }
     look::check(content, after)?;

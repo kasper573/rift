@@ -1,7 +1,7 @@
 //! The rows of the game's rules as things of the game: the path each goes by among them, the words
 //! for its kind, and where it is listed.
 
-use engine::core::content::{FileShape, RULES_FILE, Worded, row_pointer, word_for};
+use engine::core::content::{ContentFile, FileShape, RULES_FILE, Worded, row_pointer, word_for};
 use engine::systems::registry;
 use serde_json::{Map, Value};
 
@@ -58,15 +58,38 @@ pub(crate) fn new_row(
         own,
         id: None,
     };
+    push(edit, project, table, serde_json::to_value(row).ok()?)?;
+    Some(word)
+}
+
+/// Writes into `edit` the new row `own`, its ids among the files as they stand now, which goes by a
+/// word made of `name`. Gives the word.
+pub(crate) fn new_row_of<Row: ContentFile>(
+    edit: &mut ContentEdit,
+    project: &Project,
+    name: &str,
+    own: Row,
+) -> Result<String, String> {
+    let reader = project.reader();
+    let word = word_for(name.trim(), reader.scope().paths_named(Row::TABLE));
+    let row = reader.to_json(&Worded {
+        word: word.clone(),
+        own,
+        id: None,
+    })?;
+    push(edit, project, Row::TABLE, row).ok_or("the rules don't read")?;
+    Ok(word)
+}
+
+fn push(edit: &mut ContentEdit, project: &Project, table: &str, row: Value) -> Option<()> {
     edit.update_json(&project.files, RULES_FILE, |rules| {
         let lists = rules.as_object_mut()?;
         let list = lists
             .entry(table)
             .or_insert_with(|| Value::Array(Vec::new()));
-        list.as_array_mut()?.push(serde_json::to_value(row).ok()?);
+        list.as_array_mut()?.push(row);
         Some(())
-    })?;
-    Some(word)
+    })
 }
 
 /// Where the rules list the row of `table` that goes by `word`: nowhere for a type whose things

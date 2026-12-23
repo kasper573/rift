@@ -31,14 +31,11 @@ pub struct Paint {
     pub layers: Vec<PaintLayer>,
 }
 
-/// `colour`, laid as thick as one channel of `mask` is bright: fully where it is white, not at all
-/// where it is black; the other way round when `inverted`. A `metal` layer lays a metal's surface
-/// with its colour.
+/// `colour`, laid as thick as the grey picture `mask` is bright: fully where it is white, not at
+/// all where it is black. A `metal` layer lays a metal's surface with its colour.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct PaintLayer {
     pub mask: String,
-    pub channel: usize,
-    pub inverted: bool,
     pub colour: Rgb,
     pub metal: bool,
 }
@@ -211,7 +208,7 @@ async fn read_image(assets: &AssetServer, path: &str) -> Result<Image, String> {
 }
 
 /// A paint as baked, before its textures are added: `base` with each layer laid over it in order,
-/// as thick as its mask's channel is bright, mixed in linear light as a shader would; and where a
+/// as thick as its mask is bright, mixed in linear light as a shader would; and where a
 /// layer is metal, the surface as glTF reads it, roughness in green and metalness in blue: the
 /// world's own surface, turned to metal as thick as each metal layer lies. No surface when no
 /// layer is metal, and the base keeps the world's surface.
@@ -259,8 +256,6 @@ pub fn bake(
         };
         laid.push(Laid {
             mask: index,
-            channel: layer.channel.min(3),
-            inverted: layer.inverted,
             colour: layer.colour.0.map(|byte| LINEAR[byte as usize]),
             metal: layer.metal,
         });
@@ -305,8 +300,6 @@ pub fn bake(
 /// A layer as a bake reads it: its mask among the decoded ones, and its colour in linear light.
 struct Laid {
     mask: usize,
-    channel: usize,
-    inverted: bool,
     colour: [f32; 3],
     metal: bool,
 }
@@ -337,8 +330,7 @@ fn paint_row(
         let mut mixed = [pixel[0], pixel[1], pixel[2]].map(|byte| LINEAR[byte as usize]);
         let mut metal = 0.0f32;
         for layer in layers {
-            let bright = masks[layer.mask][index * 4 + layer.channel] as f32 / 255.0;
-            let amount = if layer.inverted { 1.0 - bright } else { bright };
+            let amount = masks[layer.mask][index * 4] as f32 / 255.0;
             for (mixed, colour) in mixed.iter_mut().zip(layer.colour) {
                 *mixed += (colour - *mixed) * amount;
             }

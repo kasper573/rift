@@ -9,8 +9,7 @@ use crate::core::math::Pos;
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::GameSettings;
-use crate::systems::actor::ModelDef;
-use crate::systems::actor::preset::{LookSource, ModelPresetDef};
+use crate::systems::actor::BodyDef;
 use crate::systems::area::{AreaId, AreaTag};
 use crate::systems::class::ClassDef;
 use crate::systems::stat;
@@ -24,21 +23,19 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    /// The bodies of `content`'s game: the hitbox of the model its first class wears, when the
-    /// settings, the class and the model all loaded.
+    /// The bodies of `content`'s game: the hitbox of the body its first class has, when the
+    /// settings, the class and the body all loaded.
     pub fn of(content: &Content) -> Option<Bodies> {
         let class = *content
             .try_built::<GameSettings>()?
             .player
             .classes
             .first()?;
-        let look = match &content.table::<ClassDef>().get(class)?.look {
-            LookSource::Own(own) => own,
-            LookSource::Preset(look) => &content.table::<ModelPresetDef>().get(look.preset)?.0,
-        };
-        let hitbox = content.table::<ModelDef>().get(look.model)?.hitbox;
+        let look = content.table::<ClassDef>().get(class)?.look.laid(content)?;
+        let hitbox = content.table::<BodyDef>().get(look.body)?.hitbox;
+        let size = look.size.unwrap_or_default();
         Some(Bodies {
-            radius: Meters(hitbox.radius.0 * f64::from(look.size.0)),
+            radius: Meters(hitbox.radius.0 * f64::from(size.0)),
         })
     }
 

@@ -682,8 +682,8 @@ fn asset(
     FormChange::default()
 }
 
-/// A name a body knows, picked from those there are: a move some skeleton declares, or a joint, a
-/// clip or a group of the skeleton the form edits. A name that is none of them is shown as refused.
+/// A name a body knows, picked from those there are: a move some body plays, or a clip, a joint or a
+/// piece of the body the form is about. A name that is none of them is shown as refused.
 fn named(
     ui: &mut Ui,
     cx: &mut FormCx,
@@ -726,28 +726,27 @@ fn named(
     match chosen {
         Some(choice) if kind == NameKind::Move => {
             ui.label(face::small_faint(format!(
-                "declared by {}; other bodies play their stance's attack",
+                "Played by {}. Other bodies play their attack.",
                 choice.note
             )));
         }
         Some(choice) if kind == NameKind::Gesture => {
             ui.label(face::small_faint(format!(
-                "declared by {}; other bodies make none",
+                "Played by {}. Other bodies stand still.",
                 choice.note
             )));
         }
         None if !current.is_empty() => {
             let why = match kind {
-                NameKind::Move | NameKind::Gesture => {
-                    "no skeleton's set declares it: the script is refused"
-                }
-                NameKind::Joint => "not a joint of the rig",
-                NameKind::Group => "not a group of the skeleton",
-                NameKind::Build => "not a build of the skeleton",
-                NameKind::Region => "not a region of the skeleton",
-                NameKind::Slot => "not a slot of the skeleton",
-                NameKind::Tint => "not a tint of the skeleton",
-                NameKind::LookOption => "not a look option of the skeleton",
+                NameKind::Move | NameKind::Gesture | NameKind::Play => "No body plays this.",
+                NameKind::Clip => "None of the body's files holds this clip.",
+                NameKind::Joint => "The body has no such joint.",
+                NameKind::Group => "The body has no such group of clothes.",
+                NameKind::Piece => "The body has no such piece.",
+                NameKind::Region => "None of the body's clothes covers this.",
+                NameKind::Slot => "The body has no such slot.",
+                NameKind::Tint => "The body has no such paint.",
+                NameKind::LookOption => "Players can't choose this of the body.",
             };
             control::refusal(ui, why);
         }

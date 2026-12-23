@@ -44,7 +44,7 @@ use crate::tabs::{EditorPage, file_title, shown_path};
 use crate::thing_menu::{self, ThingAction};
 use crate::thumbs::areas::AreaThumbnails;
 use crate::views::EditorViews;
-use crate::views::look;
+use crate::views::look::{self, LookEdit};
 use crate::{picker, play, stage};
 use ui::input::{InputField, NumberField};
 
@@ -165,6 +165,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let characters = reader.paths_of::<TestCharacterDef>().to_vec();
     let mut switch: Option<String> = None;
     let mut changed = FormChange::default();
+    let mut look = LookEdit::None;
     let mut label = String::new();
     let mut actions = Vec::new();
     let mut pick: Option<PlacePick> = None;
@@ -246,7 +247,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
             let character = &mut character;
             ui.push_id(("character", key), |ui| {
                 if section == CharacterSection::Appearance {
-                    changed |= appearance(ui, project, &sheet, character, views);
+                    changed |= appearance(ui, project, &sheet, character, views, &mut look);
                     return;
                 }
                 let (left, right) = section.page();
@@ -357,7 +358,18 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         }
         editor.pick = Some(request);
     }
-    if let Some(what) = changed.0 {
+    if look == LookEdit::Share
+        && let Some(own) = character.look.take()
+    {
+        look::share(
+            editor,
+            key,
+            own,
+            |character: &mut TestCharacterDef, shared| {
+                character.look = Some(shared);
+            },
+        );
+    } else if let Some(what) = changed.0 {
         if label.is_empty() {
             label = format!("Edit {} {}", shown_path(key), what.trim_start_matches('/'));
         }
@@ -408,6 +420,7 @@ fn appearance(
     sheet: &Sheet,
     character: &mut TestCharacterDef,
     views: &mut EditorViews,
+    edit: &mut LookEdit,
 ) -> FormChange {
     ui.horizontal(|ui| {
         sheet::section(ui, "Appearance");
@@ -433,7 +446,8 @@ fn appearance(
         }
         return FormChange::default();
     };
-    let mut changed = look::source(ui, &mut views.look, project, sheet.reader, sheet.key, own);
+    *edit = look::card(ui, &mut views.look, project, sheet.key, own, None);
+    let mut changed = *edit == LookEdit::Changed;
     if controls::button(ui, "Look as the class does").clicked() {
         character.look = None;
         changed = true;

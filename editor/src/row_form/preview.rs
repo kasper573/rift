@@ -1,5 +1,5 @@
 use engine::core::audio::playback::SfxDef;
-use engine::core::content::{Content, ContentFile, MODULES, NamedContent};
+use engine::core::content::{Content, ContentFile, MODULES};
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
 use engine::systems::area::material::MaterialDef;
@@ -9,13 +9,12 @@ use engine::systems::way::WayDef;
 use std::collections::{BTreeMap, HashMap};
 
 use engine::core::script::Scripts;
-use engine::systems::actor::BodyMaterialDef;
-use engine::systems::actor::model::{ActorModel, ModelDef};
 use engine::systems::actor::plate::{self, PlateLabel};
-use engine::systems::actor::preset::ModelPresetDef;
-use engine::systems::actor::skeleton::{Colours, EquipmentSlot, TintName};
+use engine::systems::actor::skeleton::EquipmentSlot;
 use engine::systems::actor::stance::{self, HandIndex};
-use engine::systems::actor::{Action, Appearance, Motion, Pose as BodyPose, appearance, held};
+use engine::systems::actor::{
+    Action, ActorModel, Appearance, BodyDef, Motion, Pose as BodyPose, appearance, held,
+};
 use engine::systems::class::{ClassDef, ClassId};
 use engine::systems::equipment::{self, Belongings, Equipment};
 use engine::systems::item::ItemId;
@@ -29,11 +28,11 @@ use engine::systems::quest::{self, Parties, QuestDef};
 use engine::systems::skill::SkillDef;
 use engine::systems::status::StatusEffectDef;
 use strum::VariantArray;
-use ui::egui::{self, Ui, Vec2};
+use ui::controls;
+use ui::egui::{Ui, Vec2};
 use ui::face;
 use ui::glyph::{self, Mark};
 use ui::theme;
-use ui::{chip, controls};
 
 use super::built;
 use super::grounds::{self, PreviewLight};
@@ -43,8 +42,7 @@ use super::styles;
 use crate::app::Editor;
 use crate::forms::FormState;
 use crate::stage::{self, Scenario, Scene};
-use crate::tabs::shown_path;
-use crate::thumbs::{FULL_UV, ProjectImages};
+use crate::thumbs::ProjectImages;
 use crate::views::area::viewport::StageClip;
 use crate::views::character;
 use crate::views::script::panel;
@@ -54,8 +52,8 @@ pub struct RowPreviewState {
     pub action: Action,
     pub playing: bool,
     pub started: f64,
-    /// The model a status effect is shown on; the player's until one is picked.
-    pub status_model: Option<String>,
+    /// The body a status effect is shown on; the player's until one is picked.
+    pub status_body: Option<String>,
     pub status_applied: bool,
     /// The turntable of each actor row shown, by the row.
     pub stages: HashMap<String, StageState>,
@@ -75,7 +73,7 @@ impl Default for RowPreviewState {
             action: Action::Idle,
             playing: true,
             started: 0.0,
-            status_model: None,
+            status_body: None,
             status_applied: false,
             stages: HashMap::new(),
             light: PreviewLight::default(),
@@ -97,12 +95,11 @@ pub(crate) fn is_shown(table: &str) -> bool {
         table,
         NpcDef::TABLE
             | ClassDef::TABLE
-            | ModelDef::TABLE
+            | BodyDef::TABLE
             | QuestDef::TABLE
             | TestCharacterDef::TABLE
             | StatusEffectDef::TABLE
             | SkillDef::TABLE
-            | BodyMaterialDef::TABLE
             | LiquidDef::TABLE
             | MaterialDef::TABLE
             | WallDef::TABLE
@@ -121,7 +118,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         StatusEffectDef::TABLE => return show_status(editor, ui, key),
         SkillDef::TABLE => return show_skill(editor, ui, key),
         SfxDef::TABLE => return super::usages::show_usages_grouped(editor, ui, key),
-        BodyMaterialDef::TABLE => return show_material(editor, ui, key),
         LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key),
         TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key),
         MaterialDef::TABLE
@@ -144,10 +140,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     if table == TestCharacterDef::TABLE {
         character::preview_extras(editor, ui, key);
     }
-    if matches!(
-        table,
-        NpcDef::TABLE | ClassDef::TABLE | ModelDef::TABLE | ModelPresetDef::TABLE
-    ) {
+    if matches!(table, NpcDef::TABLE | ClassDef::TABLE | BodyDef::TABLE) {
         ui.horizontal(|ui| {
             let state = &mut editor.views.preview;
             controls::combo("preview-action")
@@ -185,17 +178,17 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.label(theme::muted("the preview plays once the row loads"));
         return;
     };
-    let models: Vec<String> = content.table::<ModelDef>().paths().to_vec();
+    let bodies: Vec<String> = content.table::<BodyDef>().paths().to_vec();
     let state = &mut editor.views.preview;
     let chosen = state
-        .status_model
-        .get_or_insert_with(|| starting_model(&content));
+        .status_body
+        .get_or_insert_with(|| starting_body(&content));
     ui.horizontal_wrapped(|ui| {
-        controls::combo("preview-status-model")
+        controls::combo("preview-status-body")
             .selected_text(face::mono(chosen.as_str()).size(13.0))
             .width(160.0)
             .show_ui(ui, |ui| {
-                for candidate in &models {
+                for candidate in &bodies {
                     ui.selectable_value(chosen, candidate.clone(), candidate);
                 }
             });
@@ -208,12 +201,12 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
             state.status_applied = !state.status_applied;
         }
     });
-    let Some(model) = content.by_path::<ModelDef>(chosen) else {
-        ui.label(theme::warn("pick a model to show the effect on"));
+    let Some(body) = content.by_path::<BodyDef>(chosen) else {
+        ui.label(theme::warn("pick a body to show the status on"));
         return;
     };
     let scene = Scene::Live(Scenario::Status {
-        model,
+        body,
         effect,
         applied: state.status_applied,
     });
@@ -239,75 +232,6 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.label(theme::muted(report).size(12.0));
     }
     reads::skill(ui, &content, skill);
-}
-
-/// A material as the game paints it in its skeleton's colours, and the tint each channel of its
-/// masks paints.
-fn show_material(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview paints once the content loads"));
-        return;
-    };
-    let Some(material) = content.by_path::<BodyMaterialDef>(key) else {
-        ui.label(theme::muted("the preview paints once the row loads"));
-        return;
-    };
-    let material = material.get(&content);
-    let skeleton = material.skeleton.get(&content);
-    let ctx = ui.ctx().clone();
-    let Editor { project, form, .. } = &mut *editor;
-    let files = &project.as_ref().expect("a project").files;
-    let width = ui.available_width();
-    let paint = material.paint(skeleton, &Colours::default());
-    let finish = content.built::<GameSettings>().look.materials;
-    match form.thumbnails.painted(&ctx, files, &paint, finish) {
-        Some(painted) => {
-            let size = painted.texture.size_vec2();
-            ui.image((painted.texture.id(), size * (width / size.x)));
-            ui.label(
-                theme::faint(format!(
-                    "painted in the colours of {}",
-                    skeleton.shown_name()
-                ))
-                .size(12.0),
-            );
-        }
-        None => {
-            ui.label(theme::muted("the base or a mask does not read"));
-        }
-    }
-    let colour_of = |tint: &TintName| {
-        skeleton
-            .tints
-            .iter()
-            .find(|known| known.name == *tint)
-            .map_or(theme::DANGER, |known| known.colour.into())
-    };
-    for mask in &material.masks {
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let thumb = form.thumbnails.image(&ctx, files, mask.image.as_str());
-            let (rect, _) = ui.allocate_exact_size(Vec2::splat(56.0), egui::Sense::hover());
-            if let Some(thumb) = thumb {
-                ui.painter()
-                    .image(thumb.texture.id(), rect, FULL_UV, egui::Color32::WHITE);
-            }
-            ui.vertical(|ui| {
-                let mut name = shown_path(mask.image.as_str()).to_owned();
-                if mask.inverted {
-                    name.push_str(" · inverted");
-                }
-                ui.label(face::mono(name).size(13.0));
-                for (channel, tint) in mask.painting() {
-                    chip::swatch(
-                        ui,
-                        face::mono(format!("{} {tint}", ["r", "g", "b", "a"][channel])).size(12.0),
-                        colour_of(tint),
-                    );
-                }
-            });
-        });
-    }
 }
 
 fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: &Pose) {
@@ -339,19 +263,20 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
         ui.label(theme::muted("the preview stands once the row loads"));
         return;
     };
-    let Some(model) = ActorModel::loaded(&content, dressed.appearance.model) else {
-        ui.label(theme::muted("the preview stands once its model loads"));
+    let Some(model) = ActorModel::loaded(&content, dressed.appearance.body) else {
+        ui.label(theme::muted("the preview stands once its body loads"));
         return;
     };
     let stance = stance::of_hands(&content, &dressed.hands);
     let clip = Some(StageClip::played(
-        model.skeleton(),
+        model.rig(),
         model.standing_clip(stance, &Motion::Action(pose.action), BodyPose::Idle),
     ));
-    let body = model.dressed(
+    let body = model.dressed(&appearance::look(
         &content,
-        &appearance::look(&content, &dressed.appearance, &dressed.worn),
-    );
+        &dressed.appearance,
+        &dressed.worn,
+    ));
     let props = view_stage::props(&content, model, model.hands(), &dressed.hands);
     let view_key = format!("preview:{table}/{key}");
     let mut state = editor
@@ -402,8 +327,8 @@ struct Dressed {
 
 /// A new character of `class` as it starts: in the class's look, its starting items on.
 fn starting(content: &Content, class: ClassId) -> Option<Dressed> {
-    let appearance = class.get(content).look.resolve(content).clone();
-    let model = ActorModel::loaded(content, appearance.model)?;
+    let appearance = class.get(content).look.resolve(content);
+    let model = ActorModel::loaded(content, appearance.body)?;
     let equipment = Equipment {
         slots: equipment::put_on(content, model, &class.get(content).starting_items).slots,
     };
@@ -418,29 +343,22 @@ fn starting(content: &Content, class: ClassId) -> Option<Dressed> {
 }
 
 fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> Option<Dressed> {
-    let bare = |model| Dressed {
-        appearance: Appearance::of(model),
+    let bare = |body| Dressed {
+        appearance: Appearance::of(body),
         worn: BTreeMap::new(),
         hands: BTreeMap::new(),
         plate: None,
     };
     match table {
-        ModelDef::TABLE => Some(bare(content.by_path::<ModelDef>(key)?)),
+        BodyDef::TABLE => Some(bare(content.by_path::<BodyDef>(key)?)),
         ClassDef::TABLE => starting(content, content.by_path::<ClassDef>(key)?),
-        ModelPresetDef::TABLE => Some(Dressed {
-            appearance: content
-                .by_path::<ModelPresetDef>(key)?
-                .get(content)
-                .0
-                .clone(),
-            ..bare(content.by_path::<ModelPresetDef>(key)?.get(content).0.model)
-        }),
         NpcDef::TABLE => {
             let npc = content.by_path::<NpcDef>(key)?.get(content);
-            let model = ActorModel::loaded(content, npc.look(content).model)?;
+            let appearance = npc.appearance(content);
+            let model = ActorModel::loaded(content, appearance.body)?;
             let hostile = attitude(content, key, npc) == Some(true);
             Some(Dressed {
-                appearance: npc.look(content).clone(),
+                appearance,
                 worn: BTreeMap::new(),
                 hands: held::listed(content, model.hands().len(), &npc.held).hands,
                 plate: npc.nameplate().map(|_| PlateLabel::npc(&npc.name, hostile)),
@@ -449,7 +367,7 @@ fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> O
         TestCharacterDef::TABLE => {
             let character = content.by_path::<TestCharacterDef>(key)?.get(content);
             let look = character.look(content).resolve(content);
-            let model = ActorModel::loaded(content, look.model)?;
+            let model = ActorModel::loaded(content, look.body)?;
             let equipped: &[ItemId] = if show_equipment {
                 character.worn(content)
             } else {
@@ -459,7 +377,7 @@ fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> O
                 slots: equipment::put_on(content, model, equipped).slots,
             };
             Some(Dressed {
-                appearance: look.clone(),
+                appearance: look,
                 worn: equipment::worn_slots(&equipment)
                     .map(|(slot, item)| (slot.clone(), *item))
                     .collect(),
@@ -528,9 +446,9 @@ fn attitude(content: &Content, key: &str, npc: &NpcDef) -> Option<bool> {
 }
 
 /// The model a new character of the game begins as.
-pub(crate) fn starting_model(content: &Content) -> String {
+pub(crate) fn starting_body(content: &Content) -> String {
     let settings = content.built::<GameSettings>();
     let class = settings.player.first_class().get(content);
     let look = class.look.resolve(content);
-    look.model.path(content).to_owned()
+    look.body.path(content).to_owned()
 }

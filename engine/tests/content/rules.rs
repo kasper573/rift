@@ -1,7 +1,7 @@
 use engine::core::content::{ErrorPlace, RULES_FILE, SETTINGS_FILE, fields_file};
 use engine::systems::skill::{Rank, SkillDef, SkillStat};
 use serde_json::{Value, json};
-use testkit::{BODY, Declared, Game, Map, path};
+use testkit::{Declared, Game, Map, path};
 
 use crate::support::game;
 
@@ -11,7 +11,7 @@ fn a_thing_of_a_table_is_refused_where_it_contradicts_itself() {
         (
             "categories/both",
             "held and worn",
-            json!({ "held": "hand", "slot": "chest", "stance": path("stance", "sword") }),
+            json!({ "held": "hand", "slot": "chest", "stance": path("stances", "sword") }),
         ),
         ("categories/neither", "held and worn", json!({})),
         ("categories/bare", "needed", json!({ "held": "hand" })),
@@ -23,17 +23,17 @@ fn a_thing_of_a_table_is_refused_where_it_contradicts_itself() {
         (
             "categories/material",
             "word taken",
-            json!({ "held": "hand", "stance": path("stance", "sword") }),
+            json!({ "held": "hand", "stance": path("stances", "sword") }),
         ),
         (
             "categories/idle",
             "out of place",
-            json!({ "held": "hand", "stance": path("stance", "sword"), "work": "dig" }),
+            json!({ "held": "hand", "stance": path("stances", "sword"), "work": "dig" }),
         ),
         (
             "categories/shovel",
             "out of place",
-            json!({ "held": "tool", "stance": path("stance", "sword"), "work": "dig", "damage_type": "cut" }),
+            json!({ "held": "tool", "stance": path("stances", "sword"), "work": "dig", "damage_type": "cut" }),
         ),
     ] {
         let (table, word) = at.split_once('/').expect("a table and a word");
@@ -56,7 +56,7 @@ fn an_item_is_refused_where_what_it_states_means_nothing_for_its_category() {
         ),
         (
             "a stance on what lies in the bag",
-            json!({ "stance": path("stance", "sword") }),
+            json!({ "stance": path("stances", "sword") }),
             "not held",
         ),
         (
@@ -422,8 +422,8 @@ fn armed() -> Game {
             "cut",
             json!({ "name": "Cut", "icon": "icons/strike.png" }),
         )
-        .edit("skeleton", BODY, |body| {
-            body["base"]["moves"] = json!({ "dig": testkit::clip("attack") });
+        .edit("body", "hero", |body| {
+            body["plays"]["dig"] = json!("attack");
         })
         .row("work", "dig", json!({ "move": "dig" }))
         .row(

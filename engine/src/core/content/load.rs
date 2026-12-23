@@ -1639,6 +1639,14 @@ impl Loading {
         self.failed.insert((Row::TABLE, path));
     }
 
+    /// Whether another file of the game, its rules or its settings name `id`.
+    pub fn is_named<Row: ContentFile>(&self, content: &Content, id: ContentId<Row>) -> bool {
+        let path = id.path(content);
+        let is_it = |(table, named): &FileKey| *table == Row::TABLE && named == path;
+        let mut files = self.names.iter().filter(|(file, _)| !is_it(file));
+        files.any(|(_, names)| names.iter().any(is_it)) || self.settings_names.iter().any(is_it)
+    }
+
     pub fn rows<'c, Row: ContentFile>(
         &self,
         content: &'c Content,
@@ -3379,6 +3387,14 @@ pub(super) trait Laying: Send + Sync {
     fn lays(&self) -> &Lays;
     /// `value`, the type's own fields of a file, read as the type.
     fn parse_own(&self, value: &serde_json::Value) -> ParseResult;
+    /// What a file based on another takes of it, as [`ContentFile::lent`] tells.
+    fn lent(
+        &self,
+        _base: &serde_json::Map<String, serde_json::Value>,
+        _own: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        None
+    }
 
     /// The files of a thing laid over one another, the lowest first, with what its type lays its
     /// own way.
@@ -3629,6 +3645,14 @@ impl<Row: ContentFile> Laying for RowLoader<Row> {
     fn lays(&self) -> &Lays {
         self.lays
             .get_or_init(|| Lays::of(&settings_schema::<Row>(&SchemaSettings::draft2020_12())))
+    }
+
+    fn lent(
+        &self,
+        base: &serde_json::Map<String, serde_json::Value>,
+        own: &serde_json::Map<String, serde_json::Value>,
+    ) -> Option<serde_json::Map<String, serde_json::Value>> {
+        Row::lent(base, own)
     }
 
     fn parse_own(&self, value: &serde_json::Value) -> ParseResult {

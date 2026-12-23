@@ -14,9 +14,8 @@ use crate::core::geometry::Shape;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm, StoreyPos};
 use crate::systems::GameSettings;
-use crate::systems::actor::ActorModel;
-use crate::systems::actor::skeleton::BuildName;
 use crate::systems::actor::stance::{self, StanceId};
+use crate::systems::actor::{BodyDef, BodyId};
 use crate::systems::area::Place;
 use crate::systems::area::terrain::TerrainId;
 use crate::systems::area::{self, AreaDef, AreaId, LaidModule, PropId, PropPlacement};
@@ -25,7 +24,7 @@ use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifie
 use crate::systems::interface::InterfaceIcon;
 use crate::systems::item::{ItemDef, ItemId};
 use crate::systems::liquid::LiquidId;
-use crate::systems::mount::{self, MountDef, MountId, MountKind};
+use crate::systems::mount::{self, MountKind};
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::test_character::TestCharacterDef;
@@ -90,7 +89,7 @@ pub enum ProbeGameQuestion {
     Walkable {
         area: AreaId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        riding: Option<MountId>,
+        riding: Option<BodyId>,
         #[schemars(with = "PosSchema")]
         at: Pos<Meters>,
     },
@@ -99,7 +98,7 @@ pub enum ProbeGameQuestion {
     Connects {
         area: AreaId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        riding: Option<MountId>,
+        riding: Option<BodyId>,
         #[schemars(with = "PosSchema")]
         from: Pos<Meters>,
         #[schemars(with = "PosSchema")]
@@ -110,7 +109,7 @@ pub enum ProbeGameQuestion {
     Route {
         area: AreaId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        riding: Option<MountId>,
+        riding: Option<BodyId>,
         #[schemars(with = "PosSchema")]
         from: Pos<Meters>,
         #[schemars(with = "PosSchema")]
@@ -121,7 +120,7 @@ pub enum ProbeGameQuestion {
     Nearest {
         area: AreaId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        riding: Option<MountId>,
+        riding: Option<BodyId>,
         #[schemars(with = "PosSchema")]
         at: Pos<Meters>,
     },
@@ -130,7 +129,7 @@ pub enum ProbeGameQuestion {
     ReachableNear {
         area: AreaId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        riding: Option<MountId>,
+        riding: Option<BodyId>,
         #[schemars(with = "PosSchema")]
         from: Pos<Meters>,
         #[schemars(with = "PosSchema")]
@@ -239,10 +238,9 @@ pub struct ProbeNpc {
     pub name: String,
     /// What it's listed as holding, whether or not its body has the hands to show it.
     pub held: Vec<ItemId>,
-    /// The build its model is cut for, if its skeleton has builds.
-    pub build: Option<BuildName>,
-    /// Whether its build is given clips of its own, over those of the skeleton's first build.
-    pub build_has_clips: bool,
+    pub body: BodyId,
+    /// The body its own is based on, which its clips and its clothes come from.
+    pub based_on: Option<BodyId>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -271,7 +269,7 @@ pub struct ProbeSkill {
 /// the skills that call it.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeMount {
-    pub mount: MountId,
+    pub mount: BodyId,
     pub name: String,
     pub kind: MountKind,
     pub reach: Meters,
@@ -606,17 +604,13 @@ fn game(content: &Content) -> ProbeGame {
                 }
             })
             .collect(),
-        mounts: content
-            .ids::<MountDef>()
-            .map(|mount| {
-                let def = mount.get(content);
-                ProbeMount {
-                    mount,
-                    name: def.name.clone(),
-                    kind: MountKind::from(def.travels),
-                    reach: def.reach,
-                    called_by: mount::callers(content, mount),
-                }
+        mounts: mount::mounts(content)
+            .map(|(mount, ridden)| ProbeMount {
+                mount,
+                name: ridden.name.clone(),
+                kind: MountKind::from(ridden.travels),
+                reach: ridden.reach,
+                called_by: mount::callers(content, mount),
             })
             .collect(),
         interface_icons: <InterfaceIcon as strum::VariantArray>::VARIANTS
@@ -631,13 +625,13 @@ fn game(content: &Content) -> ProbeGame {
 
 fn npc_of(content: &Content, npc: NpcId) -> ProbeNpc {
     let def = npc.get(content);
-    let model = ActorModel::get(content, def.look(content).model);
+    let body = def.appearance(content).body;
     ProbeNpc {
         npc,
         name: def.name.clone(),
         held: def.held.clone(),
-        build: model.build().cloned(),
-        build_has_clips: model.build_has_clips(),
+        body,
+        based_on: content.table::<BodyDef>().based_on(body),
     }
 }
 
@@ -745,7 +739,7 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
 fn route(
     content: &Content,
     id: AreaId,
-    riding: Option<MountId>,
+    riding: Option<BodyId>,
     from: Pos<Meters>,
     to: Pos<Meters>,
 ) -> Option<Vec<Pos<Meters>>> {
@@ -764,9 +758,9 @@ fn route(
 
 /// Where a walker goes in the area, or someone `riding` a mount: none for a mount the area bars
 /// or has no liquid for.
-fn walk(content: &Content, id: AreaId, riding: Option<MountId>) -> Option<area::AreaWalk<'_>> {
+fn walk(content: &Content, id: AreaId, riding: Option<BodyId>) -> Option<area::AreaWalk<'_>> {
     match riding {
-        Some(mount) => mount::walk_in(content, id, mount.get(content).travels),
+        Some(mount) => mount::walk_in(content, id, mount.get(content).ridden.as_ref()?.travels),
         None => Some(area::load(content, id).walk()),
     }
 }

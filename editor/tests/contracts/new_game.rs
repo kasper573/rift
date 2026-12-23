@@ -83,7 +83,7 @@ fn a_new_game_loads_whole_under_its_name_with_the_starters_own_things_and_opens_
         ("prop", "Oak"),
         ("prop", "Crate"),
         ("npc", "Villager"),
-        ("model", "Hero"),
+        ("body", "Hero"),
         ("class", "Hero"),
         ("skill", "Strike"),
         ("item", "Practice sword"),

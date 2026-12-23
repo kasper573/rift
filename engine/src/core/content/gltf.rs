@@ -591,6 +591,7 @@ pub fn inspect(bytes: &[u8]) -> Result<GltfInfo, String> {
     let gltf = gltf::Gltf::from_slice(bytes).map_err(|error| error.to_string())?;
     let blob = gltf.blob.as_deref();
     let document = gltf.document;
+    check_weights(&document, blob)?;
     let mut bounds: Option<MeshBounds> = None;
     for scene in document.scenes() {
         for node in scene.nodes() {
@@ -695,6 +696,34 @@ pub fn inspect(bytes: &[u8]) -> Result<GltfInfo, String> {
             })
             .collect(),
     })
+}
+
+/// Refuses a mesh with a point that hangs on its joints by weights that aren't numbers, which would
+/// be drawn anywhere at all.
+fn check_weights(document: &gltf::Document, blob: Option<&[u8]>) -> Result<(), String> {
+    for mesh in document.meshes() {
+        let broken: usize = mesh
+            .primitives()
+            .filter_map(|primitive| {
+                let reader = primitive.reader(|buffer| match buffer.source() {
+                    gltf::buffer::Source::Bin => blob,
+                    gltf::buffer::Source::Uri(_) => None,
+                });
+                let weights = reader.read_weights(0)?.into_f32();
+                let broken = |of: &[f32; 4]| of.iter().any(|weight| !weight.is_finite());
+                Some(weights.filter(broken).count())
+            })
+            .sum();
+        if broken > 0 {
+            let points = if broken == 1 { "point" } else { "points" };
+            let have = if broken == 1 { "has" } else { "have" };
+            let name = mesh.name().unwrap_or("a mesh without a name");
+            return Err(format!(
+                "{broken} {points} of `{name}` {have} broken skin weights"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The names of the materials some mesh of `document` is drawn in without `attribute`.

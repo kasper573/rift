@@ -27,7 +27,7 @@ use engine::systems::probe;
 use engine::systems::stat::{self, Immortal, StatKind};
 use engine::systems::{combat, npc};
 use serde_json::{Value, json};
-use testkit::{BODY, Game, Map, Sim, sent};
+use testkit::{Game, Map, Sim, sent};
 
 #[test]
 fn a_client_with_no_window_sees_its_conversation_and_answers_it() {
@@ -501,12 +501,10 @@ fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
             40.0,
             json!([{ "type": "script", "script": "keeper_talk.script.json" }]),
         )
+        .plays("keeper", json!({ "nod": "attack" }))
         .script("keeper_talk", "npc", keeping())
         .edit("script", "keeper_talk", |script| {
             script["camera"] = json!("participants")
-        })
-        .edit("skeleton", BODY, |body| {
-            body["base"]["gestures"] = json!({ "nod": testkit::clip("attack") })
         })
         .npc(
             "crier",

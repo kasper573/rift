@@ -3,6 +3,7 @@ use engine::systems::npc::NPC_RUNNER;
 use engine::systems::quest::QUEST_RUNNER;
 use engine::systems::shop::SHOP_RUNNER;
 use engine::systems::status::{STATUS_EFFECT_RUNNER, StatusEffectDef};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use ui::egui;
 
@@ -19,13 +20,13 @@ use engine::core::script::ScriptDef;
 use engine::core::script::VarValue;
 use engine::core::units::{MeterPos, Meters};
 use engine::core::vfx::{ColorFill, ParamFill, ParamValue, ShaderLayer, Stage, VfxDef, VfxLayer};
-use engine::systems::actor::stance::{HandRole, StanceDef};
-use engine::systems::actor::{ModelDef, ModelPartDef};
+use engine::systems::actor::BodyDef;
+use engine::systems::actor::skeleton::{BodyRegion, ClothesGroup};
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
-use testkit::{BODY, Game, Map, path};
+use testkit::{Game, Map, path};
 
 use crate::support::{self, Drawn, Frames, click, drag, key};
 
@@ -224,7 +225,7 @@ fn a_spreadsheet_names_each_row_by_its_file_and_a_cell_is_edited_from_the_keyboa
     assert_eq!(character.xp, 12);
 }
 
-/// A test character of the hero's class, in the hero's model.
+/// A test character of the hero's class, with a hero's body.
 fn juno() -> Value {
     json!({
         "name": "Juno",
@@ -232,7 +233,7 @@ fn juno() -> Value {
     })
 }
 
-/// A second class beside the hero's, starting in the hero's preset.
+/// A second class beside the hero's, starting with a hero's body.
 fn with_rogue(game: testkit::Game) -> testkit::Game {
     game.row(
         "class",
@@ -240,7 +241,7 @@ fn with_rogue(game: testkit::Game) -> testkit::Game {
         json!({
             "name": "Rogue",
             "icon": "icons/hero.png",
-            "look": { "preset": path("model_preset", "hero") },
+            "look": { "body": path("body", "hero") },
             "xp": [0],
             "skill_points": [1],
         }),
@@ -302,7 +303,7 @@ fn a_sounds_volume_slides_only_as_far_as_the_editor_lets_it_in_one_undo_step() {
 
 #[test]
 fn pasting_into_the_spreadsheet_writes_each_cell_its_column_reads_and_skips_the_rest() {
-    let text = "off\nsometimes".to_owned();
+    let text = "12\nplenty".to_owned();
     let shortcut = egui::Event::Key {
         key: egui::Key::V,
         physical_key: None,
@@ -311,22 +312,22 @@ fn pasting_into_the_spreadsheet_writes_each_cell_its_column_reads_and_skips_the_
         modifiers: egui::Modifiers::COMMAND,
     };
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .stance("bribed", 1, "main")
-        .stance("taunted", 1, "main")
-        .stance("fled", 1, "main")
-        .stance("warned", 1, "main");
+    let game = ["bribed", "taunted", "fled", "warned"]
+        .into_iter()
+        .fold(support::game(), |game, name| {
+            game.row("test_character", name, juno())
+        });
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1200.0, 900.0));
     frames.run(Vec::new(), |ui| {
-        spreadsheet::show(&mut editor, ui, "stance")
+        spreadsheet::show(&mut editor, ui, "test_character")
     });
-    let hand = |editor: &mut Editor, stance: &str| {
+    let xp = |editor: &mut Editor, character: &str| {
         editor
-            .read::<StanceDef>(stance)
+            .read::<TestCharacterDef>(character)
             .expect("a project")
-            .expect("the stance reads")
-            .hand
+            .expect("the test character reads")
+            .xp
     };
     for (paste, pasted, below) in [
         (vec![egui::Event::Paste(text.clone())], "bribed", "fled"),
@@ -336,14 +337,22 @@ fn pasting_into_the_spreadsheet_writes_each_cell_its_column_reads_and_skips_the_
             "warned",
         ),
     ] {
-        let (pasted, below) = (path("stance", pasted), path("stance", below));
-        editor.views.spreadsheet.view_or_default("stance").selected =
-            Some((pasted.clone(), "hand".to_owned()));
+        let (pasted, below) = (
+            path("test_character", pasted),
+            path("test_character", below),
+        );
+        editor
+            .views
+            .spreadsheet
+            .view_or_default("test_character")
+            .selected = Some((pasted.clone(), "xp".to_owned()));
 
-        frames.run(paste, |ui| spreadsheet::show(&mut editor, ui, "stance"));
+        frames.run(paste, |ui| {
+            spreadsheet::show(&mut editor, ui, "test_character")
+        });
 
-        assert_eq!(hand(&mut editor, &pasted), HandRole::Off);
-        assert_eq!(hand(&mut editor, &below), HandRole::Main);
+        assert_eq!(xp(&mut editor, &pasted), 12);
+        assert_eq!(xp(&mut editor, &below), 0);
     }
 }
 
@@ -878,71 +887,77 @@ fn the_keys_walk_a_picker_list_past_what_it_shows_and_pick_what_they_reach() {
     );
 }
 
-/// The form of one row drawn frame after frame, as the editor draws it.
 #[test]
 fn an_item_added_to_a_list_of_names_or_files_is_the_next_one_not_listed() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
-        .skeleton(BODY)
-        .edit("skeleton", BODY, |skeleton| {
-            skeleton["regions"] = json!(["head", "torso"])
-        })
-        .model_part("cloak", BODY);
+        .clothes("hero", "head", &["hood"])
+        .clothes("hero", "torso", &["shirt"])
+        .edit("body", "hero", |hero| {
+            let sway = json!({ "from": ["body"], "amplitude": 0.1, "hz": 1.0, "lag": 0.1 });
+            hero["sways"] = json!([sway]);
+        });
+    let started = path("area", support::AREA);
+    let game = game
+        .area("cave", &Map::open(8, 8), json!([]))
+        .row(
+            "test_character",
+            "tester",
+            json!({ "name": "Tester", "class": path("class", "hero"), "known_areas": [started.clone()] }),
+        );
     let mut editor = support::open(game, &scratch);
-    let cloak = path("model_part", "cloak");
-    let mut form = RowFrames::new("model_part", &cloak);
-    form.run(&mut editor, Vec::new());
-    let add = form.run(&mut editor, Vec::new()).at("Add");
-    for events in click(add) {
-        form.run(&mut editor, events);
-    }
-    let covers = form.run(&mut editor, Vec::new()).choice("Covers");
-    for events in click(covers) {
-        form.run(&mut editor, events);
-    }
-    for _ in 0..2 {
-        let add = form.run(&mut editor, Vec::new()).at("Cover");
-        for events in click(add) {
-            form.run(&mut editor, events);
+    let press = |editor: &mut Editor, form: &mut RowFrames, text: &str| {
+        form.run(editor, Vec::new());
+        let at = form.run(editor, Vec::new()).at(text);
+        for events in click(at) {
+            form.run(editor, events);
         }
+        support::settled(editor);
+    };
+    let hero = path("body", "hero");
+    let mut form = RowFrames::new("body", &hero);
+    press(&mut editor, &mut form, "Cover");
+    press(&mut editor, &mut form, "Sway 1");
+    let joints: BTreeSet<String> = (testkit::rig().nodes.into_iter())
+        .map(|node| node.name)
+        .collect();
+    for _ in &joints {
+        press(&mut editor, &mut form, "From");
     }
-    let covered: Vec<String> = editor
-        .read::<ModelPartDef>(&cloak)
-        .expect("a project")
-        .expect("the part reads")
+    let body = editor.read::<BodyDef>(&hero).expect("a project");
+    let body = body.expect("the body reads");
+    let covered: Vec<&str> = body.wardrobe[&ClothesGroup::new("head")]
         .covers
         .iter()
-        .map(|region| region.as_str().to_owned())
+        .map(BodyRegion::as_str)
         .collect();
     assert_eq!(
         covered,
         ["head", "torso"],
-        "each region added is the next the skeleton lists, until every one is"
+        "a region the body has clothes for, though others can be made up here"
     );
+    let from = &body.sways[0].from;
+    assert_eq!(from.len(), joints.len(), "none once all are listed");
+    let from: BTreeSet<String> = from.iter().map(ToString::to_string).collect();
+    assert_eq!(from, joints, "each joint is the next not listed");
 
-    let hero = path("model", "hero");
-    let mut form = RowFrames::new("model", &hero);
-    form.run(&mut editor, Vec::new());
-    let add = form.run(&mut editor, Vec::new()).at("Part");
-    for events in click(add) {
-        form.run(&mut editor, events);
-    }
+    let tester = path("test_character", "tester");
+    let mut form = RowFrames::new("test_character", &tester);
+    press(&mut editor, &mut form, "Known area");
     let reader = editor.reader().expect("a reader");
-    let worn: Vec<String> = editor
-        .read::<ModelDef>(&hero)
-        .expect("a project")
-        .expect("the model reads")
-        .parts
-        .iter()
-        .filter_map(|part| reader.path_of(*part).map(str::to_owned))
+    let read = editor.read::<TestCharacterDef>(&tester);
+    let known = read.expect("a project").expect("the character reads");
+    let known: Vec<&str> = (known.known_areas.iter())
+        .filter_map(|area| reader.path_of(*area))
         .collect();
     assert_eq!(
-        worn,
-        [path("model_part", "hero"), cloak],
-        "a part added is the nearest the model doesn't wear yet"
+        known,
+        [started, path("area", "cave")],
+        "an area added is the nearest not listed yet"
     );
 }
 
+/// The form of one row drawn frame after frame, as the editor draws it.
 struct RowFrames {
     frames: Frames,
     table: String,
@@ -993,7 +1008,7 @@ fn a_skill_requirement_added_to_a_tree_node_starts_at_a_node_it_may_require() {
             json!({
                 "name": "Hero",
                 "icon": "icons/hero.png",
-                "look": { "preset": path("model_preset", "hero") },
+                "look": { "body": path("body", "hero") },
                 "xp": [0],
                 "skill_points": [1],
                 "tree": [
@@ -1046,37 +1061,25 @@ fn a_skill_requirement_added_to_a_tree_node_starts_at_a_node_it_may_require() {
 #[test]
 fn a_sheet_shows_each_row_as_its_file_holds_it_after_any_edit() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .stance("bribed", 1, "main")
-        .stance("fled", 1, "main");
+    let game = support::game().row("test_character", "bribed", juno()).row(
+        "test_character",
+        "fled",
+        juno(),
+    );
     let mut editor = support::open(game, &scratch);
     let shown = |editor: &mut Editor| -> Vec<(String, Option<String>)> {
-        let (rows, columns, _, _) = spreadsheet::shown_rows(editor, "stance");
-        let hand = columns
+        let (rows, columns, _, _) = spreadsheet::shown_rows(editor, "test_character");
+        let xp = columns
             .iter()
-            .find(|column| column.title == "hand")
-            .expect("a hand column");
+            .find(|column| column.title == "xp")
+            .expect("a column of the experience");
         rows.iter()
-            .map(|row| (row.key.clone(), hand.text(row)))
+            .map(|row| (row.key.clone(), xp.text(row)))
             .collect()
     };
-    let written = |editor: &mut Editor, from: &str, to: &str, hand: HandRole| {
-        let mut fields = (*editor
-            .read::<StanceDef>(&path("stance", from))
-            .expect("a project")
-            .expect("the stance reads"))
-        .clone();
-        fields.hand = hand;
-        let mut edit = ContentEdit::new("Write a stance");
-        edit.write(
-            fields_file(&path("stance", to)),
-            Arc::from(serde_json::to_vec_pretty(&fields).expect("json")),
-        );
-        assert!(editor.apply(edit));
-    };
     let before = shown(&mut editor);
-    let bribed = path("stance", "bribed");
-    let fled = path("stance", "fled");
+    let [bribed, fled, warned] =
+        ["bribed", "fled", "warned"].map(|name| path("test_character", name));
     let row = |rows: &[(String, Option<String>)], key: &str| {
         rows.iter()
             .find(|(row, _)| row == key)
@@ -1084,7 +1087,13 @@ fn a_sheet_shows_each_row_as_its_file_holds_it_after_any_edit() {
             .expect("a row")
     };
 
-    written(&mut editor, "fled", "fled", HandRole::Off);
+    let edit = ContentEdit::new("Give it experience");
+    assert!(
+        editor.change(edit, &fled, |character: &mut TestCharacterDef| {
+            character.xp = 12;
+            Ok(())
+        })
+    );
     let after = shown(&mut editor);
     assert_ne!(row(&after, &fled), row(&before, &fled), "the edited row");
     assert_eq!(
@@ -1093,13 +1102,14 @@ fn a_sheet_shows_each_row_as_its_file_holds_it_after_any_edit() {
         "a row left alone"
     );
 
-    written(&mut editor, "bribed", "warned", HandRole::Main);
-    let added = shown(&mut editor);
-    assert!(
-        added
-            .iter()
-            .any(|(key, _)| *key == path("stance", "warned"))
+    let mut edit = ContentEdit::new("Add a test character");
+    edit.write(
+        fields_file(&warned),
+        Arc::from(serde_json::to_vec_pretty(&juno()).expect("json")),
     );
+    assert!(editor.apply(edit));
+    let added = shown(&mut editor);
+    assert!(added.iter().any(|(key, _)| *key == warned));
     assert_eq!(
         row(&added, &fled),
         row(&after, &fled),

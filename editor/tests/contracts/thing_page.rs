@@ -266,6 +266,9 @@ fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
         .prop("lamp", json!([]))
         .quest("letter", json!({}))
         .vfx("spark")
+        .shader("glow")
+        .sword()
+        .group("lamps", json!([{ "type": "thing", "prop": path("prop", "lamp"), "at": { "x": 0.0, "y": 0.0 } }]))
         .memory("bribed", "never");
     let mut editor = support::open(game, &scratch);
     let shapes = SchemaShapes::load();

@@ -393,11 +393,13 @@ pub fn fields_file(path: &str) -> String {
 }
 
 /// The path of the thing `file` is the media, the data or the code of, where the paths of its type
-/// leave the extension out.
+/// leave the extension out: none for the file every thing of a type starts from, which is no thing.
 pub fn without_extension(file: &str) -> Option<&str> {
     let (path, ext) = file.rsplit_once('.')?;
-    let shape = shape_of(path)
-        .filter(|_| table_of(path).is_none_or(|table| default_file(table) != file))?;
+    let shape = shape_of(path)?;
+    if table_of(path).is_some_and(|table| default_file(table) == file) {
+        return None;
+    }
     let known =
         shape.extensions().contains(&ext) || matches!(shape, FileShape::Media(_)) && ext == "json";
     known.then_some(path)

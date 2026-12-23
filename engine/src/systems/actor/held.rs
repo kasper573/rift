@@ -10,16 +10,17 @@ use serde::{Deserialize, Serialize};
 
 use super::ActorModel;
 use super::skeleton::{Hand, LocalOffset, LocalTurn};
-use super::stance::{self, HandIndex, HandRole, StanceId};
+use super::stance::{self, HandIndex, StanceId};
 use crate::core::content::Content;
 use crate::core::content::SchemaMark;
 use crate::core::script::{
     Arrow, Compiler, EffectCall, EffectDef, EffectStep, Expr, FlowKey, Instances, NEXT, RunnerKind,
     ScriptFault,
 };
+use crate::core::units::{Hertz, Meters};
 use crate::systems::aim;
 use crate::systems::area::PropId;
-use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Steady};
+use crate::systems::item::{Grip, ItemId, KeptOff, PropAxis, PropHold, Steady};
 use crate::systems::npc::NPC_RUNNER;
 
 /// The item each hand of a body shows; a two-hander sits under both hands it takes.
@@ -173,7 +174,7 @@ pub fn stance_of(world: &World, actor: Entity) -> Option<StanceId> {
         })
 }
 
-/// The hands the actor's body has: its model's skeleton's, in order.
+/// The hands the actor's body has, in order.
 pub fn hands_of(world: &World, actor: Entity) -> &[Hand] {
     super::appearance::model_of(world, actor).map_or(&[], ActorModel::hands)
 }
@@ -204,14 +205,12 @@ pub fn place(
             returned: Vec::new(),
         };
     };
-    let stance = stance.get(content);
-    let takes = (stance.hands.0 as usize).clamp(1, slots);
+    let held_in = stance.get(content).held_in;
+    let takes = usize::from(held_in.hands()).clamp(1, slots);
     let free = |start: usize| (start..start + takes).all(|hand| !held.contains_key(&hand_at(hand)));
-    let start = match (hand, stance.hand) {
-        (Some(hand), _) => hand.index().min(slots - takes),
-        (None, HandRole::Main) => 0,
-        (None, HandRole::Off) => 1.min(slots - takes),
-        (None, HandRole::Either) => (0..=slots - takes).find(|&start| free(start)).unwrap_or(0),
+    let start = match hand.or(held_in.first()) {
+        Some(hand) => hand.index().min(slots - takes),
+        None => (0..=slots - takes).find(|&start| free(start)).unwrap_or(0),
     };
     let taken: Vec<HandIndex> = (start..start + takes).map(hand_at).collect();
     let mut displaced: Vec<ItemId> = Vec::new();
@@ -238,13 +237,8 @@ pub fn place(
         let slides = next
             .zip(stance::of_item(content, there))
             .filter(|(hand, stance)| {
-                let stance = stance.get(content);
-                stance.hands.0 == 1
-                    && match stance.hand {
-                        HandRole::Either => true,
-                        HandRole::Main => *hand == HandIndex::MAIN,
-                        HandRole::Off => *hand == HandIndex::OFF,
-                    }
+                let held_in = stance.get(content).held_in;
+                held_in.hands() == 1 && held_in.first().is_none_or(|first| *hand == first)
             });
         match slides {
             Some((hand, _)) => {
@@ -280,9 +274,39 @@ struct ToolOnTheWire(
     LocalOffset,
     LocalTurn,
     PropAxis,
-    PropHold,
-    Option<Steady>,
+    Option<HoldOnTheWire>,
 );
+
+#[derive(Serialize, Deserialize)]
+enum HoldOnTheWire {
+    Strapped(Option<[Meters; 3]>, Option<Hertz>, Option<f32>),
+    Hangs(Option<[Meters; 3]>, Option<Hertz>, Option<f32>),
+    Steady([Meters; 3], Hertz, f32),
+}
+
+impl From<PropHold> for HoldOnTheWire {
+    fn from(hold: PropHold) -> HoldOnTheWire {
+        match hold {
+            PropHold::Strapped(KeptOff { at, hz, damping }) => {
+                HoldOnTheWire::Strapped(at, hz, damping)
+            }
+            PropHold::Hangs(KeptOff { at, hz, damping }) => HoldOnTheWire::Hangs(at, hz, damping),
+            PropHold::Steady(Steady { at, hz, damping }) => HoldOnTheWire::Steady(at, hz, damping),
+        }
+    }
+}
+
+impl From<HoldOnTheWire> for PropHold {
+    fn from(hold: HoldOnTheWire) -> PropHold {
+        match hold {
+            HoldOnTheWire::Strapped(at, hz, damping) => {
+                PropHold::Strapped(KeptOff { at, hz, damping })
+            }
+            HoldOnTheWire::Hangs(at, hz, damping) => PropHold::Hangs(KeptOff { at, hz, damping }),
+            HoldOnTheWire::Steady(at, hz, damping) => PropHold::Steady(Steady { at, hz, damping }),
+        }
+    }
+}
 
 #[derive(Serialize, Deserialize)]
 struct HandsOnTheWire(Option<ToolOnTheWire>);
@@ -294,24 +318,20 @@ impl From<ToolInHand> for ToolOnTheWire {
             grip.offset,
             grip.turn,
             grip.symmetry,
-            grip.hold,
-            grip.steady,
+            grip.hold.map(HoldOnTheWire::from),
         )
     }
 }
 
 impl From<ToolOnTheWire> for ToolInHand {
-    fn from(
-        ToolOnTheWire(prop, offset, turn, symmetry, hold, steady): ToolOnTheWire,
-    ) -> ToolInHand {
+    fn from(ToolOnTheWire(prop, offset, turn, symmetry, hold): ToolOnTheWire) -> ToolInHand {
         ToolInHand {
             prop,
             grip: Grip {
                 offset,
                 turn,
                 symmetry,
-                hold,
-                steady,
+                hold: hold.map(PropHold::from),
             },
         }
     }

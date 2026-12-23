@@ -3,11 +3,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, FileShape, Loading, RowCheck, SchemaMark,
+    Content, ContentFile, ContentId, FileShape, Loading, RowCheck, SchemaMark,
 };
 use crate::core::text::LineText;
 use crate::systems::actor::held::ToolInHand;
-use crate::systems::actor::skeleton::{Declared, MoveName};
+use crate::systems::actor::model::Declared;
+use crate::systems::actor::skeleton::MoveName;
 use crate::systems::area::PropId;
 use crate::systems::equipment::category::EquipmentCategoryDef;
 use crate::systems::interface::CursorPicture;
@@ -59,6 +60,10 @@ impl WorkDef {
 impl ContentFile for WorkDef {
     const TABLE: &'static str = "work";
     const SHAPE: FileShape = FileShape::Row;
+
+    fn check(&self, cx: &mut RowCheck) {
+        self.grip.check("/grip", cx);
+    }
 }
 
 impl WorkId {
@@ -87,17 +92,11 @@ impl WorkId {
     }
 }
 
-/// Every labour's move is one some skeleton declares, and its cursor points with its own picture.
+/// Every labour's move is one some body plays, and its cursor points with its own picture.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
-    let declared = content.built::<Declared>();
     for (id, work) in loading.rows::<WorkDef>(&content) {
-        if !declared.moves.contains(&work.makes) {
-            let problem = ContentProblem::new(
-                "undeclared move",
-                work.makes.as_str(),
-                "a move some skeleton's set declares",
-            );
+        if let Some(problem) = Declared::problem(&content, &(&work.makes).into()) {
             loading.row_error(id, "/move", problem);
         }
         if let Some(cursor) = &work.cursor {

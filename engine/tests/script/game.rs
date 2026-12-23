@@ -177,8 +177,8 @@ pub fn game() -> Game {
             "gold",
             json!({ "name": "Gold", "category": "material", "stack": 1000 }),
         )
-        .stance("shield", 1, "off")
-        .equipment("pass", json!({ "stance": "shield.stance.json" }))
+        .stance("shield", "off_hand")
+        .equipment("pass", json!({ "stance": "shield" }))
         .item(
             "map",
             json!({ "category": "material", "scripts": [{ "script": "map_read.script.json" }] }),

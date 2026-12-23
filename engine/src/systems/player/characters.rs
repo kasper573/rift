@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ClientId;
 use super::names::{self, CharacterNameRefusal, CharacterNameRules, CuredName};
-use super::snapshot::{CharacterSnapshot, SavedCharacter, start_of};
+use super::snapshot::{CharacterSnapshot, SavedCharacter, SavedLook, start_of};
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::store::{
     self, Record, RecordChange, RecordId, RecordOwner, RecordRow, RecordStore, RecordStoreProblem,
@@ -591,7 +591,7 @@ impl AccountCharacters {
         }
         let appearance = asked
             .appearance
-            .unwrap_or_else(|| class.get(content).look.resolve(content).clone());
+            .unwrap_or_else(|| class.get(content).look.resolve(content));
         let places = character_select::place_count(content);
         let held = self.cards(account).await?;
         if asked.place.0 >= places || held.iter().any(|card| card.place == asked.place) {
@@ -610,7 +610,7 @@ impl AccountCharacters {
         }
         let mut character =
             CharacterSnapshot::of_class(content, names::trimmed(&asked.name), class);
-        character.appearance = appearance.into();
+        character.appearance = SavedLook::of(content, &appearance);
         let saved = SavedCharacter {
             id: CharacterId::draw(),
             account: account.clone(),
@@ -640,13 +640,13 @@ impl AccountCharacters {
         })
     }
 
-    /// Whether a new character of `class` may look as `look`: a body of its class's preset's
-    /// skeleton, every part and colour a choice the skeleton's options offer.
+    /// Whether a new character of `class` may look as `look`: a body of the family
+    /// its class's is of, every piece, colour and size a choice that body offers.
     fn check_look(&self, class: ClassId, look: &Appearance) -> Result<(), LookRefusal> {
         let content = &self.content;
-        let skeleton = |model| ActorModel::loaded(content, model).map(|body| body.skeleton_id());
-        let preset = class.get(content).look.resolve(content);
-        if skeleton(look.model).is_none() || skeleton(look.model) != skeleton(preset.model) {
+        let starts = class.get(content).look.resolve(content).body;
+        let known = ActorModel::loaded(content, look.body).is_some();
+        if !known || !look::kin(content, look.body, starts) {
             return Err(LookRefusal { option: None });
         }
         look::check(content, look)
@@ -703,7 +703,7 @@ impl AccountCharacters {
                     let start = start_of(content, character);
                     Whereabouts::at(content, start.area, start.at)
                 },
-                appearance: character.appearance.resolve(content).clone(),
+                appearance: character.appearance.look(content),
                 worn: character.equipped.iter().copied().collect(),
             }),
             lingers_until,

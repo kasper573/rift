@@ -1,24 +1,35 @@
-//! The model editor in the editor's views: a look edited option by option, each choice pictured on
-//! the editor's own stage, and the look a file states, its own or a model preset's.
+//! The look card, wherever something says what somebody looks like: whether that is its own or a
+//! shared look, its body, and what the body lets be changed, each choice pictured on the editor's
+//! own stage.
 
 use bevy::prelude::*;
 use engine::core::content::{Content, ContentFile, ContentScope, FolderReader, rescoped, table_of};
 use engine::systems::actor::look::LookFraming;
-use engine::systems::actor::model::ModelDef;
+use engine::systems::actor::look_def::LaidLook;
 use engine::systems::actor::model_editor::{LookPictures, ModelEditor, ModelEditorCx};
-use engine::systems::actor::part::ModelPartDef;
 use engine::systems::actor::portrait::ActorPortraits;
-use engine::systems::actor::preset::{LookSource, ModelPresetDef, PresetLook};
-use engine::systems::actor::skeleton::SkeletonDef;
-use engine::systems::actor::{Appearance, BodyMaterialDef};
-use ui::egui::{self, Ui};
-use ui::{controls, ends, face, form, menu, theme};
+use engine::systems::actor::skeleton::TintName;
+use engine::systems::actor::{
+    ActorModel, Appearance, BodyDef, BodyId, BodySize, LookDef, LookId, LookRow,
+};
+use engine::systems::class::ClassDef;
+use engine::systems::npc::NpcDef;
+use serde_json::Value;
+use ui::egui::{self, Pos2, Ui};
+use ui::field::Beside;
+use ui::input::NumberField;
+use ui::{chip, controls, form, panel, sheet, theme};
 
 use super::ViewMap;
 use crate::app::Editor;
-use crate::project::Project;
+use crate::forms::{self, FormCx, Standing, name_of_thing};
+use crate::names::in_words;
 use crate::project::files::{ProjectFiles, content_holding};
-use crate::tabs::shown_path;
+use crate::project::{ContentEdit, Project};
+use crate::row_form;
+use crate::rules;
+use crate::schema;
+use crate::tabs::file_title;
 
 /// The model editors open, by the file each edits, and the pictures of their choices.
 #[derive(Default)]
@@ -28,15 +39,25 @@ pub struct LookViews {
     shown: Option<Shown>,
 }
 
+impl LookViews {
+    /// The picture of `look`, once the stage has taken it.
+    pub(crate) fn picture(
+        &mut self,
+        look: &Appearance,
+        framing: LookFraming,
+    ) -> Option<egui::TextureId> {
+        self.pictures.picture(look, framing)
+    }
+}
+
 /// Edits `look`, a look of the loaded `content`, in the model editor of the file at `key`; says
-/// whether it changed. A look that isn't `editable` is shown as it is.
+/// whether it changed.
 pub(crate) fn edit(
     ui: &mut Ui,
     looks: &mut LookViews,
     content: &Content,
     key: &str,
     look: &mut Appearance,
-    editable: bool,
 ) -> bool {
     let LookViews {
         editors, pictures, ..
@@ -49,105 +70,396 @@ pub(crate) fn edit(
         randomize_key: None,
         randomize_pressed: false,
     };
-    ui.add_enabled_ui(editable, |ui| editor.show(ui, cx, look))
-        .inner
+    editor.show(ui, cx, look)
 }
 
-/// Edits the look a file at `key` states: a header naming the preset it wears or offering one,
-/// over the model editor. Says whether `source` changed.
-pub(crate) fn source(
+/// A thing that stands in a look, which its page shows beside its other fields.
+pub(crate) trait Looking: ContentFile + Clone {
+    fn look(&mut self) -> &mut LookDef;
+
+    /// The look, and the size the thing states besides it, where it has one of its own.
+    fn sized(&mut self) -> (&mut LookDef, Option<&mut Option<BodySize>>) {
+        (self.look(), None)
+    }
+}
+
+impl Looking for NpcDef {
+    fn look(&mut self) -> &mut LookDef {
+        &mut self.look
+    }
+
+    fn sized(&mut self) -> (&mut LookDef, Option<&mut Option<BodySize>>) {
+        (&mut self.look, Some(&mut self.size))
+    }
+}
+
+impl Looking for ClassDef {
+    fn look(&mut self) -> &mut LookDef {
+        &mut self.look
+    }
+}
+
+/// The thing at `key` as the game shows it, and under that the card of its look, beside its page.
+pub(crate) fn beside<Row: Looking>(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+    above: impl FnOnce(&mut Editor, &mut Ui, &Row),
+) {
+    let Some(row) = super::read_beside::<Row>(editor, ui, key) else {
+        return;
+    };
+    let mut row = (*row).clone();
+    let mut edit = LookEdit::None;
+    panel::scrolled(ui, |ui| {
+        crate::shell::preview_heading(ui);
+        row_form::preview::show(editor, ui, Row::TABLE, key);
+        ui.add_space(12.0);
+        above(editor, ui, &row);
+        let top = ui.cursor().min;
+        sheet::section(ui, "Look");
+        tell_look::<Row>(editor, ui, key, top);
+        let Editor { project, views, .. } = &mut *editor;
+        let project = project.as_ref().expect("a project");
+        let (look, size) = row.sized();
+        edit = card(ui, &mut views.look, project, key, look, size);
+    });
+    match edit {
+        LookEdit::None => {}
+        LookEdit::Changed => {
+            let label = format!("Edit the look of {}", file_title(key));
+            editor.write_content_as(ContentEdit::new(label).merging(), key, &row);
+        }
+        LookEdit::Share => {
+            let own = row.look().clone();
+            share(editor, key, own, |row: &mut Row, shared| {
+                *row.look() = shared
+            });
+        }
+    }
+}
+
+/// Tells a probe of the look, which its page draws beside its fields.
+fn tell_look<Row: ContentFile>(editor: &mut Editor, ui: &Ui, key: &str, top: Pos2) {
+    let look = "look";
+    let path = "/look";
+    let shapes = editor.shapes;
+    let root = shapes.shape_of(Row::TABLE);
+    let Editor { project, form, .. } = &mut *editor;
+    let Some(project) = project.as_ref() else {
+        return;
+    };
+    let laid = project.laid_json(key);
+    let held = laid.as_ref().and_then(|laid| laid.get(look));
+    let held = held.unwrap_or(&Value::Null);
+    let mut actions = Vec::new();
+    let mut cx = FormCx::new(project, root, shapes, form, &mut actions)
+        .editing(Row::TABLE, Some(key))
+        .page_of(key, ui.available_width());
+    let stands = forms::standing_of(&cx, look, held, path).unwrap_or(Standing::Set { off: false });
+    let value = forms::worded(&cx, schema::property(root, look), held);
+    let told = ("Look", &stands, path);
+    forms::tell_field(ui, &mut cx, told, value, top, Beside::default());
+}
+
+/// What an edit on a look's card came to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum LookEdit {
+    #[default]
+    None,
+    Changed,
+    /// The look is to become one of the shared looks, and what has it to be based on that.
+    Share,
+}
+
+impl LookEdit {
+    fn if_changed(changed: bool) -> LookEdit {
+        if changed {
+            LookEdit::Changed
+        } else {
+            LookEdit::None
+        }
+    }
+
+    fn or(self, other: LookEdit) -> LookEdit {
+        if self == LookEdit::None { other } else { self }
+    }
+}
+
+/// Edits the look a file at `key` states: whether it is its own or a shared one, its body, and all
+/// its body lets be changed in the model editor. `size` is where the size is stated besides the look,
+/// for what has one of its own.
+pub(crate) fn card(
     ui: &mut Ui,
     looks: &mut LookViews,
     project: &Project,
-    reader: &FolderReader,
     key: &str,
-    source: &mut LookSource,
-) -> bool {
-    let mut changed = false;
-    let presets = reader.paths_of::<ModelPresetDef>();
-    let preset_look = |path: &str| {
-        project
-            .read::<ModelPresetDef>(path)
-            .ok()
-            .map(|preset| preset.0.clone())
-    };
-    ui.horizontal(|ui| {
-        if let LookSource::Preset(PresetLook { preset }) = source {
-            let path = reader.path_of(*preset).unwrap_or_default().to_owned();
-            ui.label(theme::muted("wears the preset").size(13.0));
-            ui.label(face::mono(shown_path(&path)).size(13.0));
-            if controls::button(ui, "Make own")
-                .on_hover_text("Copy the preset's look into this file, to change it here")
-                .clicked()
-                && let Some(look) = preset_look(&path)
-            {
-                *source = LookSource::Own(look);
-                changed = true;
-            }
-        }
-        ends::show(
-            ui,
-            &mut (),
-            |(), _| {},
-            |(), ui| {
-                menu::button(ui, "Start from preset…", |ui| {
-                    for path in presets {
-                        if menu::entry(ui, face::mono(shown_path(path)).size(12.5)).clicked()
-                            && let Some(look) = preset_look(path)
-                        {
-                            *source = LookSource::Own(look);
-                            changed = true;
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("Fill the look from a preset, to change it here");
-                menu::button(ui, "Use preset…", |ui| {
-                    for path in presets {
-                        if menu::entry(ui, face::mono(shown_path(path)).size(12.5)).clicked()
-                            && let Some(preset) = reader.id_of::<ModelPresetDef>(path)
-                        {
-                            *source = LookSource::Preset(PresetLook { preset });
-                            changed = true;
-                            ui.close();
-                        }
-                    }
-                })
-                .response
-                .on_hover_text("Wear a preset's look, as the preset changes");
-            },
-        );
+    look: &mut LookDef,
+    size: Option<&mut Option<BodySize>>,
+) -> LookEdit {
+    let reader = project.reader();
+    let mut edit = shared(ui, project, &reader, key, look);
+    let over = look
+        .based_on
+        .and_then(|id| Some((id, project.read_id(id)?)));
+    let laid_over = over
+        .as_ref()
+        .and_then(|(id, row)| Some((*id, row.look.over(None)?)));
+    ui.horizontal_wrapped(|ui| {
+        edit = body(ui, project, &reader, key, look, laid_over.as_ref()).or(edit);
+        sized(ui, look, size, laid_over.as_ref(), &mut edit);
     });
+    if laid_over.is_some() {
+        edit = LookEdit::if_changed(own_parts(ui, look)).or(edit);
+    }
     ui.add_space(6.0);
     let Some(content) = &project.content else {
         form::hint(ui, "The look shows once the game loads.");
-        return changed;
-    };
-    let worn = match source {
-        LookSource::Own(look) => Some(look.clone()),
-        LookSource::Preset(PresetLook { preset }) => reader.path_of(*preset).and_then(preset_look),
+        return edit;
     };
     let loaded = ContentScope::of(content);
-    let shown = worn
-        .ok_or_else(|| "its preset doesn't read".to_owned())
-        .and_then(|look| rescoped(&look, reader.scope(), &loaded));
-    let mut shown = match shown {
-        Ok(shown) => shown,
+    let Some(laid) = look.over(over.as_ref().map(|(_, row)| &row.look)) else {
+        form::hint(ui, "Choose a body to see it here.");
+        return edit;
+    };
+    let shown = LookDef {
+        based_on: None,
+        body: Some(laid.body),
+        wears: Some(laid.wears),
+        colours: laid.colours,
+        size: laid.size,
+    };
+    let shown = match rescoped(&shown, reader.scope(), &loaded) {
+        Ok(shown) if of_a_body(content, &shown) => shown,
+        Ok(_) => {
+            form::hint(ui, "The look shows once its body loads.");
+            return edit;
+        }
         Err(error) => {
             form::hint(ui, &format!("The look shows once it reads: {error}"));
-            return changed;
+            return edit;
         }
     };
-    let editable = matches!(source, LookSource::Own(_));
-    if edit(ui, looks, content, key, &mut shown, editable)
-        && editable
-        && let Ok(look) = rescoped(&shown, &loaded, reader.scope())
-    {
-        *source = LookSource::Own(look);
-        changed = true;
+    let mut worn = shown.resolve(content);
+    if !self::edit(ui, looks, content, key, &mut worn) {
+        return edit;
     }
+    let own = LookDef::of_appearance(content, &worn);
+    let Ok(own) = rescoped(&own, &loaded, reader.scope()) else {
+        return edit;
+    };
+    *look = match &laid_over {
+        Some((id, over)) => own.differing(*id, over),
+        None => own,
+    };
+    LookEdit::Changed
+}
+
+/// Whether the look is its own or a shared one, chosen from those there are.
+fn shared(
+    ui: &mut Ui,
+    project: &Project,
+    reader: &FolderReader,
+    key: &str,
+    look: &mut LookDef,
+) -> LookEdit {
+    let mut edit = LookEdit::None;
+    let before = look.based_on;
+    let row_of = |id: LookId| project.read_id::<LookRow>(id);
+    let named = |id: LookId| row_of(id).map_or_else(String::new, |row| row.name.clone());
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Look");
+        let shown = look.based_on.map_or("its own".to_owned(), named);
+        controls::combo(("shared look", key))
+            .named("Look")
+            .selected_text(shown)
+            .width(180.0)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(before.is_none(), "its own").clicked() {
+                    // It stays as it looks, now saying all of it itself.
+                    let over = look.based_on.and_then(row_of);
+                    if let Some(laid) = look.over(over.as_ref().map(|row| &row.look)) {
+                        *look = LookDef {
+                            based_on: None,
+                            body: Some(laid.body),
+                            wears: (!laid.wears.is_empty()).then_some(laid.wears),
+                            colours: laid.colours,
+                            size: laid.size,
+                        };
+                    }
+                    look.based_on = None;
+                }
+                for word in reader.scope().paths_named(LookRow::TABLE) {
+                    let Some(id) = reader.id_of::<LookRow>(word) else {
+                        continue;
+                    };
+                    if ui.selectable_label(before == Some(id), named(id)).clicked() {
+                        *look = LookDef {
+                            based_on: Some(id),
+                            ..LookDef::default()
+                        };
+                    }
+                }
+            });
+        if before.is_none()
+            && look.body.is_some()
+            && controls::button(ui, "Make this a shared look…").clicked()
+        {
+            edit = LookEdit::Share;
+        }
+    });
+    if look.based_on != before {
+        edit = LookEdit::Changed;
+    }
+    edit
+}
+
+/// The body, chosen from every one there is. A look keeps the clothes and colours another body of
+/// the same family has too.
+fn body(
+    ui: &mut Ui,
+    project: &Project,
+    reader: &FolderReader,
+    key: &str,
+    look: &mut LookDef,
+    over: Option<&(LookId, LaidLook)>,
+) -> LookEdit {
+    let held = look.body.or(over.map(|(_, over)| over.body));
+    let named = |id: BodyId| {
+        let path = reader.path_of(id).unwrap_or_default();
+        name_of_thing(project, path)
+    };
+    let mut picked = held;
+    ui.label("Body");
+    controls::combo(("body of a look", key))
+        .named("Body")
+        .selected_text(held.map_or("Choose…".to_owned(), named))
+        .width(180.0)
+        .show_ui(ui, |ui| {
+            for path in reader.paths_of::<BodyDef>() {
+                let id = reader.id_of::<BodyDef>(path);
+                ui.selectable_value(&mut picked, id, name_of_thing(project, path));
+            }
+        });
+    if picked == held {
+        return LookEdit::None;
+    }
+    let family = |id: Option<BodyId>| {
+        let path = reader.path_of(id?)?;
+        let base = reader.scope().files_named(BodyDef::TABLE)?.base_of(path);
+        Some(base.unwrap_or(path).to_owned())
+    };
+    if family(picked) != family(held) {
+        look.wears = None;
+        look.colours = Default::default();
+    }
+    look.body = picked.filter(|picked| over.is_none_or(|(_, over)| over.body != *picked));
+    LookEdit::Changed
+}
+
+/// How many times its body's own size it stands, stated in `own` where there is such a place and in
+/// the look otherwise.
+fn sized(
+    ui: &mut Ui,
+    look: &mut LookDef,
+    own: Option<&mut Option<BodySize>>,
+    over: Option<&(LookId, LaidLook)>,
+    edit: &mut LookEdit,
+) {
+    let mut beneath = over.and_then(|(_, over)| over.size);
+    let place = match own {
+        Some(own) => {
+            beneath = look.size.or(beneath);
+            own
+        }
+        None => &mut look.size,
+    };
+    let mut typed = place.or(beneath).unwrap_or_default().0;
+    ui.label("Size");
+    if NumberField::new(&mut typed)
+        .range(0.1..=10.0)
+        .unit("×")
+        .show(ui)
+    {
+        let stated = BodySize(typed);
+        *place = (stated != beneath.unwrap_or_default()).then_some(stated);
+        *edit = LookEdit::Changed;
+    }
+    if place.is_some() && controls::remove(ui, "the size").clicked() {
+        *place = None;
+        *edit = LookEdit::Changed;
+    } else if place.is_none() {
+        ui.label(theme::faint(if beneath.is_some() {
+            "the look's"
+        } else {
+            "the body's own"
+        }));
+    }
+}
+
+/// What the look says otherwise than the shared one it is based on, each with a way back.
+fn own_parts(ui: &mut Ui, look: &mut LookDef) -> bool {
+    let mut changed = false;
+    ui.horizontal_wrapped(|ui| {
+        if look.body.is_some() && chip::closable(ui, "its own body").1 {
+            look.body = None;
+            changed = true;
+        }
+        if look.wears.is_some() && chip::closable(ui, "its own clothes").1 {
+            look.wears = None;
+            changed = true;
+        }
+        let paints: Vec<TintName> = look.colours.0.keys().cloned().collect();
+        for paint in paints {
+            if chip::closable(ui, &format!("its own {}", in_words(paint.as_str()))).1 {
+                look.colours.0.remove(&paint);
+                changed = true;
+            }
+        }
+    });
     changed
+}
+
+/// Makes `look`, that of the thing at `key`, one of the shared looks, in the same step as `based`
+/// has the thing look as that.
+pub(crate) fn share<Row: ContentFile + Clone>(
+    editor: &mut Editor,
+    key: &str,
+    look: LookDef,
+    based: impl FnOnce(&mut Row, LookDef),
+) -> bool {
+    let Some(Ok(row)) = editor.read::<Row>(key) else {
+        return false;
+    };
+    let named = editor.name_of(key);
+    let mut edit = ContentEdit::new(format!("Make the look of {named} a shared look"));
+    let Some(project) = &editor.project else {
+        return false;
+    };
+    let shared = LookRow {
+        name: named.clone(),
+        look,
+    };
+    let written = rules::new_row_of(&mut edit, project, &named, shared).and_then(|word| {
+        let reader = project.reader_after(&edit);
+        let id = reader
+            .id_of::<LookRow>(&word)
+            .ok_or("the look doesn't read")?;
+        let mut row = (*row).clone();
+        let shared = LookDef {
+            based_on: Some(id),
+            ..LookDef::default()
+        };
+        based(&mut row, shared);
+        edit.write_content_in(&reader, key, &row).map(|_| ())
+    });
+    match written {
+        Ok(()) => editor.apply(edit),
+        Err(error) => {
+            editor.warn(format!("{}: {error}", edit.label));
+            false
+        }
+    }
 }
 
 /// Asks the stage for the pictures the model editors wanted, and keeps the ones taken. When a file
@@ -165,7 +477,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let now = Shown {
         generation: project.generation,
         files: project.files.clone(),
-        scope: ContentScope::of(content),
+        content: content.clone(),
     };
     match looks.shown.take() {
         Some(shown) if shown.generation == now.generation => looks.shown = Some(shown),
@@ -181,9 +493,13 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         before => {
             if let Some(before) = before {
                 looks.editors.retain(|editor| {
-                    rescoped(editor.opened(), &before.scope, &now.scope)
-                        .map(|opened| editor.reopen(&opened))
-                        .is_ok()
+                    let opened = LookDef::of_appearance(&before.content, editor.opened());
+                    let opened = rescoped(&opened, &before.scope(), &now.scope());
+                    let opened = opened.ok().filter(|look| of_a_body(content, look));
+                    if let Some(opened) = &opened {
+                        editor.reopen(&opened.resolve(content));
+                    }
+                    opened.is_some()
                 });
             }
             looks.shown = Some(now);
@@ -203,27 +519,29 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     }
 }
 
-/// The game the editors' looks and pictures are of: its files, and the ids it gave them.
+/// The game the editors' looks and pictures are of: its files, and what they loaded as.
 struct Shown {
     generation: u64,
     files: ProjectFiles,
-    scope: ContentScope,
+    content: Content,
 }
 
-/// Whether a picture of a look may be drawn from `file`: a skeleton, a model, a part, a material,
-/// or media.
+impl Shown {
+    fn scope(&self) -> ContentScope {
+        ContentScope::of(&self.content)
+    }
+}
+
+/// Whether a picture of a look may be drawn from `file`: a body, or media.
 fn pictured(file: &str) -> bool {
-    content_holding(file)
-        .and_then(table_of)
-        .is_none_or(|table| {
-            [
-                SkeletonDef::TABLE,
-                ModelDef::TABLE,
-                ModelPartDef::TABLE,
-                BodyMaterialDef::TABLE,
-            ]
-            .contains(&table)
-        })
+    let table = content_holding(file).and_then(table_of);
+    table.is_none_or(|table| table == BodyDef::TABLE)
+}
+
+/// Whether `look`, of the loaded `content`, is one of a body that loaded.
+fn of_a_body(content: &Content, look: &LookDef) -> bool {
+    let laid = look.laid(content);
+    laid.is_some_and(|laid| ActorModel::loaded(content, laid.body).is_some())
 }
 
 /// The pictures the model editors asked for this frame, and those taken.

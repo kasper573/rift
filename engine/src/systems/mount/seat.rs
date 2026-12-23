@@ -52,7 +52,7 @@ pub fn act(world: &mut World, actor: Entity, attempt: Attempt) -> Result<(), Lin
 pub fn barred(world: &World, actor: Entity, attempt: Attempt) -> Option<LineText> {
     let steps_off = match traits::barring(world, actor, attempt)? {
         AspectSource::Mount(mount) => {
-            let def = mount.get(world.resource::<Content>());
+            let def = super::ridden(world.resource::<Content>(), mount);
             def.barred == BarredAct::StepOff && matches!(def.travels, Travels::Riding)
         }
         AspectSource::Status(_)

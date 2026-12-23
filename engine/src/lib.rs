@@ -1,4 +1,4 @@
-/// The JSON pointer of a field of a serialized type, checked against the type: `field!(ModelDef,
+/// The JSON pointer of a field of a serialized type, checked against the type: `field!(BodyDef,
 /// hitbox.radius)` is `"/hitbox/radius"`, and naming a field the type doesn't have
 /// doesn't compile.
 #[macro_export]

@@ -26,7 +26,7 @@ use engine::systems::dialogue::text::ScriptText;
 use engine::systems::dialogue::{ScriptLine, Speaker};
 use engine::systems::item::ItemDef;
 use engine::systems::messages::tags::TextRun;
-use engine::systems::mount::MountDef;
+use engine::systems::mount;
 use engine::systems::npc::{NpcDef, absence};
 use engine::systems::quest::QuestDef;
 use engine::systems::shield::effects::{HoldShield, ShieldGain};
@@ -57,7 +57,7 @@ pub fn write(content: &Content, folder: &Path) -> io::Result<usize> {
     book.rows::<ItemDef>()?;
     book.rows::<SkillDef>()?;
     book.rows::<StatusEffectDef>()?;
-    book.rows::<MountDef>()?;
+    book.mounts()?;
     book.rows::<QuestDef>()?;
     book.rows::<ShopDef>()?;
     book.rows::<RecipeBookDef>()?;
@@ -348,6 +348,14 @@ struct Book<'c> {
 impl<'c> Book<'c> {
     fn rows<Row: ScriptedRow>(&mut self) -> io::Result<()> {
         for (id, _) in self.content.table::<Row>().iter() {
+            let owner = self.row(id)?;
+            self.owner(id.path(self.content), owner)?;
+        }
+        Ok(())
+    }
+
+    fn mounts(&mut self) -> io::Result<()> {
+        for (id, _) in mount::mounts(self.content) {
             let owner = self.row(id)?;
             self.owner(id.path(self.content), owner)?;
         }

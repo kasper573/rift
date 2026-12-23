@@ -375,11 +375,8 @@ fn assert_node_told(kind: &str, mut node: Value, field: &str, sentence: &str) {
     let game = yard(json!([node]))
         .row("terrain", "moss", ground())
         .resource("ore", 10)
-        .skeleton_of(testkit::BODY, &testkit::rig_clips(), json!({}))
-        .edit("skeleton", testkit::BODY, |body| {
-            body["base"]["moves"] = json!({ "attack": testkit::clip("attack") });
-        })
-        .row("work", "dig", json!({ "move": "attack" }))
+        .plays("wolf", json!({ "dig": "attack" }))
+        .row("work", "dig", json!({ "move": "dig" }))
         .prop_of(
             "vein",
             testkit::glb(&[]),

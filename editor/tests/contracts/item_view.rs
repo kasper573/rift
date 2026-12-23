@@ -1,13 +1,16 @@
-use editor::views::{item, stance};
+use editor::app::Editor;
+use editor::views::item;
 use engine::core::units::{Degrees, Meters};
 use engine::systems::actor::skeleton::{LocalOffset, LocalTurn};
-use engine::systems::actor::stance::StanceDef;
 use engine::systems::equipment::category::EquipmentCategoryDef;
-use engine::systems::item::{CARD_SIZE, Grip, ICON_SIZE, ItemDef, PropAxis, PropHold, Wear};
+use engine::systems::item::{
+    CARD_SIZE, Grip, ICON_SIZE, ItemDef, KeptOff, PropAxis, PropHold, Wear,
+};
 use serde_json::json;
 use testkit::{GEAR, path};
+use ui::egui;
 
-use crate::support;
+use crate::support::{self, Frames, click};
 
 const POTION: &str = "potion";
 const FLASK: &str = "flask";
@@ -39,28 +42,26 @@ fn an_items_pictures_are_checked_against_the_sizes_the_game_draws() {
 }
 
 #[test]
-fn a_held_items_stance_and_grip_land_in_its_file_and_its_pairs_in_the_stances() {
+fn a_held_items_stance_and_grip_land_in_its_file() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let (sword, dagger, dual) = ("sword", "dagger", "dual");
+    let (sword, dagger) = ("sword", "dagger");
     let game = support::game()
-        .stance(sword, 1, "main")
-        .stance(dagger, 1, "either")
-        .stance(dual, 2, "main")
-        .equipment("blade", json!({ "stance": path("stance", sword) }));
+        .stance(sword, "main_hand")
+        .stance(dagger, "either_hand")
+        .equipment("blade", json!({ "stance": path("stances", sword) }));
     let mut editor = support::open(game, &scratch);
     let key = path("item", "blade");
     let grip = Grip {
         offset: LocalOffset([Meters(0.0), Meters(-0.25), Meters(0.0)]),
         turn: LocalTurn([Degrees(0.0), Degrees(180.0), Degrees(0.0)]),
         symmetry: PropAxis::X,
-        hold: PropHold::Strapped,
-        steady: None,
+        hold: Some(PropHold::Strapped(KeptOff::default())),
     };
 
     assert!(item::wield::set_wield(
         &mut editor,
         &key,
-        &path("stance", dagger),
+        &path("stances", dagger),
         grip
     ));
     support::settled(&mut editor);
@@ -77,33 +78,45 @@ fn a_held_items_stance_and_grip_land_in_its_file_and_its_pairs_in_the_stances() 
         .wear_as(&category)
         .and_then(Wear::grasp)
         .expect("the item is held");
-    assert_eq!(reader.path_of(held), Some(path("stance", dagger).as_str()));
+    assert_eq!(reader.path_of(held), Some(path("stances", dagger).as_str()));
     assert_eq!(*kept, grip);
+}
 
-    assert!(stance::add_pair(
-        &mut editor,
-        &path("stance", dagger),
-        &path("stance", dagger),
-        &path("stance", dual),
-    ));
-    support::settled(&mut editor);
-    let paired = editor
-        .read::<StanceDef>(&path("stance", dagger))
-        .expect("the stance is in the project")
-        .expect("the stance reads");
-    let reader = editor.reader().expect("a project");
+#[test]
+fn a_thing_nothing_says_the_grip_of_is_offered_that_of_one_like_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let held = json!({ "offset": [0.0, -0.25, 0.0] });
+    let game = support::game()
+        .stance("sword", "main_hand")
+        .equipment("sabre", json!({ "stance": "sword", "grip": held }))
+        .equipment("blade", json!({ "stance": "sword" }));
+    let mut editor = support::open(game, &scratch);
+    let key = path("item", "blade");
+    let grip = |editor: &mut Editor| {
+        support::settled(editor);
+        let row = editor.read::<ItemDef>(&key).expect("a project");
+        let row = row.expect("the item reads");
+        let category = editor
+            .read::<EquipmentCategoryDef>(GEAR)
+            .expect("a project");
+        let category = category.expect("the category reads");
+        let (_, grip) = row.wear_as(&category).and_then(Wear::grasp).expect("held");
+        *grip
+    };
+    assert!(grip(&mut editor).is_identity());
+    let mut frames = Frames::new(egui::vec2(1800.0, 1400.0));
+    item::ensure_view(&mut editor, &key);
+    editor.views.item.view_mut(&key).page = item::ItemPage::Wield;
+    let mut draw = |editor: &mut Editor, events: Vec<egui::Event>| {
+        frames.run(events, |ui| item::show(editor, ui, &key))
+    };
+    draw(&mut editor, Vec::new());
+    let offered = draw(&mut editor, Vec::new()).at("Take a proposed grip");
+    for events in click(offered) {
+        draw(&mut editor, events);
+    }
     assert_eq!(
-        paired
-            .paired
-            .iter()
-            .map(|pairing| (
-                reader.path_of(pairing.with),
-                reader.path_of(pairing.becomes)
-            ))
-            .collect::<Vec<_>>(),
-        vec![(
-            Some(path("stance", dagger).as_str()),
-            Some(path("stance", dual).as_str())
-        )]
+        grip(&mut editor).offset,
+        LocalOffset([Meters(0.0), Meters(-0.25), Meters(0.0)])
     );
 }

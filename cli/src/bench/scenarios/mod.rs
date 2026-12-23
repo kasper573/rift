@@ -12,9 +12,10 @@ use engine::core::content::{Content, ContentId};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::GameSettings;
+use engine::systems::actor::BodyId;
 use engine::systems::area::Place;
 use engine::systems::input::map::InputAction;
-use engine::systems::mount::{MountId, Travels};
+use engine::systems::mount::Travels;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde::{Deserialize, Serialize};
 
@@ -46,9 +47,9 @@ pub struct ScenarioSlots {
     /// whole of home's area.
     pub journey: Vec<Place>,
     /// The mount a ride over the land is made on, else the game's first that rides the ground.
-    pub ride: Option<MountId>,
+    pub ride: Option<BodyId>,
     /// The mount a flight over the land is made on, else the game's first that flies.
-    pub fly: Option<MountId>,
+    pub fly: Option<BodyId>,
 }
 
 pub const SLOTS_FILE: &str = "bench/scenarios.json";

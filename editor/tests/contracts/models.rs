@@ -92,7 +92,7 @@ fn a_model_brought_back_without_its_glow_gets_it_back_and_each_difference_is_a_c
     assert!(gltf::is_signed(&repaired), "taken in");
     assert_eq!(glowing(&repaired), lights, "what the export lost is back");
     let returned = &editor.views.prop.returned[LANTERN_MODEL];
-    assert_eq!(returned.kept, BTreeSet::from([ModelPart::Glow]));
+    assert_eq!(returned.repaired.kept, BTreeSet::from([ModelPart::Glow]));
 
     returning::choose(&mut editor, LANTERN_MODEL, &ModelPart::Glow, false).expect("chosen");
     assert_eq!(glowing(&model_in(&mut editor)), 0, "as it came");
@@ -126,7 +126,7 @@ fn an_export_the_editor_set_up_is_taken_as_it_is_meant() {
     let mut model = Model::read(&taken).expect("a model");
     assert!(!model.take_mark(), "the mark is gone");
     let returned = &editor.views.prop.returned[LANTERN_MODEL];
-    let told: Vec<&str> = (returned.changes.iter())
+    let told: Vec<&str> = (returned.repaired.changes.iter())
         .map(|change| change.says.as_str())
         .collect();
     assert!(

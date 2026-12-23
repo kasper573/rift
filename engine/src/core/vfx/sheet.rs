@@ -46,12 +46,12 @@ pub struct VfxTile {
     pub on: VfxCarrier,
 }
 
-/// A body as a tile stands it: its model, by its path, and the items it holds in its hands, hand
+/// A body as a tile stands it, by its path, and the items it holds in its hands, hand
 /// by hand, as a shot's body holds them. It stands in its stance's idle.
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Stood {
-    pub model: String,
+    pub body: String,
     #[serde(default)]
     pub held: Vec<Option<String>>,
 }
@@ -60,7 +60,7 @@ pub struct Stood {
 #[derive(Deserialize, Clone)]
 #[serde(deny_unknown_fields)]
 pub struct Dealer {
-    pub model: String,
+    pub body: String,
     #[serde(default)]
     pub held: Vec<Option<String>>,
     pub away: Meters,
@@ -70,10 +70,10 @@ pub struct Dealer {
 #[derive(Deserialize, Clone)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VfxCarrier {
-    /// A body of `model` holding `held`, the vfx on `part` of it: held on it, playing over and
+    /// `body` holding `held`, the vfx on `part` of it: held on it, playing over and
     /// over, or dealt to it again each time it ends when `dealer` names who deals it.
     Body {
-        model: String,
+        body: String,
         #[serde(default)]
         held: Vec<Option<String>>,
         #[serde(default)]

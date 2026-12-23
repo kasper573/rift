@@ -33,8 +33,7 @@ use crate::core::time::{DayClock, DayTold, TimeCourse, UnixMillis, WallClock, We
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey};
 use crate::systems::account::{AccountId, AccountIdentity};
-use crate::systems::actor::preset::{LookSource, ModelPresetDef, PresetLook};
-use crate::systems::actor::{Action, Actor, Appearance, ModelDef, Name, Pose};
+use crate::systems::actor::{Action, Actor, Appearance, BodyDef, LookRow, Name, Pose};
 use crate::systems::area::Place;
 use crate::systems::area::object::Entered;
 use crate::systems::area::transition::{self, Discovered};
@@ -260,14 +259,15 @@ pub fn stature(content: &Content) -> Meters {
 pub fn stature_in_folder(reader: &FolderReader) -> Result<Meters, Unreadable> {
     let settings: GameSettings = reader.settings()?;
     let class: ClassDef = read_referenced(reader, settings.player.first_class())?;
-    let look = match class.look {
-        LookSource::Own(own) => own,
-        LookSource::Preset(PresetLook { preset }) => {
-            read_referenced::<ModelPresetDef>(reader, preset)?.0
-        }
+    let shared = match class.look.based_on {
+        Some(shared) => Some(read_referenced::<LookRow>(reader, shared)?.look),
+        None => None,
     };
-    let model: ModelDef = read_referenced(reader, look.model)?;
-    Ok(Meters(model.hitbox.height.0 * f64::from(look.size.0)))
+    let look = class.look.over(shared.as_ref());
+    let look = look.expect("a class a game loads with has a look of a body");
+    let body: BodyDef = read_referenced(reader, look.body)?;
+    let size = look.size.unwrap_or_default();
+    Ok(Meters(body.hitbox.height.0 * f64::from(size.0)))
 }
 
 /// The characters playing in this world. Kept in the clients' order, as what walks them can decide

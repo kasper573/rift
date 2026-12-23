@@ -12,7 +12,7 @@ use engine::systems::quest::{self, QuestDef, QuestLog, QuestRequest, QuestResult
 use engine::systems::shop::{self, ShopRequest};
 use engine::systems::{combat, equipment, movement, npc, reward, stat, window};
 use serde_json::{Value, json};
-use testkit::{BODY, Game, Map, Sim, dialogue, path, said};
+use testkit::{Game, Map, Sim, dialogue, path, said};
 
 #[test]
 fn accepting_a_quest_logs_it_tracks_it_and_hands_over_its_items_which_abandoning_takes_back() {
@@ -440,7 +440,7 @@ fn harbour() -> Sim {
         )
         .prop("stone", json!([]))
         .hero("harbour", 7.0, 7.0)
-        .slots(BODY, &["head"])
+        .slots("hero", &["head"])
         .edit("class", "hero", |hero| {
             hero["xp"] = json!([0, 100, 200]);
             hero["skill_points"] = json!([1, 0, 0])
@@ -451,11 +451,11 @@ fn harbour() -> Sim {
         .resource("tusk", 50)
         .resource("steak", 50)
         .item("pebble", json!({ "category": "material" }))
-        .stance("shield", 1, "off")
-        .stance("sword", 1, "main")
-        .equipment("shield", json!({ "stance": "shield.stance.json" }))
+        .stance("shield", "off_hand")
+        .stance("sword", "main_hand")
+        .equipment("shield", json!({ "stance": "shield" }))
         .worn("helm", json!({ "category": "head" }))
-        .equipment("cutlass", json!({ "stance": "sword.stance.json" }))
+        .equipment("cutlass", json!({ "stance": "sword" }))
         .item("letter", quest_item())
         .worn("cap", json!({ "category": "head", "bound": "quest_item" }))
         .item("key", quest_item())

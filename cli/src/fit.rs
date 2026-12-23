@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use engine::core::content::gltf;
-use engine::core::content::{ContentFolder, FilesystemFolder, FolderReader};
+use engine::core::content::{AssetKind, ContentFolder, FilesystemFolder, FolderReader};
 use engine::core::units::Meters;
 use engine::systems::area::prop::{Footprint, PropDef};
 use engine::systems::{player, registry};
@@ -36,11 +36,17 @@ pub fn run(game: &Path, tall: Option<Meters>, props: &[String]) {
     }
 }
 
-/// Signs the model of each of `props` as taken in as it is.
-pub fn sign(game: &Path, props: &[String]) {
-    let folder = Folder::open(game);
-    for prop in props {
-        let (_, model, bytes) = folder.model_of(prop);
+/// Signs each of `models` as taken in as it is: a glTF binary by its path in the game folder, or
+/// the one beside the thing at that path.
+pub fn sign(game: &Path, models: &[String]) {
+    for named in models {
+        let beside = AssetKind::of(named) != Some(AssetKind::Model);
+        let model = if beside {
+            format!("{named}.glb")
+        } else {
+            named.clone()
+        };
+        let bytes = fs::read(game.join(&model)).unwrap_or_else(|error| panic!("{model}: {error}"));
         write_signed(game, &model, &bytes);
         println!("{model}: signed");
     }

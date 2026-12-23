@@ -195,10 +195,10 @@ fn refusal(content: &Content, tried: &Appearance, refused: &LookRefusal) -> Stri
     let option = refused.option.as_ref().and_then(|key| {
         look::offered_for(content, tried)
             .into_iter()
-            .find(|option| option.key() == key)
+            .find(|option| option.key == *key)
     });
     match option {
-        Some(option) => words.refused(option.label()),
+        Some(option) => words.refused(option.label(words)),
         None => words.refused_look().to_owned(),
     }
 }

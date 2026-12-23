@@ -544,9 +544,8 @@ impl ContentFolder for PatchedFolder {
                 "" => entry.name.clone(),
                 dir => format!("{dir}/{}", entry.name),
             };
-            !self
-                .left_out
-                .contains(without_extension(&path).unwrap_or(&path))
+            let thing = without_extension(&path).unwrap_or(&path);
+            !self.left_out.contains(thing)
         });
         entries
     }

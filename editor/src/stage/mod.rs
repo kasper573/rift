@@ -4,7 +4,7 @@
 
 pub mod live;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,9 +17,8 @@ use engine::core::units::{Meters, Seconds};
 use engine::core::vfx::render::{SiteExtent, VfxPreview};
 use engine::core::vfx::{VfxId, VfxParams};
 use engine::systems::GameSettings;
-use engine::systems::actor::ModelId;
-use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::plate::{self, PlateLabel};
+use engine::systems::actor::{ActorModel, Appearance, BodyId, appearance};
 use engine::systems::area::prop::PropId;
 use engine::systems::area::{Picture, Pictured};
 use engine::systems::skill::SkillId;
@@ -66,15 +65,15 @@ pub struct PosedScene {
 /// An actor as the stage places it: where it stands and the plate over its head.
 #[derive(Clone, PartialEq)]
 pub struct PosedActor {
-    pub model: ModelId,
+    pub look: Appearance,
     pub at: Pos<Meters>,
     pub plate: Option<PlateLabel>,
 }
 
 impl PosedActor {
-    pub fn standing(model: ModelId, at: Pos<Meters>) -> PosedActor {
+    pub fn standing(body: BodyId, at: Pos<Meters>) -> PosedActor {
         PosedActor {
-            model,
+            look: Appearance::of(body),
             at,
             plate: None,
         }
@@ -99,7 +98,7 @@ pub struct PosedVfx {
 #[derive(Clone, PartialEq)]
 pub enum Scenario {
     Status {
-        model: ModelId,
+        body: BodyId,
         effect: StatusEffectId,
         applied: bool,
     },
@@ -186,7 +185,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option
     let canvas = AreaCanvas::new(rect, camera(&content), picture.area.clone());
     for actor in &actors {
         if let Some(label) = &actor.plate {
-            let height = ActorModel::get(&content, actor.model).hitbox().height;
+            let height = ActorModel::get(&content, actor.look.body).hitbox().height;
             plate::draw_label(ui, canvas.lifted(actor.at, height), label);
         }
     }
@@ -212,7 +211,7 @@ pub(crate) fn shot(content: &Content, picture: Arc<Picture>, posed: PosedScene) 
     let PosedScene { actors, prop, vfx } = posed;
     let heights = &picture.area.heights;
     let size = |actor: &PosedActor| {
-        let hitbox = ActorModel::get(content, actor.model).hitbox();
+        let hitbox = ActorModel::get(content, actor.look.body).hitbox();
         SiteExtent {
             footprint: bevy::math::Vec2::splat(hitbox.radius.0 as f32 * 2.0),
             height: hitbox.height.0 as f32,
@@ -274,10 +273,10 @@ pub fn sync(editor: &mut Editor) {
 }
 
 fn standing(content: &Content, heights: &Heightfield, actor: &PosedActor) -> StandingActor {
-    let model = ActorModel::get(content, actor.model);
+    let model = ActorModel::get(content, actor.look.body);
     let ground = heights.height_at(actor.at);
     StandingActor {
-        body: model.body(),
+        body: model.dressed(&appearance::look(content, &actor.look, &BTreeMap::new())),
         clip: Some(view_stage::model_idle_clip(model)),
         place: WorldPlace::at(actor.at, ground),
         held: None,

@@ -25,11 +25,13 @@ use crate::systems::actor::{Appearance, look};
 use crate::systems::area::character_select::CharacterPlaceIndex;
 use crate::systems::class::ClassId;
 use crate::systems::item::ItemId;
+use crate::systems::messages;
 use crate::systems::player::characters::{
     AttemptKey, CHARACTER_NAME_ROUTE, CHARACTERS_ROUTE, CharacterCard, CharacterNameAsked,
     CharacterNameVerdict, CreateCharacter, CreateRefusal,
 };
 use crate::systems::player::names;
+use crate::systems::player::snapshot::SavedLook;
 
 /// A new character asked of the server.
 pub static MAKING: WorkKind = WorkKind::new("Making a character", WorkStep::Connecting);
@@ -122,7 +124,7 @@ pub(crate) struct Draft {
     place: CharacterPlaceIndex,
     step: CreatorStep,
     class: ClassId,
-    look: Appearance,
+    look: SavedLook,
     name: String,
 }
 
@@ -167,11 +169,12 @@ impl Creator {
     }
 
     /// Takes up what the player made before, as the draft has it.
-    pub fn carry_on(&mut self, draft: Draft) {
+    pub fn carry_on(&mut self, content: &Content, draft: Draft) {
+        let look = draft.look.look(content);
         self.open(draft.step);
         self.class = draft.class;
-        self.editor = ModelEditor::new(&draft.look, None);
-        self.look = draft.look;
+        self.editor = ModelEditor::new(&look, None);
+        self.look = look;
         self.name = draft.name;
         self.offered = None;
     }
@@ -353,7 +356,7 @@ impl Creator {
             place: self.place,
             step: self.step,
             class: self.class,
-            look: self.look.clone(),
+            look: SavedLook::of(content, &self.look),
             name: self.name.clone(),
         };
         if self.kept.as_ref() == Some(&draft) {
@@ -389,12 +392,14 @@ impl Creator {
                 let option = refusal.option.and_then(|key| {
                     look::offered_for(content, &self.look)
                         .into_iter()
-                        .find(|option| *option.key() == key)
+                        .find(|option| option.key == key)
                 });
                 if let Some(option) = &option {
-                    self.editor.open(option.key());
+                    self.editor.open(&option.key);
                 }
-                let label = option.map_or_else(String::new, |option| option.label().to_owned());
+                let label = option.map_or_else(String::new, |option| {
+                    option.label(&messages::of(content).look).to_owned()
+                });
                 self.trouble = Some(Trouble::Look(label));
                 Making::Going
             }
@@ -447,7 +452,7 @@ pub(crate) fn classes(content: &Content) -> &[ClassId] {
 const TYPING_PAUSE: Seconds = Seconds(0.45);
 
 fn starting_look(content: &Content, class: ClassId) -> Appearance {
-    class.get(content).look.resolve(content).clone()
+    class.get(content).look.resolve(content)
 }
 
 /// Where the unfinished character of the account signed in is kept on the machine.

@@ -5,8 +5,7 @@ use engine::core::content::{
     ContentFile, FileShape, NOTE_EXTENSION, RULES_FILE, SETTINGS, SETTINGS_FILE, table_of,
 };
 use engine::core::script::ScriptDef;
-use engine::systems::actor::model::ModelDef;
-use engine::systems::actor::part::ModelPartDef;
+use engine::systems::actor::body::BodyDef;
 use engine::systems::area::AreaDef;
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::PropDef;
@@ -51,10 +50,7 @@ pub enum EditorPage {
         key: String,
     },
     Script(ScriptRow),
-    Model {
-        key: String,
-    },
-    ModelPart {
+    Body {
         key: String,
     },
     Prop {
@@ -108,8 +104,7 @@ impl EditorPage {
             EditorPage::Row { key, .. }
             | EditorPage::Area { key }
             | EditorPage::Group { key }
-            | EditorPage::Model { key }
-            | EditorPage::ModelPart { key }
+            | EditorPage::Body { key }
             | EditorPage::Prop { key } => file_title(key).to_owned(),
             EditorPage::New { table } => format!(
                 "New {}",
@@ -168,8 +163,7 @@ impl EditorPage {
             EditorPage::Area { key } => Some((AreaDef::TABLE.to_owned(), key.clone())),
             EditorPage::Group { key } => Some((GroupDef::TABLE.to_owned(), key.clone())),
             EditorPage::Script(owner) => Some(owner.row()),
-            EditorPage::Model { key } => Some((ModelDef::TABLE.to_owned(), key.clone())),
-            EditorPage::ModelPart { key } => Some((ModelPartDef::TABLE.to_owned(), key.clone())),
+            EditorPage::Body { key } => Some((BodyDef::TABLE.to_owned(), key.clone())),
             EditorPage::Prop { key } => Some((PropDef::TABLE.to_owned(), key.clone())),
             EditorPage::New { .. }
             | EditorPage::Rows { .. }
@@ -261,10 +255,7 @@ impl EditorPage {
             GroupDef::TABLE => EditorPage::Group {
                 key: key.to_owned(),
             },
-            ModelDef::TABLE => EditorPage::Model {
-                key: key.to_owned(),
-            },
-            ModelPartDef::TABLE => EditorPage::ModelPart {
+            BodyDef::TABLE => EditorPage::Body {
                 key: key.to_owned(),
             },
             PropDef::TABLE => EditorPage::Prop {

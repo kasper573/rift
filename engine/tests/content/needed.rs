@@ -60,9 +60,8 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
             ),
             lacking(
                 "wolf.npc.json",
-                "/appearance",
-                "needed: wolf has no appearance; expected an appearance, from itself or what it \
-                 is based on",
+                "/look",
+                "needed: wolf has no look; expected a look, from itself or what it is based on",
             ),
             lacking(
                 "wolf.npc.json",
@@ -76,7 +75,7 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
     let taken = refused(half_made().row(
         "npc",
         "wolf",
-        json!({ "name": "Wolf", "appearance": null, "leash": null }),
+        json!({ "name": "Wolf", "look": null, "leash": null }),
     ));
     let rules: Vec<(&str, &str)> = taken
         .errors
@@ -86,7 +85,7 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
         .collect();
     assert_eq!(
         rules,
-        [("/appearance", "taken off"), ("/leash", "taken off")],
+        [("/look", "taken off"), ("/leash", "taken off")],
         "null where nothing stands in: {taken}"
     );
 
@@ -156,15 +155,12 @@ fn a_game_that_lacks_a_value_is_not_played() {
         assert!(whole(&game).is_ok());
         let gapped = game.edit("npc", "orc", |orc| {
             let orc = orc.as_object_mut().expect("fields");
-            orc.remove("appearance");
+            orc.remove("look");
         });
         let report = whole(&gapped).err().expect("refused");
         assert_eq!(report.errors.len(), 1, "{report}");
         assert_eq!(report.errors[0].file, "orc.npc.json");
-        assert!(
-            report.to_string().contains("orc has no appearance"),
-            "{report}"
-        );
+        assert!(report.to_string().contains("orc has no look"), "{report}");
     }
 }
 
@@ -266,6 +262,14 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
                 file,
                 "/id",
                 "default: \"id\" is set; expected none in a default file",
+            ),
+        ),
+        (
+            game().edit_default("body", |body| body["swap"] = json!({ "his": "hers" })),
+            lacking(
+                "starter/default.body.json",
+                "/swap",
+                "default: \"swap\" is set; expected only values every body could share",
             ),
         ),
     ];

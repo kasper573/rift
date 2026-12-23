@@ -57,16 +57,12 @@ pub struct Stepping {
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Gait {
-    /// One side's legs together, then the other's: a walk.
-    Lateral,
-    /// Opposite corners together: a trot.
-    Diagonal,
-    /// Alternate legs of each side, three of six at a time.
-    Tripod,
-    /// Alternate legs of each side, four of eight at a time.
-    Tetrapod,
+    /// Two sets that take turns, each with every other leg of each side: a trot on four legs.
+    TakingTurns,
+    /// One side's legs together, then the other's.
+    Sides,
     /// One leg after the next, down the body.
-    Wave,
+    OneByOne,
 }
 
 pub struct Feet {
@@ -342,11 +338,11 @@ fn groups(gait: Gait, feet: &[Vec3]) -> Vec<usize> {
             .count()
     };
     match gait {
-        Gait::Lateral => feet.iter().map(side).collect(),
-        Gait::Diagonal | Gait::Tripod | Gait::Tetrapod => (0..feet.len())
+        Gait::Sides => feet.iter().map(side).collect(),
+        Gait::TakingTurns => (0..feet.len())
             .map(|index| (side(&feet[index]) + rank(index)) % 2)
             .collect(),
-        Gait::Wave => (0..feet.len())
+        Gait::OneByOne => (0..feet.len())
             .map(|index| rank(index) * 2 + side(&feet[index]))
             .collect(),
     }

@@ -87,7 +87,7 @@ fn a_driver_finds_the_games_things_through_the_probe() {
         .expect("the sword among the items");
     assert_eq!(
         sword.stance.map(|stance| stance.path(&content).to_owned()),
-        Some(path("stance", "sword"))
+        Some(path("stances", "sword"))
     );
     assert!(game.skills.iter().any(|skill| skill.name == "Strike"));
     assert!(game.spacing > Meters(0.0));

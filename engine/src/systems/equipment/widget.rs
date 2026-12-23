@@ -11,7 +11,7 @@ use crate::core::gui::ImageSource;
 use crate::core::text::LineText;
 use crate::core::text::StyledLine;
 use crate::systems::actor::held::{self, Held};
-use crate::systems::actor::stance::{self, HandIndex, HandRole, StanceDef};
+use crate::systems::actor::stance::{self, HandIndex, StanceRow};
 use crate::systems::actor::{Appearance, appearance};
 use crate::systems::equipment::{EquipRequest, EquipmentPlace, UnequipRequest};
 use crate::systems::hud::Carried;
@@ -62,8 +62,8 @@ pub fn pane(ui: &mut Ui, world: &mut World) {
     }
 }
 
-/// A place on the pane: a hand of the body, two hands a two-hander spans, a slot of its
-/// skeleton, or the tool slot.
+/// A place on the pane: a hand of the body, two hands a two-hander spans, a slot of the body,
+/// or the tool slot.
 struct Place {
     slot: EquipmentPlace,
     names: Vec<String>,
@@ -92,8 +92,8 @@ impl Place {
     }
 }
 
-/// Every hand of the character's body in its skeleton's order, a two-hander spanning the hands it
-/// takes, every slot of its skeleton, and the tool slot.
+/// Every hand of the character's body in its order, a two-hander spanning the hands it
+/// takes, every slot of it, and the tool slot.
 fn places(world: &World) -> Vec<Place> {
     let Some(me) = session::me(world) else {
         return Vec::new();
@@ -102,7 +102,7 @@ fn places(world: &World) -> Vec<Place> {
     let hands = held::hands_of(world, me);
     let names: Vec<String> = match hands.len() {
         0 => vec![messages.hand_name().to_owned()],
-        _ => hands.iter().map(|hand| hand.label().to_owned()).collect(),
+        _ => hands.iter().map(|hand| hand.name.clone()).collect(),
     };
     let unseen = hands.is_empty();
     let mut places: Vec<Place> = Vec::new();
@@ -124,23 +124,18 @@ fn places(world: &World) -> Vec<Place> {
         });
     }
     let content = world.resource::<Content>();
-    let model = world
+    let body = world
         .get::<Appearance>(me)
-        .map(|appearance| appearance.model);
-    let skeleton = appearance::model_of(world, me).map(|model| &model.skeleton().def);
-    for slot in skeleton.map_or(&[][..], |skeleton| &skeleton.slots) {
+        .map(|appearance| appearance.body);
+    for slot in super::body_slots(world, me) {
         let place = EquipmentPlace::Slot(slot.clone());
         let item = super::in_slot(world, me, &place);
         let unseen = item
-            .zip(model)
-            .is_some_and(|(item, model)| appearance::worn_parts(content, item, model).is_empty());
+            .zip(body)
+            .is_some_and(|(item, body)| appearance::worn_pieces(content, item, body).is_empty());
         places.push(Place {
             slot: place,
-            names: vec![
-                skeleton
-                    .map_or(slot.as_str(), |skeleton| skeleton.slot_label(slot))
-                    .to_owned(),
-            ],
+            names: vec![slot.as_str().to_owned()],
             item,
             unseen,
         });
@@ -287,21 +282,16 @@ fn framed(
 
 /// What lands in `hand` when equipped: the stances made for it, by name.
 fn landing(content: &Content, hand: HandIndex) -> Option<String> {
-    let role = match hand {
-        HandIndex::MAIN => HandRole::Main,
-        HandIndex::OFF => HandRole::Off,
-        _ => return None,
-    };
     let names: Vec<String> = content
-        .table::<StanceDef>()
+        .table::<StanceRow>()
         .rows()
-        .filter(|stance| stance.hand == role)
+        .filter(|stance| stance.held_in.first() == Some(hand))
         .map(|stance| stance.name.clone())
         .collect();
     (!names.is_empty()).then(|| messages::of(content).interface.listed_words(names))
 }
 
-/// Whether the character's stance has no set on its body, so it fights with the base set.
+/// Whether the character's body plays nothing of its own in its stance, so it fights as unarmed.
 fn fights_unarmed(world: &World) -> bool {
     let Some(me) = session::me(world) else {
         return false;
@@ -312,5 +302,5 @@ fn fights_unarmed(world: &World) -> bool {
     if world.get::<Held>(me).is_none() {
         return false;
     }
-    appearance::model_of(world, me).is_some_and(|model| model.skeleton().def.set(stance).is_none())
+    appearance::model_of(world, me).is_some_and(|model| !model.has_stance(stance))
 }

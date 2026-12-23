@@ -109,6 +109,8 @@ pub(super) struct Field {
     default_for: Option<DefaultFor>,
     /// Whether it is itself said over something else's, so a `null` in it is said on to that.
     over: bool,
+    /// Whether it only says how what the thing is based on is taken.
+    pub(super) of_base: bool,
     pub holds: Holds,
 }
 
@@ -139,7 +141,7 @@ impl Field {
     /// Whether the default's value of the field isn't for the thing that holds `fields`.
     fn passed_over(&self, fields: &Map<String, Value>) -> bool {
         let reaches = self.default_for.as_ref();
-        reaches.is_some_and(|reaches| reaches.passes_over(fields))
+        self.of_base || reaches.is_some_and(|reaches| reaches.passes_over(fields))
     }
 
     /// Whether `null` states that there is no value, whatever a lower layer says.
@@ -343,6 +345,7 @@ impl Lays {
             required,
             nullable: seen.nullable,
             over: marked(SchemaMark::Over),
+            of_base: marked(SchemaMark::OfBase),
             says_none: marked(SchemaMark::NoneSaid),
             default_for: seen
                 .marks
@@ -713,6 +716,12 @@ impl Lays {
     /// is what its type's default file states: all that it or its base states.
     pub fn alone(&self, laid: &Laid, default: &Map<String, Value>) -> Map<String, Value> {
         let default = self.lay(vec![(Layer::Default, default)]);
+        let mut laid = laid.clone();
+        for (name, field) in &self.fields {
+            if field.of_base {
+                laid.value.remove(name);
+            }
+        }
         self.difference(&laid.value, &default.value, "", &|pointer| {
             laid.from.of(pointer) != Layer::Default
         })

@@ -1,0 +1,67 @@
+{
+  "hitbox": {
+    "radius": 0.4,
+    "height": 1.8
+  },
+  "plays": {
+    "attack": "attack",
+    "craft": "attack",
+    "death": "death",
+    "idle": "idle",
+    "raise": "attack",
+    "run": "run",
+    "talk": "talk",
+    "walk": "walk"
+  },
+  "stances": {
+    "sword": {
+      "attack": "attack"
+    }
+  },
+  "marks": {
+    "attack": {
+      "hit": 400.0
+    },
+    "run": {
+      "pace": 4.0
+    },
+    "walk": {
+      "pace": 1.5
+    }
+  },
+  "hands": [
+    {
+      "name": "Right hand",
+      "at": {
+        "joint": "hand.r",
+        "offset": [
+          -0.13,
+          0.0,
+          0.1
+        ],
+        "turn": [
+          60.0,
+          -90.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "name": "Left hand",
+      "at": {
+        "joint": "hand.l",
+        "offset": [
+          0.13,
+          0.0,
+          0.1
+        ],
+        "turn": [
+          60.0,
+          -90.0,
+          0.0
+        ]
+      },
+      "mirrored": true
+    }
+  ]
+}

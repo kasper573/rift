@@ -93,7 +93,8 @@ enum Command {
         /// a tree's crown fits its trunk alone.
         #[arg(long)]
         tall: Option<f64>,
-        /// Signs the models as they are and leaves the outlines alone.
+        /// Signs the models as they are and leaves the outlines alone: those of the PROPs named,
+        /// which are any files or things with a model here.
         #[arg(long, conflicts_with = "tall")]
         as_is: bool,
     },

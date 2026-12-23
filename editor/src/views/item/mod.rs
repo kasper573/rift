@@ -2,6 +2,7 @@
 //! the stage as a drop, how a held item is wielded, and whether its pictures are the sizes the game
 //! draws.
 
+mod propose;
 pub mod wield;
 pub mod worn;
 
@@ -49,7 +50,7 @@ impl ItemPage {
         match self {
             ItemPage::Card => "card",
             ItemPage::Look => "look",
-            ItemPage::Wield => "wield",
+            ItemPage::Wield => "in the hand",
             ItemPage::Worn => "worn",
         }
     }

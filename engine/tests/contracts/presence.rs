@@ -89,11 +89,11 @@ fn a_resident_shown_by_condition_follows_the_players_memory() {
 #[test]
 fn a_world_that_serves_no_area_judges_an_items_requirements() {
     let content = Game::new()
-        .stance("shield", 1, "off")
+        .stance("shield", "off_hand")
         .equipment(
             "shield",
             json!({
-                "stance": "shield.stance.json",
+                "stance": "shield",
                 "requires": { "type": "at_least", "a": { "type": "level" }, "b": 2 },
             }),
         )

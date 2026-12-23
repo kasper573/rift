@@ -1,5 +1,5 @@
-//! A body's layers as its skeleton lists them, over the joints of its rig as its scene spawned
-//! them, each let run while an action it lists plays, one that carries only in its stance; each
+//! A body's layers, over the joints of its rig as its scene spawned them, each let run while an
+//! action it lists plays, one that carries only in its stances; each
 //! hand's clasp, held while the hand holds an item; each hand's strap, held while what it holds
 //! is strapped to its arm; and each hand's steadying, while it holds something out steady.
 
@@ -14,7 +14,7 @@ use crate::core::content::gltf::NodeTree;
 use crate::core::render::world::layers::{
     Chain, Feet, HeldPose, JointLayer, Layered, Rig, Squash, Steady, SteadyHand, Stepping, Wave,
 };
-use crate::systems::item::{self, PropHold};
+use crate::systems::item::PropHold;
 
 /// When each of a body's layers runs, in the order of its layers.
 #[derive(Component)]
@@ -24,29 +24,29 @@ pub struct Layering {
 
 enum Runs {
     During(Vec<Action>),
-    Carrying(StanceId, Vec<Action>),
+    Carrying(Vec<StanceId>, Vec<Action>),
     Holding(HandIndex),
     Strapped(HandIndex),
     Steadying(HandIndex),
 }
 
-/// What a hand holds and how it carries it: its hold, and how it holds it out steady, if it does.
-pub type HandHold = (HandIndex, PropHold, Option<item::Steady>);
+/// How each hand that holds something carries it: none in its closed fist.
+pub type HandHold = (HandIndex, Option<PropHold>);
 
-/// The layers of `model`'s skeleton over the joints of its spawned scene, found by name, and the
+/// The layers of `model` over the joints of its spawned scene, found by name, and the
 /// clasps and straps of its hands, if it has any. A layer naming a joint the scene lacks is left out; the
-/// loader refuses such a skeleton.
+/// loader refuses such a body.
 pub fn layered(
     model: &ActorModel,
     joints: &HashMap<String, Entity>,
 ) -> Option<(Layered, Layering)> {
-    let skeleton = model.skeleton();
-    let mut of_hands = skeleton.clasps.iter().chain(&skeleton.straps);
-    let steadies = skeleton.def.hands.iter().any(|hand| hand.chest.is_some());
-    if skeleton.def.layers.is_empty() && of_hands.all(Vec::is_empty) && !steadies {
+    let tree = &model.rig().tree;
+    let mut of_hands = model.clasps().iter().chain(model.straps());
+    let steadies = model.hands().iter().any(|hand| hand.chest.is_some());
+    if model.layers().is_empty() && of_hands.all(Vec::is_empty) && !steadies {
         return None;
     }
-    let (rig, index) = rig(&skeleton.rig, joints)?;
+    let (rig, index) = rig(tree, joints)?;
     let at = |joint: &JointName| index.get(joint.as_str()).copied();
     let mut layers = Vec::new();
     let mut runs = Vec::new();
@@ -54,15 +54,13 @@ pub fn layered(
         turned
             .iter()
             .map(|(joint, turn)| {
-                let at = index
-                    .get(skeleton.rig.nodes[*joint].name.as_str())
-                    .copied()?;
+                let at = index.get(tree.nodes[*joint].name.as_str()).copied()?;
                 Some((at, glam::Quat::from_array(turn.to_array())))
             })
             .collect::<Option<Vec<_>>>()
             .filter(|held| !held.is_empty())
     };
-    for (place, layer) in skeleton.def.layers.iter().enumerate() {
+    for (place, layer) in model.layers().iter().enumerate() {
         let built = match layer {
             Layer::Feet {
                 legs,
@@ -71,24 +69,24 @@ pub fn layered(
                 lift,
                 step,
                 lead,
-                most_rise,
-                most_pitch,
-                most_roll,
+                rise,
+                pitch,
+                roll,
                 settle,
                 ..
             } => {
                 let legs: Option<Vec<Vec<u16>>> = legs
                     .iter()
-                    .map(|leg| leg.joints.iter().map(at).collect())
+                    .map(|leg| leg.iter().map(at).collect())
                     .collect();
                 let stepping = Stepping {
                     stride: stride.0 as f32,
                     lift: lift.0 as f32,
                     step: step.0,
                     lead: *lead,
-                    most_rise: most_rise.0 as f32,
-                    most_pitch: *most_pitch,
-                    most_roll: *most_roll,
+                    most_rise: rise.0 as f32,
+                    most_pitch: *pitch,
+                    most_roll: *roll,
                     settle: settle.0,
                 };
                 legs.map(|legs| JointLayer::Feet(Feet::new(&rig, &legs, *gait, stepping)))
@@ -121,8 +119,8 @@ pub fn layered(
             } => at(joint).map(|joint| {
                 JointLayer::Squash(Squash::new(joint, *by_speed, *on_step, ease.0, *most))
             }),
-            Layer::Carry { ease, .. } => skeleton
-                .carries
+            Layer::Carry { ease, .. } => model
+                .carries()
                 .get(place)
                 .and_then(|carried| held(carried))
                 .map(|held| JointLayer::HeldPose(HeldPose::new(held, ease.0))),
@@ -130,37 +128,39 @@ pub fn layered(
         if let Some(built) = built {
             layers.push(built);
             runs.push(match layer {
-                Layer::Carry { stance, during, .. } => Runs::Carrying(*stance, during.clone()),
+                Layer::Carry {
+                    stances, during, ..
+                } => Runs::Carrying(stances.clone(), during.clone()),
                 _ => Runs::During(layer.during().to_vec()),
             });
         }
     }
-    for (hand, clasp) in skeleton.clasps.iter().enumerate() {
+    for (hand, clasp) in model.clasps().iter().enumerate() {
         if let Some(held) = held(clasp) {
             layers.push(JointLayer::HeldPose(HeldPose::new(
                 held,
-                skeleton.def.easing.clasp.0,
+                model.easing().clasp.0,
             )));
             runs.push(Runs::Holding(HandIndex(hand as u8)));
         }
     }
-    for (hand, strap) in skeleton.straps.iter().enumerate() {
+    for (hand, strap) in model.straps().iter().enumerate() {
         if let Some(held) = held(strap) {
             layers.push(JointLayer::HeldPose(HeldPose::new(
                 held,
-                skeleton.def.easing.clasp.0,
+                model.easing().clasp.0,
             )));
             runs.push(Runs::Strapped(HandIndex(hand as u8)));
         }
     }
-    for (hand, def) in skeleton.def.hands.iter().enumerate() {
+    for (hand, def) in model.hands().iter().enumerate() {
         let joints = def.chest.as_ref().and_then(at).zip(at(&def.joint));
         let arm = joints.and_then(|(chest, held)| {
             let forearm = rig.parents[held as usize]?;
             Some((chest, rig.parents[forearm as usize]?, forearm, held))
         });
         if let Some((chest, upper_arm, forearm, held)) = arm {
-            let ease = skeleton.def.easing.clasp.0;
+            let ease = model.easing().clasp.0;
             layers.push(JointLayer::Steady(Steady::new(
                 chest, upper_arm, forearm, held, ease,
             )));
@@ -171,7 +171,7 @@ pub fn layered(
 }
 
 /// Lets each layer run while the action shown is one it lists, one that carries only while the body
-/// is in its stance, the hand it clasps with holds an item as `holding` has each hand hold its own,
+/// is in one of its stances, the hand it clasps with holds an item as `holding` has each hand hold its own,
 /// the hand it straps holds one strapped to its arm, or the hand it steadies holds one out steady
 /// while the body stands and neither attacks, flinches nor lies dead; and tells them a foot came
 /// down.
@@ -187,8 +187,8 @@ pub fn drive(
     let steady = |hand: HandIndex| {
         holding
             .iter()
-            .find(|(held, ..)| *held == hand)
-            .and_then(|(.., steady)| *steady)
+            .find(|(held, _)| *held == hand)
+            .and_then(|(_, hold)| (*hold)?.steady())
     };
     let standing = pose == Pose::Idle
         && matches!(
@@ -198,16 +198,18 @@ pub fn drive(
     for (index, runs) in layering.runs.iter().enumerate() {
         let on = match runs {
             Runs::During(during) => during.contains(&action),
-            Runs::Carrying(carried, during) => stance == Some(*carried) && during.contains(&action),
-            Runs::Holding(hand) => holding.iter().any(|(held, ..)| held == hand),
+            Runs::Carrying(carried, during) => {
+                stance.is_some_and(|stance| carried.contains(&stance)) && during.contains(&action)
+            }
+            Runs::Holding(hand) => holding.iter().any(|(held, _)| held == hand),
             Runs::Strapped(hand) => holding
                 .iter()
-                .any(|(held, hold, _)| held == hand && *hold == PropHold::Strapped),
+                .any(|(held, hold)| held == hand && matches!(hold, Some(PropHold::Strapped(_)))),
             Runs::Steadying(hand) => {
                 let held = steady(*hand).map(|steady| SteadyHand {
                     at: glam::Vec3::from_array(steady.at.map(|meters| meters.0 as f32)),
-                    hz: steady.sway.hz.0,
-                    damping: steady.sway.damping,
+                    hz: steady.hz.0,
+                    damping: steady.damping,
                 });
                 if let Some(JointLayer::Steady(layer)) = layered.layer_mut(index) {
                     layer.hold(held);

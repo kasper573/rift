@@ -1,6 +1,6 @@
-//! What a look made on a skeleton may change: the skeleton's look options, the choices each offers,
-//! derived from the models, parts and tints the content already holds, and the test a look a player
-//! asks for must pass.
+//! What a look may change: what its body lets players choose, the choices each offers, derived from
+//! the bodies, clothes and paints the content already holds, and the test a look a player asks for
+//! must pass.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -8,77 +8,46 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::appearance::{self, Appearance, BodySize};
-use super::material::ShownTints;
-use super::model::{ModelDef, ModelId};
-use super::part::{ModelPartDef, ModelPartId};
-use super::skeleton::{
-    BodyRegion, BuildName, LookOptionKey, SkeletonDef, SkeletonId, Swatch, TintName,
-};
-use crate::core::content::{Content, RowCheck, SchemaMark};
+use super::body::{BodyDef, BodyId, ChosenByPlayers, SizeRange};
+use super::model::ActorModel;
+use super::model_editor::LookMessages;
+use super::paints::ShownTints;
+use super::pieces::PieceId;
+use super::rigging;
+use super::skeleton::{BodyRegion, LookOptionKey, Swatch, TintName};
+use crate::core::content::{Content, RowCheck};
 use crate::core::math::{Rgb, Rng};
 
-/// One thing a look made on a skeleton may change, and where its choices come from.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum LookOption {
-    /// The body: one of the models made on the skeleton.
-    Model {
-        /// What a saved look calls the choice.
-        key: LookOptionKey,
-        /// What players see the choice called.
-        #[schemars(transform = SchemaMark::Words.with(true))]
+/// One thing players choose of a look, and where its choices come from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LookOption {
+    pub key: LookOptionKey,
+    pub of: LookOptionOf,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum LookOptionOf {
+    /// The body: the one the others are based on, or any of those.
+    Body,
+    /// What is laid over some regions: any piece the body can wear whose covers all fall within
+    /// them, or none of them, so what the body has on of itself shows.
+    Clothes {
         label: String,
-    },
-    /// What is laid over some regions: one of the skeleton's parts whose covers all fall within
-    /// them, or none of them, so the model's own show.
-    Parts {
-        /// What a saved look calls the choice.
-        key: LookOptionKey,
-        /// What players see the choice called.
-        #[schemars(transform = SchemaMark::Words.with(true))]
-        label: String,
-        /// The regions of the body the choice changes.
-        #[schemars(transform = SchemaMark::Unordered.with(true))]
         regions: Vec<BodyRegion>,
     },
-    /// The colour one tint is painted in: one of its swatches.
-    Tint {
-        /// What a saved look calls the choice.
-        key: LookOptionKey,
-        /// What players see the choice called.
-        #[schemars(transform = SchemaMark::Words.with(true))]
-        label: String,
-        /// The tint the choice paints.
-        tint: TintName,
-    },
-    /// How many times its model's size the body stands.
-    Size {
-        /// What a saved look calls the choice.
-        key: LookOptionKey,
-        /// What players see the choice called.
-        #[schemars(transform = SchemaMark::Words.with(true))]
-        label: String,
-        least: BodySize,
-        most: BodySize,
-    },
+    /// The colour one paint lies in: one of its swatches.
+    Paint { label: String, paint: TintName },
+    /// How many times its own size the body stands.
+    Size(SizeRange),
 }
 
 impl LookOption {
-    pub fn key(&self) -> &LookOptionKey {
-        match self {
-            LookOption::Model { key, .. }
-            | LookOption::Parts { key, .. }
-            | LookOption::Tint { key, .. }
-            | LookOption::Size { key, .. } => key,
-        }
-    }
-
-    pub fn label(&self) -> &str {
-        match self {
-            LookOption::Model { label, .. }
-            | LookOption::Parts { label, .. }
-            | LookOption::Tint { label, .. }
-            | LookOption::Size { label, .. } => label,
+    /// What players read it as.
+    pub fn label<'l>(&'l self, words: &'l LookMessages) -> &'l str {
+        match &self.of {
+            LookOptionOf::Body => words.body_option(),
+            LookOptionOf::Size(_) => words.size_option(),
+            LookOptionOf::Clothes { label, .. } | LookOptionOf::Paint { label, .. } => label,
         }
     }
 }
@@ -94,10 +63,10 @@ pub enum LookFraming {
 /// A choice an option offers.
 #[derive(Clone, Debug, PartialEq)]
 pub enum LookChoice {
-    Model(ModelId),
-    /// None of the option's parts, so the model's own show.
+    Body(BodyId),
+    /// None of the option's pieces, so what the body has on of itself shows.
     Plain,
-    Part(ModelPartId),
+    Piece(PieceId),
     Swatch(Swatch),
 }
 
@@ -105,96 +74,114 @@ pub enum LookChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LookPicked {
     Choice(usize),
-    /// What no choice is: parts or a colour of a look made by hand.
+    /// What no choice is: pieces or a colour of a look made by hand.
     Custom,
 }
 
-/// Why a look was refused: the option it breaks, or none when it holds a part or colour that no
+/// Why a look was refused: the option it breaks, or none when it holds a piece or colour that no
 /// option offers at all.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct LookRefusal {
     pub option: Option<LookOptionKey>,
 }
 
-/// The options a look on `skeleton` offers, in order: its own, or with none, only its models.
-pub fn offered(skeleton: &SkeletonDef) -> Vec<LookOption> {
-    if skeleton.look.is_empty() {
-        vec![LookOption::Model {
-            key: LookOptionKey::new("body"),
-            label: String::new(),
-        }]
+/// The options a look of `body` offers, in order: those it lets players choose, or with none, only
+/// the body.
+pub fn offered(body: &BodyDef) -> Vec<LookOption> {
+    let chosen = if body.players_choose.is_empty() {
+        &[ChosenByPlayers::Body][..]
     } else {
-        skeleton.look.clone()
-    }
+        &body.players_choose
+    };
+    chosen
+        .iter()
+        .filter_map(|chosen| {
+            let of = match chosen {
+                ChosenByPlayers::Body => LookOptionOf::Body,
+                ChosenByPlayers::Size(range) => LookOptionOf::Size(*range),
+                ChosenByPlayers::Clothes(group) => {
+                    let group = body.wardrobe.get(group)?;
+                    LookOptionOf::Clothes {
+                        label: group.label.clone(),
+                        regions: group.covers.clone(),
+                    }
+                }
+                ChosenByPlayers::Paint(paint) => LookOptionOf::Paint {
+                    label: body.paints.get(paint)?.label.clone(),
+                    paint: paint.clone(),
+                },
+            };
+            Some(LookOption {
+                key: chosen.key(),
+                of,
+            })
+        })
+        .collect()
 }
 
-/// The options offered on the skeleton `look` is made on.
+/// The options offered of the body `look` is of.
 pub fn offered_for(content: &Content, look: &Appearance) -> Vec<LookOption> {
-    offered(skeleton_of(content, look).get(content))
+    offered(look.body.get(content))
 }
 
 /// The choices `option` offers a look standing in `look`'s body, in order: the plain choice first
 /// where there is one.
 pub fn choices(content: &Content, option: &LookOption, look: &Appearance) -> Vec<LookChoice> {
-    let skeleton = skeleton_of(content, look);
-    match option {
-        LookOption::Model { .. } => models_of(content, skeleton)
+    match &option.of {
+        LookOptionOf::Body => family(content, look.body)
             .into_iter()
-            .map(LookChoice::Model)
+            .map(LookChoice::Body)
             .collect(),
-        LookOption::Parts { regions, .. } => {
-            let build = build_of(content, look.model);
-            std::iter::once(LookChoice::Plain)
-                .chain(
-                    parts_within(content, skeleton, regions)
-                        .filter(|(_, part)| part.draws_on(build))
-                        .map(|(id, _)| LookChoice::Part(id)),
-                )
-                .collect()
+        LookOptionOf::Clothes { regions, .. } => {
+            let within = |covers: &[BodyRegion]| {
+                !covers.is_empty() && covers.iter().all(|region| regions.contains(region))
+            };
+            let wardrobe = ActorModel::get(content, look.body).wardrobe().into_iter();
+            let pieces = wardrobe
+                .filter(|(_, piece)| within(&piece.covers))
+                .map(|(id, _)| LookChoice::Piece(id));
+            std::iter::once(LookChoice::Plain).chain(pieces).collect()
         }
-        LookOption::Tint { tint, .. } => skeleton
-            .get(content)
-            .tints
-            .iter()
-            .find(|offered| &offered.name == tint)
-            .map_or_else(Vec::new, |tint| {
-                tint.swatches
-                    .iter()
-                    .cloned()
-                    .map(LookChoice::Swatch)
-                    .collect()
-            }),
-        LookOption::Size { .. } => Vec::new(),
+        LookOptionOf::Paint { paint, .. } => {
+            let paint = look.body.get(content).paints.get(paint);
+            paint.map_or_else(Vec::new, |paint| {
+                let swatches = paint.swatches.iter().cloned();
+                swatches.map(LookChoice::Swatch).collect()
+            })
+        }
+        LookOptionOf::Size(_) => Vec::new(),
     }
 }
 
 /// The choice of `option` that `look` holds.
 pub fn picked(content: &Content, option: &LookOption, look: &Appearance) -> LookPicked {
     let offered = choices(content, option, look);
-    let found = match option {
-        LookOption::Model { .. } => offered
+    let found = match &option.of {
+        LookOptionOf::Body => offered
             .iter()
-            .position(|choice| *choice == LookChoice::Model(look.model)),
-        LookOption::Parts { regions, .. } => match own_parts(content, look, regions).as_slice() {
-            [] => Some(0),
-            [only] => offered
-                .iter()
-                .position(|choice| *choice == LookChoice::Part(*only)),
-            _ => None,
-        },
-        LookOption::Tint { tint, .. } => {
-            let painted = painted(content, look, tint);
+            .position(|choice| *choice == LookChoice::Body(look.body)),
+        LookOptionOf::Clothes { regions, .. } => {
+            match own_pieces(content, look, regions).as_slice() {
+                [] => Some(0),
+                [only] => offered
+                    .iter()
+                    .position(|choice| *choice == LookChoice::Piece(*only)),
+                _ => None,
+            }
+        }
+        LookOptionOf::Paint { paint, .. } => {
+            let painted = painted(content, look, paint);
             offered.iter().position(|choice| {
                 matches!(choice, LookChoice::Swatch(swatch) if Some(swatch.colour) == painted)
             })
         }
-        LookOption::Size { .. } => Some(0),
+        LookOptionOf::Size(_) => Some(0),
     };
     found.map_or(LookPicked::Custom, LookPicked::Choice)
 }
 
 /// `look` with `choice` of `option`, and the options a change of body sent back to their plain
-/// choice because what they held has no mesh for the new body.
+/// choice because the new body can't wear what they held.
 pub fn with_choice(
     content: &Content,
     option: &LookOption,
@@ -202,60 +189,53 @@ pub fn with_choice(
     choice: &LookChoice,
 ) -> (Appearance, Vec<LookOptionKey>) {
     let mut changed = look.clone();
-    match (option, choice) {
-        (_, LookChoice::Model(model)) => return with_body(content, look, *model),
-        (LookOption::Parts { regions, .. }, LookChoice::Plain) => {
-            changed
-                .parts
-                .retain(|part| !covers_any(content, *part, regions));
+    match (&option.of, choice) {
+        (_, LookChoice::Body(body)) => return with_body(content, look, *body),
+        (LookOptionOf::Clothes { regions, .. }, LookChoice::Plain) => {
+            let taken = own_pieces(content, look, regions);
+            changed.pieces.retain(|piece| !taken.contains(piece));
         }
-        (LookOption::Parts { regions, .. }, LookChoice::Part(part)) => {
-            changed
-                .parts
-                .retain(|laid| !covers_any(content, *laid, regions));
-            changed.parts.push(*part);
+        (LookOptionOf::Clothes { regions, .. }, LookChoice::Piece(piece)) => {
+            let taken = own_pieces(content, look, regions);
+            changed.pieces.retain(|laid| !taken.contains(laid));
+            changed.pieces.push(*piece);
         }
-        (LookOption::Tint { tint, .. }, LookChoice::Swatch(swatch)) => {
-            changed.colours.0.insert(tint.clone(), swatch.colour);
+        (LookOptionOf::Paint { paint, .. }, LookChoice::Swatch(swatch)) => {
+            changed.colours.0.insert(paint.clone(), swatch.colour);
         }
         _ => {}
     }
     (changed, Vec::new())
 }
 
-/// `look` standing in `model` instead: every option keeps what it holds where that still draws on
-/// the new body, and goes back to its plain choice where it doesn't. The options that went back come
-/// with it.
+/// `look` standing in `body` instead: every option keeps what it holds where the new body can wear
+/// it, and goes back to its plain choice where it can't. The options that went back come with it.
 pub fn with_body(
     content: &Content,
     look: &Appearance,
-    model: ModelId,
+    body: BodyId,
 ) -> (Appearance, Vec<LookOptionKey>) {
     let mut changed = Appearance {
-        model,
+        body,
         ..look.clone()
     };
-    let build = build_of(content, model);
+    let model = ActorModel::get(content, body);
     let mut went_back = Vec::new();
     for option in offered_for(content, &changed) {
-        let LookOption::Parts { key, regions, .. } = &option else {
+        let LookOptionOf::Clothes { regions, .. } = &option.of else {
             continue;
         };
-        let undrawn = own_parts(content, &changed, regions)
-            .into_iter()
-            .any(|part| !part.get(content).draws_on(build));
-        if undrawn {
-            changed
-                .parts
-                .retain(|part| !covers_any(content, *part, regions));
-            went_back.push(key.clone());
+        let held = own_pieces(content, look, regions);
+        if held.iter().any(|piece| model.piece(*piece).is_none()) {
+            changed.pieces.retain(|piece| !held.contains(piece));
+            went_back.push(option.key.clone());
         }
     }
     (changed, went_back)
 }
 
 /// `look` with every option but those `locked` drawn anew from `rng`: the body first, then every
-/// other option from what draws on that body.
+/// other option from what that body can wear.
 pub fn randomized(
     content: &Content,
     look: &Appearance,
@@ -263,24 +243,15 @@ pub fn randomized(
     rng: &mut Rng,
 ) -> Appearance {
     let options = offered_for(content, look);
-    let unlocked = |option: &&LookOption| !locked.contains(option.key());
+    let unlocked = |option: &&LookOption| !locked.contains(&option.key);
+    let (bodies, others): (Vec<_>, Vec<_>) = options
+        .iter()
+        .filter(unlocked)
+        .partition(|option| option.of == LookOptionOf::Body);
     let mut drawn = look.clone();
-    for option in options
-        .iter()
-        .filter(unlocked)
-        .filter(|option| matches!(option, LookOption::Model { .. }))
-    {
-        if let Some(choice) = rng.choose(&choices(content, option, &drawn)).cloned() {
-            drawn = with_choice(content, option, &drawn, &choice).0;
-        }
-    }
-    for option in options
-        .iter()
-        .filter(unlocked)
-        .filter(|option| !matches!(option, LookOption::Model { .. }))
-    {
-        if let LookOption::Size { least, most, .. } = option {
-            drawn.size = BodySize(least.0 + (most.0 - least.0) * rng.rand_float());
+    for option in bodies.into_iter().chain(others) {
+        if let LookOptionOf::Size(SizeRange { from, to }) = option.of {
+            drawn.size = BodySize(from.0 + (to.0 - from.0) * rng.rand_float());
             continue;
         }
         if let Some(choice) = rng.choose(&choices(content, option, &drawn)).cloned() {
@@ -291,27 +262,29 @@ pub fn randomized(
 }
 
 /// Where the camera looks while `option` is open on `look`: at the face for what lies on the
-/// skeleton's portrait regions alone, and for a tint that every part of the look showing it lies
-/// on (a part a portrait shows covers any of those regions); at the whole body otherwise.
+/// regions a portrait of the body shows alone, and for a paint that every piece of the look showing
+/// it lies on (a piece a portrait shows covers any of those regions); at the whole body otherwise.
 pub fn framing(content: &Content, look: &Appearance, option: &LookOption) -> LookFraming {
-    let def = skeleton_of(content, look).get(content);
-    let face = match option {
-        LookOption::Parts { regions, .. } => {
-            !regions.is_empty() && regions.iter().all(|region| def.portrait.contains(region))
+    let model = ActorModel::get(content, look.body);
+    let portrait = look.body.get(content).shown_in_portrait();
+    let face = match &option.of {
+        LookOptionOf::Clothes { regions, .. } => {
+            !regions.is_empty() && regions.iter().all(|region| portrait.contains(region))
         }
-        LookOption::Tint { tint, .. } => {
-            let showing: Vec<ModelPartId> = appearance::look(content, look, &BTreeMap::new())
-                .parts
+        LookOptionOf::Paint { paint, .. } => {
+            let showing: Vec<PieceId> = appearance::look(content, look, &BTreeMap::new())
+                .pieces
                 .into_iter()
-                .map(|laid| laid.part)
-                .filter(|part| ShownTints::of(content, *part).contains(tint))
+                .map(|laid| laid.piece)
+                .filter(|piece| ShownTints::of(content, *piece).contains(paint))
                 .collect();
-            !showing.is_empty()
-                && showing
-                    .iter()
-                    .all(|part| covers_any(content, *part, &def.portrait))
+            let shown = |piece: &PieceId| {
+                let worn = model.piece(*piece);
+                worn.is_some_and(|worn| worn.covers_any(&portrait))
+            };
+            !showing.is_empty() && showing.iter().all(shown)
         }
-        LookOption::Model { .. } | LookOption::Size { .. } => false,
+        LookOptionOf::Body | LookOptionOf::Size(_) => false,
     };
     if face {
         LookFraming::Face
@@ -320,50 +293,48 @@ pub fn framing(content: &Content, look: &Appearance, option: &LookOption) -> Loo
     }
 }
 
-/// Whether a player may hold `look`: every part it lays is a choice of exactly one option, no
+/// Whether a player may hold `look`: every piece it lays is a choice of exactly one option, no
 /// option holds more than one, every colour it paints is a swatch an option offers, and its size
-/// lies in the skeleton's range, or is its model's where the skeleton offers none.
+/// lies in the range its body offers, or is the body's own where that offers none.
 pub fn check(content: &Content, look: &Appearance) -> Result<(), LookRefusal> {
     let options = offered_for(content, look);
     let refused = |option: &LookOption| LookRefusal {
-        option: Some(option.key().clone()),
+        option: Some(option.key.clone()),
     };
-    let mut claimed: BTreeSet<ModelPartId> = BTreeSet::new();
+    let mut claimed: BTreeSet<PieceId> = BTreeSet::new();
     for option in &options {
-        match option {
-            LookOption::Parts { regions, .. } => {
-                let own = own_parts(content, look, regions);
+        match &option.of {
+            LookOptionOf::Clothes { regions, .. } => {
+                let own = own_pieces(content, look, regions);
                 if own.len() > 1 || picked(content, option, look) == LookPicked::Custom {
                     return Err(refused(option));
                 }
                 claimed.extend(own);
             }
-            LookOption::Tint { tint, .. } => {
-                if look.colours.0.contains_key(tint)
+            LookOptionOf::Paint { paint, .. } => {
+                if look.colours.0.contains_key(paint)
                     && picked(content, option, look) == LookPicked::Custom
                 {
                     return Err(refused(option));
                 }
             }
-            LookOption::Size { least, most, .. } => {
-                if !(*least..=*most).contains(&look.size) {
+            LookOptionOf::Size(SizeRange { from, to }) => {
+                if !(*from..=*to).contains(&look.size) {
                     return Err(refused(option));
                 }
             }
-            LookOption::Model { .. } => {}
+            LookOptionOf::Body => {}
         }
     }
-    let unoffered_part = look.parts.iter().any(|part| !claimed.contains(part));
-    let unoffered_tint = look.colours.0.keys().any(|tint| {
+    let unoffered_piece = look.pieces.iter().any(|piece| !claimed.contains(piece));
+    let unoffered_paint = look.colours.0.keys().any(|colour| {
         !options.iter().any(
-            |option| matches!(option, LookOption::Tint { tint: offered, .. } if offered == tint),
+            |option| matches!(&option.of, LookOptionOf::Paint { paint, .. } if paint == colour),
         )
     });
-    let unoffered_size = !look.size.is_model()
-        && !options
-            .iter()
-            .any(|option| matches!(option, LookOption::Size { .. }));
-    if unoffered_part || unoffered_tint || unoffered_size {
+    let sized = |option: &LookOption| matches!(option.of, LookOptionOf::Size(_));
+    let unoffered_size = !look.size.is_own() && !options.iter().any(sized);
+    if unoffered_piece || unoffered_paint || unoffered_size {
         Err(LookRefusal { option: None })
     } else {
         Ok(())
@@ -382,188 +353,147 @@ pub fn changes_only(
         return Ok(());
     }
     for option in offered_for(content, before) {
-        if opens.contains(option.key()) {
+        if opens.contains(&option.key) {
             continue;
         }
-        let same = match &option {
-            LookOption::Model { .. } => before.model == after.model,
-            LookOption::Parts { regions, .. } => {
-                let parts = |look: &Appearance| -> BTreeSet<ModelPartId> {
-                    own_parts(content, look, regions).into_iter().collect()
+        let same = match &option.of {
+            LookOptionOf::Body => before.body == after.body,
+            LookOptionOf::Clothes { regions, .. } => {
+                let pieces = |look: &Appearance| -> BTreeSet<PieceId> {
+                    own_pieces(content, look, regions).into_iter().collect()
                 };
-                parts(before) == parts(after)
+                pieces(before) == pieces(after)
             }
-            LookOption::Tint { tint, .. } => {
-                before.colours.0.get(tint) == after.colours.0.get(tint)
+            LookOptionOf::Paint { paint, .. } => {
+                before.colours.0.get(paint) == after.colours.0.get(paint)
             }
-            LookOption::Size { .. } => before.size == after.size,
+            LookOptionOf::Size(_) => before.size == after.size,
         };
         if !same {
             return Err(LookRefusal {
-                option: Some(option.key().clone()),
+                option: Some(option.key),
             });
         }
     }
     Ok(())
 }
 
-/// The rules a skeleton's look options follow that its schema can't state.
-pub(crate) fn check_options(skeleton: &SkeletonDef, cx: &mut RowCheck) {
-    let mut keys = BTreeSet::new();
-    let mut regions: BTreeSet<&BodyRegion> = BTreeSet::new();
-    let mut tints: BTreeSet<&TintName> = BTreeSet::new();
-    let (mut models, mut sizes) = (0, 0);
-    for (index, option) in skeleton.look.iter().enumerate() {
-        let at = format!("/look/{index}");
-        cx.text(format!("{at}/key"), option.key().as_str(), 1, 32);
-        cx.text(format!("{at}/label"), option.label(), 1, 32);
-        if !keys.insert(option.key()) {
+/// The rules what players choose of a body follows that its schema can't state.
+pub(crate) fn check_options(body: &BodyDef, cx: &mut RowCheck) {
+    let mut keys: BTreeSet<LookOptionKey> = BTreeSet::new();
+    let mut regions: BTreeMap<&BodyRegion, &str> = BTreeMap::new();
+    for (index, chosen) in body.players_choose.iter().enumerate() {
+        let at = format!("/players_choose/{index}");
+        let key = chosen.key();
+        if !keys.insert(key.clone()) {
             cx.error(
-                format!("{at}/key"),
-                "look option twice",
-                option.key().as_str(),
-                "every look option keyed once",
+                at.clone(),
+                "choice twice",
+                format!("players choose {key} twice"),
+                "each thing to choose once, by a name of its own",
             );
+            continue;
         }
-        match option {
-            LookOption::Model { .. } => models += 1,
-            LookOption::Size { least, most, .. } => {
-                sizes += 1;
-                if least.0 <= 0.0 || least > most {
+        match chosen {
+            ChosenByPlayers::Body => {}
+            ChosenByPlayers::Size(SizeRange { from, to }) => {
+                if from.0 <= 0.0 || from > to {
                     cx.error(
-                        format!("{at}/least"),
+                        format!("{at}/size/from"),
                         "no sizes",
-                        format!("from {} to {}", least.0, most.0),
-                        "a size above zero, at most the greatest",
+                        format!("from {} to {}", from.0, to.0),
+                        "a size above 0, and no larger than the largest",
                     );
                 }
             }
-            LookOption::Parts {
-                regions: offered, ..
-            } => {
-                if offered.is_empty() {
+            ChosenByPlayers::Clothes(group) => {
+                let at = format!("{at}/clothes");
+                let Some(of) = body.wardrobe.get(group) else {
+                    let groups = body.wardrobe.keys();
+                    cx.problem(at, rigging::unknown("group", group.as_str(), groups));
+                    continue;
+                };
+                let called = shown(&of.label, group.as_str());
+                if of.covers.is_empty() {
                     cx.error(
-                        format!("{at}/regions"),
+                        at.clone(),
                         "no regions",
-                        "an option of parts over no region",
-                        "at least one of the skeleton's regions",
+                        format!("{called} covers nothing"),
+                        "clothes that cover a part of the body",
                     );
                 }
-                for (place, region) in offered.iter().enumerate() {
-                    if !skeleton.regions.contains(region) {
-                        cx.error(
-                            format!("{at}/regions/{place}"),
-                            "unknown region",
-                            region.as_str(),
-                            "one of the skeleton's regions",
-                        );
-                    } else if !regions.insert(region) {
-                        cx.error(
-                            format!("{at}/regions/{place}"),
-                            "region of two options",
-                            region.as_str(),
-                            "each region changed by one option",
-                        );
-                    }
+                let shared = of
+                    .covers
+                    .iter()
+                    .find_map(|region| Some((region, *regions.get(region)?)));
+                if let Some((region, other)) = shared {
+                    cx.error(
+                        at,
+                        "region of two choices",
+                        format!("{other} and {called} both cover {region}"),
+                        "each part of the body changed by one choice",
+                    );
+                }
+                for region in &of.covers {
+                    regions.entry(region).or_insert(called);
                 }
             }
-            LookOption::Tint { tint, .. } => {
-                match skeleton.tints.iter().find(|offered| &offered.name == tint) {
-                    None => cx.error(
-                        format!("{at}/tint"),
-                        "unknown tint",
-                        tint.as_str(),
-                        "one of the skeleton's tints",
+            ChosenByPlayers::Paint(paint) => {
+                let at = format!("{at}/paint");
+                match body.paints.get(paint) {
+                    None => cx.problem(
+                        at,
+                        rigging::unknown("paint", paint.as_str(), body.paints.keys()),
                     ),
-                    Some(offered) if offered.swatches.is_empty() => cx.error(
-                        format!("{at}/tint"),
-                        "tint without swatches",
-                        tint.as_str(),
-                        "a tint with swatches to pick from",
+                    Some(of) if of.swatches.is_empty() => cx.error(
+                        at,
+                        "paint without swatches",
+                        format!(
+                            "{} has no swatches to choose from",
+                            shown(&of.label, paint.as_str())
+                        ),
+                        "a paint with colours to choose from",
                     ),
                     Some(_) => {}
                 }
-                if !tints.insert(tint) {
-                    cx.error(
-                        format!("{at}/tint"),
-                        "tint of two options",
-                        tint.as_str(),
-                        "each tint painted by one option",
-                    );
-                }
             }
         }
     }
-    for (count, kind) in [(models, "model"), (sizes, "size")] {
-        if count > 1 {
-            cx.error(
-                "/look",
-                "option kind twice",
-                format!("{count} {kind} options"),
-                format!("at most one {kind} option"),
-            );
-        }
-    }
 }
 
-/// The models made on `skeleton`, in the order of their paths.
-pub fn models_of(content: &Content, skeleton: SkeletonId) -> Vec<ModelId> {
-    content
-        .table::<ModelDef>()
-        .iter()
-        .filter(|(_, model)| model.skeleton == skeleton)
-        .map(|(id, _)| id)
+/// `body`'s kin, in the order of their ids: the one the others are based on, and those.
+pub fn family(content: &Content, body: BodyId) -> Vec<BodyId> {
+    let bodies = content.table::<BodyDef>();
+    let base = bodies.based_on(body).unwrap_or(body);
+    bodies
+        .ids()
+        .filter(|&id| id == base || bodies.based_on(id) == Some(base))
         .collect()
 }
 
-/// The skeleton `look` is made on.
-pub fn skeleton_of(content: &Content, look: &Appearance) -> SkeletonId {
-    look.model.get(content).skeleton
+/// Whether `one` and `other` are of one family, so a look of one can be changed to the other.
+pub fn kin(content: &Content, one: BodyId, other: BodyId) -> bool {
+    let bodies = content.table::<BodyDef>();
+    let base = |body| bodies.based_on(body).unwrap_or(body);
+    base(one) == base(other)
 }
 
-fn build_of(content: &Content, model: ModelId) -> Option<&BuildName> {
-    model.get(content).build.as_ref()
+fn shown<'l>(label: &'l str, key: &'l str) -> &'l str {
+    if label.is_empty() { key } else { label }
 }
 
-/// The parts of `skeleton` whose covers all fall within `regions`.
-fn parts_within<'c>(
-    content: &'c Content,
-    skeleton: SkeletonId,
-    regions: &'c [BodyRegion],
-) -> impl Iterator<Item = (ModelPartId, &'c ModelPartDef)> {
-    content
-        .table::<ModelPartDef>()
-        .iter()
-        .filter(move |(_, part)| {
-            part.skeleton == skeleton
-                && !part.covers.is_empty()
-                && part.covers.iter().all(|region| regions.contains(region))
-        })
+/// The pieces `look` lays over any of `regions`.
+fn own_pieces(content: &Content, look: &Appearance, regions: &[BodyRegion]) -> Vec<PieceId> {
+    let model = ActorModel::get(content, look.body);
+    let over = |piece: &PieceId| {
+        let worn = model.piece(*piece);
+        worn.is_some_and(|worn| worn.covers_any(regions))
+    };
+    look.pieces.iter().copied().filter(over).collect()
 }
 
-/// The parts `look` lays over any of `regions`.
-fn own_parts(content: &Content, look: &Appearance, regions: &[BodyRegion]) -> Vec<ModelPartId> {
-    look.parts
-        .iter()
-        .copied()
-        .filter(|part| covers_any(content, *part, regions))
-        .collect()
-}
-
-fn covers_any(content: &Content, part: ModelPartId, regions: &[BodyRegion]) -> bool {
-    part.get(content)
-        .covers
-        .iter()
-        .any(|region| regions.contains(region))
-}
-
-/// The colour `look` paints `tint` in: its own, its model's, or the skeleton's.
-fn painted(content: &Content, look: &Appearance, tint: &TintName) -> Option<Rgb> {
-    let model = look.model.get(content);
-    look.colours
-        .over(&model.colours)
-        .over(&model.skeleton.get(content).tint_colours())
-        .0
-        .get(tint)
-        .copied()
+/// The colour `look` paints `paint` in: its own, or the body's.
+fn painted(content: &Content, look: &Appearance, paint: &TintName) -> Option<Rgb> {
+    let own = look.colours.0.get(paint).copied();
+    own.or_else(|| Some(look.body.get(content).paints.get(paint)?.colour))
 }

@@ -182,13 +182,13 @@ fn a_row_of_the_rules_lacking_a_value_is_told_by_its_name_and_the_rest_loads_wit
     let scratch = tempfile::tempdir().expect("scratch");
     let kind = |name: &str| json!({ "name": name, "icon": "icons/ember.png" });
     let blade = json!({
-        "name": "Blade", "held": "hand", "stance": path("stance", "blade"),
+        "name": "Blade", "held": "hand", "stance": path("stances", "blade"),
         "damage_type": path("damage_types", "ember"), "sounds": "hushed",
     });
     let hush = path("sound", "hush");
     let game = camp()
         .sfx("hush")
-        .stance("blade", 1, "main")
+        .stance("blade", "main_hand")
         .asset("icons/ember.png", testkit::png(2, 2))
         .row("damage_types", "frost", kind("Frost"))
         .row("damage_types", "ember", json!({ "name": "Ember" }))

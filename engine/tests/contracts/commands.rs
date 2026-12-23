@@ -5,7 +5,7 @@ use engine::systems::item::{self, DropItemRequest, ItemDef, UseItemRequest};
 use engine::systems::player::{ArrivalHold, CommandLock};
 use engine::systems::stat;
 use serde_json::json;
-use testkit::{BODY, Game, Map, Sim};
+use testkit::{Game, Map, Sim};
 
 #[test]
 fn a_command_lock_or_an_arrival_hold_refuses_use_drop_and_unequip_until_it_lifts() {
@@ -17,7 +17,7 @@ fn camp() -> (Sim, Entity) {
     let content = Game::new()
         .area("camp", &Map::open(5, 5), json!([]))
         .hero("camp", 2.0, 2.0)
-        .slots(BODY, &["head"])
+        .slots("hero", &["head"])
         .item(
             "potion",
             json!({ "category": "material", "scripts": [{ "script": "potion_drink.script.json" }] }),

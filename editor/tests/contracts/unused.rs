@@ -50,12 +50,8 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
                 &UnusedRow::NamedByUnused(vec![path("item", "cap")])
             ),
             (
-                path("model", "hermit").as_str(),
+                path("body", "hermit").as_str(),
                 &UnusedRow::NamedByUnused(vec![path("npc", "hermit")])
-            ),
-            (
-                path("model_part", "hermit").as_str(),
-                &UnusedRow::NamedByUnused(vec![path("model", "hermit")])
             ),
             (path("npc", "hermit").as_str(), &UnusedRow::Unnamed),
         ]
@@ -63,12 +59,7 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
     let assets: Vec<&str> = project.unused.assets().collect();
     assert_eq!(
         assets,
-        [
-            "cards/cap_card.png",
-            "icons/cap.png",
-            "icons/stray.png",
-            "parts/hermit.glb"
-        ],
+        ["cards/cap_card.png", "icons/cap.png", "icons/stray.png",],
         "media named only by unused content is unused"
     );
 
@@ -113,7 +104,7 @@ fn everything_not_used_is_marked_and_deleted_with_its_parts_in_one_undo_step() {
         .map(|(row, _)| row.clone())
         .chain(project.unused.assets().map(str::to_owned))
         .collect();
-    let model = testkit::part_file("hermit");
+    let model = format!("{}.glb", path("body", "hermit"));
 
     let told = support::delete(&mut editor, unused);
     assert_eq!(

@@ -261,7 +261,7 @@ fn cast(world: &mut World, content: &Content, places: &[CharacterPlace], staged:
         let Some(place) = places.get(standing.place.0 as usize) else {
             continue;
         };
-        let model = ActorModel::get(content, standing.appearance.model);
+        let model = ActorModel::get(content, standing.appearance.body);
         let equipment = Equipment {
             slots: equipment::put_on(content, model, &standing.worn).slots,
         };
@@ -352,7 +352,7 @@ fn shift_poses(
 fn shift(world: &mut World, content: &Content, actor: Entity, pose: Pose) {
     let Some(model) = world
         .get::<Appearance>(actor)
-        .map(|appearance| ActorModel::get(content, appearance.model))
+        .map(|appearance| ActorModel::get(content, appearance.body))
     else {
         return;
     };
@@ -467,7 +467,7 @@ fn overlook_shot(world: &World, content: &Content) -> Shot {
 /// The look a new character of the game first stands in: that of the class it is first offered.
 fn first_look(content: &Content) -> Appearance {
     let class = content.built::<GameSettings>().player.first_class();
-    class.get(content).look.resolve(content).clone()
+    class.get(content).look.resolve(content)
 }
 
 /// Lets the character select area's soundscape be heard, as from where the camera looks.

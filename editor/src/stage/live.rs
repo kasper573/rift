@@ -14,7 +14,7 @@ use engine::core::time::{UnixMillis, UtcHour, WallClock};
 use engine::core::units::{MeterPos, Meters, Seconds, StoreyPos};
 use engine::core::vfx::VfxInstance;
 use engine::systems::actor::plate;
-use engine::systems::actor::{Action, Actor, Appearance, ModelId};
+use engine::systems::actor::{Action, Actor, Appearance, BodyId, LookDef};
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaId, LaidModule};
 use engine::systems::class::ClassDef;
@@ -92,8 +92,8 @@ impl LiveWorld {
         };
         let mut world = sandbox(content, spawn.area, SEED, clock, ServerDay::TURNING);
         let setup = match scenario {
-            Scenario::Status { model, effect, .. } => Setup::Status {
-                actor: spawn_sturdy(&mut world, content, *model, spawn.at, spawn.area),
+            Scenario::Status { body, effect, .. } => Setup::Status {
+                actor: spawn_sturdy(&mut world, content, *body, spawn.at, spawn.area),
                 effect: *effect,
             },
             Scenario::Skill { skill } => skill_setup(&mut world, content, *skill, spawn, clock)?,
@@ -148,7 +148,7 @@ impl LiveWorld {
             .into_iter()
             .filter_map(|entity| {
                 Some(PosedActor {
-                    model: self.world.get::<Appearance>(entity)?.model,
+                    look: self.world.get::<Appearance>(entity)?.clone(),
                     at: self.world.get::<Position>(entity)?.pos,
                     plate: plate::label_of(&self.world, content, entity),
                 })
@@ -374,7 +374,7 @@ fn skill_setup(
             let enemy = spawn_sturdy(
                 world,
                 content,
-                enemy_model(content, spawn.area),
+                enemy_body(content, spawn.area),
                 free(beside),
                 spawn.area,
             );
@@ -414,7 +414,7 @@ fn skill_setup(
                     spawn_sturdy(
                         world,
                         content,
-                        enemy_model(content, spawn.area),
+                        enemy_body(content, spawn.area),
                         at,
                         spawn.area,
                     )
@@ -443,17 +443,18 @@ fn skill_setup(
     })
 }
 
-/// An actor of a model that no cast brings down, so the scene stands through every repeat.
+/// An actor of a body that no cast brings down, so the scene stands through every repeat.
 fn spawn_sturdy(
     world: &mut World,
     content: &Content,
-    model: ModelId,
+    body: BodyId,
     at: Pos<Meters>,
     area: AreaId,
 ) -> Entity {
     let def = NpcDef {
-        name: model.name(content).to_owned(),
-        appearance: Appearance::of(model).into(),
+        name: body.name(content).to_owned(),
+        look: LookDef::of(body),
+        size: None,
         stats: Stats(BTreeMap::from([
             (StatKind::MaxHealth, STURDY),
             (StatKind::Health, STURDY),
@@ -524,13 +525,13 @@ fn carry(snapshot: &mut CharacterSnapshot, content: &Content, item: ItemId) {
 
 /// What an enemy looks like here: whatever the spawn area's spawners keep standing, else the
 /// first npc there is.
-fn enemy_model(content: &Content, zone: AreaId) -> ModelId {
+fn enemy_body(content: &Content, zone: AreaId) -> BodyId {
     area::modules(content, zone)
         .find_map(|module| match module {
             LaidModule::Spawner(spawner) => spawner
                 .npcs()
                 .next()
-                .map(|npc| npc.get(content).look(content).model),
+                .map(|npc| npc.get(content).appearance(content).body),
             _ => None,
         })
         .or_else(|| {
@@ -538,15 +539,10 @@ fn enemy_model(content: &Content, zone: AreaId) -> ModelId {
                 .table::<NpcDef>()
                 .ids()
                 .next()
-                .map(|npc| npc.get(content).look(content).model)
+                .map(|npc| npc.get(content).appearance(content).body)
         })
         .unwrap_or_else(|| {
             let player = &content.built::<GameSettings>().player;
-            player
-                .first_class()
-                .get(content)
-                .look
-                .resolve(content)
-                .model
+            player.first_class().get(content).look.resolve(content).body
         })
 }

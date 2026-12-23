@@ -861,37 +861,33 @@ fn node_extras(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, shown: Shown) 
     }
 }
 
-/// How many skeletons declare the move an animate node asks for, and what each plays for it in
-/// base and each stance.
+/// How many bodies play something for the move an animate node asks for, and what each plays for it
+/// always and in each stance.
 fn move_card(editor: &Editor, ui: &mut Ui, asked: &engine::systems::actor::skeleton::MoveName) {
     let Some(content) = editor.loaded() else {
         return;
     };
     let coverage = crate::body_names::coverage(&content, asked);
-    let declaring = coverage
+    let playing = coverage
         .iter()
-        .filter(|skeleton| skeleton.cells.iter().any(|(_, _, own)| *own))
+        .filter(|body| body.cells.iter().any(|(_, _, own)| *own))
         .count();
     sheet::section(ui, "Move");
-    if declaring == 0 {
-        ui.colored_label(
-            theme::DANGER,
-            format!("no skeleton's set declares {asked}: the script is refused until one does"),
-        );
+    if playing == 0 {
+        ui.colored_label(theme::DANGER, format!("No body plays {asked}."));
     } else {
         ui.label(format!(
-            "{asked} is declared by {declaring} of {} skeletons; the others play their stance's \
-             attack",
+            "{playing} of {} bodies play {asked}. The others play their attack.",
             coverage.len()
         ));
     }
-    egui::CollapsingHeader::new("what each body plays")
+    egui::CollapsingHeader::new("What each body plays")
         .id_salt(("move-coverage", asked.as_str()))
         .show(ui, |ui| {
-            for skeleton in &coverage {
-                ui.label(egui::RichText::new(&skeleton.skeleton).strong());
-                for (set, clip, own) in &skeleton.cells {
-                    let text = egui::RichText::new(format!("{set} → {clip}")).size(12.5);
+            for body in &coverage {
+                ui.label(egui::RichText::new(&body.body).strong());
+                for (stance, clips, own) in &body.cells {
+                    let text = egui::RichText::new(format!("{stance} → {clips}")).size(12.5);
                     ui.label(if *own {
                         text
                     } else {

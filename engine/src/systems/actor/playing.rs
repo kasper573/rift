@@ -5,7 +5,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::held::{self, ScriptedStance};
-use super::skeleton::{Declared, GestureName, MoveName};
+use super::model::Declared;
+use super::skeleton::{GestureName, MoveName, PlayName};
 use super::stance::StanceId;
 use super::{Action, Actor, ActorModel, Appearance, Pose};
 use crate::core::audio::playback::SfxId;
@@ -35,7 +36,7 @@ pub enum Motion {
     Begin(Pose),
     /// Leaving a pose for idling: standing up.
     End(Pose),
-    /// A gesture by name, such as a wave: made only by a body whose sets name it.
+    /// A gesture by name, such as a wave: made only by a body that plays something for it.
     Gesture(GestureName),
 }
 
@@ -177,23 +178,21 @@ impl EffectDef for Animate {
     }
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_all(cx, &self.who)?;
-        let declared = cx.content.built::<Declared>();
-        let undeclared = match &self.motion {
-            Motion::Move(name) if !declared.moves.contains(name) => {
-                Some(("undeclared move", "move", name.as_str()))
-            }
-            Motion::Gesture(name) if !declared.gestures.contains(name) => {
-                Some(("undeclared gesture", "gesture", name.as_str()))
-            }
+        let asked = match &self.motion {
+            Motion::Move(name) => Some(PlayName::from(name)),
+            Motion::Gesture(name) => Some(PlayName::from(name)),
             _ => None,
         };
-        if let Some((rule, kind, name)) = undeclared {
-            return Err(ScriptFault::new(
-                rule,
-                format!(
-                    "a {kind} some skeleton's set declares; animate asks for {kind} {name}, which no skeleton's set declares"
-                ),
-            ));
+        if let Some(name) = &asked
+            && let Some(problem) = Declared::problem(cx.content, name)
+        {
+            return Err(ScriptFault::new(problem.rule, problem.told()));
+        }
+        if self.wait == Some(Wait::Apex)
+            && let Motion::Move(name) = &self.motion
+            && let Some(problem) = Declared::never_lands(cx.content, &name.into())
+        {
+            return Err(ScriptFault::new(problem.rule, problem.told()));
         }
         if self.rate.is_some_and(|rate| rate.0 <= 0.0) {
             return Err(ScriptFault::new(
@@ -303,7 +302,7 @@ fn play_from(
 ) -> Option<Playing> {
     let content = world.resource::<Content>().clone();
     let stance = held::stance_of(world, actor);
-    let model = ActorModel::get(&content, world.get::<Appearance>(actor)?.model);
+    let model = ActorModel::get(&content, world.get::<Appearance>(actor)?.body);
     let last = world
         .get::<LastPlayed>(actor)
         .filter(|last| last.motion == motion)
@@ -378,9 +377,9 @@ impl EffectDef for SetStance {
     }
 }
 
-/// Puts the npc in a pose, or back to idling, through the clip its sets name for taking the new
-/// pose or leaving the old one, waiting for that clip to play through when asked. A pose whose sets
-/// name no such clip is taken or left at once.
+/// Puts the npc in a pose, or back to idling, through the clip it plays on the way into the new
+/// pose or out of the old one, waiting for that clip to play through when asked. A pose without such
+/// a clip is taken or left at once.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("actor"))]
 pub struct SetPose {
@@ -428,11 +427,11 @@ impl EffectDef for SetPose {
 }
 
 /// Puts an actor in `pose`, playing the clip that takes it, or else the one that leaves the pose
-/// it was in, when its sets name one.
+/// it was in, when it has one.
 pub fn pose_to(world: &mut World, actor: Entity, pose: Pose) -> Option<Playing> {
     let content = world.resource::<Content>().clone();
     let stance = held::stance_of(world, actor);
-    let model = ActorModel::get(&content, world.get::<Appearance>(actor)?.model);
+    let model = ActorModel::get(&content, world.get::<Appearance>(actor)?.body);
     let mut component = world.get_mut::<Actor>(actor)?;
     let from = std::mem::replace(&mut component.pose, pose);
     if from == pose {
@@ -448,7 +447,7 @@ pub fn pose_to(world: &mut World, actor: Entity, pose: Pose) -> Option<Playing> 
 pub fn plays(world: &World, actor: Entity, motion: &Motion) -> bool {
     let content = world.resource::<Content>();
     world.get::<Appearance>(actor).is_some_and(|appearance| {
-        ActorModel::get(content, appearance.model).plays(held::stance_of(world, actor), motion)
+        ActorModel::get(content, appearance.body).plays(held::stance_of(world, actor), motion)
     })
 }
 

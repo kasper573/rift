@@ -11,7 +11,7 @@ use engine::systems::movement::{self, Bodies, HeardMove, MoveRequest, MoveSeq, p
 use engine::systems::player::CommandLock;
 use serde_json::{Value, json};
 use testkit::{
-    BODY, Game, HEIGHTS, Map, POND, RUN_PACE, Sim, WALK_PACE, box_footprint, path, rig_clips,
+    Game, HEIGHTS, Map, POND, RUN_PACE, Sim, WALK_PACE, body_clips, box_footprint, path,
     round_footprint,
 };
 
@@ -510,7 +510,7 @@ fn a_walker_covers_ground_in_the_gait_whose_clip_covers_nearest_its_speed() {
         let mut walk = Walk::on(
             Game::new()
                 .area("field", &Map::open(19, 19), json!([]))
-                .skeleton_of(BODY, &rig_clips(), json!({}))
+                .body_of("hero", &body_clips(), json!({}))
                 .hero("field", 2.0, 9.0)
                 .edit_settings(|settings| {
                     let hero = &mut settings["player"];

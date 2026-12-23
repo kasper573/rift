@@ -2,12 +2,12 @@ use engine::core::math::Pos;
 use engine::core::units::{Millis, Seconds};
 use engine::systems::actor::playing::Playing;
 use engine::systems::actor::skeleton::GestureName;
-use engine::systems::actor::{self, Appearance, ModelDef, Motion};
+use engine::systems::actor::{self, Appearance, BodyDef, Motion};
 use engine::systems::held_ground;
 use engine::systems::movement;
 use engine::systems::npc;
 use serde_json::{Value, json};
-use testkit::{BODY, Game, Map, Sim, clip, path, rig_clips};
+use testkit::{Game, Map, Sim, body_clips, path};
 
 #[test]
 fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
@@ -24,7 +24,7 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
             nodes: json!({
                 "started": { "type": "on", "event": "started", "next": "wave" },
                 "wave": { "type": "animate", "who": { "type": "owner" }, "gesture": "wave", "wait": "end", "next": "dress" },
-                "dress": { "type": "set_appearance", "appearance": { "model": path("model", "giant") } },
+                "dress": { "type": "set_appearance", "look": { "body": path("body", "giant") } },
             }),
             walking: false,
             wanders: false,
@@ -35,7 +35,7 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
             nodes: json!({
                 "started": { "type": "on", "event": "started", "next": "wave" },
                 "wave": { "type": "animate", "who": { "type": "owner" }, "gesture": "wave", "wait": "end", "next": "dress" },
-                "dress": { "type": "set_appearance", "appearance": { "model": path("model", "giant") } },
+                "dress": { "type": "set_appearance", "look": { "body": path("body", "giant") } },
             }),
             walking: true,
             wanders: false,
@@ -46,7 +46,7 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
             nodes: json!({
                 "started": { "type": "on", "event": "started", "next": "wave" },
                 "wave": { "type": "animate", "who": { "type": "owner" }, "gesture": "wave", "at_rest": true, "wait": "end", "next": "dress" },
-                "dress": { "type": "set_appearance", "appearance": { "model": path("model", "giant") } },
+                "dress": { "type": "set_appearance", "look": { "body": path("body", "giant") } },
             }),
             walking: true,
             wanders: false,
@@ -58,7 +58,7 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
                 "started": { "type": "on", "event": "started", "next": "wave" },
                 "wave": { "type": "animate", "who": { "type": "owner" }, "gesture": "wave", "next": "roam" },
                 "roam": { "type": "wander", "leash": 3, "priority": 1, "next": "dress" },
-                "dress": { "type": "set_appearance", "appearance": { "model": path("model", "giant") } },
+                "dress": { "type": "set_appearance", "look": { "body": path("body", "giant") } },
             }),
             walking: false,
             wanders: true,
@@ -68,9 +68,9 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
             case: "a body whose sets name no wave makes none, and the script goes on",
             nodes: json!({
                 "started": { "type": "on", "event": "started", "next": "blob" },
-                "blob": { "type": "set_appearance", "appearance": { "model": path("model", "slime") }, "next": "wave" },
+                "blob": { "type": "set_appearance", "look": { "body": path("body", "slime") }, "next": "wave" },
                 "wave": { "type": "animate", "who": { "type": "owner" }, "gesture": "wave", "wait": "end", "next": "dress" },
-                "dress": { "type": "set_appearance", "appearance": { "model": path("model", "giant") } },
+                "dress": { "type": "set_appearance", "look": { "body": path("body", "giant") } },
             }),
             walking: false,
             wanders: false,
@@ -87,7 +87,7 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
         engine::systems::spawn_scripts(&mut sim.world);
         held_ground::hold_whole(&mut sim.world);
         let guard = sim.npc("guard");
-        let giant = sim.id::<ModelDef>("giant");
+        let giant = sim.id::<BodyDef>("giant");
         if case.walking {
             movement::goto(&mut sim.world, guard, Pos::new(2.0, 6.0));
         }
@@ -153,7 +153,7 @@ fn a_script_makes_an_npc_gesture_where_its_body_names_the_gesture() {
 }
 
 #[test]
-fn a_script_asking_for_a_gesture_no_skeleton_declares_is_refused() {
+fn a_script_asking_for_a_gesture_no_body_plays_is_refused() {
     let bowing = json!({ "type": "animate", "who": { "type": "owner" }, "gesture": "bow" });
     let said_bowing = json!({
         "type": "dialogue",
@@ -173,43 +173,40 @@ fn a_script_asking_for_a_gesture_no_skeleton_declares_is_refused() {
             .filter(|error| error.file == path("script", "guard_start"))
             .map(|error| error.problem.rule)
             .collect();
-        assert_eq!(rules, ["undeclared gesture"], "{asks}: {report}");
+        assert_eq!(rules, ["undeclared play"], "{asks}: {report}");
     }
 }
 
 /// How long a wave takes.
 const WAVE: Millis = Millis(400.0);
 
-/// A room where a guard runs `nodes` as it wakes; every body of the plain skeleton waves, a
-/// slime's body of another makes no gestures, and a giant's body to dress the guard in.
+/// A room where a guard runs `nodes` as it wakes; every body waves but a slime's,
+/// which makes no gestures, and there is a giant's body to dress the guard in.
 fn game(nodes: Value) -> Game {
-    let clips: Vec<(&str, Seconds)> = rig_clips()
+    let clips: Vec<(&str, Seconds)> = body_clips()
         .into_iter()
         .chain([("wave", WAVE.seconds())])
         .collect();
-    let base: serde_json::Map<String, Value> = <actor::Action as strum::VariantArray>::VARIANTS
-        .iter()
-        .map(|action| (action.as_ref().to_owned(), json!(clip(action.as_ref()))))
-        .collect();
-    Game::new()
+    let game = Game::new()
         .area(
             "room",
             &Map::open(9, 9),
             json!([{ "type": "life", "who": [{ "what": "guard.npc.json" }], "at": { "x": 6.0, "y": 6.0 } }]),
         )
         .hero("room", 2.0, 2.0)
-        .skeleton_of(
-            BODY,
-            &clips,
-            json!({ "base": { "clips": base, "gestures": { "wave": clip("wave") } } }),
-        )
-        .model("giant", 4.0, json!([]))
-        .skeleton_of("blob", &rig_clips(), json!({ "hands": [] }))
-        .model_on("slime", "blob", 1.0, json!([]))
+        .body_of("hero", &clips, json!({}))
+        .body_of("giant", &clips, json!({ "hitbox": { "radius": 0.5, "height": 4.0 } }))
+        .body("slime", 1.0)
         .npc(
             "guard",
             30.0,
             json!([{ "type": "script", "script": path("script", "guard_start") }]),
         )
-        .script("guard_start", "npc", nodes)
+        .body_of("guard", &clips, json!({}))
+        .script("guard_start", "npc", nodes);
+    ["hero", "giant", "guard"]
+        .into_iter()
+        .fold(game, |game, body| {
+            game.plays(body, json!({ "wave": "wave" }))
+        })
 }

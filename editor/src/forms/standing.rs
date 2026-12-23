@@ -125,6 +125,36 @@ impl LaidFields {
         self.from.of(pointer)
     }
 
+    /// How the entry of a map at `pointer` stands, where the thing `says` one.
+    pub fn standing_at(&self, pointer: &str, says: bool) -> Standing {
+        if self.from.taken_off(pointer) == Some(Layer::Own)
+            && let Some((_, whose)) = self.beneath(pointer)
+        {
+            let gone = format!("none, though {whose} has one");
+            return Standing::TakenOff { gone };
+        }
+        if !says {
+            return Standing::Empty;
+        }
+        match self.from.of(pointer) {
+            Layer::Own => match self.beneath(pointer) {
+                Some((_, whose)) => Standing::Changed {
+                    back: format!("as {whose} has it"),
+                },
+                None => Standing::Set { off: true },
+            },
+            layer => Standing::Inherited {
+                from: format!("from {}", self.whose(layer)),
+                off: true,
+            },
+        }
+    }
+
+    /// Whether something the thing is laid over says a value at `pointer`.
+    pub fn lies_under(&self, pointer: &str) -> bool {
+        self.beneath(pointer).is_some()
+    }
+
     /// Where in the thing the field at `path` of the form is, when it is laid by itself: it stands
     /// in the thing or a group of it.
     fn laid_at<'p>(&self, path: &'p str) -> Option<&'p str> {
@@ -243,6 +273,11 @@ impl FieldOf<'_> {
 
     pub fn essential(&self, root: &Value) -> bool {
         marked(root, self.schema, SchemaMark::Essential)
+    }
+
+    /// Whether it only says how what a thing is based on is taken.
+    pub fn of_base(&self, root: &Value) -> bool {
+        marked(root, self.schema, SchemaMark::OfBase)
     }
 
     /// Whether what holds it can be without it.

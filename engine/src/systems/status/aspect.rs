@@ -24,12 +24,12 @@ use crate::core::script::{
 use crate::core::tick::{Cached, Planner};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
-use crate::systems::actor::Actor;
+use crate::systems::actor::{Actor, BodyId};
 use crate::systems::area::vfx;
 use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::equipment::Equipment;
 use crate::systems::item::{Inventory, ItemId, ItemKind};
-use crate::systems::mount::{MountId, RiderAct, Riding};
+use crate::systems::mount::{self, RiderAct, Riding};
 use crate::systems::movement;
 use crate::systems::notification;
 use crate::systems::notification::Audience;
@@ -45,7 +45,7 @@ pub enum AspectSource {
     Status(StatusEffectId),
     Item(ItemId),
     Skill(SkillId),
-    Mount(MountId),
+    Mount(BodyId),
     Climb,
     /// What an npc holds of its own, from its first tick until it falls.
     Npc(NpcId),
@@ -76,7 +76,7 @@ impl AspectSource {
                 let def = id.get(content);
                 ((&def.name).into(), Some(&def.icon))
             }
-            AspectSource::Mount(id) => ((&id.get(content).name).into(), None),
+            AspectSource::Mount(id) => ((&mount::ridden(content, id).name).into(), None),
             AspectSource::Climb => (
                 crate::systems::messages::of(content)
                     .movement
@@ -421,9 +421,9 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
     }
     if let AspectSource::Mount(mount) = source {
         let content = world.resource::<Content>().clone();
-        let seat = &mount.get(&content).rider;
+        let ridden = mount::ridden(&content, mount);
         for act in RiderAct::VARIANTS {
-            if !seat.may.contains(act) {
+            if !ridden.may.contains(act) {
                 traits::hold(world, actor, source, Trait::Ban(Ban::from(*act)));
             }
         }

@@ -33,8 +33,8 @@ pub enum SchemaMark {
     Base,
     /// What a field left blank stands for, in words.
     Blank,
-    /// The name of one of a skeleton's builds.
-    Build,
+    /// The name of a clip of a body.
+    Clip,
     /// A colour.
     Color,
     /// A script's condition.
@@ -54,13 +54,13 @@ pub enum SchemaMark {
     Essential,
     /// The arrow a flow takes when its step fails.
     Fails,
-    /// The name of one of a skeleton's gestures.
+    /// The name of a gesture bodies make.
     Gesture,
-    /// The name of one of a skeleton's groups.
+    /// The key of a group of a body's clothes.
     Group,
     /// What saves name a file by once it has moved, kept beside its type's own fields.
     Identity,
-    /// The name of one of a skeleton's joints.
+    /// The name of a joint of a body.
     Joint,
     /// Words said as a line, which may stand between tags and name values.
     Line,
@@ -69,9 +69,9 @@ pub enum SchemaMark {
     /// A field a file may say otherwise than what it is laid over and never take away, as whatever
     /// lacks it is open to more than what holds it.
     Kept,
-    /// The key of one of a skeleton's look options.
+    /// What a player chooses of a body's look.
     LookOption,
-    /// The name of one of a skeleton's moves.
+    /// The name of a move bodies make.
     Move,
     /// A name others refer to it by.
     Name,
@@ -84,19 +84,25 @@ pub enum SchemaMark {
     Over,
     /// Parameters keyed by those the file in the sibling field it holds declares.
     ParamsOf,
+    /// How a file takes what it is based on, which one based on nothing says nothing of.
+    OfBase,
     /// Something a thing may have, offered by name until it has it.
     Part,
+    /// The key of a piece of a body's clothes.
+    Piece,
     /// A place in the world.
     Place,
+    /// The name of anything a body plays.
+    Play,
     /// A position on the ground.
     Pos,
     /// A rectangle on the ground.
     Rect,
-    /// The name of one of a skeleton's regions.
+    /// A part of the surface of a body.
     Region,
     /// A script's condition that reads the sky alone.
     SkyCondition,
-    /// The name of one of a skeleton's slots.
+    /// A place on a body something is worn.
     Slot,
     /// What a value nothing states yet starts as when a thing is given it, where the least its type
     /// allows would be refused or show nothing.
@@ -107,7 +113,7 @@ pub enum SchemaMark {
     Table,
     /// The name of one of the game's times of day.
     TimeOfDay,
-    /// The name of one of a skeleton's tints.
+    /// The key of a paint of a body.
     Tint,
     /// The unit of a number, as it holds it.
     Unit,

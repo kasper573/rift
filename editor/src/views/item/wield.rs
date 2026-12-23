@@ -1,33 +1,37 @@
-//! The wield page of a held item: the stance it puts its wearer in (and the hand that claims), and
-//! its grip, judged on a real model holding it in any stance and clip. Pairs come from the stance's
-//! table; the inspector says which skeletons show the item, which wear it unseen, and which have a
-//! set for its stance.
+//! The wield page of a held item, *In the hand*: the stance it puts its wearer in, and how it sits
+//! in the hand, judged on a body holding it in any stance and clip. What is told under it says which
+//! bodies show the item, which wear it unseen, and which do something of their own with it.
 
-use crate::views::skeleton::grips::{offset_field, turn_field};
 use engine::core::content::{ContentFile, NamedContent};
-use engine::systems::actor::model::{ActorModel, Skeletons};
+use engine::core::units::{Hertz, Meters};
+use engine::systems::GameSettings;
 use engine::systems::actor::render;
-use engine::systems::actor::skeleton::SkeletonDef;
-use engine::systems::actor::stance::{HandRole, PropHand, StanceDef};
-use engine::systems::actor::{Action, ModelDef, Motion, Pose, held};
+use engine::systems::actor::stance::{HeldIn, StanceRow};
+use engine::systems::actor::{ActorModel, Appearance, BodyDef, appearance, held};
 use engine::systems::area::Pictured;
-use engine::systems::item::{Grip, ItemDef, PropAxis, PropHold, Wear};
+use engine::systems::item::{
+    Grip, ItemDef, KeptOff, PropAxis, PropHold, PropHoldKind, Steady, Wear,
+};
+use std::collections::BTreeMap;
 use strum::VariantArray;
 use ui::egui::{self, RichText, Ui, Vec2};
+use ui::input::NumberField;
 use ui::{controls, form, panel, theme};
 
+use super::propose;
 use crate::app::Editor;
+use crate::names::in_words;
 use crate::project::ContentEdit;
-use crate::tabs::shown_path;
 use crate::views::area::viewport::{StageClip, StandingProp};
+use crate::views::body::motion::PlayedMotion;
+use crate::views::body::stage::{offset_field, turn_field};
 use crate::views::cues::{self, Scrub};
-use crate::views::model::look::PlayedMotion;
 use crate::views::stage::{self, StageState};
 
-/// What the wield page's stage shows: a model, by its path, in a stance playing an action, pose or
-/// move.
+/// What the wield page's stage shows: a body, by its path, in a stance by its word, playing
+/// anything it plays.
 pub struct WieldView {
-    pub model: Option<String>,
+    pub body: Option<String>,
     pub stance: Option<String>,
     pub shown: PlayedMotion,
     pub scrub: Scrub,
@@ -37,12 +41,9 @@ pub struct WieldView {
 impl Default for WieldView {
     fn default() -> WieldView {
         WieldView {
-            model: None,
+            body: None,
             stance: None,
-            shown: PlayedMotion {
-                motion: Motion::Action(Action::Idle),
-                pose: Pose::Idle,
-            },
+            shown: PlayedMotion::default(),
             scrub: Scrub::default(),
             stage: StageState::framing(1.1),
         }
@@ -94,45 +95,46 @@ fn fields(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, grip: 
         return;
     };
     let stances: Vec<(String, String)> = content
-        .table::<StanceDef>()
+        .table::<StanceRow>()
         .iter()
         .map(|(id, stance)| (id.path(&content).to_owned(), stance.shown_name().to_owned()))
         .collect();
+    let name_of = |word: &str| {
+        let known = stances.iter().find(|(known, _)| known == word);
+        known.map_or(word.to_owned(), |(_, name)| name.clone())
+    };
     let mut picked = stance_path.to_owned();
     let mut edited = grip;
     egui::Grid::new(("wield-fields", key))
         .num_columns(2)
         .spacing(Vec2::new(10.0, 6.0))
         .show(ui, |ui| {
-            ui.label(theme::muted("slot"));
-            ui.label("hand");
-            ui.end_row();
-            ui.label(theme::muted("stance"));
+            ui.label("Stance");
             controls::combo(("wield-stance", key))
-                .selected_text(shown_path(&picked).to_owned())
+                .selected_text(name_of(&picked))
                 .width(180.0)
                 .show_ui(ui, |ui| {
-                    for (path, name) in &stances {
-                        ui.selectable_value(&mut picked, path.clone(), name)
-                            .on_hover_text(path);
+                    for (word, name) in &stances {
+                        ui.selectable_value(&mut picked, word.clone(), name);
                     }
                 });
             ui.end_row();
-            if let Some(def) = content
-                .by_path::<StanceDef>(stance_path)
-                .map(|id| id.get(&content))
-            {
-                ui.label(theme::muted("hand"));
-                ui.label(format!("{} (from the stance)", claims(def)));
+            if let Some(stance) = content.by_path::<StanceRow>(stance_path) {
+                ui.label("Held in");
+                ui.label(theme::muted(held_in(stance.get(&content).held_in)));
                 ui.end_row();
             }
-            ui.label(theme::muted("grip · offset · m"));
+            ui.label("Moved");
             offset_field(ui, &mut edited.offset);
             ui.end_row();
-            ui.label(theme::muted("grip · turn · °"));
+            ui.label("Turned");
             turn_field(ui, &mut edited.turn);
             ui.end_row();
-            ui.label(theme::muted("alike across"));
+            ui.label("Held");
+            hold_field(ui, key, &mut edited.hold);
+            ui.end_row();
+            kept_off_fields(ui, &mut edited.hold);
+            ui.label("Mirrored across");
             controls::combo(("wield-symmetry", key))
                 .selected_text(<&str>::from(edited.symmetry))
                 .width(180.0)
@@ -142,27 +144,23 @@ fn fields(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, grip: 
                     }
                 });
             ui.end_row();
-            ui.label(theme::muted("held"));
-            controls::combo(("wield-hold", key))
-                .selected_text(<&str>::from(edited.hold))
-                .width(180.0)
-                .show_ui(ui, |ui| {
-                    for &hold in PropHold::VARIANTS {
-                        ui.selectable_value(&mut edited.hold, hold, <&str>::from(hold));
-                    }
-                });
-            ui.end_row();
         });
+    let item = content
+        .by_path::<ItemDef>(key)
+        .filter(|_| edited.is_identity());
+    if let Some((proposed, why)) = item.and_then(|item| propose::proposed(&content, item)) {
+        ui.horizontal_wrapped(|ui| {
+            if controls::button(ui, "Take a proposed grip").clicked() {
+                edited = proposed;
+            }
+            ui.label(theme::faint(why));
+        });
+    }
     form::hint(
         ui,
-        "The grip moves and turns the prop in the hand's grip frame, where +Y runs along the handle \
-         out of the thumb's side and +Z out of the back of the hand, until its handle sits in the \
-         fist and its face, if it has one, looks out of the back of the hand. A mirrored hand \
-         holds it turned over the axis of its own it is alike across, so it is never held inside \
-         out. A plumb prop keeps its +Y up however the hand turns, swung from the point of it \
-         that sits in the fist. A strapped prop rides the arm the hand is on: the hand is held \
-         as its skeleton's strap poses it, so the prop turns with the arm alone, as a shield \
-         does. A hand without a strap holds it in the fist.",
+        "In the fist the green axis runs along the handle out of the thumb's side and the blue one \
+         out of the back of the hand. The other hand holds it turned over the axis it is mirrored \
+         across, so it is never held inside out.",
     );
     if picked != stance_path || edited != grip {
         let label = if picked != stance_path {
@@ -179,36 +177,131 @@ fn fields(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, grip: 
         );
     }
     ui.add_space(10.0);
-    let Some(stance) = content.by_path::<StanceDef>(stance_path) else {
+    let Some(stance) = content.by_path::<StanceRow>(stance_path) else {
         return;
     };
-    let def = stance.get(&content);
-    form::section_count(ui, "Pairs", def.paired.len());
-    for pairing in &def.paired {
-        ui.label(format!(
-            "+ {} → {}",
-            pairing.with.get(&content).shown_name(),
-            pairing.becomes.get(&content).shown_name()
-        ));
-    }
-    ui.horizontal(|ui| {
-        ui.label(theme::faint(format!(
-            "From {}'s paired table.",
-            shown_path(stance_path)
-        )));
-        if controls::button(ui, "Edit it there").clicked() {
-            editor.open_row(StanceDef::TABLE, stance_path);
-        }
+    let made = content.table::<StanceRow>().iter().flat_map(|(_, row)| {
+        let pairs = row.pairs().iter().filter(|pair| pair.contains(&stance));
+        pairs.map(|[first, second]| {
+            let name = |id: engine::systems::actor::StanceId| id.get(&content).shown_name();
+            format!(
+                "{} and {} make {}",
+                name(*first),
+                name(*second),
+                row.shown_name()
+            )
+        })
     });
+    let made: Vec<String> = made.collect();
+    if made.is_empty() {
+        return;
+    }
+    form::section_count(ui, "Together with another", made.len());
+    for pair in made {
+        ui.label(pair);
+    }
+    if controls::button(ui, "Edit it in the rules").clicked() {
+        editor.open_row(StanceRow::TABLE, stance_path);
+    }
 }
 
-/// The model holding the item on the stage, in the chosen stance and clip.
+/// How the hand holds it. A hold just chosen that must be kept off the chest starts beside it.
+fn hold_field(ui: &mut Ui, key: &str, hold: &mut Option<PropHold>) {
+    let held = hold.as_ref().map(PropHoldKind::from);
+    let mut picked = held;
+    controls::combo(("wield-hold", key))
+        .selected_text(hold_words(held))
+        .width(180.0)
+        .show_ui(ui, |ui| {
+            let kinds = PropHoldKind::VARIANTS.iter().copied().map(Some);
+            for kind in std::iter::once(None).chain(kinds) {
+                ui.selectable_value(&mut picked, kind, hold_words(kind));
+            }
+        });
+    if picked != held {
+        *hold = picked.map(|kind| match kind {
+            PropHoldKind::Strapped => PropHold::Strapped(KeptOff::default()),
+            PropHoldKind::Hangs => PropHold::Hangs(KeptOff::default()),
+            PropHoldKind::Steady => PropHold::Steady(BESIDE_THE_CHEST),
+        });
+    }
+}
+
+/// Where a hand kept off the chest starts out, and on what spring, until the designer moves it.
+const BESIDE_THE_CHEST: Steady = Steady {
+    at: [Meters(0.3), Meters(0.0), Meters(0.3)],
+    hz: Hertz(1.5),
+    damping: 0.5,
+};
+
+/// Where the hand is kept off the chest and on what spring, for a hold that has such a place.
+fn kept_off_fields(ui: &mut Ui, hold: &mut Option<PropHold>) {
+    let mut steady = match hold {
+        None => return,
+        Some(PropHold::Steady(steady)) => Some(*steady),
+        Some(PropHold::Strapped(kept) | PropHold::Hangs(kept)) => (kept.at)
+            .zip(kept.hz)
+            .zip(kept.damping)
+            .map(|((at, hz), damping)| Steady { at, hz, damping }),
+    };
+    let always = matches!(hold, Some(PropHold::Steady(_)));
+    if !always {
+        ui.label("Kept off the chest");
+        let mut on = steady.is_some();
+        if controls::tick(ui, &mut on).changed() {
+            steady = on.then_some(BESIDE_THE_CHEST);
+        }
+        ui.end_row();
+    }
+    if let Some(steady) = &mut steady {
+        ui.label("Off the chest");
+        let [out, up, ahead] = &mut steady.at;
+        NumberField::of([&mut out.0, &mut up.0, &mut ahead.0])
+            .unit("m")
+            .show(ui);
+        ui.end_row();
+        ui.label("Swings");
+        ui.horizontal(|ui| {
+            NumberField::new(&mut steady.hz.0)
+                .range(0.1..=10.0)
+                .unit("a second")
+                .show(ui);
+            ui.label(theme::muted("losing"));
+            NumberField::new(&mut steady.damping)
+                .range(0.0..=1.0)
+                .show(ui);
+        });
+        ui.end_row();
+    }
+    match (hold, steady) {
+        (Some(PropHold::Steady(held)), Some(steady)) => *held = steady,
+        (Some(PropHold::Strapped(kept) | PropHold::Hangs(kept)), steady) => {
+            *kept = KeptOff {
+                at: steady.map(|steady| steady.at),
+                hz: steady.map(|steady| steady.hz),
+                damping: steady.map(|steady| steady.damping),
+            };
+        }
+        _ => {}
+    }
+}
+
+fn hold_words(kind: Option<PropHoldKind>) -> &'static str {
+    match kind {
+        None => "In the fist",
+        Some(PropHoldKind::Strapped) => "Strapped to the arm",
+        Some(PropHoldKind::Hangs) => "Hanging",
+        Some(PropHoldKind::Steady) => "Steady in the fist",
+    }
+}
+
+/// A body holding the item on the stage, in the chosen stance and clip.
 fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, grip: Grip) {
     let Some(content) = editor.loaded() else {
         return;
     };
-    let models: Vec<(String, &ActorModel)> = content
-        .table::<ModelDef>()
+    let bodies: Vec<(String, &ActorModel)> = content
+        .table::<BodyDef>()
         .iter()
         .filter_map(|(id, _)| {
             let model = ActorModel::loaded(&content, id)?;
@@ -216,51 +309,45 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
         })
         .collect();
     let view = &editor.views.item.view_mut(key).wield;
-    let mut model_path = view
-        .model
-        .clone()
-        .filter(|path| models.iter().any(|(known, _)| known == path))
-        .or_else(|| models.first().map(|(path, _)| path.clone()));
+    let of_a_player = || {
+        let settings = content.try_built::<GameSettings>()?;
+        let class = settings.player.classes.first()?.get(&content);
+        let body = class.look.laid(&content)?.body;
+        Some(body.path(&content).to_owned())
+    };
+    let known = |path: &String| bodies.iter().any(|(known, _)| known == path);
+    let mut body_path = (view.body.clone().filter(known))
+        .or_else(|| of_a_player().filter(known))
+        .or_else(|| bodies.first().map(|(path, _)| path.clone()));
     let mut stance = view.stance.clone().or_else(|| Some(stance_path.to_owned()));
     let mut shown = view.shown.clone();
-    let Some((_, model)) = model_path
+    let Some((_, model)) = body_path
         .as_ref()
-        .and_then(|path| models.iter().find(|(known, _)| known == path))
+        .and_then(|path| bodies.iter().find(|(known, _)| known == path))
     else {
-        form::hint(ui, "No model with hands loaded, so nothing holds the item.");
+        form::hint(ui, "No body has hands, so nothing holds the item.");
         return;
     };
-    let mut choices: Vec<PlayedMotion> = Action::VARIANTS
-        .iter()
-        .map(|action| PlayedMotion {
-            motion: Motion::Action(*action),
-            pose: Pose::Idle,
-        })
-        .collect();
-    let mut moves: Vec<_> = model.skeleton().def.moves().cloned().collect();
-    moves.sort();
-    moves.dedup();
-    choices.extend(moves.into_iter().map(|name| PlayedMotion {
-        motion: Motion::Move(name),
-        pose: Pose::Idle,
-    }));
+    let choices = PlayedMotion::every(model, None);
     ui.horizontal(|ui| {
         ui.label(theme::muted("on"));
-        controls::combo(("wield-model", key))
-            .selected_text(model_path.as_deref().map(shown_path).unwrap_or_default())
+        let named = body_path.as_ref().map(|path| editor.name_of(path));
+        controls::combo(("wield-body", key))
+            .selected_text(named.unwrap_or_default())
             .width(170.0)
             .show_ui(ui, |ui| {
-                for (path, _) in &models {
-                    ui.selectable_value(&mut model_path, Some(path.clone()), shown_path(path));
+                for (path, _) in &bodies {
+                    let name = editor.name_of(path);
+                    ui.selectable_value(&mut body_path, Some(path.clone()), name);
                 }
             });
         ui.label(theme::muted("stance"));
         controls::combo(("wield-stage-stance", key))
-            .selected_text(stance.as_deref().map_or("base", shown_path))
+            .selected_text(stance.as_deref().map_or("always".to_owned(), in_words))
             .width(150.0)
             .show_ui(ui, |ui| {
-                ui.selectable_value(&mut stance, None, "base");
-                for (id, def) in content.table::<StanceDef>().iter() {
+                ui.selectable_value(&mut stance, None, "always");
+                for (id, def) in content.table::<StanceRow>().iter() {
                     let path = id.path(&content).to_owned();
                     ui.selectable_value(&mut stance, Some(path), def.shown_name());
                 }
@@ -276,18 +363,18 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
             });
     });
     let view = &mut editor.views.item.view_mut(key).wield;
-    if model_path != view.model || stance != view.stance || shown != view.shown {
-        view.model = model_path.clone();
+    if body_path != view.body || stance != view.stance || shown != view.shown {
+        view.body = body_path.clone();
         view.stance = stance.clone();
         view.shown = shown.clone();
         view.scrub.restart();
     }
     let stance_id = stance
         .as_deref()
-        .and_then(|path| content.by_path::<StanceDef>(path));
+        .and_then(|path| content.by_path::<StanceRow>(path));
     let resolved = model.resolve(stance_id, &shown.motion, shown.pose, 0);
     let clip = Some((
-        StageClip::played(model.skeleton(), resolved.played),
+        StageClip::played(model.rig(), resolved.played),
         resolved.length.millis(),
     ));
     cues::advance(
@@ -325,24 +412,21 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
     if let Some(turntable) = turntable {
         let held = clip.as_ref().map(|_| playhead.seconds());
         let holds = !props.is_empty();
+        let look = appearance::look(&content, &Appearance::of(model.id()), &BTreeMap::new());
         let mut standing = stage::standing(
-            model.body(),
+            model.dressed(&look),
             clip.map(|(clip, _)| clip),
             held,
             crossed,
             props,
         );
-        standing.layers = model_path
-            .as_deref()
-            .and_then(|path| content.by_path::<ModelDef>(path))
-            .filter(|_| holds)
-            .map(|model| stage::holding(model, stance_id));
+        standing.layers = holds.then(|| stage::holding(model.id(), stance_id));
         turntable.stand(editor, ui, vec![standing], stage::StageLight::default());
     }
     form::hint(ui, cues::KEYS);
 }
 
-/// Which skeletons show the item, which wear it unseen, and which have a set for its stance.
+/// Which bodies show the item, which wear it unseen, and which do something of their own with it.
 pub fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(content) = editor.loaded() else {
         return;
@@ -354,49 +438,39 @@ pub fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     let def = stance.get(&content);
-    panel::titled_tile(ui, false, "Wield", |ui| {
-        form::kv_text(
-            ui,
-            "hands",
-            format!("{} · {} (from the stance)", def.hands.0, claims(def)),
-        );
-        for (id, skeleton) in content.table::<SkeletonDef>().iter() {
-            let Some(built) = Skeletons::loaded(&content, id) else {
+    panel::titled_tile(ui, false, "In the hand", |ui| {
+        let taken = def.held_in.hands() as usize;
+        form::kv_text(ui, "Held in", held_in(def.held_in));
+        for (id, _) in content.table::<BodyDef>().iter() {
+            let Some(model) = ActorModel::loaded(&content, id) else {
                 continue;
             };
-            let hands = built.def.hands.len();
-            let shows = if hands >= def.hands.0 as usize {
-                "shows it".to_owned()
-            } else if hands == 0 {
-                "wears it unseen (no hands)".to_owned()
-            } else {
-                format!("wears it unseen ({hands} hands)")
+            let shows = match model.hands().len() {
+                hands if hands >= taken => "shows it",
+                0 => "has no hands, and wears it unseen",
+                _ => "has too few hands, and wears it unseen",
             };
-            let set = if built.def.set(stance).is_some() {
-                format!("a set for {}", def.shown_name())
+            let own = if model.has_stance(stance) {
+                format!("plays its own {}", def.shown_name().to_lowercase())
             } else {
-                "no set · base".to_owned()
+                "plays what it always does".to_owned()
             };
-            ui.label(
-                RichText::new(format!("{} · {shows} · {set}", skeleton.shown_name())).size(12.5),
-            );
+            let said = format!("{} · {shows} · {own}", id.name(&content));
+            ui.label(RichText::new(said).size(12.5));
         }
     });
 }
 
-fn claims(stance: &StanceDef) -> String {
-    let hand = match stance.hand {
-        HandRole::Main => "main",
-        HandRole::Off => "off",
-        HandRole::Either => "either",
-    };
-    let prop = match (stance.hands.0, stance.prop) {
-        (2.., PropHand::Last) => ", hung from the last",
-        _ => "",
-    };
-    match stance.hands.0 {
-        1 => format!("1 hand · {hand}{prop}"),
-        count => format!("{count} hands · from {hand}{prop}"),
+/// Where a stance has its thing held, in the words its table has for it.
+fn held_in(held: HeldIn) -> &'static str {
+    match held {
+        HeldIn::MainHand => "Main hand",
+        HeldIn::OffHand => "Off hand",
+        HeldIn::EitherHand => "Either hand",
+        HeldIn::BothHands => "Both hands",
+        HeldIn::BothHandsOff => "Both hands, hanging from the off hand",
+        HeldIn::AnyTwoHands => "Any two free hands",
+        HeldIn::AnyTwoHandsLast => "Any two free hands, hanging from the second",
     }
 }
 
@@ -409,7 +483,7 @@ fn set_wield_as(
 ) -> bool {
     let Some(stance) = editor
         .reader()
-        .and_then(|reader| reader.id_of::<StanceDef>(stance))
+        .and_then(|reader| reader.id_of::<StanceRow>(stance))
     else {
         editor.warn(format!("{stance} is not a stance"));
         return false;

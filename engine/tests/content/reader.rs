@@ -4,7 +4,7 @@ use std::sync::Arc;
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::{FolderReader, write};
 use engine::systems::GameSettings;
-use engine::systems::actor::{ModelDef, ModelPartDef};
+use engine::systems::actor::BodyDef;
 use engine::systems::area::{AreaDef, TerrainDef};
 use serde_json::{Value, json};
 use testkit::{Game, path};
@@ -18,17 +18,12 @@ fn reader(game: &Game) -> FolderReader {
 #[test]
 fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_id_or_not_at_all() {
     {
-        let game = game().model("hero", 1.0, json!([]));
+        let game = game().body("hero", 1.0);
         let reader = reader(&game);
-        let part: ModelPartDef = reader.read(&path("model_part", "hero")).expect("reads");
+        let hero: BodyDef = reader.read(&path("body", "hero")).expect("reads");
 
-        assert_eq!(
-            part.meshes
-                .first()
-                .expect("a mesh for every build")
-                .as_str(),
-            testkit::part_file("hero")
-        );
+        let model = hero.model.own.expect("the model beside it");
+        assert_eq!(model.as_str(), "hero.body.glb");
     }
     {
         let step = path("sound", "step");
@@ -55,7 +50,7 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
         let game = game().sfx("hit");
         assert!(
             reader(&game)
-                .read::<ModelDef>(&path("sound", "hit"))
+                .read::<BodyDef>(&path("sound", "hit"))
                 .is_err()
         );
     }
@@ -96,7 +91,7 @@ fn a_file_writes_back_exactly_as_writing_the_whole_game_does() {
         game()
             .sfx("hit")
             .edit("sound", "hit", |hit| hit["volume"] = json!(0.5))
-            .model("hero", 1.0, json!([]))
+            .body("hero", 1.0)
     };
     let whole = tempfile::tempdir().expect("a folder");
     write(game().registry(), game().load(), whole.path()).expect("written");
@@ -115,9 +110,9 @@ fn a_file_writes_back_exactly_as_writing_the_whole_game_does() {
     let files = reader.write(&area, &start).expect("writes").files;
     assert!(files.contains_key(&format!("{area}/scene.json")));
     same_as_whole(files);
-    let hero = path("model", "hero");
-    let model: ModelDef = reader.read(&hero).expect("reads");
-    same_as_whole(reader.write(&hero, &model).expect("writes").files);
+    let hero = path("body", "hero");
+    let body: BodyDef = reader.read(&hero).expect("reads");
+    same_as_whole(reader.write(&hero, &body).expect("writes").files);
     let hit = path("sound", "hit");
     let sfx: SfxDef = reader.read(&hit).expect("reads");
     same_as_whole(reader.write(&hit, &sfx).expect("writes").files);
@@ -225,11 +220,9 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         );
     }
     {
-        let (body, corpse) = (path("model", "wolf"), path("model", "corpse"));
-        let unnamed = json!({ "appearance": { "model": body } });
-        let game = game()
-            .model("wolf", 1.0, json!([]))
-            .row("npc", "wolf", unnamed);
+        let (body, corpse) = (path("body", "wolf"), path("body", "corpse"));
+        let unnamed = json!({ "look": { "body": body } });
+        let game = game().body("wolf", 1.0).row("npc", "wolf", unnamed);
         let wolf = path("npc", "wolf");
 
         let written = reader(&game)
@@ -239,7 +232,7 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         let fields: Value = serde_json::from_slice(&written.files[&wolf]).expect("json");
         assert_eq!(
             fields,
-            json!({ "appearance": { "model": corpse } }),
+            json!({ "look": { "body": corpse } }),
             "a file that still lacks a value follows too"
         );
     }

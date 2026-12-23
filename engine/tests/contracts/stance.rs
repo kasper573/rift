@@ -7,7 +7,7 @@ use engine::core::time::UnixMillis;
 use engine::core::units::{Meters, Millis, Seconds};
 use engine::systems::actor::held::{self, Held};
 use engine::systems::actor::skeleton::{EquipmentSlot, MoveName};
-use engine::systems::actor::stance::{HandIndex, StanceDef};
+use engine::systems::actor::stance::{HandIndex, StanceRow};
 use engine::systems::actor::{self, Action, Motion, Playing};
 use engine::systems::area::AreaDef;
 use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
@@ -20,7 +20,7 @@ use engine::systems::skill::{self, SkillDef};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{GameSettings, reward, status};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, CLIP, Game, Map, Sim, path, rig_clips};
+use testkit::{APEX, CLIP, Game, Map, Sim, body_clips, path};
 
 /// How long each clip of a stance plays, and when it lands.
 const SLASH: (Millis, Millis) = (Millis(600.0), Millis(400.0));
@@ -30,13 +30,9 @@ const STAB: (Millis, Millis) = (Millis(400.0), Millis(150.0));
 #[test]
 fn a_held_item_plays_its_stances_clip_where_the_body_has_its_set() {
     let plain = armoury()
-        .skeleton("plain")
-        .edit("model", "hero", |hero| {
-            hero["skeleton"] = json!(path("skeleton", "plain"))
-        })
-        .edit("model_part", "hero", |hero| {
-            hero["skeleton"] = json!(path("skeleton", "plain"))
-        });
+        .edit("body", "hero", |hero| hero["stances"] = json!({}))
+        .body("fencer", 2.0)
+        .plays("fencer", json!({ "thrust": "attack" }));
     let cases = [
         ("a body with a sword set", armoury(), SLASH),
         ("a body without one", plain, (CLIP, APEX)),
@@ -143,7 +139,7 @@ fn the_hands_put_their_wearer_in_one_stance_whichever_hand_each_held_item_is_wor
         assert_eq!(hands(&sim, player), expected, "{case}");
         assert_eq!(
             held::stance_of(&sim.world, player),
-            Some(sim.id::<StanceDef>(stance)),
+            Some(sim.id::<StanceRow>(stance)),
             "{case}"
         );
     }
@@ -248,7 +244,7 @@ fn an_npcs_held_list_puts_it_in_a_stance_and_grants_nothing() {
         );
         assert_eq!(
             held::stance_of(&sim.world, guard),
-            Some(sim.id::<StanceDef>(stance)),
+            Some(sim.id::<StanceRow>(stance)),
             "{case}"
         );
         assert!(skill::known(&sim.world, guard).is_empty(), "{case}");
@@ -359,44 +355,31 @@ fn a_players_body_shows_its_equipped_hands_and_never_its_head() {
     );
 }
 
-/// A field with a hero on a body of the test rig whose library carries a slash, a thrust and a
+/// A field with a hero on a body that carries a slash, a thrust and a
 /// stab beside every action: the sword stance slashes and thrusts, the dagger stance stabs, and two
 /// daggers pair. A sword and a dagger strike, a rapier lunges in the sword stance, a greatsword
 /// takes both hands, a shield the off hand and a helm the head. Every hand item sharpens its wearer.
 fn armoury() -> Game {
     let length = |(length, _): (Millis, Millis)| length.seconds();
-    let apex = |name: &str, (_, apex): (Millis, Millis)| json!({ "clip": testkit::clip(name), "cues": [{ "at": apex.0, "apex": true }] });
-    let mut clips: Vec<(&str, Seconds)> = rig_clips();
+    let hit = |(_, hit): (Millis, Millis)| json!({ "hit": hit.0 });
+    let mut clips: Vec<(&str, Seconds)> = body_clips();
     clips.extend([
         ("slash", length(SLASH)),
         ("thrust", length(THRUST)),
         ("stab", length(STAB)),
     ]);
     let game = Game::new()
-        .skeleton_of(
-            BODY,
+        .body_of(
+            "hero",
             &clips,
-            json!({
-                "stances": [
-                    {
-                        "stance": path("stance", "sword"),
-                        "set": {
-                            "clips": { "attack": testkit::clip("slash") },
-                            "moves": { "thrust": testkit::clip("thrust") },
-                        },
-                    },
-                    {
-                        "stance": path("stance", "dagger"),
-                        "set": { "clips": { "attack": testkit::clip("stab") } },
-                    },
-                ],
-                "cues": [
-                    apex("attack", (CLIP, APEX)),
-                    apex("slash", SLASH),
-                    apex("thrust", THRUST),
-                    apex("stab", STAB),
-                ],
-            }),
+            json!({ "stances": {
+                "sword": { "attack": "slash", "thrust": "thrust" },
+                "dagger": { "attack": "stab" },
+            } }),
+        )
+        .marks(
+            "hero",
+            json!({ "slash": hit(SLASH), "thrust": hit(THRUST), "stab": hit(STAB) }),
         )
         .area("field", &Map::open(11, 11), json!([]))
         .hero("field", 5.0, 5.0)
@@ -411,26 +394,14 @@ fn armoury() -> Game {
                 "keen": { "type": "boost", "stat": "damage", "by": 4.0 },
             }),
         )
-        .stance("sword", 1, "main")
-        .stance("dagger", 1, "either")
-        .edit("stance", "dagger", |dagger| {
-            dagger["paired"] = json!([{
-                "with": path("stance", "dagger"),
-                "becomes": path("stance", "dual_daggers"),
-            }])
-        })
-        .stance("dual_daggers", 1, "either")
-        .edit("stance", "sword", |sword| {
-            sword["paired"] = json!([{
-                "with": path("stance", "shield"),
-                "becomes": path("stance", "sword_and_shield"),
-            }])
-        })
-        .stance("sword_and_shield", 1, "main")
-        .stance("greatsword", 2, "main")
-        .stance("shield", 1, "off")
+        .stance("sword", "main_hand")
+        .stance("dagger", "either_hand")
+        .stance_of("dual_daggers", ["dagger", "dagger"])
+        .stance_of("sword_and_shield", ["sword", "shield"])
+        .stance("greatsword", "both_hands")
+        .stance("shield", "off_hand")
         .worn("helm", json!({ "category": "head" }))
-        .slots(BODY, &["head"]);
+        .slots("hero", &["head"]);
     let game = skill(game, "strike", json!({ "action": "attack" }));
     let game = skill(game, "lunge", json!({ "move": "thrust" }));
     [
@@ -449,7 +420,7 @@ fn armoury() -> Game {
         game.equipment(
             name,
             json!({
-                "stance": path("stance", stance),
+                "stance": path("stances", stance),
                 "skills": grants,
                 "scripts": [{ "script": path("script", "keen_edge") }],
             }),

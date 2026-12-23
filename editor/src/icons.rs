@@ -8,10 +8,7 @@ use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, table_of};
 use engine::core::script::ScriptDef;
 use engine::core::vfx::VfxDef;
 use engine::core::vfx::shader::VfxShaderDef;
-use engine::systems::actor::preset::ModelPresetDef;
-use engine::systems::actor::skeleton::SkeletonDef;
-use engine::systems::actor::stance::StanceDef;
-use engine::systems::actor::{BodyMaterialDef, ModelDef, ModelPartDef};
+use engine::systems::actor::{BodyDef, LookRow, StanceRow};
 use engine::systems::area::group::GroupDef;
 use engine::systems::area::material::MaterialDef;
 use engine::systems::area::prop::PropDef;
@@ -22,7 +19,7 @@ use engine::systems::class::ClassDef;
 use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::command::TerminalCommandDef;
 use engine::systems::crafting::RecipeBookDef;
-use engine::systems::emote::EmoteDef;
+use engine::systems::emote::EmoteRow;
 use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::ItemDef;
 use engine::systems::item::rarity::ItemRarityDef;
@@ -30,7 +27,6 @@ use engine::systems::item::sounds::ItemSoundsDef;
 use engine::systems::liquid::LiquidDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::messages::Messages;
-use engine::systems::mount::MountDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::QuestDef;
@@ -176,16 +172,13 @@ impl KindFamily {
             NpcDef::TABLE
             | TestCharacterDef::TABLE
             | ClassDef::TABLE
-            | ModelDef::TABLE
-            | ModelPresetDef::TABLE
-            | ModelPartDef::TABLE
-            | BodyMaterialDef::TABLE
-            | SkeletonDef::TABLE
-            | EmoteDef::TABLE => KindFamily::Characters,
+            | BodyDef::TABLE
+            | LookRow::TABLE
+            | EmoteRow::TABLE => KindFamily::Characters,
             ItemDef::TABLE
             | ShopDef::TABLE
             | RecipeBookDef::TABLE
-            | StanceDef::TABLE
+            | StanceRow::TABLE
             | WorkDef::TABLE
             | ItemSoundsDef::TABLE
             | EquipmentCategoryDef::TABLE
@@ -195,7 +188,6 @@ impl KindFamily {
             | DamageTypeDef::TABLE
             | StatusEffectDef::TABLE
             | StatusTypeDef::TABLE
-            | MountDef::TABLE
             | VfxDef::TABLE
             | VfxShaderDef::TABLE => KindFamily::Abilities,
             QuestDef::TABLE | MemoryDef::TABLE | ScriptDef::TABLE => KindFamily::Story,
@@ -237,13 +229,10 @@ pub fn of_table(table: &str) -> KindIcon {
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
         TestCharacterDef::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
-        ModelDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
-        ModelPresetDef::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
-        ModelPartDef::TABLE => KindIcon::plain(phosphor::PUZZLE_PIECE).unpictured(),
-        BodyMaterialDef::TABLE => KindIcon::plain(phosphor::PALETTE).unpictured(),
-        SkeletonDef::TABLE => KindIcon::plain(phosphor::BONE).unpictured(),
-        StanceDef::TABLE => KindIcon::plain(phosphor::HAND_FIST),
-        EmoteDef::TABLE => KindIcon::plain(phosphor::HAND_WAVING),
+        BodyDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
+        LookRow::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
+        StanceRow::TABLE => KindIcon::plain(phosphor::HAND_FIST),
+        EmoteRow::TABLE => KindIcon::plain(phosphor::HAND_WAVING),
         ItemDef::TABLE => KindIcon::plain(phosphor::BACKPACK),
         WorkDef::TABLE => KindIcon::plain(phosphor::TOOLBOX),
         ItemSoundsDef::TABLE => KindIcon::plain(phosphor::SPEAKER_LOW),
@@ -255,7 +244,6 @@ pub fn of_table(table: &str) -> KindIcon {
         DamageTypeDef::TABLE => KindIcon::plain(phosphor::FIRE),
         StatusEffectDef::TABLE => KindIcon::plain(phosphor::HEARTBEAT),
         StatusTypeDef::TABLE => KindIcon::badged(phosphor::HEARTBEAT, phosphor::TAG),
-        MountDef::TABLE => KindIcon::plain(phosphor::HORSE).unpictured(),
         QuestDef::TABLE => KindIcon::plain(phosphor::SCROLL),
         ShopDef::TABLE => KindIcon::plain(phosphor::STOREFRONT),
         RecipeBookDef::TABLE => KindIcon::plain(phosphor::BOOK_OPEN_TEXT),

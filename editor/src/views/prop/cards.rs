@@ -27,22 +27,25 @@ const OWN_LOOK: &str = "the model's own look";
 
 pub(super) fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
     let model = super::model_file(key);
-    let bytes = editor
-        .project
-        .as_ref()
-        .filter(|_| row.model.is_some())
-        .and_then(|project| project.files.get(&model));
-    let unsigned = bytes.is_some_and(|bytes| !gltf::is_signed(&bytes));
-    if editor.views.prop.returned.contains_key(&model) {
-        what_changed(editor, ui, &model);
-    } else if unsigned {
-        nobody_knows(editor, ui, &model);
-    }
+    let unsigned = row.model.is_some() && saved_elsewhere(editor, ui, &model);
     model_card(editor, ui, key, row);
     if row.model.is_some() {
         materials_card(editor, ui, key, row);
     }
     outline_card(editor, ui, key, row, unsigned);
+}
+
+/// What is to be looked at of the file `model` after another program saved it: what changed, or
+/// that nobody here knows. Whether it isn't taken in yet.
+pub(crate) fn saved_elsewhere(editor: &mut Editor, ui: &mut Ui, model: &str) -> bool {
+    let bytes = (editor.project.as_ref()).and_then(|project| project.files.get(model));
+    let unsigned = bytes.is_some_and(|bytes| !gltf::is_signed(&bytes));
+    if editor.views.prop.returned.contains_key(model) {
+        what_changed(editor, ui, model);
+    } else if unsigned {
+        nobody_knows(editor, ui, model);
+    }
+    unsigned
 }
 
 fn card(editor: &mut Editor, ui: &mut Ui, title: &str, body: impl FnOnce(&mut Editor, &mut Ui)) {
@@ -97,9 +100,9 @@ fn what_changed(editor: &mut Editor, ui: &mut Ui, model: &str) {
     if returned.put_away {
         return;
     }
-    let lines: Vec<(ModelPart, String, bool)> = (returned.changes.iter())
+    let lines: Vec<(ModelPart, String, bool)> = (returned.repaired.changes.iter())
         .map(|change| {
-            let kept = returned.kept.contains(&change.part);
+            let kept = returned.repaired.kept.contains(&change.part);
             (change.part.clone(), change.says.clone(), kept)
         })
         .collect();

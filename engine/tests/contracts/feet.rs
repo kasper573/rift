@@ -15,7 +15,7 @@ use testkit::HEIGHTS;
 /// origin starts.
 const ORIGIN: RenderOrigin = RenderOrigin::CORNER;
 
-/// A body walking over a slope leans as far as its skeleton lets it, front to back and side to
+/// A body walking over a slope leans as far as its body lets it, front to back and side to
 /// side, each its own limit: a horse leans with a hill it climbs and stays upright across one, and
 /// a spider clings to the ground either way. Whichever way it leans, its legs stand plumb under its
 /// hips, its feet as far from them as on flat ground.
@@ -237,7 +237,7 @@ fn walk(across: f32, along: f32, most_roll: f32, pace: f32, stops: Option<usize>
     let feet = Feet::new(
         &rig,
         &legs,
-        Gait::Diagonal,
+        Gait::TakingTurns,
         Stepping {
             stride: STRIDE,
             lift: LIFT,

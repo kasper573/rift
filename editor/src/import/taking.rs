@@ -29,6 +29,7 @@ pub(crate) fn taken_in(
     path: &str,
     mut model: Model,
 ) -> Result<TakenIn, String> {
+    model.make_points_joints();
     model.add_tangents();
     let held = gltf::externalize(&model.write(), PICTURES)?;
     let mut renamed: Vec<(String, String)> = Vec::new();

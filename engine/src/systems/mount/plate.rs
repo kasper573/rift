@@ -44,7 +44,7 @@ impl HudWidget for MountPlateWidget {
         let riding = riding(world)?;
         let content = world.resource::<Content>().clone();
         let words = &messages::of(&content).mount;
-        let title = riding.mount.get(&content).name.clone();
+        let title = super::ridden(&content, riding.mount).name.clone();
         let shut = step_off_shut(world, me);
         let key = (shut.is_none() && scope::reads(world, InputAction::StepOff))
             .then(|| world.resource::<InputMap>().cap(InputAction::StepOff))
