@@ -825,7 +825,7 @@ fn a_script_module_pointed_at_a_script_asking_for_values_starts_them_filled_in()
     for events in click(card) {
         form.run(&mut editor, events);
     }
-    let chip = form.run(&mut editor, Vec::new()).at("potion_used");
+    let chip = form.run(&mut editor, Vec::new()).at("Potion used");
     for events in click(chip) {
         form.run(&mut editor, events);
     }
