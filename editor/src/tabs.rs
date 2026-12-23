@@ -11,6 +11,7 @@ use engine::systems::area::prop::PropDef;
 use engine::systems::input::map::InputDef;
 use engine::systems::messages::Messages;
 use engine::systems::player::test_character::TestCharacterDef;
+use engine::systems::registry;
 use serde::{Deserialize, Serialize};
 use ui::glyph::Mark;
 use ui::words;
@@ -75,6 +76,10 @@ impl EditorPage {
                 "Test characters".to_owned()
             }
             EditorPage::Row { table, .. } if table == Messages::TABLE => "Text".to_owned(),
+            EditorPage::Row { table, .. } if self.is_default() => {
+                let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
+                format!("Every {one}")
+            }
             EditorPage::Row { key, .. }
             | EditorPage::Area { key }
             | EditorPage::Blueprint { key }
@@ -147,11 +152,16 @@ impl EditorPage {
         }
     }
 
+    /// Whether the page is about what every thing of a kind starts from.
+    pub(crate) fn is_default(&self) -> bool {
+        matches!(self, EditorPage::Row { table, key } if registry().default_of(key) == Some(table.as_str()))
+    }
+
     /// Whether the page is about one thing, which it goes by the name of.
     fn names_a_thing(&self) -> bool {
         match self {
             EditorPage::Row { table, .. } => {
-                table != TestCharacterDef::TABLE && table != Messages::TABLE
+                table != TestCharacterDef::TABLE && table != Messages::TABLE && !self.is_default()
             }
             EditorPage::Asset { .. } => false,
             other => other.row().is_some(),
@@ -234,6 +244,7 @@ impl EditorPage {
             EditorPage::Rows { keys, .. } => keys.iter().all(|key| index.is_content(key)),
             other => other.file().is_none_or(|path| {
                 index.is_content(&path)
+                    || (self.is_default() && files.contains(&path))
                     || index.media.contains(&path)
                     || index.notes.contains(&path)
             }),
@@ -540,6 +551,7 @@ impl Editor {
 
     /// Selects what was selected on the page now in front, and has the list panel follow it.
     fn arrive(&mut self) {
+        self.form.landing.leave();
         let front = self.tabs.tabs.get(self.tabs.front);
         self.selection = front
             .map(|tab| tab.trail[tab.at].selection.clone())

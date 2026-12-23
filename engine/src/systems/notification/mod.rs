@@ -369,11 +369,13 @@ pub enum NotificationDefKind {
         speaker: NpcId,
     },
     Narration {
+        #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sfx: Option<SfxId>,
     },
     Intro {
+        #[schemars(transform = SchemaMark::Words.with(true))]
         title: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tint: Option<Rgba>,

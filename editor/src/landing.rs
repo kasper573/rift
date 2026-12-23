@@ -1,0 +1,215 @@
+//! Opening a page at a place of its file: the page comes scrolled to the field, the row or the
+//! step there, which stays marked until the designer goes on.
+
+use engine::core::content::locate::unescape;
+use engine::core::content::{ContentFile, SETTINGS_FILE, fields_file, table_of};
+use engine::core::script::ScriptDef;
+use engine::field;
+use engine::systems::area::scene::scene_file;
+use engine::systems::class::ClassDef;
+use engine::systems::registry;
+use ui::egui::{self, Align, Rect, StrokeKind, Ui, Vec2};
+use ui::ink;
+
+use crate::app::Editor;
+use crate::project::RowSelection;
+use crate::project::files::content_holding;
+use crate::row_form;
+use crate::scene_graph;
+use crate::tabs::EditorPage;
+use crate::views::area::problems;
+use crate::views::class::ClassPage;
+use crate::views::script::ScriptRow;
+use crate::views::spreadsheet;
+
+/// A place in a file of the game: a pointer into its JSON, empty for the file as a whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PagePlace {
+    pub file: String,
+    pub pointer: String,
+}
+
+/// The place the page in front was opened at. Whatever draws a part of the file tells of it with
+/// [`PageLanding::drawn`], and what is drawn nearest the place is brought in sight and marked.
+#[derive(Default)]
+pub struct PageLanding {
+    place: Option<PagePlace>,
+    nearest: Option<DrawnPart>,
+    arrived: bool,
+}
+
+/// What was drawn nearest a place, in one pass of the interface.
+struct DrawnPart {
+    pass: u64,
+    depth: usize,
+    rect: Rect,
+    /// For how many passes it has stood where it does.
+    still: u32,
+}
+
+/// How long a part must stand where it does before the page has come to it: what is above it may
+/// still be finding its height.
+const STILL: u32 = 3;
+
+impl PageLanding {
+    pub(crate) fn at(&mut self, place: PagePlace) {
+        *self = PageLanding {
+            place: Some(place),
+            ..PageLanding::default()
+        };
+    }
+
+    pub(crate) fn leave(&mut self) {
+        *self = PageLanding::default();
+    }
+
+    /// The place the page was opened at, and where the window shows what is marked there: nowhere
+    /// for a step or a thing in the world, which its page selects instead.
+    pub fn marked(&self) -> Option<(&PagePlace, Option<Rect>)> {
+        let place = self.place.as_ref()?;
+        Some((place, self.nearest.as_ref().map(|part| part.rect)))
+    }
+
+    /// Tells that the part of `file` at `path` was drawn in `rect`: within a list or an object,
+    /// each part before the whole.
+    pub fn drawn(&mut self, ui: &Ui, file: &str, path: &str, rect: Rect) {
+        let Some(place) = &self.place else {
+            return;
+        };
+        if fields_file(file) != place.file || !leads_to(path, &unescape(&place.pointer)) {
+            return;
+        }
+        let pass = ui.ctx().cumulative_pass_nr();
+        let last = self.nearest.take();
+        if let Some(last) = last.as_ref().filter(|last| last.pass == pass)
+            && last.depth >= path.len()
+        {
+            self.nearest = Some(DrawnPart { ..*last });
+            return;
+        }
+        let stood =
+            last.filter(|last| last.depth == path.len() && last.rect.min.distance(rect.min) < 1.0);
+        let still = stood.map_or(0, |last| last.still + 1);
+        self.nearest = Some(DrawnPart {
+            pass,
+            depth: path.len(),
+            rect,
+            still,
+        });
+        mark(ui, rect);
+        if self.arrived {
+            return;
+        }
+        if still >= STILL {
+            self.arrived = true;
+            return;
+        }
+        ui.scroll_to_rect_animation(
+            rect,
+            Some(Align::Center),
+            egui::style::ScrollAnimation::none(),
+        );
+        ui.ctx().request_repaint();
+    }
+
+    /// Lets go of the place once the designer goes on: a press anywhere after the page came to it.
+    pub(crate) fn end_with(&mut self, ctx: &egui::Context) {
+        if self.place.is_some() && ctx.input(|i| i.pointer.any_pressed()) {
+            self.leave();
+        }
+    }
+}
+
+/// Whether what is at `path` holds what is at `pointer`, or is it.
+fn leads_to(path: &str, pointer: &str) -> bool {
+    !path.is_empty()
+        && pointer
+            .strip_prefix(path)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn mark(ui: &Ui, rect: Rect) {
+    let around = rect.expand2(Vec2::new(4.0, 2.0));
+    ui.painter()
+        .rect_stroke(around, 0.0, (1.5, ink::GOLD), StrokeKind::Inside);
+    let bar = Rect::from_min_size(around.min, Vec2::new(3.0, around.height()));
+    ui.painter().rect_filled(bar, 0.0, ink::RUBRIC);
+}
+
+impl Editor {
+    /// Opens the page `place` is on, there, `apart` in a tab of its own.
+    pub fn open_at(&mut self, place: &PagePlace, apart: bool) {
+        let Some(page) = page_of(place) else {
+            return;
+        };
+        if apart {
+            self.open_page_apart(page.clone());
+        } else {
+            self.open_page(page.clone());
+        }
+        self.form.landing.at(place.clone());
+        let thing = content_holding(&place.file).unwrap_or(&place.file);
+        if place.file == scene_file(thing) {
+            problems::select_node(self, thing, &scene_graph::node_pointer(&place.pointer));
+            return;
+        }
+        match &page {
+            EditorPage::Script(at) => {
+                if let Some(step) = step_of(&place.pointer) {
+                    select_step(self, at, step);
+                }
+            }
+            EditorPage::Spreadsheet { table } => {
+                let column = place.pointer.trim_start_matches('/').replace('/', ".");
+                spreadsheet::select_cell(self, table, Some(thing), column);
+            }
+            EditorPage::Row { table, key } => {
+                if table == ClassDef::TABLE {
+                    let of_tree = leads_to(field!(ClassDef, tree), &place.pointer);
+                    let shown = if of_tree {
+                        ClassPage::Tree
+                    } else {
+                        ClassPage::Levels
+                    };
+                    self.views.class.pages.insert(key, shown);
+                }
+                row_form::unfold_module_at(self, table, &place.pointer);
+            }
+            _ => {}
+        }
+    }
+}
+
+fn page_of(place: &PagePlace) -> Option<EditorPage> {
+    if place.file == SETTINGS_FILE {
+        return Some(EditorPage::Game);
+    }
+    if let Some(table) = registry().default_of(&place.file) {
+        return Some(EditorPage::Row {
+            table: table.to_owned(),
+            key: place.file.clone(),
+        });
+    }
+    let thing = content_holding(&place.file)?;
+    Some(EditorPage::for_row(table_of(thing)?, thing))
+}
+
+/// The step of a script what is at `pointer` belongs to.
+fn step_of(pointer: &str) -> Option<&str> {
+    let step = pointer.strip_prefix(field!(ScriptDef, nodes))?;
+    step.strip_prefix('/')?.split('/').next()
+}
+
+fn select_step(editor: &mut Editor, at: &ScriptRow, step: &str) {
+    editor.select(RowSelection::parts(
+        ScriptDef::TABLE,
+        &at.key,
+        vec![format!("node:{step}")],
+    ));
+    let view = editor
+        .views
+        .script
+        .view_mut(at, &editor.user, editor.project.as_ref());
+    view.selected = vec![step.to_owned()];
+    view.sought = Some(step.to_owned());
+}

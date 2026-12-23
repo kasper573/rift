@@ -184,6 +184,7 @@ pub struct SkeletonTint {
     /// What a player calls it, where a look may paint it.
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: String,
     pub colour: Rgb,
     #[schemars(extend("default" = false))]
@@ -198,6 +199,7 @@ pub struct SkeletonTint {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Swatch {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: String,
     pub colour: Rgb,
 }
@@ -263,6 +265,7 @@ pub struct SkeletonDef {
     /// What the player calls each slot, as the equipment panel heads it; a slot not named here is
     /// headed by its name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub slot_labels: BTreeMap<EquipmentSlot, String>,
     /// The colours a body's parts are painted in, in the order they are painted where their masks
     /// overlap.
@@ -466,6 +469,7 @@ pub struct Hand {
     pub name: String,
     /// What the player calls the hand, as the equipment panel heads it; its `name` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: Option<String>,
     pub joint: JointName,
     #[schemars(extend("default" = LocalOffset::default()))]

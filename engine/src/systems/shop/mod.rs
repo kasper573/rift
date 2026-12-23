@@ -59,6 +59,7 @@ pub fn register(app: &mut App) {
 #[serde(deny_unknown_fields)]
 pub struct ShopDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
     pub mark: AttentionId,
     /// How many of the wares a player last sold here they may buy back; without any, nothing

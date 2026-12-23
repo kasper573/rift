@@ -13,7 +13,7 @@ use geo::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentProblem, serial};
+use crate::core::content::{Content, ContentProblem, SchemaMark, serial};
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::{MeterSize, Meters};
 use crate::systems::area::soundscape::{self, SoundscapeId};
@@ -36,6 +36,7 @@ pub struct RegionDef {
     pub key: Option<RegionKey>,
     /// What players read. A region without one is on no map and in no trail of names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: Option<String>,
     /// The region it lies in; without one it lies in the area itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]

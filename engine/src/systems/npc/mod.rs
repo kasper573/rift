@@ -250,6 +250,7 @@ struct Approached {
 #[serde(deny_unknown_fields)]
 pub struct NpcDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub appearance: LookSource,

@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ImageRef, Loading, NamedContent, RowCheck,
+    Content, ContentFile, ContentId, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::text::LineText;
 use crate::systems::actor::skeleton::{Declared, GestureName};
@@ -30,6 +30,7 @@ pub fn register(app: &mut App) {
 /// character is offered the emotes its body has a clip for.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct EmoteDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub icon: ImageRef,
     #[serde(flatten)]

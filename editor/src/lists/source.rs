@@ -475,9 +475,14 @@ impl<'a> ListRows<'a> {
 }
 
 pub(super) fn new_label(list: &EditorList) -> String {
+    format!("+ {}", new_name(list))
+}
+
+/// What the way to make one more thing of `list` is called.
+pub(crate) fn new_name(list: &EditorList) -> String {
     match list.holds {
-        ListedThings::Media(_) => format!("+ Import {}…", with_article(list.one)),
-        _ => format!("+ New {}", list.one),
+        ListedThings::Media(_) => format!("Import {}…", with_article(list.one)),
+        _ => format!("New {}", list.one),
     }
 }
 

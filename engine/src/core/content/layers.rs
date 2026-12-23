@@ -152,7 +152,9 @@ impl Under {
         path: &str,
         own: Arc<LayerFile>,
     ) -> Result<Layers, Option<Box<LoadError>>> {
-        let default = self.defaults.get(loader.name()).cloned();
+        let default = self.defaults.get(loader.name());
+        // A default file is a file of its own type too, and lies over nothing.
+        let default = default.filter(|default| default.file != path).cloned();
         let base = match &own.header.based_on {
             Some(base) => {
                 if let Some(problem) = unfit_base(loader, scope, path, base) {

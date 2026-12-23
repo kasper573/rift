@@ -8,11 +8,11 @@ pub mod socket;
 
 pub use editor::{
     EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion, EditorHotbarSlot,
-    EditorKeyboard, EditorLine, EditorLineButton, EditorListShown, EditorMenu, EditorMenuRow,
-    EditorPlay, EditorRegion, EditorRegionShown, EditorSaved, EditorScenery, EditorSearch,
-    EditorSearchAnswer, EditorSectionShown, EditorShelf, EditorSnapshot, EditorStage,
-    EditorStageGlance, EditorStageMark, EditorTab, EditorTopBar, EditorTree, EditorTreeRow,
-    EditorTrees,
+    EditorKeyboard, EditorLine, EditorLineButton, EditorListShown, EditorMarkedPlace, EditorMenu,
+    EditorMenuRow, EditorPlace, EditorPlay, EditorRegion, EditorRegionShown, EditorSaved,
+    EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchGroup, EditorSectionShown,
+    EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark, EditorTab,
+    EditorTopBar, EditorTree, EditorTreeRow, EditorTrees,
 };
 
 pub use frames::{

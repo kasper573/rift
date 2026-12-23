@@ -88,6 +88,7 @@ pub fn register(app: &mut App) {
 /// hundred percent is one more roll every time, and what is left over the chance of another.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct ResourceDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub look: PropId,
     /// How many extractions it holds.

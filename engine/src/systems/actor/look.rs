@@ -14,7 +14,7 @@ use super::part::{ModelPartDef, ModelPartId};
 use super::skeleton::{
     BodyRegion, BuildName, LookOptionKey, SkeletonDef, SkeletonId, Swatch, TintName,
 };
-use crate::core::content::{Content, RowCheck};
+use crate::core::content::{Content, RowCheck, SchemaMark};
 use crate::core::math::{Rgb, Rng};
 
 /// One thing a look made on a skeleton may change, and where its choices come from.
@@ -22,23 +22,30 @@ use crate::core::math::{Rgb, Rng};
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum LookOption {
     /// The body: one of the models made on the skeleton.
-    Model { key: LookOptionKey, label: String },
+    Model {
+        key: LookOptionKey,
+        #[schemars(transform = SchemaMark::Words.with(true))]
+        label: String,
+    },
     /// What is laid over `regions`: one of the skeleton's parts whose covers all fall within them,
     /// or none of them, so the model's own show.
     Parts {
         key: LookOptionKey,
+        #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
         regions: Vec<BodyRegion>,
     },
     /// The colour `tint` is painted in: one of its swatches.
     Tint {
         key: LookOptionKey,
+        #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
         tint: TintName,
     },
     /// How many times its model's size the body stands, from `least` to `most`.
     Size {
         key: LookOptionKey,
+        #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
         least: BodySize,
         most: BodySize,

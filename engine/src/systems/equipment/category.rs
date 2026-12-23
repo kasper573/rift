@@ -2,7 +2,7 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentFile, ContentId, NamedContent, RowCheck};
+use crate::core::content::{Content, ContentFile, ContentId, NamedContent, RowCheck, SchemaMark};
 use crate::core::text::LineText;
 use crate::systems::item::ItemKind;
 use crate::systems::messages;
@@ -14,6 +14,7 @@ pub type EquipmentCategoryId = ContentId<EquipmentCategoryDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EquipmentCategoryDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
 }
 

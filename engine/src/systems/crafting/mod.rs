@@ -563,6 +563,7 @@ pub struct OpenCrafting {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub who: Option<Expr>,
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub text: Vec<ScriptSpan>,

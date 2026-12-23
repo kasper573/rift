@@ -99,6 +99,8 @@ pub enum SchemaMark {
     Usage,
     /// The type of value a script's expression in the field gives, as JSON Schema names it.
     Value,
+    /// Words a player reads: the text itself, or every text a list or a map holds.
+    Words,
 }
 
 impl SchemaMark {
@@ -121,13 +123,13 @@ impl SchemaMark {
     }
 
     /// The first mark `schema` carries that tells what a value is. Those of laying tell how files
-    /// make one, whatever it is.
+    /// make one, and [`SchemaMark::Words`] who reads it, whatever it is.
     pub fn first_on(schema: &Value) -> Option<SchemaMark> {
         schema
             .as_object()?
             .keys()
             .filter_map(|key| SchemaMark::of_key(key))
-            .find(|mark| !mark.of_laying())
+            .find(|mark| !mark.of_laying() && *mark != SchemaMark::Words)
     }
 
     /// Whether the mark says how a file is laid over others, which changes what a file means and

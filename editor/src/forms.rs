@@ -30,6 +30,7 @@ use ui::egui::{LayerId, Ui};
 
 use crate::body_names::{self, NameChoice, NameKind};
 use crate::keymap::EditorKey;
+use crate::landing::PageLanding;
 use crate::project::{Project, ProjectFiles};
 use crate::schema::{self, KeptValues, SchemaKind, SchemaShapes, SchemaVariant};
 use crate::tabs::{file_title, shown_path};
@@ -157,6 +158,15 @@ impl<'a> FormCx<'a> {
         seen_from(self.row_key.as_deref(), path)
     }
 
+    /// Tells that what `ui` drew from `top` down is what the row's file holds at `path`.
+    pub(crate) fn drawn(&mut self, ui: &Ui, path: &str, top: f32) {
+        if let Some(key) = &self.row_key {
+            let drawn = ui.min_rect();
+            let rect = egui::Rect::from_x_y_ranges(drawn.x_range(), top..=drawn.bottom());
+            self.state.landing.drawn(ui, key, path, rect);
+        }
+    }
+
     fn field_of_row(&self, path: &str) -> (Option<String>, String) {
         (self.row_key.clone(), path.to_owned())
     }
@@ -197,6 +207,8 @@ pub enum HoleRequest {
 
 #[derive(Default)]
 pub struct FormState {
+    /// The place the page in front was opened at, which its forms bring in sight and mark.
+    pub landing: PageLanding,
     pub errors: HashMap<String, String>,
     pub folded: HashSet<String>,
     pub unfolded: HashSet<String>,
@@ -653,6 +665,7 @@ pub(crate) fn object_without(
             continue;
         }
         let field_path = format!("{path}/{name}");
+        let top = ui.cursor().top();
         let optional = !required.contains(&name.as_str()) || schema::is_optional(field);
         if optional
             && value.get(name).is_none_or(Value::is_null)
@@ -693,6 +706,7 @@ pub(crate) fn object_without(
                 },
                 value,
             );
+            cx.drawn(ui, &field_path, top);
             continue;
         }
         let list_of_objects = match schema::kind(cx.root, resolved) {
@@ -712,6 +726,7 @@ pub(crate) fn object_without(
             if optional && child.as_array().is_some_and(Vec::is_empty) {
                 fields.remove(name);
             }
+            cx.drawn(ui, &field_path, top);
             continue;
         }
         if nested {
@@ -732,6 +747,7 @@ pub(crate) fn object_without(
                     object(ui, cx, field, child, &field_path)
                 };
             }
+            cx.drawn(ui, &field_path, top);
             continue;
         }
         ui.horizontal(|ui| {
@@ -799,6 +815,7 @@ pub(crate) fn object_without(
                 ui.label(theme::faint("—"));
             }
         });
+        cx.drawn(ui, &field_path, top);
     }
     changed |= flattened(ui, cx, schema, value, path);
     changed
@@ -1299,6 +1316,7 @@ fn array(ui: &mut Ui, cx: &mut FormCx, items: &Value, value: &mut Value, path: &
         let count = list.len();
         for (index, item) in list.iter_mut().enumerate() {
             let item_path = format!("{path}/{index}");
+            let top = ui.cursor().top();
             let kept = cx.locks.iter().any(|lock| lock.keeps(path, item));
             let pinned: Vec<String> = cx
                 .locks
@@ -1342,6 +1360,7 @@ fn array(ui: &mut Ui, cx: &mut FormCx, items: &Value, value: &mut Value, path: &
                         _ => object(ui, cx, item_schema, item, &item_path),
                     };
                 });
+                cx.drawn(ui, &item_path, top);
                 continue;
             }
             ui.horizontal(|ui| {
@@ -1440,6 +1459,7 @@ fn array(ui: &mut Ui, cx: &mut FormCx, items: &Value, value: &mut Value, path: &
                     });
                 }
             });
+            cx.drawn(ui, &item_path, top);
         }
         if let Some(index) = remove {
             list.remove(index);
@@ -1561,6 +1581,7 @@ fn map(
         let mut rename = None;
         for (key, item) in entries.iter_mut() {
             let item_path = format!("{path}/{key}");
+            let top = ui.cursor().top();
             ui.horizontal(|ui| {
                 if controls::remove(ui, "Remove").clicked() {
                     remove = Some(key.clone());
@@ -1595,6 +1616,7 @@ fn map(
                     changed |= self::value(ui, cx, values, item, &item_path);
                 });
             });
+            cx.drawn(ui, &item_path, top);
             error_line(ui, cx, &key_error_path(&item_path));
         }
         if let Some(key) = remove {

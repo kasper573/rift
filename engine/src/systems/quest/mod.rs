@@ -282,9 +282,12 @@ pub fn register(app: &mut App) {
 #[serde(deny_unknown_fields)]
 pub struct QuestDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub category: String,
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub blurb: String,
     /// A picture of the quest, of any size and in any colours: the log prints it in ink beside
     /// what it says of the quest, and reads best of one taller than it is wide.
@@ -660,12 +663,14 @@ pub enum Objective {
     },
     Task {
         task: String,
+        #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
     },
     Deliver {
         item: ItemId,
     },
     Decide {
+        #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
         paths: Vec<DecisionPath>,
     },
@@ -699,8 +704,10 @@ impl Objective {
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct DecisionPath {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub choice: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub means: Vec<String>,
 }
 

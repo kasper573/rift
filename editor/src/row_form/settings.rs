@@ -31,7 +31,8 @@ pub(crate) fn show_game(editor: &mut Editor, ui: &mut Ui) {
             ..
         } = editor;
         let project = project.as_ref().expect("a project");
-        let mut cx = FormCx::new(project, &shapes.settings, known, form, &mut actions);
+        let mut cx = FormCx::new(project, &shapes.settings, known, form, &mut actions)
+            .editing("", Some(SETTINGS_FILE));
         ui.push_id("game", |ui| {
             forms::object_without(
                 ui,

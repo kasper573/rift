@@ -54,6 +54,8 @@ pub struct SpreadsheetState {
     pub form: FormState,
     pub last_edit: Option<(String, String, String)>,
     focus_editor: bool,
+    /// A column shown whether or not the view does: the one the sheet was opened at.
+    sought: Option<String>,
     columns: Option<ColumnsBuilt>,
     rows: Option<RowsBuilt>,
     shown: Option<ShownBuilt>,
@@ -809,6 +811,17 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str) {
 
 fn sheet(editor: &mut Editor, ui: &mut Ui, table: &str) {
     let (rows, columns, mut view, total) = shown_rows(editor, table);
+    let sought = editor
+        .views
+        .spreadsheet
+        .view_or_default(table)
+        .sought
+        .clone();
+    if let Some(sought) = sought
+        .filter(|id| !view.columns.contains(id) && columns.iter().any(|column| column.id == *id))
+    {
+        view.columns.insert(0, sought);
+    }
     let pinned = SheetRows::of(editor, table).pinned();
     let shown: Vec<&SpreadsheetColumn> = pinned
         .iter()
@@ -2000,6 +2013,21 @@ fn histogram(ui: &mut Ui, values: &[f64], highlight: Option<f64>) {
             );
         }
     }
+}
+
+/// Selects the cell of `column` in the row of `key`, or of the first there is, on the sheet of
+/// `table`, which shows the column whatever its view does.
+pub(crate) fn select_cell(editor: &mut Editor, table: &str, key: Option<&str>, column: String) {
+    let first = || {
+        let project = editor.project.as_ref()?;
+        project.files.paths_of(table).into_iter().next()
+    };
+    let key = key.map(str::to_owned).or_else(first).unwrap_or_default();
+    editor.select(RowSelection::parts(table, &key, vec![sheet_part(&column)]));
+    let state = editor.views.spreadsheet.view_or_default(table);
+    state.selected = Some((key, column.clone()));
+    state.anchor = None;
+    state.sought = Some(column);
 }
 
 const SHEET_PART_PREFIX: &str = "#sheet/";

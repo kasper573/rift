@@ -52,11 +52,13 @@ pub type ClassId = ContentId<ClassDef>;
 #[serde(deny_unknown_fields)]
 pub struct ClassDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub flavour: String,
     /// The look a new character of the class starts in.
     #[schemars(transform = SchemaMark::Essential.with(true))]

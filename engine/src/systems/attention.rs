@@ -9,7 +9,7 @@ use strum::VariantArray;
 use crate::core::chunk::{CHUNK_SIDE, ChunkIndex};
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    Content, ContentFile, ContentId, Fixture, ImageRef, Loading, NamedContent, RowCheck,
+    Content, ContentFile, ContentId, Fixture, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::par;
 use crate::core::tick::{Cached, Planner};
@@ -38,6 +38,7 @@ pub const MARK_ICON_SIZE: (u32, u32) = (128, 128);
 #[serde(deny_unknown_fields)]
 pub struct AttentionDef {
     /// What the mark tells, as a player hovering it reads: "Quest to give", "Innkeeper".
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub icon: ImageRef,
 }

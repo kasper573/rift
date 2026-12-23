@@ -1,7 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, RowCheck, serial};
+use crate::core::content::{
+    ContentFile, ContentId, ImageRef, NamedContent, RowCheck, SchemaMark, serial,
+};
 
 pub type DamageTypeId = ContentId<DamageTypeDef>;
 
@@ -10,6 +12,7 @@ pub type DamageTypeId = ContentId<DamageTypeDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DamageTypeDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub icon: ImageRef,
     /// Whether the target's Armor lowers it.

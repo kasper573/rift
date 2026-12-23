@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use engine::core::content::{ContentFile, ErrorPlace, LoadError};
+use engine::core::content::{ContentFile, ErrorPlace, LoadError, table_of};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
@@ -101,31 +101,11 @@ pub(crate) fn in_bundle(editor: &Editor, bundle: &str) -> Vec<Problem> {
 /// Opens where the problem is: the bundle's view with its node selected, or the row's own tab.
 pub(crate) fn go_to(editor: &mut Editor, problem: &Problem) {
     if let Some(bundle) = problem.bundle() {
-        let at = problem
-            .node
-            .as_ref()
-            .and_then(|node| {
-                let read = nodes::bundle_of(editor, bundle)?;
-                nodes::module_node(read.nodes(), node)
-                    .and_then(|module| super::shapes::bounds(&module.module, None))
-            })
-            .map(|bounds| {
-                let center = bounds.center();
-                Pos::new(center.x, center.y)
-            });
-        if engine::core::content::table_of(bundle) == Some(AreaDef::TABLE) {
-            super::open_area_at(editor, bundle, at, problem.node.clone());
-        } else {
-            editor.open_page(EditorPage::Blueprint {
-                key: bundle.to_owned(),
-            });
-            if let Some(node) = &problem.node {
-                editor.selection = RowSelection::parts(
-                    engine::systems::area::blueprint::BlueprintDef::TABLE,
-                    bundle,
-                    vec![node.clone()],
-                );
-            }
+        if let Some(table) = table_of(bundle) {
+            editor.open_page(EditorPage::for_row(table, bundle));
+        }
+        if let Some(node) = &problem.node {
+            select_node(editor, bundle, node);
         }
         return;
     }
@@ -133,6 +113,24 @@ pub(crate) fn go_to(editor: &mut Editor, problem: &Problem) {
         let (table, key) = (table.to_owned(), key.to_owned());
         editor.open_row(&table, &key);
     }
+}
+
+/// Selects the scene's row at `node` on the page of `bundle`, which looks at where it stands.
+pub(crate) fn select_node(editor: &mut Editor, bundle: &str, node: &str) {
+    let Some(table) = table_of(bundle) else {
+        return;
+    };
+    let bounds = nodes::bundle_of(editor, bundle).and_then(|read| {
+        let module = nodes::module_node(read.nodes(), node)?;
+        super::shapes::bounds(&module.module, None)
+    });
+    if let Some(bounds) = bounds {
+        let center = bounds.center();
+        let view = editor.views.area.ensure_view(bundle);
+        view.camera.target = Pos::new(center.x, center.y);
+        view.fitted = true;
+    }
+    editor.selection = RowSelection::parts(table, bundle, vec![node.to_owned()]);
 }
 
 /// Every problem by the thing it is wrong with, a content file or another file of the game.

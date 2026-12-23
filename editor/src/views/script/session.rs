@@ -18,6 +18,8 @@ pub struct ScriptViewState {
     pub outline_focus: Option<String>,
     pub folded: HashSet<String>,
     pub to_global: Option<TSTransform>,
+    /// The step the canvas is to come to as it is drawn next.
+    pub sought: Option<String>,
     pub rects: HashMap<String, Rect>,
 }
 

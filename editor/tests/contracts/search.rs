@@ -1,0 +1,399 @@
+use editor::app::Editor;
+use editor::landing::PagePlace;
+use editor::project::ContentEdit;
+use editor::search::{self, AnswerSort, SearchAnswer, SearchLead};
+use editor::shown;
+use editor::tabs::{EditorPage, page_in_front};
+use engine::core::content::{SETTINGS_FILE, default_file, fields_file};
+use engine::systems::area::scene::scene_file;
+use engine::systems::npc::NpcDef;
+use serde_json::{Value, json};
+use testkit::{Game, path, png};
+use ui::egui::{Key, Modifiers};
+
+use crate::support::{self, Window};
+
+const MESSAGES: &str = "game.messages.json";
+
+/// A village with a baker who speaks and burns who wakes him, the oven's fire, and what he sells.
+fn village() -> Game {
+    let line = |text: Value| json!({ "by": { "type": "narrator" }, "text": text });
+    support::game()
+        .item("venom_vial", json!({ "name": "Venom Vial" }))
+        .item("flask", json!({ "name": "Antivenom" }))
+        .item("pudding", json!({ "name": "Crème Brûlée" }))
+        .row(
+            "damage_type",
+            "oven",
+            json!({ "name": "Embers", "icon": "icons/oven.png" }),
+        )
+        .asset("icons/oven.png", png(32, 32))
+        .script(
+            "wakes",
+            "npc",
+            json!({
+                "met": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "says" },
+                "says": {
+                    "type": "dialogue",
+                    "lines": [line(json!(["The loaves are ", { "text": "scorched", "ink": "danger" }, " again."]))],
+                    "choices": [{ "label": ["Blow on them."], "to": "burn" }],
+                },
+                "burn": { "type": "damage", "by": 1.0, "of": path("damage_type", "oven") },
+            }),
+        )
+        .npc(
+            "baker",
+            10.0,
+            json!([{ "type": "script", "script": path("script", "wakes") }]),
+        )
+        .edit("npc", "baker", |npc| {
+            npc["name"] = json!("Old Tom");
+        })
+        .edit_scene("area", support::AREA, |scene| {
+            let oven = json!({ "type": "prop", "prop": path("prop", "oven") });
+            let at = |x: f64| {
+                let mut oven = oven.clone();
+                oven["at"] = json!({ "x": x, "y": 2.0 });
+                oven
+            };
+            scene.as_array_mut().expect("a scene").extend([at(2.0), at(5.0)]);
+        })
+        .prop("oven", json!({ "type": "none" }))
+        .edit_messages(|messages| {
+            messages["interface"] = json!({ "cancel": "Nevermind" });
+        })
+}
+
+fn open(scratch: &tempfile::TempDir) -> Editor {
+    let mut editor = support::open(village(), scratch);
+    search::read_now(&mut editor);
+    editor
+}
+
+fn of_sort(editor: &mut Editor, sort: AnswerSort, text: &str) -> Vec<SearchAnswer> {
+    search::answers(editor, text)
+        .into_iter()
+        .filter(|group| group.sort == sort)
+        .flat_map(|group| group.answers)
+        .collect()
+}
+
+fn names(answers: &[SearchAnswer]) -> Vec<&str> {
+    answers.iter().map(|answer| answer.name.as_str()).collect()
+}
+
+fn place(answer: &SearchAnswer) -> PagePlace {
+    match &answer.leads {
+        SearchLead::At(place) => place.clone(),
+        other => panic!("{} leads to {other:?}", answer.name),
+    }
+}
+
+#[test]
+fn a_thing_is_found_by_its_name_its_file_and_its_kind_the_start_of_a_word_first() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open(&scratch);
+    for (typed, found) in [
+        ("venom", vec!["Venom Vial", "Antivenom"]),
+        ("VIAL venom", vec!["Venom Vial"]),
+        ("creme brulee", vec!["Crème Brûlée"]),
+        ("flask", vec!["Antivenom"]),
+        ("item venom", vec!["Venom Vial", "Antivenom"]),
+        ("creature venom", vec![]),
+        ("creature tom", vec!["Old Tom"]),
+        (&path("item", "flask"), vec!["Antivenom"]),
+    ] {
+        let mut things = of_sort(&mut editor, AnswerSort::Things, typed);
+        things.retain(|thing| thing.kind != Some("picture"));
+        assert_eq!(names(&things), found, "{typed}");
+    }
+}
+
+#[test]
+fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open(&scratch);
+    let mut window = Window::new(1600.0);
+    let cases = [
+        (
+            "walk distance cap",
+            "Game › Settings",
+            SETTINGS_FILE.to_owned(),
+            "/walk_distance_cap",
+        ),
+        (
+            "leash",
+            "Creatures › Creatures and people",
+            default_file("npc"),
+            "/leash",
+        ),
+        (
+            "cancel",
+            "Game › Text › Interface",
+            MESSAGES.to_owned(),
+            "/interface/cancel",
+        ),
+    ];
+    for (typed, within, file, pointer) in cases {
+        let fields = of_sort(&mut editor, AnswerSort::Fields, typed);
+        let field = fields
+            .iter()
+            .find(|field| field.said.as_deref() == Some(within))
+            .unwrap_or_else(|| panic!("{typed} finds a field of {within}"));
+        search::follow(&mut editor, field.clone(), false);
+        window.frame(&mut editor, Vec::new());
+        let page = page_in_front(&editor).expect("a page");
+        assert_eq!(page.file().unwrap_or(SETTINGS_FILE.to_owned()), file);
+        let (marked, rect) = editor.form.landing.marked().expect("a place");
+        assert_eq!(
+            (marked.file.as_str(), marked.pointer.as_str()),
+            (file.as_str(), pointer)
+        );
+        let rect = rect.expect("the field is drawn");
+        assert!(
+            (0.0..900.0).contains(&rect.center().y),
+            "{typed} is in sight: {rect}"
+        );
+    }
+}
+
+#[test]
+fn every_text_is_found_by_a_word_in_it_and_after_an_edit_by_the_new_word_alone() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open(&scratch);
+    let script = path("script", "wakes");
+    for (typed, said, file, pointer) in [
+        (
+            "scorched",
+            "The loaves are scorched again.",
+            &script,
+            "/nodes/says/lines/0/text",
+        ),
+        (
+            "blow",
+            "Blow on them.",
+            &script,
+            "/nodes/says/choices/0/label",
+        ),
+        (
+            "nevermind",
+            "Nevermind",
+            &MESSAGES.to_owned(),
+            "/interface/cancel",
+        ),
+    ] {
+        let texts = of_sort(&mut editor, AnswerSort::Words, typed);
+        let [text] = &texts[..] else {
+            panic!("{typed} finds {:?}", names(&texts));
+        };
+        assert_eq!(text.said.as_deref(), Some(said));
+        assert_eq!(
+            (&place(text).file, place(text).pointer.as_str()),
+            (file, pointer)
+        );
+    }
+    let spoken = of_sort(&mut editor, AnswerSort::Words, "scorched");
+    assert_eq!(
+        (names(&spoken), spoken[0].detail.as_str()),
+        (vec!["Old Tom"], "Creature · When interacted")
+    );
+
+    let baker = path("npc", "baker");
+    editor.change::<NpcDef>(ContentEdit::new("Rename"), &baker, |npc| {
+        npc.name = "Young Ann".to_owned();
+        Ok(())
+    });
+    let stale = of_sort(&mut editor, AnswerSort::Things, "old tom");
+    assert!(names(&stale).is_empty(), "nothing goes by a name it lost");
+    search::read_now(&mut editor);
+    assert_eq!(
+        names(&of_sort(&mut editor, AnswerSort::Things, "ann")),
+        ["Young Ann"]
+    );
+    let spoken = of_sort(&mut editor, AnswerSort::Words, "scorched");
+    assert_eq!(
+        names(&spoken),
+        ["Young Ann"],
+        "its lines go by its new name"
+    );
+}
+
+#[test]
+fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open(&scratch);
+    let uses = of_sort(&mut editor, AnswerSort::Rows, "embers");
+    let [burn] = &uses[..] else {
+        panic!("{:?}", names(&uses));
+    };
+    assert_eq!(
+        (
+            burn.name.as_str(),
+            burn.said.as_deref(),
+            burn.detail.as_str()
+        ),
+        (
+            "Old Tom",
+            Some("Damage: Embers"),
+            "Creature · When interacted"
+        )
+    );
+    search::follow(&mut editor, burn.clone(), false);
+    assert_eq!(
+        page_in_front(&editor),
+        Some(EditorPage::for_row("script", &path("script", "wakes")))
+    );
+    assert_eq!(editor.selection.parts, ["node:burn"]);
+
+    let stands = of_sort(&mut editor, AnswerSort::Rows, "oven prop");
+    let scene = scene_file(&support::area());
+    let [stands] = &stands[..] else {
+        panic!("{:?}", names(&stands));
+    };
+    assert_eq!(stands.said.as_deref(), Some("Prop: oven × 2"));
+    assert_eq!(place(stands).file, scene);
+    search::follow(&mut editor, stands.clone(), false);
+    assert_eq!(
+        page_in_front(&editor),
+        Some(EditorPage::for_row("area", &support::area()))
+    );
+    assert_eq!(editor.selection.parts, [place(stands).pointer]);
+
+    let baker = path("npc", "baker");
+    let runs = of_sort(&mut editor, AnswerSort::Rows, "wakes");
+    let [runs] = &runs[..] else {
+        panic!("{:?}", names(&runs));
+    };
+    assert_eq!(
+        place(runs),
+        PagePlace {
+            file: fields_file(&baker),
+            pointer: "/modules/0".to_owned()
+        }
+    );
+    search::follow(&mut editor, runs.clone(), false);
+    let mut window = Window::new(1600.0);
+    window.frame(&mut editor, Vec::new());
+    let (_, rect) = editor.form.landing.marked().expect("a place");
+    assert!(rect.is_some(), "the module is marked");
+}
+
+#[test]
+fn a_command_shows_only_when_it_matches_and_confirming_it_runs_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open(&scratch);
+    for (typed, found) in [
+        ("venom", None),
+        ("ew item", None),
+        ("new item", Some("New item")),
+        ("editor set", Some("Editor settings")),
+        ("problems", Some("Problems")),
+    ] {
+        let commands = of_sort(&mut editor, AnswerSort::Commands, typed);
+        assert_eq!(names(&commands).first().copied(), found, "{typed}");
+    }
+    let mut window = Window::new(1600.0);
+    let items = |editor: &Editor| {
+        editor
+            .project
+            .as_ref()
+            .expect("a game")
+            .files
+            .paths_of("item")
+            .len()
+    };
+    let before = items(&editor);
+    window.press(&mut editor, Key::P, Modifiers::COMMAND);
+    window.type_text(&mut editor, "new item");
+    window.press(&mut editor, Key::Enter, Modifiers::NONE);
+    support::settled(&mut editor);
+    assert_eq!(items(&editor), before + 1);
+}
+
+#[test]
+fn the_box_walks_its_answers_and_opens_the_lit_one() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut game = village();
+    for vat in 0..6 {
+        let row = json!({ "name": format!("Vat {vat}"), "icon": "icons/oven.png" });
+        game = game.row("damage_type", &format!("vat_{vat}"), row);
+    }
+    let mut editor = support::open(game, &scratch);
+    search::read_now(&mut editor);
+    let mut frames = support::Frames::new(ui::egui::vec2(1600.0, 900.0));
+    let mut pass = |editor: &mut Editor, events: Vec<ui::egui::Event>| {
+        let mut shown = None;
+        for events in [events, Vec::new()] {
+            frames.run(events, |ui| {
+                shown::begin(ui.ctx(), false, Vec::new());
+                editor::shell::show(editor, ui.ctx());
+                shown = shown::pass(ui.ctx()).search;
+            });
+        }
+        shown
+    };
+    editor.search.open_for("vat");
+    let shown = pass(&mut editor, Vec::new()).expect("answers");
+    let things = &shown.groups[0];
+    assert_eq!((things.title, things.count), ("Things", 6));
+    let lit = |shown: &shown::ShownSearch| {
+        let mut lit = shown.answers.iter().filter(|answer| answer.lit);
+        lit.next().map(|answer| answer.name.clone())
+    };
+    assert_eq!(
+        shown
+            .answers
+            .iter()
+            .filter(|answer| answer.group == "Things")
+            .count(),
+        5
+    );
+    assert_eq!(lit(&shown).as_deref(), Some("Vat 0"));
+    for _ in 0..5 {
+        pass(&mut editor, support::key(Key::ArrowDown, Modifiers::NONE));
+    }
+    let whole = pass(&mut editor, support::key(Key::Enter, Modifiers::NONE)).expect("answers");
+    assert_eq!(
+        whole
+            .answers
+            .iter()
+            .filter(|answer| answer.group == "Things")
+            .count(),
+        6
+    );
+    assert_eq!(
+        lit(&whole).as_deref(),
+        Some("Vat 5"),
+        "the first of the rest is lit"
+    );
+    assert!(pass(&mut editor, support::key(Key::Enter, Modifiers::COMMAND)).is_none());
+    assert_eq!(editor.tabs.len(), 1);
+    assert_eq!(
+        page_in_front(&editor).and_then(|page| page.file()),
+        Some(path("damage_type", "vat_5"))
+    );
+
+    editor.search.open_for("vennom");
+    let nearest = pass(&mut editor, Vec::new()).expect("answers");
+    assert_eq!(nearest.groups[0].title, "Nearest names");
+    assert_eq!(nearest.answers[0].name, "Venom Vial");
+}
+
+#[test]
+fn a_default_file_is_no_answer() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = open(&scratch);
+    let file = default_file("item");
+    for typed in ["default", "item", "price", &file] {
+        for group in search::answers(&mut editor, typed) {
+            for answer in group.answers {
+                let at = match &answer.leads {
+                    SearchLead::Page(page) => page.file(),
+                    SearchLead::At(place) => Some(place.file.clone()),
+                    SearchLead::Field(_) | SearchLead::Command(_) => None,
+                };
+                assert_ne!(at.as_ref(), Some(&file), "{typed} finds {}", answer.name);
+            }
+        }
+    }
+}

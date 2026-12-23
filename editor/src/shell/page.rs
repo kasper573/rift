@@ -45,6 +45,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
     if editor.project.is_none() && page.needs_game() {
         return;
     }
+    editor.form.landing.end_with(ui.ctx());
     header(editor, ui, &page);
     if speaks_at_foot(&page) {
         let shown = egui::Panel::bottom("page foot")
@@ -68,7 +69,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
 
 fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
     let title = editor.page_title(page);
-    let file = page.file();
+    let file = page.file().filter(|_| !page.is_default());
     let shown = egui::Panel::top("page header")
         .exact_size(HEADER)
         .show_separator_line(false)
@@ -216,6 +217,7 @@ fn working_on(editor: &Editor) -> Option<String> {
 /// Whether the page fills the room it is given and scrolls what it wants to within it.
 fn lays_itself_out(editor: &Editor, page: &EditorPage) -> bool {
     match page {
+        page if page.is_default() => false,
         EditorPage::Area { .. }
         | EditorPage::Blueprint { .. }
         | EditorPage::Script(_)
@@ -246,6 +248,9 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
         EditorPage::ModelPart { key } => model_part::show(editor, ui, key),
         EditorPage::Prop { key } => prop::show(editor, ui, key),
         EditorPage::Spreadsheet { table } => spreadsheet::show(editor, ui, table),
+        EditorPage::Row { table, key } if page.is_default() => {
+            padded(ui, |ui| row_form::show_row(editor, ui, table, key));
+        }
         EditorPage::Row { table, key } => row(editor, ui, table, key),
         other => padded(ui, |ui| match other {
             EditorPage::Rows { table, keys } => row_form::show_rows_tab(editor, ui, table, keys),

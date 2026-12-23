@@ -10,6 +10,7 @@ use engine::core::units::Meters;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, Pos2, Rect};
 
+use crate::landing::PagePlace;
 use crate::views::area::camera::OrbitCamera;
 
 #[derive(Clone, Default)]
@@ -59,14 +60,24 @@ pub struct ShownLine {
 #[derive(Clone, Default)]
 pub struct ShownSearch {
     pub text: String,
+    pub groups: Vec<ShownAnswerGroup>,
     pub answers: Vec<ShownAnswer>,
+}
+
+#[derive(Clone)]
+pub struct ShownAnswerGroup {
+    pub title: &'static str,
+    pub count: usize,
 }
 
 #[derive(Clone)]
 pub struct ShownAnswer {
     pub group: &'static str,
     pub name: String,
+    pub said: Option<String>,
     pub detail: String,
+    pub kind: Option<&'static str>,
+    pub place: Option<PagePlace>,
     pub lit: bool,
     pub rect: Rect,
 }

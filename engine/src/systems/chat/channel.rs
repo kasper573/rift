@@ -6,7 +6,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::content::{ContentFile, Fixture, NamedContent, RowCheck};
+use crate::core::content::{ContentFile, Fixture, NamedContent, RowCheck, SchemaMark};
 use crate::core::math::Rgb;
 use crate::systems::chat::ChatSaid;
 use crate::systems::player::PlayedBy;
@@ -64,6 +64,7 @@ impl ChatChannel {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatChannelDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub color: Rgb,
 }

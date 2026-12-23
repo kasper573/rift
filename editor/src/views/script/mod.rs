@@ -141,6 +141,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, at: &ScriptRow) {
     save_layout(editor, ui, at);
 }
 
+/// How much of the canvas shows round a step it comes to.
+const SOUGHT_ROOM: f32 = 260.0;
+
 /// What stands under a script's canvas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -275,8 +278,12 @@ pub(crate) fn canvas(
             rects: HashMap::new(),
             fit: None,
         };
-        if view.to_global.is_none() {
-            let placed = view.graph.positions();
+        let placed = view.graph.positions();
+        let sought = view.sought.take().and_then(|step| placed.get(&step));
+        if let Some(&at) = sought {
+            let around = Rect::from_min_size(at, vec2(graph::CARD, 120.0)).expand(SOUGHT_ROOM);
+            viewer.fit = Some((around, ui.max_rect()));
+        } else if view.to_global.is_none() {
             let spots: Vec<Pos2> = if placed.is_empty() {
                 vec![graph::FIRST]
             } else {

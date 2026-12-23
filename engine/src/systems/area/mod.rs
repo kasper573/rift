@@ -246,6 +246,7 @@ pub const WARMTH: PartSpec = PartSpec::Keyed {
 #[serde(deny_unknown_fields)]
 pub struct AreaDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub size: GroundSize,

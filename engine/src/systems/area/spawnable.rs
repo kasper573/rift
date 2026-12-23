@@ -34,6 +34,7 @@ pub type SpawnableId = ContentId<SpawnableDef>;
 /// through it, and it is not saved: a server that restarts starts without it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct SpawnableDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
     pub look: PropId,
     /// How long it stands once spawned; for good without.

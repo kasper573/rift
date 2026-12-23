@@ -401,6 +401,7 @@ pub struct CastTime {
 #[serde(deny_unknown_fields)]
 pub struct SkillDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,

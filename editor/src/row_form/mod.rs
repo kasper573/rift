@@ -54,7 +54,7 @@ use crate::project::{ContentEdit, Project, RowSelection};
 use crate::rows::new_file_into;
 use crate::tabs::{file_title, shown_path};
 use crate::views::{class, skill, vfx};
-use crate::{make, schema, stage};
+use crate::{make, scene_graph, schema, stage};
 use ui::draft::{clear_draft, draft_of, set_draft};
 
 const WIDE: f32 = 760.0;
@@ -331,6 +331,7 @@ fn modules_column(
     };
     let variants = cx.shapes.module_variants(table);
     let mut changed = FormChange::default();
+    let column = ui.cursor().top();
     let count = modules.len();
     sheet::section_with(ui, &format!("Modules · {count}"), |ui| {
         let button = controls::dropdown_primary(ui, "+ Add module");
@@ -393,6 +394,7 @@ fn modules_column(
             (false, false) => is_script && selected != Some(index),
         };
         let is_selected = selected == Some(index);
+        let top = ui.cursor().top();
         panel::in_view(ui, ui.id().with(&folded_key), |ui| {
             let summary = if is_script {
                 cx.project
@@ -475,8 +477,10 @@ fn modules_column(
                 }
             });
         });
+        cx.drawn(ui, &path, top);
         ui.add_space(2.0);
     }
+    cx.drawn(ui, &modules_pointer(), column);
     if let Some(index) = remove {
         modules.remove(index);
         changed = FormChange::at(&modules_pointer());
@@ -491,6 +495,15 @@ fn modules_column(
         changed = FormChange::at(&modules_pointer());
     }
     changed
+}
+
+/// Unfolds the module of a row of `table` that what is at `pointer` belongs to.
+pub(crate) fn unfold_module_at(editor: &mut Editor, table: &str, pointer: &str) {
+    if let Some(module) = scene_graph::module_pointer(pointer) {
+        let card = format!("{table}{module}");
+        editor.form.folded.remove(&card);
+        editor.form.unfolded.insert(card);
+    }
 }
 
 /// Where a row's modules are, as a pointer into its file.

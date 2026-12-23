@@ -553,8 +553,9 @@ The editor edits the folder in place, with undo across every file, and plays it 
 binaries it finds beside itself (or in the folder its settings name). Its window shows one page at a
 time under its tabs. Beside it stands a list of one kind of thing, reached through seven sections
 (World, Creatures, Items, Abilities, Story, Look & sound, Game), where each thing goes by the name
-players read and the folders things lie in are their groups. `Ctrl P` searches everything, and `F1`
-lists every key. Art comes in as glTF: drop a
+players read and the folders things lie in are their groups. `Ctrl P` searches everything: what
+things are called, every setting and field, every text a player reads, every row and step that names
+something, and what the window can do, each opened right where it stands. `F1` lists every key. Art comes in as glTF: drop a
 `.glb` onto a model or a prop, and the editor keeps the cues and footprint that still fit the new rig,
 and watches the file for changes.
 
@@ -640,7 +641,8 @@ The runtimes know no infrastructure, only protocols:
   window, or where the game's things are and how its ground walks. `rift ask <game>` answers the questions about the game
   itself the same way, without a client. The editor started with `--probe <host:port>` answers its
   own: a frame's snapshot (its input and interface, the regions of its window, its tabs, the list and
-  the menu open, what its top bar and its line say, its stage and selection), the rows of its list
+  the menu open, what its top bar and its line say, what its search box answers, the place its page
+  was opened at, its stage and selection), the rows of its list
   or its scene, and its frames. `rift schema probe` prints the protocol's schema. An id a snapshot gives
   someone or something in the world is the server's, so it means the same to every client.
 - **Test routes.** A game server with `TEST_CHARACTERS` set hands test characters out over

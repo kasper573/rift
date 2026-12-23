@@ -54,7 +54,7 @@ use crate::project::{
 use crate::row_form;
 use crate::scenes::{self, SceneStep, WindowMenu};
 use crate::schema::SchemaShapes;
-use crate::search::SearchBox;
+use crate::search::{self, SearchBox};
 use crate::shell;
 use crate::shown;
 use crate::tabs::{self, EditorPage, PageTabs};
@@ -218,7 +218,8 @@ fn take_shot(world: &mut World, mut stood_at: Local<Option<u64>>) {
     let applying = editor
         .project
         .as_ref()
-        .is_some_and(|project| project.loading());
+        .is_some_and(|project| project.loading())
+        || !search::is_ready(editor);
     if editor.shot.is_none() || editor.busy.is_busy() || applying {
         *stood_at = None;
         return;
@@ -578,6 +579,7 @@ impl Editor {
         self.watcher = Some(watcher);
         self.journal = Some(RecoveryJournal::for_folder(&self.user, folder));
         self.names.forget();
+        self.search = SearchBox::default();
         self.lists = ListPanel::default();
         self.selection = RowSelection::default();
         self.form = FormState::default();

@@ -77,6 +77,7 @@ pub fn check_vfx(loading: &mut Loading) {
 #[serde(deny_unknown_fields)]
 pub struct StatusEffectDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
@@ -88,6 +89,7 @@ pub struct StatusEffectDef {
     pub types: Vec<StatusTypeId>,
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub description: String,
     #[schemars(extend("default" = Phased::<VfxPlay>::default()))]
     #[serde(default, skip_serializing_if = "Phased::is_empty")]

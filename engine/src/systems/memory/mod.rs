@@ -21,6 +21,7 @@ pub type MemoryId = ContentId<MemoryDef>;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct MemoryDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: String,
     #[serde(rename = "type")]
     pub ty: ValueType,

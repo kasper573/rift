@@ -26,6 +26,7 @@ mod scene_graph;
 mod scene_nodes;
 mod scene_ops;
 mod script_actions;
+mod search;
 mod skeleton_view;
 mod spans;
 mod support;

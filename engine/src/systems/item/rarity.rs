@@ -7,7 +7,9 @@ use crate::core::audio::playback::SfxId;
 use crate::core::card::CardStyleId;
 use crate::core::content::media::ImageSizes;
 use crate::core::content::serial;
-use crate::core::content::{ContentFile, ContentId, ImageRef, Loading, NamedContent, RowCheck};
+use crate::core::content::{
+    ContentFile, ContentId, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
+};
 use crate::core::math::ColorGradient;
 use crate::core::units::Seconds;
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
@@ -22,6 +24,7 @@ pub const RARITY_ICON_SIZE: (u32, u32) = (16, 16);
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemRarityDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     /// Where it stands among the game's rarities, the rarest highest. No two share a rank.
     pub rank: RarityRank,

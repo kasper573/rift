@@ -2674,27 +2674,13 @@ fn remember_camera(editor: &mut Editor, view_key: &str) {
     editor.settings.cameras.insert(key, camera);
 }
 
-pub(crate) fn open_area_at(
-    editor: &mut Editor,
-    area: &str,
-    at: Option<Pos<Meters>>,
-    part: Option<String>,
-) {
+pub(crate) fn open_area_at(editor: &mut Editor, area: &str, at: Pos<Meters>) {
     editor.open_page(EditorPage::Area {
         key: area.to_owned(),
     });
     let view = editor.views.area.ensure_view(area);
-    if let Some(at) = at {
-        view.camera.target = at;
-        view.fitted = true;
-    }
-    if let Some(part) = part {
-        editor.selection = RowSelection {
-            table: AreaDef::TABLE.to_owned(),
-            keys: vec![area.to_owned()],
-            parts: vec![part],
-        };
-    }
+    view.camera.target = at;
+    view.fitted = true;
 }
 
 /// Drops the selected nodes a change on disk took away; answers what was dropped, as the line says it.
@@ -2735,7 +2721,7 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
             editor.open_page(EditorPage::Blueprint { key });
         }
         AreaAction::MakeBlueprint => blueprint::make_blueprint_from_selection(editor, frame),
-        AreaAction::GoTo(area, at) => open_area_at(editor, &area, Some(at), None),
+        AreaAction::GoTo(area, at) => open_area_at(editor, &area, at),
         AreaAction::Unpack(node) => placement::unpack(editor, frame, &node),
         AreaAction::Replace(node) => placement::replace_dialog(editor, frame, &node),
         AreaAction::ReturnDoor(node) => warps::return_door(editor, frame, &node),

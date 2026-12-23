@@ -926,6 +926,7 @@ pub const CARD_SIZE: (u32, u32) = (256, 180);
 #[serde(deny_unknown_fields)]
 pub struct ItemDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub rarity: ItemRarityId,
     #[schemars(transform = SchemaMark::Essential.with(true))]
@@ -1130,6 +1131,7 @@ pub enum ItemModule {
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct Flavor {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub text: String,
 }
 
@@ -1485,6 +1487,7 @@ pub type ToolTypeId = ContentId<ToolTypeDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolTypeDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     /// Done with bare hands: no item is of the kind, and a resource asking for it asks for nothing
     /// worn.

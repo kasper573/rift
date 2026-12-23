@@ -356,7 +356,11 @@ pub enum AreaInstanceGoal {
         count: u32,
     },
     /// A script completes `task`, which those inside read as `label`.
-    Task { task: GoalTask, label: String },
+    Task {
+        task: GoalTask,
+        #[schemars(transform = SchemaMark::Words.with(true))]
+        label: String,
+    },
 }
 
 impl AreaInstanceGoal {

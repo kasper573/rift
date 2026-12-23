@@ -238,6 +238,7 @@ pub struct InputDef {
 #[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoundAction {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: String,
     pub bindings: Vec<InputBinding>,
 }

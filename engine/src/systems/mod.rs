@@ -255,6 +255,7 @@ pub struct WorldArea(pub AreaId);
 #[serde(deny_unknown_fields)]
 pub struct GameSettings {
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub content_version: ContentVersion,

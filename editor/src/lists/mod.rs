@@ -28,6 +28,7 @@ use crate::tree::{TreeRow, TreeSource, TreeState};
 
 pub(crate) use panel::{close_over_page, narrow, new_in_open_list, rail, show, told, tree_id};
 pub use panel::{is_shown, press_section};
+pub(crate) use source::new_name;
 use source::{ListRows, Listing};
 
 #[derive(
@@ -393,6 +394,12 @@ pub fn show_list(editor: &mut Editor, list: &'static EditorList) {
         last.insert(list.section, list.title.to_owned());
         editor.save_settings();
     }
+}
+
+/// Makes one more thing of `list`, which the panel shows, as its *New* does.
+pub(crate) fn make_new(editor: &mut Editor, list: &'static EditorList) {
+    show_list(editor, list);
+    new_in_open_list(editor);
 }
 
 pub fn show_section(editor: &mut Editor, section: EditorSection) {

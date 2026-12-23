@@ -1,0 +1,575 @@
+//! What one file of the game holds that a search finds: the words players read of it, and the rows
+//! and steps that name something.
+
+use std::collections::{HashMap, VecDeque};
+
+use engine::core::content::id::LeafKind;
+use engine::core::content::locate::escape;
+use engine::core::content::serial::TypeTag;
+use engine::core::content::{
+    ContentFile, FolderReader, Reference, SETTINGS_FILE, SchemaMark, fields_file, table_of,
+    with_content,
+};
+use engine::core::script::{Node, ScriptDef};
+use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::scene::{SceneNode, read_nodes, scene_file, walk};
+use engine::systems::dialogue::span::ScriptSpan;
+use engine::systems::registry;
+use serde_json::{Map, Value};
+use ui::words;
+
+use super::matching::folded;
+use crate::project::files::FolderIndex;
+use crate::project::{FileStamp, ProjectFiles};
+use crate::schema::{self, SchemaKind, SchemaShapes};
+use crate::spans;
+use crate::views::script::nodes::event_name;
+
+/// A file whose words and rows are found, and the thing it is or is a part of.
+#[derive(Clone, Debug)]
+pub(super) struct SearchedFile {
+    pub file: String,
+    pub thing: String,
+}
+
+/// Every file of the game searched: its settings, and every content file with its scene, but the
+/// default files, which are no things.
+pub(super) fn searched_files(files: &ProjectFiles, index: &FolderIndex) -> Vec<SearchedFile> {
+    let settings = SearchedFile {
+        file: SETTINGS_FILE.to_owned(),
+        thing: SETTINGS_FILE.to_owned(),
+    };
+    let content = index.content.values().flatten().flat_map(|thing| {
+        [fields_file(thing), scene_file(thing)].map(|file| SearchedFile {
+            file,
+            thing: thing.clone(),
+        })
+    });
+    std::iter::once(settings)
+        .chain(content)
+        .filter(|searched| files.contains(&searched.file))
+        .collect()
+}
+
+pub(super) struct FileEntries {
+    pub thing: String,
+    /// The versions of the files these were read from.
+    from: Vec<(String, Option<FileStamp>)>,
+    /// The name the file states for the thing it is.
+    pub name: Option<String>,
+    pub texts: Vec<HeldText>,
+    pub rows: Vec<HeldRow>,
+    /// Whether the file is a scene, whose rows stand in the world rather than in a list.
+    pub scene: bool,
+}
+
+/// Words a player reads, and the field they stand in.
+pub(super) struct HeldText {
+    pub pointer: String,
+    pub field: String,
+    pub under: Option<String>,
+    pub text: String,
+    pub folded: String,
+}
+
+/// A row of a list, a field or a step of a script that names something.
+pub(super) struct HeldRow {
+    pub pointer: String,
+    /// What the row does or is.
+    pub verb: String,
+    /// What it does it under, such as the event a step of a script answers.
+    pub under: Option<String>,
+    pub holds: Vec<Held>,
+    /// How many rows of the file say the same, this one the first of them.
+    pub alike: usize,
+}
+
+#[derive(PartialEq)]
+pub(super) enum Held {
+    /// A content file, by its path.
+    Thing(String),
+    /// A picture, a sound or another media file, by its path.
+    Media(String),
+    Named {
+        name: String,
+        folded: String,
+    },
+    Number(String),
+}
+
+impl FileEntries {
+    pub fn read(
+        reader: &FolderReader,
+        files: &ProjectFiles,
+        shapes: &SchemaShapes,
+        searched: &SearchedFile,
+    ) -> FileEntries {
+        let SearchedFile { file, thing } = searched;
+        let scene = *file == scene_file(thing);
+        let mut entries = FileEntries {
+            thing: thing.clone(),
+            from: Vec::new(),
+            name: None,
+            texts: Vec::new(),
+            rows: Vec::new(),
+            scene,
+        };
+        // A blueprint's fields say what variables its scene leaves open.
+        let read_from = scene.then(|| fields_file(thing));
+        entries.from = std::iter::once(file.clone())
+            .chain(read_from)
+            .map(|file| {
+                let stamp = files.stamp_of(&file);
+                (file, stamp)
+            })
+            .collect();
+        let (Some(text), Some(json)) = (files.text(file), files.json(file)) else {
+            return entries;
+        };
+        let references = registry().references(reader, file, &text);
+        if scene {
+            let mut reading = Reading::new(reader, &shapes.scene_module, &references);
+            reading.scene(thing, &json);
+            entries.texts = reading.texts;
+            entries.rows = alike_once(reading.rows);
+            return entries;
+        }
+        let table = table_of(thing);
+        let shape = table.map_or(&shapes.settings, |table| shapes.shape_of(table));
+        let mut reading = Reading::new(reader, shape, &references);
+        if let Value::Object(fields) = &*json {
+            reading.fields(fields);
+        }
+        if table == Some(ScriptDef::TABLE)
+            && let Ok(script) = reader.read::<ScriptDef>(thing)
+        {
+            reading.under_events(&script);
+        }
+        entries.name = table
+            .and_then(|table| registry().shown_name(table, &json))
+            .filter(|name| !name.trim().is_empty());
+        if let Some(name) = &entries.name {
+            reading
+                .texts
+                .retain(|held| held.pointer.matches('/').count() > 1 || held.text != *name);
+        }
+        entries.texts = reading.texts;
+        entries.rows = reading.rows;
+        entries
+    }
+
+    /// Whether these are of the files as `files` holds them.
+    pub fn stand(&self, files: &ProjectFiles) -> bool {
+        self.from
+            .iter()
+            .all(|(file, stamp)| files.stamp_of(file) == *stamp)
+    }
+}
+
+/// `rows` with those that say the same told once.
+fn alike_once(rows: Vec<HeldRow>) -> Vec<HeldRow> {
+    let mut told: Vec<HeldRow> = Vec::new();
+    let mut first: HashMap<String, Vec<usize>> = HashMap::new();
+    for row in rows {
+        let of_verb = first.entry(row.verb.clone()).or_default();
+        match of_verb.iter().find(|&&at| told[at].holds == row.holds) {
+            Some(&at) => told[at].alike += 1,
+            None => {
+                of_verb.push(told.len());
+                told.push(row);
+            }
+        }
+    }
+    told
+}
+
+struct Reading<'a> {
+    reader: &'a FolderReader,
+    root: &'a Value,
+    references: HashMap<(&'a str, bool), Vec<&'a Reference>>,
+    texts: Vec<HeldText>,
+    rows: Vec<HeldRow>,
+}
+
+/// A value on the way through a file: its schema, where it is, what the field that holds it is
+/// called, and whether every text within is words a player reads.
+#[derive(Clone)]
+struct At<'a> {
+    schema: &'a Value,
+    pointer: String,
+    label: String,
+    read: bool,
+}
+
+/// The row being read, which every value within it that is no list of its own belongs to.
+struct Row {
+    held: HeldRow,
+    /// Whether the kind of the value it holds is what it does, as of an entry of a list.
+    does: bool,
+}
+
+impl<'a> Reading<'a> {
+    fn new(reader: &'a FolderReader, root: &'a Value, named: &'a [Reference]) -> Reading<'a> {
+        let mut references: HashMap<(&str, bool), Vec<&Reference>> = HashMap::new();
+        for reference in named {
+            references
+                .entry((&reference.pointer, reference.key))
+                .or_default()
+                .push(reference);
+        }
+        Reading {
+            reader,
+            root,
+            references,
+            texts: Vec::new(),
+            rows: Vec::new(),
+        }
+    }
+
+    fn fields(&mut self, fields: &Map<String, Value>) {
+        for (name, value) in fields {
+            let field = schema::property(self.root, name);
+            if SchemaMark::Identity.is_on(field) {
+                continue;
+            }
+            let at = self.within(field, "", name, false);
+            self.row(at, value, None, false);
+        }
+    }
+
+    fn scene(&mut self, bundle: &str, json: &Value) {
+        let blueprint = self.reader.read::<BlueprintDef>(bundle);
+        let variables = blueprint.map_or_default(|blueprint| blueprint.variables);
+        let scope = self.reader.scope().clone();
+        let (nodes, _) = with_content(scope, || read_nodes(json, &variables));
+        let Ok(nodes) = nodes else {
+            return;
+        };
+        let mut modules = Vec::new();
+        walk(&nodes, &mut |pointer, node, _| {
+            if matches!(node, SceneNode::Module(_)) {
+                modules.push(pointer.to_owned());
+            }
+        });
+        for pointer in modules {
+            if let Some(module) = json.pointer(&pointer) {
+                let at = At {
+                    schema: self.root,
+                    pointer,
+                    label: String::new(),
+                    read: false,
+                };
+                self.row(at, module, None, true);
+            }
+        }
+    }
+
+    /// Has what each step of `script` holds stand under the first event that leads to it.
+    fn under_events(&mut self, script: &ScriptDef) {
+        let events = first_events(script);
+        let nodes = engine::field!(ScriptDef, nodes);
+        let under = |pointer: &str| {
+            let step = pointer.strip_prefix(nodes)?;
+            let name = step.strip_prefix('/')?.split('/').next()?;
+            let event = events.get(name)?;
+            Some(format!("When {}", event.replace('_', " ")))
+        };
+        for text in &mut self.texts {
+            text.under = under(&text.pointer).or(text.under.take());
+        }
+        for row in &mut self.rows {
+            row.under = under(&row.pointer).or(row.under.take());
+        }
+    }
+
+    /// The field `name` of what is at `pointer`.
+    fn within(&self, schema: &'a Value, pointer: &str, name: &str, read: bool) -> At<'a> {
+        At {
+            schema,
+            pointer: format!("{pointer}/{}", escape(name)),
+            label: schema::title(name),
+            read: read || self.is_read(schema),
+        }
+    }
+
+    fn is_read(&self, schema: &Value) -> bool {
+        SchemaMark::Words.is_on(schema)
+            || SchemaMark::Words.is_on(schema::non_null(self.root, schema))
+    }
+
+    /// Reads `value` as a row of its own, or as the rows it lists. A row `does` what the kind of
+    /// its value says where it is an entry of a list.
+    fn row(&mut self, at: At<'a>, value: &Value, under: Option<&str>, does: bool) {
+        if self.is_list(at.schema, value) {
+            self.list(at, value, under);
+            return;
+        }
+        let mut row = Row {
+            held: HeldRow {
+                pointer: at.pointer.clone(),
+                verb: at.label.clone(),
+                under: under.map(str::to_owned),
+                holds: Vec::new(),
+                alike: 1,
+            },
+            does,
+        };
+        self.value(at, value, &mut row);
+        self.close(row);
+    }
+
+    fn close(&mut self, row: Row) {
+        let names = |held: &Held| !matches!(held, Held::Number(_));
+        if row.held.holds.iter().any(names) {
+            self.rows.push(row.held);
+        }
+    }
+
+    fn is_list(&self, schema: &Value, value: &Value) -> bool {
+        match value {
+            Value::Array(_) => true,
+            Value::Object(_) => {
+                let inner = schema::non_null(self.root, schema);
+                matches!(schema::kind(self.root, inner), SchemaKind::Map(_))
+            }
+            _ => false,
+        }
+    }
+
+    fn list(&mut self, at: At<'a>, value: &Value, under: Option<&str>) {
+        let inner = schema::non_null(self.root, at.schema);
+        let one = words::singular(&at.label);
+        match (value, schema::kind(self.root, inner)) {
+            (Value::Array(items), kind) => {
+                let of_each = match kind {
+                    SchemaKind::Array(items) => schema::resolve(self.root, items),
+                    _ => &Value::Null,
+                };
+                if schema::marker(of_each) == Some(SchemaMark::Span) {
+                    self.line(&at, value, under);
+                }
+                for (index, item) in items.iter().enumerate() {
+                    let entry = At {
+                        schema: of_each,
+                        pointer: format!("{}/{index}", at.pointer),
+                        label: one.clone(),
+                        read: at.read || self.is_read(of_each),
+                    };
+                    let says =
+                        schema::marker(of_each) == Some(SchemaMark::Span) && item.is_string();
+                    if !says {
+                        self.row(entry, item, under, true);
+                    }
+                }
+            }
+            (Value::Object(entries), SchemaKind::Map(values)) => {
+                for (key, item) in entries {
+                    let entry = At {
+                        label: one.clone(),
+                        ..self.within(values, &at.pointer, key, at.read)
+                    };
+                    self.entry(entry, key, item, under);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn entry(&mut self, at: At<'a>, key: &str, value: &Value, under: Option<&str>) {
+        let named = self.named_at(&at.pointer, true);
+        let tagged = tag_of(schema::settle(self.root, at.schema, value), value).is_some();
+        let mut row = Row {
+            held: HeldRow {
+                pointer: at.pointer.clone(),
+                verb: at.label.clone(),
+                under: under.map(str::to_owned),
+                holds: named,
+                alike: 1,
+            },
+            does: true,
+        };
+        if row.held.holds.is_empty() && !tagged {
+            row.held.holds.push(Held::named(&schema::title(key)));
+        }
+        if self.is_list(at.schema, value) {
+            let label = schema::title(key);
+            self.close(row);
+            self.list(At { label, ..at }, value, under);
+            return;
+        }
+        // A text is told by the entry it is, as a message of a catalog.
+        let at = match value {
+            Value::String(_) => At {
+                label: schema::title(key),
+                ..at
+            },
+            _ => at,
+        };
+        self.value(at, value, &mut row);
+        self.close(row);
+    }
+
+    fn value(&mut self, at: At<'a>, value: &Value, row: &mut Row) {
+        match value {
+            Value::Null | Value::Bool(_) => {}
+            Value::Number(number) => {
+                let field = schema::non_null(self.root, at.schema);
+                let number = number.as_f64().unwrap_or_default();
+                let told = schema::number_shorthand(self.root, at.schema, number).or_else(|| {
+                    let unit = SchemaMark::Unit.text_on(field)?;
+                    Some(format!("{number} {unit}"))
+                });
+                row.held.holds.extend(told.map(Held::Number));
+            }
+            Value::String(text) => self.text(at, text, row),
+            Value::Array(_) => self.list(at, value, Some(&row.held.verb)),
+            Value::Object(_) if self.is_list(at.schema, value) => {
+                self.list(at, value, Some(&row.held.verb));
+            }
+            Value::Object(fields) => {
+                let settled = self.settled(at.schema, value);
+                let flattened = schema::flattened_variants(self.root, settled);
+                let taken = schema::variant_of(&flattened, value).map(|taken| taken.tag.clone());
+                let variant = flattened
+                    .into_iter()
+                    .find(|variant| Some(&variant.tag) == taken.as_ref());
+                let tag = variant
+                    .as_ref()
+                    .map(|variant| (variant.field.clone(), variant.tag.clone()))
+                    .or_else(|| tag_of(settled, value))
+                    .or_else(|| Some((TAG.to_owned(), TypeTag::of_json(value)?)));
+                if let Some((_, tag)) = &tag {
+                    if row.does && row.held.pointer == at.pointer {
+                        row.held.verb = schema::title(tag);
+                    } else if fields.len() == 1 {
+                        // What it holds says more of a value than its kind, where it holds any.
+                        row.held.holds.push(Held::named(&schema::title(tag)));
+                    }
+                }
+                for (name, child) in fields {
+                    if tag.as_ref().is_some_and(|(field, _)| field == name) {
+                        continue;
+                    }
+                    let own = schema::property(settled, name);
+                    let field = match &variant {
+                        Some(variant) if own.is_null() => schema::property(variant.schema, name),
+                        _ => own,
+                    };
+                    let child_at = self.within(field, &at.pointer, name, at.read);
+                    self.value(child_at, child, row);
+                }
+            }
+        }
+    }
+
+    fn text(&mut self, at: At<'a>, text: &str, row: &mut Row) {
+        let named = self.named_at(&at.pointer, false);
+        if !named.is_empty() {
+            row.held.holds.extend(named);
+            return;
+        }
+        if at.read {
+            let under = row.held.under.clone();
+            self.words(&at, text.to_owned(), under);
+            return;
+        }
+        let schema = schema::non_null(self.root, at.schema);
+        let unnamed = [
+            SchemaMark::Arrow,
+            SchemaMark::Asset,
+            SchemaMark::Color,
+            SchemaMark::Identity,
+        ];
+        if text.is_empty() || schema::marker(schema).is_some_and(|mark| unnamed.contains(&mark)) {
+            return;
+        }
+        row.held.holds.push(Held::named(&schema::title(text)));
+    }
+
+    /// A line of styled words, read as the one text it is.
+    fn line(&mut self, at: &At, value: &Value, under: Option<&str>) {
+        if let Ok(line) = self.reader.from_json::<Vec<ScriptSpan>>(value) {
+            self.words(at, spans::plain(&line), under.map(str::to_owned));
+        }
+    }
+
+    fn words(&mut self, at: &At, text: String, under: Option<String>) {
+        if !text.trim().is_empty() {
+            self.texts.push(HeldText {
+                pointer: at.pointer.clone(),
+                field: at.label.clone(),
+                under,
+                folded: folded(&text),
+                text,
+            });
+        }
+    }
+
+    fn named_at(&self, pointer: &str, key: bool) -> Vec<Held> {
+        let named = self.references.get(&(pointer, key));
+        named
+            .into_iter()
+            .flatten()
+            .map(|reference| match reference.kind {
+                LeafKind::Row(_) => Held::Thing(reference.value.clone()),
+                LeafKind::Asset => Held::Media(reference.value.clone()),
+            })
+            .collect()
+    }
+
+    /// The schema of `value` among those `schema` leaves open: a file states only what differs
+    /// from what it is laid over, so an object may lack what its own schema needs.
+    fn settled(&self, schema: &'a Value, value: &Value) -> &'a Value {
+        let settled = schema::settle(self.root, schema, value);
+        match schema::kind(self.root, settled) {
+            SchemaKind::Choice(alternatives) => alternatives
+                .into_iter()
+                .find(|alternative| {
+                    let kind = schema::kind(self.root, alternative);
+                    matches!(kind, SchemaKind::Object | SchemaKind::Map(_))
+                })
+                .map_or(settled, |alternative| {
+                    schema::resolve(self.root, alternative)
+                }),
+            _ => settled,
+        }
+    }
+}
+
+impl Held {
+    fn named(name: &str) -> Held {
+        Held::Named {
+            name: name.to_owned(),
+            folded: folded(name),
+        }
+    }
+}
+
+/// The field that says what kind a value is where its schema leaves it open.
+const TAG: &str = "type";
+
+/// The field that says what kind `value` is of those `schema` describes, and the kind.
+fn tag_of(schema: &Value, value: &Value) -> Option<(String, String)> {
+    let (field, tag) = schema::tag_of(schema)?;
+    value.get(&field).is_some().then_some((field, tag))
+}
+
+/// The event that leads to each step of `script` first, by the step's name.
+fn first_events(script: &ScriptDef) -> HashMap<&str, &'static str> {
+    let mut events: HashMap<&str, &'static str> = HashMap::new();
+    let mut ahead: VecDeque<(&str, &'static str)> = script
+        .nodes
+        .iter()
+        .filter_map(|(name, node)| Some((name.as_str(), event_name(node)?)))
+        .collect();
+    while let Some((name, event)) = ahead.pop_front() {
+        if events.contains_key(name) {
+            continue;
+        }
+        events.insert(name, event);
+        let exits = script.nodes.get(name).map(Node::exits);
+        let next = exits.into_iter().flatten().filter_map(|(_, to)| to.to());
+        ahead.extend(next.map(|next| (next, event)));
+    }
+    events
+}

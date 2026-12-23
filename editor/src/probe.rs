@@ -16,15 +16,16 @@ use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion,
-    EditorHotbarSlot, EditorKeyboard, EditorLine, EditorLineButton, EditorMenu, EditorMenuRow,
-    EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSectionShown,
-    EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark, EditorTab,
-    EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
-    ProbeInterfacePlugin, ReadsUi,
+    EditorHotbarSlot, EditorKeyboard, EditorLine, EditorLineButton, EditorMarkedPlace, EditorMenu,
+    EditorMenuRow, EditorPlace, EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer,
+    EditorSearchGroup, EditorSectionShown, EditorShelf, EditorSnapshot, EditorStage,
+    EditorStageGlance, EditorStageMark, EditorTab, EditorTree, EditorTreeRow, EditorTrees,
+    FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
+use crate::landing::PagePlace;
 use crate::{lists, shell, shown};
 
 /// Marks an editor a probe watches: whether the probe asked this frame for what only a probe reads
@@ -281,18 +282,37 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         menu,
         search: shown.search.map(|search| EditorSearch {
             text: search.text,
+            groups: search
+                .groups
+                .into_iter()
+                .map(|group| EditorSearchGroup {
+                    name: group.title.to_owned(),
+                    count: group.count,
+                })
+                .collect(),
             answers: search
                 .answers
                 .into_iter()
                 .map(|answer| EditorSearchAnswer {
                     group: answer.group.to_owned(),
                     name: answer.name,
+                    said: answer.said,
                     detail: answer.detail,
+                    kind: answer.kind.map(str::to_owned),
+                    place: answer.place.as_ref().map(editor_place),
                     lit: answer.lit,
                     rect: at(answer.rect),
                 })
                 .collect(),
         }),
+        marked: editor
+            .form
+            .landing
+            .marked()
+            .map(|(place, rect)| EditorMarkedPlace {
+                place: editor_place(place),
+                rect: rect.map(at),
+            }),
         keyboard,
         stage: shown.stage.map(|stage| editor_stage(ctx, stage)),
         catalogue: shown
@@ -460,4 +480,11 @@ fn trees(ctx: &egui::Context) -> EditorTrees {
 
 fn to_json(answer: &impl serde::Serialize) -> String {
     serde_json::to_string(answer).expect("a serializable answer")
+}
+
+fn editor_place(place: &PagePlace) -> EditorPlace {
+    EditorPlace {
+        file: place.file.clone(),
+        pointer: place.pointer.clone(),
+    }
 }

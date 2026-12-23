@@ -49,6 +49,7 @@ pub struct ObjectDef {
     #[schemars(transform = SchemaMark::Name.with(true))]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: Option<String>,
     /// Whether its title hangs over it on a plate, as a resource's name does.
     #[schemars(extend("default" = false))]

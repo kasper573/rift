@@ -6,7 +6,9 @@ use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 use ui::{card, sheet};
 
-use crate::core::content::{Content, ContentFile, ContentId, Fixture, ImageRef, RowCheck, serial};
+use crate::core::content::{
+    Content, ContentFile, ContentId, Fixture, ImageRef, RowCheck, SchemaMark, serial,
+};
 use crate::core::math::{ColorGradient, Rgb};
 use crate::core::units::{Degrees, Seconds};
 
@@ -30,6 +32,7 @@ pub struct CardStyleDef {
     pub icon: Option<ImageRef>,
     /// The word the looks write. Needed only by a look that writes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: Option<String>,
     #[schemars(extend("default" = CardBorder::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]

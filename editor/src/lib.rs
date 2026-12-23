@@ -11,6 +11,7 @@ pub mod icons;
 pub mod import;
 mod inbox;
 pub mod keymap;
+pub mod landing;
 pub mod levels;
 pub mod lists;
 pub mod make;

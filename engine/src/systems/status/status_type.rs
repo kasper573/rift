@@ -1,7 +1,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, RowCheck};
+use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, RowCheck, SchemaMark};
 
 pub type StatusTypeId = ContentId<StatusTypeDef>;
 
@@ -10,10 +10,12 @@ pub type StatusTypeId = ContentId<StatusTypeDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusTypeDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub icon: ImageRef,
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub description: String,
 }
 

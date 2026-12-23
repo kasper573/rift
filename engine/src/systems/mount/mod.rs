@@ -21,7 +21,7 @@ use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
 
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    RowCheck,
+    RowCheck, SchemaMark,
 };
 use crate::core::math::Pos;
 use crate::core::script::{OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts};
@@ -79,6 +79,7 @@ pub type MountId = ContentId<MountDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MountDef {
+    #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub look: ModelId,
     pub travels: Travels,

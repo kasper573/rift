@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
     Content, ContentFile, ContentFolder, Fixture, FolderReader, LoadStep, Loading, RowCheck,
-    content_path,
+    SchemaMark, content_path,
 };
 use crate::core::text::{LineText, SpanText};
 use crate::systems::input::map::InputAction;
@@ -272,7 +272,9 @@ impl JsonSchema for Phrase {
     }
 
     fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
-        schemars::json_schema!({ "type": "string", "minLength": 1 })
+        let mut schema = schemars::json_schema!({ "type": "string", "minLength": 1 });
+        SchemaMark::Words.set(&mut schema, true);
+        schema
     }
 }
 

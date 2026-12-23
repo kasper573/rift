@@ -76,6 +76,8 @@ pub struct EditorSnapshot {
     pub menu: Option<EditorMenu>,
     /// What answers the search box, while its answers show.
     pub search: Option<EditorSearch>,
+    /// The place the page in front was opened at, until the designer goes on from it.
+    pub marked: Option<EditorMarkedPlace>,
     /// What has the keyboard.
     pub keyboard: EditorKeyboard,
     /// The stage of the area or blueprint view in front, when one shows.
@@ -243,8 +245,34 @@ pub struct EditorMenuRow {
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorSearch {
     pub text: String,
+    /// Every heading answers stand under, in their order.
+    pub groups: Vec<EditorSearchGroup>,
     /// The answers in sight, in reading order.
     pub answers: Vec<EditorSearchAnswer>,
+}
+
+/// A place in a file of the game folder, by a JSON pointer: empty for the file as a whole.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq)]
+pub struct EditorPlace {
+    pub file: String,
+    pub pointer: String,
+}
+
+/// What the page in front marks: the place it was opened at.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorMarkedPlace {
+    pub place: EditorPlace,
+    /// Where the window shows the mark: nowhere for a place the page selects instead, such as a
+    /// step of a script or a thing in the world.
+    #[schemars(with = "Option<RectSchema>")]
+    pub rect: Option<Rect<WindowPx>>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSearchGroup {
+    pub name: String,
+    /// How many answers there are of the sort, shown or not.
+    pub count: usize,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -252,8 +280,15 @@ pub struct EditorSearchAnswer {
     /// The heading it stands under.
     pub group: String,
     pub name: String,
-    /// What tells it from others of its name.
+    /// What it answers with, where that isn't its name: a text a player reads, or a row of a list
+    /// in words.
+    pub said: Option<String>,
+    /// What it is and where it stands.
     pub detail: String,
+    /// The kind of thing it is or is in, by the word for one.
+    pub kind: Option<String>,
+    /// Where confirming it leads: nowhere for a command.
+    pub place: Option<EditorPlace>,
     /// Whether confirming opens it.
     pub lit: bool,
     #[schemars(with = "RectSchema")]
