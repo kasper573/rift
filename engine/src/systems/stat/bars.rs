@@ -135,6 +135,7 @@ impl VitalBarColors {
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct ShieldBand {
+    /// Where the colour stands, from 0 at the top edge to 1 at the bottom.
     #[schemars(extend("minimum" = 0.0, "maximum" = 1.0))]
     pub at: f32,
     pub color: Rgb,

@@ -1,0 +1,273 @@
+//! The modules of a thing on its page: what it does, each on a card that folds to a sentence.
+
+use engine::core::content::serial::TypeTag;
+use engine::core::content::{ContentFile, MODULES, ModuleRule};
+use engine::core::script::{ListedScriptModule, RunnerKind, ScriptModule};
+use engine::systems::quest::{ObjectiveKind, QuestDef};
+use engine::systems::registry;
+use serde_json::Value;
+use ui::egui::{self, Rect, Ui};
+use ui::field::{self, FieldAct, FieldState, beside_of};
+use ui::fold::FoldCard;
+use ui::glyph::Mark;
+use ui::{controls, form, menu, panel, sheet};
+
+use super::rows::fieldless_note;
+use super::scripts::{self, script_module_body, script_summary, summary_of};
+use super::{modules_pointer, runnable_script};
+use crate::forms::{self, AddedKind, FormAction, FormChange, FormCx, PageHeading};
+use crate::schema;
+
+pub(super) enum ModuleOp {
+    Copy(usize),
+    Paste,
+}
+
+pub(super) fn show(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (table, key): (&str, &str),
+    modules: &mut Result<Vec<Value>, String>,
+    ops: &mut Vec<ModuleOp>,
+    selected: Option<usize>,
+) -> FormChange {
+    let modules = match modules {
+        Ok(modules) => modules,
+        Err(error) => {
+            sheet::section(ui, HEADING);
+            form::hint(ui, &format!("Shows once the rest reads: {error}"));
+            return FormChange::default();
+        }
+    };
+    let variants = cx.shapes.module_variants(table);
+    let mut changed = FormChange::default();
+    let pointer = modules_pointer();
+    let stands = forms::standing_of(cx, MODULES, &Value::from(modules.clone()), &pointer);
+    let top = ui.cursor().min;
+    let head = sheet::section_with(ui, HEADING, |ui| {
+        if controls::button(ui, "Paste")
+            .on_hover_text("Paste copied modules")
+            .clicked()
+        {
+            ops.push(ModuleOp::Paste);
+        }
+        if let Some(stands) = &stands {
+            let width = ui.available_width().min(STANDS);
+            return beside_of(ui, HEADING, stands.state(), cx.room, width).act;
+        }
+        None
+    });
+    if head == Some(FieldAct::BackToInherited) {
+        cx.actions.push(FormAction::BackToInherited {
+            pointer: pointer.clone(),
+        });
+    }
+    let size = egui::vec2(200.0, controls::CONTROL_HEIGHT);
+    cx.state.headings.push(PageHeading {
+        title: HEADING.to_owned(),
+        rect: Rect::from_min_size(top, size),
+    });
+    let mut edit = None;
+    let mut objectives = 0;
+    let count = modules.len();
+    let list = ui.id().with("modules");
+    let mut drawn = Vec::new();
+    for (index, module) in modules.iter_mut().enumerate() {
+        let path = format!("{pointer}/{index}");
+        let single = registry().module_rule(table, module) == Some(ModuleRule::AtMostOne);
+        let tag = TypeTag::of_json(module).unwrap_or_default();
+        let is_script = tag == ScriptModule::TAG;
+        let is_objective = table == QuestDef::TABLE && ObjectiveKind::of(&tag).is_some();
+        objectives += usize::from(is_objective);
+        let folds = format!("{key}{path}");
+        let open = match (
+            cx.state.folded.contains(&folds),
+            cx.state.unfolded.contains(&folds),
+        ) {
+            (true, _) => false,
+            (false, true) => true,
+            (false, false) => !is_script || selected == Some(index),
+        };
+        let shown = panel::in_view(ui, ui.id().with(&folds), |ui| {
+            let sentence = match () {
+                () if is_script => cx
+                    .project
+                    .reader()
+                    .from_json::<ListedScriptModule>(module)
+                    .map_or_else(
+                        |error| error,
+                        |ListedScriptModule::Script(typed)| script_summary(cx.project, &typed),
+                    ),
+                () if is_objective => format!("objective {objectives}"),
+                () => summary_of(cx, module),
+            };
+            let variant = schema::variant_of(&variants, module);
+            let about = variant.and_then(|variant| schema::description(variant.schema));
+            FoldCard {
+                id: list.with(index),
+                title: &schema::title(&tag),
+                about,
+                sentence: &sentence,
+                state: FieldState::Set { off: false },
+                said: is_objective.then_some(sentence.as_str()).filter(|_| open),
+                open,
+                marked: selected == Some(index),
+                room: cx.room,
+            }
+            .show(
+                ui,
+                |ui| {
+                    if controls::remove(ui, &format!("Remove {}", schema::title(&tag))).clicked() {
+                        edit = Some(ModuleEdit::Remove(index));
+                    }
+                    let more = controls::tool(ui, Mark::More, "What can be done to it", true);
+                    egui::Popup::menu(&more).show(|ui| {
+                        if menu::entry(ui, "Copy").clicked() {
+                            ops.push(ModuleOp::Copy(index));
+                            ui.close();
+                        }
+                        let twice = menu::entry_if(ui, !single, "Duplicate");
+                        if twice
+                            .on_disabled_hover_text("A thing has at most one of these")
+                            .clicked()
+                        {
+                            edit = Some(ModuleEdit::Duplicate(index));
+                            ui.close();
+                        }
+                        ui.separator();
+                        if let Some((from, to)) = menu::move_entries(ui, index, count) {
+                            edit = Some(ModuleEdit::Swap(from, to));
+                        }
+                    });
+                    if count > 1 {
+                        controls::drag_handle(ui, list, index);
+                    }
+                },
+                |ui| changed |= card_body(ui, cx, table, &variants, module, &path),
+            )
+        });
+        ui.add_space(2.0);
+        let Some(shown) = shown else {
+            continue;
+        };
+        cx.drawn(ui, &path, shown.rect);
+        drawn.push((index, shown.rect));
+        if shown.turned {
+            if open {
+                cx.state.unfolded.remove(&folds);
+                cx.state.folded.insert(folds);
+            } else {
+                cx.state.folded.remove(&folds);
+                cx.state.unfolded.insert(folds);
+            }
+        }
+    }
+    cx.drawn(ui, &pointer, Rect::from_min_max(top, ui.min_rect().max));
+    if let Some((from, to)) = controls::dropped_row(ui, list, &drawn) {
+        edit = Some(ModuleEdit::Move(from, to));
+    }
+    if let Some(edit) = edit {
+        match edit {
+            ModuleEdit::Remove(index) => {
+                modules.remove(index);
+            }
+            ModuleEdit::Duplicate(index) => modules.insert(index + 1, modules[index].clone()),
+            ModuleEdit::Swap(a, b) => modules.swap(a, b),
+            ModuleEdit::Move(from, to) => {
+                let moved = modules.remove(from);
+                modules.insert(to, moved);
+            }
+        }
+        changed = FormChange::at(&pointer);
+    }
+    changed
+}
+
+const HEADING: &str = "What it does";
+const STANDS: f32 = 170.0;
+
+enum ModuleEdit {
+    Remove(usize),
+    Duplicate(usize),
+    Swap(usize, usize),
+    Move(usize, usize),
+}
+
+/// The kinds of module a thing of `table` that has `held` can take.
+pub(super) fn kinds(cx: &FormCx, table: &str, held: &[Value]) -> Vec<AddedKind> {
+    let variants = cx.shapes.module_variants(table);
+    let kinds = variants.iter().map(|variant| {
+        let template = schema::variant_template(cx.root, variant, cx.nearby());
+        let there = !registry().takes_module(table, held, &template);
+        AddedKind {
+            title: schema::title(&variant.tag),
+            about: schema::description(variant.schema)
+                .unwrap_or_default()
+                .to_owned(),
+            blocked: there.then_some("It has one already, and can have only one"),
+        }
+    });
+    kinds.collect()
+}
+
+/// Adds to `held` the kind of module at `index` among [`kinds`]. A script module names the nearest
+/// script run by things of `table`, and where there is none, one is made for it.
+pub(super) fn add(cx: &mut FormCx, table: &str, held: &mut Vec<Value>, index: usize) -> FormChange {
+    let Some(module) = fresh(cx, table, index) else {
+        cx.actions.push(FormAction::NewScriptModule);
+        return FormChange::default();
+    };
+    held.push(module);
+    FormChange::at(&modules_pointer())
+}
+
+/// The kind of module at `index` among [`kinds`] as it is added: none for a script no thing of
+/// `table` could run yet.
+pub(super) fn fresh(cx: &FormCx, table: &str, index: usize) -> Option<Value> {
+    let variants = cx.shapes.module_variants(table);
+    let variant = variants.get(index)?;
+    let (true, Some(kind)) = (variant.tag == ScriptModule::TAG, RunnerKind::named(table)) else {
+        return Some(schema::variant_template(cx.root, variant, cx.nearby()));
+    };
+    let script = runnable_script(cx, kind)?;
+    let module = ScriptModule {
+        script,
+        values: scripts::required_values(cx, script),
+    };
+    cx.project
+        .reader()
+        .to_json(&ListedScriptModule::Script(module))
+        .ok()
+}
+
+pub(super) fn card_body(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    table: &str,
+    variants: &[schema::SchemaVariant],
+    module: &mut Value,
+    path: &str,
+) -> FormChange {
+    let mut changed = FormChange::default();
+    match schema::variant_of(variants, module) {
+        Some(variant) if variant.tag == ScriptModule::TAG => {
+            changed |= forms::as_type(
+                ui,
+                cx,
+                module,
+                path,
+                |ui, cx, ListedScriptModule::Script(typed)| {
+                    script_module_body(ui, cx, table, typed, path)
+                },
+            );
+        }
+        Some(variant) if schema::is_fieldless(variant.schema) => {
+            form::hint(ui, &fieldless_note(variant.schema));
+        }
+        Some(variant) => {
+            changed |= forms::object_without(ui, cx, variant.schema, module, path, &[]);
+        }
+        None => field::refusal(ui, "No thing of this kind has a module of this name"),
+    }
+    changed
+}

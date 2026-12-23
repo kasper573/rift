@@ -26,6 +26,7 @@ use crate::systems::screen::ClientScreen;
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct DialogueShots {
     pub shoulder: ShoulderShot,
+    /// The shot that takes in everyone in the conversation.
     pub participants: ParticipantsShot,
 }
 

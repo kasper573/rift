@@ -248,6 +248,7 @@ pub struct CameraFraming {
     pub pitch: Degrees,
     /// The least it may look down, out over the ground, and the most, toward straight down.
     pub lowest_pitch: Degrees,
+    /// The most it may look down, toward straight down.
     pub highest_pitch: Degrees,
     /// How far one press of a turn key turns it.
     pub turn_step: Degrees,
@@ -271,8 +272,11 @@ pub struct CameraFraming {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Zooms {
+    /// How far off it stands at the nearest zoom.
     pub close: Meters,
+    /// How far off it stands when brought home.
     pub middle: Meters,
+    /// How far off it stands at the farthest zoom.
     pub wide: Meters,
 }
 

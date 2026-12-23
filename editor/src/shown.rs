@@ -10,6 +10,7 @@ use engine::core::units::Meters;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, Pos2, Rect};
 
+use crate::forms::Standing;
 use crate::landing::PagePlace;
 use crate::views::area::camera::OrbitCamera;
 
@@ -22,6 +23,7 @@ pub struct ShownPass {
     pub regions: Vec<(EditorRegion, Rect)>,
     pub sections: Vec<ShownSection>,
     pub tabs: Vec<ShownTab>,
+    pub thing: Option<ShownThing>,
     pub line: Option<ShownLine>,
     pub naming: Option<ShownNaming>,
     /// What the page in front says its thing needs.
@@ -50,6 +52,38 @@ pub struct ShownTab {
     pub file: Option<String>,
     pub front: bool,
     pub rect: Rect,
+}
+
+/// The page of a thing, for a probe.
+#[derive(Clone, Default)]
+pub struct ShownThing {
+    pub path: String,
+    pub kind: String,
+    pub name: String,
+    pub based_on: Option<ShownBasedOn>,
+    pub bases: Vec<String>,
+    pub inherits: Option<String>,
+    pub add: Option<Rect>,
+    pub legend: Vec<(String, bool, Rect)>,
+    pub fields: Vec<ShownField>,
+}
+
+#[derive(Clone)]
+pub struct ShownBasedOn {
+    pub path: Option<String>,
+    pub text: String,
+    pub rect: Rect,
+    pub off: Option<Rect>,
+}
+
+#[derive(Clone)]
+pub struct ShownField {
+    pub pointer: String,
+    pub label: String,
+    pub rect: Rect,
+    pub stands: Standing,
+    pub refused: Option<String>,
+    pub mark: Option<Rect>,
 }
 
 /// The message on the line, its buttons ending with the cross that closes it.
@@ -250,6 +284,17 @@ pub fn sections(ctx: &Context, sections: Vec<ShownSection>) {
 
 pub fn tabs(ctx: &Context, tabs: Vec<ShownTab>) {
     with_pass(ctx, |pass| pass.tabs = tabs);
+}
+
+/// Tells the pass of the page of a thing it draws, where a probe asked for it.
+pub fn thing(ctx: &Context, change: impl FnOnce(&mut ShownThing)) {
+    if probed(ctx) {
+        with_pass(ctx, |pass| change(pass.thing.get_or_insert_default()));
+    }
+}
+
+pub fn field(ctx: &Context, field: ShownField) {
+    thing(ctx, |thing| thing.fields.push(field));
 }
 
 pub fn line(ctx: &Context, line: ShownLine) {

@@ -189,10 +189,12 @@ pub struct SurfaceFinish {
     /// How rough every surface is, and how much light it reflects head-on: a rough dielectric
     /// keeps a faint sheen where a face turns toward the light or away from the eye.
     pub roughness: f32,
+    /// How much light every surface reflects head-on.
     pub reflectance: f32,
     /// How smooth and how metallic a painted metal is: smooth enough that a facet turned to the
     /// light flashes and its neighbours darken, so plate reads as metal beside cloth and skin.
     pub metal_roughness: f32,
+    /// How metallic a painted metal is, from 0 to 1.
     pub metallic: f32,
 }
 

@@ -74,22 +74,27 @@ pub fn content(registry: &mut ContentRegistry) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxDef {
+    /// What the effect is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    /// What whoever plays the effect may change, such as a colour.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<VfxParam>,
+    /// The parts the effect is made of, all played together.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub layers: Vec<VfxLayer>,
     /// The point of the thing the vfx plays on, by the name its model gives one of its nodes,
     /// where layers anchored at the socket stand: the head of a torch in a hand, the wick of a
     /// candle. What the thing holds counts as part of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the thing's middle"))]
     pub socket: Option<String>,
     /// Played, with the same parameters, on each actor this vfx's area reaches when it plays on
     /// an area: the targets a cast struck in it, else everyone standing in it. It plays on each
     /// headed the area's way, so a blow lands from where it came: what a blast does to whoever
     /// it catches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing more"))]
     pub on_actors_inside: Option<VfxId>,
 }
 
@@ -97,7 +102,9 @@ pub struct VfxDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxParam {
+    /// What the setting is called.
     pub name: String,
+    /// The value used when whoever plays the effect gives none.
     pub default: ParamValue,
 }
 
@@ -113,8 +120,13 @@ pub enum VfxPart {
     Held,
     /// Its own body, not what it holds.
     Body,
-    /// Its body within `radius` of one of its model's nodes: a hand, the head.
-    Node { node: String, radius: Meters },
+    /// The part of its body round one point, such as a hand or the head.
+    Node {
+        /// The named point of the model it plays around.
+        node: String,
+        /// How far around that point the body is covered.
+        radius: Meters,
+    },
 }
 
 /// A vfx as a carrier plays it: on which part of the thing it carries, and with which of the
@@ -122,11 +134,12 @@ pub enum VfxPart {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxPlay {
+    /// The effect to play.
     pub vfx: VfxId,
     #[schemars(extend("default" = VfxPart::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub part: VfxPart,
-    /// Keyed by the row's declared parameters.
+    /// Values for the effect's parameters.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("vfx"))]
     pub fill: BTreeMap<String, ParamValue>,
@@ -138,7 +151,10 @@ pub struct VfxPlay {
 #[serde(untagged)]
 #[schemars(transform = SchemaMark::ParamFill.with(true))]
 pub enum ParamFill {
-    Param { param: String },
+    Param {
+        /// The name of the effect's own setting it takes its value from.
+        param: String,
+    },
     Color(VfxColor),
     Value(ParamValue),
 }

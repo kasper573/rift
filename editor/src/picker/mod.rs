@@ -11,6 +11,7 @@ pub use self::rows::RowSource;
 
 use std::sync::Arc;
 use ui::chip;
+use ui::controls;
 use ui::drag;
 use ui::egui;
 use ui::face;
@@ -26,6 +27,7 @@ use ui::glyph::{self, Mark};
 use crate::forms::{FormAction, FormCx};
 use crate::icons::{self, IconTone, KindIcon};
 use crate::keymap::EditorKey;
+use crate::schema;
 use crate::tabs::shown_path;
 use ui::draft::{clear_draft, draft_of, set_draft};
 use ui::input;
@@ -106,6 +108,8 @@ pub(crate) trait PickSource {
     fn accepts(&self, cx: &FormCx, dragged: &Dragged) -> Result<PickedKey, String>;
     /// The muted folder and the file a pick is shown as.
     fn shown(&self, pick: &PickedKey) -> (String, String);
+    /// What a pick is called on the chip that shows it.
+    fn named(&self, cx: &FormCx, pick: &PickedKey) -> String;
     /// The pick's name alone, as a grid labels it.
     fn short(&self, pick: &PickedKey) -> String;
     /// What stands for a pick that has no picture.
@@ -285,7 +289,7 @@ fn opened(
             cx.actions.push(action);
         }
         let response = match opener {
-            Opener::Chip => chip(ui, cx, source, pick),
+            Opener::Chip => chip(ui, cx, source, pick, path),
             Opener::Plus => {
                 let says = source.invites();
                 glyph::button(ui, Mark::Plus, 22.0, theme::MUTED, &says).on_hover_text(says)
@@ -347,54 +351,51 @@ fn opened(
     changed
 }
 
-/// The narrowest a pick's folder is shown, cut short; any narrower and only its name shows.
-fn chip(ui: &mut Ui, cx: &mut FormCx, source: &dyn PickSource, pick: &PickedKey) -> egui::Response {
-    let empty = pick.is_empty();
-    input::frame()
-        .show(ui, |ui| {
-            let row = egui::vec2(ui.available_width(), input::ROW_HEIGHT);
-            ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
-                ui.label(Mark::CaretDown.text(11.0).color(theme::MUTED));
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    if empty {
-                        ui.label(theme::muted(source.invites()));
-                        return;
-                    }
+/// The chip a pick is shown on: its picture and what it is called, or what holding nothing means.
+fn chip(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    source: &dyn PickSource,
+    pick: &PickedKey,
+    path: &str,
+) -> egui::Response {
+    let name = if pick.is_empty() {
+        cx.said_while_empty().unwrap_or_else(|| source.invites())
+    } else {
+        source.named(cx, pick)
+    };
+    let framed = input::frame().show(ui, |ui| {
+        let row = egui::vec2(ui.available_width(), input::ROW_HEIGHT);
+        ui.allocate_ui_with_layout(row, Layout::right_to_left(Align::Center), |ui| {
+            ui.label(Mark::CaretDown.text(11.0).color(theme::MUTED));
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                let words = if pick.is_empty() {
+                    theme::muted(&name)
+                } else {
                     let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
                     let mut unlimited = u32::MAX;
                     face(ui, cx, source, pick, rect, &mut unlimited);
-                    let (prefix, text) = source.shown(pick);
-                    let name = egui::WidgetText::from(
-                        face::mono(text.clone()).size(13.0).color(theme::CODE),
-                    )
-                    .into_galley(
-                        ui,
-                        Some(egui::TextWrapMode::Truncate),
-                        ui.available_width(),
-                        egui::TextStyle::Monospace,
-                    );
-                    let room = ui.available_width() - name.size().x - ui.spacing().item_spacing.x;
-                    if !prefix.is_empty() {
-                        let folder = egui::WidgetText::from(
-                            theme::muted(prefix.clone()).monospace().size(13.0),
-                        )
-                        .into_galley(
-                            ui,
-                            Some(egui::TextWrapMode::Truncate),
-                            room.max(0.0),
-                            egui::TextStyle::Monospace,
-                        );
-                        if !folder.elided {
-                            ui.add(egui::Label::new(folder));
-                        }
-                    }
-                    ui.add(egui::Label::new(name))
-                        .on_hover_text(format!("{prefix}{text}"));
-                });
+                    face::body(&name)
+                };
+                ui.add(egui::Label::new(words).truncate().selectable(false));
             });
-        })
-        .response
-        .interact(Sense::click())
+        });
+    });
+    let response = framed.response.interact(Sense::click());
+    let field = path.rsplit('/').next().unwrap_or(path);
+    response.widget_info(|| {
+        let said = format!("{}: {name}", schema::title(field));
+        egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), said)
+    });
+    if response.has_focus() {
+        controls::focus_ring(ui.painter(), response.rect, controls::RADIUS);
+    }
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if pick.is_empty() {
+        return response;
+    }
+    let (folder, file) = source.shown(pick);
+    response.on_hover_text(format!("{folder}{file}"))
 }
 
 fn popover(

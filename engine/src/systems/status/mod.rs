@@ -76,9 +76,11 @@ pub fn check_vfx(loading: &mut Loading) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusEffectDef {
+    /// The status's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The picture that stands for it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
     #[schemars(transform = SchemaMark::Essential.with(true))]
@@ -87,19 +89,26 @@ pub struct StatusEffectDef {
     /// can single out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<StatusTypeId>,
+    /// What players read about it.
+    #[schemars(transform = SchemaMark::Blank.with("no description"))]
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub description: String,
+    /// What is seen as the status comes, stays and goes.
     #[schemars(extend("default" = Phased::<VfxPlay>::default()))]
     #[serde(default, skip_serializing_if = "Phased::is_empty")]
     pub vfx: Phased<VfxPlay>,
+    /// Sounds as the status comes, stays and goes.
     #[schemars(extend("default" = Phased::<SfxId>::default()))]
     #[serde(default, skip_serializing_if = "Phased::is_empty")]
     pub sfx: Phased<SfxId>,
-    /// The colour its name pops in over whoever gains it. With none, it doesn't pop.
+    /// The colour its name pops in over whoever gains it.
+    #[schemars(transform = SchemaMark::Blank.with("no pop-up"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub pop_color: Option<Rgb>,
+    /// What the status does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<StatusModule>,
 }
@@ -131,10 +140,16 @@ pub enum StatusCategory {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Phased<T> {
+    /// Shown or heard as it takes hold.
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_activate: Option<T>,
+    /// Shown or heard for as long as it lasts.
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub during: Option<T>,
+    /// Shown or heard as it ends.
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     #[serde(skip_serializing_if = "Option::is_none")]
     pub on_expire: Option<T>,
 }
@@ -187,10 +202,15 @@ pub struct StatusFilter {
 /// all three, as a binary format cannot tell an omitted field from a missing one.
 #[derive(JsonSchema, Serialize, Deserialize)]
 struct StatusFilterRow {
+    /// Only this status.
+    #[schemars(transform = SchemaMark::Blank.with("any status"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     effect: Option<StatusEffectId>,
+    /// Only statuses of any of these types.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     types: Vec<StatusTypeId>,
+    /// Only statuses of this category.
+    #[schemars(transform = SchemaMark::Blank.with("buffs and debuffs"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     category: Option<StatusCategory>,
 }

@@ -180,13 +180,16 @@ name_type!(
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkeletonTint {
+    /// What masks, models and looks call the tint.
     pub name: TintName,
     /// What a player calls it, where a look may paint it.
+    #[schemars(transform = SchemaMark::Blank.with("no name"))]
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: String,
     pub colour: Rgb,
+    /// Whether it colours a metal surface.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub metal: bool,
@@ -199,6 +202,7 @@ pub struct SkeletonTint {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Swatch {
+    /// What players call the colour.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: String,
     pub colour: Rgb,
@@ -238,6 +242,7 @@ impl Colours {
 #[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkeletonDef {
+    /// The skeleton's name.
     pub name: String,
     pub rig: Rig,
     /// Rigs other than ours whose clips play on ours, each through pairs of its joints and ours.
@@ -246,17 +251,20 @@ pub struct SkeletonDef {
     /// The only places an item hangs; the first is the main hand, the second the off hand.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hands: Vec<Hand>,
+    /// Named parts of the body, each the joints under the ones listed, that a clip can be kept to.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub groups: BTreeMap<GroupName, Vec<JointName>>,
     /// The body types its models are cut for; the first is the one every other plays the clips of
     /// where its own sets name none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub builds: Vec<BuildName>,
+    /// The places on the body that model parts cover.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<BodyRegion>,
     /// The regions a portrait of a body shows, such as its head and its hair: the portrait is
     /// of the parts that cover any of them. A skeleton that names none has no portraits.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub portrait: Vec<BodyRegion>,
     /// The places items are worn besides the hands, in the order their parts are laid over the
     /// body.
@@ -280,18 +288,23 @@ pub struct SkeletonDef {
     /// What each build but the first plays over the first's, by the build.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub build_sets: BTreeMap<BuildName, BuildSets>,
+    /// Marked moments on clips: footsteps, hits and sounds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub cues: Vec<ClipCues>,
     /// How fast each clip a set plays to walk or run carries a body over the ground at scale
     /// 1: the speed its planted feet slide back under it, or for a clip whose feet a layer plants, or
     /// that has none, the speed it looks right at. A body plays the gait whose clip covers nearest its
     /// speed, as fast as covers it exactly.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub paces: Vec<ClipPace>,
+    /// Movement added on top of the clips.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub layers: Vec<Layer>,
     pub easing: BodyEasing,
     pub loop_start: LoopStart,
+    /// Extra traits of bodies on this skeleton.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<SkeletonModule>,
     /// What a look made on the skeleton may change, in the order the model editor lists it. With
@@ -355,6 +368,7 @@ pub enum LoopStart {
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Rig {
+    /// The model files the joints are read from.
     pub files: Vec<ModelRef>,
     /// The joint each top but the body's hangs on, by the top: it stands where that joint stands,
     /// turned as its files rest it, and moves with it.
@@ -367,7 +381,9 @@ pub struct Rig {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SourceRig {
+    /// The source rig's name.
     pub name: String,
+    /// Every joint of the source rig.
     pub joints: Vec<JointName>,
     /// The joint of ours each of his moves, by his joint.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -391,8 +407,17 @@ impl SourceRig {
 )]
 #[serde(untagged)]
 pub enum Clip {
+    /// A file holding one animation.
+    #[schemars(title = "A file")]
     File(ModelRef),
-    Take { file: ModelRef, take: TakeName },
+    /// One animation of a file holding several.
+    #[schemars(title = "One of a file's")]
+    Take {
+        /// The file that holds the animation.
+        file: ModelRef,
+        /// Which of the animations in the file it is.
+        take: TakeName,
+    },
 }
 
 impl Clip {
@@ -435,6 +460,7 @@ impl std::fmt::Display for Clip {
 #[serde(deny_unknown_fields)]
 pub struct ClipCues {
     pub clip: Clip,
+    /// The moments marked on the clip.
     pub cues: Vec<Cue>,
 }
 
@@ -443,6 +469,7 @@ pub struct ClipCues {
 #[serde(deny_unknown_fields)]
 pub struct ClipPace {
     pub clip: Clip,
+    /// The ground speed the clip looks right at.
     pub pace: MetersPerSec,
 }
 
@@ -452,6 +479,7 @@ pub struct ClipPace {
 pub struct BuildSets {
     #[serde(default)]
     pub base: ClipSet,
+    /// What this build plays differently in particular stances.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stances: Vec<StanceSet>,
 }
@@ -466,11 +494,14 @@ pub struct BuildSets {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Hand {
+    /// The hand's name.
     pub name: String,
-    /// What the player calls the hand, as the equipment panel heads it; its `name` when unset.
+    /// What players call the hand on the equipment panel.
+    #[schemars(transform = SchemaMark::Blank.with("the hand's name"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: Option<String>,
+    /// The joint of the body that what it holds hangs from.
     pub joint: JointName,
     #[schemars(extend("default" = LocalOffset::default()))]
     #[serde(default, skip_serializing_if = "LocalOffset::is_zero")]
@@ -478,6 +509,7 @@ pub struct Hand {
     #[schemars(extend("default" = LocalTurn::default()))]
     #[serde(default, skip_serializing_if = "LocalTurn::is_zero")]
     pub turn: LocalTurn,
+    /// Whether it mirrors the usual grip, as a left hand mirrors a right.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mirrored: bool,
@@ -485,9 +517,8 @@ pub struct Hand {
     pub strap: Option<HandStrap>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clasp: Option<Clasp>,
-    /// The joint a prop held steady keeps the hand off (see `Steady`): one above the arm, so the
-    /// hand's joint, its forearm and its upper arm lie under it. A hand with none holds nothing
-    /// steady.
+    /// A joint above the arm that steadily held props are kept off.
+    #[schemars(transform = SchemaMark::Blank.with("holds nothing steady"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chest: Option<JointName>,
 }
@@ -555,8 +586,10 @@ impl LocalTurn {
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClipSet {
+    /// What plays for each thing the body does.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub clips: BTreeMap<Action, ClipCell>,
+    /// What plays while the body holds each pose.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub poses: BTreeMap<Pose, ClipCell>,
     /// What plays once as a body takes a pose, before the pose's own clip: sitting down.
@@ -565,6 +598,7 @@ pub struct ClipSet {
     /// What plays once as a body leaves a pose for idling: standing up.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub ends: BTreeMap<Pose, ClipCell>,
+    /// What plays for each named move skills and work ask for.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub moves: BTreeMap<MoveName, ClipCell>,
     /// What plays once for a gesture: a line said with the expression it is named after, or an
@@ -580,7 +614,9 @@ pub struct ClipSet {
 #[serde(untagged)]
 pub enum ClipCell {
     One(ClipRef),
+    #[schemars(title = "Several in turn")]
     Several {
+        /// The clips that take turns.
         clips: Vec<ClipRef>,
         #[schemars(extend("default" = ClipOrder::default()))]
         #[serde(default, skip_serializing_if = "ClipOrder::is_random")]
@@ -620,7 +656,9 @@ pub enum ClipOrder {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClipPlays {
+    /// The fewest times it plays through.
     pub min: u32,
+    /// The most times it plays through.
     pub max: u32,
 }
 
@@ -645,6 +683,7 @@ impl ClipPlays {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StanceSet {
+    /// The stance these clips are for.
     pub stance: StanceId,
     pub set: ClipSet,
 }
@@ -654,7 +693,11 @@ pub struct StanceSet {
 #[serde(untagged)]
 pub enum ClipRef {
     Whole(Clip),
-    Grouped { clip: Clip, only: GroupName },
+    #[schemars(title = "Kept to a group")]
+    Grouped {
+        clip: Clip,
+        only: GroupName,
+    },
 }
 
 /// A clip a cell plays at one of its picks, and the group it is kept to.
@@ -811,13 +854,18 @@ impl ClipRef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cue {
+    /// How far into the clip the moment is.
     pub at: Millis,
+    /// A foot comes down.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub step: bool,
+    /// The blow lands.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub apex: bool,
+    /// A sound heard at this moment.
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sound: Option<SfxId>,
 }
@@ -830,6 +878,7 @@ pub enum Layer {
     /// Plants each leg's foot where it touched the ground and steps it in an arc once the body has
     /// moved a stride on; the body rides the planted feet.
     Feet {
+        /// The legs whose feet are planted.
         legs: Vec<Leg>,
         gait: Gait,
         /// How far a foot's spot drifts from where it stands before it steps.
@@ -852,58 +901,78 @@ pub enum Layer {
         /// How quickly the body settles onto its planted feet: the time it takes to go most of the
         /// way.
         settle: Seconds,
+        /// What the body must be doing for this to run.
         #[serde(default = "calm")]
         during: Vec<Action>,
     },
     /// Springs the joints under `from` behind the body; with `follow`, each trails the one before
     /// along the path the body went.
     Chain {
+        /// The joint the chain begins under.
         from: JointName,
+        /// Whether each joint trails the one before along the path travelled, instead of springing.
         #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         follow: bool,
+        /// How strongly the joints are pulled back to their pose.
         #[serde(default = "Layer::stiffness")]
         stiffness: f32,
+        /// How much of its swing the chain loses, from 0 to 1.
         #[serde(default = "Layer::drag")]
         drag: f32,
+        /// How strongly the joints are pulled downward.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "is_zero")]
         gravity: f32,
+        /// What the body must be doing for this to run.
         #[serde(default = "calm")]
         during: Vec<Action>,
     },
     /// Sways the joints under `from` in a wave travelling down the chain, growing toward its end.
     Wave {
+        /// The joint the chain begins under.
         from: JointName,
+        /// How far the chain swings.
         amplitude: Radians,
+        /// How many waves pass each second.
         hz: Hertz,
+        /// How far each joint runs behind the one before, as a share of a wave.
         lag: f32,
+        /// What the body must be doing for this to run.
         #[serde(default = "calm")]
         during: Vec<Action>,
     },
     /// Squashes a joint by the body's speed and on each step, keeping its volume.
     Squash {
+        /// The joint that is squashed.
         joint: JointName,
+        /// How much it squashes for each metre a second the body travels.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "is_zero")]
         by_speed: f32,
+        /// How much it squashes as a foot comes down.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "is_zero")]
         on_step: f32,
+        /// How quickly it squashes and recovers.
         ease: Seconds,
         /// The most the joint is squashed, as a share of its height.
         most: f32,
+        /// What the body must be doing for this to run.
         #[serde(default = "calm")]
         during: Vec<Action>,
     },
     /// Holds the joints under `from` as `clip` turns them at its first moment, over whatever else
     /// plays, while the body is in `stance`: an arm that carries a lantern through a walk.
     Carry {
+        /// The joint the hold begins at.
         from: JointName,
         clip: Clip,
+        /// The stance the hold applies in.
         stance: StanceId,
         /// How quickly the joints come to the hold: the time it takes to go most of the way.
         ease: Seconds,
+        /// What the body must be doing for this to run.
         #[serde(default = "calm")]
         during: Vec<Action>,
     },
@@ -913,7 +982,9 @@ pub enum Layer {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Leg {
+    /// The leg's name.
     pub name: String,
+    /// Its joints, from the hip down to the foot.
     pub joints: Vec<JointName>,
 }
 

@@ -42,7 +42,10 @@ impl SchemaShapes {
     }
 
     fn of_build() -> SchemaShapes {
-        let shapes = registry().shapes().clone();
+        let mut shapes = registry().shapes().clone();
+        for shape in shapes.tables.iter_mut().map(|table| &mut table.shape) {
+            unwrap_lines(shape);
+        }
         SchemaShapes {
             order: shapes
                 .tables
@@ -57,11 +60,13 @@ impl SchemaShapes {
                     (table.table.clone(), table)
                 })
                 .collect(),
-            settings: shapes.settings.unwrap_or_default(),
-            scene_module: engine::core::content::load::shape_settings()
-                .into_generator()
-                .into_root_schema_for::<AreaModule>()
-                .to_value(),
+            settings: unwrapped(shapes.settings.unwrap_or_default()),
+            scene_module: unwrapped(
+                engine::core::content::load::shape_settings()
+                    .into_generator()
+                    .into_root_schema_for::<AreaModule>()
+                    .to_value(),
+            ),
         }
     }
 
@@ -191,7 +196,7 @@ pub fn settle<'a>(root: &'a Value, schema: &'a Value, value: &Value) -> &'a Valu
 
 /// What an optional schema holds when it holds something: the one alternative beside null, its
 /// own nesting left whole.
-pub(crate) fn non_null<'a>(root: &'a Value, schema: &'a Value) -> &'a Value {
+pub fn non_null<'a>(root: &'a Value, schema: &'a Value) -> &'a Value {
     let schema = resolve(root, schema);
     let Some(alternatives) = schema
         .get("anyOf")
@@ -350,6 +355,150 @@ pub(crate) fn summary_of(
     parts.join(" · ")
 }
 
+/// What leaving the field `schema` describes empty means, in words.
+pub fn blank_words<'a>(root: &'a Value, schema: &'a Value) -> Option<&'a str> {
+    SchemaMark::Blank
+        .text_on(schema)
+        .or_else(|| SchemaMark::Blank.text_on(non_null(root, schema)))
+}
+
+/// What the field `schema` describes holds where nothing says otherwise.
+pub fn usual(schema: &Value) -> Option<&Value> {
+    schema.get("default").filter(|usual| !usual.is_null())
+}
+
+/// The words `schema` lists to choose among, each with what it is.
+pub fn words_of<'a>(root: &'a Value, schema: &'a Value) -> Vec<(String, Option<&'a str>)> {
+    let schema = resolve(root, schema);
+    let listed = |schema: &'a Value| {
+        let words = schema.get("enum").and_then(Value::as_array);
+        words.into_iter().flatten().filter_map(Value::as_str)
+    };
+    let alternatives = schema.get("oneOf").or_else(|| schema.get("anyOf"));
+    let Some(alternatives) = alternatives.and_then(Value::as_array) else {
+        return listed(schema).map(|word| (word.to_owned(), None)).collect();
+    };
+    alternatives
+        .iter()
+        .map(|alternative| resolve(root, alternative))
+        .flat_map(|alternative| {
+            let only = alternative.get("const").and_then(Value::as_str);
+            let about = description(alternative);
+            only.into_iter()
+                .chain(listed(alternative))
+                .map(move |word| (word.to_owned(), about))
+        })
+        .collect()
+}
+
+/// How many numbers a list that `schema` describes holds at most.
+pub(crate) fn channels(schema: &Value) -> Option<u64> {
+    schema.get("maxItems").and_then(Value::as_u64)
+}
+
+/// Between which numbers one may be.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Bounds {
+    least: Option<f64>,
+    above: Option<f64>,
+    most: Option<f64>,
+    below: Option<f64>,
+}
+
+impl Bounds {
+    pub fn of(schema: &Value) -> Bounds {
+        let bound = |key: &str| schema.get(key).and_then(Value::as_f64);
+        Bounds {
+            least: bound("minimum"),
+            above: bound("exclusiveMinimum"),
+            most: bound("maximum"),
+            below: bound("exclusiveMaximum"),
+        }
+    }
+
+    /// Why `number` can't be, when it can't.
+    pub fn refuse(self, number: f64) -> Option<String> {
+        let low = self.least.is_some_and(|least| number < least)
+            || self.above.is_some_and(|above| number <= above);
+        let high = self.most.is_some_and(|most| number > most)
+            || self.below.is_some_and(|below| number >= below);
+        if !low && !high {
+            return None;
+        }
+        Some(match (self.least, self.most) {
+            (Some(least), Some(most)) => format!("must be from {least} to {most}"),
+            (Some(least), _) if low => format!("must be {least} or more"),
+            (_, Some(most)) if high => format!("must be {most} or less"),
+            _ => match (self.above, self.below) {
+                (Some(above), _) if low => format!("must be above {above}"),
+                (_, Some(below)) => format!("must be below {below}"),
+                _ => "can't be that".to_owned(),
+            },
+        })
+    }
+}
+
+/// The variable `value` names in place of a value, when it does.
+pub(crate) fn variable_held(value: &Value) -> Option<String> {
+    let fields = value.as_object().filter(|fields| fields.len() == 1)?;
+    fields.get("var")?.as_str().map(str::to_owned)
+}
+
+/// Whether `schema` takes a single value, which naming it among choices already picks.
+pub(crate) fn is_one_value(schema: &Value) -> bool {
+    matches!(kind(schema, schema), SchemaKind::Enum(values) if values.len() == 1)
+}
+
+/// What a value of `schema` is called among others no tag tells it from.
+pub fn told_as(schema: &Value) -> String {
+    if let Some(title) = schema.get("title").and_then(Value::as_str) {
+        return title.to_owned();
+    }
+    match marker(schema) {
+        Some(SchemaMark::Condition) => return "Expression".to_owned(),
+        Some(marker) => return title(marker.word()),
+        None => {}
+    }
+    match kind(schema, schema) {
+        SchemaKind::Enum(ref values) if let [only] = values.as_slice() => return title(only),
+        SchemaKind::Const(Value::String(only)) => return title(only),
+        _ => {}
+    }
+    if let Some((_, tag)) = tag_of(schema) {
+        return title(&tag);
+    }
+    // A shape that holds one value is told by what that value is called.
+    if let [(only, _)] = properties(schema).as_slice() {
+        return title(only);
+    }
+    if schema.get("oneOf").is_some() || schema.get("anyOf").is_some() {
+        return "Expression".to_owned();
+    }
+    let types = type_names(schema);
+    let named = types.iter().find(|name| **name != "null");
+    match named.copied() {
+        Some("integer") => "Whole number".to_owned(),
+        Some("string") => "Text".to_owned(),
+        Some("boolean") => "Yes or no".to_owned(),
+        Some("array") => "List".to_owned(),
+        Some(name) => title(name),
+        None => "Nothing".to_owned(),
+    }
+}
+
+/// Gives a new entry of a list whose name is blank one of its own, so it is valid as it lands and
+/// can be told from its `siblings`.
+pub(crate) fn name_newcomer(entry: &mut Value, siblings: &[Value], noun: &str) {
+    let Some(name) = entry.get_mut("name").filter(|name| *name == "") else {
+        return;
+    };
+    let taken = siblings
+        .iter()
+        .filter_map(|sibling| Some(sibling.get("name")?.as_str()?.to_owned()))
+        .collect();
+    *name = Value::String(crate::rows::free_name(noun, &taken));
+}
+
 pub fn kind<'a>(root: &'a Value, schema: &'a Value) -> SchemaKind<'a> {
     let schema = resolve(root, schema);
     if let Some(value) = schema.get("const") {
@@ -368,15 +517,14 @@ pub fn kind<'a>(root: &'a Value, schema: &'a Value) -> SchemaKind<'a> {
         .or_else(|| schema.get("anyOf"))
         .and_then(Value::as_array);
     if let Some(alternatives) = alternatives {
-        let constants: Option<Vec<String>> = alternatives
-            .iter()
-            .map(|alternative| {
-                let alternative = resolve(root, alternative);
-                Some(alternative.get("const")?.as_str()?.to_owned())
-            })
-            .collect();
-        if let Some(values) = constants {
-            return SchemaKind::Enum(values);
+        let words_alone = alternatives.iter().all(|alternative| {
+            let alternative = resolve(root, alternative);
+            alternative.get("const").is_some_and(Value::is_string)
+                || alternative.get("enum").is_some()
+        });
+        if words_alone {
+            let words = words_of(root, schema).into_iter();
+            return SchemaKind::Enum(words.map(|(word, _)| word).collect());
         }
         let mut variants = Vec::new();
         let mut plain = Vec::new();
@@ -420,6 +568,21 @@ pub fn kind<'a>(root: &'a Value, schema: &'a Value) -> SchemaKind<'a> {
         Some("null") => SchemaKind::Null,
         _ => SchemaKind::Any,
     }
+}
+
+/// The values a list of `schema` holds, each by its place, when it holds the same few every time:
+/// a moment and what holds then, or the three measures of a size.
+pub fn cells<'a>(root: &'a Value, schema: &'a Value) -> Option<Vec<&'a Value>> {
+    let schema = resolve(root, schema);
+    if let Some(places) = schema.get("prefixItems").and_then(Value::as_array) {
+        return Some(places.iter().collect());
+    }
+    let items = schema.get("items")?;
+    let count = |bound: &str| schema.get(bound).and_then(Value::as_u64);
+    let count = count("minItems").filter(|least| count("maxItems") == Some(*least))?;
+    let number = matches!(kind(root, items), SchemaKind::Number | SchemaKind::Integer);
+    let few = (2..=4).contains(&count);
+    (number && few).then(|| vec![items; count as usize])
 }
 
 fn collect_variants<'a>(
@@ -507,7 +670,7 @@ pub fn tagged_variants<'a>(root: &'a Value, schema: &'a Value) -> Vec<SchemaVari
     }
 }
 
-pub(crate) fn tag_of(schema: &Value) -> Option<(String, String)> {
+pub fn tag_of(schema: &Value) -> Option<(String, String)> {
     let properties = schema.get("properties")?.as_object()?;
     for field in ["type", "event"] {
         if let Some(tag) = properties.get(field).and_then(|p| p.get("const")?.as_str()) {
@@ -517,7 +680,7 @@ pub(crate) fn tag_of(schema: &Value) -> Option<(String, String)> {
     None
 }
 
-pub(crate) fn is_optional(schema: &Value) -> bool {
+pub fn is_optional(schema: &Value) -> bool {
     type_names(schema).contains(&"null")
         || schema
             .get("anyOf")
@@ -630,7 +793,7 @@ pub fn marker(schema: &Value) -> Option<SchemaMark> {
     SchemaMark::first_on(schema)
 }
 
-fn is_var_fill(schema: &Value) -> bool {
+pub(crate) fn is_var_fill(schema: &Value) -> bool {
     schema
         .get("properties")
         .and_then(Value::as_object)
@@ -851,7 +1014,8 @@ impl<'a> Nearby<'a> {
 /// its value must come to (`x-value`) starts as the least value of that type.
 pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
     let example = || schema.get("examples")?.get(0);
-    if let Some(start) = schema.get("default").or_else(example) {
+    let start = SchemaMark::Start.on(schema);
+    if let Some(start) = start.or_else(|| schema.get("default")).or_else(example) {
         return start.clone();
     }
     if let Some(wanted) = SchemaMark::Value.text_on(schema) {
@@ -902,6 +1066,10 @@ pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
                 }
             }
             Value::Object(object)
+        }
+        SchemaKind::Array(_) if let Some(cells) = cells(root, schema) => {
+            let cells = cells.into_iter();
+            Value::Array(cells.map(|cell| template(root, cell, nearby)).collect())
         }
         SchemaKind::Array(items) => {
             let least = schema["minItems"].as_u64().unwrap_or(0);
@@ -991,12 +1159,41 @@ pub fn title(name: &str) -> String {
     out
 }
 
+/// `schema` with each paragraph of its descriptions on one line: they are wrapped where they
+/// are shown, not where their comments were.
+fn unwrapped(mut schema: Value) -> Value {
+    unwrap_lines(&mut schema);
+    schema
+}
+
+fn unwrap_lines(schema: &mut Value) {
+    match schema {
+        Value::Object(fields) => {
+            for (name, held) in fields {
+                match held {
+                    Value::String(words) if name == "description" => {
+                        let paragraphs: Vec<String> = words
+                            .split("\n\n")
+                            .map(|paragraph| paragraph.replace('\n', " "))
+                            .collect();
+                        *words = paragraphs.join("\n\n");
+                    }
+                    _ if ["default", "examples", "const", "enum"].contains(&name.as_str()) => {}
+                    held => unwrap_lines(held),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(unwrap_lines),
+        _ => {}
+    }
+}
+
 /// The schema of `T` as the game reads it, made once per type.
 pub fn of_type<T: schemars::JsonSchema + 'static>() -> &'static Value {
     if let Some(&made) = made_schemas().get(&TypeId::of::<T>()) {
         return made;
     }
-    let schema: &'static Value = Box::leak(Box::new(schema_of::<T>()));
+    let schema: &'static Value = Box::leak(Box::new(unwrapped(schema_of::<T>())));
     made_schemas().entry(TypeId::of::<T>()).or_insert(schema)
 }
 

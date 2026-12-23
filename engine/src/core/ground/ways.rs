@@ -17,10 +17,15 @@ use crate::core::units::Meters;
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Ways {
+    /// How far apart the paths' junctions lie.
     pub across: Meters,
+    /// How wide each path is.
     pub width: Meters,
+    /// How far a path may stray from a straight line between junctions.
     pub wander: Meters,
+    /// How many of the possible links between junctions are walked, from 0 to 1.
     pub share: f32,
+    /// Changes where the paths run.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,

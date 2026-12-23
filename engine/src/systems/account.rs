@@ -45,6 +45,7 @@ impl AccountIdentity {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoleDef {
+    /// The role's name.
     pub name: String,
     /// Where the token lists what its account may do: a JSON pointer into its claims, to a list
     /// or to words with spaces between them.

@@ -78,9 +78,11 @@ pub struct TerminalCommandDef {
     /// in the list nobody.
     #[schemars(with = "Vec<RoleId>", transform = SchemaMark::Kept.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub roles: Option<Vec<RoleId>>,
     /// What must hold of whoever sends it. A command refused for it starts no cooldown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     pub requires: Option<Expr>,
     /// How long after it runs before the same character may send it again.
     #[schemars(extend("default" = 0.0))]
@@ -98,7 +100,9 @@ pub struct TerminalCommandDef {
 /// which the script tells by `given`.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct CommandInputDef {
+    /// What players read the word they type here as.
     pub name: String,
+    /// Whether it may be left out.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,

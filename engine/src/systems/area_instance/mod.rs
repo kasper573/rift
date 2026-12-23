@@ -249,6 +249,7 @@ pub struct AreaInstanceRules {
     pub closes_after: Seconds,
     /// How long one may live uncleared. Without it, for as long as someone comes back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("while anyone returns"))]
     pub lasts: Option<Seconds>,
 }
 
@@ -257,8 +258,10 @@ pub struct AreaInstanceRules {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PlayerCount {
+    /// The fewest players it opens with.
     #[schemars(transform = SchemaMark::Count.with(true))]
     pub least: u32,
+    /// The most players it opens with.
     #[schemars(transform = SchemaMark::Count.with(true))]
     pub most: u32,
 }
@@ -349,7 +352,9 @@ pub struct GoalTask(pub String);
 pub enum AreaInstanceGoal {
     /// `count` of `npc` fall inside, whoever strikes the blow.
     Defeat {
+        /// Who must fall.
         npc: NpcId,
+        /// How many of them.
         #[schemars(transform = SchemaMark::Count.with(true))]
         #[schemars(extend("default" = serial::one()))]
         #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
@@ -357,7 +362,9 @@ pub enum AreaInstanceGoal {
     },
     /// A script completes `task`, which those inside read as `label`.
     Task {
+        /// What the script completes it by.
         task: GoalTask,
+        /// What those inside read of it.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
     },

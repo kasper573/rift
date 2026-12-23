@@ -79,8 +79,10 @@ pub type MountId = ContentId<MountDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MountDef {
+    /// The mount's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The model the mount is seen as.
     pub look: ModelId,
     pub travels: Travels,
     /// How far from the mount its rider may step off it.
@@ -96,6 +98,7 @@ pub struct MountDef {
     /// a mount that names none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gear: Vec<String>,
+    /// Scripts that run on the rider while they ride.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<MountModule>,
 }
@@ -114,9 +117,17 @@ pub enum Travels {
     Riding,
     /// Over everything within the area's bounds. Its riders are drawn `height` over the land or
     /// the liquid below, their drawn height following what lies below over `eases`.
-    Flying { height: Meters, eases: Seconds },
+    Flying {
+        /// How high above the land or water its riders are drawn.
+        height: Meters,
+        /// How long it takes to rise or sink as the ground below changes.
+        eases: Seconds,
+    },
     /// Wherever liquid stands at least `draught` deep.
-    Floating { draught: Meters },
+    Floating {
+        /// The shallowest liquid it can float in.
+        draught: Meters,
+    },
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -130,6 +141,8 @@ pub struct MountSeat {
     pub rides: MoveName,
     /// What its rider may do from it. Anything else is barred.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     pub may: Vec<RiderAct>,
 }
 

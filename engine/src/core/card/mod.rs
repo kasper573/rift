@@ -29,10 +29,12 @@ pub struct CardStyleDef {
     pub gradient: Option<ColorGradient>,
     /// The icon the looks draw. Needed only by a look that draws it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no icon"))]
     pub icon: Option<ImageRef>,
     /// The word the looks write. Needed only by a look that writes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Words.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("no word"))]
     pub label: Option<String>,
     #[schemars(extend("default" = CardBorder::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
@@ -83,6 +85,7 @@ pub struct CardPoints(pub f32);
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardBorder {
+    /// A thin line of ink.
     #[default]
     Ink,
     /// A stroke in the gradient along the card's edge.
@@ -90,24 +93,23 @@ pub enum CardBorder {
     /// A stroke in the gradient along the card's edge, and one of ink a gap inside it.
     Double { width: CardPoints, gap: CardPoints },
     /// An image tiled along the edge and tinted by the gradient.
-    Patterned { image: ImageRef, width: CardPoints },
+    Patterned {
+        /// The picture tiled along the edge.
+        image: ImageRef,
+        width: CardPoints,
+    },
 }
 
 /// The shape of a card's corners.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardCorners {
-    Round {
-        radius: CardPoints,
-    },
+    /// Rounded.
+    Round { radius: CardPoints },
     /// Cut off at an angle.
-    Cut {
-        size: CardPoints,
-    },
+    Cut { size: CardPoints },
     /// Stepped inward.
-    Notched {
-        size: CardPoints,
-    },
+    Notched { size: CardPoints },
 }
 
 impl Default for CardCorners {
@@ -122,6 +124,7 @@ impl Default for CardCorners {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardCrest {
+    /// Nothing at its head.
     #[default]
     None,
     /// A tab holding the style's icon.
@@ -134,20 +137,25 @@ pub enum CardCrest {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardNameBand {
+    /// Bare paper.
     Plain {
+        /// Whether the icon stands before the name.
         #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         icon: bool,
     },
     /// Washed in the gradient at both ends, as strongly as `strength` of one says.
     Washed {
+        /// How strongly the ends are washed, up to 1.
         strength: f32,
+        /// Whether the icon stands before the name.
         #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         icon: bool,
     },
     /// Filled with the gradient, under a light name.
     Filled {
+        /// Whether the icon stands before the name.
         #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         icon: bool,
@@ -155,6 +163,7 @@ pub enum CardNameBand {
     /// A ribbon that reaches past the card's edge on both sides.
     Ribbon {
         overhang: CardPoints,
+        /// Whether the icon stands before the name.
         #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         icon: bool,
@@ -171,6 +180,7 @@ impl Default for CardNameBand {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardLabelLine {
+    /// The label isn't written.
     #[default]
     None,
     /// On a strip under the name band.
@@ -183,6 +193,7 @@ pub enum CardLabelLine {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardArt {
+    /// From edge to edge.
     #[default]
     Flush,
     /// Set in from the frame by a margin, with a thin border of its own.
@@ -198,35 +209,62 @@ pub enum CardMaterial {
     #[default]
     Matte,
     /// A wide, soft glow, the tighter the higher its gloss.
-    Satin { gloss: f32 },
+    Satin {
+        /// How sharp its highlight is, up to 1.
+        gloss: f32,
+    },
     /// A clear coat over the print: a small, bright highlight, the sharper the higher its gloss.
-    Lacquer { gloss: f32 },
+    Lacquer {
+        /// How sharp its highlight is, up to 1.
+        gloss: f32,
+    },
     /// The print itself is metal, the more mirror-like the higher its polish.
-    Metal { polish: f32 },
+    Metal {
+        /// How like a mirror it is, up to 1.
+        polish: f32,
+    },
     /// Splits the lamp's light into colours over `strength` of the print. The image shapes how
     /// the colours break up.
-    Foil { pattern: ImageRef, strength: f32 },
+    Foil {
+        /// The picture that shapes how the colours break up.
+        pattern: ImageRef,
+        /// How much of the print shimmers, up to 1.
+        strength: f32,
+    },
     /// Raised as the image says, a normal map of which way each point of the face leans. Its
     /// ridges catch the lamp the brighter the higher its gloss.
-    Embossed { relief: ImageRef, gloss: f32 },
+    Embossed {
+        /// The picture of which way each point of the face leans, a normal map.
+        relief: ImageRef,
+        /// How sharp its highlight is, up to 1.
+        gloss: f32,
+    },
 }
 
 /// What lies under a card's text.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardPaper {
+    /// Plain cream.
     #[default]
     Cream,
     /// Cream tinted with the gradient, as strongly as `strength` of one says.
-    Tinted { strength: f32 },
+    Tinted {
+        /// How strongly it shows, up to 1.
+        strength: f32,
+    },
     /// Cream with the style's icon on it, large and as faint as `strength` of one says.
-    Watermarked { strength: f32 },
+    Watermarked {
+        /// How strongly it shows, up to 1.
+        strength: f32,
+    },
 }
 
 /// The rule between the sections of a card's text.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardDividers {
+    /// A plain line.
     #[default]
     Line,
     /// A line in the gradient that fades at both ends.
@@ -239,6 +277,7 @@ pub enum CardDividers {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CardHalo {
+    /// A soft shadow.
     #[default]
     Shadow,
     /// A glow in the gradient that spreads so far.
@@ -302,6 +341,7 @@ pub struct CardLamp {
     /// Where over the window it hangs, as shares of the window's width and height from its top
     /// left corner.
     pub across: f32,
+    /// How far down the window it hangs, from 0 at the top to 1 at the bottom.
     pub down: f32,
     /// How far in front of the window it hangs, in window heights.
     pub height: f32,

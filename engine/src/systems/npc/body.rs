@@ -612,7 +612,9 @@ pub struct WalkTo {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum WalkTarget {
+    #[schemars(title = "A place")]
     Place(Place),
+    #[schemars(title = "An object")]
     Object(String),
     #[schemars(extend("default" = {"type": "subject"}))]
     Actor(Expr),
@@ -665,6 +667,7 @@ pub struct FaceToward {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum FaceTarget {
+    #[schemars(title = "A place")]
     Place(Place),
     #[schemars(extend("default" = {"type": "subject"}))]
     Actor(Expr),

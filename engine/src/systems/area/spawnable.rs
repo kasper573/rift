@@ -34,12 +34,16 @@ pub type SpawnableId = ContentId<SpawnableDef>;
 /// through it, and it is not saved: a server that restarts starts without it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct SpawnableDef {
+    /// The name players see on it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
+    /// The prop it is seen as in the world.
     pub look: PropId,
     /// How long it stands once spawned; for good without.
+    #[schemars(transform = SchemaMark::Blank.with("until despawned"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lasts: Option<Seconds>,
+    /// Scripts that run on it while it stands.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<SpawnableModule>,
 }

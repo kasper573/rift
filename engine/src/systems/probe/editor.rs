@@ -76,6 +76,8 @@ pub struct EditorSnapshot {
     pub needs: Option<String>,
     /// The lines of the problems page in sight, while it is in front.
     pub problems: Vec<EditorProblem>,
+    /// What the page in front shows of the thing it is about, when it is about one.
+    pub thing: Option<EditorThing>,
     /// The line under the top bar, while it tells something.
     pub line: Option<EditorLine>,
     /// The menu or the list to choose from that is open, the last opened of several.
@@ -158,6 +160,87 @@ pub struct EditorSectionShown {
     pub lit: bool,
     #[schemars(with = "RectSchema")]
     pub rect: Rect<WindowPx>,
+}
+
+/// The page of a thing of the game: what stands at its head, and its fields.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorThing {
+    /// Its file in the game folder.
+    pub path: String,
+    /// Its kind, by the name its files end with.
+    pub kind: String,
+    pub name: String,
+    /// What it is based on, for a kind that can be.
+    pub based_on: Option<EditorBasedOn>,
+    /// The things based on it, by their files.
+    pub bases: Vec<String>,
+    /// How many of its values come from what it is based on, in words.
+    pub inherits: Option<String>,
+    /// The button that adds a part, while it is in sight.
+    #[schemars(with = "Option<RectSchema>")]
+    pub add: Option<Rect<WindowPx>>,
+    /// The headings of a page longer than its window, in their order.
+    pub legend: Vec<EditorLegendEntry>,
+    /// The fields and the cards of the page in reading order, those scrolled out of sight with no
+    /// area.
+    pub fields: Vec<EditorField>,
+}
+
+/// The chip that says what a thing is based on, and picks it.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorBasedOn {
+    /// The file of the thing it is based on.
+    pub path: Option<String>,
+    pub text: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// The cross that makes it stand alone.
+    #[schemars(with = "Option<RectSchema>")]
+    pub off: Option<Rect<WindowPx>>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorLegendEntry {
+    pub title: String,
+    pub in_view: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorField {
+    /// Its place in the thing's file, as a JSON pointer.
+    pub pointer: String,
+    pub label: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    pub state: EditorFieldState,
+    /// Why what was typed in it can't be, while it can't.
+    pub refused: Option<String>,
+    /// The mark beside it that takes its value off or brings the inherited one back.
+    #[schemars(with = "Option<RectSchema>")]
+    pub mark: Option<Rect<WindowPx>>,
+}
+
+/// Where the value of a field comes from.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "is", rename_all = "snake_case")]
+pub enum EditorFieldState {
+    /// The thing states it, over nothing.
+    Own,
+    /// The thing states it over what it would inherit: `back` says which value returns.
+    Changed {
+        back: String,
+    },
+    Inherited {
+        from: String,
+    },
+    /// The thing states that it has none, though what it inherits from has.
+    TakenOff {
+        gone: String,
+    },
+    Needed,
+    Empty,
 }
 
 /// The list open in the list panel. Its rows are the tree of its name among the [`EditorTrees`].

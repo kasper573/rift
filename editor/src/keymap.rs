@@ -241,15 +241,15 @@ impl EditorKey {
             Search | Undo | Redo | CloseTab | NextTab | Back | Forward | KeySheet | WalkRegions
             | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | Rename | New | Duplicate
             | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick | Copy | Paste
-            | SelectAll | ToggleSelection | ExtendSelection | MoveUnmarked | MarkOne | FineStep
-            | Unsnapped | Pan | Zoom | ContextMenu => KeyScope::Everywhere,
+            | SelectAll | ToggleSelection | ExtendSelection | Reorder | MoveUnmarked | MarkOne
+            | FineStep | Unsnapped | Pan | Zoom | ContextMenu => KeyScope::Everywhere,
             SelectTool | ArmUnderPointer | SearchCatalogue | TakeBack | StoreyUp | StoreyDown
             | TurnClockwise | TurnCounter | WalkOverlay | ContoursOverlay | FootprintsOverlay
             | AutomaticOverlay | FlowOverlay | BrushSmaller | BrushLarger | FrameSelection
             | TopDown | SelectAtCursor | PasteInPlace | MakeBlueprint | Listen | HourEarlier
             | HourLater | TurnEarlier | TurnLater | AsAuthored | PlayDay => KeyScope::Area,
-            FilterScene | OpenBlueprint | Group | Ungroup | NewFolder | Reorder | Cut | Hide
-            | Lock | ShowOnly | ShowEverything | UnlockEverything => KeyScope::SceneGraph,
+            FilterScene | OpenBlueprint | Group | Ungroup | NewFolder | Cut | Hide | Lock
+            | ShowOnly | ShowEverything | UnlockEverything => KeyScope::SceneGraph,
             PlayPause | StepBack | StepOn | ApexCue | StepCue | GripMove | GripTurn | AxisX
             | AxisY | AxisZ => KeyScope::Model,
             RunScript | Palette | Outline | AddChoice | Link => KeyScope::Script,
@@ -328,7 +328,7 @@ impl EditorKey {
             Group => "group into a new folder",
             Ungroup => "ungroup",
             NewFolder => "new folder here",
-            Reorder => "move up or down among its siblings",
+            Reorder => "move the row marked in a list, or in the scene, up or down",
             Cut => "cut, to paste into the selected folder",
             Hide => "hide or show",
             Lock => "lock or unlock",

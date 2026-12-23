@@ -34,14 +34,12 @@ pub struct ModelView {
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    row_form::page_beside(editor, ui, ModelDef::TABLE, key);
     let Some(row) = super::read_shown::<ModelDef>(editor, ui, key) else {
         return;
     };
     ensure_view(editor, key);
-    ui::panel::left_scrolled(ui, "model", |ui| {
-        row_form::show_row(editor, ui, ModelDef::TABLE, key)
-    });
-    ui::panel::inspector(ui, editor, "model", |editor, ui| {
+    ui::panel::told_below(ui, editor, "model", |editor, ui| {
         inspect::show(editor, ui, key, &row);
     });
     egui::Frame::new()

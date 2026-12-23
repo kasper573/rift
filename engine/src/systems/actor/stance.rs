@@ -19,13 +19,16 @@ pub type StanceId = ContentId<StanceDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StanceDef {
+    /// The stance's name.
     pub name: String,
     pub hands: HandCount,
     pub hand: HandRole,
     #[schemars(extend("default" = PropHand::default()))]
     #[serde(default, skip_serializing_if = "PropHand::is_first")]
     pub prop: PropHand,
+    /// Other stances this one combines with when both hands show an item.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub paired: Vec<Pairing>,
 }
 
@@ -68,7 +71,9 @@ impl PropHand {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Pairing {
+    /// The stance shown by the other hand.
     pub with: StanceId,
+    /// The stance the two make together.
     pub becomes: StanceId,
 }
 

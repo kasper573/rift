@@ -9,6 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{NpcDef, NpcId, NpcModule};
+use crate::core::content::SchemaMark;
 use crate::core::content::{Content, Loading, RowCheck, fields_file};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
@@ -34,6 +35,7 @@ use crate::systems::visibility::Presence;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Absence {
+    /// The times of day it is away.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spans: Vec<AbsenceSpan>,
 }
@@ -53,7 +55,10 @@ pub struct AbsenceSpan {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AbsenceNotice {
+    /// What the sign says.
     pub text: Vec<ScriptSpan>,
+    /// The prop that stands as the sign.
+    #[schemars(transform = SchemaMark::Blank.with("the game's own sign"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sign: Option<PropId>,
 }
@@ -63,7 +68,9 @@ pub struct AbsenceNotice {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct AbsenceSign {
+    /// What stands where someone lives while they are away.
     pub prop: PropId,
+    /// From how far the sign is read.
     pub reach: Meters,
 }
 

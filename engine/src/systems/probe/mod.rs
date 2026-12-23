@@ -7,12 +7,13 @@ mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion, EditorHotbarSlot,
-    EditorKeyboard, EditorLine, EditorLineButton, EditorLinePlace, EditorListShown,
-    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming, EditorPlace, EditorPlay,
-    EditorProblem, EditorRegion, EditorRegionShown, EditorSaved, EditorScenery, EditorSearch,
-    EditorSearchAnswer, EditorSearchGroup, EditorSectionShown, EditorShelf, EditorSnapshot,
-    EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorTopBar, EditorTree,
+    EditorBasedOn, EditorCard, EditorCatalogue, EditorDrawing, EditorField, EditorFieldState,
+    EditorFrameQuestion, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry, EditorLine,
+    EditorLineButton, EditorLinePlace, EditorListShown, EditorMarkedPlace, EditorMenu,
+    EditorMenuRow, EditorNaming, EditorPlace, EditorPlay, EditorProblem, EditorRegion,
+    EditorRegionShown, EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer,
+    EditorSearchGroup, EditorSectionShown, EditorShelf, EditorSnapshot, EditorStage,
+    EditorStageGlance, EditorStageMark, EditorTab, EditorThing, EditorTopBar, EditorTree,
     EditorTreeRow, EditorTrees,
 };
 

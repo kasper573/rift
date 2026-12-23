@@ -94,8 +94,11 @@ pub fn register(app: &mut App) {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ChatSettings {
+    /// How many lines a player may send within the span below.
     pub lines: u32,
+    /// The span their lines are counted over.
     pub within: Seconds,
+    /// The colours players' names are written in, each player always in the same one.
     pub name_colors: Vec<Rgb>,
     /// How many lines the chat log keeps of each channel. The oldest go first.
     pub kept_lines: u32,

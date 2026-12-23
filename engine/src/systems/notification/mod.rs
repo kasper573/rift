@@ -355,8 +355,12 @@ impl Notification {
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct NotificationDef {
+    /// Who tells it, and how it shows.
     pub kind: NotificationDefKind,
+    /// What it says.
     pub text: Vec<ScriptSpan>,
+    /// How long it stays.
+    #[schemars(transform = SchemaMark::Blank.with("as long as it takes to read"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lasts: Option<Seconds>,
 }
@@ -365,24 +369,40 @@ pub struct NotificationDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum NotificationDefKind {
+    /// Said by someone, under their name.
     Speech {
+        /// Who says it.
         speaker: NpcId,
     },
+    /// Told by nobody, under a label.
     Narration {
+        /// What stands over it.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
+        /// The sound it comes with.
+        #[schemars(transform = SchemaMark::Blank.with("no sound"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sfx: Option<SfxId>,
     },
+    /// A title across the screen.
     Intro {
+        /// The words across the screen.
         #[schemars(transform = SchemaMark::Words.with(true))]
         title: String,
+        /// The colour of the title.
+        #[schemars(transform = SchemaMark::Blank.with("the usual colour"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         tint: Option<Rgba>,
+        /// How the title moves.
+        #[schemars(transform = SchemaMark::Blank.with("keeps still"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         motion: Option<TextMotion>,
+        /// The picture over the title.
+        #[schemars(transform = SchemaMark::Blank.with("no picture"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         emblem: Option<ImageRef>,
+        /// The sound it comes with.
+        #[schemars(transform = SchemaMark::Blank.with("no sound"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         sfx: Option<SfxId>,
     },

@@ -40,6 +40,7 @@ pub struct AttentionDef {
     /// What the mark tells, as a player hovering it reads: "Quest to give", "Innkeeper".
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The picture of the mark.
     pub icon: ImageRef,
 }
 

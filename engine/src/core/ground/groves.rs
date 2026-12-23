@@ -19,11 +19,15 @@ use crate::core::units::Meters;
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Groves {
+    /// How wide the groves are.
     pub across: Meters,
+    /// How much of the ground lies open between them, from 0 to 1.
     pub open: f32,
+    /// How much more of the ground it takes to thicken from a glade's edge to full growth.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub rim: f32,
+    /// Changes where the groves and glades lie.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,

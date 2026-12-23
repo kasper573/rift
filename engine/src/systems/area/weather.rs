@@ -76,21 +76,29 @@ pub struct Weather {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClimateDef {
+    /// What the climate is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    /// The kinds of weather the area turns through. Its course starts at the first.
     pub spells: Vec<Spell>,
+    /// How long one spell takes to turn into the next.
     pub turns: Seconds,
+    /// Changes the order and length of spells that come about.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
+    /// How wide the square regions are that each run weather of their own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("one weather everywhere"))]
     pub regions: Option<Meters>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub air: Option<Air>,
+    /// How rain falls here. None is seen without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rain: Option<Rainfall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snow: Option<Snowfall>,
+    /// How lightning strikes here. None is seen without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lightning: Option<Lightning>,
 }
@@ -105,17 +113,23 @@ pub struct ClimateDef {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Snowfall {
+    /// Draws the falling snow.
     pub shader: VfxShaderId,
+    /// The values the snow's shader is filled with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamValue>,
+    /// The distances from the eye at which snow is drawn.
     pub shells: Vec<Meters>,
     pub below: Celsius,
     pub mixes: Celsius,
+    /// How long the heaviest fall takes to cover the ground.
     pub settles: Seconds,
+    /// How long lying snow takes to melt once none falls.
     pub melts: Seconds,
     /// The color lying snow covers the ground in.
     pub cover: Rgb,
+    /// What the snow sounds like, by how hard it falls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<FallSound>,
 }
@@ -141,16 +155,23 @@ impl Snowfall {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Rainfall {
+    /// Draws the falling rain.
     pub shader: VfxShaderId,
+    /// The values the rain's shader is filled with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamValue>,
+    /// The distances from the eye at which rain is drawn.
     pub shells: Vec<Meters>,
+    /// How far rain drifts downwind for every metre it falls in a full wind.
     pub slant: f32,
+    /// How long a cloudburst takes to soak the ground through.
     pub wets: Seconds,
+    /// How long soaked ground takes to dry once the rain stops.
     pub dries: Seconds,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripples: Option<RippleSource>,
+    /// What the rain sounds like, by how hard it falls.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sounds: Vec<FallSound>,
 }
@@ -162,6 +183,7 @@ pub struct Rainfall {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Lightning {
+    /// How brightly a close strike lights the world, against the open sky by day.
     pub flash: f32,
     pub thunder: Thunder,
 }
@@ -173,9 +195,13 @@ pub struct Lightning {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Thunder {
+    /// The sharp crack of a strike close by, soon lost with distance.
     pub clap: SfxId,
+    /// The rumble that carries far.
     pub roll: SfxId,
+    /// How close a strike must be to be seen and heard at full strength.
     pub near: Meters,
+    /// How far off a strike's rumble fades to nothing.
     pub reach: Meters,
 }
 
@@ -215,9 +241,12 @@ impl Thunder {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spell {
+    /// What the spell is called. Other spells follow it by this name.
     pub name: String,
     pub weather: Weather,
+    /// How long the spell holds before another follows.
     pub lasts: SpellLength,
+    /// The spells that may follow it. With none, it holds for good.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<NextSpell>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -230,9 +259,13 @@ pub struct Spell {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpellBounds {
+    /// How warm the air is where the spell may come.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("any warmth"))]
     pub warmth: Option<Within<Celsius>>,
+    /// How wet the ground is where the spell may come, from 0 to 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("any ground"))]
     pub wetness: Option<Within<f32>>,
 }
 
@@ -290,14 +323,18 @@ impl ClimateRegion {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SpellLength {
+    /// The least time it lasts.
     pub shortest: Seconds,
+    /// The most time it lasts.
     pub longest: Seconds,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NextSpell {
+    /// The name of the spell that may follow.
     pub spell: String,
+    /// How likely it is to follow, against the other spells listed.
     pub weight: f32,
 }
 
@@ -307,9 +344,13 @@ pub struct NextSpell {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FallSound {
+    /// The channel it plays on. Sounds that share one take each other's place.
     pub channel: u32,
+    /// The loop that plays.
     pub file: AudioRef,
+    /// How hard it must be falling for this sound to be loudest, from 0 to 1.
     pub falls: f32,
+    /// How loud it plays at its loudest.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
@@ -335,12 +376,14 @@ pub struct SpellCourse {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct DayCycle {
+    /// How long a whole day of the game lasts in real time.
     pub day_length: Seconds,
     pub start: HourOfDay,
     /// The times the day is divided into, in the order they come. Without any the day has its
     /// clock and nothing can follow a time of it.
     #[schemars(transform = SchemaMark::DayTimes.with(true))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Blank.with("no times of its own"))]
     pub times: Vec<TimeOfDay>,
 }
 
@@ -356,6 +399,7 @@ pub struct TimeOfDay {
     #[serde(default, skip_serializing_if = "DayHours::is_zero")]
     pub eases: DayHours,
     pub color: Rgb,
+    /// The picture that stands for it.
     pub icon: ImageRef,
 }
 
@@ -895,7 +939,9 @@ pub fn turn_sky(world: &mut World) {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wind {
+    /// Where the wind blows toward, clockwise from north.
     pub direction: Degrees,
+    /// From calm at 0 to a gale at 1.
     pub strength: f32,
 }
 

@@ -77,8 +77,10 @@ pub fn corners(rect: Rect<Meters>) -> [Pos<Meters>; 4] {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Capsule {
+    /// How wide the body is from its middle to its side.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub radius: Meters,
+    /// How tall the body is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub height: Meters,
 }
@@ -88,25 +90,36 @@ pub struct Capsule {
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Shape {
+    /// A circle.
     Circle {
+        /// How far it reaches from its centre.
         #[schemars(extend("default" = 2.0))]
         radius: Meters,
     },
+    /// A rectangle.
     Rect {
+        /// How wide it is.
         #[schemars(extend("default" = 3.0))]
         width: Meters,
+        /// How deep it is.
         #[schemars(extend("default" = 3.0))]
         height: Meters,
     },
+    /// A cone opening away from its starting point.
     Cone {
+        /// How wide the cone opens.
         #[schemars(extend("default" = 60.0))]
         angle: Degrees,
+        /// How far it reaches.
         #[schemars(extend("default" = 3.0))]
         length: Meters,
     },
+    /// A straight strip leading away from its starting point.
     Line {
+        /// How far it reaches.
         #[schemars(extend("default" = 4.0))]
         length: Meters,
+        /// How wide the strip is.
         #[schemars(extend("default" = 1.0))]
         width: Meters,
     },

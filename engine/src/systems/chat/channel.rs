@@ -64,6 +64,7 @@ impl ChatChannel {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChatChannelDef {
+    /// What players read the channel as.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     pub color: Rgb,

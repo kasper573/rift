@@ -27,10 +27,13 @@ pub type MaterialId = ContentId<MaterialDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialDef {
+    /// The skeleton whose tints the masks paint.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub skeleton: SkeletonId,
+    /// The picture everything else is painted over.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub base: ImageRef,
+    /// Pictures marking where each tint paints.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub masks: Vec<MaterialMask>,
 }
@@ -40,17 +43,27 @@ pub struct MaterialDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MaterialMask {
+    /// A picture the size of the base, its channels marking where tints paint.
     pub image: ImageRef,
+    /// Whether the dark parts of the mask are painted instead of the bright ones.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub inverted: bool,
+    /// The tint painted where the red channel marks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("paints nothing"))]
     pub r: Option<TintName>,
+    /// The tint painted where the green channel marks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("paints nothing"))]
     pub g: Option<TintName>,
+    /// The tint painted where the blue channel marks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("paints nothing"))]
     pub b: Option<TintName>,
+    /// The tint painted where the alpha channel marks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("paints nothing"))]
     pub a: Option<TintName>,
 }
 

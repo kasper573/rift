@@ -306,8 +306,11 @@ pub struct Dead {
 /// How much health and mana every character regains, and how often.
 #[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
 pub struct VitalRegen {
+    /// How often characters regain health and mana.
     pub every: Seconds,
+    /// Health regained each time.
     pub health: f32,
+    /// Mana regained each time.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub mana: f32,

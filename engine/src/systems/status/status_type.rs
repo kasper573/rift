@@ -10,12 +10,16 @@ pub type StatusTypeId = ContentId<StatusTypeDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusTypeDef {
+    /// The type's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The picture that stands for it.
     pub icon: ImageRef,
+    /// What players read about it.
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("no description"))]
     pub description: String,
 }
 

@@ -24,14 +24,18 @@ pub const RARITY_ICON_SIZE: (u32, u32) = (16, 16);
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemRarityDef {
+    /// The rarity's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     /// Where it stands among the game's rarities, the rarest highest. No two share a rank.
     pub rank: RarityRank,
+    /// The picture that marks items of this rarity.
+    #[schemars(transform = SchemaMark::Blank.with("no icon"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<ImageRef>,
     pub gradient: ColorGradient,
     /// What the cards of its items are drawn in. Left out, the game's default card style.
+    #[schemars(transform = SchemaMark::Blank.with("the game's default"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub card_style: Option<CardStyleId>,
     pub dropped: DroppedRarity,
@@ -49,6 +53,7 @@ pub struct DroppedRarity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub landing_vfx: Option<VfxPlay>,
     /// Heard once as it lands, over the item's own drop sound.
+    #[schemars(transform = SchemaMark::Blank.with("only the item's own"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx: Option<SfxId>,
     /// Whether the item is marked on the minimap, with the rarity's icon.
@@ -64,7 +69,10 @@ pub enum DropNaming {
     /// Only under the pointer, or when the player asks for names.
     OnKey,
     /// For so long from the moment it lands.
-    For { seconds: Seconds },
+    For {
+        /// How long the name stays up after it lands.
+        seconds: Seconds,
+    },
     /// For as long as it lies within reach of the player.
     Always,
 }

@@ -35,6 +35,7 @@ mod spans;
 mod support;
 mod tabs;
 mod terrain_tools;
+mod thing_page;
 mod thumbnails;
 mod unused;
 mod watch;

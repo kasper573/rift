@@ -1,3 +1,4 @@
+use crate::core::content::SchemaMark;
 use std::collections::{BTreeMap, HashMap};
 
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
@@ -74,10 +75,13 @@ pub const PROP_TEXTURES: PartSpec = PartSpec::Keyed {
 pub struct PropDef {
     #[serde(skip)]
     pub model: ModelRef,
+    /// The ground it takes up, where nobody walks.
     pub footprint: Footprint,
+    /// Whether it turns see-through when it hides a player from the camera.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub fade: bool,
+    /// Whether it casts a shadow.
     #[schemars(extend("default" = true))]
     #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
     pub shadow: bool,
@@ -85,7 +89,7 @@ pub struct PropDef {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub shelter: bool,
-    /// What its foot stands on, a placement's `rise` from there.
+    /// What its foot rests on.
     #[schemars(extend("default" = PropStance::default()))]
     #[serde(default, skip_serializing_if = "PropStance::is_ground")]
     pub stands: PropStance,
@@ -131,22 +135,32 @@ pub struct PropDef {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct PropLight {
+    /// The colour of the light.
     pub color: Rgb,
+    /// How bright it shines.
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub intensity: f32,
+    /// How far round it the light reaches.
+    #[schemars(transform = SchemaMark::Start.with(6.0))]
     pub radius: Meters,
+    /// Where on the prop the light sits, seen from above.
     #[schemars(with = "serial::PosRow")]
     #[serde(
         default,
         serialize_with = "serial::pos",
         deserialize_with = "serial::pos_from"
     )]
+    #[schemars(transform = SchemaMark::Blank.with("in the middle"))]
     pub at: Pos<Meters>,
+    /// How high above the prop's foot the light sits.
     pub height: Meters,
+    /// How far it wavers between full and dark, from 0 to 1.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub flicker: f32,
     /// How much of its brightness it shines with under the sky; all of it without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<SkyCondition>,
 }
 
@@ -173,16 +187,20 @@ impl PropLight {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PropSound {
+    /// The loop heard round the prop.
     pub file: AudioRef,
+    /// How loud it is right at the prop.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub volume: f32,
+    /// How far from the prop it fades out.
     pub reach: Meters,
     /// How much of it is there under the sky; all of it without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<SkyCondition>,
 }
 
@@ -223,6 +241,7 @@ pub struct PropOpening {
     /// the way of bodies going through, while the rest of the model, a frame round it, a sill
     /// under it, stands as it stood. The whole model is the leaf when it names none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("whole model"))]
     pub leaf: Option<String>,
     /// Its model's outline seen along `through`, across and up the model, how far its model
     /// runs along `through` either way, and the line its leaf turns about, upright through this
@@ -281,6 +300,7 @@ pub struct PropEffect {
     /// Played while the sky holds more than half of it, so one following the night and one
     /// following the day take turns at the middle of the dusk and the dawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<SkyCondition>,
 }
 
@@ -299,14 +319,21 @@ impl PropEffect {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Footprint {
+    /// Takes up no ground: it can be walked through.
     None,
+    /// A round patch of ground.
     Circle {
+        /// How far out from its middle the circle reaches.
         radius: Meters,
     },
+    /// A rectangle of ground.
     Box {
+        /// How wide the rectangle is.
         width: Meters,
+        /// How deep the rectangle is.
         depth: Meters,
     },
+    /// One or more outlines drawn corner by corner.
     Polygon {
         /// The simple polygons that together are the footprint, each going round its corners:
         /// an arch takes the ground under each leg and not between them.
@@ -319,6 +346,7 @@ pub enum Footprint {
         /// The hash of the model the parts were fitted to, when the editor fitted them: a model
         /// changed since is reported, so a footprint never silently stops matching its mesh.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(transform = SchemaMark::Blank.with("drawn by hand"))]
         fitted_to: Option<ModelHash>,
     },
 }
@@ -644,7 +672,9 @@ pub type StrewId = ContentId<StrewDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StrewDef {
+    /// What the mix is called.
     pub name: String,
+    /// What is strewn and how thickly.
     pub mix: StrewMix,
 }
 
@@ -652,9 +682,14 @@ pub struct StrewDef {
 /// and sized within `scale`.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "A mix of its own")]
 pub struct StrewMix {
+    /// The props strewn, picked among at random.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub props: Vec<PropId>,
+    /// How thickly they are strewn.
     pub per_square_meter: f32,
+    /// The range of sizes they are strewn at, 1 the model's own.
     #[schemars(extend("default" = ScaleRange::default()))]
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
@@ -667,6 +702,7 @@ pub struct StrewMix {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum StrewOf {
+    #[schemars(title = "A strew")]
     File(StrewId),
     Mix(StrewMix),
 }
@@ -722,8 +758,11 @@ impl ContentFile for StrewDef {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Wading {
+    /// How wide the clumps are that grow in and beside liquid.
     pub clumps: Meters,
+    /// The depth of liquid at which they stop growing.
     pub deepest: Meters,
+    /// How thickly the clumps grow on dry ground, against how thickly they grow in liquid.
     pub ashore: f32,
 }
 
@@ -816,7 +855,9 @@ const CLUMP_BORDER: f64 = 0.02;
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScaleRange {
+    /// The smallest a copy is, as a share of the prop's own size.
     pub min: f32,
+    /// The largest a copy is, as a share of the prop's own size.
     pub max: f32,
 }
 

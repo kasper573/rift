@@ -19,7 +19,7 @@ use engine::systems::registry;
 use engine::systems::skill::SkillDef;
 
 use super::{Dragged, PickLayout, PickSource, PickedKey, PickerCandidate, PickerCategory};
-use crate::forms::{FormAction, FormCx};
+use crate::forms::{FormAction, FormCx, name_of_thing};
 use crate::icons::{self, KindIcon};
 use crate::tabs::file_title;
 use crate::tabs::shown_path;
@@ -172,6 +172,10 @@ impl PickSource for RowSource {
             format!("{folder}/")
         };
         (prefix, file_title(&pick.key).to_owned())
+    }
+
+    fn named(&self, cx: &FormCx, pick: &PickedKey) -> String {
+        name_of_thing(cx.project, &pick.key)
     }
 
     fn short(&self, pick: &PickedKey) -> String {

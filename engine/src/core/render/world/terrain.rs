@@ -57,7 +57,9 @@ pub struct GroundLayer {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Mottle {
+    /// How wide the broadest patches of lighter and darker ground are.
     pub across: Meters,
+    /// How far the colour strays, from 0 to 1.
     pub strength: f32,
 }
 
@@ -68,7 +70,9 @@ pub struct Mottle {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct WetLook {
+    /// How much of its colour is left when soaked, from 0 to 1.
     pub darkening: f32,
+    /// How rough it is when soaked, from a mirror at 0 to matte at 1.
     pub roughness: f32,
 }
 

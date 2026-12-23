@@ -70,6 +70,7 @@ use crate::systems::visibility::Presence;
 messages! {
     /// What the game says of quests.
     pub struct QuestMessages {
+        /// The player's choice taking a quest offered.
         accept,
         /// The player's choice turning a quest offer down.
         decline,
@@ -281,11 +282,14 @@ pub fn register(app: &mut App) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuestDef {
+    /// The quest's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
+    /// The heading it is listed under in the quest log.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub category: String,
+    /// What the quest says to the player.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub blurb: String,
@@ -294,10 +298,15 @@ pub struct QuestDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub art: ImageRef,
     /// What the quest's card is drawn in. Left out, the game's default card style.
+    #[schemars(transform = SchemaMark::Blank.with("the game's default"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub card_style: Option<CardStyleId>,
+    /// What players are told before choosing to take or hand in the quest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     pub reveal: Vec<ChoiceReveal>,
+    /// What the quest asks, gives and does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<QuestModule>,
 }
@@ -352,30 +361,48 @@ impl ScriptedRow for QuestDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum QuestModule {
+    /// Offered only while this holds.
     Shown {
+        /// What must hold.
         condition: Expr,
     },
+    /// Can be taken only when this holds.
     Requires {
+        /// What must hold.
         condition: Expr,
     },
+    /// Items lent on taking it, and taken back if it is failed or abandoned.
     Grants {
+        /// The items lent.
         items: Vec<ItemStack>,
     },
+    /// Items taken from the player on handing it in.
     HandIn {
+        /// The items taken.
         items: Vec<ItemStack>,
     },
+    /// What the player says to hand it in.
     HandOver {
+        /// The words of the choice.
         text: Vec<ScriptSpan>,
     },
+    /// What completing it gives.
     Reward(Reward),
+    /// The player chooses one of these rewards.
     PickOne {
+        /// The items to choose from.
         items: Vec<ItemStack>,
     },
+    /// Can be done again each day.
     Daily,
+    /// Fails when time runs out.
     TimeLimit {
+        /// How long the player has.
         seconds: Seconds,
     },
+    /// An npc drops an item only for those on the quest.
     Drop(QuestDrop),
+    /// A script gives it behaviour of its own.
     Script(ScriptModule),
     #[serde(untagged)]
     Objective(Objective),
@@ -656,22 +683,34 @@ impl QuestDef {
     strum(serialize_all = "snake_case")
 )]
 pub enum Objective {
+    /// Have a number of an item.
     Hold(ItemStack),
+    /// Defeat a number of one kind of npc.
     Defeat {
+        /// The kind of npc to defeat.
         npc: NpcId,
+        /// How many must be defeated.
         count: u32,
     },
+    /// Something a script marks as done.
     Task {
+        /// The name scripts use to mark it done.
         task: String,
+        /// What the player is asked to do.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
     },
+    /// Bring an item to someone.
     Deliver {
+        /// The item to bring.
         item: ItemId,
     },
+    /// Make a choice.
     Decide {
+        /// What the player is asked to decide.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
+        /// The choices offered.
         paths: Vec<DecisionPath>,
     },
 }
@@ -704,8 +743,10 @@ impl Objective {
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct DecisionPath {
+    /// The choice, as the player reads it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub choice: String,
+    /// What choosing it leads to, as told to the player.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub means: Vec<String>,
@@ -713,9 +754,13 @@ pub struct DecisionPath {
 
 #[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
 pub struct QuestDrop {
+    /// The npc that drops it.
     pub from: NpcId,
+    /// The item dropped.
     pub item: ItemId,
+    /// How often it drops.
     pub chance: Percent,
+    /// Added to the chance for each defeat since it last dropped.
     pub grows: Percent,
 }
 

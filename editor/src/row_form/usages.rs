@@ -8,13 +8,12 @@ use ui::face;
 use ui::form;
 use ui::theme;
 
-use super::widgets;
 use crate::app::Editor;
 use crate::project::files::content_holding;
-use crate::tabs::file_title;
 use crate::tabs::shown_path;
+use crate::widgets;
 
-pub(crate) fn show_usages_grouped(editor: &mut Editor, ui: &mut Ui, key: &str, titled: bool) {
+pub(crate) fn show_usages_grouped(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(project) = &editor.project else {
         return;
     };
@@ -35,12 +34,7 @@ pub(crate) fn show_usages_grouped(editor: &mut Editor, ui: &mut Ui, key: &str, t
             }),
         }
     }
-    let heading = if titled {
-        format!("Used by · {}", file_title(key))
-    } else {
-        "Used by".to_owned()
-    };
-    form::section_count(ui, &heading, total);
+    form::section_count(ui, "Used by", total);
     if groups.is_empty() {
         form::hint(ui, "nothing names this file");
     }

@@ -52,15 +52,13 @@ pub struct Geometry {
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    row_form::page_beside(editor, ui, PropDef::TABLE, key);
     let Some(row) = super::read_shown::<PropDef>(editor, ui, key) else {
         return;
     };
     ensure_view(editor, key);
     take_drops(editor, key);
-    ui::panel::left_scrolled(ui, "prop", |ui| {
-        row_form::show_row(editor, ui, PropDef::TABLE, key)
-    });
-    ui::panel::inspector(ui, editor, "prop", |editor, ui| {
+    ui::panel::told_below(ui, editor, "prop", |editor, ui| {
         inspect::show(editor, ui, key, &row);
     });
     egui::Frame::new()

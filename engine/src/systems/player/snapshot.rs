@@ -147,6 +147,7 @@ impl CharacterSnapshot {
 #[serde(untagged)]
 pub enum CharacterStart {
     InitialSpawn(AtInitialSpawn),
+    #[schemars(title = "A place")]
     At(Place),
 }
 
@@ -175,19 +176,28 @@ pub struct SnapshotSkill {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotSlot {
+    /// Which place on the hotbar, counted from zero.
     pub slot: HotbarSlot,
+    /// The skill or item in that place.
     pub entry: HotbarEntry,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotQuest {
+    /// The quest.
     pub quest: QuestId,
+    /// Whether it is under way, completed or failed.
     pub state: QuestState,
+    /// How far along each objective is, in the quest's order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub progress: Vec<u32>,
+    /// Time left before a timed quest fails.
+    #[schemars(transform = SchemaMark::Blank.with("no deadline"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Seconds>,
+    /// The choice taken, in a quest that asks for one.
+    #[schemars(transform = SchemaMark::Blank.with("not yet decided"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub decided: Option<String>,
     /// An active quest's kills since one last gave a drop that grows rarer or likelier with
@@ -204,6 +214,7 @@ pub struct SnapshotQuest {
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub days_ago: u32,
     /// How long until a finished quest that opens again does.
+    #[schemars(transform = SchemaMark::Blank.with("no countdown"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resets_in: Option<Seconds>,
     /// Whether a finished quest was offered again since.
@@ -241,8 +252,11 @@ pub enum QuestState {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotMemory {
+    /// What is remembered.
     pub memory: MemoryId,
+    /// The value it holds.
     pub value: MemoryValue,
+    /// How long ago it was remembered.
     pub ago: Seconds,
 }
 
@@ -258,16 +272,21 @@ pub enum MemoryValue {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct HeardLine {
+    /// The script the line belongs to.
     pub script: String,
+    /// The step of the script that says the line.
     pub node: String,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotShop {
+    /// The shop.
     pub shop: ShopId,
+    /// What is left of its limited wares for this character.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stock: Vec<ShopStock>,
+    /// What the character sold there and can still buy back.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sales: Vec<Sale>,
 }
@@ -275,8 +294,11 @@ pub struct SnapshotShop {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShopStock {
+    /// Which ware, counted from zero down the shop's list of wares.
     pub ware: u32,
+    /// How many can still be bought.
     pub left: u32,
+    /// Time until the stock is full again.
     pub restocks_in: Seconds,
 }
 
@@ -290,7 +312,9 @@ pub struct SnapshotRecord {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotStatus {
+    /// The status.
     pub effect: StatusEffectId,
+    /// How strong it is; its script decides what that changes.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
@@ -302,10 +326,10 @@ pub struct SnapshotStatus {
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub ago: Seconds,
     /// How long it still holds. Without it, until it is taken off.
+    #[schemars(transform = SchemaMark::Blank.with("until taken off"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub left: Option<Seconds>,
-    /// What it had under way when the snapshot was taken. With it the status is taken up where
-    /// it was. Without it the status is applied anew.
+    /// What the status already has under way. Without it, the status is applied afresh.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub running: Option<RunningStatus>,
 }
@@ -324,28 +348,36 @@ pub struct RunningStatus {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotBeat {
+    /// How often the script's timer fires.
     pub every: Seconds,
+    /// Time until it next fires.
     pub next_in: Seconds,
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotCommandCooldown {
+    /// The command.
     pub command: TerminalCommandId,
+    /// Time until it can be used again.
     pub left: Seconds,
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotInstanceCooldown {
+    /// The instanced area.
     pub area: AreaId,
+    /// Time until it can be started again.
     pub left: Seconds,
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SnapshotCooldown {
+    /// The skill.
     pub skill: SkillId,
+    /// Time until it can be used again.
     pub left: Seconds,
 }
 
@@ -353,7 +385,9 @@ pub struct SnapshotCooldown {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct SnapshotSpot {
+    /// How far east.
     pub x: f64,
+    /// How far south.
     pub y: f64,
 }
 
@@ -394,8 +428,11 @@ impl SavedCharacter {
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct BagEntry {
+    /// Which slot of the bag, counted from zero.
     pub slot: u32,
+    /// The item.
     pub item: ItemId,
+    /// How many are stacked in the slot.
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]

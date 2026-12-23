@@ -47,15 +47,20 @@ pub const MOST_COUNTED: u32 = 512;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PopulationDef {
+    /// The population's name.
     pub name: String,
+    /// What the population is made of.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub spawns: Vec<SpawnShare>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("any ground it can stand on"))]
     pub lives_on: Option<LivesOn>,
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub per_square_km: PerSquareKm,
     /// How long the place of one that fell stays empty. Without one it is lived on again only
     /// once its ground is come to anew, and a spawner's is never filled again.
+    #[schemars(transform = SchemaMark::Blank.with("on the next visit"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub respawn: Option<Seconds>,
 }
@@ -75,6 +80,7 @@ pub enum LivesOn {
 pub struct SpawnShare {
     #[serde(flatten)]
     pub what: Spawns,
+    /// How common it is compared with the others.
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
@@ -82,6 +88,7 @@ pub struct SpawnShare {
     /// The sky it is out under, its weight counting for as much as the condition holds; always
     /// without one. What stands of it once it holds no longer leaves at once, but for what is in
     /// combat, which leaves once its fight is over.
+    #[schemars(transform = SchemaMark::Blank.with("under any sky"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SkyCondition>,
 }
@@ -99,8 +106,16 @@ impl SpawnShare {
 #[derive(JsonSchema, Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Spawns {
-    Npc { npc: NpcId },
-    Resource { resource: ResourceId },
+    /// A kind of npc.
+    Npc {
+        /// The npc that lives here.
+        npc: NpcId,
+    },
+    /// A kind of resource.
+    Resource {
+        /// The resource that lies here.
+        resource: ResourceId,
+    },
 }
 
 impl Spawns {

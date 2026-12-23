@@ -249,28 +249,28 @@ pub const WARMTH: PartSpec = PartSpec::Keyed {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AreaDef {
+    /// What the area is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub size: GroundSize,
-    /// How low and high the ground lies, and how rugged it is made where no tile of its
-    /// heights says what lies there.
+    /// How high and rugged the ground is.
     pub relief: Relief,
     /// How steep a slope still walks.
     pub max_slope: Degrees,
-    /// The terrains the paint names by their index here: the first is the ground where nothing is
-    /// painted. The editor adds a terrain as it is first painted.
+    /// The terrains the ground is painted with. The first covers whatever isn't painted.
     pub terrains: Vec<TerrainId>,
-    /// The liquids the liquid map names by their index here. The editor adds a liquid as it is
-    /// first laid.
+    /// The liquids laid in the area.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub liquids: Vec<LiquidId>,
-    /// The terrains its made ground takes by its slope and the air over it, finer than any file
-    /// of its paint says: the first that holds for a made pixel wins.
+    /// Terrains laid by themselves where slope, warmth or shore call for them. The first that fits
+    /// wins.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub made_terrains: Vec<MadeTerrain>,
+    /// The light the area stands in.
     pub lighting: LightingId,
+    /// The weather the area turns through.
     pub climate: ClimateId,
     /// The places its ground leaves out a prop it grows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -278,15 +278,17 @@ pub struct AreaDef {
     /// The kinds of mount nobody rides here: one called here is refused, and a rider who warps in
     /// arrives on foot.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("none"))]
     pub bars_mounts: Vec<MountKind>,
     /// With it, the area is never shared: it is only ever entered as an instance, an instance of it
     /// that is one party's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<AreaInstanceRules>,
-    /// How many pixels a metre of the area's ground spans in its maps' sharpest pictures, in place
-    /// of the game's `map_detail`: a small area can afford the sharp maps that would take a vast
-    /// one too long to draw and too much room to keep.
+    /// How sharp the area's maps are drawn, in pixels to a metre.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the game's own"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub map_detail: Option<MapDetail>,
     /// The area it lies in, for the trail of names its places are read by: in another area's
     /// region, or in no other area at all.

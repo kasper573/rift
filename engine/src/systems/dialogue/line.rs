@@ -2,6 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::Content;
+use crate::core::content::SchemaMark;
 use crate::core::script::{DialogueCamera, Expr, ScriptFault, WordsDef};
 use crate::systems::actor::skeleton::{Declared, GestureName};
 use crate::systems::dialogue::span::ScriptSpan;
@@ -19,24 +20,33 @@ pub struct ScriptLine {
 #[derive(JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LineRow {
+    /// Who says the line.
     by: SpeakerRow,
     /// How the line is seen, when not as the rest of its script.
+    #[schemars(transform = SchemaMark::Blank.with("as the script's"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<DialogueCamera>,
+    /// What is said.
     text: Vec<ScriptSpan>,
 }
 
 #[derive(JsonSchema, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum SpeakerRow {
+    /// A particular npc says it.
     Npc {
+        /// The npc who says it.
         npc: NpcId,
         /// The gesture the npc makes as it says the line.
+        #[schemars(transform = SchemaMark::Blank.with("no gesture"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         gesture: Option<GestureName>,
     },
+    /// The thing the script belongs to says it.
     Object,
+    /// The narrator says it.
     Narrator,
+    /// The player's character says it.
     Character,
 }
 

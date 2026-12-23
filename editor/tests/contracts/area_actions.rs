@@ -163,41 +163,6 @@ fn ctrl_g_over_the_scene_graph_groups_the_selection_into_a_new_folder() {
 }
 
 #[test]
-fn an_optional_field_set_to_what_the_game_reads_without_it_stays_shown_to_edit_in_that_file_alone()
-{
-    let scratch = tempfile::tempdir().expect("scratch");
-    let tuft =
-        json!({ "type": "prop", "prop": path("prop", "tuft"), "at": { "x": 4.0, "y": 4.0 } });
-    let game = Game::new()
-        .prop("tuft", json!({ "type": "none" }))
-        .area(support::AREA, &Map::open(8, 8), json!([tuft.clone()]))
-        .area("cellar", &Map::open(8, 8), json!([tuft]))
-        .hero(support::AREA, 1.0, 1.0)
-        .engine_rows()
-        .whole();
-    let mut editor = support::open(game, &scratch);
-    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
-    let mut show = |editor: &mut Editor, area: &str, events: Vec<egui::Event>| {
-        editor.selection = RowSelection::parts(AreaDef::TABLE, area, vec!["/0".to_owned()]);
-        support::area_frames(&mut frames, editor, area, events)
-    };
-    show(&mut editor, &area(), Vec::new());
-    let set_scale = show(&mut editor, &area(), Vec::new()).at("+ scale");
-
-    for events in support::click(set_scale) {
-        show(&mut editor, &area(), events);
-    }
-
-    let drawn = show(&mut editor, &area(), Vec::new());
-    assert!(!drawn.any(|text| text == "+ scale"), "{drawn:?}");
-    assert!(drawn.any(|text| text == "scale"), "{drawn:?}");
-    let cellar = path("area", "cellar");
-    show(&mut editor, &cellar, Vec::new());
-    let drawn = show(&mut editor, &cellar, Vec::new());
-    assert!(drawn.any(|text| text == "+ scale"), "{drawn:?}");
-}
-
-#[test]
 fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() {
     let warp = json!({
         "runs_on": "object",
@@ -294,7 +259,7 @@ fn a_spawner_given_a_rect_first_spawns_over_the_whole_area_it_spawned_over_witho
         support::area_frames(&mut frames, editor, &area(), events)
     };
     show(&mut editor, Vec::new());
-    let set_within = show(&mut editor, Vec::new()).at("+ within");
+    let set_within = show(&mut editor, Vec::new()).box_of("Within");
 
     for events in support::click(set_within) {
         show(&mut editor, events);

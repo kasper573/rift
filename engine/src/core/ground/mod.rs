@@ -109,7 +109,9 @@ pub type WarmthMap = GroundGrid<AirWarmth>;
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct GroundSize {
+    /// How far it runs from west to east, in metres.
     pub width: u32,
+    /// How far it runs from north to south, in metres.
     pub height: u32,
 }
 
@@ -351,11 +353,15 @@ fn plain_number(text: &str) -> Option<u32> {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Relief {
+    /// The lowest the ground, or any liquid on it, may lie.
     pub lowest: Meters,
+    /// The highest the ground, or any liquid on it, may lie.
     pub highest: Meters,
+    /// How much rougher steep land grows as it is seen closer, in thousandths.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "is_smooth")]
     pub detail: u16,
+    /// How bumpy even flat land is, in thousandths.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "is_smooth")]
     pub roughness: u16,

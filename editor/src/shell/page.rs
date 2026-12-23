@@ -52,8 +52,14 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         return;
     }
     editor.form.landing.end_with(ui.ctx());
-    header(editor, ui, &page);
-    needs(editor, ui, &page);
+    if editor.shown_page.as_ref() != Some(&page) {
+        editor.form.drop_refused();
+        editor.shown_page = Some(page.clone());
+    }
+    if !heads_itself(editor, &page) {
+        header(editor, ui, &page);
+        needs(editor, ui, &page);
+    }
     if speaks_at_foot(&page) {
         let shown = egui::Panel::bottom("page foot")
             .exact_size(FOOT)
@@ -64,7 +70,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
     }
     editor.foot = Default::default();
     ui.push_id(&page, |ui| {
-        if lays_itself_out(editor, &page) {
+        if lays_itself_out(&page) {
             body(editor, ui, &page);
         } else {
             egui::ScrollArea::vertical()
@@ -72,21 +78,8 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
                 .show(ui, |ui| body(editor, ui, &page));
         }
     });
-    if takes_keys(&page) {
+    if page.takes_keys() {
         keys(editor, ui, &page);
-    }
-}
-
-/// Whether the keys that act on a thing act on the one the page is about: not where the page has
-/// parts of its own to mark, which they act on.
-fn takes_keys(page: &EditorPage) -> bool {
-    match page {
-        EditorPage::Area { .. }
-        | EditorPage::Blueprint { .. }
-        | EditorPage::Script(_)
-        | EditorPage::New { .. } => false,
-        EditorPage::Row { table, .. } => table != ClassDef::TABLE,
-        page => page.file().is_some(),
     }
 }
 
@@ -221,7 +214,7 @@ fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
     } else {
         project.usages.of_media(file).len()
     };
-    let keyed = page_in_front(editor).is_some_and(|page| takes_keys(&page));
+    let keyed = page_in_front(editor).is_some_and(|page| page.takes_keys());
     let more = controls::tool(ui, Mark::More, "What can be done to it", true);
     let mut picked = None;
     egui::Popup::menu(&more).show(|ui| picked = menu.show(ui, MenuOn::Page { keyed }));
@@ -235,7 +228,7 @@ fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
                 .show(ui, |ui| {
                     ui.set_width(USES_WIDTH);
                     if is_content {
-                        row_form::usages::show_usages_grouped(editor, ui, file, false);
+                        row_form::usages::show_usages_grouped(editor, ui, file);
                     } else {
                         row_form::usages::show_asset_usages(editor, ui, file);
                     }
@@ -310,8 +303,25 @@ fn working_on(editor: &Editor) -> Option<String> {
     })
 }
 
+/// Whether the page is a thing's own, which has its head on it.
+fn heads_itself(editor: &Editor, page: &EditorPage) -> bool {
+    match page {
+        EditorPage::Model { .. } | EditorPage::ModelPart { .. } | EditorPage::Prop { .. } => true,
+        EditorPage::Row { table, key } if table == ClassDef::TABLE => {
+            editor.views.class.page(key) == class::ClassPage::Levels
+        }
+        EditorPage::Row { table, .. } => ![
+            SkeletonDef::TABLE,
+            RecipeBookDef::TABLE,
+            TestCharacterDef::TABLE,
+        ]
+        .contains(&table.as_str()),
+        _ => false,
+    }
+}
+
 /// Whether the page fills the room it is given and scrolls what it wants to within it.
-fn lays_itself_out(editor: &Editor, page: &EditorPage) -> bool {
+fn lays_itself_out(page: &EditorPage) -> bool {
     match page {
         page if page.is_default() => false,
         EditorPage::Area { .. }
@@ -321,17 +331,9 @@ fn lays_itself_out(editor: &Editor, page: &EditorPage) -> bool {
         | EditorPage::ModelPart { .. }
         | EditorPage::Prop { .. }
         | EditorPage::Spreadsheet { .. }
+        | EditorPage::Game
         | EditorPage::PlayLog => true,
-        EditorPage::Row { table, key } if table == ClassDef::TABLE => {
-            editor.views.class.page(key) != class::ClassPage::Levels
-        }
-        EditorPage::Row { table, .. } => [
-            ItemDef::TABLE,
-            SkeletonDef::TABLE,
-            StanceDef::TABLE,
-            RecipeBookDef::TABLE,
-        ]
-        .contains(&table.as_str()),
+        EditorPage::Row { table, .. } => table != TestCharacterDef::TABLE,
         _ => false,
     }
 }
@@ -372,12 +374,10 @@ fn row(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         SkeletonDef::TABLE => skeleton::show(editor, ui, key),
         StanceDef::TABLE => stance::show(editor, ui, key),
         RecipeBookDef::TABLE => recipe_book::show(editor, ui, key),
-        _ => padded(ui, |ui| match table {
-            TestCharacterDef::TABLE => character::show(editor, ui, key),
-            VfxDef::TABLE => vfx::show_vfx(editor, ui, key),
-            VfxShaderDef::TABLE => vfx::show_shader(editor, ui, key),
-            _ => row_form::show_row_tab(editor, ui, table, key),
-        }),
+        TestCharacterDef::TABLE => padded(ui, |ui| character::show(editor, ui, key)),
+        VfxDef::TABLE => vfx::show_vfx(editor, ui, key),
+        VfxShaderDef::TABLE => vfx::show_shader(editor, ui, key),
+        _ => row_form::show_row_tab(editor, ui, table, key),
     }
 }
 

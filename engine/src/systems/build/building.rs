@@ -63,19 +63,23 @@ pub const DRESSING_REACH: Meters = Meters(16.0);
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingStyleDef {
+    /// What the style is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
     /// The outer wall of each storey from the ground up; the last holds for every storey above.
     pub walls: Vec<WallId>,
     /// The wall between two rooms, and what the inside of the outer walls is faced as.
     pub inner: WallId,
+    /// The floor of each storey.
     pub floor: FloorId,
+    /// The roof over the top storey.
     pub roof: RoofId,
     /// The door a building of the style is laid with.
     pub door: PropId,
     /// The flight that leads from each storey to the one above, where a flight names no climb
     /// of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("flights name their own"))]
     pub flight: Option<ClimbId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub windows: Option<SpacedOpenings>,
@@ -84,6 +88,8 @@ pub struct BuildingStyleDef {
     pub indoors: Indoors,
     /// The kinds of mount its rooms let nobody ride in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("none"))]
     pub bars_mounts: Vec<MountKind>,
     /// What a building of the style is strewn round with: ivy up its shaded walls, a barrel by
     /// its door.
@@ -99,8 +105,11 @@ pub struct BuildingStyleDef {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Indoors {
+    /// The lighting that gives the inside its ambient light and finish.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the area's lighting"))]
     pub lighting: Option<LightingId>,
+    /// How loudly sounds from outside are heard inside, 0 not at all.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
@@ -124,11 +133,15 @@ impl Default for Indoors {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct SpacedOpenings {
+    /// The window set into the walls.
     pub prop: PropId,
+    /// How much wall there is to each window.
     pub every: Meters,
+    /// How high above the floor each window's foot sits.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub up: Meters,
+    /// How many storeys from the ground up go without these windows.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub from: u16,
@@ -139,8 +152,11 @@ pub struct SpacedOpenings {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingDressing {
+    /// The mix of props strewn round the building.
     pub strew: StrewId,
+    /// Which stretches of ground round the building are strewn.
     pub by: DressedBy,
+    /// How far out from the walls the props reach.
     pub reach: Meters,
 }
 

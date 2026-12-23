@@ -121,9 +121,12 @@ pub const FARTHEST_SPACING: Meters = Meters(256.0);
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallDef {
+    /// What the wall is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    /// How high it stands.
     pub height: Meters,
+    /// How thick it is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub thick: Meters,
     #[schemars(transform = SchemaMark::Essential.with(true))]
@@ -133,6 +136,7 @@ pub struct WallDef {
     pub stops: WallStops,
     /// The prop it stands where a way passes through it. It just opens there without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("just an opening"))]
     pub gate: Option<PropId>,
     #[schemars(extend("default" = WallCrest::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
@@ -180,7 +184,9 @@ pub enum WallLook {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FacedWall {
+    /// What the wall's faces are made of.
     pub material: PropMaterialId,
+    /// How far the material's picture runs before it repeats.
     pub tile: Meters,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cap: Option<WallCap>,
@@ -193,9 +199,13 @@ pub struct FacedWall {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallPieces {
+    /// The model repeated along the wall.
     pub piece: PropId,
+    /// How far along the wall each copy takes.
     pub every: Meters,
+    /// The model stood at each corner and end.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no posts"))]
     pub post: Option<PropId>,
 }
 
@@ -214,9 +224,13 @@ pub fn cut_ever(content: &Content, prop: PropId) -> bool {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallCap {
+    /// What the coping is made of.
     pub material: PropMaterialId,
+    /// How far the material's picture runs before it repeats.
     pub tile: Meters,
+    /// How high the coping is.
     pub thick: Meters,
+    /// How far it sticks out from the wall's faces.
     pub proud: Meters,
 }
 
@@ -228,14 +242,21 @@ pub struct WallCap {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallFrame {
+    /// What the beams are made of.
     pub material: PropMaterialId,
+    /// How far the material's picture runs before it repeats.
     pub tile: Meters,
+    /// How wide each beam is.
     pub beam: Meters,
+    /// How far the beams stick out from the wall's face.
     pub proud: Meters,
+    /// The farthest apart two upright posts stand.
     pub posts: Meters,
+    /// Whether a beam runs along the wall's foot and head.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub rails: bool,
+    /// Whether a slanting beam runs from each end post up to the head.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub braces: bool,
@@ -337,8 +358,10 @@ impl NamedContent for WallDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorDef {
+    /// What the floor is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    /// What the floor is made of.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: FloorLook,
     /// What holds its edge. The edge hangs free without.
@@ -355,26 +378,29 @@ pub struct FloorDef {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum FloorLook {
-    /// The ground itself, levelled and laid with a terrain: a terrace, a market place, the
-    /// earth floor of a barn. Without a terrain it keeps what is painted on the ground it
-    /// levels: a terrace whose lanes and worn patches are painted on it.
+    /// The ground itself, levelled: a terrace, a market place, a barn's earth floor.
     Ground {
+        /// The terrain laid on the levelled ground.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(transform = SchemaMark::Blank.with("keeps the painted ground"))]
         terrain: Option<TerrainId>,
     },
-    /// A slab `thick` deep, drawn in a material above and below, its picture repeating every
-    /// `tile`, sounding underfoot as `surface` does. Laid on an area it stands over whatever
-    /// lies under it, on its `posts` where it has any: a pier, a deck. On the ground's storey
-    /// the ground under it is laid with `ground`, so nothing that terrain doesn't grow comes up
-    /// through it, or left as it is where it names none.
+    /// A raised or solid slab of a material: a pier, a deck, a house floor.
     Slab {
+        /// What the slab is made of.
         material: PropMaterialId,
+        /// How far the material's picture runs before it repeats.
         tile: Meters,
+        /// How thick the slab is.
         thick: Meters,
+        /// What a step on it sounds like.
         surface: SurfaceId,
+        /// The posts it stands on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         posts: Option<FloorPosts>,
+        /// The terrain laid on the ground under a slab on the ground storey.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(transform = SchemaMark::Blank.with("ground left as is"))]
         ground: Option<TerrainId>,
     },
 }
@@ -384,9 +410,13 @@ pub enum FloorLook {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorPosts {
+    /// What the posts are made of.
     pub material: PropMaterialId,
+    /// How far the material's picture runs before it repeats.
     pub tile: Meters,
+    /// How thick each post is.
     pub thick: Meters,
+    /// The farthest apart two posts stand along an edge.
     pub every: Meters,
 }
 
@@ -397,8 +427,11 @@ pub struct FloorPosts {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct FloorEdge {
+    /// The wall built from the floor's edge down to lower ground.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no wall"))]
     pub wall: Option<WallId>,
+    /// What stands along the edge where the drop is too high to step down.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub along: Vec<Alongside>,
 }
@@ -408,9 +441,17 @@ pub struct FloorEdge {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Alongside {
     /// A wall all along it: a parapet, a kerb, a fence.
-    Wall { wall: WallId },
-    /// A prop every `every` along it, the first half as far from its start: bollards, lamp posts.
-    Props { prop: PropId, every: Meters },
+    Wall {
+        /// The wall that runs along the line.
+        wall: WallId,
+    },
+    /// A prop repeated along the line: bollards, lamp posts.
+    Props {
+        /// The prop repeated along the line.
+        prop: PropId,
+        /// How far apart the props stand.
+        every: Meters,
+    },
 }
 
 impl Alongside {
@@ -511,6 +552,7 @@ impl NamedContent for FloorDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClimbDef {
+    /// What the climb is called.
     pub name: String,
     pub gait: ClimbGait,
     pub look: ClimbLook,
@@ -520,33 +562,41 @@ pub struct ClimbDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClimbGait {
-    /// Walked, as stairs are: whoever is on it does as they would on a floor, at their pace
-    /// over the ground.
+    /// Walked up like stairs, at the walker's own pace.
     Walked,
-    /// Climbed, as a ladder, a rope and a vine are: whoever is on it makes its `cue` over and
-    /// over and does nothing else until they step off, keeping `pace`, a share of their pace,
-    /// along its rise, and nobody takes it mounted.
-    Climbed { cue: MoveName, pace: f32 },
+    /// Climbed like a ladder or rope, doing nothing else until they step off.
+    Climbed {
+        /// The move a body makes over and over while climbing.
+        cue: MoveName,
+        /// The share of their usual pace a climber keeps.
+        pace: f32,
+    },
 }
 
 /// What a climb looks like.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ClimbLook {
-    /// Steps built in a material, its picture repeating every `tile`, each rising `rise` and
-    /// `going` deep, `width` across where nothing else says how wide.
+    /// Steps built in a material.
     Steps {
+        /// What the steps are made of.
         material: PropMaterialId,
+        /// How far the material's picture runs before it repeats.
         tile: Meters,
+        /// How high each step is.
         rise: Meters,
+        /// How deep each step is.
         going: Meters,
+        /// How wide the steps are, unless whatever lays them says.
         width: Meters,
     },
-    /// A model stood one over the other every `every` it rises, `width` across: the lengths of
-    /// a ladder, a rope, a vine.
+    /// A model stacked one above the other: a ladder, a rope, a vine.
     Pieces {
+        /// The model that is stacked.
         piece: PropId,
+        /// How high up each copy of the model starts above the last.
         every: Meters,
+        /// How wide the climb is.
         width: Meters,
     },
 }
@@ -615,14 +665,19 @@ impl NamedContent for ClimbDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoofDef {
+    /// What the roof is called.
     pub name: String,
+    /// How the roof rises over the walls.
     pub shape: RoofShape,
+    /// How far it hangs out over the walls below.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub eaves: Meters,
+    /// How far it sticks out past the gable walls.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub verge: Meters,
+    /// What the roof is covered with.
     pub cover: RoofCover,
     /// How its foot kicks out. Its slopes run straight to the eaves without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -632,6 +687,7 @@ pub struct RoofDef {
     /// The wall under each end of its ridge, as thick and framed as that wall is. The wall of
     /// the storey under it carries on up without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("wall below carries up"))]
     pub gable: Option<WallId>,
     /// What it stands on, laid by itself, where no wall runs under its edge.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -644,10 +700,15 @@ pub struct RoofDef {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoofPosts {
+    /// What the posts are made of.
     pub material: PropMaterialId,
+    /// How far the material's picture runs before it repeats.
     pub tile: Meters,
+    /// How thick each post is.
     pub thick: Meters,
+    /// The farthest apart two posts stand along an edge.
     pub every: Meters,
+    /// How high over the ground the eaves rest.
     pub height: Meters,
 }
 
@@ -657,22 +718,26 @@ pub struct RoofPosts {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoofShape {
-    /// Two slopes meeting at a ridge `height` over the walls, a gable wall under each end of
-    /// it. Ground wider than `span` is roofed in rows side by side, each under a ridge of its
-    /// own with a valley between it and the next; one ridge over ground however wide without.
+    /// Two slopes meeting at a ridge, with a gable wall under each end.
     Gable {
+        /// How high the ridge stands over the walls.
         height: Meters,
+        /// The widest ground one ridge covers. Wider ground gets rows of roofs side by side.
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(transform = SchemaMark::Blank.with("one ridge"))]
         span: Option<Meters>,
     },
-    /// A slope on every side, meeting `height` over the walls.
+    /// A slope on every side, meeting at the top.
     Hip {
+        /// How high the slopes meet over the walls.
         height: Meters,
     },
-    /// One slope over all of the outline, its high side `height` over its low one.
+    /// One slope over the whole roof, one side higher than the other.
     MonoPitch {
+        /// How high the high side stands over the low one.
         height: Meters,
     },
+    /// A level roof that doesn't rise.
     Flat,
 }
 
@@ -692,21 +757,26 @@ impl RoofShape {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RoofCover {
-    /// Flat faces `thick` deep in a material, its picture repeating every `tile`: thatch, lead,
-    /// boards.
+    /// Smooth slopes of one material: thatch, lead, boards.
     Sheet {
+        /// What the roof is made of.
         material: PropMaterialId,
+        /// How far the material's picture runs before it repeats.
         tile: Meters,
+        /// How thick the roof is.
         thick: Meters,
     },
-    /// Rows of tiles running down the slope, each row rounded and standing `proud` of the roof,
-    /// every course lapping over the one below. The material's picture repeats every `tile` and
-    /// shows `rolls` rows across and `courses` courses down, which the tiles are built to.
+    /// Rows of rounded tiles running down the slope, each course lapping the one below.
     Rolls {
+        /// What the tiles are made of.
         material: PropMaterialId,
+        /// How far the material's picture runs before it repeats.
         tile: Meters,
+        /// How many rows of tiles the picture shows across.
         rolls: u32,
+        /// How many courses of tiles the picture shows down.
         courses: u32,
+        /// How far each rounded row stands out of the roof.
         proud: Meters,
     },
 }
@@ -724,7 +794,9 @@ impl RoofCover {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoofFlare {
+    /// How much of the foot of each slope kicks out, measured level.
     pub over: Meters,
+    /// How much flatter than the roof the slope is at its very edge.
     pub flatter: Degrees,
 }
 
@@ -734,10 +806,15 @@ pub struct RoofFlare {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RoofTrim {
+    /// What the timber is made of.
     pub material: PropMaterialId,
+    /// How far the material's picture runs before it repeats.
     pub tile: Meters,
+    /// How deep the boards closing the roof's edges are.
     pub board: Meters,
+    /// How far apart the beam ends showing under the verges sit, up each slope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no beam ends"))]
     pub purlins: Option<Meters>,
 }
 

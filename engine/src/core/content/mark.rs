@@ -71,6 +71,8 @@ pub enum SchemaMark {
     ParamFill,
     /// Parameters keyed by those the file in the sibling field it holds declares.
     ParamsOf,
+    /// Something a thing may have, offered by name until it has it.
+    Part,
     /// A place in the world.
     Place,
     /// A position on the ground.
@@ -85,6 +87,9 @@ pub enum SchemaMark {
     Slot,
     /// A run of styled text.
     Span,
+    /// What a value nothing states yet starts as when a thing is given it, where the least its type
+    /// allows would be refused or show nothing.
+    Start,
     /// The system a choice belongs to, by the name it holds.
     System,
     /// A reference to a file of the table it holds.
@@ -95,6 +100,8 @@ pub enum SchemaMark {
     Tint,
     /// The unit of a number, as it holds it.
     Unit,
+    /// A list whose order means nothing.
+    Unordered,
     /// What a list is for, in words.
     Usage,
     /// The type of value a script's expression in the field gives, as JSON Schema names it.
@@ -122,14 +129,26 @@ impl SchemaMark {
             .find(|mark| mark.key() == key)
     }
 
-    /// The first mark `schema` carries that tells what a value is. Those of laying tell how files
-    /// make one, and [`SchemaMark::Words`] who reads it, whatever it is.
+    /// The first mark `schema` carries that tells what a value is. The others tell how files make
+    /// one, who reads it or how a field of it is offered, whatever it is.
     pub fn first_on(schema: &Value) -> Option<SchemaMark> {
         schema
             .as_object()?
             .keys()
             .filter_map(|key| SchemaMark::of_key(key))
-            .find(|mark| !mark.of_laying() && *mark != SchemaMark::Words)
+            .find(|mark| !mark.of_laying() && !mark.of_offering() && *mark != SchemaMark::Words)
+    }
+
+    /// Whether the mark says how a field is offered to whoever edits it.
+    fn of_offering(self) -> bool {
+        matches!(
+            self,
+            SchemaMark::Blank
+                | SchemaMark::Part
+                | SchemaMark::Start
+                | SchemaMark::Unordered
+                | SchemaMark::Usage
+        )
     }
 
     /// Whether the mark says how a file is laid over others, which changes what a file means and

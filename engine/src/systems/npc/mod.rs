@@ -249,23 +249,31 @@ struct Approached {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NpcDef {
+    /// The npc's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// What the npc looks like.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub appearance: LookSource,
+    /// The npc's base stats.
     pub stats: Stats,
+    /// The skill it attacks with.
+    #[schemars(transform = SchemaMark::Blank.with("never attacks"))]
     #[schemars(transform = SchemaMark::Usage.with("the skill a click on a target uses"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basic_attack: Option<SkillId>,
+    /// Skills it knows, for its scripts to cast.
     #[schemars(transform = SchemaMark::Usage.with("known at these ranks, for the scripts that will cast them"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub skills: Vec<NpcSkill>,
     /// What its hands show, each placed in turn as equipping places it: looks alone, granting no
     /// skill, stat or drop.
     #[schemars(transform = SchemaMark::Usage.with("shown in its hands"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<ItemId>,
+    /// What else the npc has or does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<NpcModule>,
     /// How far from home it wanders, when a wander of its script names no leash of its own.
@@ -282,7 +290,9 @@ pub struct NpcDef {
 #[derive(JsonSchema, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct NpcSkill {
+    /// The skill.
     pub skill: SkillId,
+    /// The rank it has the skill at.
     #[schemars(extend("default" = 1))]
     #[serde(default = "Rank::first", skip_serializing_if = "Rank::is_first")]
     pub rank: Rank,
@@ -357,7 +367,9 @@ impl ScriptedRow for NpcDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum NpcModule {
+    /// When its nameplate shows, and what is on it.
     Nameplate(Nameplate),
+    /// The voice heard as it speaks.
     Voice(Voice),
     Loot(Reward),
     Script(ScriptModule),
@@ -369,6 +381,7 @@ pub struct Nameplate {
     pub shown: NameplateShown,
     /// What of the plate the npc leaves out, beside its name, which a plate always shows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     pub hides: Vec<PlatePart>,
 }
 
@@ -393,6 +406,7 @@ pub enum NameplateShown {
 
 #[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
 pub struct Voice {
+    /// The voice.
     pub babble: BabbleId,
 }
 

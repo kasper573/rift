@@ -33,6 +33,7 @@ pub struct Held {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct ToolInHand {
+    /// The prop seen in the hand.
     pub prop: PropId,
     #[schemars(extend("default" = Grip::default()))]
     #[serde(default, skip_serializing_if = "Grip::is_identity")]

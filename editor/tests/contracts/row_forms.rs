@@ -508,11 +508,11 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
         let potion = path("item", "potion");
         let mut form = RowFrames::new("item", &potion);
         form.run(&mut editor, Vec::new());
-        let add = form.run(&mut editor, Vec::new()).at("+ Add module");
+        let add = form.run(&mut editor, Vec::new()).at("Add");
         for events in click(add) {
             form.run(&mut editor, events);
         }
-        let script = form.run(&mut editor, Vec::new()).at("script");
+        let script = form.run(&mut editor, Vec::new()).choice("Script");
         for events in click(script) {
             form.run(&mut editor, events);
         }
@@ -654,6 +654,10 @@ fn a_layers_shader_parameter_lands_in_its_file_as_it_was_typed() {
     let jolt = path("vfx", "jolt");
     let mut form = RowFrames::new("vfx", &jolt);
     form.run(&mut editor, Vec::new());
+    let layer = form.run(&mut editor, Vec::new()).at("Coat");
+    for events in click(layer) {
+        form.run(&mut editor, events);
+    }
     let amplitude = form.run(&mut editor, Vec::new()).at("0.04");
 
     form.type_into(&mut editor, amplitude, "0.05");
@@ -682,7 +686,7 @@ fn an_item_made_usable_answers_used_with_a_script_made_for_it_and_a_module_typed
     let charm = path("item", "charm");
     let mut form = RowFrames::new("item", &charm);
     form.run(&mut editor, Vec::new());
-    let add = form.run(&mut editor, Vec::new()).at("+ Add module");
+    let add = form.run(&mut editor, Vec::new()).at("Add");
     for events in click(add) {
         form.run(&mut editor, events);
     }
@@ -706,7 +710,7 @@ fn an_item_made_usable_answers_used_with_a_script_made_for_it_and_a_module_typed
     for events in click(kind) {
         form.run(&mut editor, events);
     }
-    let usable = form.run(&mut editor, Vec::new()).at("Usable");
+    let usable = form.run(&mut editor, Vec::new()).choice("Usable");
 
     for events in click(usable) {
         form.run(&mut editor, events);
@@ -754,11 +758,11 @@ fn an_item_held_in_hand_is_made_worn_in_a_slot_by_its_wear_and_forgets_its_stanc
     let cuirass = path("item", "cuirass");
     let mut form = RowFrames::new("item", &cuirass);
     form.run(&mut editor, Vec::new());
-    let wear = form.run(&mut editor, Vec::new()).at("held");
+    let wear = form.run(&mut editor, Vec::new()).at("Held");
     for events in click(wear) {
         form.run(&mut editor, events);
     }
-    let worn = form.run(&mut editor, Vec::new()).at("worn");
+    let worn = form.run(&mut editor, Vec::new()).at("Worn");
 
     for events in click(worn) {
         form.run(&mut editor, events);
@@ -776,8 +780,8 @@ fn an_item_held_in_hand_is_made_worn_in_a_slot_by_its_wear_and_forgets_its_stanc
         item.wear()
     );
     let drawn = form.run(&mut editor, Vec::new());
-    assert!(drawn.any(|text| text == "slot"), "the slot is asked for");
-    assert!(!drawn.any(|text| text == "stance"), "the stance is gone");
+    assert!(drawn.any(|text| text == "Slot"), "the slot is asked for");
+    assert!(!drawn.any(|text| text == "Stance"), "the stance is gone");
 }
 
 #[test]
@@ -817,13 +821,11 @@ fn a_script_module_pointed_at_a_script_asking_for_values_starts_them_filled_in()
     let potion = path("item", "potion");
     let mut form = RowFrames::new("item", &potion);
     form.run(&mut editor, Vec::new());
-    let card = form
-        .run(&mut editor, Vec::new())
-        .at("POTION_USED.SCRIPT.JSON");
+    let card = form.run(&mut editor, Vec::new()).at("Script");
     for events in click(card) {
         form.run(&mut editor, events);
     }
-    let chip = form.run(&mut editor, Vec::new()).at("potion_used.script");
+    let chip = form.run(&mut editor, Vec::new()).at("potion_used");
     for events in click(chip) {
         form.run(&mut editor, events);
     }
@@ -890,13 +892,11 @@ fn a_place_moved_to_another_area_lands_on_walkable_ground_there() {
     let stone = path("item", "stone");
     let mut form = RowFrames::new("item", &stone);
     form.run(&mut editor, Vec::new());
-    let card = form
-        .run(&mut editor, Vec::new())
-        .at("WARP.SCRIPT.JSON · TO START.AREA 4, 4");
+    let card = form.run(&mut editor, Vec::new()).at("Script");
     for events in click(card) {
         form.run(&mut editor, events);
     }
-    let chip = form.run(&mut editor, Vec::new()).at("start.area");
+    let chip = form.run(&mut editor, Vec::new()).at(support::AREA);
     for events in click(chip) {
         form.run(&mut editor, events);
     }
@@ -958,7 +958,7 @@ fn the_keys_walk_a_picker_list_past_what_it_shows_and_pick_what_they_reach() {
     let mut editor = support::open(game, &scratch);
     let mut form = RowFrames::new("notification", &path("notification", "shout"));
     form.run(&mut editor, Vec::new());
-    let chip = form.run(&mut editor, Vec::new()).at("npc_00.npc");
+    let chip = form.run(&mut editor, Vec::new()).at("npc_00");
     for events in click(chip) {
         form.run(&mut editor, events);
     }
@@ -1000,12 +1000,16 @@ fn an_item_added_to_a_list_of_names_or_files_is_the_next_one_not_listed() {
     let cloak = path("model_part", "cloak");
     let mut form = RowFrames::new("model_part", &cloak);
     form.run(&mut editor, Vec::new());
-    let covers = form.run(&mut editor, Vec::new()).at("+ covers");
+    let add = form.run(&mut editor, Vec::new()).at("Add");
+    for events in click(add) {
+        form.run(&mut editor, events);
+    }
+    let covers = form.run(&mut editor, Vec::new()).choice("Covers");
     for events in click(covers) {
         form.run(&mut editor, events);
     }
-    for _ in 0..3 {
-        let add = form.run(&mut editor, Vec::new()).at("+ cover");
+    for _ in 0..2 {
+        let add = form.run(&mut editor, Vec::new()).at("Cover");
         for events in click(add) {
             form.run(&mut editor, events);
         }
@@ -1027,7 +1031,7 @@ fn an_item_added_to_a_list_of_names_or_files_is_the_next_one_not_listed() {
     let hero = path("model", "hero");
     let mut form = RowFrames::new("model", &hero);
     form.run(&mut editor, Vec::new());
-    let add = form.run(&mut editor, Vec::new()).at("+ part");
+    let add = form.run(&mut editor, Vec::new()).at("Part");
     for events in click(add) {
         form.run(&mut editor, events);
     }

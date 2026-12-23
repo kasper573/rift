@@ -3,7 +3,6 @@ use std::sync::Arc;
 use engine::core::content::SETTINGS_FILE;
 use engine::systems::GameSettings;
 use ui::egui::Ui;
-use ui::theme;
 
 use crate::app::Editor;
 use crate::day;
@@ -11,6 +10,10 @@ use crate::forms::{self, FormCx};
 use crate::project::ContentEdit;
 
 pub(crate) fn show_game(editor: &mut Editor, ui: &mut Ui) {
+    super::with_legend(editor, ui, (SETTINGS_FILE, "The game"), fields);
+}
+
+fn fields(editor: &mut Editor, ui: &mut Ui) {
     let Some(mut value) = editor
         .project
         .as_ref()
@@ -19,8 +22,6 @@ pub(crate) fn show_game(editor: &mut Editor, ui: &mut Ui) {
     else {
         return;
     };
-    ui.label(theme::muted(SETTINGS_FILE).monospace().size(13.0));
-    ui.add_space(4.0);
     let shapes = editor.shapes;
     let mut actions = Vec::new();
     let changed = {
@@ -32,7 +33,8 @@ pub(crate) fn show_game(editor: &mut Editor, ui: &mut Ui) {
         } = editor;
         let project = project.as_ref().expect("a project");
         let mut cx = FormCx::new(project, &shapes.settings, known, form, &mut actions)
-            .editing("", Some(SETTINGS_FILE));
+            .editing("", Some(SETTINGS_FILE))
+            .page_of(SETTINGS_FILE, ui.available_width());
         ui.push_id("game", |ui| {
             forms::object_without(
                 ui,

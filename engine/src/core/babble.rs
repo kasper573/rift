@@ -33,14 +33,17 @@ const VOWELS: [char; 5] = ['a', 'e', 'i', 'o', 'u'];
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Speech {
+    /// How long a voice pauses.
     pub gaps: SpeechGaps,
     /// How far a question's last word climbs by its end.
     pub question_rise: Semitones,
     /// How far a statement's last word sinks by its end.
     pub statement_fall: Semitones,
+    /// How a sentence that ends in an exclamation mark is spoken.
     pub exclaimed: VoiceShift,
     pub shout: VoiceShift,
     pub whisper: VoiceShift,
+    /// How many pitches the letters are spoken on, across a voice's range.
     pub pitches: u32,
 }
 
@@ -49,8 +52,11 @@ pub struct Speech {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SpeechGaps {
+    /// The pause after a word.
     pub word: Seconds,
+    /// The pause after a comma or the like.
     pub clause: Seconds,
+    /// The pause after a sentence.
     pub sentence: Seconds,
 }
 
@@ -59,15 +65,21 @@ pub struct SpeechGaps {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct VoiceShift {
+    /// How far the voice rises; below zero it sinks.
     pub lift: Semitones,
+    /// How many times as loud it is.
     pub loudness: f32,
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct BabbleDef {
+    /// The letters the voice speaks with.
     pub babble_bank: BabbleBankId,
+    /// How high the voice is: 1 is as its letters were recorded.
     pub pitch: PlaybackRate,
+    /// How far its letters wander up and down round that pitch.
     pub range: Semitones,
+    /// How many letters it speaks in a second.
     pub pace: Hertz,
 }
 
@@ -80,6 +92,7 @@ pub struct BabbleBankDef {
     /// The clip of each letter, by its place in [`LETTERS`]; none where the bundle lacks it.
     #[serde(skip)]
     pub letters: Vec<Option<AudioRef>>,
+    /// How loud its letters play: 1 is as they were recorded.
     pub volume: f32,
 }
 

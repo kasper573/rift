@@ -8,6 +8,7 @@ use engine::systems::actor::part::ModelPartDef;
 use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
+use engine::systems::class::ClassDef;
 use engine::systems::input::map::InputDef;
 use engine::systems::messages::Messages;
 use engine::systems::player::test_character::TestCharacterDef;
@@ -73,6 +74,19 @@ pub enum EditorPage {
 }
 
 impl EditorPage {
+    /// Whether the keys that act on a thing act on the one the page is about: not where the page
+    /// has parts of its own to mark, which they act on.
+    pub(crate) fn takes_keys(&self) -> bool {
+        match self {
+            EditorPage::Area { .. }
+            | EditorPage::Blueprint { .. }
+            | EditorPage::Script(_)
+            | EditorPage::New { .. } => false,
+            EditorPage::Row { table, .. } => table != ClassDef::TABLE,
+            page => page.file().is_some(),
+        }
+    }
+
     pub fn title(&self) -> String {
         match self {
             EditorPage::Row { table, .. } if table == TestCharacterDef::TABLE => {

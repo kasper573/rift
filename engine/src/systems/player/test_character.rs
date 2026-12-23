@@ -33,59 +33,85 @@ pub type TestCharacterId = ContentId<TestCharacterDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestCharacterDef {
+    /// The character's name.
     pub name: String,
+    /// The class the character is of.
     pub class: ClassId,
     pub appearance: LookSource,
+    /// Experience earned so far, which sets the level.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub xp: u32,
+    /// Skills learned in the class tree, and to what rank.
     #[schemars(transform = SchemaMark::Usage.with("learned ranks, by node of the class tree"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub skills: Vec<SnapshotSkill>,
     /// The recipes mastered for good, besides those the skills give.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub recipe_masteries: Vec<RecipeKey>,
+    /// What sits on the hotbar.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hotbar: Vec<SnapshotSlot>,
+    /// The skill a click on an enemy uses.
+    #[schemars(transform = SchemaMark::Blank.with("no basic attack"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub basic_attack: Option<SkillId>,
+    /// Base stats that replace those every character starts with.
     #[schemars(extend("default" = Stats::default()))]
     #[serde(default, skip_serializing_if = "Stats::is_empty")]
     pub stats: Stats,
+    /// What the bag holds.
     #[schemars(transform = SchemaMark::Usage.with("from the bag"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bag: Vec<BagEntry>,
     /// Put on in order, each where equipping puts it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub equipped: Vec<ItemId>,
+    /// The areas the character has been to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub known_areas: Vec<AreaId>,
+    /// Quests taken or finished.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quests: Vec<SnapshotQuest>,
     /// The quests the tracker shows, in its order. Without it, every active quest, as listed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tracked_quests: Option<Vec<QuestId>>,
+    /// What the game remembers about the character.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub memories: Vec<SnapshotMemory>,
+    /// Lines of dialogue the character has already heard.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub lines_heard: Vec<HeardLine>,
+    /// What has happened to the character at shops.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub shops: Vec<SnapshotShop>,
+    /// Statuses on the character.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub statuses: Vec<SnapshotStatus>,
     /// The skills still cooling down.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub cooldowns: Vec<SnapshotCooldown>,
     /// The commands still cooling down.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub command_cooldowns: Vec<SnapshotCommandCooldown>,
     /// The instanced areas they started too lately to start again yet.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub instance_cooldowns: Vec<SnapshotInstanceCooldown>,
     /// The spot they rise on after a fall, in the area they start in. Without it, where they
     /// start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rises_at: Option<SnapshotSpot>,
+    /// Where the character appears on joining.
     pub start: CharacterStart,
 }
 

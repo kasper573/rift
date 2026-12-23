@@ -39,6 +39,7 @@ pub const MAX_WAY_POINTS: usize = 512;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WayDef {
+    /// What the kind of way is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
     /// How wide it is, where a way of it doesn't say.
@@ -56,9 +57,11 @@ pub struct WayDef {
     /// The climb it lays, as wide as itself, where the ground rises more steeply than it holds.
     /// The ground is left that steep without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("ground left steep"))]
     pub steps: Option<ClimbId>,
-    /// The floor it lays over liquid deeper than its `ford`. It is refused such liquid without.
+    /// The floor laid over liquid too deep to run through. Without one it can't cross.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("cannot cross"))]
     pub deck: Option<FloorId>,
     /// The deepest liquid it runs through, over the ground as it lies there.
     #[schemars(extend("default" = 0.0))]

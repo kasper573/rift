@@ -14,7 +14,6 @@ use ui::{controls, form, sheet, theme};
 use crate::app::Editor;
 use crate::project::ContentEdit;
 use crate::row_form;
-use crate::row_form::usages;
 use crate::tabs::shown_path;
 
 /// Adds to the stance at `key` that beside an item of the stance at `with` it becomes the stance at
@@ -42,15 +41,10 @@ pub fn add_pair(editor: &mut Editor, key: &str, with: &str, becomes: &str) -> bo
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    row_form::page_beside(editor, ui, StanceDef::TABLE, key);
     if super::read_shown::<StanceDef>(editor, ui, key).is_none() {
         return;
     }
-    ui::panel::left_scrolled(ui, "stance", |ui| {
-        row_form::show_row(editor, ui, StanceDef::TABLE, key)
-    });
-    ui::panel::inspector(ui, editor, "stance", |editor, ui| {
-        usages::show_usages_grouped(editor, ui, key, true);
-    });
     egui::Frame::new()
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {

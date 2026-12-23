@@ -11,20 +11,13 @@ use ui::{form, panel, theme};
 
 use super::footprint::FootprintKind;
 use crate::app::Editor;
-use crate::row_form::usages;
 use crate::rows;
 use crate::thumbs;
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
-    egui::ScrollArea::vertical()
-        .id_salt(("prop-inspect", key))
-        .show(ui, |ui| {
-            model_card(editor, ui, key, row);
-            ui.add_space(8.0);
-            footprint_card(editor, ui, key, row);
-            ui.add_space(8.0);
-            usages::show_usages_grouped(editor, ui, key, true);
-        });
+    model_card(editor, ui, key, row);
+    ui.add_space(8.0);
+    footprint_card(editor, ui, key, row);
 }
 
 fn model_card(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {

@@ -1,3 +1,4 @@
+use crate::core::content::SchemaMark;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -13,14 +14,19 @@ use crate::core::units::{Celsius, Degrees, Meters};
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MadeTerrain {
+    /// The terrain laid where every condition here holds.
     pub terrain: TerrainId,
     /// The terrains it lies over; any where it names none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub over: Vec<TerrainId>,
+    /// How steep the ground is where it lies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("any slope"))]
     pub slope: Option<Within<Degrees>>,
     /// How warm the air over the ground lies, by the area's air.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("any warmth"))]
     pub warmth: Option<Within<Celsius>>,
     /// A network of ways it lies along and nowhere else: a path worn through the land.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -28,10 +34,12 @@ pub struct MadeTerrain {
     /// How far from the liquid's edge it lies, on dry ground, and nowhere farther: a strand along
     /// the shores, as narrow as the shore's own ground however coarse the paint it lies over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("anywhere"))]
     pub shore: Option<Meters>,
     /// Whether it lies only where the liquid stands over the ground, or only out of it; anywhere
     /// without: a lake's bed, as close to its edge as the ground under the liquid lies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("anywhere"))]
     pub under_liquid: Option<bool>,
 }
 

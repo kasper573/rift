@@ -69,6 +69,8 @@ impl QueryGroup {
 
 /// How wide the name of a kept value is typed.
 const NAME_WIDTH: f32 = 120.0;
+/// What the cross of a block in a list takes beside it.
+const CROSS_ROOM: f32 = 24.0;
 const NUMBER_WIDTH: f32 = 56.0;
 const TEXT_WIDTH: f32 = 120.0;
 const VARIABLE_WIDTH: f32 = 100.0;
@@ -485,6 +487,7 @@ fn list_block(
         ui.add_space(8.0);
         let bottom = ui
             .vertical(|ui| {
+                ui.set_max_width(ui.available_width() - CROSS_ROOM);
                 for (index, item) in items.iter_mut().enumerate() {
                     let row = ui.horizontal_wrapped(|ui| {
                         if block(

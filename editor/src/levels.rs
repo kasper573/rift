@@ -15,6 +15,7 @@ use strum::VariantArray;
 use ui::egui::Ui;
 
 use crate::forms::{self, FormChange, FormCx};
+use crate::schema;
 
 const LABEL: f32 = 110.0;
 const INPUT: f32 = 150.0;
@@ -116,7 +117,7 @@ fn card<L: Level>(
         });
         ui.add_space(4.0);
         *changed |= forms::of_type_without(ui, cx, level, path, &[L::STATS]);
-        sheet::section(ui, "stats");
+        sheet::section(ui, "Stats");
         *changed |= stats(ui, cx, &format!("{path}{}", L::STATS), index, level);
     });
     removed
@@ -134,7 +135,7 @@ fn stats<L: Level>(
     let mut unset = None;
     for (&stat, amount) in stats.iter_mut() {
         let key = stat_key(stat);
-        field_row(ui, &key, |ui| {
+        field_row(ui, &schema::title(&key), |ui| {
             changed |= forms::quantity(ui, cx, amount, L::unit(stat), &format!("{path}/{key}"));
             if controls::remove(ui, "Remove")
                 .on_hover_text(format!("Unset {key}"))
@@ -164,7 +165,7 @@ fn stats<L: Level>(
             .width(INPUT)
             .show_ui(ui, |ui| {
                 for stat in missing {
-                    ui.selectable_value(&mut picked, Some(stat), stat_key(stat));
+                    ui.selectable_value(&mut picked, Some(stat), schema::title(&stat_key(stat)));
                 }
             });
         if let Some(stat) = picked {
@@ -186,7 +187,7 @@ fn field_row(ui: &mut Ui, label: &str, input: impl FnOnce(&mut Ui)) {
                 .max_rect(rect)
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         )
-        .add(egui::Label::new(theme::muted(label).monospace().size(13.0)).truncate());
+        .add(egui::Label::new(theme::muted(label)).truncate());
         ui.allocate_ui_with_layout(
             egui::vec2(INPUT, ui.spacing().interact_size.y),
             egui::Layout::left_to_right(egui::Align::Center),

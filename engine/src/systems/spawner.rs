@@ -66,7 +66,8 @@ pub struct Spawner {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub dormant: bool,
-    /// The whole area without one.
+    /// Where it spawns: the whole area without one.
+    #[schemars(transform = SchemaMark::Blank.with("the whole area"))]
     #[schemars(with = "Option<serial::RectRow>")]
     #[serde(
         default,

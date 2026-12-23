@@ -48,15 +48,13 @@ impl ShownMesh {
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    row_form::page_beside(editor, ui, ModelPartDef::TABLE, key);
     let Some(row) = super::read_shown::<ModelPartDef>(editor, ui, key) else {
         return;
     };
     ensure_view(editor, key, &row);
-    ui::panel::left_scrolled(ui, "model_part", |ui| {
-        row_form::show_row(editor, ui, ModelPartDef::TABLE, key)
-    });
-    ui::panel::inspector(ui, editor, "model_part", |editor, ui| {
-        inspect(editor, ui, key, &row);
+    ui::panel::told_below(ui, editor, "model_part", |editor, ui| {
+        inspect(editor, ui, &row);
     });
     egui::Frame::new()
         .inner_margin(crate::widgets::VIEW_PADDING)
@@ -181,7 +179,7 @@ pub(super) fn stand(
 
 /// What the loader makes of the part's meshes: each one's weight and how it draws, and who wears
 /// the part.
-fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelPartDef) {
+fn inspect(editor: &mut Editor, ui: &mut Ui, row: &ModelPartDef) {
     let infos = editor
         .project
         .as_ref()
@@ -228,6 +226,4 @@ fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelPartDef) {
              meshes of one part.",
         );
     });
-    ui.add_space(8.0);
-    crate::row_form::usages::show_usages_grouped(editor, ui, key, true);
 }

@@ -1,3 +1,4 @@
+use crate::core::content::SchemaMark;
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
@@ -33,8 +34,11 @@ pub const PARAMS_BYTES: usize = 256;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxShaderDef {
+    /// What the shader is called.
     pub name: String,
+    /// What the shader is for drawing.
     pub stage: Stage,
+    /// The settings the shader reads.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub params: Vec<ShaderParam>,
 }
@@ -64,12 +68,19 @@ impl Bundle for VfxShaderDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShaderParam {
+    /// What the setting is called in the shader.
     pub name: String,
+    /// Whether it is a number, a flag or a colour.
     pub kind: ParamKind,
+    /// The value used when nothing fills it.
     pub default: ParamValue,
+    /// The lowest a number may be set to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no range"))]
     pub min: Option<f32>,
+    /// The highest a number may be set to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no range"))]
     pub max: Option<f32>,
 }
 

@@ -174,8 +174,11 @@ pub struct CharactersPerSecond(pub f32);
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Lettering {
+    /// How a whispered word is set.
     pub whisper: WhisperLettering,
+    /// How large a shouted word is, of the size of the text round it.
     pub shout_size: f32,
+    /// How a key named in a line is drawn.
     pub caps: CapLettering,
     /// How far a halo spreads around each character.
     pub halo: f32,
@@ -190,7 +193,9 @@ pub struct Lettering {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct WhisperLettering {
+    /// How large a whispered word is, of the size of the text round it.
     pub size: f32,
+    /// How strongly it shows, up to 1.
     pub opacity: f32,
 }
 
@@ -199,7 +204,9 @@ pub struct WhisperLettering {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CapLettering {
+    /// How large the letters on a key are, of the size of the text round it.
     pub size: f32,
+    /// How much room is kept round a key, of the size of the text.
     pub room: f32,
 }
 
@@ -218,8 +225,11 @@ pub struct ShakeLettering {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Swing {
+    /// How fast it swings.
     pub rate: RadiansPerSec,
+    /// How much further round each letter is than the one before it.
     pub step: Radians,
+    /// How far it swings either way.
     pub reach: f32,
 }
 
@@ -229,9 +239,13 @@ pub struct Swing {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Typing {
+    /// How fast lines type out for a player who hasn't chosen.
     pub pace: CharactersPerSecond,
+    /// The slowest a player may choose.
     pub slowest: CharactersPerSecond,
+    /// The fastest a player may choose.
     pub fastest: CharactersPerSecond,
+    /// How many times as long each letter of a slow word takes.
     pub slow_by: f32,
 }
 

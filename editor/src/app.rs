@@ -402,6 +402,8 @@ pub struct Editor {
     pub search: SearchBox,
     pub messages: Messages,
     pub foot: PageFoot,
+    /// The page drawn last, which what was typed in it goes with.
+    pub shown_page: Option<EditorPage>,
     pub last_refusal: Option<EditRefusal>,
     pub selection: RowSelection,
     pub form: FormState,
@@ -477,6 +479,7 @@ impl Editor {
             search: SearchBox::default(),
             messages: Messages::default(),
             foot: PageFoot::default(),
+            shown_page: None,
             last_refusal: None,
             selection: RowSelection::default(),
             form: FormState::default(),
@@ -721,7 +724,7 @@ impl Editor {
         };
         match outcome {
             Ok(()) => {
-                self.form.errors.clear();
+                self.form.went_through();
                 Ok(())
             }
             Err(refusal) => {

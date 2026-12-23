@@ -35,25 +35,33 @@ pub struct SkillTree(pub BTreeMap<NodeKey, SkillNode>);
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillNode {
+    /// The skill learned here.
     pub skill: SkillId,
+    /// Everything needed before it can be learned.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub requires: Vec<AccessRequirement>,
+    /// Where it sits in the tree.
     pub at: CanvasPoint,
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum AccessRequirement {
+    /// Another skill of the tree has been learned.
     Skill {
         node: NodeKey,
         #[schemars(extend("default" = 1))]
         #[serde(default = "Rank::first", skip_serializing_if = "Rank::is_first")]
         rank: Rank,
     },
+    /// A level has been reached.
     Level {
+        /// The level needed.
         level: u32,
     },
+    /// A condition holds.
     Condition {
+        /// What must hold.
         condition: Expr,
     },
 }
@@ -61,7 +69,9 @@ pub enum AccessRequirement {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanvasPoint {
+    /// How far right on the tree.
     pub x: f32,
+    /// How far down on the tree.
     pub y: f32,
 }
 
@@ -71,7 +81,9 @@ pub struct CanvasPoint {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct TreeBackdrop {
+    /// The picture itself.
     pub image: ImageRef,
+    /// The area of the tree the picture is drawn in.
     pub frame: CanvasRect,
     #[serde(default)]
     pub fit: BackdropFit,
@@ -80,9 +92,13 @@ pub struct TreeBackdrop {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CanvasRect {
+    /// Left edge.
     pub x: f32,
+    /// Top edge.
     pub y: f32,
+    /// How wide the area is.
     pub width: f32,
+    /// How tall the area is.
     pub height: f32,
 }
 

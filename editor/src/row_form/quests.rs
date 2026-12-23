@@ -14,12 +14,12 @@ use ui::face;
 use ui::sheet;
 use ui::theme;
 
-use super::widgets;
 use crate::app::Editor;
 use crate::project::files::content_of;
 use crate::scene_graph;
 use crate::tabs::shown_path;
 use crate::views::area::nodes;
+use crate::widgets;
 
 pub(super) fn quest_parties_sections(editor: &mut Editor, ui: &mut Ui, quest: &str) {
     let (givers, turn_ins) = quest_parties(editor, quest);
@@ -37,16 +37,17 @@ pub(super) fn quest_parties_sections(editor: &mut Editor, ui: &mut Ui, quest: &s
             ui.label(theme::muted(none).size(13.0));
         }
         for party in rows {
+            let name = editor.name_of(&party.key);
             ui.horizontal(|ui| {
                 if party.object.is_some() {
                     widgets::badge(ui, Badge::of_module(AreaModuleKind::Object));
                 } else {
                     widgets::table_mark(ui, &party.table);
                 }
-                let row = shown_path(&party.key);
                 if ui
-                    .add(egui::Label::new(face::mono(row).size(13.0)).sense(Sense::click()))
+                    .add(egui::Label::new(face::body(name)).sense(Sense::click()))
                     .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(shown_path(&party.key))
                     .clicked()
                 {
                     open = Some((party.table.clone(), party.key.clone()));
@@ -54,11 +55,10 @@ pub(super) fn quest_parties_sections(editor: &mut Editor, ui: &mut Ui, quest: &s
                 if let Some(object) = &party.object {
                     ui.label(theme::muted(object).size(13.0));
                 }
-                ui.label(
-                    theme::faint(format!("{} · {}", party.script, party.node))
-                        .size(12.5)
-                        .monospace(),
-                );
+                let step = theme::faint(format!("{} · {}", party.script, party.node))
+                    .size(12.5)
+                    .monospace();
+                ui.add(egui::Label::new(step).truncate());
             });
         }
     }

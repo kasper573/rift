@@ -37,8 +37,10 @@ pub type LiquidId = ContentId<LiquidDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiquidDef {
+    /// What the liquid is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    /// What it looks like.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: LiquidLook,
     /// What a step in it sounds like.
@@ -48,6 +50,7 @@ pub struct LiquidDef {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub viscosity: f32,
+    /// What it is like to walk into.
     pub footing: Footing,
     /// How fast it runs where its surface falls, and how much of that it carries a body along.
     /// Still without.
@@ -62,12 +65,13 @@ pub struct LiquidDef {
     #[schemars(extend("default" = SnowOn::default()))]
     #[serde(default, skip_serializing_if = "SnowOn::melts")]
     pub snow: SnowOn,
-    /// Where the air over it lies colder than `below`, it lies as `into`: a lake as its ice.
+    /// Turns it into another liquid where the air is cold: a lake into its ice.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub freezes: Option<Freezes>,
     /// The status effects whoever stands in it carries, each while it stands deeper than its
     /// depth.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub carries: Vec<Immersion>,
     /// What is heard beside it, still and running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,10 +96,12 @@ pub struct LiquidLook {
     /// How much light it sends back from within: 0 a clear liquid, dark where it is deep, to 1
     /// a milk of silt or rock flour.
     pub murk: f32,
-    /// The light it gives off of itself. It only sends light back without.
+    /// The light it gives off. Without it, it only sends light back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<LiquidGlow>,
+    /// Draws the liquid's surface.
     pub shader: VfxShaderId,
+    /// The values the surface's shader is filled with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamValue>,
@@ -106,7 +112,9 @@ pub struct LiquidLook {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiquidGlow {
+    /// The colour of the light it gives off.
     pub color: Rgb,
+    /// How bright it shines, against a white surface in full daylight.
     pub strength: f32,
 }
 
@@ -114,12 +122,13 @@ pub struct LiquidGlow {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Footing {
-    /// Waded: not slowed at its edge, slowed toward `slowest` of one's pace as it deepens to
-    /// `deepest`, the sooner the more viscous it is, and carrying nobody on foot where it
-    /// stands `too_deep`.
+    /// Waded into, slowing the wader the deeper it gets.
     Waded {
+        /// The share of their pace a wader keeps at the slowest.
         slowest: f32,
+        /// The depth at which wading is at its slowest.
         deepest: Meters,
+        /// Deeper than this, nobody on foot can go.
         too_deep: Meters,
     },
     /// Walked on as ground is: ice.
@@ -135,7 +144,9 @@ pub enum Footing {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct LiquidFlow {
+    /// How fast it runs down a fall as steep as it is long.
     pub pace: MetersPerSec,
+    /// How much of the current's speed carries along whoever stands in it, from 0 to 1.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub carries: f32,
@@ -145,16 +156,19 @@ pub struct LiquidFlow {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum RainOn {
-    /// Each drop breaks it into rings, where it ripples.
+    /// Each drop breaks the surface into rings, where it ripples.
     #[default]
     Rings,
-    /// Drops hiss off it as `vfx`, played once on its surface where one strikes: in the hardest
-    /// rain one `every` so often on each patch of it `scatter` across, fewer in a lighter rain.
+    /// Drops hiss off the surface.
     Hisses {
+        /// The effect played where a drop strikes.
         vfx: VfxId,
+        /// How often a drop strikes each patch in the hardest rain.
         every: Seconds,
+        /// How wide each of those patches is.
         scatter: Meters,
     },
+    /// Rain leaves no mark on it.
     Nothing,
 }
 
@@ -173,7 +187,9 @@ pub enum SnowOn {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Freezes {
+    /// The air temperature under which it freezes.
     pub below: Celsius,
+    /// The liquid it lies as when frozen.
     pub into: LiquidId,
 }
 
@@ -182,10 +198,13 @@ pub struct Freezes {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Immersion {
+    /// The status effect given to whoever stands in it.
     pub status: StatusEffectId,
+    /// How deep it must be before the effect is given.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub deeper_than: Meters,
+    /// How long the effect holds after they step out.
     pub lasts: Seconds,
 }
 
@@ -195,10 +214,15 @@ pub struct Immersion {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct LiquidSounds {
+    /// The loop heard wherever it lies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
     pub still: Option<AudioRef>,
+    /// The loop heard where it runs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
     pub running: Option<AudioRef>,
+    /// How far from the liquid it is heard.
     pub reach: Meters,
 }
 

@@ -76,8 +76,11 @@ impl Default for BodySize {
 /// cannot tell an omitted field from a missing one.
 #[derive(JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(title = "Its own")]
 struct AppearanceRow {
+    /// The body it is made on.
     model: ModelId,
+    /// Model parts laid over the body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     parts: Vec<ModelPartId>,
     #[schemars(extend("default" = Colours::default()))]

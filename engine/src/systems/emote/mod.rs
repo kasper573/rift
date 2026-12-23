@@ -30,8 +30,10 @@ pub fn register(app: &mut App) {
 /// character is offered the emotes its body has a clip for.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct EmoteDef {
+    /// The emote's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The picture that stands for it on the wheel.
     pub icon: ImageRef,
     #[serde(flatten)]
     pub does: EmoteMotion,

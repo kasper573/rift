@@ -389,10 +389,12 @@ pub type SkillId = ContentId<SkillDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct CastTime {
+    /// How long the cast takes.
     pub seconds: Seconds,
     pub r#move: MoveName,
     /// Shown for as long as the cast lasts and no longer: over the ground the skill would cover
     /// when it lands on an area, else on its user.
+    #[schemars(transform = SchemaMark::Blank.with("no effect"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vfx: Option<VfxId>,
 }
@@ -400,47 +402,63 @@ pub struct CastTime {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillDef {
+    /// The skill's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The picture that stands for the skill.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
     #[schemars(extend("default" = SkillKind::default()))]
     #[serde(default, skip_serializing_if = "SkillKind::is_active")]
     pub kind: SkillKind,
-    /// What kinds of skill this is: what its card shows, and what a ban, a `cast` event or a
-    /// might can single out.
+    /// What kinds of skill this is: shown on its card, and what bans and damage bonuses can single
+    /// out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<SkillTypeId>,
     /// Sounded as its user sets about it: as the cast begins, for a skill with a cast time.
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sfx: Option<SfxId>,
+    /// What the skill is aimed at.
     pub target: Targeting,
+    /// How long before it can be used again.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub cooldown: Seconds,
     /// Left out, the skill is performed the moment its user is ready and in reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_time: Option<CastTime>,
+    /// What must hold for it to be used.
+    #[schemars(transform = SchemaMark::Blank.with("always usable"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub requires: Option<Expr>,
     /// The kinds of equipment of which its user must have any one equipped to use it; none
     /// listed, it asks for no equipment.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub equipment_categories: Vec<EquipmentCategoryId>,
+    /// Items each use takes.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cost: Vec<ItemStack>,
+    /// Whether it can be set as the attack a click on an enemy uses.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub basic_attack: bool,
+    /// Its ranks, from the first.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub levels: Vec<SkillLevel>,
     /// The recipes whoever knows the skill masters, for as long as they know it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub masteries: Vec<RecipeKey>,
     /// What the skill's card is drawn in. Left out, the game's default card style.
+    #[schemars(transform = SchemaMark::Blank.with("the game's default"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub card_style: Option<CardStyleId>,
+    /// What the skill does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<SkillModule>,
 }
@@ -595,6 +613,7 @@ impl ScriptedRow for SkillDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SkillModule {
+    /// A script gives it its effect.
     Script(ScriptModule),
 }
 
@@ -644,6 +663,7 @@ pub enum Targeting {
     Single {
         affects: Affects,
         /// Left out, the caster's Range stat.
+        #[schemars(transform = SchemaMark::Blank.with("the caster's Range"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("examples" = [4.0]))]
         range: Option<Meters>,
@@ -652,12 +672,14 @@ pub enum Targeting {
     RangedArea {
         affects: Affects,
         /// Left out, the caster's Range stat.
+        #[schemars(transform = SchemaMark::Blank.with("the caster's Range"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("examples" = [4.0]))]
         range: Option<Meters>,
         shape: Shape,
         /// How many of those inside the shape a cast lands on, the nearest its centre first;
         /// without a cap, on every one of them.
+        #[schemars(transform = SchemaMark::Blank.with("no limit"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_targets: Option<u32>,
     },
@@ -668,6 +690,7 @@ pub enum Targeting {
         shape: Shape,
         /// How many of those inside the shape a cast lands on, the nearest the caster first;
         /// without a cap, on every one of them.
+        #[schemars(transform = SchemaMark::Blank.with("no limit"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_targets: Option<u32>,
     },
@@ -675,6 +698,7 @@ pub enum Targeting {
     /// nothing is hit there, and what comes of it is the skill's script's to say.
     Spot {
         /// Left out, the caster's Range stat.
+        #[schemars(transform = SchemaMark::Blank.with("the caster's Range"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schemars(extend("examples" = [4.0]))]
         range: Option<Meters>,
@@ -811,7 +835,9 @@ impl Targeting {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillLevel {
+    /// Skill points needed to learn this rank.
     pub cost: SkillPoints,
+    /// The numbers the skill has at this rank.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub stats: BTreeMap<SkillStat, f32>,
 }
@@ -966,7 +992,9 @@ impl HotbarSlot {
 pub enum HotbarEntry {
     #[default]
     Empty,
+    /// A skill, used from the hotbar.
     Skill(SkillId),
+    /// An item, used from the hotbar.
     Item(ItemId),
 }
 

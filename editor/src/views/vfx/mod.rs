@@ -10,6 +10,7 @@ pub use preview::VfxViews;
 use std::sync::Arc;
 use ui::egui;
 use ui::form;
+use ui::panel;
 use ui::sheet;
 use ui::theme;
 
@@ -28,9 +29,6 @@ use crate::row_form;
 use crate::tabs::file_title;
 use crate::widgets;
 
-const FORM_WIDTH: f32 = 440.0;
-const COLUMN_GAP: f32 = 16.0;
-const MIN_CODE_WIDTH: f32 = 260.0;
 const HEADING_HEIGHT: f32 = 24.0;
 const MIN_TITLE_WIDTH: f32 = 60.0;
 
@@ -61,26 +59,17 @@ pub(crate) fn show_vfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
         }
         _ => (Vec::new(), None),
     };
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(FORM_WIDTH);
-            egui::ScrollArea::vertical()
-                .id_salt(("vfx-form", key))
-                .auto_shrink([false, false])
-                .show(ui, |ui| row_form::show_row(editor, ui, VfxDef::TABLE, key));
-        });
-        ui.add_space(16.0);
-        ui.vertical(|ui| {
-            crate::shell::preview_heading(ui);
-            preview(
-                editor,
-                ui,
-                &format!("{}/{key}", VfxDef::TABLE),
-                layers,
-                inside,
-                &specs,
-            );
-        });
+    row_form::page_beside(editor, ui, VfxDef::TABLE, key);
+    panel::scrolled(ui, |ui| {
+        crate::shell::preview_heading(ui);
+        preview(
+            editor,
+            ui,
+            &format!("{}/{key}", VfxDef::TABLE),
+            layers,
+            inside,
+            &specs,
+        );
     });
 }
 
@@ -95,78 +84,59 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
         .as_ref()
         .and_then(|project| project.files.text(&file))
         .unwrap_or_default();
-    let room = ui.available_width() - 2.0 * COLUMN_GAP;
-    let preview_width = crate::stage::preview_width(room - FORM_WIDTH - MIN_CODE_WIDTH);
-    let code_width = (room - FORM_WIDTH - preview_width).max(MIN_CODE_WIDTH);
-    ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(FORM_WIDTH);
-            egui::ScrollArea::vertical()
-                .id_salt(("shader-form", key))
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    row_form::show_row(editor, ui, VfxShaderDef::TABLE, key)
-                });
+    row_form::page_beside(editor, ui, VfxShaderDef::TABLE, key);
+    panel::told_below(ui, editor, "shader code", |editor, ui| match &read {
+        Ok(def) => code_pane(editor, ui, def, key, &file, &current),
+        Err(errors) => {
+            sheet::section(ui, &format!("code · {file}"));
+            widgets::unreadable(ui, key, errors);
+        }
+    });
+    panel::scrolled(ui, |ui| {
+        crate::shell::preview_heading(ui);
+        let Some((def, shader)) = def.zip(
+            editor
+                .loaded()
+                .and_then(|content| content.by_path::<VfxShaderDef>(key)),
+        ) else {
+            return;
+        };
+        let layer = VfxLayer::Mesh(MeshLayer {
+            shape: MeshShape::Sphere {
+                angle: Degrees(360.0),
+                from: Degrees(-90.0),
+                to: Degrees(90.0),
+            },
+            fit: MeshFit::None,
+            shader,
+            params: def
+                .params
+                .iter()
+                .map(|param| {
+                    let fill = ParamFill::Param {
+                        param: param.name.clone(),
+                    };
+                    (param.name.clone(), fill)
+                })
+                .collect(),
+            blend: VfxBlend::Alpha,
+            place: LayerPlace::default(),
+            motion: LayerMotion::default(),
+            faces_viewer: false,
+            run: LayerRun {
+                delay: Seconds(0.0),
+                duration: Seconds(1.0),
+            },
         });
-        ui.add_space(COLUMN_GAP);
-        ui.vertical(|ui| {
-            ui.set_width(code_width);
-            match &read {
-                Ok(def) => code_pane(editor, ui, def, key, &file, &current),
-                Err(errors) => {
-                    sheet::section(ui, &format!("code · {file}"));
-                    widgets::unreadable(ui, key, errors);
-                }
-            }
-        });
-        ui.add_space(COLUMN_GAP);
-        ui.vertical(|ui| {
-            ui.set_width(preview_width);
-            crate::shell::preview_heading(ui);
-            let Some((def, shader)) = def.zip(
-                editor
-                    .loaded()
-                    .and_then(|content| content.by_path::<VfxShaderDef>(key)),
-            ) else {
-                return;
-            };
-            let layer = VfxLayer::Mesh(MeshLayer {
-                shape: MeshShape::Sphere {
-                    angle: Degrees(360.0),
-                    from: Degrees(-90.0),
-                    to: Degrees(90.0),
-                },
-                fit: MeshFit::None,
-                shader,
-                params: def
-                    .params
-                    .iter()
-                    .map(|param| {
-                        let fill = ParamFill::Param {
-                            param: param.name.clone(),
-                        };
-                        (param.name.clone(), fill)
-                    })
-                    .collect(),
-                blend: VfxBlend::Alpha,
-                place: LayerPlace::default(),
-                motion: LayerMotion::default(),
-                faces_viewer: false,
-                run: LayerRun {
-                    delay: Seconds(0.0),
-                    duration: Seconds(1.0),
-                },
-            });
-            let specs: Vec<ParamSpec> = def.params.iter().map(ParamSpec::from).collect();
-            preview(
-                editor,
-                ui,
-                &format!("{}/{key}", VfxShaderDef::TABLE),
-                vec![layer],
-                None,
-                &specs,
-            );
-        });
+        let specs: Vec<ParamSpec> = def.params.iter().map(ParamSpec::from).collect();
+        preview(
+            editor,
+            ui,
+            &format!("{}/{key}", VfxShaderDef::TABLE),
+            vec![layer],
+            None,
+            &specs,
+        );
     });
 }
 

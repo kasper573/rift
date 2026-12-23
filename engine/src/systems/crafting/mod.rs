@@ -121,6 +121,7 @@ pub fn register(app: &mut App) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecipeBookDef {
+    /// The marker shown over whoever or whatever offers these recipes.
     pub mark: AttentionId,
     /// The move a crafter makes over and over while a craft of the book is under way, unless its
     /// recipe names one of its own.
@@ -132,6 +133,7 @@ pub struct RecipeBookDef {
     /// In the order the crafting window lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipes: Vec<Recipe>,
+    /// Scripts that run on the recipe book.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<RecipeBookModule>,
 }
@@ -148,6 +150,7 @@ pub struct Recipe {
     /// How long one craft takes at a crafting speed of 100%.
     pub takes: Seconds,
     /// The move its crafter makes while it is under way, in place of the book's.
+    #[schemars(transform = SchemaMark::Blank.with("the book's move"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub work: Option<MoveName>,
     /// What its crafter holds while it is under way, in place of the book's tool.
@@ -177,7 +180,9 @@ pub struct RecipeId(pub String);
 )]
 #[serde(deny_unknown_fields)]
 pub struct RecipeKey {
+    /// The recipe book.
     pub book: RecipeBookId,
+    /// The recipe in that book.
     pub recipe: RecipeId,
 }
 

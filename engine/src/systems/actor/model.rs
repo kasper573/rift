@@ -42,17 +42,23 @@ pub type ModelId = ContentId<ModelDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelDef {
+    /// The skeleton the body moves on.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub skeleton: SkeletonId,
     /// One of the skeleton's builds, which a skeleton declaring any must be given.
+    #[schemars(transform = SchemaMark::Blank.with("no build"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildName>,
+    /// The space the body is hit in.
     pub hitbox: Capsule,
+    /// The pieces the body is put together from.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub parts: Vec<ModelPartId>,
+    /// The colours its tints are painted in, where they are not as its skeleton has them.
     #[schemars(extend("default" = Colours::default()))]
     #[serde(default, skip_serializing_if = "Colours::is_empty")]
     pub colours: Colours,
+    /// Changes to how the model is shown.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ModelModule>,
     /// The vfx whoever wears the body plays over and over wherever they are seen: the embers of
@@ -64,7 +70,11 @@ pub struct ModelDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ModelModule {
-    Scale { factor: f32 },
+    /// Draws the model larger or smaller.
+    Scale {
+        /// How many times its made size it is drawn.
+        factor: f32,
+    },
 }
 
 // A character is downloaded by every client that sees it, and drawn many times a frame.

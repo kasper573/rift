@@ -9,7 +9,7 @@ use unicode_security::MixedScript;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::test_character::TestCharacterDef;
-use crate::core::content::{Content, ContentFile, ContentId, RowCheck};
+use crate::core::content::{Content, ContentFile, ContentId, RowCheck, SchemaMark};
 use crate::systems::npc::NpcDef;
 
 pub type WordListId = ContentId<WordListDef>;
@@ -19,6 +19,8 @@ pub type WordListId = ContentId<WordListDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WordListDef {
+    /// The words in the list.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub words: Vec<String>,
 }
 
@@ -50,6 +52,7 @@ pub struct CharacterNameRules {
     pub max: u32,
     /// The words no name may hold, anywhere in it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("none"))]
     pub banned: Option<WordListId>,
 }
 

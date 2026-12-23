@@ -254,11 +254,14 @@ pub struct WorldArea(pub AreaId);
 #[derive(JsonSchema, Resource, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GameSettings {
+    /// What the game is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The version of the engine's files the game is written in.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub content_version: ContentVersion,
+    /// Where every new character starts.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub initial_spawn: area::Place,
     /// What every new character starts as.
@@ -293,6 +296,7 @@ pub struct GameSettings {
     /// foe falls is credited with the fall, and what it drops is theirs.
     pub claims_last: Seconds,
     pub resistance: combat::ResistanceSettings,
+    /// How much of a blow Armor stops.
     pub armor: combat::ArmorSettings,
     pub damage_notification_styles: notification::pop::DamageNotificationStyles,
     pub vital_bars: stat::bars::VitalBarStyles,
@@ -378,7 +382,9 @@ pub struct SideRelations {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ReadingPace {
+    /// How long any notice stays, however short.
     pub glance: Seconds,
+    /// How much longer it stays for each of its words.
     pub per_word: Seconds,
 }
 

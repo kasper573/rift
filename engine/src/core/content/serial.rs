@@ -76,7 +76,9 @@ pub fn opt_rect_from<'de, D: Deserializer<'de>>(
 #[schemars(transform = SchemaMark::Pos.with(true))]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PosRow {
+    /// How far east.
     x: f64,
+    /// How far south.
     y: f64,
 }
 

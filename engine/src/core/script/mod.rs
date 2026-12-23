@@ -91,17 +91,22 @@ impl Arrow {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptDef {
+    /// What runs the script.
     pub runs_on: RunnerKind,
     /// How the script's dialogue is seen, unless a line says otherwise.
     #[schemars(extend("default" = DialogueCamera::default()))]
     #[serde(default, skip_serializing_if = "is_default")]
     pub camera: DialogueCamera,
+    /// What whoever names the script tells it.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub variables: BTreeMap<String, Variable>,
+    /// What it keeps from one run to the next.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub state: BTreeMap<String, ValueType>,
+    /// What it keeps while it runs.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub locals: BTreeMap<String, ValueType>,
+    /// What it does, step by step.
     pub nodes: BTreeMap<String, Node>,
 }
 
@@ -142,7 +147,9 @@ pub type ScriptId = ContentId<ScriptDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScriptModule {
+    /// The script to run.
     pub script: ScriptId,
+    /// What the script's variables are set to here.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub values: BTreeMap<String, VarValue>,
 }
@@ -201,11 +208,16 @@ impl VariableType {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Variable {
+    /// What kind of value fills the blank.
     #[serde(rename = "type")]
     pub ty: VariableType,
+    /// Which kind of file it picks from, when it names a file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no file kind"))]
     pub table: Option<String>,
+    /// What it holds when a placement says nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("each placement fills it"))]
     pub default: Option<VarValue>,
 }
 

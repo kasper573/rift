@@ -604,6 +604,7 @@ macro_rules! catalog {
         #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
         #[serde(deny_unknown_fields)]
         pub struct Messages {
+            /// The language and region whose rules plurals and numbers follow, such as `en-US`.
             pub locale: Locale,
             $(pub $section: $ty,)+
         }

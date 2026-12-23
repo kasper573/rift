@@ -28,9 +28,13 @@ pub fn smoothstep(from: f32, to: f32, at: f32) -> f32 {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Within<T> {
+    /// The lowest value that counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no lower limit"))]
     pub from: Option<T>,
+    /// The highest value that counts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no upper limit"))]
     pub to: Option<T>,
 }
 

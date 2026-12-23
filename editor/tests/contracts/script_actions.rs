@@ -660,7 +660,7 @@ fn a_variant_picked_or_a_field_added_in_a_nodes_inspector_starts_filled_in_as_th
     }
     {
         let at = ScriptRow::new(path("script", "call"));
-        for (node, field) in [("shout", "+ within"), ("roam", "+ leash")] {
+        for (node, field) in [("shout", "within"), ("roam", "leash")] {
             let selection = RowSelection::parts("script", &at.key, vec![format!("node:{node}")]);
             let mut frames = Frames::new(SCREEN);
             let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
@@ -670,8 +670,9 @@ fn a_variant_picked_or_a_field_added_in_a_nodes_inspector_starts_filled_in_as_th
                 })
             };
             inspect(&mut editor, Vec::new());
-            let add = inspect(&mut editor, Vec::new()).at(field);
-            for events in click(add) {
+            let label = editor::schema::title(field);
+            let set = inspect(&mut editor, Vec::new()).box_of(&label);
+            for events in click(set) {
                 inspect(&mut editor, events);
             }
             support::files(&mut editor);
@@ -685,10 +686,10 @@ fn a_variant_picked_or_a_field_added_in_a_nodes_inspector_starts_filled_in_as_th
                 "{field}: {:?}",
                 refused.map(|taken| taken.refusal.sentence())
             );
-            assert!(
-                !inspect(&mut editor, Vec::new()).any(|text| text == field),
-                "{field} is set"
-            );
+            let script = support::files(&mut editor)
+                .json_owned(&at.key)
+                .expect("the script");
+            assert!(script["nodes"][node].get(field).is_some(), "{field} is set");
         }
     }
 }
@@ -720,12 +721,12 @@ fn a_local_declared_in_the_scripts_header_is_what_a_fresh_set_value_writes() {
         })
     };
     header(&mut editor, Vec::new());
-    let locals_key = header(&mut editor, Vec::new()).at("new key");
+    let locals_key = header(&mut editor, Vec::new()).at("new local");
     for events in click(locals_key) {
         header(&mut editor, events);
     }
     header(&mut editor, vec![egui::Event::Text("prey".to_owned())]);
-    let add = header(&mut editor, Vec::new()).at("+ add");
+    let add = header(&mut editor, Vec::new()).at("Local");
     for events in click(add) {
         header(&mut editor, events);
     }
@@ -740,7 +741,11 @@ fn a_local_declared_in_the_scripts_header_is_what_a_fresh_set_value_writes() {
         })
     };
     inspect(&mut editor, Vec::new());
-    let value = inspect(&mut editor, Vec::new()).at("+ value");
+    let add = inspect(&mut editor, Vec::new()).at("Add");
+    for events in click(add) {
+        inspect(&mut editor, events);
+    }
+    let value = inspect(&mut editor, Vec::new()).choice("Values");
     for events in click(value) {
         inspect(&mut editor, events);
     }

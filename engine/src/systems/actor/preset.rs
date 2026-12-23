@@ -43,8 +43,10 @@ pub enum LookSource {
 
 /// A look that is a model preset's.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[schemars(title = "A preset's")]
 #[serde(deny_unknown_fields)]
 pub struct PresetLook {
+    /// A ready-made look to wear.
     pub preset: ModelPresetId,
 }
 

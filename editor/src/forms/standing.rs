@@ -1,0 +1,239 @@
+//! How the value of a field stands: set by the thing itself, by what it is based on or by its
+//! kind's default, taken off, needed or empty.
+
+use std::collections::HashSet;
+
+use engine::core::content::based::{Layer, Sources};
+use engine::core::content::{ErrorPlace, SETTINGS_FILE, SchemaMark};
+use serde_json::Value;
+use ui::field::FieldState;
+use ui::words;
+
+use super::FormCx;
+use crate::names::title_of_file;
+use crate::project::Project;
+use crate::schema::{self, SchemaKind};
+
+/// Which of a thing's files states each of its values.
+pub struct LaidFields {
+    pub base: Option<LaidBase>,
+    /// What a value of its kind's default file is said to come from.
+    starts_as: &'static str,
+    from: Sources,
+    under: Value,
+    under_from: Sources,
+    /// Every value a file states whole.
+    values: Vec<String>,
+    groups: HashSet<String>,
+    /// Where it lacks a value it can't be without.
+    pub needs: Vec<String>,
+}
+
+pub struct LaidBase {
+    pub path: String,
+    pub name: String,
+}
+
+impl LaidFields {
+    pub fn of(project: &Project, path: &str) -> Option<LaidFields> {
+        let laid = project.reader().laid(path)?;
+        let needs = laid.gaps.into_iter().filter_map(|gap| match gap.at {
+            ErrorPlace::Json { pointer, .. } => Some(pointer),
+            _ => None,
+        });
+        let needs = needs.collect();
+        let base = laid.header.based_on.map(|path| LaidBase {
+            name: name_of_thing(project, &path),
+            path,
+        });
+        let starts_as = if path == SETTINGS_FILE {
+            "the starter"
+        } else {
+            "the default"
+        };
+        Some(LaidFields {
+            base,
+            starts_as,
+            from: laid.from,
+            under: laid.under,
+            under_from: laid.under_from,
+            values: laid.values,
+            groups: laid.groups.into_iter().collect(),
+            needs,
+        })
+    }
+
+    /// How many of the thing's values its base states, and how many it has.
+    pub fn count_from_base(&self) -> (usize, usize) {
+        let of_base = |pointer: &&String| self.from.of(pointer) == Layer::Base;
+        (
+            self.values.iter().filter(of_base).count(),
+            self.values.len(),
+        )
+    }
+
+    /// Whether the value at `pointer` is laid by itself: it stands in the thing or a group of it.
+    fn lays(&self, pointer: &str) -> bool {
+        let around = pointer.rsplit_once('/').map_or("", |(around, _)| around);
+        around.is_empty() || self.groups.contains(around)
+    }
+
+    fn whose(&self, layer: Layer) -> &str {
+        match (layer, &self.base) {
+            (Layer::Base, Some(base)) => &base.name,
+            _ => self.starts_as,
+        }
+    }
+
+    /// What lies under the value at `pointer`, and whose it is.
+    fn beneath(&self, pointer: &str) -> Option<(&Value, &str)> {
+        let value = self
+            .under
+            .pointer(pointer)
+            .filter(|value| !value.is_null())?;
+        Some((value, self.whose(self.under_from.of(pointer))))
+    }
+}
+
+/// How a field's value stands, in the words the form says it in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Standing {
+    Set { off: bool },
+    Needed,
+    Empty,
+    Inherited { from: String, off: bool },
+    Changed { back: String },
+    TakenOff { gone: String },
+}
+
+impl Standing {
+    pub fn state(&self) -> FieldState<'_> {
+        match self {
+            Standing::Set { off } => FieldState::Set { off: *off },
+            Standing::Needed => FieldState::Needed,
+            Standing::Empty => FieldState::Empty,
+            Standing::Inherited { from, off } => FieldState::Inherited { from, off: *off },
+            Standing::Changed { back } => FieldState::Changed { back },
+            Standing::TakenOff { gone } => FieldState::TakenOff { gone },
+        }
+    }
+
+    /// Whether the thing itself says something here, if only that it has none.
+    pub fn is_own(&self) -> bool {
+        matches!(
+            self,
+            Standing::Set { .. } | Standing::Changed { .. } | Standing::TakenOff { .. }
+        )
+    }
+}
+
+/// A field of an object as its type gives it.
+#[derive(Clone, Copy)]
+pub struct FieldOf<'s> {
+    pub name: &'s str,
+    pub schema: &'s Value,
+    pub required: bool,
+}
+
+impl FieldOf<'_> {
+    pub fn essential(&self, root: &Value) -> bool {
+        marked(root, self.schema, SchemaMark::Essential)
+    }
+
+    /// Whether what holds it can be without it.
+    pub fn may_go(&self, root: &Value) -> bool {
+        (!self.required || schema::is_optional(self.schema))
+            && !self.essential(root)
+            && !marked(root, self.schema, SchemaMark::Kept)
+    }
+}
+
+fn marked(root: &Value, schema: &Value, mark: SchemaMark) -> bool {
+    mark.is_on(schema) || mark.is_on(schema::non_null(root, schema))
+}
+
+pub fn standing(cx: &FormCx, field: FieldOf, value: Option<&Value>, path: &str) -> Standing {
+    let off = field.may_go(cx.root);
+    let value = value.filter(|value| !says_nothing(cx.root, field, value));
+    let missing = if off {
+        Standing::Empty
+    } else {
+        Standing::Needed
+    };
+    let Some(laid) = cx.laid.as_ref().filter(|laid| laid.lays(path)) else {
+        return match value {
+            Some(_) => Standing::Set { off },
+            None => missing,
+        };
+    };
+    if laid.from.taken_off(path) == Some(Layer::Own)
+        && let Some((beneath, whose)) = laid.beneath(path)
+    {
+        let gone = match worded(cx, field.schema, beneath) {
+            Some(had) => format!("taken off, {whose} has {had}"),
+            None => format!("none, though {whose} has one"),
+        };
+        return Standing::TakenOff { gone };
+    }
+    if value.is_none() {
+        return missing;
+    }
+    match laid.from.of(path) {
+        Layer::Own => match laid.beneath(path) {
+            // The fields of a group are laid one by one, so there is no whole of it to go back to.
+            Some(_) if laid.groups.contains(path) => Standing::Set { off },
+            Some((beneath, whose)) => Standing::Changed {
+                back: match worded(cx, field.schema, beneath) {
+                    Some(was) => format!("{was}, from {whose}"),
+                    None => format!("as {whose} has it"),
+                },
+            },
+            None => Standing::Set { off },
+        },
+        layer => Standing::Inherited {
+            from: format!("from {}", laid.whose(layer)),
+            off,
+        },
+    }
+}
+
+/// Whether `value` names no file though the field is there to name one.
+fn says_nothing(root: &Value, field: FieldOf, value: &Value) -> bool {
+    let names_a_file = || {
+        let schema = schema::non_null(root, field.schema);
+        SchemaMark::Table.is_on(schema) || SchemaMark::Asset.is_on(schema)
+    };
+    value.is_null() || value.as_str() == Some("") && names_a_file()
+}
+
+/// `value` in a word or two, where it is something a word or two can say.
+pub fn worded(cx: &FormCx, schema: &Value, value: &Value) -> Option<String> {
+    let schema = schema::non_null(cx.root, schema);
+    Some(match value {
+        Value::Number(number) => number.as_f64()?.to_string(),
+        Value::Bool(true) => "yes".to_owned(),
+        Value::Bool(false) => "no".to_owned(),
+        Value::String(text) if schema::table_of(schema).is_some() => {
+            name_of_thing(cx.project, text)
+        }
+        Value::String(text) if SchemaMark::Asset.is_on(schema) => title_of_file(text),
+        Value::String(text) => match schema::kind(cx.root, schema) {
+            SchemaKind::Enum(_) => schema::title(text),
+            _ => words::clip(text, WORDED),
+        },
+        _ => return None,
+    })
+}
+
+/// What the thing at `path` is called: the name players read, or its file's.
+pub fn name_of_thing(project: &Project, path: &str) -> String {
+    let named = engine::core::content::table_of(path).and_then(|table| {
+        let laid = project.laid_json(path)?;
+        engine::systems::registry().shown_name(table, &laid)
+    });
+    named
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| title_of_file(path))
+}
+
+const WORDED: usize = 24;

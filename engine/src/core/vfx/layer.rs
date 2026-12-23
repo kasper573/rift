@@ -39,9 +39,11 @@ pub enum VfxLayer {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayerRun {
+    /// How long after the effect starts this part begins.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub delay: Seconds,
+    /// How long this part runs.
     #[schemars(extend("minimum" = super::SHORTEST_RUN))]
     pub duration: Seconds,
 }
@@ -49,10 +51,12 @@ pub struct LayerRun {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct MeshLayer {
+    /// The shape that is drawn.
     pub shape: MeshShape,
     #[schemars(extend("default" = MeshFit::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub fit: MeshFit,
+    /// Draws the shape's surface.
     pub shader: VfxShaderId,
     /// Keyed by the shader's declared parameters, each filled or left to its default.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -77,6 +81,7 @@ pub struct MeshLayer {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLayer {
+    /// The model that is drawn.
     pub model: ModelRef,
     #[schemars(extend("default" = LayerPlace::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
@@ -93,12 +98,15 @@ pub struct ModelLayer {
 pub struct LayerMotion {
     /// How many times its own measures it is drawn over the run, across its own x, y and z.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("its own size"))]
     pub size: Option<VfxTrack<[f32; 3]>>,
     /// How far it moves from where it stands over the run, in its own frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("stays in place"))]
     pub drift: Option<VfxTrack<[Meters; 3]>>,
     /// Pitch, yaw and roll added to its turn over the run: a jaw snapping shut.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no swing"))]
     pub swing: Option<VfxTrack<[Degrees; 3]>>,
     /// How fast it turns round its own x, y and z, before its turn.
     #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
@@ -112,16 +120,24 @@ pub struct LayerMotion {
 pub enum MeshShape {
     /// A flat band round the y axis, centred ahead: a ring, a disc, an arc.
     Band {
+        /// How much of a full circle the band covers.
         angle: Degrees,
+        /// How far from the middle its inner edge is.
         inner: Meters,
+        /// How far from the middle its outer edge is.
         outer: Meters,
     },
     /// An open tube up the y axis: a cylinder, a cone, a twister, a curved wall.
     Tube {
+        /// How much of a full circle the tube wraps.
         angle: Degrees,
+        /// How wide its foot is, from the middle out.
         bottom: Meters,
+        /// How wide its top is, from the middle out.
         top: Meters,
+        /// How tall it stands.
         height: Meters,
+        /// How far its top is turned against its foot.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "serial::is_default")]
         twist: Degrees,
@@ -132,33 +148,42 @@ pub enum MeshShape {
     },
     /// A sphere, or the part of one between two latitudes and across an angle round it.
     Sphere {
+        /// How far round the sphere it reaches.
         angle: Degrees,
+        /// The latitude it starts at.
         from: Degrees,
+        /// The latitude it ends at.
         to: Degrees,
     },
-    /// A tube along the site's path, jagged by `jitter` and drawn anew `rate` times a second,
-    /// with `branches` forks off each stretch.
+    /// A jagged tube along the effect's path: lightning, a beam.
     PathTube {
+        /// How thick the tube is, from its middle out.
         radius: Meters,
+        /// How far it jags from a straight run.
         jitter: Meters,
+        /// How often it is drawn anew.
         rate: Hertz,
+        /// How many forks split off each stretch.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "serial::is_default")]
         branches: f32,
     },
-    /// An upper jaw: a ridge bent in a U of `angle`, `radius` round, set with `teeth` pointing
-    /// down, its fangs the longest. The U opens toward its hinge at the origin; the mouth lies
-    /// ahead.
+    /// An upper jaw bent in a U and set with teeth, opening toward its hinge.
     Jaw {
+        /// How far round the U bends.
         radius: Meters,
+        /// How much of a circle the U covers.
         angle: Degrees,
+        /// How many teeth point down from it.
         teeth: u32,
     },
-    /// A starburst: `spikes` points flung out every way from a core `inner` round, each reaching
-    /// up to `outer`.
+    /// A starburst of points flung out every way.
     Burst {
+        /// How many points it has.
         spikes: u32,
+        /// How big the core is.
         inner: Meters,
+        /// How far the longest points reach.
         outer: Meters,
     },
 }
@@ -183,8 +208,10 @@ pub enum MeshFit {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParticleLayer {
+    /// How many particles are born, and when.
     pub emit: ParticleEmit,
     pub from: ParticleSource,
+    /// Which way the particles fly, and how fast.
     pub velocity: ParticleVelocity,
     /// How fast each particle falls; a negative pull rises, as smoke and flame do.
     #[schemars(extend("default" = 0.0))]
@@ -236,11 +263,13 @@ pub struct ParticleLayer {
 pub enum ParticleEmit {
     /// All at once as the layer starts.
     Burst {
+        /// How many particles burst out.
         #[schemars(extend("default" = 24))]
         count: u32,
     },
     /// Steadily for the layer's run.
     Rate {
+        /// How many particles are born each second.
         #[schemars(extend("default" = 30.0))]
         per_second: f32,
     },
@@ -250,20 +279,27 @@ pub enum ParticleEmit {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum ParticleSource {
+    /// All born at one point.
     Point,
+    /// Born within a ball.
     Sphere {
+        /// How big the ball is, from its middle out.
         radius: Meters,
     },
     /// A flat disc, or a ring when only its rim emits.
     Disc {
+        /// How wide the disc is, from its middle out.
         radius: Meters,
+        /// Whether particles are born on the edge alone, as a ring.
         #[schemars(extend("default" = false))]
         #[serde(default, skip_serializing_if = "serial::is_false")]
         rim: bool,
     },
     /// Round the thing the vfx plays on: a cylinder this wide and tall.
     Body {
+        /// How wide round the thing they are born.
         radius: Meters,
+        /// How far up the thing they are born.
         height: Meters,
     },
     /// Across the area the vfx plays on.
@@ -278,23 +314,31 @@ pub enum ParticleSource {
 pub enum ParticleVelocity {
     /// Away from the emitter's centre, and up.
     Out {
+        /// How fast they fly, least and most.
         speed: [MetersPerSec; 2],
+        /// Extra speed upward.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "serial::is_default")]
         up: MetersPerSec,
     },
-    /// Within `spread` of a way in the layer's frame.
+    /// Flung one way, spreading out as a cone.
     Cone {
+        /// The way they are flung: to the right, up and ahead.
         way: [f32; 3],
+        /// How far they may stray from that way.
         spread: Degrees,
+        /// How fast they fly, least and most.
         speed: [MetersPerSec; 2],
     },
     /// Round the y axis, in toward it, and up.
     Swirl {
+        /// How fast they circle.
         speed: MetersPerSec,
+        /// How fast they rise.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "serial::is_default")]
         up: MetersPerSec,
+        /// How fast they draw in toward the middle.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "serial::is_default")]
         inward: MetersPerSec,
@@ -302,7 +346,9 @@ pub enum ParticleVelocity {
     /// Straight off the surface where each particle is born, and up: from a part emitter, along
     /// the part's surface there; from any other, away from the emitter's centre.
     Normal {
+        /// How fast they fly off the surface, least and most.
         speed: [MetersPerSec; 2],
+        /// Extra speed upward.
         #[schemars(extend("default" = 0.0))]
         #[serde(default, skip_serializing_if = "serial::is_default")]
         up: MetersPerSec,
@@ -318,7 +364,10 @@ pub enum ParticleLook {
     /// A four-pointed glint that flares and turns.
     Twinkle,
     /// A spark drawn long along its flight, the longer the faster it flies.
-    Streak { stretch: f32 },
+    Streak {
+        /// How long the spark is drawn for its speed.
+        stretch: f32,
+    },
     /// A rounded ball lit in two tones: dust, steam.
     Puff,
     /// A sharp shard that tumbles: stone, glass, ice.
@@ -326,7 +375,10 @@ pub enum ParticleLook {
     /// A thorn laid along its flight.
     Spike,
     /// A model's mesh, laid along its flight.
-    Model { model: ModelRef },
+    Model {
+        /// The model each particle is drawn as.
+        model: ModelRef,
+    },
     /// A glyph of a few strokes, different for each particle.
     Rune,
     /// A tongue of flame, ragged and swaying as it rises.
@@ -338,7 +390,9 @@ pub enum ParticleLook {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoatLayer {
+    /// Draws the coat.
     pub shader: VfxShaderId,
+    /// The values the shader is filled with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamFill>,
@@ -354,7 +408,9 @@ pub struct CoatLayer {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroundLayer {
+    /// Draws the patch on the ground.
     pub shader: VfxShaderId,
+    /// The values the shader is filled with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamFill>,
@@ -382,12 +438,15 @@ pub struct GroundLayer {
 pub struct SurfaceLayer {
     /// The colour laid over the surface, and how much of it, over the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no tint"))]
     pub tint: Option<VfxTrack<VfxColor>>,
     /// A glow round the silhouette, brightest where the surface turns away from the eye.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no glow round it"))]
     pub rim: Option<VfxTrack<VfxColor>>,
     /// Light added evenly over the whole surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no light"))]
     pub glow: Option<VfxTrack<VfxColor>>,
     pub run: LayerRun,
 }
@@ -399,6 +458,7 @@ pub struct LightLayer {
     /// How bright it shines over the run.
     #[schemars(extend("default" = { "keys": [[0.0, 1.0], [1.0, 0.0]] }))]
     pub intensity: VfxTrack<f32>,
+    /// How far the light reaches.
     #[schemars(extend("minimum" = super::SHORTEST_REACH, "maximum" = super::LONGEST_REACH))]
     pub radius: Meters,
     /// How much of its brightness comes and goes, as a flame's does.
@@ -411,12 +471,14 @@ pub struct LightLayer {
     /// a torch is; the frame of a lantern stands farther, and throws its bars.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("minimum" = super::NEAREST_SHADOW))]
+    #[schemars(transform = SchemaMark::Blank.with("casts no shadows"))]
     pub shadows_from: Option<Meters>,
     /// How far out the light shines in from on every side, and from twice as far above, rather
     /// than from one point: an aura, lighting whatever stands in its midst. Left out, it shines
     /// from where it is placed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("minimum" = super::NARROWEST_AURA))]
+    #[schemars(transform = SchemaMark::Blank.with("shines from one point"))]
     pub aura: Option<Meters>,
     #[schemars(extend("default" = LayerPlace::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
@@ -443,6 +505,7 @@ pub struct LayerPlace {
     #[schemars(extend("default" = VfxAnchor::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub anchor: VfxAnchor,
+    /// How far to the right, up and ahead of its anchor it stands.
     #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub offset: [Meters; 3],
@@ -450,13 +513,13 @@ pub struct LayerPlace {
     #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub turn: [Degrees; 3],
-    /// How far the layer, its offset with it, is turned about the way it faces, before its turn:
-    /// which way across a slash cuts.
+    /// How far it is tipped about the way it faces: which way across a slash cuts.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub roll: Degrees,
-    /// One of the row's numbers, in degrees, added to `roll` as whoever plays the row fills it.
+    /// A number setting of the effect, in degrees, added to the roll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing added"))]
     pub roll_by: Option<String>,
     /// Left where it started rather than following the thing it plays on.
     #[schemars(extend("default" = false))]
@@ -516,6 +579,7 @@ pub enum VfxEase {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxTrack<T> {
+    /// The value at moments of the run, from 0 at its start to 1 at its end.
     pub keys: Vec<(f32, T)>,
     #[schemars(extend("default" = VfxEase::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
@@ -538,12 +602,14 @@ pub enum VfxBlend {
 #[serde(deny_unknown_fields)]
 pub struct VfxColor {
     pub color: ColorFill,
+    /// How many times brighter the colour is drawn; above 1 it glows.
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     #[schemars(extend("minimum" = 0.0, "default" = serial::one_f32()))]
     pub brightness: f32,
+    /// How solid it is, from 0 unseen to 1 opaque.
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
@@ -557,7 +623,10 @@ pub struct VfxColor {
 #[serde(untagged)]
 pub enum ColorFill {
     Value(Rgba),
-    Param { param: String },
+    Param {
+        /// The name the vfx gives the colour.
+        param: String,
+    },
 }
 
 impl ParticleLayer {

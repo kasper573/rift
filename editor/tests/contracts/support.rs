@@ -379,6 +379,24 @@ impl Drawn {
             .unwrap_or_else(|| panic!("{text} is drawn: {self:?}"))
     }
 
+    /// Within the box of the field labelled `label` in a narrow form.
+    pub fn box_of(&self, label: &str) -> egui::Pos2 {
+        let at = self
+            .rect(label)
+            .unwrap_or_else(|| panic!("{label} is a field: {self:?}"));
+        egui::pos2(at.left() + 130.0, at.center().y)
+    }
+
+    /// The middle of the choice of a menu titled `title`, what it is told of under it.
+    pub fn choice(&self, title: &str) -> egui::Pos2 {
+        let titled = |text: &str| text.split_once('\n').map_or(text, |(first, _)| first) == title;
+        let mut drawn = self.0.iter().rev();
+        drawn
+            .find(|(text, _)| titled(text))
+            .map(|(_, rect)| rect.center())
+            .unwrap_or_else(|| panic!("{title} is offered: {self:?}"))
+    }
+
     /// The middle of the leftmost place `text` is drawn in view.
     pub fn leftmost(&self, text: &str) -> egui::Pos2 {
         self.0

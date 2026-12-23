@@ -4,12 +4,12 @@
 use engine::core::content::media::GltfInfos;
 use engine::systems::actor::appearance;
 use engine::systems::actor::model::{MAX_CHARACTER_TRIANGLES, ModelDef};
-use ui::egui::Ui;
+use ui::egui::{self, Ui};
 use ui::face;
 use ui::{form, panel, theme};
 
 use crate::app::Editor;
-use crate::tabs::shown_path;
+use crate::names::title_of_file;
 
 /// A part of the model by its path, with the files of its meshes for the model's build and how
 /// many triangles each draws: none when it doesn't draw on the build.
@@ -55,14 +55,15 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelDef) {
         match &drawn {
             Some(parts) => {
                 for (part, meshes) in parts {
-                    form::kv(ui, shown_path(part), |ui| {
+                    form::kv(ui, &title_of_file(part), |ui| {
                         ui.vertical(|ui| {
                             for (file, triangles) in meshes {
                                 ui.horizontal(|ui| {
-                                    ui.label(face::mono(file).size(12.5));
                                     ui.label(
                                         theme::faint(format!("{triangles} triangles")).size(12.0),
                                     );
+                                    let file = face::mono(file).size(12.5);
+                                    ui.add(egui::Label::new(file).truncate());
                                 });
                             }
                             if meshes.is_empty() {
@@ -92,6 +93,4 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ModelDef) {
             }
         }
     });
-    ui.add_space(8.0);
-    crate::row_form::usages::show_usages_grouped(editor, ui, key, true);
 }

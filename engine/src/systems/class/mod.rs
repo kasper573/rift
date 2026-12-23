@@ -51,11 +51,15 @@ pub type ClassId = ContentId<ClassDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ClassDef {
+    /// The class's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The picture that stands for the class.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
+    /// A few words about the class, shown to players choosing it.
+    #[schemars(transform = SchemaMark::Blank.with("no description"))]
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
@@ -67,10 +71,13 @@ pub struct ClassDef {
     /// hand, each with a look on the preset's skeleton.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starting_items: Vec<ItemId>,
+    /// Its levels, from the one a character starts at.
     pub levels: Vec<ClassLevel>,
+    /// The skills the class can learn and what unlocks each.
     #[schemars(extend("default" = SkillTree::default()))]
     #[serde(default, skip_serializing_if = "SkillTree::is_empty")]
     pub tree: SkillTree,
+    /// The art drawn behind the skill tree.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub backdrop: Option<TreeBackdrop>,
 }
@@ -151,10 +158,13 @@ impl NamedContent for ClassDef {
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct ClassLevel {
+    /// Total experience needed to reach the level.
     pub xp: u32,
+    /// Stats gained on reaching the level.
     #[schemars(extend("default" = Stats::default()))]
     #[serde(default, skip_serializing_if = "Stats::is_empty")]
     pub stats: Stats,
+    /// Skill points gained on reaching the level.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "SkillPoints::is_zero")]
     pub skill_points: SkillPoints,

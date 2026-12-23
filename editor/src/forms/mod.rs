@@ -1,0 +1,1315 @@
+//! The forms every value of the game is edited in, drawn from the schema of its type: each field on
+//! a row of its own with where its value comes from, and each part and list on a card.
+
+mod choices;
+mod holes;
+mod lists;
+mod standing;
+mod values;
+
+use std::collections::{HashMap, HashSet};
+use std::ops::BitOrAssign;
+use std::sync::Arc;
+
+use engine::core::content::fixture::FixtureLock;
+use engine::core::content::serial::json_of;
+use engine::core::content::{
+    Content, ContentFile, LoadReport, SchemaMark, fields_file, locate, parent_of, with_content,
+};
+use engine::core::script::{Expr, RunnerKind};
+use engine::core::stage::card::StagedCard;
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
+use ui::egui::{self, Id, LayerId, Ui};
+use ui::field::{self, FieldAct, FieldRoom, FieldRow, FieldShown};
+use ui::fold::FoldCard;
+use ui::{controls, face, form, input, menu, sheet, theme};
+
+pub use self::holes::{FieldHole, FormHoles, HoleRequest};
+pub(crate) use self::standing::{FieldOf, LaidFields, Standing, name_of_thing};
+use self::standing::{standing, worded};
+pub use self::values::metres;
+pub(crate) use self::values::{quantity, text_of};
+use crate::landing::PageLanding;
+use crate::project::{Project, ProjectFiles};
+use crate::schema::{self, KeptValues, SchemaKind, SchemaShapes};
+use crate::shown::{self, ShownField};
+use crate::tabs::file_title;
+use crate::thumbs;
+use crate::usages::ContentUsages;
+use crate::views::script::nodes::NodeCatalogue;
+
+/// What a hole a blueprint's owners fill is drawn in.
+pub(crate) const VARIABLE: egui::Color32 = ui::ink::TYRIAN;
+
+pub(crate) const KEPT_TIP: &str =
+    "Kept: the engine reads this from every game, so it stays as it is";
+
+pub struct FormCx<'a> {
+    pub project: &'a Project,
+    pub root: &'a Value,
+    pub content: Option<Content>,
+    pub catalogue: &'a NodeCatalogue,
+    pub files: &'a ProjectFiles,
+    pub usages: &'a ContentUsages,
+    pub shapes: &'a SchemaShapes,
+    pub state: &'a mut FormState,
+    pub actions: &'a mut Vec<FormAction>,
+    pub speaker: Option<String>,
+    pub row_table: Option<String>,
+    pub row_key: Option<String>,
+    /// What the scripts the form names run on, when that isn't the row being edited: the object
+    /// of an area's scene whose scripts the form shows.
+    pub runner: Option<RunnerKind>,
+    pub holes: Option<FormHoles>,
+    /// What the script being edited keeps by name, when the form edits a script.
+    pub kept: Option<KeptValues>,
+    pub autofocus: bool,
+    /// What the row being edited keeps as the engine reads it, when it is a fixture.
+    pub locks: Vec<FixtureLock>,
+    /// Which of its files states each value of the thing the form is of, when it is a whole one.
+    pub laid: Option<Arc<LaidFields>>,
+    pub room: FieldRoom,
+    /// How many parts and lists the field being drawn stands within.
+    within: usize,
+    /// What the field being drawn says while it is empty.
+    empty: Option<String>,
+    report: Option<&'a LoadReport>,
+    load_errors: HashMap<String, String>,
+}
+
+impl<'a> FormCx<'a> {
+    /// Tells that what the row's file holds at `path` was drawn in `rect`.
+    pub(crate) fn drawn(&mut self, ui: &Ui, path: &str, rect: egui::Rect) {
+        if let Some(key) = &self.row_key {
+            self.state.landing.drawn(ui, key, path, rect);
+        }
+    }
+
+    /// A context for fields edited outside any schema, such as a tool's pickers.
+    pub fn schemaless(
+        project: &'a Project,
+        shapes: &'a SchemaShapes,
+        state: &'a mut FormState,
+        actions: &'a mut Vec<FormAction>,
+    ) -> FormCx<'a> {
+        FormCx::new(project, &Value::Null, shapes, state, actions)
+    }
+
+    pub fn new(
+        project: &'a Project,
+        root: &'a Value,
+        shapes: &'a SchemaShapes,
+        state: &'a mut FormState,
+        actions: &'a mut Vec<FormAction>,
+    ) -> FormCx<'a> {
+        FormCx {
+            project,
+            root,
+            content: project.content.clone(),
+            catalogue: &project.catalogue,
+            files: &project.files,
+            usages: &project.usages,
+            shapes,
+            state,
+            actions,
+            speaker: None,
+            row_table: None,
+            row_key: None,
+            runner: None,
+            holes: None,
+            kept: None,
+            autofocus: false,
+            locks: Vec::new(),
+            laid: None,
+            room: FieldRoom::Narrow,
+            within: 0,
+            empty: None,
+            report: project.report.as_deref(),
+            load_errors: HashMap::new(),
+        }
+    }
+
+    /// The row this form edits, whose load errors it then shows beside their fields.
+    pub(crate) fn editing(mut self, table: &str, key: Option<&str>) -> FormCx<'a> {
+        self.row_table = Some(table.to_owned());
+        self.row_key = key.map(str::to_owned);
+        self.locks = key.map_or_else(Vec::new, |key| self.shapes.locks(table, key).to_vec());
+        self.load_errors = match (self.report, key) {
+            (Some(report), Some(key)) => crate::project::errors_in(report, &fields_file(key))
+                .into_iter()
+                .collect(),
+            _ => HashMap::new(),
+        };
+        self
+    }
+
+    /// Shows the load errors of `file` beside their fields instead: a part of the bundle being
+    /// edited that this form edits rather than its config.
+    pub(crate) fn errors_of(mut self, file: &str) -> FormCx<'a> {
+        self.load_errors = self
+            .report
+            .map(|report| {
+                crate::project::errors_in(report, file)
+                    .into_iter()
+                    .collect()
+            })
+            .unwrap_or_default();
+        self
+    }
+
+    /// Where a fresh value of this form is written.
+    pub fn nearby(&self) -> schema::Nearby<'_> {
+        schema::Nearby {
+            files: self.files,
+            from: self.row_key.as_deref(),
+            loaded: self.content.as_ref(),
+            kept: self.kept.as_ref(),
+        }
+    }
+
+    /// How `path` reads from the file this form edits: how many folders up from it their paths
+    /// meet, and the path from there.
+    pub(crate) fn seen_from_here(&self, path: &str) -> (usize, String) {
+        seen_from(self.row_key.as_deref(), path)
+    }
+
+    /// Draws the form as the page of the thing at `path`, `width` wide: where each value comes from,
+    /// and what it is for, beside and under each box while there is room.
+    pub(crate) fn page_of(mut self, path: &str, width: f32) -> FormCx<'a> {
+        self.laid = self.state.laid(self.project, path);
+        self.room = if width >= PAGE_ROOM {
+            FieldRoom::Page
+        } else {
+            FieldRoom::Narrow
+        };
+        self
+    }
+
+    /// What the field being drawn says while it is empty, taken by the control that says it.
+    pub(crate) fn said_while_empty(&mut self) -> Option<String> {
+        self.empty.take()
+    }
+
+    fn empty_words(&mut self) -> String {
+        self.said_while_empty()
+            .unwrap_or_else(|| "Choose".to_owned())
+    }
+
+    /// What is wrong with the value at `path`.
+    fn wrong_at(&self, path: &str) -> Option<&str> {
+        let wrong = self.state.errors.get(path);
+        wrong
+            .or_else(|| self.load_errors.get(path))
+            .map(String::as_str)
+    }
+
+    fn folds_at(&self, path: &str) -> String {
+        format!("{}{path}", self.row_key.as_deref().unwrap_or_default())
+    }
+}
+
+/// How `path` reads from the file `own`: how many folders up from it their paths meet, and the
+/// path from there.
+pub(crate) fn seen_from(own: Option<&str>, path: &str) -> (usize, String) {
+    let here: Vec<&str> = own.map_or(Vec::new(), |own| {
+        parent_of(own)
+            .split('/')
+            .filter(|s| !s.is_empty())
+            .collect()
+    });
+    let there: Vec<&str> = path.split('/').collect();
+    let shared = here.iter().zip(&there).take_while(|(a, b)| a == b).count();
+    (here.len() - shared, there[shared..].join("/"))
+}
+
+#[derive(Default)]
+pub struct FormState {
+    /// Why the value at each pointer can't be.
+    pub errors: HashMap<String, String>,
+    /// What was typed at each of them, which its box goes on showing.
+    typed: HashMap<String, String>,
+    /// The box last confirmed, which keeps the keyboard when what it holds is refused.
+    confirmed: Option<String>,
+    pub folded: HashSet<String>,
+    pub unfolded: HashSet<String>,
+    pub status: Vec<String>,
+    pub thumbnails: thumbs::Thumbnails,
+    /// The cards the previews painted this pass, each with the layer it belongs on: a preview
+    /// has no world to put its card on the game's card stage in, so they wait here for the pass
+    /// to be drawn.
+    pub staged: Vec<(StagedCard, LayerId)>,
+    pub prop_thumbnails: thumbs::props::PropThumbnails,
+    /// The headings and cards of the page drawn last, in their order.
+    pub headings: Vec<PageHeading>,
+    /// The place the page in front was opened at, which its forms bring in sight and mark.
+    pub landing: PageLanding,
+    laid: Option<(u64, String, Option<Arc<LaidFields>>)>,
+}
+
+/// A heading or a card of a page, where its legend leads.
+#[derive(Clone, Debug)]
+pub struct PageHeading {
+    pub title: String,
+    pub rect: egui::Rect,
+}
+
+impl FormState {
+    /// Forgets every value that couldn't be, as a page left behind does.
+    pub fn drop_refused(&mut self) {
+        self.errors.clear();
+        self.typed.clear();
+    }
+
+    /// Forgets what was wrong with the form as a whole, once an edit went through: a box that holds
+    /// what can't be goes on holding it.
+    pub fn went_through(&mut self) {
+        let typed = &self.typed;
+        self.errors.retain(|pointer, _| typed.contains_key(pointer));
+    }
+
+    /// Keeps `text` in the box at `path`, which can't be for `reason`.
+    pub fn refuse(&mut self, path: &str, text: String, reason: String) {
+        self.typed.insert(path.to_owned(), text);
+        self.errors.insert(path.to_owned(), reason);
+    }
+
+    fn accept(&mut self, path: &str) {
+        self.typed.remove(path);
+        self.errors.remove(path);
+    }
+
+    /// Which of its files states each value of the thing at `path`, worked out once for the files
+    /// as they stand.
+    pub(crate) fn laid(&mut self, project: &Project, path: &str) -> Option<Arc<LaidFields>> {
+        let revision = project.files.revision();
+        if let Some((at, of, laid)) = &self.laid
+            && *at == revision
+            && of == path
+        {
+            return laid.clone();
+        }
+        let laid = LaidFields::of(project, path).map(Arc::new);
+        self.laid = Some((revision, path.to_owned(), laid.clone()));
+        laid
+    }
+
+    fn turn(&mut self, folds: &str, open: bool) {
+        if open {
+            self.unfolded.remove(folds);
+            self.folded.insert(folds.to_owned());
+        } else {
+            self.folded.remove(folds);
+            self.unfolded.insert(folds.to_owned());
+        }
+    }
+}
+
+pub enum FormAction {
+    OpenRow {
+        table: String,
+        key: String,
+    },
+    PickPlace {
+        path: String,
+    },
+    NewRow {
+        table: String,
+        path: String,
+    },
+    NewScriptModule,
+    /// A script made for the object at the scene node `node` of the area being edited, and named in
+    /// its scripts.
+    NewObjectScript {
+        node: String,
+    },
+    /// Has the thing's file no longer state the value at `pointer`, so what lies under shows.
+    BackToInherited {
+        pointer: String,
+    },
+}
+
+#[derive(Default)]
+pub struct FormChange(pub Option<String>);
+
+impl FormChange {
+    pub fn at(path: &str) -> FormChange {
+        FormChange(Some(path.to_owned()))
+    }
+
+    pub fn is_some(&self) -> bool {
+        self.0.is_some()
+    }
+
+    /// The history step the change makes to the file `key`: the field it changed, by name, and
+    /// an entry of a list by its place counted from one ("layers #2 › duration").
+    pub fn label(&self, key: &str) -> Option<String> {
+        let mut field = String::new();
+        for segment in self.0.as_deref()?.split('/').filter(|s| !s.is_empty()) {
+            match segment.parse::<usize>() {
+                Ok(index) => field.push_str(&format!(" #{}", index + 1)),
+                Err(_) if field.is_empty() => field.push_str(segment),
+                Err(_) => field.push_str(&format!(" › {segment}")),
+            }
+        }
+        Some(match field.as_str() {
+            "" => format!("Edit {}", file_title(key)),
+            field => format!("Edit {field} of {}", file_title(key)),
+        })
+    }
+}
+
+impl BitOrAssign for FormChange {
+    fn bitor_assign(&mut self, other: FormChange) {
+        if self.0.is_none() {
+            self.0 = other.0;
+        }
+    }
+}
+
+/// The control of `value`, of the type `schema` describes, without its label.
+pub fn value(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let kind = match holes::hole_at(cx, path) {
+        None => return values::plain(ui, cx, schema, value, path),
+        Some(FieldHole::Filled(name)) => {
+            holes::hole_chip(ui, cx, path, &name);
+            return FormChange::default();
+        }
+        Some(FieldHole::Open(kind)) => kind,
+    };
+    let mut changed = FormChange::default();
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        holes::hole_menu(ui, cx, path, kind);
+        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_width(ui.available_width());
+            changed = values::plain(ui, cx, schema, value, path);
+        });
+    });
+    changed
+}
+
+pub fn object(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    object_without(ui, cx, schema, value, path, &[])
+}
+
+/// The fields of `value`, the object `schema` describes, without those `hidden`: a row for each
+/// plain one, a card for each part and list it has, and at the end what it could have besides.
+pub(crate) fn object_without(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+    hidden: &[&str],
+) -> FormChange {
+    let mut changed = FormChange::default();
+    let absent = fields(ui, cx, schema, value, path, hidden, &mut changed);
+    if !absent.is_empty() {
+        let mut picked = None;
+        let button = ui::list_row::adder(ui, true, "Add");
+        egui::Popup::from_toggle_button_response(&button)
+            .id(ui.id().with(path).with("add"))
+            .width(ADDS_WIDTH)
+            .show(|ui| picked = adds(ui, &absent, &[]));
+        if let Some(Added::Part(index)) = picked {
+            changed |= add_part(cx, &absent[index], value);
+        }
+    }
+    changed
+}
+
+/// A part a thing hasn't, which it could have.
+pub(crate) struct AbsentPart {
+    name: String,
+    pub title: String,
+    about: Option<String>,
+    fresh: Value,
+    path: String,
+}
+
+/// The rows and cards of `value` as `object_without` draws them: what it could have besides.
+pub(crate) fn fields(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+    hidden: &[&str],
+    changed: &mut FormChange,
+) -> Vec<AbsentPart> {
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
+    }
+    let required = schema::required(schema);
+    let tag = schema::tag_of(schema).map(|(tag, _)| tag);
+    let mut listed: Vec<(FieldOf, Holding)> = schema::properties(schema)
+        .into_iter()
+        .filter(|(name, _)| tag.as_ref() != Some(*name) && !hidden.contains(&name.as_str()))
+        .map(|(name, schema)| {
+            let field = FieldOf {
+                name,
+                schema,
+                required: required.contains(&name.as_str()),
+            };
+            (field, Holding::of(cx.root, schema))
+        })
+        .collect();
+    if path.is_empty() {
+        listed.sort_by_key(|(field, _)| !field.essential(cx.root));
+    }
+    let mut absent = Vec::new();
+    for rows in [true, false] {
+        for (field, holding) in &listed {
+            if (*holding == Holding::Row || *holding == Holding::Choice) != rows {
+                continue;
+            }
+            let at = format!("{path}/{}", locate::escape(field.name));
+            let held = value.get(field.name);
+            let stands = standing(cx, *field, held, &at);
+            if holding.waits(cx.root, *field, held, &stands) {
+                absent.push(absent_part(cx, *field, *holding, at));
+                continue;
+            }
+            let object = value.as_object_mut().expect("made an object above");
+            *changed |= match holding {
+                Holding::Row => row(ui, cx, *field, &stands, object, &at),
+                Holding::Choice => choice(ui, cx, *field, &stands, object, &at),
+                _ if matches!(stands, Standing::TakenOff { .. }) => {
+                    gone(ui, cx, *field, &stands, object, &at)
+                }
+                Holding::Part if !field.may_go(cx.root) => group(ui, cx, *field, object, &at),
+                _ => card(ui, cx, schema, (*field, *holding), &stands, object, &at),
+            };
+        }
+    }
+    *changed |= choices::flattened(ui, cx, schema, value, path);
+    absent
+}
+
+/// How a field is drawn, by what it holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Holding {
+    /// One value, on a row.
+    Row,
+    /// One of several shapes, picked on a row, its own fields right under it.
+    Choice,
+    /// An object of fields.
+    Part,
+    List,
+    /// Values by names the designer gives.
+    Map,
+    /// Values by names another file gives.
+    Given,
+}
+
+impl Holding {
+    pub(crate) fn of(root: &Value, field: &Value) -> Holding {
+        if SchemaMark::ParamsOf.is_on(field) {
+            return Holding::Given;
+        }
+        let held = schema::non_null(root, field);
+        if values::one_control(held) {
+            return Holding::Row;
+        }
+        match schema::kind(root, held) {
+            SchemaKind::Object => Holding::Part,
+            SchemaKind::Union(_) => Holding::Choice,
+            SchemaKind::Choice(among) if choices::larger(root, &among) => Holding::Choice,
+            SchemaKind::Map(_) => Holding::Map,
+            SchemaKind::Array(_) if schema::cells(root, held).is_some() => Holding::Row,
+            SchemaKind::Array(items) => match schema::kind(root, items) {
+                SchemaKind::Enum(_) => Holding::Row,
+                _ if schema::marker(schema::resolve(root, items)) == Some(SchemaMark::Span) => {
+                    Holding::Row
+                }
+                _ => Holding::List,
+            },
+            _ => Holding::Row,
+        }
+    }
+
+    /// Whether the thing hasn't the field, so it is offered by name until it does.
+    fn waits(self, root: &Value, field: FieldOf, held: Option<&Value>, stands: &Standing) -> bool {
+        let part = match self {
+            Holding::Row => SchemaMark::Part.is_on(field.schema),
+            Holding::Choice | Holding::Part => field.may_go(root),
+            Holding::List | Holding::Map => !field.essential(root),
+            Holding::Given => false,
+        };
+        let has = held.is_some_and(|held| match held {
+            Value::Null => false,
+            Value::Array(items) => !items.is_empty(),
+            Value::Object(entries) if self == Holding::Map => !entries.is_empty(),
+            _ => true,
+        });
+        let told = matches!(stands, Standing::TakenOff { .. } | Standing::Changed { .. });
+        part && !has && !told
+    }
+}
+
+fn absent_part(cx: &FormCx, field: FieldOf, holding: Holding, path: String) -> AbsentPart {
+    let held = schema::non_null(cx.root, field.schema);
+    let fresh = match schema::kind(cx.root, held) {
+        SchemaKind::Array(items) if holding == Holding::List => {
+            Value::Array(vec![lists::fresh_item(cx, items, &[], &path)])
+        }
+        SchemaKind::Map(_) => Value::Object(Map::new()),
+        _ => schema::template(cx.root, held, cx.nearby()),
+    };
+    AbsentPart {
+        name: field.name.to_owned(),
+        title: schema::title(field.name),
+        about: about(cx.root, field.schema).map(str::to_owned),
+        fresh,
+        path,
+    }
+}
+
+/// Gives `value` the part `absent`, with only what the part can't be without.
+pub(crate) fn add_part(cx: &mut FormCx, absent: &AbsentPart, value: &mut Value) -> FormChange {
+    let Some(fields) = value.as_object_mut() else {
+        return FormChange::default();
+    };
+    let folds = cx.folds_at(&absent.path);
+    cx.state.folded.remove(&folds);
+    if absent.fresh.as_object().is_some_and(Map::is_empty) {
+        cx.state.unfolded.insert(folds);
+    }
+    fields.insert(absent.name.clone(), absent.fresh.clone());
+    FormChange::at(&absent.path)
+}
+
+/// Something besides its parts a thing can be given: a module of its kind.
+pub(crate) struct AddedKind {
+    pub title: String,
+    pub about: String,
+    /// Why it can't be given now.
+    pub blocked: Option<&'static str>,
+}
+
+/// What was picked to add, by its place among those offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Added {
+    Part(usize),
+    Kind(usize),
+}
+
+pub(crate) const ADDS_WIDTH: f32 = 320.0;
+
+/// What can be added, found by typing: the `parts` the thing hasn't, and the `kinds` it can take.
+pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Option<Added> {
+    use crate::keymap::EditorKey;
+    use ui::draft::{clear_draft, draft_of, set_draft};
+
+    let id = ui.id().with("adds");
+    if menu::opened_afresh(ui, id) {
+        clear_draft(ui, id);
+    }
+    let mut typed = draft_of(ui, id).unwrap_or_default();
+    let search = input::search(ui, &mut typed, "Find what to add", None);
+    if search.changed() {
+        set_draft(ui, id, &typed);
+    }
+    input::default_focus(ui, &search);
+    let typed = typed.trim().to_lowercase();
+    let found = |title: &str, about: &str| {
+        typed.is_empty()
+            || title.to_lowercase().contains(&typed)
+            || about.to_lowercase().contains(&typed)
+    };
+    let confirmed = ui.input(|i| EditorKey::Confirm.pressed(i));
+    let mut first = None;
+    let mut picked = None;
+    egui::ScrollArea::vertical()
+        .max_height(ADDS_HEIGHT)
+        .show(ui, |ui| {
+            let part_lines = parts.iter().enumerate().map(|(index, part)| {
+                let about = part.about.as_deref().unwrap_or_default();
+                (Added::Part(index), part.title.as_str(), about, None)
+            });
+            let kind_lines = kinds.iter().enumerate().map(|(index, kind)| {
+                let about = kind.about.as_str();
+                (Added::Kind(index), kind.title.as_str(), about, kind.blocked)
+            });
+            let mut any = false;
+            for (heading, lines) in [
+                ("What it has", part_lines.collect::<Vec<_>>()),
+                ("What it does", kind_lines.collect::<Vec<_>>()),
+            ] {
+                let lines: Vec<_> = lines
+                    .into_iter()
+                    .filter(|(_, title, about, _)| found(title, about))
+                    .collect();
+                if lines.is_empty() {
+                    continue;
+                }
+                any = true;
+                if !kinds.is_empty() {
+                    sheet::section(ui, heading);
+                }
+                for (added, title, about, blocked) in lines {
+                    let lit = blocked.is_none() && first.is_none();
+                    if lit {
+                        first = Some(added);
+                    }
+                    let lit = lit && !typed.is_empty();
+                    if add_line(ui, title, blocked.unwrap_or(about), blocked.is_some(), lit) {
+                        picked = Some(added);
+                    }
+                }
+            }
+            if !any {
+                form::hint(ui, "Nothing of that name can be added");
+            }
+        });
+    if picked.is_none() && confirmed {
+        picked = first;
+    }
+    if picked.is_some() {
+        clear_draft(ui, id);
+        ui.close();
+    }
+    picked
+}
+
+const ADDS_HEIGHT: f32 = 380.0;
+
+/// A line of what can be picked: its `title`, and `about` it under that.
+pub(crate) fn add_line(ui: &mut Ui, title: &str, about: &str, blocked: bool, lit: bool) -> bool {
+    let mut words = egui::text::LayoutJob::default();
+    words.append(title, 0.0, face::TextRole::Body.format(ui::ink::INK));
+    if !about.is_empty() {
+        let small = face::TextRole::Small.format(ui::ink::INK3);
+        words.append(&format!("\n{about}"), 0.0, small);
+    }
+    words.wrap.max_width = ui.available_width() - 16.0;
+    let line = egui::Button::selectable(lit, words)
+        .wrap()
+        .min_size(egui::vec2(ui.available_width(), 0.0));
+    let response = ui.add_enabled(!blocked, line);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, !blocked, title));
+    response.clicked()
+}
+
+/// A field of one value on its row.
+fn row(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    field: FieldOf,
+    stands: &Standing,
+    object: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
+    let fixed = cx.locks.iter().any(|lock| lock.fixed(path).is_some());
+    let label = schema::title(field.name);
+    cx.empty = Some(empty_words(cx, field, stands));
+    let mut changed = FormChange::default();
+    let shown = FieldRow {
+        label: &label,
+        about: about(cx.root, field.schema),
+        state: if fixed {
+            field::FieldState::Set { off: false }
+        } else {
+            stands.state()
+        },
+        refused: cx.wrong_at(path).map(str::to_owned).as_deref(),
+        width: values::width_of(cx.root, field.schema),
+        room: values::room_of(cx, field.schema),
+    }
+    .show(ui, |ui| {
+        let control = ui.add_enabled_ui(!fixed, |ui| {
+            changed = value(ui, cx, field.schema, &mut held, path);
+        });
+        control
+            .response
+            .on_disabled_hover_text("Read by the engine as it is");
+    });
+    cx.empty = None;
+    if changed.is_some() {
+        put(object, field.name, held);
+    }
+    report(ui, cx, &label, stands, path, &shown);
+    changed |= settled(cx, field.name, object, path, shown.act);
+    changed
+}
+
+/// A field of one of several shapes: which, on a row, and that shape's own fields right under it.
+fn choice(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    field: FieldOf,
+    stands: &Standing,
+    object: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
+    let label = schema::title(field.name);
+    cx.empty = Some(empty_words(cx, field, stands));
+    let mut changed = FormChange::default();
+    let shown = FieldRow {
+        label: &label,
+        about: about(cx.root, field.schema),
+        state: stands.state(),
+        refused: cx.wrong_at(path).map(str::to_owned).as_deref(),
+        width: None,
+        room: cx.room,
+    }
+    .show(ui, |ui| {
+        changed = choices::pick(ui, cx, field.schema, &mut held, path);
+    });
+    cx.empty = None;
+    if !held.is_null() && !matches!(stands, Standing::TakenOff { .. }) {
+        let inherited = matches!(stands, Standing::Inherited { .. });
+        ui.indent(ui.id().with(path).with("body"), |ui| {
+            if inherited {
+                ui.multiply_opacity(field::INHERITED);
+            }
+            changed |= choices::body(ui, cx, field.schema, &mut held, path);
+        });
+    }
+    if changed.is_some() {
+        put(object, field.name, held);
+    }
+    report(ui, cx, &label, stands, path, &shown);
+    changed |= settled(cx, field.name, object, path, shown.act);
+    changed
+}
+
+/// A part that is always there, under its heading.
+fn group(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    field: FieldOf,
+    object: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let title = schema::title(field.name);
+    let top = ui.cursor().min;
+    sheet::section(ui, &title);
+    heading(cx, &title, egui::Rect::from_min_size(top, HEADING));
+    if cx.room == FieldRoom::Page
+        && let Some(about) = about(cx.root, field.schema)
+    {
+        ui.label(face::small_faint(about));
+    }
+    form::error_line(ui, cx.wrong_at(path));
+    let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
+    let schema = schema::non_null(cx.root, field.schema);
+    cx.within += 1;
+    let changed = object_without(ui, cx, schema, &mut held, path, &[]);
+    cx.within -= 1;
+    if changed.is_some() {
+        put(object, field.name, held);
+    }
+    changed
+}
+
+/// What stands where a part was taken off that something under has.
+fn gone(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    field: FieldOf,
+    stands: &Standing,
+    object: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let label = schema::title(field.name);
+    let shown = FieldRow {
+        label: &label,
+        about: about(cx.root, field.schema),
+        state: stands.state(),
+        refused: None,
+        width: None,
+        room: cx.room,
+    }
+    .show(ui, |_| {});
+    report(ui, cx, &label, stands, path, &shown);
+    settled(cx, field.name, object, path, shown.act)
+}
+
+/// A part or a list the thing has, on a card of its own that folds to a sentence.
+fn card(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    around: &Value,
+    (field, holding): (FieldOf, Holding),
+    stands: &Standing,
+    object: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let title = schema::title(field.name);
+    let held_schema = schema::non_null(cx.root, field.schema);
+    let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
+    let folds = cx.folds_at(path);
+    let open = !cx.state.folded.contains(&folds);
+    let listed = matches!(holding, Holding::List | Holding::Map | Holding::Given);
+    let said = match stands {
+        Standing::Changed { .. } if listed => Some("Its own list"),
+        _ => None,
+    };
+    let sentence = lists::sentence(cx, held_schema, &held);
+    let inherited = matches!(stands, Standing::Inherited { .. }) && listed;
+    let refused = cx.wrong_at(path).map(str::to_owned);
+    let mut changed = FormChange::default();
+    let room = cx.room;
+    let shown = FoldCard {
+        id: Id::new(("card", &folds)),
+        title: &title,
+        about: about(cx.root, field.schema).filter(|_| room == FieldRoom::Page),
+        sentence: &sentence,
+        state: stands.state(),
+        said,
+        open,
+        marked: false,
+        room,
+    }
+    .show(
+        ui,
+        |_| {},
+        |ui| {
+            if let Some(refused) = &refused {
+                field::refusal(ui, refused);
+            }
+            if inherited {
+                ui.multiply_opacity(field::INHERITED);
+            }
+            cx.within += 1;
+            changed = match holding {
+                Holding::Given => {
+                    lists::given(ui, cx, around, field.schema, object, &mut held, path)
+                }
+                Holding::Part => object_without(ui, cx, held_schema, &mut held, path, &[]),
+                _ => value(ui, cx, field.schema, &mut held, path),
+            };
+            cx.within -= 1;
+        },
+    );
+    ui.add_space(4.0);
+    if shown.turned {
+        cx.state.turn(&folds, open);
+    }
+    heading(cx, &title, shown.rect);
+    if changed.is_some() {
+        put(object, field.name, held);
+    }
+    let shown = FieldShown {
+        rect: shown.rect,
+        mark: shown.mark,
+        act: shown.act,
+    };
+    report(ui, cx, &title, stands, path, &shown);
+    changed |= settled(cx, field.name, object, path, shown.act);
+    changed
+}
+
+/// The least width of a page that has room for words beside and under its boxes.
+const PAGE_ROOM: f32 = 440.0;
+/// How wide a box within a sentence is.
+const INLINE_BOX: f32 = 170.0;
+const HEADING: egui::Vec2 = egui::vec2(200.0, controls::CONTROL_HEIGHT);
+
+fn put(object: &mut Map<String, Value>, name: &str, value: Value) {
+    if value.is_null() {
+        object.remove(name);
+    } else {
+        object.insert(name.to_owned(), value);
+    }
+}
+
+/// Does what a mark beside the field at `path` was pressed for.
+fn settled(
+    cx: &mut FormCx,
+    name: &str,
+    object: &mut Map<String, Value>,
+    path: &str,
+    act: Option<FieldAct>,
+) -> FormChange {
+    let Some(act) = act else {
+        return FormChange::default();
+    };
+    cx.state.accept(path);
+    match act {
+        FieldAct::BackToInherited => {
+            cx.actions.push(FormAction::BackToInherited {
+                pointer: path.to_owned(),
+            });
+            FormChange::default()
+        }
+        FieldAct::TakeOff => {
+            object.remove(name);
+            FormChange::at(path)
+        }
+    }
+}
+
+/// Tells the page's legend of a heading or a card that stands on the page itself.
+fn heading(cx: &mut FormCx, title: &str, rect: egui::Rect) {
+    if cx.laid.is_some() && cx.within == 0 {
+        cx.state.headings.push(PageHeading {
+            title: title.to_owned(),
+            rect,
+        });
+    }
+}
+
+fn report(
+    ui: &Ui,
+    cx: &mut FormCx,
+    label: &str,
+    stands: &Standing,
+    path: &str,
+    shown: &FieldShown,
+) {
+    cx.drawn(ui, path, shown.rect);
+    if cx.laid.is_some() && shown::probed(ui.ctx()) {
+        shown::field(
+            ui.ctx(),
+            ShownField {
+                pointer: path.to_owned(),
+                label: label.to_owned(),
+                rect: shown.rect.intersect(ui.clip_rect()),
+                stands: stands.clone(),
+                refused: cx.wrong_at(path).map(str::to_owned),
+                mark: shown.mark.filter(|mark| ui.clip_rect().intersects(*mark)),
+            },
+        );
+    }
+}
+
+/// How the value of the field `name` of the thing the form is of stands.
+pub(crate) fn standing_of(cx: &FormCx, name: &str, value: &Value, path: &str) -> Option<Standing> {
+    let schema = schema::property(cx.root, name);
+    let field = FieldOf {
+        name,
+        schema,
+        required: false,
+    };
+    let stands = standing(cx, field, Some(value), path);
+    (!matches!(stands, Standing::Set { .. })).then_some(stands)
+}
+
+/// Whether a page draws the field on a row, which says what it means while it holds nothing, and
+/// not on a card there only while it holds something.
+pub fn is_on_a_row(root: &Value, field: &Value) -> bool {
+    matches!(Holding::of(root, field), Holding::Row | Holding::Choice)
+}
+
+/// Whether what `schema` describes has one control, whatever its shape as JSON.
+pub fn has_one_control(schema: &Value) -> bool {
+    values::one_control(schema)
+}
+
+/// What the value of a field is for, as its type says it.
+pub fn about<'s>(root: &'s Value, field: &'s Value) -> Option<&'s str> {
+    schema::description(field)
+        .or_else(|| schema::description(schema::resolve(root, field)))
+        .or_else(|| schema::description(schema::non_null(root, field)))
+        .map(|words| words.split("\n\n").next().unwrap_or(words))
+}
+
+/// What a field says while it holds nothing.
+fn empty_words(cx: &FormCx, field: FieldOf, stands: &Standing) -> String {
+    if *stands == Standing::Needed {
+        return "Choose".to_owned();
+    }
+    if let Some(blank) = schema::blank_words(cx.root, field.schema) {
+        return blank.to_owned();
+    }
+    schema::usual(field.schema)
+        .and_then(|usual| worded(cx, field.schema, usual))
+        .unwrap_or_else(|| "none".to_owned())
+}
+
+/// The form of `typed`, drawn from the schema of its type as the game reads it: a part of a file
+/// edited as its type, with no field of it named here.
+pub fn of_type<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    path: &str,
+) -> FormChange {
+    of_type_without(ui, cx, typed, path, &[])
+}
+
+/// The form of `typed` as `of_type` draws it, with only the fields at `shown` of it, pointers
+/// into the value: the few a view puts first.
+pub(crate) fn of_type_only<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    path: &str,
+    shown: &[&str],
+) -> FormChange {
+    let Some(shape) = schema::at_hand::<T>(&cx.project.work) else {
+        ui.ctx().request_repaint();
+        return FormChange::default();
+    };
+    let hidden: Vec<String> = schema::properties(shape)
+        .into_iter()
+        .map(|(name, _)| format!("/{name}"))
+        .filter(|pointer| !shown.contains(&pointer.as_str()))
+        .collect();
+    let hidden: Vec<&str> = hidden.iter().map(String::as_str).collect();
+    if hidden.is_empty() {
+        return of_type(ui, cx, typed, path);
+    }
+    of_type_without(ui, cx, typed, path, &hidden)
+}
+
+/// The form of `typed` as `of_type` draws it, without the fields at `hidden`, pointers into the
+/// value that another part of the view edits.
+pub(crate) fn of_type_without<T: JsonSchema + Serialize + DeserializeOwned + 'static>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    typed: &mut T,
+    path: &str,
+    hidden: &[&str],
+) -> FormChange {
+    let reader = cx.project.reader();
+    let in_scope = || reader.scope().clone();
+    let Ok(mut json) = with_content(in_scope(), || json_of(typed)).0 else {
+        form::hint(ui, "does not write as the game reads it");
+        return FormChange::default();
+    };
+    let Some(shape) = schema::at_hand::<T>(&cx.project.work) else {
+        ui.ctx().request_repaint();
+        return FormChange::default();
+    };
+    let root = std::mem::replace(&mut cx.root, shape);
+    let hidden: Vec<&str> = hidden
+        .iter()
+        .map(|pointer| pointer.trim_start_matches('/'))
+        .collect();
+    let changed = if hidden.is_empty() {
+        value(ui, cx, shape, &mut json, path)
+    } else {
+        object_without(ui, cx, shape, &mut json, path, &hidden)
+    };
+    cx.root = root;
+    if !changed.is_some() {
+        return changed;
+    }
+    match with_content(in_scope(), || serde_json::from_value::<T>(json)).0 {
+        Ok(read) => {
+            *typed = read;
+            changed
+        }
+        Err(error) => {
+            cx.state.errors.insert(path.to_owned(), error.to_string());
+            FormChange::default()
+        }
+    }
+}
+
+/// The fields of `typed`, the variant of `root` that `schema` is, as `object_without` draws them:
+/// a part of a type the schema of a wider type describes.
+pub(crate) fn variant_of_type<T: Serialize + DeserializeOwned>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    root: &'static Value,
+    schema: &Value,
+    typed: &mut T,
+    path: &str,
+    hidden: &[&str],
+) -> FormChange {
+    let reader = cx.project.reader();
+    let Ok(mut value) = reader.to_json(typed) else {
+        form::hint(ui, "does not write as the game reads it");
+        return FormChange::default();
+    };
+    let held = std::mem::replace(&mut cx.root, root);
+    let changed = object_without(ui, cx, schema, &mut value, path, hidden);
+    cx.root = held;
+    if !changed.is_some() {
+        return changed;
+    }
+    match reader.from_json::<T>(&value) {
+        Ok(read) => {
+            *typed = read;
+            changed
+        }
+        Err(error) => {
+            cx.state.errors.insert(path.to_owned(), error);
+            FormChange::default()
+        }
+    }
+}
+
+/// The room a condition nested in a row of fields needs beside its name: less than this left on
+/// the row, and it starts the next, so its own row of blocks wraps within the whole width.
+const NESTED_CONDITION_ROOM: f32 = 220.0;
+
+/// The fields of `typed`, the variant of `root` that `schema` is, in a row as a sentence lays them
+/// out, its conditions edited by `condition`.
+pub(crate) fn inline_fields_of<T: Serialize + DeserializeOwned>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    root: &'static Value,
+    schema: &Value,
+    typed: &mut T,
+    path: &str,
+    condition: &mut dyn FnMut(&mut Ui, &mut FormCx, &mut Expr, &str) -> FormChange,
+) -> FormChange {
+    let reader = cx.project.reader();
+    let Ok(mut value) = reader.to_json(typed) else {
+        return FormChange::default();
+    };
+    let held = std::mem::replace(&mut cx.root, root);
+    let mut changed = FormChange::default();
+    let required = schema::required(schema);
+    for (name, field) in schema::properties(schema) {
+        if schema::tag_of(schema).is_some_and(|(tag, _)| tag == *name) {
+            continue;
+        }
+        let field_path = format!("{path}/{name}");
+        let resolved = schema::resolve(cx.root, field);
+        let optional = !required.contains(&name.as_str()) || schema::is_optional(field);
+        if value.get(name).is_none_or(Value::is_null) {
+            if optional {
+                continue;
+            }
+            let fresh = schema::template(cx.root, field, cx.nearby());
+            value[name] = fresh;
+        }
+        let child = &mut value[name];
+        if schema::marker(resolved) == Some(SchemaMark::Condition) {
+            if ui.available_size_before_wrap().x < NESTED_CONDITION_ROOM {
+                ui.end_row();
+            }
+            ui.label(theme::muted(name).size(12.0));
+            changed |= as_type(ui, cx, child, &field_path, |ui, cx, nested| {
+                condition(ui, cx, nested, &field_path)
+            });
+            continue;
+        }
+        if schema::table_of(schema::non_null(cx.root, field)).is_none() {
+            ui.label(theme::muted(name).size(12.0));
+        }
+        if ui.available_size_before_wrap().x < INLINE_BOX {
+            ui.end_row();
+        }
+        ui.scope(|ui| {
+            ui.set_max_width(INLINE_BOX.min(ui.available_width()));
+            changed |= self::value(ui, cx, field, child, &field_path);
+        });
+    }
+    cx.root = held;
+    if !changed.is_some() {
+        return changed;
+    }
+    match reader.from_json::<T>(&value) {
+        Ok(read) => {
+            *typed = read;
+            changed
+        }
+        Err(error) => {
+            cx.state.errors.insert(path.to_owned(), error);
+            FormChange::default()
+        }
+    }
+}
+
+/// The file `value` edited as the `Row` it reads as, by an editor of a part of it: a row that
+/// doesn't read shows a hint instead, its form saying why.
+pub fn of_row<Row: ContentFile>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    value: &mut Value,
+    path: &str,
+    edit: impl FnOnce(&mut Ui, &mut FormCx, &mut Row) -> FormChange,
+) -> FormChange {
+    let reader = cx.project.reader();
+    let Ok(mut row) = reader.row_from_json::<Row>(value) else {
+        form::hint(ui, "shows once the row reads");
+        return FormChange::default();
+    };
+    let changed = edit(ui, cx, &mut row);
+    if !changed.is_some() {
+        return changed;
+    }
+    match reader.to_json(&row) {
+        Ok(json) => {
+            *value = json;
+            changed
+        }
+        Err(error) => {
+            cx.state.errors.insert(path.to_owned(), error);
+            FormChange::default()
+        }
+    }
+}
+
+/// `value` edited as the `T` it reads as, by an editor of `T`'s own: where the form of a schema
+/// meets a type it doesn't walk. One that doesn't read says why, and can be begun again.
+pub(crate) fn as_type<T: Serialize + DeserializeOwned>(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    value: &mut Value,
+    path: &str,
+    edit: impl FnOnce(&mut Ui, &mut FormCx, &mut T) -> FormChange,
+) -> FormChange {
+    let reader = cx.project.reader();
+    let mut typed = match reader.from_json::<T>(value) {
+        Ok(typed) => typed,
+        Err(why) => {
+            field::refusal(ui, &why);
+            if controls::button(ui, "Begin again").clicked() {
+                *value = Value::Null;
+                return FormChange::at(path);
+            }
+            return FormChange::default();
+        }
+    };
+    let changed = edit(ui, cx, &mut typed);
+    if !changed.is_some() {
+        return changed;
+    }
+    match reader.to_json(&typed) {
+        Ok(json) => {
+            *value = json;
+            changed
+        }
+        Err(error) => {
+            cx.state.errors.insert(path.to_owned(), error);
+            FormChange::default()
+        }
+    }
+}
+
+/// Why the value at `path` can't be, under its box in a form whose rows don't say it themselves.
+pub fn error_line(ui: &mut Ui, cx: &FormCx, path: &str) {
+    if let Some(reason) = cx.wrong_at(path) {
+        field::refusal(ui, reason);
+    }
+}
+
+const LABEL_WIDTH: f32 = 124.0;
+
+// The column is allocated at its full width whatever the label's length, so every value beside it
+// starts on the same line.
+pub(crate) fn label_column(ui: &mut Ui) -> Ui {
+    let (rect, _) = ui.allocate_exact_size(
+        egui::vec2(LABEL_WIDTH, ui.spacing().interact_size.y),
+        egui::Sense::hover(),
+    );
+    ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(rect)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    )
+}

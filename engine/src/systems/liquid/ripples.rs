@@ -39,10 +39,15 @@ use crate::systems::liquid::shown::ShownLiquids;
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Ripples {
+    /// How fast ripples travel.
     pub speed: MetersPerSec,
+    /// How long ripples take to fade on calm liquid.
     pub lasts: Seconds,
+    /// How long ripples take to fade in a gale.
     pub lasts_in_gale: Seconds,
+    /// How long churned-up froth takes to settle.
     pub froth: Seconds,
+    /// How fast something must move through it to churn it wholly to froth.
     pub froths_at: MetersPerSec,
 }
 
@@ -53,11 +58,15 @@ pub struct Ripples {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct RippleSource {
+    /// How often it breaks the surface.
     pub every: Seconds,
+    /// How far from itself the break may land.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub scatter: Meters,
+    /// How wide the broken spot is.
     pub size: Meters,
+    /// How hard the surface is broken, from 0 to 1.
     pub strength: f32,
 }
 

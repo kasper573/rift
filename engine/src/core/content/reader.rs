@@ -56,6 +56,13 @@ pub struct LaidThing {
     pub fields: Value,
     /// Which of its files states each.
     pub from: Sources,
+    /// Its fields as they would be laid without its own file, and which of the others states each.
+    pub under: Value,
+    pub under_from: Sources,
+    /// Every value of `fields` a file states whole, by pointer.
+    pub values: Vec<String>,
+    /// Every group of `fields`, by pointer: what is laid key by key.
+    pub groups: Vec<String>,
     /// What it still lacks, told once at the file it is missing in.
     pub gaps: Vec<LoadError>,
 }
@@ -239,7 +246,16 @@ impl FolderReader {
         if self.listed.scope.id_of::<Row>(path).is_none() || scope.id_of::<Row>(path).is_none() {
             return Err(vec![missing(path, Row::TABLE)]);
         }
-        let parsed = self.parse_in(loader, path, scope);
+        let mut parsed = self.parse_in(loader, path, scope);
+        if parsed.gapped
+            && parsed.errors.is_empty()
+            && let Some(base) = scope
+                .files_named(Row::TABLE)
+                .and_then(|named| named.base_of(path))
+        {
+            // What a thing and its base both lack is told at the base alone.
+            parsed.errors = self.parse_in(loader, base, scope).errors;
+        }
         whole(parsed.row, parsed.errors, path)
     }
 
@@ -549,7 +565,19 @@ impl FolderReader {
                 })
             })
             .collect();
+        let (values, groups) = match (&layers.value, laying.laid()) {
+            (Value::Object(laid), true) => {
+                let lays = laying.lays();
+                (lays.values(laid), lays.groups_in(laid))
+            }
+            _ => Default::default(),
+        };
+        let under = layers.lower(laying);
         Some(LaidThing {
+            under: Value::Object(under.value),
+            under_from: under.from,
+            values,
+            groups,
             header: layers.own.header.clone(),
             fields: layers.value,
             from: layers.from,
@@ -582,6 +610,17 @@ impl FolderReader {
             _ => after.clone(),
         };
         self.headed(path, layers.own.header.based_on.clone(), own)
+    }
+
+    /// What the file of the thing at `path`, or of the game's settings, states once it no longer
+    /// states the value at `pointer`: what is laid under it shows there again.
+    pub fn without(&self, path: &str, pointer: &str) -> Option<Vec<u8>> {
+        let (laying, layers) = self.layers_at(path)?;
+        let lower = layers.lower(laying);
+        let own = laying
+            .lays()
+            .without(layers.own.fields()?, &lower.value, pointer);
+        self.headed(path, layers.own.header.based_on.clone(), Value::Object(own))
     }
 
     /// The file of the thing at `path` once it is based on the thing at `base`, laid as it is now:

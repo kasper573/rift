@@ -207,7 +207,9 @@ pub type CharacterDefId = ContentId<CharacterDef>;
 pub struct CharacterDef {
     /// The classes a new character may take, in the order a player is offered them.
     pub classes: Vec<ClassId>,
+    /// The base stats every character starts with.
     pub stats: Stats,
+    /// Extra rules every character follows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<CharacterModule>,
 }

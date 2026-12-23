@@ -7,8 +7,8 @@ use ui::sheet;
 use ui::theme;
 use ui::words;
 
+use engine::core::content::MODULES;
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{MODULES, ModuleRule};
 use engine::core::script::ListedScriptModule;
 use engine::core::script::ScriptModule;
 use engine::systems::registry;
@@ -16,9 +16,9 @@ use serde_json::Value;
 use ui::controls;
 use ui::egui::Ui;
 
-use super::{LEFT_COLUMN, act, add_module_popup};
+use super::{LEFT_COLUMN, act, modules as kinds_of};
 use crate::app::Editor;
-use crate::forms::{self, FormAction, FormCx};
+use crate::forms::{self, Added, FormAction, FormChange, FormCx};
 use crate::project::{ContentEdit, RowSelection};
 use crate::schema::{self, SchemaKind};
 
@@ -47,7 +47,6 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
     let mut edits: Vec<(String, Value)> = Vec::new();
     let mut actions = Vec::new();
     let mut add_to_all: Option<Value> = None;
-    let mut status: Option<String> = None;
     ui.horizontal_wrapped(|ui| {
         for (key, _) in &values {
             let response = chip::plain(ui, key);
@@ -99,8 +98,7 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
         let modules_part = |ui: &mut Ui,
                             cx: &mut FormCx,
                             module_edits: &mut Vec<(String, Vec<Value>)>,
-                            add_to_all: &mut Option<Value>,
-                            status: &mut Option<String>| {
+                            add_to_all: &mut Option<Value>| {
             let variants = cx.shapes.module_variants(&table);
             let tags = |list: &[Value]| -> Vec<String> {
                 list.iter().filter_map(TypeTag::of_json).collect()
@@ -151,7 +149,7 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
                                 &path,
                                 &[],
                             ),
-                            None => forms::raw_json(ui, cx, &mut shared, &path),
+                            None => FormChange::default(),
                         };
                         if changed.is_some() {
                             for (key, index, _) in &firsts {
@@ -216,9 +214,9 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
                 .id(ui.id().with("add-all"))
                 .width(330.0)
                 .show(|ui| {
-                    if let Some(picked) = add_module_popup(ui, cx, &table, &variants, &[], status) {
-                        *add_to_all = Some(picked.template);
-                        ui.close();
+                    let kinds = kinds_of::kinds(cx, &table, &[]);
+                    if let Some(Added::Kind(index)) = forms::adds(ui, &[], &kinds) {
+                        *add_to_all = kinds_of::fresh(cx, &table, index);
                     }
                 });
         };
@@ -233,13 +231,13 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width().min(420.0));
-                    modules_part(ui, &mut cx, &mut module_edits, &mut add_to_all, &mut status);
+                    modules_part(ui, &mut cx, &mut module_edits, &mut add_to_all);
                 });
             });
         } else {
             shared_card(ui, &mut cx, &mut edits);
             ui.add_space(8.0);
-            modules_part(ui, &mut cx, &mut module_edits, &mut add_to_all, &mut status);
+            modules_part(ui, &mut cx, &mut module_edits, &mut add_to_all);
         }
     }
     editor.foot.left.push(format!(
@@ -429,22 +427,4 @@ pub(super) fn fieldless_note(variant: &Value) -> String {
         Some(description) => format!("No fields. {description}"),
         None => "No fields: having it is the setting.".to_owned(),
     }
-}
-
-pub(super) fn free_singles(
-    cx: &FormCx,
-    table: &str,
-    variants: &[schema::SchemaVariant],
-    list: &[Value],
-) -> Vec<String> {
-    let registry = registry();
-    variants
-        .iter()
-        .filter(|variant| {
-            let template = schema::variant_template(cx.root, variant, cx.nearby());
-            registry.module_rule(table, &template) == Some(ModuleRule::AtMostOne)
-                && registry.takes_module(table, list, &template)
-        })
-        .map(|variant| variant.tag.replace('_', " "))
-        .collect()
 }

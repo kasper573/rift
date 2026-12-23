@@ -4,6 +4,7 @@ use super::{Dragged, PickLayout, PickSource, PickedKey, PickerCandidate, PickerC
 use crate::forms::FormCx;
 use crate::icons::{self, KindIcon};
 use crate::moves::file_name;
+use crate::names::title_of_file;
 
 /// Media files of one kind, wherever they sit outside a bundle.
 pub struct AssetSource {
@@ -70,6 +71,10 @@ impl PickSource for AssetSource {
             Some((folder, file)) => (format!("{folder}/"), file.to_owned()),
             None => (String::new(), pick.key.clone()),
         }
+    }
+
+    fn named(&self, _cx: &FormCx, pick: &PickedKey) -> String {
+        title_of_file(&pick.key)
     }
 
     fn short(&self, pick: &PickedKey) -> String {

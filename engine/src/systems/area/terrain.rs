@@ -24,8 +24,10 @@ pub type SurfaceId = ContentId<SurfaceDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainDef {
+    /// What the terrain is called.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
+    /// The colour of the ground.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub color: Rgba,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -33,10 +35,12 @@ pub struct TerrainDef {
     /// How its colour strays over the ground in broad patches; one tone everywhere without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mottle: Option<Mottle>,
+    /// What a step on it sounds like.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub surface: SurfaceId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<GroundSounds>,
+    /// Whether anyone can walk on it.
     pub walk: Walk,
     /// How much of itself the terrain gives the liquid over it, 0 clean sand or rock to 1 a mud
     /// that clouds shallow liquid in its own colour.
@@ -66,7 +70,10 @@ pub struct TerrainDef {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct GroundSounds {
+    /// How far round the listener the ground counts toward how loud it sounds.
     pub reach: Meters,
+    /// The loops heard where this terrain lies.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub channels: Vec<GroundSound>,
 }
 
@@ -74,8 +81,11 @@ pub struct GroundSounds {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GroundSound {
+    /// The channel it plays on. Sounds that share one take each other's place.
     pub channel: u32,
+    /// The loop that plays.
     pub file: AudioRef,
+    /// How loud it plays where the terrain covers all the ground around.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
@@ -90,7 +100,9 @@ pub struct GroundSound {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct GroundPicture {
+    /// The picture laid over the ground, shading the terrain's colour.
     pub image: ImageRef,
+    /// How far the picture runs before it repeats.
     pub tile: Meters,
 }
 
@@ -110,7 +122,10 @@ const WIDEST_MOTTLE: Meters = Meters(5000.0);
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Stand {
+    /// The kinds of prop that grow here.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub props: Vec<StandProp>,
+    /// How thickly they are sown.
     pub per_square_meter: f32,
     /// How large its props grow, of their models' own size: the larger the thicker the stand
     /// takes root, and the largest of them lying evenly among the rest, the ones a view shows
@@ -118,6 +133,7 @@ pub struct Stand {
     #[schemars(extend("default" = ScaleRange::default()))]
     #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
     pub scale: ScaleRange,
+    /// Changes where each one grows.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
@@ -151,7 +167,9 @@ pub struct Stand {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StandProp {
+    /// The prop that grows.
     pub prop: PropId,
+    /// How common it is among the stand's other kinds.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
@@ -221,7 +239,9 @@ impl GroveSide {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StandPatches {
+    /// How wide each kind's patches are.
     pub across: Meters,
+    /// How many times thicker a kind grows where it thrives most than where it thrives least.
     pub dominance: f32,
 }
 
@@ -250,16 +270,21 @@ pub const MAX_STAND_DENSITY: f32 = 0.25;
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Cover {
+    /// Draws the cover.
     pub shader: VfxShaderId,
+    /// The values the cover's shader is filled with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamValue>,
+    /// Changes where each piece lands.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
+    /// Whether the shader also draws a layer lying just over the ground.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub sheet: bool,
+    /// The kinds of small thing scattered over the ground.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pieces: Vec<CoverPiece>,
 }
@@ -270,7 +295,9 @@ pub struct Cover {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CoverPiece {
+    /// What each copy is: a blade of grass or a small prop.
     pub shape: PieceShape,
+    /// How much of the ground it covers where the terrain is painted fully, from 0 to 1.
     pub ratio: f32,
     #[schemars(extend("default" = SizeRange::one()))]
     #[serde(default = "SizeRange::one", skip_serializing_if = "SizeRange::is_one")]
@@ -292,15 +319,27 @@ pub struct CoverPiece {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PieceShape {
-    Blade { width: Meters, height: Meters },
-    Prop { prop: PropId },
+    /// A blade standing up from the ground.
+    Blade {
+        /// How wide the blade is at its root.
+        width: Meters,
+        /// How tall the blade stands.
+        height: Meters,
+    },
+    /// Copies of a prop, tinted by the piece's colour.
+    Prop {
+        /// The prop that is copied.
+        prop: PropId,
+    },
 }
 
 /// The scales a piece's copies are drawn between.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SizeRange {
+    /// The smallest a copy is, as a share of the piece's own size.
     pub min: f32,
+    /// The largest a copy is, as a share of the piece's own size.
     pub max: f32,
 }
 
@@ -309,7 +348,9 @@ pub struct SizeRange {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ColorRange {
+    /// One end of the range each copy picks its colour from.
     pub from: Rgba,
+    /// The other end of the range each copy picks its colour from.
     pub to: Rgba,
 }
 
@@ -650,7 +691,9 @@ impl GroundSounds {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SurfaceDef {
+    /// What the surface is called.
     pub name: String,
+    /// The sound a step on it makes.
     pub footstep: SfxId,
 }
 

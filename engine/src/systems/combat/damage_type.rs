@@ -12,8 +12,10 @@ pub type DamageTypeId = ContentId<DamageTypeDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DamageTypeDef {
+    /// The damage type's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The picture that stands for it.
     pub icon: ImageRef,
     /// Whether the target's Armor lowers it.
     #[schemars(extend("default" = false))]

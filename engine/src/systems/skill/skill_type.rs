@@ -6,13 +6,17 @@ use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, RowCh
 pub type SkillTypeId = ContentId<SkillTypeDef>;
 
 /// A kind of skill, by the name players are told: what a skill's card shows it as, and what a
-/// ban, a `cast` event or a might can single out.
+/// ban, a cast event or a damage bonus can single out.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillTypeDef {
+    /// The kind's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The picture that stands for it.
     pub icon: ImageRef,
+    /// What players read about it.
+    #[schemars(transform = SchemaMark::Blank.with("no description"))]
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
@@ -25,7 +29,9 @@ pub struct SkillTypeDef {
 pub enum SkillSet {
     #[default]
     All,
+    /// Skills of any of these types.
     Of(Vec<SkillTypeId>),
+    /// Every skill except those of these types.
     But(Vec<SkillTypeId>),
 }
 

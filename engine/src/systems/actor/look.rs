@@ -23,28 +23,39 @@ use crate::core::math::{Rgb, Rng};
 pub enum LookOption {
     /// The body: one of the models made on the skeleton.
     Model {
+        /// What a saved look calls the choice.
         key: LookOptionKey,
+        /// What players see the choice called.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
     },
-    /// What is laid over `regions`: one of the skeleton's parts whose covers all fall within them,
-    /// or none of them, so the model's own show.
+    /// What is laid over some regions: one of the skeleton's parts whose covers all fall within
+    /// them, or none of them, so the model's own show.
     Parts {
+        /// What a saved look calls the choice.
         key: LookOptionKey,
+        /// What players see the choice called.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
+        /// The regions of the body the choice changes.
+        #[schemars(transform = SchemaMark::Unordered.with(true))]
         regions: Vec<BodyRegion>,
     },
-    /// The colour `tint` is painted in: one of its swatches.
+    /// The colour one tint is painted in: one of its swatches.
     Tint {
+        /// What a saved look calls the choice.
         key: LookOptionKey,
+        /// What players see the choice called.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
+        /// The tint the choice paints.
         tint: TintName,
     },
-    /// How many times its model's size the body stands, from `least` to `most`.
+    /// How many times its model's size the body stands.
     Size {
+        /// What a saved look calls the choice.
         key: LookOptionKey,
+        /// What players see the choice called.
         #[schemars(transform = SchemaMark::Words.with(true))]
         label: String,
         least: BodySize,

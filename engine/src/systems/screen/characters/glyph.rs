@@ -59,6 +59,7 @@ pub struct GlyphDef {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GlyphLayer {
+    /// The picture this layer draws.
     pub picture: ImageRef,
     pub color: Rgb,
     /// How many times as bright as its colour it shows at full strength: past one it glows.
@@ -84,8 +85,11 @@ pub struct GlyphLayer {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GlyphStrengths {
+    /// How strongly it shows at a free place.
     pub free: f32,
+    /// How strongly it shows while the pointer is on its place.
     pub pointed: f32,
+    /// How strongly it shows at the chosen place.
     pub chosen: f32,
 }
 
@@ -94,9 +98,12 @@ pub struct GlyphStrengths {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct GlyphMotes {
+    /// The picture of one mote.
     pub picture: ImageRef,
     pub color: Rgb,
+    /// How many times as bright as its colour a mote shines: past 1 it glows.
     pub glow: f32,
+    /// How many are in the air at once.
     pub count: u32,
     /// How wide a mote is at its fullest.
     pub size: Meters,
@@ -104,8 +111,9 @@ pub struct GlyphMotes {
     pub rise: Meters,
     /// How long one takes to rise.
     pub lasts: Seconds,
-    /// How far from the glyph's middle they rise, nearest and furthest, of half its width.
+    /// How near the middle they rise at the nearest, of half the glyph's width.
     pub nearest: f32,
+    /// How far from the middle they rise at the furthest, of half the glyph's width.
     pub furthest: f32,
 }
 

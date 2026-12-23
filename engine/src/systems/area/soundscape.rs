@@ -1,6 +1,7 @@
 //! Sounds a game lays as a file of its own, which the regions of its areas carry: a town's
 //! murmur, a wood's music; and everything an area sounds like for a listener in it.
 
+use crate::core::content::SchemaMark;
 use std::sync::Arc;
 
 use schemars::JsonSchema;
@@ -33,30 +34,39 @@ pub const FARTHEST_HEARD: Meters = Meters(64.0);
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoundscapeDef {
+    /// What the soundscape is called.
     pub name: String,
+    /// The sounds played together.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub channels: Vec<SoundChannel>,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SoundChannel {
+    /// The channel it plays on. Sounds that share one take each other's place.
     pub channel: u32,
+    /// The sound that plays.
     pub file: AudioRef,
+    /// How loud it plays.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub volume: f32,
+    /// Where it sounds, from -1 left to 1 right.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub pan: f32,
+    /// Which of the player's volume settings it follows.
     #[schemars(extend("default" = AudioCategory::default()))]
     #[serde(default, skip_serializing_if = "is_ambience")]
     pub category: AudioCategory,
     /// How much of the sound is there under the sky, taking that share of its channel's power;
     /// all of it without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<SkyCondition>,
 }
 

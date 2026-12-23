@@ -144,7 +144,7 @@ fn visited<V: for<'ast> Visit<'ast>>(file: &Path, mut visitor: V) -> V {
 const CONTENT_CODE: &[&str] = &["engine", "game-server", "editor", "cli"];
 
 /// The files that walk a JSON Schema, keyed by the package they are in.
-const SCHEMA_WALKERS: &[(&str, &str)] = &[("editor", "schema.rs"), ("editor", "forms.rs")];
+const SCHEMA_WALKERS: &[(&str, &str)] = &[("editor", "schema.rs")];
 
 /// The folders of the crates that know nothing of rift, so any game or tool could use them.
 const STANDALONE: &[&str] = &["ui", "bevy"];

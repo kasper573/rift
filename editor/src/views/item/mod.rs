@@ -22,7 +22,6 @@ use super::area::camera;
 use super::stage::{self, StagePicture, StageToggle};
 use crate::app::Editor;
 use crate::row_form;
-use crate::row_form::usages;
 use crate::shell;
 use crate::tabs::shown_path;
 use crate::thumbs::ProjectImages;
@@ -72,14 +71,12 @@ impl PictureCheck {
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    row_form::page_beside(editor, ui, ItemDef::TABLE, key);
     let Some(row) = super::read_shown::<ItemDef>(editor, ui, key) else {
         return;
     };
     ensure_view(editor, key);
-    ui::panel::left_scrolled(ui, "item", |ui| {
-        row_form::show_row(editor, ui, ItemDef::TABLE, key)
-    });
-    ui::panel::inspector(ui, editor, "item", |editor, ui| {
+    ui::panel::told_below(ui, editor, "item", |editor, ui| {
         inspect(editor, ui, key, &row);
     });
     let pages: &[ItemPage] = match row.wear() {
@@ -297,8 +294,6 @@ fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
             ui.colored_label(theme::DANGER, "the look names no prop that loads");
         }
     });
-    ui.add_space(8.0);
-    usages::show_usages_grouped(editor, ui, key, true);
 }
 
 /// The item's icon and card against the sizes the game draws them at.

@@ -1,0 +1,859 @@
+//! The control of one value, by what its type says it is.
+
+use engine::core::content::serial::json_of;
+use engine::core::content::{AssetKind, ContentFile, SchemaMark};
+use engine::core::script::{Assignment, Target};
+use engine::field;
+use engine::systems::area::{AreaDef, Place};
+use serde_json::{Map, Value};
+use ui::draft::{Typed, typed};
+use ui::egui::{self, Ui};
+use ui::field::{self as control, Choice, FieldRoom};
+use ui::input::InputField;
+use ui::{controls, face, theme};
+
+use super::{FormAction, FormChange, FormCx, as_type, choices, error_line, lists, object};
+use crate::body_names::{self, NameKind};
+use crate::keymap::EditorKey;
+use crate::relative::number_typed;
+use crate::schema::{self, SchemaKind};
+use crate::{condition, day, picker, spans};
+
+/// The control of `value` as its schema has it, with nothing a variable may fill in its place.
+pub(super) fn plain(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let field = schema;
+    let schema = schema::non_null(cx.root, field);
+    if value.is_null() && begins_with_a_press(cx.root, schema) {
+        let words = cx.empty_words();
+        let said = format!("Set {}", name_at(path));
+        if control::blank(ui, &words, &said).clicked() {
+            *value = schema::template(cx.root, field, cx.nearby());
+            if value.is_null() {
+                *value = schema::template(cx.root, schema, cx.nearby());
+            }
+            return FormChange::at(path);
+        }
+        return FormChange::default();
+    }
+    if let Some(kind) = geometry_of(schema) {
+        return geometry(ui, cx, kind, value, path);
+    }
+    if SchemaMark::SkyCondition.is_on(schema) {
+        return as_type(ui, cx, value, path, |ui, cx, when| {
+            condition::edit_sky(ui, cx, when, path)
+        });
+    }
+    if SchemaMark::TimeOfDay.is_on(schema) {
+        return as_type(ui, cx, value, path, |ui, cx, time| {
+            day::pick_time(ui, cx, time, path)
+        });
+    }
+    if SchemaMark::DayTimes.is_on(schema) {
+        return as_type(ui, cx, value, path, |ui, cx, times| {
+            day::track(ui, cx, times, path)
+        });
+    }
+    if let Some(marker) = schema::marker(schema) {
+        if let Some(kind) = NameKind::of_mark(marker) {
+            return named(ui, cx, kind, value, path);
+        }
+        match marker {
+            SchemaMark::Table => return reference(ui, cx, schema, value, path),
+            SchemaMark::Asset => return asset(ui, cx, schema, value, path),
+            SchemaMark::Place => return place(ui, cx, value, path),
+            SchemaMark::Color => return color(ui, cx, schema, value, path),
+            SchemaMark::Span => {
+                return as_type(ui, cx, value, path, |ui, cx, span| {
+                    spans::edit(ui, cx, span, path)
+                });
+            }
+            SchemaMark::Condition => {
+                return as_type(ui, cx, value, path, |ui, cx, typed| {
+                    condition::edit(ui, cx, typed, path)
+                });
+            }
+            SchemaMark::Assignment => {
+                return as_type(ui, cx, value, path, |ui, cx, typed| {
+                    assignment(ui, cx, typed, path)
+                });
+            }
+            _ => {}
+        }
+    }
+    if let Some(cells) = schema::cells(cx.root, schema) {
+        return together(ui, cx, &cells, value, path);
+    }
+    match schema::kind(cx.root, schema) {
+        SchemaKind::Const(constant) => {
+            if value != constant {
+                *value = constant.clone();
+            }
+            ui.label(constant.as_str().unwrap_or_default());
+            FormChange::default()
+        }
+        SchemaKind::Enum(_) => word(ui, cx, field, value, path),
+        SchemaKind::Union(_) | SchemaKind::Choice(_) => {
+            let mut changed = choices::pick(ui, cx, schema, value, path);
+            changed |= choices::body(ui, cx, schema, value, path);
+            changed
+        }
+        SchemaKind::Object => object(ui, cx, schema, value, path),
+        SchemaKind::Array(items) => lists::items(ui, cx, schema, items, value, path),
+        SchemaKind::Map(values) => {
+            lists::entries(ui, cx, values, schema::key_names(schema), value, path)
+        }
+        SchemaKind::Text => text(ui, cx, value, path),
+        SchemaKind::Integer => number(ui, cx, schema, value, path, true),
+        SchemaKind::Number => number(ui, cx, schema, value, path, false),
+        SchemaKind::Boolean => boolean(ui, cx, schema::usual(field), value, path),
+        SchemaKind::Null | SchemaKind::Any => {
+            control::refusal(ui, "Its kind doesn't say what this holds");
+            FormChange::default()
+        }
+    }
+}
+
+/// Whether what `schema` describes has one control, whatever its shape as JSON.
+pub(super) fn one_control(schema: &Value) -> bool {
+    let sky = SchemaMark::SkyCondition.is_on(schema);
+    let times = SchemaMark::TimeOfDay.is_on(schema) || SchemaMark::DayTimes.is_on(schema);
+    sky || times || geometry_of(schema).is_some() || schema::marker(schema).is_some()
+}
+
+/// Whether the value `schema` describes is made by a press, there being nothing to type or pick
+/// while it is empty.
+fn begins_with_a_press(root: &Value, schema: &Value) -> bool {
+    if let Some(marker) = schema::marker(schema)
+        && (NameKind::of_mark(marker).is_some()
+            || matches!(marker, SchemaMark::Table | SchemaMark::Asset))
+    {
+        return false;
+    }
+    one_control(schema) && !plain_value(root, schema)
+        || schema::cells(root, schema).is_some()
+        || matches!(schema::kind(root, schema), SchemaKind::Const(_))
+}
+
+fn plain_value(root: &Value, schema: &Value) -> bool {
+    let unmarked = match schema::marker(schema) {
+        None | Some(SchemaMark::Unit | SchemaMark::Count | SchemaMark::Name) => true,
+        Some(_) => false,
+    };
+    unmarked
+        && matches!(
+            schema::kind(root, schema),
+            SchemaKind::Text | SchemaKind::Integer | SchemaKind::Number | SchemaKind::Boolean
+        )
+}
+
+/// The few values of a list that holds the same ones every time, side by side.
+fn together(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    cells: &[&Value],
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let mut held = value.as_array().cloned().unwrap_or_default();
+    held.resize(cells.len(), Value::Null);
+    let mut changed = FormChange::default();
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let gaps = 6.0 * cells.len().saturating_sub(1) as f32;
+        let room = ui.available_width() - gaps;
+        let share = room / cells.len().max(1) as f32;
+        let fixed: Vec<Option<f32>> = cells
+            .iter()
+            .map(|cell| width_of(cx.root, cell).map(|width| width.min(share)))
+            .collect();
+        let open = fixed.iter().filter(|width| width.is_none()).count().max(1);
+        let rest = (room - fixed.iter().flatten().sum::<f32>()) / open as f32;
+        for (index, (cell, held)) in cells.iter().zip(&mut held).enumerate() {
+            let width = fixed[index].unwrap_or(rest);
+            let size = egui::vec2(width, controls::CONTROL_HEIGHT);
+            let layout = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(size, layout, |ui| {
+                ui.set_width(width);
+                let around = cx.room;
+                if width < super::PAGE_ROOM {
+                    cx.room = FieldRoom::Narrow;
+                }
+                changed |= super::value(ui, cx, cell, held, &format!("{path}/{index}"));
+                cx.room = around;
+            });
+        }
+    });
+    if changed.is_some() {
+        *value = Value::Array(held);
+    }
+    for index in 0..cells.len() {
+        error_line(ui, cx, &format!("{path}/{index}"));
+    }
+    changed
+}
+
+/// How wide the box of a field is, whatever it holds, or as wide as there is room.
+pub(super) fn width_of(root: &Value, field: &Value) -> Option<f32> {
+    let schema = schema::non_null(root, field);
+    match geometry_of(schema) {
+        Some(FieldGeometry::Pos) => return Some(150.0),
+        Some(FieldGeometry::Rect) => return Some(210.0),
+        None => {}
+    }
+    if let Some(marker) = schema::marker(schema) {
+        let named = NameKind::of_mark(marker).is_some();
+        match marker {
+            SchemaMark::Table | SchemaMark::Asset => return Some(REFERENCE),
+            SchemaMark::Color => return Some(COLOUR),
+            _ if named || SchemaMark::TimeOfDay.is_on(schema) => return Some(CHOICE),
+            _ => {}
+        }
+    }
+    let blank = schema::blank_words(root, field).map_or(0, |words| words.chars().count());
+    match schema::kind(root, schema) {
+        SchemaKind::Integer | SchemaKind::Number => {
+            Some((blank as f32 * 7.0 + 24.0).clamp(NUMBER, REFERENCE))
+        }
+        SchemaKind::Boolean => Some(side_by_side(["No", "Yes"].into_iter())),
+        SchemaKind::Enum(words) if words.len() > SIDE_BY_SIDE => Some(CHOICE),
+        SchemaKind::Enum(words) => Some(side_by_side(words.iter().map(String::as_str))),
+        _ => None,
+    }
+}
+
+/// The room beside a field: a condition is a tree of its own, and takes all of its row.
+pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
+    let schema = schema::non_null(cx.root, field);
+    let spreads = schema::marker(schema) == Some(SchemaMark::Condition);
+    if spreads && cx.room == FieldRoom::Page {
+        FieldRoom::Spread
+    } else {
+        cx.room
+    }
+}
+
+const NUMBER: f32 = 104.0;
+const CHOICE: f32 = 190.0;
+const REFERENCE: f32 = 260.0;
+const COLOUR: f32 = 128.0;
+/// As many choices as stand side by side, where the engine fixes them.
+const SIDE_BY_SIDE: usize = 3;
+
+/// The last name of the place `path` points to, as words.
+pub(super) fn name_at(path: &str) -> String {
+    let last = path.rsplit('/').next().unwrap_or(path);
+    schema::title(last).to_lowercase()
+}
+
+fn text(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
+    let held = value.as_str().unwrap_or_default().to_owned();
+    let hint = if held.is_empty() {
+        cx.empty_words()
+    } else {
+        String::new()
+    };
+    let multiline = held.len() > 60 || held.contains('\n');
+    let id = ui.id().with(path).with("text");
+    let autofocus = std::mem::take(&mut cx.autofocus);
+    let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
+        let field = InputField::new(draft).hint(&hint);
+        let response = if multiline { field.rows(2) } else { field }.show(ui);
+        if autofocus {
+            response.request_focus();
+        }
+        response
+    });
+    let Some(typed) = typed else {
+        return FormChange::default();
+    };
+    cx.state.accept(path);
+    *value = Value::String(typed);
+    FormChange::at(path)
+}
+
+/// A text edited as `text` edits one.
+pub(crate) fn text_of(ui: &mut Ui, cx: &mut FormCx, text: &mut String, path: &str) -> FormChange {
+    let mut json = Value::String(std::mem::take(text));
+    let changed = self::text(ui, cx, &mut json, path);
+    error_line(ui, cx, path);
+    if let Value::String(typed) = json {
+        *text = typed;
+    }
+    changed
+}
+
+/// A box typed into, which goes on showing what was refused until it is typed over or left with
+/// the key that cancels: what was typed, once it was.
+fn boxed(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    id: egui::Id,
+    held: &str,
+    path: &str,
+    show: impl FnOnce(&mut Ui, &mut String) -> egui::Response,
+) -> Option<String> {
+    let refused = cx.state.typed.get(path).cloned();
+    let shown = refused.as_deref().unwrap_or(held);
+    let mut drawn = None;
+    let ended = typed(ui, id, shown, |ui, draft| {
+        let response = show(ui, draft);
+        drawn = Some(response.clone());
+        response
+    });
+    if refused.is_some()
+        && let Some(drawn) = drawn
+    {
+        control::refuse(ui, drawn.rect.expand2(egui::vec2(9.0, 3.0)));
+        if cx.state.confirmed.take_if(|last| last == path).is_some() {
+            drawn.request_focus();
+        }
+    }
+    match ended {
+        Typed::Cancelled => {
+            cx.state.accept(path);
+            None
+        }
+        Typed::Committed(text) => {
+            let confirmed = ui.input(|input| EditorKey::Confirm.pressed(input));
+            cx.state.confirmed = confirmed.then(|| path.to_owned());
+            Some(text)
+        }
+        Typed::Pending => None,
+    }
+}
+
+pub(super) fn number(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+    whole: bool,
+) -> FormChange {
+    let before = value.as_f64();
+    let held = before.map(|number| number.to_string()).unwrap_or_default();
+    let unit = SchemaMark::Unit.text_on(schema).map(str::to_owned);
+    let hint = if held.is_empty() {
+        cx.empty_words()
+    } else {
+        String::new()
+    };
+    let id = ui.id().with(path).with("number");
+    let autofocus = std::mem::take(&mut cx.autofocus);
+    let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
+        let mut field = InputField::new(draft).hint(&hint);
+        if let Some(unit) = &unit {
+            field = field.unit(unit);
+        }
+        let response = field.show(ui);
+        if autofocus {
+            response.request_focus();
+        }
+        response
+    });
+    let Some(typed) = typed else {
+        return FormChange::default();
+    };
+    // What stood there and was typed again is no edit, though it reads as one: a box that holds
+    // -10 would take ten more off.
+    if typed.trim() == held {
+        cx.state.accept(path);
+        return FormChange::default();
+    }
+    if typed.trim().is_empty() {
+        cx.state.accept(path);
+        *value = Value::Null;
+        return FormChange::at(path);
+    }
+    match number_typed(&typed, before, whole) {
+        Some(number) => match schema::Bounds::of(schema).refuse(number) {
+            None => {
+                cx.state.accept(path);
+                if before == Some(number) {
+                    return FormChange::default();
+                }
+                *value = if whole {
+                    Value::from(number as i64)
+                } else {
+                    Value::from(number)
+                };
+                return FormChange::at(path);
+            }
+            Some(reason) => cx.state.refuse(path, typed, reason),
+        },
+        None => {
+            let wanted = if whole { "a whole number" } else { "a number" };
+            cx.state.refuse(path, typed, format!("must be {wanted}"));
+        }
+    }
+    ui.ctx().request_repaint();
+    FormChange::default()
+}
+
+/// An amount of `unit`, edited as `number` edits one.
+pub(crate) fn quantity(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    amount: &mut f32,
+    unit: Option<&str>,
+    path: &str,
+) -> FormChange {
+    let mut schema = schema::of_type::<f32>().clone();
+    if let Some(unit) = unit {
+        SchemaMark::Unit.put(&mut schema, unit);
+    }
+    let Ok(mut json) = json_of(amount) else {
+        return FormChange::default();
+    };
+    let changed = number(ui, cx, &schema, &mut json, path, false);
+    error_line(ui, cx, path);
+    if let Some(typed) = json.as_f64() {
+        *amount = typed as f32;
+    }
+    changed
+}
+
+pub fn metres(value: f64) -> String {
+    ((value * 1000.0).round() / 1000.0).to_string()
+}
+
+/// A yes or no, showing the `usual` answer faintly while it has none of its own.
+fn boolean(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    usual: Option<&Value>,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let stands = standing_in(ui, value, usual);
+    let picked = stands.and_then(Value::as_bool).map(usize::from);
+    let answers = ["No", "Yes"].map(|title| Choice { title, about: None });
+    let (response, pressed) = control::sides(ui, &name_at(path), &answers, picked);
+    if std::mem::take(&mut cx.autofocus) {
+        response.request_focus();
+    }
+    match pressed {
+        Some(pressed) => {
+            *value = Value::Bool(pressed == 1);
+            FormChange::at(path)
+        }
+        None => FormChange::default(),
+    }
+}
+
+/// What a choice shows picked: what `value` holds, or faintly the `usual` where it holds nothing.
+fn standing_in<'v>(ui: &mut Ui, value: &'v Value, usual: Option<&'v Value>) -> Option<&'v Value> {
+    if !value.is_null() {
+        return Some(value);
+    }
+    let usual = usual?;
+    ui.multiply_opacity(control::INHERITED);
+    Some(usual)
+}
+
+/// One of the words `field` lists.
+fn word(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &str) -> FormChange {
+    let schema = schema::non_null(cx.root, field);
+    let words = schema::words_of(cx.root, schema);
+    let titles: Vec<String> = words.iter().map(|(word, _)| schema::title(word)).collect();
+    let choices: Vec<Choice> = titles
+        .iter()
+        .zip(&words)
+        .map(|(title, (_, about))| Choice {
+            title,
+            about: *about,
+        })
+        .collect();
+    let stands = standing_in(ui, value, schema::usual(field)).and_then(Value::as_str);
+    let picked = words.iter().position(|(word, _)| stands == Some(word));
+    match one_of(ui, cx, &choices, picked, path) {
+        Some(index) => {
+            *value = Value::String(words[index].0.clone());
+            FormChange::at(path)
+        }
+        None => FormChange::default(),
+    }
+}
+
+/// The width the choices `titles` take side by side.
+fn side_by_side<'t>(titles: impl Iterator<Item = &'t str>) -> f32 {
+    titles
+        .map(|title| title.chars().count() as f32 * 7.5 + 20.0)
+        .sum()
+}
+
+/// The choice of one of `choices` the engine fixes: a few side by side, more in a dropdown.
+pub(super) fn one_of(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    choices: &[Choice],
+    picked: Option<usize>,
+    path: &str,
+) -> Option<usize> {
+    let name = name_at(path);
+    let (response, pressed) = ui
+        .push_id(path, |ui| {
+            let needed = side_by_side(choices.iter().map(|choice| choice.title));
+            if choices.len() <= SIDE_BY_SIDE && needed <= ui.available_width() {
+                return control::sides(ui, &name, choices, picked);
+            }
+            let shown = match picked {
+                Some(picked) => egui::RichText::new(choices[picked].title),
+                None => theme::muted(cx.empty_words()),
+            };
+            let width = ui.available_width().min(CHOICE);
+            control::dropdown(ui, &name, shown, width, choices, picked)
+        })
+        .inner;
+    if std::mem::take(&mut cx.autofocus) {
+        response.request_focus();
+    }
+    pressed
+}
+
+/// A colour for `value`: its swatch, which opens a picker, and its channels as `#rrggbb`, typed
+/// or pasted, with an alpha channel after them unless `schema` holds three only.
+fn color(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    if schema::channels(schema) == Some(3) {
+        as_type(ui, cx, value, path, |ui, cx, rgb: &mut [u8; 3]| {
+            let mut rgba = [rgb[0], rgb[1], rgb[2], u8::MAX];
+            let changed = coloured(ui, cx, &mut rgba, false, path);
+            *rgb = [rgba[0], rgba[1], rgba[2]];
+            changed
+        })
+    } else {
+        as_type(ui, cx, value, path, |ui, cx, rgba: &mut [u8; 4]| {
+            coloured(ui, cx, rgba, true, path)
+        })
+    }
+}
+
+fn coloured(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    rgba: &mut [u8; 4],
+    clear: bool,
+    path: &str,
+) -> FormChange {
+    let mut changed = FormChange::default();
+    ui.horizontal(|ui| {
+        let moved = if clear {
+            ui.color_edit_button_srgba_unmultiplied(rgba).changed()
+        } else {
+            let mut rgb = [rgba[0], rgba[1], rgba[2]];
+            let moved = ui.color_edit_button_srgb(&mut rgb).changed();
+            rgba[..3].copy_from_slice(&rgb);
+            moved
+        };
+        if moved {
+            changed = FormChange::at(path);
+        }
+        let held = hex(*rgba);
+        let id = ui.id().with(path).with("hex");
+        let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
+            InputField::new(draft).show(ui)
+        });
+        let Some(typed) = typed else {
+            return;
+        };
+        match from_hex(&typed).filter(|read| clear || read[3] == u8::MAX) {
+            Some(read) => {
+                cx.state.accept(path);
+                *rgba = read;
+                changed = FormChange::at(path);
+            }
+            None => {
+                let reason = "must be a colour, as #rrggbb".to_owned();
+                cx.state.refuse(path, typed, reason);
+            }
+        }
+    });
+    changed
+}
+
+fn hex([r, g, b, a]: [u8; 4]) -> String {
+    if a == u8::MAX {
+        format!("#{r:02x}{g:02x}{b:02x}")
+    } else {
+        format!("#{r:02x}{g:02x}{b:02x}{a:02x}")
+    }
+}
+
+fn from_hex(typed: &str) -> Option<[u8; 4]> {
+    let digits = typed.trim().trim_start_matches('#');
+    let bytes: Option<Vec<u8>> = (0..digits.len())
+        .step_by(2)
+        .map(|at| u8::from_str_radix(digits.get(at..at + 2)?, 16).ok())
+        .collect();
+    match *bytes? {
+        [r, g, b] => Some([r, g, b, u8::MAX]),
+        [r, g, b, a] => Some([r, g, b, a]),
+        _ => None,
+    }
+}
+
+fn reference(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let table = schema::table_of(schema).unwrap_or_default().to_owned();
+    let mut key = value.as_str().unwrap_or_default().to_owned();
+    let changed = picker::row(ui, cx, &table, &mut key, path);
+    if changed {
+        *value = Value::String(key);
+        return FormChange::at(path);
+    }
+    FormChange::default()
+}
+
+fn asset(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let Some(kind) = SchemaMark::Asset
+        .text_on(schema)
+        .and_then(|kind| kind.parse::<AssetKind>().ok())
+    else {
+        return FormChange::default();
+    };
+    let mut file = value.as_str().unwrap_or_default().to_owned();
+    if picker::asset_of(ui, cx, kind, &mut file, path) {
+        *value = Value::String(file);
+        return FormChange::at(path);
+    }
+    FormChange::default()
+}
+
+/// A name a body knows, picked from those there are: a move some skeleton declares, or a joint, a
+/// clip or a group of the skeleton the form edits. A name that is none of them is shown as refused.
+fn named(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    kind: NameKind,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let row = cx.row_table.as_deref().zip(cx.row_key.as_deref());
+    let Some(choices) = cx
+        .content
+        .as_ref()
+        .and_then(|content| body_names::choices(content, kind, row, path))
+    else {
+        return text(ui, cx, value, path);
+    };
+    let current = value.as_str().unwrap_or_default().to_owned();
+    let chosen = choices.iter().find(|choice| choice.name == current);
+    let mut picked = current.clone();
+    let shown = if current.is_empty() {
+        theme::muted(cx.empty_words())
+    } else if chosen.is_some() {
+        egui::RichText::new(&current)
+    } else {
+        egui::RichText::new(&current).color(theme::DANGER)
+    };
+    let combo = controls::combo(ui.id().with(path).with("named"))
+        .named(name_at(path))
+        .width(ui.available_width().min(CHOICE))
+        .truncate()
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            for choice in &choices {
+                ui.selectable_value(&mut picked, choice.name.clone(), &choice.name)
+                    .on_hover_text(&choice.note);
+            }
+        });
+    if std::mem::take(&mut cx.autofocus) {
+        combo.response.request_focus();
+    }
+    match chosen {
+        Some(choice) if kind == NameKind::Move => {
+            ui.label(face::small_faint(format!(
+                "declared by {}; other bodies play their stance's attack",
+                choice.note
+            )));
+        }
+        Some(choice) if kind == NameKind::Gesture => {
+            ui.label(face::small_faint(format!(
+                "declared by {}; other bodies make none",
+                choice.note
+            )));
+        }
+        None if !current.is_empty() => {
+            let why = match kind {
+                NameKind::Move | NameKind::Gesture => {
+                    "no skeleton's set declares it: the script is refused"
+                }
+                NameKind::Joint => "not a joint of the rig",
+                NameKind::Group => "not a group of the skeleton",
+                NameKind::Build => "not a build of the skeleton",
+                NameKind::Region => "not a region of the skeleton",
+                NameKind::Slot => "not a slot of the skeleton",
+                NameKind::Tint => "not a tint of the skeleton",
+                NameKind::LookOption => "not a look option of the skeleton",
+            };
+            control::refusal(ui, why);
+        }
+        _ => {}
+    }
+    if picked != current {
+        *value = Value::String(picked);
+        return FormChange::at(path);
+    }
+    FormChange::default()
+}
+
+/// A place of the world: its area, and where in it, typed or pointed at.
+fn place(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
+    let mut changed = FormChange::default();
+    let within = field!(Place, area);
+    let held = value.pointer(within).and_then(Value::as_str);
+    let mut area = held.unwrap_or_default().to_owned();
+    if picker::row(
+        ui,
+        cx,
+        AreaDef::TABLE,
+        &mut area,
+        &format!("{path}{within}"),
+    ) {
+        if let Some(held) = value.pointer_mut(within) {
+            *held = Value::String(area);
+        }
+        if let Some(walkable) = cx.nearby().walkable(value) {
+            *value = walkable;
+        }
+        changed = FormChange::at(path);
+    }
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if controls::button(ui, "Pick on the map").clicked() {
+                cx.actions.push(FormAction::PickPlace {
+                    path: path.to_owned(),
+                });
+            }
+            changed |= geometry(ui, cx, FieldGeometry::Pos, value, path);
+        });
+    });
+    changed
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum FieldGeometry {
+    Pos,
+    Rect,
+}
+
+pub(super) fn geometry_of(schema: &Value) -> Option<FieldGeometry> {
+    if SchemaMark::Pos.is_on(schema) {
+        Some(FieldGeometry::Pos)
+    } else if SchemaMark::Rect.is_on(schema) {
+        Some(FieldGeometry::Rect)
+    } else {
+        None
+    }
+}
+
+/// The numbers of a point or a rectangle on the ground in one box, a comma between them.
+pub(super) fn geometry(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    kind: FieldGeometry,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let names: &[&str] = match kind {
+        FieldGeometry::Pos => &["x", "y"],
+        FieldGeometry::Rect => &["x", "y", "w", "h"],
+    };
+    let number = |name: &&str| value.get(*name).and_then(Value::as_f64).unwrap_or_default();
+    let before: Vec<f64> = names.iter().map(number).collect();
+    let shown: Vec<String> = before.iter().map(|number| number.to_string()).collect();
+    let held = match shown.as_slice() {
+        [x, y, w, h] => format!("{x}, {y} · {w} × {h}"),
+        shown => shown.join(", "),
+    };
+    let id = ui.id().with(path).with("geometry");
+    let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
+        InputField::new(draft).unit("m").show(ui)
+    });
+    let Some(typed) = typed else {
+        return FormChange::default();
+    };
+    let numbers: Vec<f64> = typed
+        .split(|c: char| !(c.is_ascii_digit() || c == '.' || c == '-'))
+        .filter_map(|part| part.parse().ok())
+        .collect();
+    if numbers.len() != names.len() {
+        let reason = format!("must be {} numbers, like {held}", names.len());
+        cx.state.refuse(path, typed, reason);
+        return FormChange::default();
+    }
+    cx.state.accept(path);
+    if numbers == before {
+        return FormChange::default();
+    }
+    if !value.is_object() {
+        *value = Value::Object(Map::new());
+    }
+    if let Some(fields) = value.as_object_mut() {
+        for (name, number) in names.iter().zip(numbers) {
+            fields.insert((*name).to_owned(), Value::from(number));
+        }
+    }
+    FormChange::at(path)
+}
+
+/// An assignment of a set node: which value the script keeps it writes, picked among those the
+/// script declares, and what it writes there.
+fn assignment(ui: &mut Ui, cx: &mut FormCx, assignment: &mut Assignment, path: &str) -> FormChange {
+    let kept = cx.kept.clone().unwrap_or_default();
+    let declared = kept
+        .locals
+        .iter()
+        .map(|(name, _)| Target::Local(name.clone()))
+        .chain(
+            kept.state
+                .iter()
+                .map(|(name, _)| Target::State(name.clone())),
+        );
+    let mut picked = assignment.target.clone();
+    controls::combo(ui.id().with(path).with("target"))
+        .selected_text(kept_name(&assignment.target))
+        .show_ui(ui, |ui| {
+            for target in declared {
+                let name = kept_name(&target);
+                ui.selectable_value(&mut picked, target, name);
+            }
+        });
+    let mut changed = FormChange::default();
+    if picked != assignment.target {
+        assignment.target = picked;
+        changed = FormChange::at(path);
+    }
+    changed |= condition::edit(ui, cx, &mut assignment.to, &format!("{path}/to"));
+    changed
+}
+
+fn kept_name(target: &Target) -> String {
+    match target {
+        Target::Local(name) => format!("local {name}"),
+        Target::State(name) => format!("state {name}"),
+    }
+}

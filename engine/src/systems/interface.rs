@@ -13,7 +13,9 @@ pub type CursorId = ContentId<CursorDef>;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct CursorDef {
+    /// The picture of the pointer.
     pub image: ImageRef,
+    /// The point of the picture that points.
     pub hotspot: Hotspot,
 }
 
@@ -23,8 +25,10 @@ impl ContentFile for CursorDef {
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Hotspot {
+    /// How far it is from the left of the picture.
     #[schemars(transform = SchemaMark::Unit.with("px"))]
     pub x: u16,
+    /// How far it is from the top of the picture.
     #[schemars(transform = SchemaMark::Unit.with("px"))]
     pub y: u16,
 }
@@ -56,6 +60,7 @@ impl Fixture for CursorShape {
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct InterfaceIconDef {
+    /// The picture the interface draws.
     pub image: ImageRef,
 }
 

@@ -153,7 +153,7 @@ impl TextRole {
         }
     }
 
-    pub(crate) fn widget_text(self, text: &str, color: Color32) -> WidgetText {
+    pub fn widget_text(self, text: &str, color: Color32) -> WidgetText {
         if self.tracking() == 0.0 {
             self.rich(text).color(color).into()
         } else {

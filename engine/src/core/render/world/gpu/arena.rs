@@ -36,6 +36,7 @@ use super::slab::{SLABS, Slab, SlabBlock, SlabSpace};
 use super::upload::{UploadBudget, UploadPlugin};
 use crate::core::budget::{self, Pool};
 use crate::core::carve::{self, Opening};
+use crate::core::content::SchemaMark;
 use crate::core::math::Pos;
 use crate::core::render::world::lod::{self, Surface};
 use crate::core::render::world::model::{self, Piece};
@@ -643,9 +644,13 @@ pub struct DressedProp {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct ColorVariety {
+    /// How far one copy may be lighter or darker than another, from 0 to 1.
     #[serde(default)]
+    #[schemars(transform = SchemaMark::Blank.with("not at all"))]
     pub brightness: f32,
+    /// How far one copy's hue may turn from another's.
     #[serde(default)]
+    #[schemars(transform = SchemaMark::Blank.with("not at all"))]
     pub hue: Degrees,
 }
 

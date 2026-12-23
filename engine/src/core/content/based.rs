@@ -8,7 +8,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr};
 
-use super::locate::escape;
+use super::locate::{escape, unescape};
 use super::mark::SchemaMark;
 
 /// How a value is laid over the same value of a lower layer.
@@ -165,6 +165,51 @@ impl Lays {
             }
         }
         values
+    }
+
+    /// Every group `laid` holds, by pointer.
+    pub fn groups_in(&self, laid: &Map<String, Value>) -> Vec<String> {
+        let mut groups = Vec::new();
+        for (name, value) in laid {
+            let group = self.field(name).and_then(|field| field.group.as_ref());
+            if let (Some(group), Value::Object(held)) = (group, value) {
+                let pointer = under("", name);
+                let inner = group.groups_in(held).into_iter();
+                let inner: Vec<String> = inner.map(|inner| format!("{pointer}{inner}")).collect();
+                groups.push(pointer);
+                groups.extend(inner);
+            }
+        }
+        groups
+    }
+
+    /// `own`, what a thing states over `lower`, without the value at `pointer`: what is laid under
+    /// it shows there again. A group that states nothing more goes with it where one lies under.
+    pub fn without(
+        &self,
+        own: &Map<String, Value>,
+        lower: &Map<String, Value>,
+        pointer: &str,
+    ) -> Map<String, Value> {
+        let mut left = own.clone();
+        let mut segments = pointer.trim_start_matches('/').splitn(2, '/');
+        let key = unescape(segments.next().unwrap_or_default());
+        let Some(within) = segments.next() else {
+            left.remove(&key);
+            return left;
+        };
+        let group = self.field(&key).and_then(|field| field.group.as_ref());
+        if let (Some(group), Some(Value::Object(held))) = (group, own.get(&key)) {
+            let nothing = Map::new();
+            let below = lower.get(&key).and_then(Value::as_object);
+            let inner = group.without(held, below.unwrap_or(&nothing), within);
+            if inner.is_empty() && below.is_some() {
+                left.remove(&key);
+            } else {
+                left.insert(key, Value::Object(inner));
+            }
+        }
+        left
     }
 
     fn pointers(&self, wanted: &dyn Fn(&Field) -> bool) -> Vec<String> {

@@ -29,7 +29,9 @@ pub const MAX_LIGHTS: usize = 8;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LightingDef {
+    /// What the lighting is called.
     pub name: String,
+    /// The sun, for a place outside.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sun: Option<Sun>,
     #[schemars(extend("default" = Sky::default()))]
@@ -39,13 +41,16 @@ pub struct LightingDef {
     pub dome: Option<DomeLook>,
     pub ambient: Rgb,
     pub grade: Grade,
+    /// How many times more damp air scatters the sky's light than dry air does.
     pub moist_scatter: f32,
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sun {
+    /// How high above the horizon the sun stands at noon.
     pub elevation: Degrees,
+    /// Which way the noon sun stands, clockwise from north.
     pub azimuth: Degrees,
     pub color: Rgb,
 }
@@ -55,7 +60,9 @@ pub struct Sun {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DomeLook {
+    /// Draws the sky.
     pub shader: VfxShaderId,
+    /// The values the sky's shader is filled with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamValue>,
@@ -69,22 +76,26 @@ pub struct DomeLook {
 #[serde(deny_unknown_fields)]
 pub struct Grade {
     pub color: Rgb,
+    /// How far the whole picture is tinted toward the grade's colour, from 0 to 1.
     pub strength: f32,
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Stops::is_zero")]
     pub exposure: Stops,
+    /// How rich the colours are, 1 unchanged.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub saturation: f32,
+    /// How strong the contrast is, 1 unchanged.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub contrast: f32,
+    /// Above 0 warms the light toward amber, below 0 cools it toward blue.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub warmth: f32,

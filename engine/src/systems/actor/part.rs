@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 
 use super::material::MaterialId;
 use super::skeleton::{BodyRegion, BuildName, SkeletonId};
+use crate::core::content::SchemaMark;
 use crate::core::content::{ContentFile, ContentId};
 use crate::core::content::{FileSize, ModelRef};
 
@@ -21,20 +22,26 @@ pub type ModelPartId = ContentId<ModelPartDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelPartDef {
+    /// The skeleton the meshes are made for.
     pub skeleton: SkeletonId,
+    /// The meshes every build wears.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub meshes: Vec<ModelRef>,
+    /// Meshes cut for particular builds, worn instead.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub builds: BTreeMap<BuildName, Vec<ModelRef>>,
     /// The regions of its skeleton it takes: a part laid over it that covers any of them replaces
     /// it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub covers: Vec<BodyRegion>,
     /// The regions it leaves bare of every other part, as a hood leaves the hair.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub hides: Vec<BodyRegion>,
     /// What its meshes are painted with, made on its skeleton; without one they draw in their own
     /// material, untinted.
+    #[schemars(transform = SchemaMark::Blank.with("its own, untinted"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<MaterialId>,
 }

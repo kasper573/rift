@@ -14,6 +14,7 @@ pub type EquipmentCategoryId = ContentId<EquipmentCategoryDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct EquipmentCategoryDef {
+    /// The category's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
 }

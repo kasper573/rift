@@ -102,11 +102,14 @@ pub struct CloudLook {
     pub speed: MetersPerSec,
     /// How much of the sun a cloud takes, from fair-weather cloud to storm cloud.
     pub fair_shade: f32,
+    /// How much of the sun a storm cloud takes.
     pub storm_shade: f32,
     /// Where, in the field's noise, cloud begins under a clear sky and under a full cover, and how
     /// far past that it is thick.
     pub clear_sky: f32,
+    /// How dense the field must be for cloud to form under a full cover: the lower, the fuller.
     pub full_cover: f32,
+    /// How gradually a cloud thickens from its edge.
     pub softness: f32,
 }
 

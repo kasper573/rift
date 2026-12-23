@@ -8,6 +8,7 @@ use std::sync::Arc;
 use super::effects::{Bans, BoostsStat, Conceals, Empowers, Exempts, Perceives, Resists, Wards};
 use super::{AspectSource, StatusEffectId, StatusFilter, Statuses};
 use crate::core::content::Content;
+use crate::core::content::SchemaMark;
 use crate::core::script::{Eval, FlowCx, OwnerRow, ReachDef, Scripts, Value};
 use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
@@ -37,8 +38,12 @@ pub enum Trait {
     /// Blows of one damage type, or of every type, land on the actor for less by a share of
     /// them, for more by a negative one, or not at all.
     Resistance {
+        /// The damage type of the blows.
+        #[schemars(transform = SchemaMark::Blank.with("every damage type"))]
         damage: Option<DamageTypeId>,
+        /// How much less harm the blows do.
         by: Share,
+        #[schemars(transform = SchemaMark::Blank.with("always"))]
         when: Option<ConditionId>,
     },
     /// Statuses that pass the filter cannot be put on the actor.
@@ -50,24 +55,34 @@ pub enum Trait {
     Concealment,
     /// The actor sees the concealed: those within a distance of it, or all of them with none.
     Perception {
+        /// How near the concealed must be to be seen.
+        #[schemars(transform = SchemaMark::Blank.with("any distance"))]
         within: Option<Meters>,
     },
     /// Blows the actor deals land for more by a share of them, or for less by a negative one:
     /// those of one damage type, those of skills of one type, or all.
     Might {
+        /// The damage type of the blows.
+        #[schemars(transform = SchemaMark::Blank.with("every damage type"))]
         damage: Option<DamageTypeId>,
+        /// The type of the skills that deal the blows.
+        #[schemars(transform = SchemaMark::Blank.with("any skill"))]
         skill_type: Option<SkillTypeId>,
         /// What the might counts against: the whole blow, or only what shields take of it.
         to: MightTo,
+        /// The share added to the blow, or taken off it when negative.
         by: f32,
+        #[schemars(transform = SchemaMark::Blank.with("always"))]
         when: Option<ConditionId>,
     },
     /// A pool that takes blows before the actor's health does: what is left of it.
     Shield {
+        /// How much harm the shield can still take.
         left: f32,
     },
     /// Shields the actor gains are larger by a share of them, or smaller by a negative one.
     ShieldGain {
+        /// The share added to shields gained, or taken off them when negative.
         by: f32,
     },
 }
@@ -91,6 +106,7 @@ impl MightTo {
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Share {
+    /// A share of the blow is taken off; a negative share adds to it.
     Part(f32),
     Immune,
 }

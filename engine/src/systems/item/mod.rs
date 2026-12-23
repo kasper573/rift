@@ -292,7 +292,9 @@ pub struct ItemStack {
 #[derive(JsonSchema, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ItemStackRow {
+    /// The item.
     item: ItemId,
+    /// How many of it.
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
@@ -925,19 +927,27 @@ pub const CARD_SIZE: (u32, u32) = (256, 180);
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemDef {
+    /// The item's name, as players see it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// How rare it is. Colours its name and its card.
     pub rarity: ItemRarityId,
+    /// The prop seen when it lies on the ground.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub look: PropId,
+    /// The picture shown in a slot.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
+    /// The art on its card.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub card: ImageRef,
+    /// Sounds it makes as it is handled.
     pub sfx: ItemSfx,
+    /// What sort of item it is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub kind: ItemKind,
+    /// Extra things the item is or does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ItemModule>,
 }
@@ -1121,22 +1131,30 @@ impl ScriptedRow for ItemDef {
 #[serde(tag = "type", rename_all = "snake_case")]
 #[strum_discriminants(name(ItemModuleKind))]
 pub enum ItemModule {
+    /// A line of text on the card.
     Flavor(Flavor),
+    /// Several share one slot.
     Stack(StackLimit),
+    /// Belongs to a quest.
     QuestItem,
+    /// Cannot be passed to another player.
     Bound,
+    /// Counts as money.
     Currency,
+    /// A script gives it behaviour of its own.
     Script(ScriptModule),
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct Flavor {
+    /// The line shown on the card.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub text: String,
 }
 
 #[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
 pub struct StackLimit {
+    /// The most one slot holds.
     pub max: u32,
 }
 
@@ -1221,23 +1239,30 @@ impl ItemDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ItemKind {
+    /// Something worn or held.
     Equipment {
+        /// The kind of equipment it is.
         category: EquipmentCategoryId,
         #[serde(flatten)]
         wear: Wear,
+        /// Who may equip it.
+        #[schemars(transform = SchemaMark::Blank.with("anyone"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         requires: Option<Expr>,
+        /// Skills its wearer knows while it is on.
         #[schemars(transform = SchemaMark::Usage.with("known while worn"))]
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         grants: Vec<SkillId>,
     },
+    /// Something used from the bag.
     Usable {
-        /// The skill a use of it casts, aimed as the skill is, by whoever carries the item,
-        /// learned or not. What the cast takes is the skill's cost: the item itself, when it is
-        /// used up. Without one, a use raises `used` on the item's own script.
+        /// The skill a use of it casts, aimed as that skill is, learned or not. The cast takes the
+        /// skill's cost, so list the item there to use it up.
+        #[schemars(transform = SchemaMark::Blank.with("runs its script"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         casts: Option<SkillId>,
     },
+    /// A material, with no use of its own.
     Resource,
 }
 
@@ -1248,24 +1273,32 @@ pub enum ItemKind {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "wear", rename_all = "snake_case")]
 pub enum Wear {
+    /// Held in a hand.
     Held {
+        /// How its wearer stands and moves while holding it.
         stance: StanceId,
         #[schemars(extend("default" = Grip::default()))]
         #[serde(default, skip_serializing_if = "Grip::is_identity")]
         grip: Grip,
         /// The damage type the blows of whoever holds it are made of, where a skill deals what
         /// the weapon held does.
+        #[schemars(transform = SchemaMark::Blank.with("no damage type"))]
         #[serde(default, skip_serializing_if = "Option::is_none")]
         damage: Option<DamageTypeId>,
     },
+    /// Worn on the body.
     Worn {
+        /// Where on the body it is worn.
         slot: EquipmentSlot,
+        /// How it looks on each skeleton.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         looks: Vec<WornLook>,
     },
     /// Kept in the tool slot, and in the hand its stance names only while its wearer works with it.
     Tool {
+        /// The tool type it counts as.
         tool: ToolTypeId,
+        /// How its wearer stands and moves while working with it.
         stance: StanceId,
         #[schemars(extend("default" = Grip::default()))]
         #[serde(default, skip_serializing_if = "Grip::is_identity")]
@@ -1278,14 +1311,17 @@ pub enum Wear {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WornLook {
+    /// The skeleton this look is for.
     pub skeleton: SkeletonId,
+    /// The model parts laid over the body.
     pub parts: Vec<ModelPartId>,
+    /// The colours its parts are painted in, where they are not as the skeleton has them.
     #[schemars(extend("default" = Colours::default()))]
     #[serde(default, skip_serializing_if = "Colours::is_empty")]
     pub colours: Colours,
 }
 
-/// How a prop sits in the hand it hangs from, in the hand's grip frame (see `Hand`): none for a prop
+/// How a prop sits in the hand it hangs from, in the hand's grip frame: nothing to change for a prop
 /// whose handle is at its origin with its length along +Y, its face, where it has one, toward +Z, and
 /// the edge that leads a blow toward +X.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -1310,13 +1346,12 @@ pub struct Grip {
 }
 
 /// A prop held out steady, as a lantern is: while the body stands and neither attacks nor lies
-/// dead, its hand is kept at `at` off the chest of the hand's skeleton (see `Hand`), whatever the
-/// body's clips swing the arm through, and follows the chest there on a spring that `sway` tunes.
+/// dead, its hand is kept at its resting place off the chest of the body, whatever the
+/// body's clips swing the arm through, and follows the chest there on a spring its sway tunes.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Steady {
-    /// Where the hand rests off the chest, in the body's frame: out toward the hand's own side, up,
-    /// and ahead.
+    /// Where the hand rests off the chest: out toward its own side, up, and ahead.
     pub at: [Meters; 3],
     pub sway: Sway,
 }
@@ -1327,7 +1362,9 @@ pub struct Steady {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sway {
+    /// How often it swings back and forth each second when let go.
     pub hz: Hertz,
+    /// How much of each swing is lost, from 0 for none to 1 for all.
     pub damping: f32,
 }
 
@@ -1438,11 +1475,14 @@ impl PropHold {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DropRow {
+    /// The item dropped.
     pub item: ItemId,
+    /// How many drop together.
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
     pub amount: u32,
+    /// How often it drops.
     #[schemars(transform = SchemaMark::Blank.with("always"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chance: Option<Percent>,
@@ -1487,6 +1527,7 @@ pub type ToolTypeId = ContentId<ToolTypeDef>;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ToolTypeDef {
+    /// The tool type's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     /// Done with bare hands: no item is of the kind, and a resource asking for it asks for nothing
@@ -1530,9 +1571,14 @@ impl NamedContent for ToolTypeDef {
 #[schemars(transform = crate::core::content::laid_as_group)]
 #[serde(deny_unknown_fields)]
 pub struct ItemSfx {
+    /// Heard when it is picked up.
     pub pickup: SfxId,
+    /// Heard when it is traded.
     pub trade: SfxId,
+    /// Heard when it is dropped.
     pub drop: SfxId,
+    /// Heard when it is used.
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
     pub on_use: Option<SfxId>,
 }

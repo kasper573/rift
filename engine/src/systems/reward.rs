@@ -24,9 +24,11 @@ use crate::systems::visibility::Presence;
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Reward {
+    /// Experience given.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub xp: u32,
+    /// Items given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<DropRow>,
 }

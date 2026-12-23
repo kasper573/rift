@@ -31,22 +31,32 @@ pub type PropMaterialId = ContentId<PropMaterialDef>;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PropMaterialDef {
+    /// The picture its colours are read from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the model's own"))]
     pub color: Option<ImageRef>,
+    /// The picture its surface relief is read from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the model's own"))]
     pub normal: Option<ImageRef>,
+    /// Draws the material in place of the usual look.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the usual look"))]
     pub shader: Option<VfxShaderId>,
+    /// The values the shader is filled with.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     #[schemars(transform = crate::core::content::laid_as_value)]
     pub params: BTreeMap<String, ParamValue>,
+    /// How much light shines through from one side to the other, as through a leaf.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub translucency: f32,
+    /// How far the shader draws beyond the model's surface at most.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_meters")]
     pub overhang: Meters,
+    /// Weathering laid over the colours: moss on eaves, grime at a wall's foot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<PropWear>,
     /// Whether what is drawn in it blocks light, casting a shadow. Set false only where the shadow
@@ -65,8 +75,11 @@ pub struct PropMaterialDef {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PropWear {
+    /// A picture that is white where the wear shows.
     pub mask: ImageRef,
+    /// A picture that picks each spot's colour between the two wear colours.
     pub mottle: ImageRef,
+    /// The two colours the wear is drawn between.
     pub colors: ColorGradient,
 }
 

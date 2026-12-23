@@ -230,6 +230,7 @@ impl ActionReading {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputDef {
+    /// Every action of the game, and the keys and gestures that set it off.
     #[schemars(schema_with = "actions_schema")]
     pub actions: BTreeMap<InputAction, BoundAction>,
 }
@@ -238,8 +239,10 @@ pub struct InputDef {
 #[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BoundAction {
+    /// What players read the action as.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: String,
+    /// What sets it off, any one of them.
     pub bindings: Vec<InputBinding>,
 }
 
@@ -284,16 +287,23 @@ fn actions_schema(generator: &mut SchemaGenerator) -> Schema {
     strum(serialize_all = "snake_case")
 )]
 pub enum InputBinding {
+    /// A key pressed.
     Key(KeyGesture),
+    /// Whichever key is pressed.
     AnyKey,
+    /// A button of the mouse pressed, wherever the pointer is.
     Mouse {
+        /// The button of the mouse that is pressed.
         #[schemars(schema_with = "mouse_button_schema")]
         button: MouseButton,
         #[serde(flatten)]
         modifiers: KeyModifiers,
     },
+    /// A click on what the action is about.
     Click(ClickGesture),
+    /// A drag begun on what the action is about.
     Drag(DragGesture),
+    /// A turn of the wheel.
     Wheel(WheelGesture),
 }
 
@@ -723,6 +733,7 @@ pub(super) fn plugin(app: &mut App) {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct KeyGesture {
+    /// The key that is pressed.
     #[schemars(schema_with = "key_code_schema")]
     pub key: KeyCode,
     #[serde(flatten)]
@@ -741,8 +752,10 @@ impl KeyGesture {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct ClickGesture {
+    /// The button of the mouse that is clicked.
     #[schemars(schema_with = "mouse_button_schema")]
     pub button: MouseButton,
+    /// How many clicks in a row it takes.
     #[schemars(with = "u8", extend("minimum" = 1, "maximum" = 3), transform = SchemaMark::Count.with(true))]
     pub times: Clicks,
     #[serde(flatten)]
@@ -802,6 +815,7 @@ impl ClickGesture {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 pub struct DragGesture {
+    /// The button of the mouse held as it is dragged.
     #[schemars(schema_with = "mouse_button_schema")]
     pub button: MouseButton,
     #[serde(flatten)]
@@ -850,15 +864,19 @@ impl WheelGesture {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(default)]
 pub struct KeyModifiers {
+    /// Only while Ctrl is held.
     #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub ctrl: bool,
+    /// Only while Shift is held.
     #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub shift: bool,
+    /// Only while Alt is held.
     #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub alt: bool,
+    /// Only while the Windows or Command key is held.
     #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub super_key: bool,

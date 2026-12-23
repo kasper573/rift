@@ -21,10 +21,13 @@ pub type MemoryId = ContentId<MemoryDef>;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct MemoryDef {
+    /// What the memory is called.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub label: String,
+    /// What kind of value is remembered.
     #[serde(rename = "type")]
     pub ty: ValueType,
+    /// When the memory is forgotten.
     pub resets: Resets,
 }
 

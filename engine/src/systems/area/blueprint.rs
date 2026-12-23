@@ -43,7 +43,9 @@ pub const MAX_VARIABLES: usize = 32;
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlueprintDef {
+    /// How much ground the blueprint covers.
     pub size: GroundSize,
+    /// The blanks each placement fills, by name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = crate::core::content::laid_as_value)]
     pub variables: BTreeMap<String, Variable>,

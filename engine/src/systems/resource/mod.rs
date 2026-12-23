@@ -88,8 +88,10 @@ pub fn register(app: &mut App) {
 /// hundred percent is one more roll every time, and what is left over the chance of another.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct ResourceDef {
+    /// The resource's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// The prop it is seen as in the world.
     pub look: PropId,
     /// How many extractions it holds.
     #[schemars(transform = SchemaMark::Count.with(true))]
@@ -104,13 +106,16 @@ pub struct ResourceDef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub spends: Vec<ItemStack>,
     /// How far off it is worked from. Without one, from beside it.
+    #[schemars(transform = SchemaMark::Blank.with("from beside it"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reach: Option<Meters>,
     /// How long one extraction takes at a gathering speed of one.
     pub takes: Seconds,
     /// Rolled once per extraction, every row. Work needs room in the bag for the most every row
     /// can drop.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub drops: Vec<DropRow>,
+    /// Scripts that run on the resource.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ResourceModule>,
 }

@@ -1,0 +1,461 @@
+//! A field of a form: its label, the box its value is set in, where the value comes from with the
+//! mark that takes it off or brings the inherited one back, and what it is for. Everything but the
+//! box takes room that is kept in every state, so nothing moves when the state changes.
+
+use egui::{
+    Align, Label, Layout, Rect, Response, Sense, Ui, UiBuilder, Vec2, WidgetInfo, WidgetType,
+};
+
+use crate::controls::{self, CONTROL_HEIGHT, Pill};
+use crate::face;
+use crate::glyph::{self, Mark};
+use crate::{ink, theme};
+
+/// Where a field's value stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldState<'a> {
+    /// Set here, over nothing. `off` is whether it may be taken off.
+    Set { off: bool },
+    /// Empty, and what holds it is waited for until it isn't.
+    Needed,
+    /// Empty, which the box says the meaning of.
+    Empty,
+    /// Stated by what lies under: `from` in words. `off` is whether it may be taken off here.
+    Inherited { from: &'a str, off: bool },
+    /// Set here over what lies under: `back` says which value returns, and whose it is.
+    Changed { back: &'a str },
+    /// Taken off here, though something under states one: `gone` says so.
+    TakenOff { gone: &'a str },
+}
+
+/// What a mark beside a field was pressed to do.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldAct {
+    TakeOff,
+    BackToInherited,
+}
+
+/// Whether a form has room for what stands beside and under a box.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FieldRoom {
+    /// The source beside the box and the description under it.
+    #[default]
+    Page,
+    /// The mark alone beside a box that spreads over its row, and the description under it.
+    Spread,
+    /// A narrow column: the mark alone beside the box, and the rest under the pointer.
+    Narrow,
+}
+
+pub struct FieldRow<'a> {
+    pub label: &'a str,
+    /// What the value is for.
+    pub about: Option<&'a str>,
+    pub state: FieldState<'a>,
+    /// Why the value typed can't be.
+    pub refused: Option<&'a str>,
+    /// How wide the box is, or as wide as the room allows.
+    pub width: Option<f32>,
+    pub room: FieldRoom,
+}
+
+pub struct FieldShown {
+    pub rect: Rect,
+    /// The mark beside it, where it has one.
+    pub mark: Option<Rect>,
+    pub act: Option<FieldAct>,
+}
+
+pub const BACK_TO_INHERITED: &str = "Back to inherited";
+
+impl FieldRow<'_> {
+    pub fn show(self, ui: &mut Ui, control: impl FnOnce(&mut Ui)) -> FieldShown {
+        let (labels, aside) = match self.room {
+            FieldRoom::Page => (PAGE_LABELS, PAGE_ASIDE),
+            FieldRoom::Spread => (PAGE_LABELS, NARROW_ASIDE),
+            FieldRoom::Narrow => (NARROW_LABELS, NARROW_ASIDE),
+        };
+        let mut beside = Beside::default();
+        let shown = ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            let room = ui.available_width();
+            let widest = (room - labels - aside - 2.0 * GAP).max(LEAST_BOX);
+            let width = match (self.state, self.width) {
+                (FieldState::TakenOff { gone }, _) => {
+                    let words = egui::WidgetText::from(face::small(gone)).into_galley(
+                        ui,
+                        Some(egui::TextWrapMode::Extend),
+                        f32::INFINITY,
+                        egui::TextStyle::Body,
+                    );
+                    words.size().x.min(widest)
+                }
+                (_, Some(width)) => width.min(widest),
+                (_, None) => widest,
+            };
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = GAP;
+                self.label(ui, labels);
+                let faded = matches!(self.state, FieldState::Inherited { .. });
+                ui.allocate_ui_with_layout(
+                    Vec2::new(width, CONTROL_HEIGHT),
+                    Layout::top_down(Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        ui.set_min_height(CONTROL_HEIGHT);
+                        if let FieldState::TakenOff { gone } = self.state {
+                            ui.set_height(CONTROL_HEIGHT);
+                            ui.horizontal_centered(|ui| {
+                                ui.add(Label::new(face::small(gone)).truncate());
+                            });
+                            return;
+                        }
+                        if faded {
+                            ui.multiply_opacity(INHERITED);
+                        }
+                        control(ui);
+                    },
+                );
+                let left = ui.available_width().max(NARROW_ASIDE);
+                beside = beside_of(ui, self.label, self.state, self.room, left);
+            });
+            self.under(ui, labels);
+        });
+        FieldShown {
+            rect: shown.response.rect,
+            mark: beside.mark,
+            act: beside.act,
+        }
+    }
+
+    fn label(&self, ui: &mut Ui, width: f32) {
+        let (rect, response) =
+            ui.allocate_exact_size(Vec2::new(width, CONTROL_HEIGHT), Sense::hover());
+        let mut within = ui.new_child(
+            UiBuilder::new()
+                .max_rect(rect)
+                .layout(Layout::left_to_right(Align::Center)),
+        );
+        within.add(Label::new(theme::muted(self.label).color(ink::INK)).truncate());
+        if self.room == FieldRoom::Narrow
+            && let Some(about) = self.about
+        {
+            response.on_hover_text(about);
+        }
+    }
+
+    /// The line under the box: why the value can't be, or what it is for.
+    fn under(&self, ui: &mut Ui, labels: f32) {
+        let about = self.about.filter(|_| self.room != FieldRoom::Narrow);
+        if self.refused.is_none() && about.is_none() {
+            return;
+        }
+        ui.horizontal_top(|ui| {
+            ui.add_space(labels + GAP);
+            ui.vertical(|ui| match (self.refused, about) {
+                (Some(reason), _) => refusal(ui, reason),
+                (None, Some(about)) => {
+                    ui.add(Label::new(face::small_faint(about)).wrap());
+                }
+                _ => {}
+            });
+        });
+        if self.room != FieldRoom::Narrow {
+            ui.add_space(4.0);
+        }
+    }
+}
+
+/// Why something can't be, with the sign of it.
+pub fn refusal(ui: &mut Ui, reason: &str) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        glyph::show(ui, Mark::Warning, 14.0, theme::DANGER);
+        ui.add(Label::new(face::small(reason).color(theme::DANGER)).wrap());
+    });
+}
+
+/// What stands beside a value that comes from somewhere else or may go.
+#[derive(Default)]
+pub struct Beside {
+    pub mark: Option<Rect>,
+    pub act: Option<FieldAct>,
+}
+
+/// What stands beside the value called `label` in the state `state`, within `width`.
+pub fn beside_of(
+    ui: &mut Ui,
+    label: &str,
+    state: FieldState,
+    room: FieldRoom,
+    width: f32,
+) -> Beside {
+    let mut beside = Beside::default();
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, CONTROL_HEIGHT), Sense::hover());
+    let mut ui = ui.new_child(
+        UiBuilder::new()
+            .max_rect(rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+    let ui = &mut ui;
+    ui.spacing_mut().item_spacing.x = 5.0;
+    let wordy = room == FieldRoom::Page;
+    let act = |beside: &mut Beside, pressed: Response, act: FieldAct| {
+        beside.mark = Some(pressed.rect);
+        if pressed.clicked() {
+            beside.act = Some(act);
+        }
+    };
+    match state {
+        FieldState::Set { off: false } | FieldState::Empty => {}
+        FieldState::Set { off: true } => {
+            act(&mut beside, take_off(ui, label), FieldAct::TakeOff);
+        }
+        FieldState::Needed => {
+            if wordy {
+                controls::pill(ui, "needed", Pill::Rubric);
+                ui.add(Label::new(face::small_faint("the game waits for it")).truncate());
+            } else {
+                glyph::show(ui, Mark::Warning, 14.0, theme::DANGER);
+                response.on_hover_text("Needed: the game waits for it");
+            }
+        }
+        FieldState::Inherited { from, off } => {
+            if wordy {
+                let cross = if off { CROSS } else { 0.0 };
+                let widest = ui.available_width() - cross;
+                ui.scope(|ui| {
+                    ui.set_max_width(widest);
+                    ui.add(Label::new(face::small_faint(from)).truncate());
+                });
+            }
+            if off {
+                let pressed = take_off(ui, label).on_hover_text(from);
+                act(&mut beside, pressed, FieldAct::TakeOff);
+            } else if !wordy {
+                response.on_hover_text(from);
+            }
+        }
+        FieldState::Changed { back } => {
+            let words = if wordy { back } else { "" };
+            let pressed = back_to(ui, words, &format!("{BACK_TO_INHERITED}: {back}"));
+            act(&mut beside, pressed, FieldAct::BackToInherited);
+        }
+        FieldState::TakenOff { gone } => {
+            let words = if wordy { BACK_TO_INHERITED } else { "" };
+            let pressed = back_to(ui, words, &format!("{BACK_TO_INHERITED}: {gone}"));
+            act(&mut beside, pressed, FieldAct::BackToInherited);
+        }
+    }
+    beside
+}
+
+/// One of the things a field may be set to.
+#[derive(Clone, Copy, Debug)]
+pub struct Choice<'a> {
+    pub title: &'a str,
+    pub about: Option<&'a str>,
+}
+
+/// The few `choices` of a field side by side, the one at `picked` pressed in: which was pressed
+/// now. `name` is what the whole is called.
+pub fn sides(
+    ui: &mut Ui,
+    name: &str,
+    choices: &[Choice],
+    picked: Option<usize>,
+) -> (Response, Option<usize>) {
+    let mut pressed = None;
+    let row = ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (index, choice) in choices.iter().enumerate() {
+            let on = picked == Some(index);
+            let ink = if on { ink::RUBRIC } else { ink::INK2 };
+            let text = egui::WidgetText::from(face::body(choice.title).color(ink)).into_galley(
+                ui,
+                Some(egui::TextWrapMode::Extend),
+                f32::INFINITY,
+                egui::TextStyle::Body,
+            );
+            let size = Vec2::new(text.size().x + 20.0, CONTROL_HEIGHT);
+            let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+            response.widget_info(|| {
+                let said = format!("{name}: {}", choice.title);
+                WidgetInfo::selected(WidgetType::RadioButton, ui.is_enabled(), on, said)
+            });
+            let radius = controls::RADIUS as u8;
+            let corners = egui::CornerRadius {
+                nw: if index == 0 { radius } else { 0 },
+                sw: if index == 0 { radius } else { 0 },
+                ne: if index + 1 == choices.len() {
+                    radius
+                } else {
+                    0
+                },
+                se: if index + 1 == choices.len() {
+                    radius
+                } else {
+                    0
+                },
+            };
+            let fill = match (on, response.hovered()) {
+                (true, _) => ink::LIGHT,
+                (false, true) => ink::ink_wash(0.08),
+                (false, false) => ink::ink_wash(0.03),
+            };
+            let edge = if on { ink::INK2 } else { theme::BORDER };
+            ui.painter().rect(
+                rect,
+                corners,
+                fill,
+                egui::Stroke::new(1.0, edge),
+                egui::StrokeKind::Inside,
+            );
+            let at = rect.center() - text.size() / 2.0;
+            ui.painter().galley(at, text, ink);
+            if response.has_focus() {
+                controls::focus_ring(ui.painter(), rect, controls::RADIUS);
+            }
+            let response = match choice.about {
+                Some(about) => response.on_hover_text(about),
+                None => response,
+            };
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                pressed = Some(index);
+            }
+        }
+    });
+    (
+        row.response,
+        pressed.filter(|pressed| picked != Some(*pressed)),
+    )
+}
+
+/// A dropdown of `choices`, each with what it is under its title, `width` wide and showing `shown`:
+/// which was picked now. `name` is what the whole is called.
+pub fn dropdown(
+    ui: &mut Ui,
+    name: &str,
+    shown: egui::RichText,
+    width: f32,
+    choices: &[Choice],
+    picked: Option<usize>,
+) -> (Response, Option<usize>) {
+    let mut pressed = None;
+    let combo = controls::combo(ui.id().with("choices"))
+        .named(name)
+        .width(width)
+        .truncate()
+        .selected_text(shown)
+        .show_ui(ui, |ui| {
+            ui.set_min_width(CHOICES);
+            for (index, choice) in choices.iter().enumerate() {
+                let mut words = egui::text::LayoutJob::default();
+                let title = face::TextRole::Body.format(ink::INK);
+                words.append(choice.title, 0.0, title);
+                if let Some(about) = choice.about {
+                    let small = face::TextRole::Small.format(ink::INK3);
+                    words.append(&format!("\n{about}"), 0.0, small);
+                }
+                words.wrap.max_width = CHOICES.max(ui.available_width()) - 16.0;
+                let row = egui::Button::selectable(picked == Some(index), words)
+                    .wrap()
+                    .min_size(Vec2::new(ui.available_width(), 0.0));
+                let row = ui.add(row);
+                row.widget_info(|| {
+                    WidgetInfo::selected(
+                        WidgetType::SelectableLabel,
+                        true,
+                        picked == Some(index),
+                        choice.title,
+                    )
+                });
+                if row.clicked() {
+                    pressed = Some(index);
+                }
+            }
+        });
+    (
+        combo.response,
+        pressed.filter(|pressed| picked != Some(*pressed)),
+    )
+}
+
+const CHOICES: f32 = 300.0;
+
+/// A box that holds nothing yet, saying what that means: a press sets something in it.
+pub fn blank(ui: &mut Ui, words: &str, said: &str) -> Response {
+    let framed = crate::input::frame().show(ui, |ui| {
+        ui.set_min_size(Vec2::new(ui.available_width(), crate::input::ROW_HEIGHT));
+        ui.horizontal_centered(|ui| {
+            glyph::show(ui, Mark::Plus, 12.0, theme::MUTED);
+            ui.add(Label::new(theme::muted(words)).truncate());
+        });
+    });
+    let response = framed.response.interact(Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), said));
+    if response.has_focus() {
+        controls::focus_ring(ui.painter(), response.rect, controls::RADIUS);
+    }
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+/// Rings the box at `rect` as holding what can't be.
+pub fn refuse(ui: &Ui, rect: Rect) {
+    ui.painter().rect_stroke(
+        rect,
+        controls::RADIUS,
+        egui::Stroke::new(1.5, theme::DANGER),
+        egui::StrokeKind::Inside,
+    );
+}
+
+fn take_off(ui: &mut Ui, label: &str) -> Response {
+    let said = format!("Take off {}", label.to_lowercase());
+    controls::remove(ui, &said)
+}
+
+/// The arrow that brings back what lies under, before `words`, called `said`.
+fn back_to(ui: &mut Ui, words: &str, said: &str) -> Response {
+    let text = egui::WidgetText::from(face::small(words)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Truncate),
+        (ui.available_width() - ARROW - 4.0).max(0.0),
+        egui::TextStyle::Small,
+    );
+    let gap = if words.is_empty() { 0.0 } else { 4.0 };
+    let size = Vec2::new(ARROW + gap + text.size().x, CONTROL_HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    response.widget_info(|| WidgetInfo::labeled(WidgetType::Button, ui.is_enabled(), said));
+    let color = if response.hovered() {
+        ink::INK
+    } else {
+        ink::INK2
+    };
+    let arrow = Rect::from_min_size(rect.min, Vec2::new(ARROW, rect.height()));
+    let square = Rect::from_center_size(arrow.center(), Vec2::splat(ARROW - 2.0));
+    Mark::Undo.paint(ui.painter(), square, color);
+    let at = egui::pos2(arrow.right() + gap, rect.center().y - text.size().y / 2.0);
+    ui.painter()
+        .galley_with_override_text_color(at, text, color);
+    if response.has_focus() {
+        controls::focus_ring(ui.painter(), rect, controls::RADIUS);
+    }
+    response
+        .on_hover_text(said)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+const PAGE_LABELS: f32 = 136.0;
+const PAGE_ASIDE: f32 = 176.0;
+const NARROW_LABELS: f32 = 104.0;
+const NARROW_ASIDE: f32 = 18.0;
+const LEAST_BOX: f32 = 80.0;
+const GAP: f32 = 8.0;
+const ARROW: f32 = 16.0;
+const CROSS: f32 = 22.0;
+/// How strongly a value stated elsewhere shows beside one stated here.
+pub const INHERITED: f32 = 0.6;

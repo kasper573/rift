@@ -108,9 +108,11 @@ pub struct SkyLook {
     pub sky_light: f32,
     /// How many degrees across the sun's and the moon's discs are.
     pub sun_size: Degrees,
+    /// How many degrees across the moon's disc is.
     pub moon_size: Degrees,
     /// The full moon's light, and how much of the sun's it sheds.
     pub moonlight: Rgb,
+    /// How much light the full moon sheds, of the sun's.
     pub moon_share: f32,
     /// How many stops the eye opens for every stop the light falls, and how many at the most.
     pub adapting: f32,
@@ -118,10 +120,12 @@ pub struct SkyLook {
     /// The sun's elevation above which the night has not begun to fall, and below which it is
     /// full.
     pub dusk_begins: Degrees,
+    /// How low the sun stands once the night is full.
     pub night_falls: Degrees,
     /// How much of an area's ambient light the night leaves it, and how much of it the thickest
     /// cloud takes, each from 0 to 1.
     pub night_ambient: f32,
+    /// How much of an area's ambient light the thickest cloud takes, from 0 to 1.
     pub cloud_dimming: f32,
 }
 

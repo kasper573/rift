@@ -58,15 +58,18 @@ pub fn register(app: &mut App) {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShopDef {
+    /// The shop's name, at the top of its window.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
+    /// The marker shown over whoever or whatever runs the shop.
     pub mark: AttentionId,
     /// How many of the wares a player last sold here they may buy back; without any, nothing
     /// sold here comes back.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero")]
     pub buys_back: u32,
+    /// What the shop sells and buys, and how it reacts.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<ShopModule>,
 }
@@ -121,8 +124,11 @@ impl ScriptedRow for ShopDef {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ShopModule {
+    /// A ware the shop sells.
     Sells(ShopWare),
+    /// Something the shop buys from players.
     Buys(ShopBuys),
+    /// Lines said as players trade.
     Reactions(ShopReactions),
     Script(ScriptModule),
 }
@@ -204,14 +210,20 @@ impl ShopDef {
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct ShopWare {
+    /// The item sold.
     pub item: ItemId,
+    /// How many one purchase gives.
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
     pub count: u32,
+    /// The items one purchase costs.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub price: Vec<ItemStack>,
+    /// Whether each player can run it out.
     pub stock: ShopStock,
+    /// Who may buy it.
+    #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<Expr>,
 }
@@ -219,15 +231,26 @@ pub struct ShopWare {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ShopStock {
+    /// Never runs out.
     Unlimited,
-    Limited { count: u32, restock: Seconds },
+    /// Each player can buy only so many until it restocks.
+    Limited {
+        /// How many a player can buy before it runs out.
+        count: u32,
+        /// How long after the first purchase the stock is full again.
+        restock: Seconds,
+    },
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct ShopBuys {
+    /// Which items the shop takes.
     pub what: Buys,
+    /// What the shop pays for each one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pays: Vec<ItemStack>,
+    /// Who may sell it.
+    #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<Expr>,
 }
@@ -235,14 +258,25 @@ pub struct ShopBuys {
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Buys {
-    Item { item: ItemId },
-    Category { category: ItemCategory },
+    /// One particular item.
+    Item {
+        /// The item the shop takes.
+        item: ItemId,
+    },
+    /// Every item of a category.
+    Category {
+        /// The category of items the shop takes.
+        category: ItemCategory,
+    },
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct ShopReactions {
+    /// Said when a player buys something, the lines taken in turn.
     pub bought: Vec<ScriptLine>,
+    /// Said when a player sells something, the lines taken in turn.
     pub sold: Vec<ScriptLine>,
+    /// Said when a player cannot pay, the lines taken in turn.
     pub cant_afford: Vec<ScriptLine>,
 }
 
@@ -387,8 +421,11 @@ pub fn paid_for(pays: &[ItemStack], count: u32) -> Vec<ItemStack> {
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Hash)]
 #[serde(deny_unknown_fields)]
 pub struct Sale {
+    /// The item sold.
     pub item: ItemId,
+    /// How many were sold.
     pub count: u32,
+    /// What the shop paid for them.
     pub paid: Vec<ItemStack>,
 }
 

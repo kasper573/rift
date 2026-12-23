@@ -332,7 +332,7 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
             .path(&content)
             .to_owned()
     });
-    ui.horizontal(|ui| {
+    ui.horizontal_wrapped(|ui| {
         controls::combo("preview-status-model")
             .selected_text(face::mono(chosen.as_str()).size(13.0))
             .width(160.0)

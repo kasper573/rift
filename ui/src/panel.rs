@@ -251,6 +251,41 @@ pub fn column(ui: &mut Ui, id: impl Hash + std::fmt::Debug, side: Side, add: imp
     ui.shrink_clip_rect(ui.available_rect_before_wrap());
 }
 
+/// The page of what a view shows, down the left of it: resizable, and to begin with the larger
+/// share of the room.
+pub fn page_column(ui: &mut Ui, id: impl Hash + std::fmt::Debug, add: impl FnOnce(&mut Ui)) {
+    let room = ui.available_width();
+    let widest = (room - LEAST_BESIDE).max(LEAST_PAGE);
+    let column = egui::Panel::left(egui::Id::new(("column", id)))
+        .resizable(true)
+        .default_size((room * PAGE_SHARE).clamp(LEAST_PAGE, widest))
+        .size_range(LEAST_PAGE..=widest)
+        .show_separator_line(false)
+        .frame(egui::Frame::new())
+        .show(ui, |ui| rest(ui, add));
+    divide(ui, column.response.rect, Edge::Right);
+    ui.shrink_clip_rect(ui.available_rect_before_wrap());
+}
+
+const PAGE_SHARE: f32 = 0.62;
+const LEAST_PAGE: f32 = 420.0;
+const LEAST_BESIDE: f32 = 280.0;
+
+/// What is told of the thing a view shows, along the foot of it: a resizable band whose `body`
+/// works on `state`.
+pub fn told_below<S>(ui: &mut Ui, state: &mut S, id: &str, body: impl FnOnce(&mut S, &mut Ui)) {
+    let room = ui.available_height();
+    let band = egui::Panel::bottom(egui::Id::new(("told below", id)))
+        .resizable(true)
+        .default_size(room * 0.4)
+        .size_range(60.0..=(room * 0.7).max(60.0))
+        .show_separator_line(false)
+        .frame(egui::Frame::new())
+        .show(ui, |ui| rest(ui, |ui| scrolled(ui, |ui| body(state, ui))));
+    divide(ui, band.response.rect, Edge::Top);
+    ui.shrink_clip_rect(ui.available_rect_before_wrap());
+}
+
 /// What a column holds, scrolling when it outgrows it.
 pub fn scrolled(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::ScrollArea::vertical()

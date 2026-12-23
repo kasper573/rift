@@ -182,8 +182,11 @@ pub struct RegionKey(pub String);
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct AreaParent {
+    /// The area this one lies in.
     pub area: AreaId,
+    /// The region of that area this one lies in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no particular region"))]
     pub region: Option<RegionKey>,
 }
 

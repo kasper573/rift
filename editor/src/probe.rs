@@ -15,18 +15,21 @@ use engine::core::units::{Meters, WindowPx};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
-    self, DrawnUi, EditorCard, EditorCatalogue, EditorDrawing, EditorFrameQuestion,
-    EditorHotbarSlot, EditorKeyboard, EditorLine, EditorLineButton, EditorLinePlace,
-    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming, EditorPlace, EditorProblem,
-    EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchGroup,
-    EditorSectionShown, EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance,
-    EditorStageMark, EditorTab, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance,
-    ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDrawing, EditorField,
+    EditorFieldState, EditorFrameQuestion, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry,
+    EditorLine, EditorLineButton, EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow,
+    EditorNaming, EditorPlace, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
+    EditorSearchAnswer, EditorSearchGroup, EditorSectionShown, EditorShelf, EditorSnapshot,
+    EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorThing, EditorTree,
+    EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
+    ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
+use crate::forms::Standing;
 use crate::landing::PagePlace;
+use crate::shown::ShownThing;
 use crate::{lists, shell, shown};
 
 /// Marks an editor a probe watches: whether the probe asked this frame for what only a probe reads
@@ -263,6 +266,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             .collect(),
         list,
         top_bar,
+        thing: shown.thing.map(|thing| editor_thing(ctx, thing)),
         line: shown.line.map(|line| EditorLine {
             text: line.text,
             alarming: line.alarming,
@@ -363,6 +367,56 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         undoable,
         redoable,
         gpu_memory: probe::gpu_memory(world),
+    }
+}
+
+fn editor_thing(ctx: &egui::Context, thing: ShownThing) -> EditorThing {
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
+    EditorThing {
+        path: thing.path,
+        kind: thing.kind,
+        name: thing.name,
+        based_on: thing.based_on.map(|based_on| EditorBasedOn {
+            path: based_on.path,
+            text: based_on.text,
+            rect: at(based_on.rect),
+            off: based_on.off.map(at),
+        }),
+        bases: thing.bases,
+        inherits: thing.inherits,
+        add: thing.add.map(at),
+        legend: thing
+            .legend
+            .into_iter()
+            .map(|(title, in_view, rect)| EditorLegendEntry {
+                title,
+                in_view,
+                rect: at(rect),
+            })
+            .collect(),
+        fields: thing
+            .fields
+            .into_iter()
+            .map(|field| EditorField {
+                pointer: field.pointer,
+                label: field.label,
+                rect: at(if field.rect.is_positive() {
+                    field.rect
+                } else {
+                    egui::Rect::ZERO
+                }),
+                state: match field.stands {
+                    Standing::Set { .. } => EditorFieldState::Own,
+                    Standing::Changed { back } => EditorFieldState::Changed { back },
+                    Standing::Inherited { from, .. } => EditorFieldState::Inherited { from },
+                    Standing::TakenOff { gone } => EditorFieldState::TakenOff { gone },
+                    Standing::Needed => EditorFieldState::Needed,
+                    Standing::Empty => EditorFieldState::Empty,
+                },
+                refused: field.refused,
+                mark: field.mark.map(at),
+            })
+            .collect(),
     }
 }
 

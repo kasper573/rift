@@ -75,6 +75,29 @@ impl StatKind {
         }
     }
 
+    /// What the stat does for whoever has it, as the editor tells a designer.
+    pub const fn about(self) -> &'static str {
+        match self {
+            StatKind::Health => "The health it comes to life with.",
+            StatKind::MaxHealth => "How much harm it takes before it falls.",
+            StatKind::Shield => "Harm taken before any health is, held by statuses alone.",
+            StatKind::Mana => "The mana it comes to life with.",
+            StatKind::MaxMana => "The most mana it holds.",
+            StatKind::Damage => "What its blows do before armour weakens them.",
+            StatKind::AttackSpeed => "How fast its attacks play: 1 is as they were made.",
+            StatKind::AttackDelay => "How long it waits after one act before the next.",
+            StatKind::MovementSpeed => "How fast it walks.",
+            StatKind::Range => "How far its basic attack reaches.",
+            StatKind::Armor => "Weakens the blows armour can weaken.",
+            StatKind::ArmorPenetration => {
+                "How much of the armour of whoever it strikes its blows pass by."
+            }
+            StatKind::GatheringSpeed => "How fast it gathers: 1 is as the work was made.",
+            StatKind::GatheringEfficiency => "How much more than usual its gathering yields.",
+            StatKind::CraftingSpeed => "How fast it crafts: 100 is as the work was made.",
+        }
+    }
+
     pub const fn of(self, value: f32) -> Stat {
         Stat { kind: self, value }
     }
@@ -108,20 +131,35 @@ impl StatKind {
 messages! {
     /// What the game calls each stat.
     pub struct StatMessages {
+        /// What health is called.
         health,
+        /// What max health is called.
         max_health,
+        /// What shield is called.
         shield,
+        /// What mana is called.
         mana,
+        /// What max mana is called.
         max_mana,
+        /// What damage is called.
         damage,
+        /// What attack speed is called.
         attack_speed,
+        /// What attack delay is called.
         attack_delay,
+        /// What movement speed is called.
         movement_speed,
+        /// What range is called.
         range,
+        /// What armor is called.
         armor,
+        /// What armor penetration is called.
         armor_penetration,
+        /// What gathering speed is called.
         gathering_speed,
+        /// What gathering efficiency is called.
         gathering_efficiency,
+        /// What crafting speed is called.
         crafting_speed,
         /// The player sheet's row for the player's name.
         name,
@@ -221,7 +259,9 @@ impl Stats {
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum BoostBy {
+    /// A fixed number of points added to the stat.
     Points(f32),
+    /// A share of the stat added to it.
     Share(f32),
 }
 
@@ -240,7 +280,9 @@ impl BoostBy {
 /// What raises or lowers one of an actor's stats, on top of what the actor has of it.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct StatBoost {
+    /// The stat that is raised or lowered.
     pub stat: StatKind,
+    /// How much it is raised, or lowered when negative.
     pub by: BoostBy,
 }
 
@@ -326,7 +368,7 @@ impl Boosted {
     }
 }
 
-/// Marks each stat's unit, and leaves out the stats nobody holds of their own. A stat unlisted is
+/// Marks each stat's unit and what it does, and leaves out the stats nobody holds of their own. A stat unlisted is
 /// one its owner doesn't have, which is not to have none of it, so the schema says that the names
 /// are a map's keys rather than fields.
 fn base_stats_schema(schema: &mut schemars::Schema) {
@@ -342,10 +384,12 @@ fn base_stats_schema(schema: &mut schemars::Schema) {
             properties.remove(&name);
             continue;
         }
-        if let (Some(unit), Some(property)) = (
-            kind.unit(),
-            properties.get_mut(&name).and_then(|v| v.as_object_mut()),
-        ) {
+        let Some(property) = properties.get_mut(&name).and_then(|v| v.as_object_mut()) else {
+            continue;
+        };
+        property.insert("description".to_owned(), kind.about().into());
+        property.insert(SchemaMark::Blank.key().to_owned(), "none".into());
+        if let Some(unit) = kind.unit() {
             property.insert(SchemaMark::Unit.key().to_owned(), unit.into());
         }
     }

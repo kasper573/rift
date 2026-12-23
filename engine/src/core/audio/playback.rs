@@ -73,7 +73,9 @@ pub struct SfxDef {
     /// How long the clip plays.
     #[serde(skip)]
     pub lasts: Seconds,
+    /// How loud it plays: 1 is as it was recorded.
     pub volume: SfxScalar,
+    /// How high it plays: 1 is as it was recorded.
     pub pitch: SfxScalar,
 }
 
@@ -106,8 +108,15 @@ impl Bundle for SfxDef {
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum SfxScalar {
+    #[schemars(title = "Always the same")]
     Fixed(f32),
-    Random { min: f32, max: f32 },
+    #[schemars(title = "Drawn between two")]
+    Random {
+        /// The least it is drawn at each time it plays.
+        min: f32,
+        /// The most it is drawn at each time it plays.
+        max: f32,
+    },
 }
 
 #[derive(Resource, Default)]
