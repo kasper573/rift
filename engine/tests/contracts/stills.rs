@@ -1,20 +1,32 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bevy::app::PluginsState;
+use bevy::app::{PluginsState, Propagate};
+use bevy::camera::visibility::RenderLayers;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::{Readback, ReadbackComplete};
 use bevy::shader::Shader;
 use bevy::window::ExitCondition;
 use bevy_egui::EguiUserTextures;
+use engine::core::content::Content;
+use engine::core::geometry::{PlacedShape, Shape};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, SAMPLES_PER_METER};
 use engine::core::jobs::Handoff;
+use engine::core::math::Pos;
 use engine::core::os::Profile;
+use engine::core::render::GroundHeights;
 use engine::core::render::sample::FrameSamplingPlugin;
 use engine::core::render::world::WorldScenePlugin;
 use engine::core::render::world::gpu::draw::{GROUND_LIT_SHADER, ground_lit_shader};
 use engine::core::stage::StagePlugin;
 use engine::core::stage::still::{self, StillFrame, TakenStill};
-use engine::core::vfx::render::VfxMaterialsPlugin;
+use engine::core::time::{ServerClock, UnixMillis};
+use engine::core::units::{Meters, Radians, Seconds, Storey};
+use engine::core::vfx::render::{DrawnOver, VfxInstancesPlugin};
+use engine::core::vfx::{Stage, VfxDef, VfxInstance, VfxParams, VfxPart, VfxSite};
 use engine::systems::area::stages;
+use serde_json::json;
+use testkit::{Game, HEIGHTS, path};
 
 use crate::gpu::{self, Gpu};
 
@@ -61,30 +73,15 @@ fn stills_asked_together_show_their_subjects_in_their_own_colours_on_clear_groun
         })
         .collect();
 
-    let mut taken: Vec<Option<TakenStill>> = vec![None; stills.len()];
-    let mut first = None;
-    let mut frames = 0u32;
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while taken.iter().any(Option::is_none) {
-        assert!(Instant::now() < deadline, "every still is taken");
-        app.update();
-        frames += 1;
-        for (still, picture) in stills.iter().zip(&mut taken) {
-            if picture.is_none() {
-                *picture = still::take(app.world_mut(), *still, true);
-                if picture.is_some() {
-                    first.get_or_insert(frames);
-                }
-            }
-        }
-    }
-    let first = first.expect("a first still");
+    let taken = take_all(&mut app, &stills);
+    let after = taken.iter().map(|(frames, _)| *frames);
+    let (first, last) = (after.clone().min(), after.max());
     assert!(
-        frames - first <= 2,
-        "the stills are taken together: the first after {first} frames, the last after {frames}"
+        last <= first.map(|first| first + 2),
+        "the stills are taken together: the first after {first:?} frames, the last after {last:?}"
     );
 
-    for (picture, paint) in taken.iter().flatten().zip(PAINTS) {
+    for ((_, picture), paint) in taken.iter().zip(PAINTS) {
         let pixels = read(&mut app, picture);
         let at = |x: u32, y: u32| pixels[(y * still::SIDE + x) as usize];
         let middle = still::SIDE / 2;
@@ -125,6 +122,128 @@ fn stills_asked_together_show_their_subjects_in_their_own_colours_on_clear_groun
     }
 }
 
+/// An effect's layer that lies on the ground is drawn on the ground of the view that shows it: of
+/// two views in one world, each over a ground of its own, both show the layer on theirs.
+#[test]
+fn an_effects_ground_layer_lies_on_the_ground_of_the_view_that_shows_it() {
+    let gpu = gpu::exclusive();
+    let profile = tempfile::tempdir().expect("a scratch profile");
+    let mut app = studio(&gpu, profile.path());
+    let content = Game::new()
+        .bound(&[])
+        .shader_of(
+            "red",
+            Stage::EFFECT,
+            "fn fx(i: FxIn) -> vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }",
+        )
+        .row(
+            "effect",
+            "aimed",
+            json!({
+                "lasts": 1.0,
+                "layers": [{
+                    "type": "shader",
+                    "shader": path("shader", "red"),
+                    "on": { "type": "ground", "size": 1.0 },
+                    "fit": "area",
+                    "blend": "alpha",
+                }],
+            }),
+        )
+        .load();
+    let aimed = content
+        .by_path::<VfxDef>(&path("effect", "aimed"))
+        .expect("the effect");
+    let began = UnixMillis(1_000_000);
+    let mut clock = ServerClock::default();
+    clock.record(began, Seconds(0.0));
+    app.insert_resource::<Content>(content)
+        .insert_resource(clock);
+
+    let middle = Pos::new(8.0, 8.0);
+    let stills: Vec<Entity> = [0.0, 6.0]
+        .map(|height| {
+            let world = app.world_mut();
+            let still = still::stand(
+                world,
+                StillFrame {
+                    center: Vec3::new(8.0, height, 8.0),
+                    side: 2.0,
+                },
+            );
+            let Propagate(seen_by) = world
+                .get::<Propagate<RenderLayers>>(still)
+                .expect("a still has a layer")
+                .clone();
+            world.spawn((
+                VfxInstance {
+                    vfx: aimed,
+                    site: VfxSite::Area(PlacedShape {
+                        at: middle,
+                        facing: Radians(0.0),
+                        shape: Shape::Circle {
+                            radius: Meters(2.0),
+                        },
+                    }),
+                    part: VfxPart::Whole,
+                    params: VfxParams::default(),
+                    dealer: None,
+                    heading: None,
+                    started: began,
+                    until: None,
+                    storey: Storey::GROUND,
+                },
+                DrawnOver(Arc::new(rising_from_the_eye(f64::from(height)))),
+                seen_by,
+            ));
+            still
+        })
+        .to_vec();
+
+    for (_, picture) in take_all(&mut app, &stills) {
+        let pixels = read(&mut app, &picture);
+        let shown = pixels[(still::SIDE * still::SIDE / 2 + still::SIDE / 2) as usize];
+        assert!(
+            shown[0] > 100 && shown[1] < 40 && shown[2] < 40,
+            "the red layer lies on the view's own ground: {shown:?}"
+        );
+    }
+}
+
+/// A slope as high as `height` in its middle, rising away from whoever looks at it from the south.
+fn rising_from_the_eye(height: f64) -> GroundHeights {
+    let size = GroundSize {
+        width: 16,
+        height: 16,
+    };
+    GroundHeights {
+        heights: Heightfield::from_fn(size, HEIGHTS, |_, row| {
+            Meters(height + 8.0 - f64::from(row) / f64::from(SAMPLES_PER_METER))
+        }),
+        liquid: LiquidSurface::dry(size, HEIGHTS),
+        stood: Default::default(),
+        bounds: size.bounds(),
+    }
+}
+
+/// Every one of `stills` taken, and after how many frames it was.
+fn take_all(app: &mut App, stills: &[Entity]) -> Vec<(u32, TakenStill)> {
+    let mut taken: Vec<Option<(u32, TakenStill)>> = vec![None; stills.len()];
+    let mut frames = 0u32;
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while taken.iter().any(Option::is_none) {
+        assert!(Instant::now() < deadline, "every still is taken");
+        app.update();
+        frames += 1;
+        for (still, picture) in stills.iter().zip(&mut taken) {
+            if picture.is_none() {
+                *picture = still::take(app.world_mut(), *still, true).map(|still| (frames, still));
+            }
+        }
+    }
+    taken.into_iter().flatten().collect()
+}
+
 /// An app that takes stills and draws nothing else.
 fn studio(gpu: &Gpu, profile: &std::path::Path) -> App {
     let mut app = App::new();
@@ -142,7 +261,7 @@ fn studio(gpu: &Gpu, profile: &std::path::Path) -> App {
     .add_plugins((
         FrameSamplingPlugin,
         WorldScenePlugin,
-        VfxMaterialsPlugin,
+        VfxInstancesPlugin,
         StagePlugin,
     ))
     .init_resource::<EguiUserTextures>()

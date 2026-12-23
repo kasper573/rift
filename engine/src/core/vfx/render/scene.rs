@@ -1,6 +1,8 @@
 //! Where a vfx stands in the world this frame: its site measured, and each of its layers placed on
 //! it by its anchor, its offset and its turn, or flown along its path.
 
+use std::sync::Arc;
+
 use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
 
@@ -8,17 +10,23 @@ use super::super::{
     LayerPlace, ParamValue, PartNode, PathStop, VfxAnchor, VfxDef, VfxInstance, VfxPart, VfxSite,
 };
 use crate::core::geometry::Shape;
+use crate::core::math::Pos;
 use crate::core::render::world::body::Body;
 use crate::core::render::world::material::WorldMaterial;
 use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::shine::drawn_with_in;
-use crate::core::render::{RenderOrigin, facing_of, facing_rotation, stood_height};
-use crate::core::units::{Radians, Storey};
+use crate::core::render::{GroundHeights, RenderOrigin, facing_of, facing_rotation};
+use crate::core::units::{Meters, Radians, Storey};
 
 /// A thing whose meshes stand only for its vfx to wrap: drawn somewhere else, it holds them
 /// hidden, and what its coats wrap them in shows of its own.
 #[derive(Component, Clone, Copy, Debug)]
 pub struct DrawnElsewhere;
+
+/// The ground a vfx instance is drawn over, of a view that shows another than the world's: several
+/// views may stand in one world, each on a ground of its own.
+#[derive(Component, Clone)]
+pub struct DrawnOver(pub Arc<GroundHeights>);
 
 /// How big a thing a vfx plays on is. Whoever draws a thing says, as it stands at its entity's
 /// transform.
@@ -87,9 +95,10 @@ pub(super) struct Placing<'w> {
 }
 
 impl Scene {
-    /// The site of `instance` as it stands this frame, or nothing while it cannot be drawn: a
-    /// thing not yet placed, or a path with a stop gone.
-    pub fn of(world: &World, instance: &VfxInstance) -> Option<Scene> {
+    /// The site of `instance`, which stands at `entity`, as it stands this frame, or nothing while
+    /// it cannot be drawn: a thing not yet placed, or a path with a stop gone.
+    pub fn of(world: &World, entity: Entity, instance: &VfxInstance) -> Option<Scene> {
+        let ground = ground_under(world, entity);
         let scene = match &instance.site {
             VfxSite::Actor(entity) | VfxSite::Object(entity) => {
                 let thing = thing(world, *entity)?;
@@ -106,10 +115,8 @@ impl Scene {
             VfxSite::Area(footprint) => {
                 let turn = facing_rotation(footprint.facing);
                 let origin = world.resource::<RenderOrigin>();
-                let at = origin.world_point(
-                    footprint.at,
-                    stood_height(world, footprint.at, instance.storey),
-                );
+                let height = stood_height(ground, footprint.at, instance.storey);
+                let at = origin.world_point(footprint.at, height);
                 let (across, along, ahead) = match footprint.shape {
                     Shape::Circle { radius } => (2.0 * radius.0, 2.0 * radius.0, 0.0),
                     Shape::Rect { width, height } => (height.0, width.0, 0.0),
@@ -137,7 +144,9 @@ impl Scene {
                 path: stops
                     .iter()
                     .enumerate()
-                    .map(|(index, stop)| stop_point(world, stop, (index == 0, instance.storey)))
+                    .map(|(index, stop)| {
+                        stop_point(world, ground, stop, (index == 0, instance.storey))
+                    })
                     .collect::<Option<Vec<Vec3>>>()?,
                 facing: instance.heading.unwrap_or_default(),
                 heading: facing_rotation(instance.heading.unwrap_or_default()),
@@ -387,6 +396,12 @@ impl Placing<'_> {
     }
 }
 
+/// The ground the instance at `entity` is drawn over: its view's own, or else the world's.
+pub(super) fn ground_under(world: &World, entity: Entity) -> Option<&GroundHeights> {
+    let of_its_view = world.get::<DrawnOver>(entity).map(|over| over.0.as_ref());
+    of_its_view.or_else(|| world.get_resource::<GroundHeights>())
+}
+
 /// A thing as it stands: where its transform stands it, or, held by another, where its holder
 /// had it as the last frame was drawn, and how tall its extent says it is.
 fn thing(world: &World, entity: Entity) -> Option<Thing> {
@@ -411,16 +426,25 @@ fn thing(world: &World, entity: Entity) -> Option<Thing> {
 
 /// Where a stop of a path stands: the first actor's hand, where the path leaves from, the middle
 /// of every other actor, or a point on what is stood on there on `storey`.
-fn stop_point(world: &World, stop: &PathStop, (first, storey): (bool, Storey)) -> Option<Vec3> {
+fn stop_point(
+    world: &World,
+    ground: Option<&GroundHeights>,
+    stop: &PathStop,
+    (first, storey): (bool, Storey),
+) -> Option<Vec3> {
     match stop {
         PathStop::Actor(actor) if first => hand(world, *actor),
         PathStop::Actor(actor) => middle(world, *actor),
         PathStop::Point(at) => Some(
             world
                 .resource::<RenderOrigin>()
-                .world_point(*at, stood_height(world, *at, storey)),
+                .world_point(*at, stood_height(ground, *at, storey)),
         ),
     }
+}
+
+fn stood_height(ground: Option<&GroundHeights>, at: Pos<Meters>, storey: Storey) -> Meters {
+    ground.map_or(Meters(0.0), |ground| ground.height_on(at, storey))
 }
 
 fn hand(world: &World, actor: Entity) -> Option<Vec3> {

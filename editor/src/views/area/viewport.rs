@@ -30,10 +30,10 @@ use engine::core::render::world::mannequin::mannequin;
 use engine::core::render::world::plumb::Plumb;
 use engine::core::render::world::rig_clip;
 use engine::core::render::world::sky::Daylight;
-use engine::core::render::{CameraFocus, Look, RenderOrigin, WorldPlace, camera};
+use engine::core::render::{CameraFocus, GroundHeights, Look, RenderOrigin, WorldPlace, camera};
 use engine::core::time::{ServerClock, UnixMillis, server_now};
 use engine::core::units::{HourOfDay, Meters, Seconds, Storey, StoreyPos};
-use engine::core::vfx::render::{SiteExtent, VfxPreview};
+use engine::core::vfx::render::{DrawnOver, SiteExtent, VfxPreview};
 use engine::core::vfx::{PathStop, VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::layering::{self, HandHold, Layering};
@@ -117,6 +117,13 @@ pub struct PlayedEffect {
     pub sizes: Vec<SiteExtent>,
     pub ghost: Option<SiteExtent>,
     pub at: Seconds,
+}
+
+/// An effect as a viewport plays it, on the ground of the area it was begun over.
+struct PlayingEffect {
+    effect: PlayedEffect,
+    over: Arc<Area>,
+    instances: Vec<Entity>,
 }
 
 /// What an effect plays on.
@@ -275,7 +282,7 @@ struct RenderedView {
     ghost: Option<(PropId, Entity)>,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
-    effect: Option<(PlayedEffect, Vec<Entity>)>,
+    effect: Option<PlayingEffect>,
     picked: Option<StagePick>,
     /// The ground its scenery was last drawn over.
     drawn_over: Option<Rect<Meters>>,
@@ -560,7 +567,7 @@ impl RenderedView {
         self.stand(world, request.stood);
         sound(world, &area, &request.cast);
         self.people(world, request.cast);
-        self.effect(world, request.effect);
+        self.effect(world, &area, request.effect);
         for (set, outlines) in request.outlines.iter().enumerate() {
             self.scene.outline(world, set, outlines);
         }
@@ -737,9 +744,9 @@ impl RenderedView {
         self.stood = Some((stood, entities));
     }
 
-    /// Plays `effect` at the moment of its run it asks for, begun anew when anything else of it
-    /// changes.
-    fn effect(&mut self, world: &mut World, effect: Option<PlayedEffect>) {
+    /// Plays `effect` on the ground of `area` at the moment of its run it asks for, begun anew when
+    /// anything else of it changes, or the ground does.
+    fn effect(&mut self, world: &mut World, area: &Arc<Area>, effect: Option<PlayedEffect>) {
         let Some(effect) = effect else {
             self.stop(world);
             return;
@@ -753,16 +760,23 @@ impl RenderedView {
             return;
         };
         let started = now.before(effect.at);
-        let as_before = self.effect.as_ref().is_some_and(|(playing, instances)| {
-            let same = PlayedEffect {
-                at: playing.at,
-                ..effect.clone()
-            };
-            same == *playing
-                && instances
-                    .iter()
-                    .all(|entity| world.entities().contains(*entity))
-        });
+        let as_before = self.effect.as_ref().is_some_and(
+            |PlayingEffect {
+                 effect: playing,
+                 over,
+                 instances,
+             }| {
+                let same = PlayedEffect {
+                    at: playing.at,
+                    ..effect.clone()
+                };
+                same == *playing
+                    && Arc::ptr_eq(over, area)
+                    && instances
+                        .iter()
+                        .all(|entity| world.entities().contains(*entity))
+            },
+        );
         if !as_before {
             self.stop(world);
             let cast = self.cast.as_ref().map_or(&[][..], |(_, stood)| stood);
@@ -794,6 +808,12 @@ impl RenderedView {
                 played.extend(each);
             }
             let layers = RenderLayers::from_layers(&[self.layer]);
+            let ground = DrawnOver(Arc::new(GroundHeights {
+                heights: area.heights.clone(),
+                liquid: area.liquid.clone(),
+                stood: area.stood_on.clone(),
+                bounds: area.heights.size().bounds(),
+            }));
             let instances = played.into_iter().map(|(vfx, site, preview)| {
                 let instance = VfxInstance {
                     vfx,
@@ -806,13 +826,24 @@ impl RenderedView {
                     until: None,
                     storey: Storey::GROUND,
                 };
-                world.spawn((instance, preview, layers.clone())).id()
+                world
+                    .spawn((instance, preview, ground.clone(), layers.clone()))
+                    .id()
             });
             let instances = instances.collect();
-            self.effect = Some((effect, instances));
+            self.effect = Some(PlayingEffect {
+                effect,
+                over: area.clone(),
+                instances,
+            });
             return;
         }
-        if let Some((playing, instances)) = &mut self.effect {
+        if let Some(PlayingEffect {
+            effect: playing,
+            instances,
+            ..
+        }) = &mut self.effect
+        {
             playing.at = effect.at;
             for entity in instances {
                 if let Some(mut instance) = world.get_mut::<VfxInstance>(*entity) {
@@ -827,7 +858,7 @@ impl RenderedView {
             .effect
             .take()
             .into_iter()
-            .flat_map(|(_, played)| played)
+            .flat_map(|playing| playing.instances)
         {
             world.despawn(entity);
         }

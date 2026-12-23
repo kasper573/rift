@@ -23,7 +23,7 @@ use super::super::{
 };
 use super::effect::EffectMaterial;
 use super::particles::{self, AreaKind, SURFACE_POINTS};
-use super::scene::{DrawnElsewhere, PartFrame, Placing, Scene};
+use super::scene::{DrawnElsewhere, PartFrame, Placing, Scene, ground_under};
 use super::{FlashStrength, compiled_shader, repaint, shapes, surface};
 use crate::core::content::Content;
 use crate::core::geometry::Shape;
@@ -35,7 +35,7 @@ use crate::core::render::world::opacity::Opacity;
 use crate::core::render::world::outline::Unoutlined;
 use crate::core::render::world::shine::{SurfaceLook, SurfaceShine};
 use crate::core::render::world::terrain;
-use crate::core::render::{CameraFocus, CameraRig, GroundHeights, RenderOrigin};
+use crate::core::render::{CameraFocus, CameraRig, RenderOrigin};
 use crate::core::time::shown_now;
 use crate::core::units::{Meters, Percent, Seconds};
 
@@ -161,7 +161,7 @@ pub(super) fn play(world: &mut World) {
             let layers = def.layers.iter().map(|_| Pieces::default()).collect();
             world.entity_mut(entity).insert(VfxView { layers, seed });
         }
-        let Some(mut scene) = Scene::of(world, &instance) else {
+        let Some(mut scene) = Scene::of(world, entity, &instance) else {
             for index in 0..def.layers.len() {
                 clear(world, entity, index);
             }
@@ -814,7 +814,7 @@ fn lay_patch(
         paint(world, cx, material);
         return;
     }
-    let Some(heights) = world.get_resource::<GroundHeights>() else {
+    let Some(heights) = ground_under(world, cx.entity) else {
         return;
     };
     let patch = terrain::patch(
