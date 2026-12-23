@@ -1,8 +1,9 @@
-//! The item view: the item as the player sees it, in a slot and on its card, its look lying on
-//! the stage as a drop, how a held item is wielded, and whether its pictures are the sizes the game
-//! draws.
+//! The item view: its fields, beside the item as the player sees it, in a slot and on its card, or
+//! as it is held, worn or lies on the ground.
 
+mod grip;
 mod propose;
+pub(crate) mod terms;
 pub mod wield;
 pub mod worn;
 
@@ -11,20 +12,19 @@ use std::sync::Arc;
 use engine::core::content::ContentFile;
 use engine::systems::area::{Picture, Pictured};
 use engine::systems::equipment::category::EquipmentCategoryDef;
-use engine::systems::item::card::{self as item_card, CardLook};
+use engine::systems::item::card::CardLook;
 use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
 use engine::systems::messages;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Sense, Ui, Vec2};
-use ui::face;
-use ui::{chip, form, panel, sheet, theme};
+use ui::field::{self, Choice};
+use ui::{face, form, sheet, theme};
 
 use super::area::camera;
-use super::stage::{self, StagePicture, StageToggle};
+use super::stage::{self, StagePicture};
 use crate::app::Editor;
 use crate::row_form;
 use crate::shell;
-use crate::tabs::shown_path;
 use crate::thumbs::ProjectImages;
 
 pub struct ItemView {
@@ -40,18 +40,16 @@ pub struct ItemView {
 pub enum ItemPage {
     #[default]
     Card,
-    Look,
-    Wield,
-    Worn,
+    InTheHand,
 }
+
+const PAGES: [ItemPage; 2] = [ItemPage::Card, ItemPage::InTheHand];
 
 impl ItemPage {
     fn label(self) -> &'static str {
         match self {
-            ItemPage::Card => "card",
-            ItemPage::Look => "look",
-            ItemPage::Wield => "in the hand",
-            ItemPage::Worn => "worn",
+            ItemPage::Card => "Card",
+            ItemPage::InTheHand => "In the hand",
         }
     }
 }
@@ -77,56 +75,22 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     ensure_view(editor, key);
-    let category = category_of(editor, &row);
-    let wear = category
-        .as_deref()
-        .and_then(|category| row.wear_as(category));
-    let kind = kind_word(editor, key);
-    let pages: &[ItemPage] = match wear {
-        Some(Wear::Held { .. } | Wear::Tool { .. }) => {
-            &[ItemPage::Card, ItemPage::Look, ItemPage::Wield]
-        }
-        Some(Wear::Worn { .. }) => &[ItemPage::Card, ItemPage::Look, ItemPage::Worn],
-        None => &[ItemPage::Card, ItemPage::Look],
-    };
-    let page = Some(editor.views.item.view_mut(key).page)
-        .filter(|page| pages.contains(page))
-        .unwrap_or_default();
-    // The card is what the page is looked at for, so what is told of the item stands under it.
-    if page != ItemPage::Card {
-        panel::told_below(ui, editor, "item", |editor, ui| {
-            inspect(editor, ui, key, &row);
-        });
-    }
     egui::Frame::new()
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
             shell::region(ui, EditorRegion::Preview, ui.max_rect());
-            let view = editor.views.item.view_mut(key);
-            let staged = match page {
-                ItemPage::Card => false,
-                ItemPage::Worn => view.worn.stage.is_some(),
-                ItemPage::Wield | ItemPage::Look => true,
-            };
-            let picked = stage::bar(
-                ui,
-                key,
-                &mut editor.views.toggles,
-                if staged { &[StageToggle::Turning] } else { &[] },
-                |ui| {
-                    let picked = pages
-                        .iter()
-                        .filter(|other| chip::mode(ui, other.label(), page == **other).clicked())
-                        .last()
-                        .copied();
-                    ui.add_space(8.0);
-                    ui.label(theme::faint(kind));
-                    picked
-                },
-            );
+            let page = editor.views.item.view_mut(key).page;
+            let choices = PAGES.map(|page| Choice {
+                title: page.label(),
+                about: None,
+            });
+            let picked = sheet::section_with(ui, "Preview", |ui| {
+                let now = PAGES.iter().position(|known| *known == page);
+                field::sides(ui, "Preview", &choices, now).1
+            });
             if let Some(picked) = picked {
-                editor.views.item.view_mut(key).page = picked;
+                editor.views.item.view_mut(key).page = PAGES[picked];
             }
             ui.add_space(4.0);
             match page {
@@ -135,21 +99,51 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                         .id_salt(("item", key))
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            sheet::section(ui, "as the player sees it");
                             shown(editor, ui, key);
-                            ui.add_space(12.0);
-                            inspect(editor, ui, key, &row);
+                            unfit(editor, ui, key);
                         });
                 }
-                ItemPage::Look => {
-                    sheet::section(ui, "dropped on the ground");
-                    let size = Vec2::new(ui.available_width(), ui.available_height().max(200.0));
-                    drop_strip(editor, ui, key, &row, size);
-                }
-                ItemPage::Wield => wield::show(editor, ui, key, &row),
-                ItemPage::Worn => worn::show(editor, ui, key),
+                ItemPage::InTheHand => in_the_hand(editor, ui, key, &row),
             }
         });
+}
+
+/// The item on whoever holds or wears it, or as it lies on the ground where it is for neither.
+fn in_the_hand(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
+    if look_path(editor, row).is_none() {
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.label(theme::strong("No look yet"));
+            ui.label(face::small("Choose a prop under Look."));
+        });
+        return;
+    }
+    let category = category_of(editor, row);
+    let wear = (category.as_deref()).and_then(|category| row.wear_as(category));
+    match wear {
+        Some(Wear::Held { .. } | Wear::Tool { .. }) => wield::show(editor, ui, key, row),
+        Some(Wear::Worn { looks, .. }) if !looks.is_empty() => worn::show(editor, ui, key),
+        _ => {
+            let size = Vec2::new(ui.available_width(), ui.available_height().max(200.0));
+            drop_strip(editor, ui, key, row, size);
+        }
+    }
+}
+
+/// The pictures of the item that aren't the size the game draws them at.
+fn unfit(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    for check in pictures(editor, key).iter().filter(|check| !check.fits()) {
+        let (wide, high) = check.wanted;
+        let said = match check.size {
+            Some((width, height)) => format!(
+                "Its {} is {width} × {height}: the game draws it at {wide} × {high}",
+                check.field
+            ),
+            None => format!("Its {} doesn't read as a picture", check.field),
+        };
+        ui.add_space(6.0);
+        field::refusal(ui, &said);
+    }
 }
 
 /// What the game draws of the item: its icon in a slot and its card.
@@ -250,73 +244,6 @@ fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: 
     stage::request(editor, ui, &view_key, rect, shot);
 }
 
-fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
-    let ctx = ui.ctx().clone();
-    if editor.views.item.view_mut(key).page == ItemPage::Wield
-        && let Some(category) = category_of(editor, row)
-        && row.wear_as(&category).and_then(Wear::grasp).is_some()
-    {
-        wield::inspect(editor, ui, key);
-        ui.add_space(8.0);
-    }
-    let checks = pictures(editor, key);
-    panel::titled_tile(ui, false, "Pictures", |ui| {
-        for check in &checks {
-            let thumb = editor.thumb(&ctx, &check.path);
-            form::kv(ui, check.field, |ui| {
-                ui.vertical(|ui| {
-                    if let Some(thumb) = thumb {
-                        let (width, height) = check.size.unwrap_or(check.wanted);
-                        let scale = (ui.available_width() / width.max(1) as f32).min(2.0);
-                        ui.image(egui::load::SizedTexture::new(
-                            thumb.texture.id(),
-                            Vec2::new(width as f32 * scale, height as f32 * scale),
-                        ));
-                    }
-                    let (want_w, want_h) = check.wanted;
-                    match check.size {
-                        Some((width, height)) if check.fits() => {
-                            ui.colored_label(theme::OK, format!("{width} × {height}"));
-                        }
-                        Some((width, height)) => {
-                            ui.colored_label(
-                                theme::DANGER,
-                                format!("{width} × {height} · the game draws {want_w} × {want_h}"),
-                            );
-                        }
-                        None => {
-                            ui.colored_label(theme::DANGER, "does not read as a picture");
-                        }
-                    }
-                    ui.label(theme::muted(&check.path).size(12.0));
-                });
-            });
-        }
-    });
-    ui.add_space(8.0);
-    panel::titled_tile(ui, false, "Look", |ui| match look_path(editor, row) {
-        Some(look) => {
-            ui.horizontal(|ui| {
-                let side = Vec2::splat(64.0);
-                match editor.form.renders.props.thumbnail(&look) {
-                    Some(texture) => {
-                        ui.image(egui::load::SizedTexture::new(texture, side));
-                    }
-                    None => {
-                        let (rect, _) = ui.allocate_exact_size(side, Sense::hover());
-                        ui.painter().rect_filled(rect, 3.0, theme::INPUT);
-                        ui.ctx().request_repaint();
-                    }
-                }
-                ui.label(face::mono(shown_path(&look)).size(13.0));
-            });
-        }
-        None => {
-            ui.colored_label(theme::DANGER, "the look names no prop that loads");
-        }
-    });
-}
-
 /// The item's icon and card against the sizes the game draws them at.
 pub fn pictures(editor: &mut Editor, key: &str) -> Vec<PictureCheck> {
     let Some(Ok(row)) = editor.read::<ItemDef>(key) else {
@@ -331,7 +258,7 @@ pub fn pictures(editor: &mut Editor, key: &str) -> Vec<PictureCheck> {
         .card
         .as_ref()
         .map(|card| ("card", card.as_str(), CARD_SIZE));
-    [Some(("icon", row.icon.as_str(), ICON_SIZE)), card]
+    [Some(("picture", row.icon.as_str(), ICON_SIZE)), card]
         .into_iter()
         .flatten()
         .map(|(field, path, wanted)| PictureCheck {
@@ -384,15 +311,6 @@ fn look_path(editor: &Editor, row: &ItemDef) -> Option<String> {
 /// The category the item is of, as the files stand now.
 fn category_of(editor: &Editor, row: &ItemDef) -> Option<Arc<EquipmentCategoryDef>> {
     editor.project.as_ref()?.read_id(row.category.equipment()?)
-}
-
-/// What sort of card the item has, once it loads.
-fn kind_word(editor: &Editor, key: &str) -> &'static str {
-    let content = editor.loaded();
-    let item = content
-        .as_ref()
-        .and_then(|content| Some((content, content.by_path::<ItemDef>(key)?)));
-    item.map_or("", |(content, item)| item_card::kind(content, item).word())
 }
 
 fn picture(editor: &mut Editor, key: &str, row: &ItemDef) -> Option<Arc<Picture>> {

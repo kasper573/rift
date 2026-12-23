@@ -982,14 +982,6 @@ impl Editor {
             .image_within(ctx, &project.files, path, decodes)
     }
 
-    pub(crate) fn thumb_icon(&mut self, ctx: &egui::Context, path: &str) -> Option<Thumbnail> {
-        let project = self.project.as_ref()?;
-        let mut budget = u32::MAX;
-        self.form
-            .thumbnails
-            .icon(ctx, &project.files, path, &mut budget)
-    }
-
     pub fn loaded(&self) -> Option<Content> {
         self.project
             .as_ref()

@@ -9,11 +9,18 @@ mod index;
 mod matching;
 mod popup;
 
+use engine::core::content::table_of;
+use engine::systems::registry;
+use rayon::prelude::*;
 use ui::egui::{self, Align, Id, Layout, Rect, Ui};
 use ui::{controls, glyph, input, theme};
 
 use crate::app::Editor;
 use crate::keymap::EditorKey;
+use crate::lists;
+use crate::names::title_of_file;
+use crate::project::Project;
+use crate::rules;
 use crate::shown::{self, ShownSearchBox};
 
 pub use answers::{AnswerSort, SearchAnswer, SearchGroup, SearchLead};
@@ -275,4 +282,114 @@ fn found(editor: &mut Editor) -> Vec<SearchGroup> {
         groups: groups.clone(),
     });
     groups
+}
+
+/// A text a player reads that holds a word looked for, and where it is written.
+#[derive(Clone, Debug)]
+pub(crate) struct WrittenText {
+    pub file: String,
+    pub pointer: String,
+    pub text: String,
+    /// What the text is of: a kind, for the name of a thing, or the thing's name.
+    pub of: String,
+    /// Whether the word stands there by itself, rather than as a part of another.
+    pub whole: bool,
+}
+
+/// Every text players read that has `word` in it, those where it stands by itself first.
+pub(crate) fn texts_holding(project: &Project, word: &str) -> Vec<WrittenText> {
+    let reader = &project.reader();
+    let files = &project.files;
+    let shapes = project.shapes;
+    let searched = entries::searched_files(files, &files.index());
+    let read = searched
+        .par_iter()
+        .map(|searched| entries::FileEntries::read(reader, files, shapes, searched));
+    let mut read: Vec<entries::FileEntries> = read.collect();
+    read.extend(entries::FileEntries::read_rules(reader, files, shapes));
+    let mut found = Vec::new();
+    for entries in &read {
+        let table = match rules::row_of(&entries.thing) {
+            Some((table, _)) => Some(table),
+            None => table_of(&entries.thing),
+        };
+        let named = table.and_then(|table| Some((table, registry().name_field(table)?)));
+        let mut take = |pointer: String, text: &str, of: String| {
+            let places = places_of(text, word);
+            if places.is_empty() {
+                return;
+            }
+            found.push(WrittenText {
+                file: entries.file.clone(),
+                pointer,
+                text: text.to_owned(),
+                of,
+                whole: places.iter().any(|(at, length)| alone(text, *at, *length)),
+            });
+        };
+        if let (Some(name), Some((table, field))) = (&entries.name, named) {
+            let pointer = format!("{}/{field}", entries.at);
+            take(pointer, name, lists::one_of_kind(table));
+        }
+        for text in &entries.texts {
+            let of = match &entries.name {
+                Some(name) => name.clone(),
+                None => title_of_file(&entries.thing),
+            };
+            take(text.pointer.clone(), &text.text, of);
+        }
+    }
+    found.sort_by(|a, b| b.whole.cmp(&a.whole).then_with(|| a.text.cmp(&b.text)));
+    found
+}
+
+/// Where `text` has `word` in it, however it is cased: from which byte, and for how many.
+pub(crate) fn places_of(text: &str, word: &str) -> Vec<(usize, usize)> {
+    let wanted: Vec<char> = word.to_lowercase().chars().collect();
+    let mut places = Vec::new();
+    let mut after = 0;
+    for (at, _) in text.char_indices() {
+        if at < after || wanted.is_empty() {
+            continue;
+        }
+        let mut left = wanted.iter();
+        let mut length = 0;
+        for letter in text[at..].chars() {
+            let mut lower = letter.to_lowercase();
+            if left.as_slice().is_empty() || !lower.all(|letter| left.next() == Some(&letter)) {
+                break;
+            }
+            length += letter.len_utf8();
+            if left.as_slice().is_empty() {
+                places.push((at, length));
+                after = at + length;
+                break;
+            }
+        }
+    }
+    places
+}
+
+fn alone(text: &str, at: usize, length: usize) -> bool {
+    let before = text[..at].chars().next_back();
+    let after = text[at + length..].chars().next();
+    !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+}
+
+/// `text` with `new` in the place of every `old`, each beginning as large as the one it replaces.
+pub(crate) fn written_anew(text: &str, old: &str, new: &str) -> String {
+    let mut made = String::new();
+    let mut from = 0;
+    for (at, length) in places_of(text, old) {
+        made.push_str(&text[from..at]);
+        let large = text[at..].chars().next().is_some_and(char::is_uppercase);
+        if large {
+            made.push_str(&ui::words::capitalised(new));
+        } else {
+            made.push_str(&new.to_lowercase());
+        }
+        from = at + length;
+    }
+    made.push_str(&text[from..]);
+    made
 }

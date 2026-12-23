@@ -4,6 +4,7 @@ use engine::core::content::ContentFile;
 use engine::core::math::Pos;
 use engine::core::script::ScriptDef;
 use engine::core::units::{Degrees, HourOfDay, Meters, Millis};
+use engine::field;
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::{ClipName, PlayName};
 use engine::systems::area::AreaDef;
@@ -17,6 +18,7 @@ use strum::VariantNames;
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
 use crate::deletion;
+use crate::landing::PagePlace;
 use crate::lists::{self, EditorSection, LISTS};
 use crate::messages::MessageAction;
 use crate::modal::{ModalDialog, NewGameDialog};
@@ -32,10 +34,9 @@ use crate::views::area::resize::ResizeDialog;
 use crate::views::area::{self as area_view, reuse};
 use crate::views::body::motion::PlayedMotion;
 use crate::views::body::{self as body_view, Tried};
-use crate::views::character::CharacterSection;
-use crate::views::class;
 use crate::views::item::{self, ItemPage};
 use crate::views::script::{ScriptPart, ScriptRow, session::PendingScriptAction};
+use crate::views::spreadsheet;
 use crate::{import, rows};
 
 #[derive(Clone, Debug, Deserialize, Serialize, VariantNames)]
@@ -145,7 +146,6 @@ pub enum SceneStep {
         page: ItemPage,
     },
     Sheet(SheetStep),
-    CharacterSection(CharacterSection),
     Tree {
         key: String,
         node: Option<String>,
@@ -461,11 +461,20 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             editor.views.item.view_mut(key).page = *page;
         }
         SceneStep::Sheet(step) => sheet_step(editor, step),
-        SceneStep::CharacterSection(section) => editor.views.character.section = *section,
         SceneStep::Tree { key, node } => {
             editor.open_page(EditorPage::for_row(ClassDef::TABLE, key));
-            editor.views.class.pages.insert(key, class::ClassPage::Tree);
-            class::select_node(editor, key, node.as_deref());
+            let tree = editor.read::<ClassDef>(key).and_then(Result::ok);
+            let nodes = tree.iter().flat_map(|class| &class.tree.0);
+            let wanted = node.as_deref();
+            let node = nodes
+                .enumerate()
+                .find(|(_, node)| Some(node.key.as_str()) == wanted)
+                .map(|(index, _)| format!("/{index}"));
+            let place = PagePlace {
+                file: key.clone(),
+                pointer: format!("{}{}", field!(ClassDef, tree), node.unwrap_or_default()),
+            };
+            editor.open_at(&place, false);
         }
         SceneStep::Game => {
             editor.select(RowSelection::game());
@@ -569,14 +578,11 @@ fn sheet_step(editor: &mut Editor, step: &SheetStep) {
         editing,
     } = step
     {
-        let state = editor.views.spreadsheet.view_or_default(&table);
-        state.selected = Some((key.clone(), column.clone()));
-        state.editing = editing.then(|| column.clone());
-        editor.select(RowSelection {
-            table: table.clone(),
-            keys: vec![key.clone()],
-            parts: vec![crate::views::spreadsheet::sheet_part(column)],
-        });
+        if *editing {
+            spreadsheet::edit_cell(editor, &table, key, column.clone());
+        } else {
+            spreadsheet::select_cell(editor, &table, Some(key), column.clone());
+        }
         return;
     }
     editor.remember(|game| {

@@ -1,0 +1,125 @@
+//! What the page of a kind knows of its fields besides what their types say of them.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::{Map, Value};
+use ui::egui::Ui;
+
+use crate::project::Project;
+
+use super::standing::{Standing, worded};
+use super::{FieldOf, FormChange, FormCx};
+
+/// Draws a field its kind has a part of its own for, within the values of the thing.
+pub(crate) type DrawsField = fn(&mut Ui, &mut FormCx, &mut Map<String, Value>) -> FormChange;
+
+/// How the entries of a field are told that are each under the thing its key names.
+#[derive(Clone, Copy)]
+pub(crate) struct EntryTerms {
+    /// What an entry added under the thing of that key holds.
+    pub fresh: fn(&FormCx, &str) -> Value,
+    /// Draws the entry under that key, at that place.
+    pub draws: fn(&mut Ui, &mut FormCx, &str, &mut Value, &str) -> FormChange,
+}
+
+/// How the page of a kind shows the fields of a thing as it stands.
+#[derive(Default)]
+pub(crate) struct PageTerms {
+    /// The fields the page starts with, in their order. The others follow as their type has them.
+    pub first: &'static [&'static str],
+    pub hidden: HashSet<&'static str>,
+    /// The fields drawn by a part of the kind's own, which may show others of those hidden.
+    pub drawn: Vec<(&'static str, DrawsField)>,
+    /// Whether every field stands on the page, a part there may be none of behind a switch, and
+    /// nothing is offered to add.
+    pub whole: bool,
+    /// The values within groups that stand elsewhere on the page than their group, by pointer.
+    pub apart: HashSet<String>,
+    /// Why a part can't be switched off now, by its pointer.
+    pub kept_on: HashMap<&'static str, String>,
+    /// What a part begins as once it is brought on, by its pointer: nothing of its own where that
+    /// isn't told.
+    pub begins: HashMap<String, Value>,
+    /// What follows in the thing from whatever is changed on its page.
+    pub settles: Option<fn(&Project, &mut Value)>,
+    /// What stands at the right of the title of a field's card, which may change the whole thing.
+    pub tools: Vec<(&'static str, DrawsField)>,
+    pub entries: Vec<(&'static str, EntryTerms)>,
+    /// What stands under the box of a field in place of what it is for.
+    pub said: HashMap<&'static str, String>,
+    /// Why a field can't be added now.
+    pub barred: HashMap<&'static str, String>,
+    /// What holds while a field isn't added.
+    pub holds: HashMap<&'static str, String>,
+    /// What a field takes from another thing while the thing states none, and whose it is.
+    pub lent: HashMap<&'static str, LentValue>,
+    /// Fields that stand among what can be added while only the default states them.
+    pub tucked: &'static [&'static str],
+    /// What the line says once a row of a list is put before others.
+    pub reordered: HashMap<&'static str, &'static str>,
+    /// Fields offered though the thing has them from elsewhere.
+    pub offered: Vec<OfferedField>,
+    /// A press under a field that leads on from it.
+    pub leads: HashMap<&'static str, FieldLead>,
+}
+
+/// A field the thing takes from what lies under it that it can be given one of its own of.
+pub(crate) struct OfferedField {
+    pub name: &'static str,
+    pub fresh: Value,
+    /// What else changes as it is given it.
+    pub with: Vec<(&'static str, Value)>,
+}
+
+pub(crate) struct LentValue {
+    pub value: Value,
+    pub from: String,
+}
+
+/// Words under a field that open the things of `table` whose value at `pointer`, or whose name
+/// where that is none, is any of `values`.
+pub(crate) struct FieldLead {
+    pub words: String,
+    pub table: &'static str,
+    pub pointer: Option<&'static str>,
+    pub values: Vec<String>,
+}
+
+impl PageTerms {
+    pub fn draws(&self, field: &str) -> Option<DrawsField> {
+        let found = self.drawn.iter().find(|(name, _)| *name == field);
+        found.map(|(_, draws)| *draws)
+    }
+
+    /// How the page tells the entries at `path`, where it does so its own way.
+    pub(super) fn entries_at(&self, path: &str) -> Option<EntryTerms> {
+        let found = (self.entries.iter()).find(|(name, _)| path.strip_prefix('/') == Some(name));
+        found.map(|(_, terms)| *terms)
+    }
+
+    /// Where a field stands among those of the page.
+    pub(super) fn place(&self, field: &str) -> usize {
+        let place = self.first.iter().position(|name| *name == field);
+        place.unwrap_or(self.first.len())
+    }
+
+    /// How the field stands where another thing lends it a value.
+    pub(super) fn standing(&self, cx: &FormCx, field: FieldOf, stands: Standing) -> Standing {
+        let Some(lent) = self.lent.get(field.name) else {
+            return stands;
+        };
+        match stands {
+            Standing::Empty | Standing::Needed => Standing::Inherited {
+                from: format!("from {}", lent.from),
+                off: false,
+            },
+            Standing::Set { .. } => Standing::Changed {
+                back: match worded(cx, field.schema, &lent.value) {
+                    Some(was) => format!("{was}, from {}", lent.from),
+                    None => format!("as {} has it", lent.from),
+                },
+            },
+            stands => stands,
+        }
+    }
+}

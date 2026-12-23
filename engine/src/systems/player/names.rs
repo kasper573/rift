@@ -18,13 +18,16 @@ use crate::systems::npc::NpcDef;
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct CharacterNameRules {
     /// The fewest letters a name has, counted as a reader counts them.
+    #[schemars(title = "Fewest letters")]
     pub min: u32,
     /// The most letters a name has.
+    #[schemars(title = "Most letters")]
     pub max: u32,
     /// The words no name may hold, anywhere in it, written plainly: the screening sees through how
     /// they are disguised, so "word" alone stands for "w0rd", "w-o-r-d" and "ẉọṛḍ".
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(title = "Banned words")]
     pub banned: Vec<String>,
 }
 

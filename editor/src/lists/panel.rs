@@ -15,8 +15,8 @@ use ui::{chip, controls, ends, ink, input, words};
 
 use super::source::{ListAction, ListRows, new_label, pictured, said_in_place};
 use super::{
-    EditorList, EditorSection, ListedThings, current_folder, new_file, open_list, page_of,
-    show_list, show_scene, show_section,
+    EditorList, EditorSection, ListedThings, current_folder, list_of_kind, new_file, open_list,
+    page_of, show_list, show_scene, show_section,
 };
 use crate::app::Editor;
 use crate::deletion;
@@ -32,6 +32,7 @@ use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, ThingAction};
 use crate::tree::{self, TreeLook};
 use crate::views::area;
+use crate::views::spreadsheet;
 
 /// How wide the window is, in points, below which the panel opens over the page.
 const NARROW: f32 = 1100.0;
@@ -214,7 +215,9 @@ fn filter_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) -> bo
 fn buttons_row(editor: &mut Editor, ui: &mut Ui, list: &'static EditorList) {
     ui.horizontal_wrapped(|ui| {
         if list.makes_new() {
-            let new = controls::keyed(ui, &new_label(list), Some(&EditorKey::New.cap()), true);
+            let cap = EditorKey::New.cap();
+            let answers = by_key(editor) == NewByKey::Listed;
+            let new = controls::keyed(ui, &new_label(list), answers.then_some(&cap), true);
             shown::list_head(ui.ctx(), |head| head.new = Some(new.rect));
             if new.clicked() {
                 new_in_open_list(editor);
@@ -243,6 +246,31 @@ pub(crate) fn new_in_open_list(editor: &mut Editor) {
     }
 }
 
+/// What the key for a new thing makes.
+#[derive(Clone, Debug, PartialEq)]
+enum NewByKey {
+    /// One more row of the table in front, of this kind.
+    Row(String),
+    /// One more thing of the open list.
+    Listed,
+}
+
+fn by_key(editor: &Editor) -> NewByKey {
+    let listed = |table: &str| list_of_kind(table) == Some(open_list(editor));
+    match page_in_front(editor) {
+        Some(EditorPage::Spreadsheet { table }) if !listed(&table) => NewByKey::Row(table),
+        _ => NewByKey::Listed,
+    }
+}
+
+/// Makes one more thing, as the key for it says: of the table in front, else of the open list.
+pub(crate) fn new_by_key(editor: &mut Editor) {
+    match by_key(editor) {
+        NewByKey::Row(table) => spreadsheet::new_row(editor, &table),
+        NewByKey::Listed => new_in_open_list(editor),
+    }
+}
+
 fn new_in(editor: &mut Editor, list: &'static EditorList, folder: &str) {
     match list.holds {
         ListedThings::Kind(table) => new_file(editor, table),
@@ -254,7 +282,7 @@ fn new_in(editor: &mut Editor, list: &'static EditorList, folder: &str) {
             }
             Err(error) => editor.warn(error),
         },
-        ListedThings::Pages | ListedThings::Defaults => {}
+        ListedThings::Pages | ListedThings::Rules | ListedThings::Defaults => {}
     }
 }
 
@@ -312,6 +340,7 @@ fn rows_of(
     if wide >= GRID_FROM && pictured(list) {
         rows.look = TreeLook::List {
             columns: Some((wide / CARD).floor().max(1.0) as usize),
+            told: false,
         };
     }
     if rows.holds_none() {

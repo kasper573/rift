@@ -269,12 +269,12 @@ pub struct GameSettings {
     pub roles: Vec<account::AccountRole>,
     /// What every character has, whatever their class.
     pub player: player::PlayerSettings,
-    /// Without one the game has no clock: every area's light stands as authored.
+    /// The game's clock. Without one, the light of every area stands as it is written.
+    #[schemars(title = "A clock")]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daylight: Option<area::DayCycle>,
-    /// What stands where an npc lives while its absence leaves a notice that names no sign of
-    /// its own, and from how far a sign is read. Without it, every notice names its sign, and is
-    /// read from as far as its npc is talked to.
+    /// The sign that stands where someone lives while they are away, unless their notice names one
+    /// of its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub absence_sign: Option<npc::AbsenceSign>,
     /// How far a player sees: what their client is told of, and so all they may aim at, reach
@@ -282,19 +282,26 @@ pub struct GameSettings {
     pub sight: Meters,
     /// How far from where a walker stands, in a straight line, any walk may be headed: farther
     /// travel goes in legs.
+    #[schemars(title = "Walks headed within")]
     pub walk_destination_radius: Meters,
     /// The longest any one walk may be, winding included: a goal only a longer way leads to is
     /// out of reach.
+    #[schemars(title = "Longest walk")]
     pub walk_distance_cap: Meters,
     /// How far a player's map of the ground around them reaches, at each step they may choose.
+    #[schemars(title = "The map reaches")]
     pub map_reaches: area_map::MapReaches,
     /// How long a fallen npc that never comes back lies before it is gone.
+    #[schemars(title = "The fallen lie for")]
     pub corpses_linger: Seconds,
     /// How long until a fallen npc is back, where what places it doesn't say.
+    #[schemars(title = "Comes back after")]
     pub respawn: Seconds,
     /// How long a character's claim on a foe holds after their last hit: whoever holds it when the
     /// foe falls is credited with the fall, and what it drops is theirs.
+    #[schemars(title = "A claim lasts")]
     pub claims_last: Seconds,
+    /// How much resistances and weaknesses may change a blow.
     pub resistance: combat::ResistanceSettings,
     /// How much of a blow Armor stops.
     pub armor: combat::ArmorSettings,
@@ -331,11 +338,14 @@ pub struct GameSettings {
     pub suggestions: u32,
     /// The fewest letters of a name a search for a player goes by, as friends and party invites
     /// search.
+    #[schemars(title = "Letters to search")]
     pub search_letters: u32,
     /// How many checkpoints fail in a row before players are told the game is not being saved.
+    #[schemars(title = "Failed saves told")]
     pub unsaved_told_after: u32,
     /// How long a character stays in the world once its player is gone, however they left. At
     /// zero it is gone at once.
+    #[schemars(title = "Characters linger for")]
     pub lingers_for: Seconds,
     pub requests: social_request::RequestSettings,
     pub chat: chat::ChatSettings,
@@ -388,12 +398,17 @@ pub struct SlotCounts {
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SideRelations {
     /// Characters to each other.
+    #[schemars(title = "Players to each other")]
     pub characters: combat::Regard,
+    #[schemars(title = "Players and friendly creatures")]
     pub characters_and_friendly: combat::Regard,
+    #[schemars(title = "Players and hostile creatures")]
     pub characters_and_hostile: combat::Regard,
     /// Friendly npcs to each other.
+    #[schemars(title = "Friendly creatures")]
     pub friendly: combat::Regard,
     /// Npcs of different packs, unless both are friendly.
+    #[schemars(title = "Creatures of different packs")]
     pub npcs_apart: combat::Regard,
 }
 
@@ -438,6 +453,7 @@ pub struct NoticeSettings {
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct DroppedItems {
     /// How long an item lies on the ground, unless what dropped it says otherwise.
+    #[schemars(title = "They lie for")]
     pub last: Seconds,
     /// How far from where they fell several items lie, around it.
     pub scatter: Meters,
@@ -456,8 +472,10 @@ pub struct DroppedItems {
     /// How far from a player's character their items are named when they ask for names.
     pub names_reach: Meters,
     /// How many names of items show at once at the most.
+    #[schemars(title = "Most names")]
     pub names_shown: u32,
     /// How many items play the vfx of their rarity at once at the most.
+    #[schemars(title = "Most effects")]
     pub effects_shown: u32,
 }
 

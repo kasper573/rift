@@ -2,8 +2,9 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentScope, SavedList, SetAside, serial, with_content};
+use crate::core::content::{
+    Content, ContentScope, SavedList, SchemaMark, SetAside, called, serial, with_content,
+};
 use crate::core::math::Pos;
 use crate::core::script::{Value, ValueType};
 use crate::core::time::{GameDay, UnixMillis, WallClock};
@@ -292,6 +293,7 @@ impl SnapshotQuest {
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[schemars(transform = called(&[("active", "on it"), ("completed", "done"), ("failed", "failed")]))]
 #[serde(rename_all = "snake_case")]
 pub enum QuestState {
     Active,

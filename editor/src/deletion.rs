@@ -8,8 +8,8 @@ use engine::core::content::files::default_file;
 use engine::core::content::locate::unescape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    AssetKind, BASED_ON, ContentFile, MODULES, ModuleRule, RULES_FILE, SETTINGS_FILE, SchemaMark,
-    fields_file, table_of,
+    AssetKind, BASED_ON, ContentFile, LoadError, MODULES, ModuleRule, RULES_FILE, SETTINGS_FILE,
+    SchemaMark, fields_file, table_of,
 };
 use engine::systems::area::AreaModule;
 use engine::systems::area::scene;
@@ -23,7 +23,7 @@ use serde_json::Value;
 use ui::words;
 
 use crate::app::Editor;
-use crate::lists::{list_of, list_of_kind};
+use crate::lists::{list_of, list_of_kind, one_of_kind};
 use crate::messages::{EditorMessage, MessageAction};
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves::{self, fixed_place};
@@ -135,7 +135,7 @@ pub(crate) fn pick_another(editor: &mut Editor, deletion: Deletion) {
     let options = editor
         .project
         .as_ref()
-        .map(|project| deletion.others(&project.files.index()))
+        .map(|project| deletion.others(project))
         .unwrap_or_default();
     editor.dialogs.push(ModalDialog::PickRow(PickRowDialog {
         title: format!("Use another instead of {}", deletion.title()),
@@ -153,16 +153,19 @@ impl Deletion {
         if let [(_, name)] = self.gone.as_slice() {
             return name.clone();
         }
-        let kinds: BTreeSet<Option<&str>> =
-            self.gone.iter().map(|(path, _)| table_of(path)).collect();
+        let kinds: BTreeSet<Option<&str>> = self
+            .gone
+            .iter()
+            .map(|(path, _)| rules::table_of_thing(path))
+            .collect();
         let one = match kinds.into_iter().collect::<Vec<_>>().as_slice() {
-            [Some(table)] => list_of_kind(table).map_or("thing", |list| list.one),
-            [None] => "file",
-            _ => "thing",
+            [Some(table)] => one_of_kind(table),
+            [None] => "file".to_owned(),
+            _ => "thing".to_owned(),
         };
         match (self.gone.len(), self.paths.as_slice()) {
             (0, [group]) => moves::file_name(group).to_owned(),
-            (count, _) => words::counted(count, one),
+            (count, _) => words::counted(count, &one),
         }
     }
 
@@ -172,9 +175,16 @@ impl Deletion {
     }
 
     /// Everything of the kind of what goes that stays.
-    fn others(&self, index: &FolderIndex) -> Vec<String> {
+    fn others(&self, project: &Project) -> Vec<String> {
+        let index = &project.files.index();
         let stays = |path: &&String| !self.gone.iter().any(|(gone, _)| gone == *path);
         match self.sort() {
+            Some(FileSort::Kind(table)) if rules::lists(table) => {
+                let reader = project.reader();
+                let words = reader.scope().paths_named(table).iter();
+                let paths = words.map(|word| rules::path_of(table, word));
+                paths.filter(|path| stays(&path)).collect()
+            }
             Some(FileSort::Kind(table)) => {
                 let all = index.content.get(table).into_iter().flatten();
                 all.filter(stays).cloned().collect()
@@ -243,7 +253,7 @@ enum FileSort<'p> {
 
 impl FileSort<'_> {
     fn of(path: &str) -> Option<FileSort<'_>> {
-        match table_of(path) {
+        match rules::table_of_thing(path) {
             Some(table) => Some(FileSort::Kind(table)),
             None => AssetKind::of(path).map(FileSort::Media),
         }
@@ -278,11 +288,11 @@ fn attempt(
     } = plan;
     editor.run_busy(
         format!("Checking the game without {}", deletion.title()),
-        move |_| checker.check(&edit).map(|()| edit),
+        move |_| checker.check(&edit).map(|lacks| (edit, lacks)),
         move |editor, checked| {
             let refusal = match checked {
-                Ok(edit) => match editor.try_apply(edit) {
-                    Ok(()) => return deleted(editor, deletion),
+                Ok((edit, lacks)) => match editor.try_apply(edit) {
+                    Ok(()) => return deleted(editor, deletion.lacking(&lacks)),
                     Err(reason) => Refused::told(&reason),
                 },
                 Err(refusal) => {
@@ -419,6 +429,21 @@ impl Deletion {
         }
     }
 
+    /// Has every place that went without what it named, and stops the game for it, say so.
+    fn lacking(mut self, lacks: &[LoadError]) -> Deletion {
+        let stops = |place: &DeletedPlace| {
+            lacks
+                .iter()
+                .any(|gap| content_holding(&gap.file).unwrap_or(&gap.file) == place.file)
+        };
+        for place in &mut self.places {
+            if place.left == PlaceLeft::WentBack && stops(place) {
+                place.left = PlaceLeft::Empty;
+            }
+        }
+        self
+    }
+
     fn holds(&self, path: &str) -> bool {
         self.gone.iter().any(|(gone, _)| gone == path)
     }
@@ -444,6 +469,17 @@ fn plan_deletion(
         by_file.entry(&usage.file).or_default().push(usage);
     }
     match instead {
+        Some(to)
+            if let [row] = gone.as_slice()
+                && let Some((_, word)) = rules::row_of(to) =>
+        {
+            rules::repoint(&mut edit, project, row, word)
+                .map_err(|reason| Refused::told(&reason))?;
+            for (file, usages) in &by_file {
+                places.add(file, PlaceLeft::Another, usages.len());
+            }
+            deletion.instead = Some(thing_name(project, names, to));
+        }
         Some(to) => {
             let renames = gone.iter().map(|gone| (gone.clone(), to.to_owned()));
             let files = by_file.keys().copied();
@@ -469,6 +505,11 @@ fn plan_deletion(
         places.add(&follower, PlaceLeft::StandsAlone, 1);
     }
     for path in paths {
+        if rules::row_of(path).is_some() {
+            rules::remove(&mut edit, project, path)
+                .ok_or_else(|| Refused::told("the rules don't read"))?;
+            continue;
+        }
         for entry in files_at(project, path) {
             edit.remove(entry);
         }
@@ -873,6 +914,9 @@ fn take(value: &mut Value, steps: &[PointerStep]) {
 }
 
 fn thing_name(project: &Project, names: &Names, path: &str) -> String {
+    if let Some((table, word)) = rules::row_of(path) {
+        return rules::name_of(project, table, word);
+    }
     let index = project.files.index();
     match table_of(path).filter(|_| index.is_content(path)) {
         Some(_) => names

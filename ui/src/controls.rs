@@ -51,6 +51,18 @@ pub fn faded(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     button_look(ui, text.into(), Marked::Not, Look::Faded)
 }
 
+/// Small words that lead on to something, with an arrow after them.
+pub fn link(ui: &mut Ui, text: &str) -> Response {
+    ui.scope(|ui| {
+        ui.spacing_mut().button_padding = Vec2::ZERO;
+        let words = crate::face::small(text).underline();
+        let button = egui::Button::new((words, crate::glyph::Mark::Arrow.text(11.0)));
+        ui.add(button.frame(false))
+    })
+    .inner
+    .on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Keeps the words and the size the button had when pressed, so nothing beside it moves while the
 /// answer is awaited. Whoever draws it sends nothing on a click.
 pub fn waiting(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
@@ -200,6 +212,40 @@ pub fn toggle(ui: &mut Ui, name: impl Into<WidgetText>, on: &mut bool) -> Respon
     }
     row
 }
+
+/// A switch called `name`, its name beside it, either of them turning it where it may be turned.
+pub fn switch(ui: &mut Ui, name: &str, on: &mut bool, may_turn: bool) -> Response {
+    let was = *on;
+    let row = ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, knob) = ui.allocate_exact_size(SWITCH, Sense::click());
+        let words = ui.add(egui::Label::new(crate::theme::strong(name)).sense(Sense::click()));
+        let turned = may_turn && (knob.clicked() || words.clicked());
+        if turned {
+            *on = !*on;
+        }
+        knob.widget_info(|| WidgetInfo::selected(WidgetType::Checkbox, may_turn, *on, name));
+        let along = ui.ctx().animate_bool(knob.id, *on);
+        let radius = rect.height() / 2.0;
+        let fill = if *on { ink::INK } else { ink::ink_wash(0.25) };
+        let faded = if may_turn { 1.0 } else { 0.5 };
+        let painter = ui.painter();
+        painter.rect_filled(rect, radius, fill.gamma_multiply(faded));
+        let at = egui::lerp(rect.left() + radius..=rect.right() - radius, along);
+        painter.circle_filled(Pos2::new(at, rect.center().y), radius - 3.0, ink::LIGHT);
+        if knob.has_focus() {
+            focus_ring(painter, rect.expand(2.0), radius);
+        }
+        knob.union(words)
+    });
+    let mut response = row.inner;
+    if *on != was {
+        response.mark_changed();
+    }
+    response
+}
+
+const SWITCH: Vec2 = Vec2::new(34.0, 18.0);
 
 /// A checkbox with no words beside it.
 pub fn tick(ui: &mut Ui, on: &mut bool) -> Response {

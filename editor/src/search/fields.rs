@@ -78,7 +78,7 @@ fn of_kind(
     let mut within = vec![list.section.title().to_owned()];
     match table {
         Messages::TABLE => within.push("Text".to_owned()),
-        _ if rules::lists(table) => within.extend(["Rules".to_owned(), schema::title(table)]),
+        _ if rules::lists(table) => within.extend(["Rules".to_owned(), rules::title(table)]),
         _ => within.push(list.title.to_owned()),
     }
     let kind = Gathering {
@@ -118,15 +118,9 @@ impl Gathering<'_> {
             if headed || unshown || Some(name) == tag.as_ref() {
                 continue;
             }
+            let label = schema::label(name, field);
+            let within = self.within.join(" › ");
             let path = [path, std::slice::from_ref(name)].concat();
-            let label = schema::title(name);
-            let mut within = self.within.clone();
-            within.extend(
-                path[..path.len() - 1]
-                    .iter()
-                    .map(|name| schema::title(name)),
-            );
-            let within = within.join(" › ");
             found.push(FieldEntry {
                 field: SearchedField {
                     table: self.table,
@@ -134,7 +128,7 @@ impl Gathering<'_> {
                     path: path.clone(),
                 },
                 folded: folded(&label),
-                label,
+                label: label.clone(),
                 within_folded: folded(&within),
                 within,
             });
@@ -142,7 +136,11 @@ impl Gathering<'_> {
             let whole = schema::marker(inner).is_none()
                 && matches!(schema::kind(self.root, inner), SchemaKind::Object);
             if whole && path.len() < DEEPEST {
-                self.fields(inner, &path, found);
+                let deeper = Gathering {
+                    within: [self.within.as_slice(), &[label]].concat(),
+                    ..*self
+                };
+                deeper.fields(inner, &path, found);
             }
         }
     }

@@ -162,23 +162,30 @@ pub struct MarketSettings {
     /// The item a new listing's first price row starts on. A listing's goods and price may hold any
     /// items that can change hands.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(title = "Paid in")]
     pub currency: ItemId,
     /// How many different items a listing's goods may hold.
+    #[schemars(title = "Goods an offer")]
     pub max_goods_items: u32,
     /// How many different items a listing's price may hold.
+    #[schemars(title = "Items in a price")]
     pub max_price_items: u32,
     /// The lengths a seller may choose from.
+    #[schemars(title = "An offer lasts")]
     pub durations: Vec<Seconds>,
     /// The item the deposit is paid in.
     #[schemars(transform = SchemaMark::Blank.with("the currency"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Deposit paid in")]
     pub deposit_currency: Option<ItemId>,
     /// How many of the deposit currency a listing costs, kept by the market unless the listing
     /// is taken.
     pub deposit: u32,
     /// How many listings an account may have up at once.
+    #[schemars(title = "Offers each")]
     pub max_listings: u32,
     /// The most listings a page of results shows, however many a player's window has room for.
+    #[schemars(title = "Offers a page")]
     pub page_rows: u32,
 }
 

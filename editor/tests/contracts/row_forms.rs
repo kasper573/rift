@@ -4,25 +4,17 @@ use engine::systems::quest::QUEST_RUNNER;
 use engine::systems::shop::SHOP_RUNNER;
 use engine::systems::status::{STATUS_EFFECT_RUNNER, StatusEffectDef};
 use std::collections::BTreeSet;
-use std::sync::Arc;
 use ui::egui;
 
 use editor::app::Editor;
-use editor::project::{ContentEdit, RowSelection};
 use editor::row_form;
-use editor::views::class::TREE_PART;
-use editor::views::class::inspect as class_inspect;
-use editor::views::{character, spreadsheet};
 use engine::core::audio::playback::{SfxDef, SfxScalar};
-use engine::core::content::fields_file;
-use engine::core::math::{Pos, Rgba};
+use engine::core::math::Rgba;
 use engine::core::script::ScriptDef;
 use engine::core::script::VarValue;
-use engine::core::units::{MeterPos, Meters};
 use engine::core::vfx::{ColorFill, ParamFill, ParamValue, ShaderLayer, Stage, VfxDef, VfxLayer};
 use engine::systems::actor::BodyDef;
 use engine::systems::actor::skeleton::{BodyRegion, ClothesGroup};
-use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
@@ -30,222 +22,12 @@ use testkit::{Game, Map, path};
 
 use crate::support::{self, Drawn, Frames, click, drag, key};
 
-#[test]
-fn a_test_character_shows_where_it_starts_in_an_area_of_any_size() {
-    for (width, height, x, y) in [(8, 8, 1.0, 1.0), (16, 12, 8.0, 6.0), (90, 40, 85.0, 2.0)] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let game = Game::new()
-            .area(support::AREA, &Map::open(width, height), json!([]))
-            .hero(support::AREA, x, y)
-            .row(
-                "test_character",
-                "tester",
-                json!({
-                    "name": "Tester",
-                    "class": path("class", "hero"),
-                }),
-            )
-            .engine_rows()
-            .whole();
-        let mut editor = support::open(game, &scratch);
-        let tester = path("test_character", "tester");
-
-        let drawn = Frames::new(egui::vec2(1600.0, 1000.0))
-            .run(Vec::new(), |ui| character::show(&mut editor, ui, &tester));
-
-        assert!(
-            drawn.rect(&format!("{x}, {y}")).is_some(),
-            "{width}×{height}: {drawn:?}"
-        );
-    }
-}
-
-#[test]
-fn a_test_character_set_up_for_a_quest_moment_starts_beside_whom_it_is_with() {
-    let (giver, taker) = (Pos::<Meters>::new(2.0, 2.0), Pos::<Meters>::new(6.0, 5.0));
-    for (moment, with) in [("just offered", giver), ("ready to hand in", taker)] {
-        let scratch = tempfile::tempdir().expect("scratch");
-        let resident = |npc: &str, at: Pos<Meters>| json!({ "type": "life", "who": [{ "what": path("npc", npc) }], "at": { "x": at.x, "y": at.y } });
-        let talks = |quest: Value| {
-            json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "quest" },
-                "quest": quest,
-            })
-        };
-        let letter = path("quest", "letter");
-        let game = Game::new()
-            .area(
-                support::AREA,
-                &Map::open(8, 8),
-                json!([resident("giver", giver), resident("taker", taker)]),
-            )
-            .hero(support::AREA, 1.0, 1.0)
-            .script(
-                "giver_talk",
-                "npc",
-                talks(json!({ "type": "offer_quest", "quest": letter })),
-            )
-            .script(
-                "taker_talk",
-                "npc",
-                talks(json!({ "type": "turn_in", "quest": letter })),
-            )
-            .npc(
-                "giver",
-                40.0,
-                json!([{ "type": "script", "script": path("script", "giver_talk") }]),
-            )
-            .npc(
-                "taker",
-                40.0,
-                json!([{ "type": "script", "script": path("script", "taker_talk") }]),
-            )
-            .quest(
-                "letter",
-                json!({
-                    "title": "A Letter",
-                    "category": "Errands",
-                    "blurb": "A letter",
-                    "modules": [
-                        { "type": "task", "task": "read", "label": "Read the letter" },
-                        { "type": "hand_over", "text": "I read it." },
-                    ],
-                }),
-            )
-            .row(
-                "test_character",
-                "tester",
-                json!({
-                    "name": "Tester",
-                    "class": path("class", "hero"),
-                }),
-            )
-            .engine_rows()
-            .whole();
-        let mut editor = support::open(game, &scratch);
-        let tester = path("test_character", "tester");
-        let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
-        let mut draw = |editor: &mut Editor, events: Vec<egui::Event>| {
-            frames.run(events, |ui| character::show(editor, ui, &tester))
-        };
-
-        let quests = draw(&mut editor, Vec::new()).at("Quests");
-        for events in click(quests) {
-            draw(&mut editor, events);
-        }
-        let set_up = draw(&mut editor, Vec::new()).at("Set up for…");
-        for events in click(set_up) {
-            draw(&mut editor, events);
-        }
-        let picked = draw(&mut editor, Vec::new()).at(moment);
-        for events in click(picked) {
-            draw(&mut editor, events);
-        }
-        draw(&mut editor, Vec::new());
-        support::files(&mut editor);
-
-        let character = editor
-            .read::<TestCharacterDef>(&tester)
-            .expect("a project")
-            .expect("the test character reads");
-        let Some(start) = character.start else {
-            panic!("{moment}: the character starts at a place");
-        };
-        let apart = start.at.distance(with);
-        let spacing = support::spacing(&editor);
-        assert!(
-            apart >= spacing && apart <= Meters(spacing.0 * 3.0),
-            "{moment}: starts at {:?}, beside {with:?}",
-            start.at
-        );
-    }
-}
-
-#[test]
-fn a_spreadsheet_names_each_row_by_its_file_and_a_cell_is_edited_from_the_keyboard_alone() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = with_rogue(support::game()).row("test_character", "juno", juno());
-    let mut editor = support::open(game, &scratch);
-    let juno = path("test_character", "juno");
-    let mut frames = Frames::new(egui::vec2(1200.0, 900.0));
-    let mut press = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| spreadsheet::show(editor, ui, "test_character"))
-    };
-    let enter = || key(egui::Key::Enter, egui::Modifiers::NONE);
-    let typed = |text: &str| vec![egui::Event::Text(text.to_owned())];
-    let drawn = press(&mut editor, Vec::new());
-    assert!(
-        drawn.rect("juno").is_some(),
-        "each row is named by its file: {drawn:?}"
-    );
-
-    let tab = || key(egui::Key::Tab, egui::Modifiers::NONE);
-    editor
-        .views
-        .spreadsheet
-        .view_or_default("test_character")
-        .selected = Some((juno.clone(), "name".to_owned()));
-    for events in [
-        enter(),
-        key(egui::Key::A, egui::Modifiers::COMMAND),
-        vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
-        typed("Tess"),
-        enter(),
-        tab(),
-        typed("rog"),
-        key(egui::Key::Escape, egui::Modifiers::NONE),
-        enter(),
-        typed("rogue"),
-        enter(),
-        tab(),
-        key(egui::Key::A, egui::Modifiers::COMMAND),
-        vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
-        typed("12"),
-        tab(),
-    ] {
-        press(&mut editor, events);
-        press(&mut editor, Vec::new());
-    }
-
-    let drawn = press(&mut editor, Vec::new());
-    assert!(
-        drawn.rect("Tess").is_some() && drawn.rect("juno").is_some(),
-        "{drawn:?}"
-    );
-    let character = editor
-        .read::<TestCharacterDef>(&juno)
-        .expect("a project")
-        .expect("the test character reads");
-    let reader = editor.reader().expect("a project");
-    assert_eq!(character.name, "Tess");
-    assert_eq!(
-        character.class.and_then(|class| reader.path_of(class)),
-        Some(path("class", "rogue").as_str())
-    );
-    assert_eq!(character.xp, 12);
-}
-
-/// A test character of the hero's class, with a hero's body.
+/// A test character of the hero's class, in the hero's model.
 fn juno() -> Value {
     json!({
         "name": "Juno",
         "class": path("class", "hero"),
     })
-}
-
-/// A second class beside the hero's, starting with a hero's body.
-fn with_rogue(game: testkit::Game) -> testkit::Game {
-    game.row(
-        "class",
-        "rogue",
-        json!({
-            "name": "Rogue",
-            "icon": "icons/hero.png",
-            "look": { "body": path("body", "hero") },
-            "xp": [0],
-            "skill_points": [1],
-        }),
-    )
 }
 
 #[test]
@@ -302,96 +84,6 @@ fn a_sounds_volume_slides_only_as_far_as_the_editor_lets_it_in_one_undo_step() {
 }
 
 #[test]
-fn pasting_into_the_spreadsheet_writes_each_cell_its_column_reads_and_skips_the_rest() {
-    let text = "12\nplenty".to_owned();
-    let shortcut = egui::Event::Key {
-        key: egui::Key::V,
-        physical_key: None,
-        pressed: true,
-        repeat: false,
-        modifiers: egui::Modifiers::COMMAND,
-    };
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = ["bribed", "taunted", "fled", "warned"]
-        .into_iter()
-        .fold(support::game(), |game, name| {
-            game.row("test_character", name, juno())
-        });
-    let mut editor = support::open(game, &scratch);
-    let mut frames = Frames::new(egui::vec2(1200.0, 900.0));
-    frames.run(Vec::new(), |ui| {
-        spreadsheet::show(&mut editor, ui, "test_character")
-    });
-    let xp = |editor: &mut Editor, character: &str| {
-        editor
-            .read::<TestCharacterDef>(character)
-            .expect("a project")
-            .expect("the test character reads")
-            .xp
-    };
-    for (paste, pasted, below) in [
-        (vec![egui::Event::Paste(text.clone())], "bribed", "fled"),
-        (
-            vec![shortcut, egui::Event::Text(text.clone())],
-            "taunted",
-            "warned",
-        ),
-    ] {
-        let (pasted, below) = (
-            path("test_character", pasted),
-            path("test_character", below),
-        );
-        editor
-            .views
-            .spreadsheet
-            .view_or_default("test_character")
-            .selected = Some((pasted.clone(), "xp".to_owned()));
-
-        frames.run(paste, |ui| {
-            spreadsheet::show(&mut editor, ui, "test_character")
-        });
-
-        assert_eq!(xp(&mut editor, &pasted), 12);
-        assert_eq!(xp(&mut editor, &below), 0);
-    }
-}
-
-#[test]
-fn a_cells_picker_makes_a_new_file_beside_the_row_and_names_it_in_the_cell() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().row("test_character", "juno", juno());
-    let mut editor = support::open(game, &scratch);
-    let juno = path("test_character", "juno");
-    let mut frames = Frames::new(egui::vec2(1400.0, 900.0));
-    let mut sheet = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| spreadsheet::show(editor, ui, "test_character"))
-    };
-    sheet(&mut editor, Vec::new());
-    editor
-        .views
-        .spreadsheet
-        .view_or_default("test_character")
-        .selected = Some((juno.clone(), "class".to_owned()));
-    sheet(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
-    sheet(&mut editor, Vec::new());
-    let drawn = sheet(&mut editor, Vec::new());
-    let new = drawn.at("New class…");
-    for events in click(new) {
-        sheet(&mut editor, events);
-    }
-
-    let character = editor
-        .read::<TestCharacterDef>(&juno)
-        .expect("a project")
-        .expect("the test character reads");
-    let reader = editor.reader().expect("a project");
-    assert_eq!(
-        character.class.and_then(|class| reader.path_of(class)),
-        Some(path("class", "class").as_str())
-    );
-}
-
-#[test]
 fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_none_is_there() {
     let skill_script = || json!({ "used": { "type": "on", "event": "used" } });
     let asking_a_value = json!({
@@ -437,6 +129,7 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
         for events in click(add) {
             form.run(&mut editor, events);
         }
+        form.run(&mut editor, vec![egui::Event::Text("script".to_owned())]);
         let script = form.run(&mut editor, Vec::new()).choice("Script");
         for events in click(script) {
             form.run(&mut editor, events);
@@ -992,131 +685,4 @@ impl RowFrames {
         }
         self.run(editor, Vec::new())
     }
-}
-
-#[test]
-fn a_skill_requirement_added_to_a_tree_node_starts_at_a_node_it_may_require() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let passive = |name: &str| json!({ "name": name, "icon": "icons/cap.png", "points": [1] });
-    let game = support::game()
-        .file("icons/cap.png", testkit::png(16, 16))
-        .row("skill", "guard", passive("Guard"))
-        .row("skill", "brace", passive("Brace"))
-        .row(
-            "class",
-            "hero",
-            json!({
-                "name": "Hero",
-                "icon": "icons/hero.png",
-                "look": { "body": path("body", "hero") },
-                "xp": [0],
-                "skill_points": [1],
-                "tree": [
-                    { "key": "guard", "skill": path("skill", "guard"), "at": [0.0, -0.428571] },
-                    { "key": "brace", "skill": path("skill", "brace"), "at": [0.0, 0.285714] },
-                ],
-            }),
-        );
-    let mut editor = support::open(game, &scratch);
-    let class = path("class", "hero");
-    let selection = RowSelection::parts("class", &class, vec![format!("{TREE_PART}brace")]);
-    let mut frames = Frames::new(egui::vec2(1600.0, 1000.0));
-    let mut inspect = |editor: &mut Editor, events: Vec<egui::Event>| {
-        frames.run(events, |ui| class_inspect::show(editor, ui, &selection))
-    };
-    inspect(&mut editor, Vec::new());
-    let add = inspect(&mut editor, Vec::new()).at("+ add requirement");
-    for events in click(add) {
-        inspect(&mut editor, events);
-    }
-    let skill = inspect(&mut editor, Vec::new()).at("Skill");
-    for events in click(skill) {
-        inspect(&mut editor, events);
-    }
-    support::files(&mut editor);
-
-    let refused = editor
-        .project
-        .as_mut()
-        .and_then(|project| project.take_refused());
-    assert!(
-        refused.is_none(),
-        "{:?}",
-        refused.map(|taken| taken.refusal.sentence())
-    );
-    let hero = editor
-        .read::<ClassDef>(&class)
-        .expect("a project")
-        .expect("the class reads");
-    let reader = editor.reader().expect("a project");
-    let brace = hero.tree.node("brace").expect("the node");
-    let first: Vec<Option<&str>> = brace
-        .after
-        .iter()
-        .map(|first| reader.path_of(first.skill))
-        .collect();
-    assert_eq!(first, [Some(path("skill", "guard").as_str())]);
-}
-
-#[test]
-fn a_sheet_shows_each_row_as_its_file_holds_it_after_any_edit() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().row("test_character", "bribed", juno()).row(
-        "test_character",
-        "fled",
-        juno(),
-    );
-    let mut editor = support::open(game, &scratch);
-    let shown = |editor: &mut Editor| -> Vec<(String, Option<String>)> {
-        let (rows, columns, _, _) = spreadsheet::shown_rows(editor, "test_character");
-        let xp = columns
-            .iter()
-            .find(|column| column.title == "xp")
-            .expect("a column of the experience");
-        rows.iter()
-            .map(|row| (row.key.clone(), xp.text(row)))
-            .collect()
-    };
-    let before = shown(&mut editor);
-    let [bribed, fled, warned] =
-        ["bribed", "fled", "warned"].map(|name| path("test_character", name));
-    let row = |rows: &[(String, Option<String>)], key: &str| {
-        rows.iter()
-            .find(|(row, _)| row == key)
-            .cloned()
-            .expect("a row")
-    };
-
-    let edit = ContentEdit::new("Give it experience");
-    assert!(
-        editor.change(edit, &fled, |character: &mut TestCharacterDef| {
-            character.xp = 12;
-            Ok(())
-        })
-    );
-    let after = shown(&mut editor);
-    assert_ne!(row(&after, &fled), row(&before, &fled), "the edited row");
-    assert_eq!(
-        row(&after, &bribed),
-        row(&before, &bribed),
-        "a row left alone"
-    );
-
-    let mut edit = ContentEdit::new("Add a test character");
-    edit.write(
-        fields_file(&warned),
-        Arc::from(serde_json::to_vec_pretty(&juno()).expect("json")),
-    );
-    assert!(editor.apply(edit));
-    let added = shown(&mut editor);
-    assert!(added.iter().any(|(key, _)| *key == warned));
-    assert_eq!(
-        row(&added, &fled),
-        row(&after, &fled),
-        "a row kept as edited"
-    );
-
-    editor.undo();
-    editor.undo();
-    assert_eq!(shown(&mut editor), before, "both edits undone");
 }

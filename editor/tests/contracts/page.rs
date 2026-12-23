@@ -1,10 +1,13 @@
-//! The page of a thing, or of several marked together, drawn frame after frame and worked by what it
-//! shows of its fields.
+//! The page of a thing, or of several marked together, and the table of a kind, drawn frame after
+//! frame and worked by what they show.
 
 use editor::app::Editor;
 use editor::row_form;
-use editor::shown::{self, ShownField, ShownPicker, ShownSeveral, ShownThing};
-use engine::core::content::fields_file;
+use editor::shown::{
+    self, ShownField, ShownPicker, ShownSeveral, ShownSkillTree, ShownTable, ShownThing,
+};
+use editor::views::spreadsheet;
+use engine::core::content::{SETTINGS_FILE, fields_file};
 use serde_json::Value;
 use testkit::path;
 use ui::egui::{self, Key, Modifiers};
@@ -15,9 +18,11 @@ pub struct Page {
     frames: Frames,
     table: &'static str,
     keys: Vec<String>,
+    show: fn(&mut Editor, &mut egui::Ui, &str, &[String]),
     pub thing: ShownThing,
     pub several: Option<ShownSeveral>,
     pub picker: Option<ShownPicker>,
+    pub tree: Option<ShownSkillTree>,
     /// What the page says its thing still needs.
     pub needs: Option<String>,
     pub drawn: Drawn,
@@ -39,13 +44,41 @@ impl Page {
         keys: Vec<String>,
         size: egui::Vec2,
     ) -> Page {
+        Page::shown_by(
+            editor,
+            (table, keys),
+            size,
+            |editor, ui, table, keys| match keys {
+                [one] => row_form::show_row(editor, ui, table, one),
+                several => row_form::show_rows_tab(editor, ui, table, several),
+            },
+        )
+    }
+
+    /// The page of the game's settings.
+    pub fn of_settings(editor: &mut Editor) -> Page {
+        let of = ("", vec![SETTINGS_FILE.to_owned()]);
+        let tall = egui::vec2(1000.0, 12000.0);
+        Page::shown_by(editor, of, tall, |editor, ui, _, _| {
+            row_form::settings::show_game(editor, ui);
+        })
+    }
+
+    fn shown_by(
+        editor: &mut Editor,
+        (table, keys): (&'static str, Vec<String>),
+        size: egui::Vec2,
+        show: fn(&mut Editor, &mut egui::Ui, &str, &[String]),
+    ) -> Page {
         let mut page = Page {
             frames: Frames::new(size),
             table,
             keys,
+            show,
             thing: ShownThing::default(),
             several: None,
             picker: None,
+            tree: None,
             needs: None,
             drawn: Drawn::default(),
         };
@@ -66,15 +99,13 @@ impl Page {
         let mut pass = shown::ShownPass::default();
         self.drawn = self.frames.run(events, |ui| {
             shown::begin(ui.ctx(), true, Vec::new());
-            match self.keys.as_slice() {
-                [one] => row_form::show_row(editor, ui, self.table, one),
-                several => row_form::show_rows_tab(editor, ui, self.table, several),
-            }
+            (self.show)(editor, ui, self.table, &self.keys);
             pass = shown::pass(ui.ctx());
         });
         self.thing = pass.thing.unwrap_or_default();
         self.several = pass.several;
         self.picker = pass.picker;
+        self.tree = pass.skill_tree;
         self.needs = pass.needs;
     }
 
@@ -117,6 +148,35 @@ impl Page {
         field.unwrap_or_else(|| panic!("{pointer} shows: {:?}", self.drawn))
     }
 
+    /// Presses what adds a row to the list at `pointer`.
+    pub fn add_to(&mut self, editor: &mut Editor, pointer: &str) {
+        let list = self.thing.lists.iter().find(|list| list.pointer == pointer);
+        let add = list.and_then(|list| list.add);
+        let add = add.unwrap_or_else(|| panic!("{pointer} takes rows: {:?}", self.drawn));
+        self.click(editor, add.center());
+    }
+
+    /// Adds to the thing what is called `name` among what it can be given.
+    pub fn add(&mut self, editor: &mut Editor, name: &str) {
+        self.click_on(editor, "Add");
+        self.type_text(editor, name);
+        self.press(editor, Key::Enter, Modifiers::NONE);
+    }
+
+    /// Takes what the open list calls `name`.
+    pub fn pick(&mut self, editor: &mut Editor, name: &str) {
+        self.type_text(editor, name);
+        self.press(editor, Key::Enter, Modifiers::NONE);
+    }
+
+    /// Drags from `from` to `to` with `held` down.
+    pub fn drag(&mut self, editor: &mut Editor, from: egui::Pos2, to: egui::Pos2, held: Modifiers) {
+        for events in drag((from, to), held) {
+            self.run(editor, events);
+        }
+        self.settle(editor);
+    }
+
     /// Presses the mark beside the field: what takes it off, or brings back what lies under.
     pub fn mark(&mut self, editor: &mut Editor, pointer: &str) {
         let mark = self.field(pointer).mark.expect("a mark beside it");
@@ -153,7 +213,8 @@ impl Page {
         self.type_at(editor, at, text);
     }
 
-    fn type_at(&mut self, editor: &mut Editor, at: egui::Pos2, text: &str) {
+    /// Types `text` over what the box at `at` holds.
+    pub fn type_at(&mut self, editor: &mut Editor, at: egui::Pos2, text: &str) {
         self.click(editor, at);
         self.press(editor, Key::A, Modifiers::COMMAND);
         self.run(editor, vec![egui::Event::Text(text.to_owned())]);
@@ -165,9 +226,127 @@ impl Page {
     }
 }
 
+/// The table of a kind.
+pub struct Sheet {
+    frames: Frames,
+    table: &'static str,
+    pub shown: ShownTable,
+    pub drawn: Drawn,
+}
+
+impl Sheet {
+    pub fn of(editor: &mut Editor, table: &'static str) -> Sheet {
+        let mut sheet = Sheet {
+            frames: Frames::new(egui::vec2(1800.0, 900.0)),
+            table,
+            shown: ShownTable::default(),
+            drawn: Drawn::default(),
+        };
+        sheet.settle(editor);
+        sheet
+    }
+
+    pub fn run(&mut self, editor: &mut Editor, events: Vec<egui::Event>) {
+        let mut pass = shown::ShownPass::default();
+        self.drawn = self.frames.run(events, |ui| {
+            shown::begin(ui.ctx(), true, Vec::new());
+            spreadsheet::show(editor, ui, self.table);
+            pass = shown::pass(ui.ctx());
+        });
+        self.shown = pass.table.unwrap_or_default();
+    }
+
+    fn settle(&mut self, editor: &mut Editor) {
+        for _ in 0..3 {
+            self.run(editor, Vec::new());
+        }
+        support::files(editor);
+        self.run(editor, Vec::new());
+    }
+
+    /// What the cell of the row at `row` in the column headed `column` says, and where it is.
+    pub fn cell(&self, row: &str, column: &str) -> (&str, egui::Rect) {
+        let headed = |(_, title, _): &&(String, String, egui::Rect)| title == column;
+        let (id, ..) = self
+            .shown
+            .columns
+            .iter()
+            .find(headed)
+            .unwrap_or_else(|| panic!("a column {column} among {:?}", self.shown.columns));
+        let cell = self
+            .shown
+            .cells
+            .iter()
+            .find(|cell| cell.row == row && cell.column == *id);
+        let cell = cell.unwrap_or_else(|| panic!("a row {row}: {:?}", self.drawn));
+        (&cell.text, cell.rect)
+    }
+
+    pub fn click(&mut self, editor: &mut Editor, at: egui::Pos2) {
+        for events in click(at) {
+            self.run(editor, events);
+        }
+        self.settle(editor);
+    }
+
+    pub fn drag(&mut self, editor: &mut Editor, from: egui::Pos2, to: egui::Pos2, held: Modifiers) {
+        for events in drag((from, to), held) {
+            self.run(editor, events);
+        }
+        self.settle(editor);
+    }
+
+    /// The path of the row called `name` and where its name stands.
+    pub fn named(&self, name: &str) -> (String, egui::Rect) {
+        let mut names = self.shown.names.iter();
+        let row = names.find(|(_, called, _)| called == name);
+        let (path, _, rect) = row.unwrap_or_else(|| panic!("a row {name}"));
+        (path.clone(), *rect)
+    }
+
+    pub fn mark(&mut self, editor: &mut Editor, row: &str, column: &str) {
+        let (_, rect) = self.cell(row, column);
+        self.click(editor, rect.center());
+    }
+
+    pub fn press(&mut self, editor: &mut Editor, pressed: Key, held: Modifiers) {
+        self.run(editor, key(pressed, held));
+        self.run(editor, vec![egui::Event::ModifiersChanged(Modifiers::NONE)]);
+        self.settle(editor);
+    }
+
+    pub fn send(&mut self, editor: &mut Editor, event: egui::Event) {
+        self.run(editor, vec![event]);
+        self.settle(editor);
+    }
+
+    /// Types `text` over the marked cells and presses `then`.
+    pub fn type_over(&mut self, editor: &mut Editor, text: &str, then: Key) {
+        self.send(editor, egui::Event::Text(text.to_owned()));
+        self.press(editor, then, Modifiers::NONE);
+    }
+}
+
 /// The file the fields of the thing at `path` stand in.
 pub fn file_of(editor: &mut Editor, path: &str) -> Value {
     support::files(editor)
         .json_owned(&fields_file(path))
         .expect("its file")
+}
+
+fn drag((from, to): (egui::Pos2, egui::Pos2), held: Modifiers) -> [Vec<egui::Event>; 6] {
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: held,
+    };
+    [
+        vec![egui::Event::PointerMoved(from)],
+        vec![egui::Event::ModifiersChanged(held), button(from, true)],
+        vec![egui::Event::PointerMoved(from.lerp(to, 0.5))],
+        vec![egui::Event::PointerMoved(to)],
+        vec![button(to, false)],
+        vec![egui::Event::ModifiersChanged(Modifiers::NONE)],
+    ]
 }

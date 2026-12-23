@@ -8,21 +8,10 @@ mod source;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
-use engine::core::card::CardStyleRow;
 use engine::core::content::{
     AssetKind, ContentFile, STARTER_DIR, default_file, parent_of, table_of,
 };
-use engine::systems::actor::{LookRow, StanceRow};
-use engine::systems::combat::damage_type::DamageTypeDef;
-use engine::systems::emote::EmoteRow;
-use engine::systems::equipment::category::EquipmentCategoryDef;
-use engine::systems::item::rarity::ItemRarityDef;
-use engine::systems::item::sounds::ItemSoundsDef;
-use engine::systems::memory::MemoryDef;
 use engine::systems::messages::Messages;
-use engine::systems::resource::work::WorkDef;
-use engine::systems::skill::SkillTypeDef;
-use engine::systems::status::StatusTypeDef;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use ui::glyph::{Mark, phosphor};
@@ -39,7 +28,9 @@ use crate::rules;
 use crate::tabs::{EditorPage, page_in_front};
 use crate::tree::{TreeRow, TreeSource, TreeState};
 
-pub(crate) use panel::{close_over_page, narrow, new_in_open_list, rail, show, told, tree_id};
+pub(crate) use panel::{
+    close_over_page, narrow, new_by_key, new_in_open_list, rail, show, told, tree_id,
+};
 pub use panel::{is_shown, press_section};
 use source::{ListRows, Listing};
 pub(crate) use source::{group_name, new_name};
@@ -120,6 +111,8 @@ pub enum ListedThings {
     Notes,
     /// The pages about the game as a whole.
     Pages,
+    /// The tables of the game's rules.
+    Rules,
     /// What every thing of a kind starts from, a file for each kind that has one.
     Defaults,
 }
@@ -181,6 +174,7 @@ pub const LISTS: &[EditorList] = {
         list(LookAndSound, "Sound files", "sound file", Media(AssetKind::Audio), "A sound file is a recording sounds are made from."),
 
         list(Game, "Pages", "page", Pages, "Here are the pages about the game as a whole."),
+        list(Game, "Rules", "table", Rules, "Here are the small tables the game is ruled by."),
         list(Game, "Defaults", "default", Defaults, "A default is what every thing of a kind starts from."),
         list(Game, "Test characters", "test character", Kind("test_character"), "A test character is who you play as to try the game."),
         list(Game, "Notes and other files", "note", Notes, "A note is written for whoever makes the game."),
@@ -188,35 +182,21 @@ pub const LISTS: &[EditorList] = {
 };
 
 /// The pages about the game as a whole, each by its row in their list.
-const PAGES: [(&str, &str); 5] = [
+const PAGES: [(&str, &str); 4] = [
     ("settings", "Settings"),
-    ("rules", "Rules"),
     ("interface", "Interface"),
     ("controls", "Controls"),
     ("text", "Text"),
 ];
 
-const PAGE_KINDS: &[&str] = &[
-    Messages::TABLE,
-    CardStyleRow::TABLE,
-    ItemRarityDef::TABLE,
-    EquipmentCategoryDef::TABLE,
-    ItemSoundsDef::TABLE,
-    WorkDef::TABLE,
-    DamageTypeDef::TABLE,
-    SkillTypeDef::TABLE,
-    StatusTypeDef::TABLE,
-    MemoryDef::TABLE,
-    StanceRow::TABLE,
-    EmoteRow::TABLE,
-    LookRow::TABLE,
-];
+const PAGE_KINDS: &[&str] = &[Messages::TABLE];
 
 impl EditorList {
     pub fn kinds(&self) -> &[&'static str] {
         match &self.holds {
             ListedThings::Kind(table) => std::slice::from_ref(table),
             ListedThings::Pages => PAGE_KINDS,
+            ListedThings::Rules => &rules::TABLES,
             ListedThings::Media(_) | ListedThings::Notes | ListedThings::Defaults => &[],
         }
     }
@@ -230,6 +210,7 @@ impl EditorList {
             ListedThings::Media(AssetKind::Model) => "model_file",
             ListedThings::Notes => "note",
             ListedThings::Pages => "page",
+            ListedThings::Rules => "rule",
             ListedThings::Defaults => "default",
         }
     }
@@ -240,13 +221,17 @@ impl EditorList {
             ListedThings::Media(kind) => icons::of_media_kind(kind),
             ListedThings::Notes => icons::NOTE,
             ListedThings::Pages => Mark::Settings.into(),
+            ListedThings::Rules => icons::TABLE,
             ListedThings::Defaults => Mark::File.into(),
         }
     }
 
     /// Whether what it holds is neither added to nor taken from, moved or renamed.
     pub(crate) fn is_fixed(&self) -> bool {
-        matches!(self.holds, ListedThings::Pages | ListedThings::Defaults)
+        matches!(
+            self.holds,
+            ListedThings::Pages | ListedThings::Rules | ListedThings::Defaults
+        )
     }
 
     /// Whether *New* makes one.
@@ -265,7 +250,7 @@ impl EditorList {
                     || index.other.contains(path)
                     || index.unknown.contains(path)
             }
-            ListedThings::Pages => false,
+            ListedThings::Pages | ListedThings::Rules => false,
             ListedThings::Defaults => defaults(index).any(|default| default == path),
         }
     }
@@ -286,6 +271,7 @@ impl EditorList {
                 .chain(&index.unknown)
                 .cloned()
                 .collect(),
+            ListedThings::Rules => rules::TABLES.map(str::to_owned).to_vec(),
             ListedThings::Pages => PAGES.iter().map(|(id, _)| (*id).to_owned()).collect(),
             ListedThings::Defaults => defaults(index).collect(),
         }
@@ -299,6 +285,7 @@ impl EditorList {
                 .count(),
             ListedThings::Notes => index.notes.len() + index.other.len() + index.unknown.len(),
             ListedThings::Pages => PAGES.len(),
+            ListedThings::Rules => rules::TABLES.len(),
             ListedThings::Defaults => defaults(index).count(),
         }
     }
@@ -605,12 +592,16 @@ pub(crate) fn folder_of_list(editor: &Editor, list: &EditorList) -> String {
 }
 
 fn page_of(project: &Project, list: &EditorList, id: &str) -> Option<EditorPage> {
+    if list.holds == ListedThings::Rules {
+        return Some(EditorPage::Spreadsheet {
+            table: id.to_owned(),
+        });
+    }
     if list.holds != ListedThings::Pages {
         return EditorPage::of_file(&project.files, id);
     }
     match id {
         "settings" => Some(EditorPage::Game),
-        "rules" => Some(EditorPage::Rules),
         "interface" => Some(EditorPage::Interface),
         "controls" => Some(EditorPage::Controls),
         "text" => {

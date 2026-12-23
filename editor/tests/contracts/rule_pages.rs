@@ -1,0 +1,520 @@
+//! The pages of what the rules of a game are made of: items, skills, statuses, classes, shops, recipe
+//! books, test characters and the settings.
+
+use editor::app::Editor;
+use engine::core::content::SETTINGS_FILE;
+use engine::core::math::Pos;
+use engine::core::units::{MeterPos, Meters};
+use engine::systems::player::test_character::TestCharacterDef;
+use serde_json::{Value, json};
+use testkit::{Game, Map, path};
+use ui::egui::{self, Key, Modifiers};
+use ui::field::FieldState;
+
+use crate::page::{Page, file_of};
+use crate::support;
+
+fn skill(name: &str) -> Value {
+    json!({ "name": name, "icon": "icons/hero.png", "points": [1] })
+}
+
+#[test]
+fn a_category_picked_for_an_item_changes_nothing_else_and_leads_to_what_it_brings() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .stance("guard", "main_hand")
+        .equipment("blade", json!({ "stance": path("stances", "guard") }))
+        .item("ore", json!({ "category": "material", "stack": 20 }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "item", "ore");
+    let before = page.file(&mut editor);
+    let places = |page: &Page| -> Vec<String> {
+        let fields = page.thing.fields.iter().map(|field| field.pointer.clone());
+        fields.take(4).collect()
+    };
+    let stood = places(&page);
+
+    let at = page.field("/category").rect;
+    page.click(&mut editor, at.left_center() + egui::vec2(180.0, 0.0));
+    page.pick(&mut editor, "gear");
+
+    let mut after = page.file(&mut editor);
+    after["category"] = before["category"].clone();
+    assert_eq!(after, before);
+    assert_eq!(places(&page), stood, "no field moves");
+    assert!(
+        page.drawn.any(|text| text.starts_with("Held in a hand")),
+        "{:?}",
+        page.drawn
+    );
+}
+
+#[test]
+fn a_skills_numbers_are_a_table_of_its_ranks_and_a_rank_goes_from_all_of_them() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut slash = skill("Slash");
+    slash["points"] = json!([1, 1, 2]);
+    slash["power"] = json!([10.0, 12.0, 14.0]);
+    slash["mana"] = json!([5.0, 5.0, 6.0]);
+    slash["scripts"] = json!([{ "script": path("script", "slash") }]);
+    let used = json!({ "used": { "type": "on", "event": "used" } });
+    let game = support::game()
+        .script("slash", "skill", used)
+        .row("skill", "slash", slash);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "skill", "slash");
+
+    page.type_over(&mut editor, "12", "13");
+    assert_eq!(page.file(&mut editor)["power"], json!([10.0, 13.0, 14.0]));
+
+    page.click_on(&mut editor, "Rank");
+    let file = page.file(&mut editor);
+    assert_eq!(file["power"], json!([10.0, 13.0, 14.0, 14.0]));
+    assert_eq!(file["points"], json!([1, 1, 2, 2]));
+
+    page.type_over(&mut editor, "10", "11");
+    assert_eq!(page.file(&mut editor)["power"][0], 11.0);
+    editor.undo();
+    editor.undo();
+    editor.undo();
+    assert_eq!(
+        page.file(&mut editor)["power"],
+        json!([10.0, 12.0, 14.0]),
+        "each is one step"
+    );
+}
+
+#[test]
+fn a_number_added_to_a_skill_begins_as_one_it_can_hold_and_is_refused_for_one_reason() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut slash = skill("Slash");
+    slash["scripts"] = json!([{ "script": path("script", "slash") }]);
+    slash["target"] = json!("enemy");
+    let used = json!({ "used": { "type": "on", "event": "used" } });
+    let game = support::game()
+        .plays("hero", json!({ "wind_up": "attack" }))
+        .script("slash", "skill", used)
+        .row("skill", "slash", slash);
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "skill", "slash");
+
+    for (added, number) in [
+        ("Duration", "/duration"),
+        ("Area", "/area/circle/radius"),
+        ("Most targets", "/max_targets"),
+        ("Cast time", "/cast_time/seconds"),
+    ] {
+        page.settle(&mut editor);
+        page.add(&mut editor, added);
+        support::settled(&mut editor);
+        let file = page.file(&mut editor);
+        let held = file.pointer(number).and_then(Value::as_f64);
+        assert!(held.is_some_and(|held| held > 0.0), "{added}: {file}");
+    }
+    page.settle(&mut editor);
+    page.type_in(&mut editor, "/max_targets", "3");
+    let reasons = [("3", "-5"), ("-5", "0")].map(|(stood, typed)| {
+        page.type_over(&mut editor, stood, typed);
+        let refused = page.field("/max_targets").refused.clone();
+        refused.unwrap_or_else(|| panic!("{typed} is refused"))
+    });
+    assert_eq!(reasons, ["must be 1 or more", "must be 1 or more"]);
+
+    page.mark(&mut editor, "/area");
+    let file = page.file(&mut editor);
+    assert!(file.get("max_targets").is_none(), "{file}");
+}
+
+/// A class whose tree teaches two skills beside one another.
+fn taught() -> Game {
+    support::game()
+        .row("skill", "guard", skill("Guard"))
+        .row("skill", "brace", skill("Brace"))
+        .row("skill", "lunge", skill("Lunge"))
+        .row(
+            "class",
+            "hero",
+            json!({
+                "name": "Hero",
+                "icon": "icons/hero.png",
+                "look": { "body": path("body", "hero") },
+                "xp": [0],
+                "skill_points": [1],
+                "tree": [
+                    { "key": "guard", "skill": path("skill", "guard"), "at": [0, 0] },
+                    { "key": "brace", "skill": path("skill", "brace"), "at": [2, 0] },
+                ],
+            }),
+        )
+}
+
+#[test]
+fn a_skill_of_a_tree_is_dragged_to_a_cell_or_onto_the_one_after_it_and_goes_with_what_needs_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(taught(), &scratch);
+    let mut page = Page::of(&mut editor, "class", "hero");
+    let node = |page: &Page, name: &str| {
+        let tree = page.tree.as_ref().expect("a tree");
+        let node = tree.nodes.iter().find(|node| node.name == name);
+        let rect = node.and_then(|node| node.rect);
+        rect.unwrap_or_else(|| panic!("{name} is in sight in the tree"))
+            .center()
+    };
+    let cell = |page: &Page, across: f32, down: f32| {
+        let [first, next] = page.tree.as_ref().expect("a tree").cells;
+        first + (next - first) * egui::vec2(across, down)
+    };
+
+    for (held, to, at) in [
+        (Modifiers::NONE, [3.0, 1.0], json!([3, 1])),
+        (Modifiers::ALT, [2.5, 1.0], json!([2.5, 1])),
+    ] {
+        let (from, to) = (node(&page, "Brace"), cell(&page, to[0], to[1]));
+        page.drag(&mut editor, from, to, held);
+        let moved = page.file(&mut editor)["tree"][1]["at"].clone();
+        let same = |axis: usize| moved[axis].as_f64() == at[axis].as_f64();
+        assert!(same(0) && same(1), "{moved} is {at}");
+    }
+
+    let (from, onto) = (node(&page, "Guard"), node(&page, "Brace"));
+    page.drag(&mut editor, from, onto, Modifiers::NONE);
+    let after = page.file(&mut editor)["tree"][1]["after"].clone();
+    assert_eq!(after[0]["skill"], path("skill", "guard"), "{after}");
+
+    let guard = node(&page, "Guard");
+    page.click(&mut editor, guard);
+    page.press(&mut editor, Key::Delete, Modifiers::NONE);
+    let tree = page.file(&mut editor)["tree"].clone();
+    assert_eq!(tree.as_array().map(Vec::len), Some(1), "{tree}");
+    assert!(tree[0].get("after").is_none(), "{tree}");
+    editor.undo();
+    let tree = page.file(&mut editor)["tree"].clone();
+    assert_eq!(
+        tree.as_array().map(Vec::len),
+        Some(2),
+        "one undo has both back"
+    );
+
+    page.settle(&mut editor);
+    page.click_on(&mut editor, "Skill");
+    page.pick(&mut editor, "Lunge");
+    let tree = page.file(&mut editor)["tree"].clone();
+    assert_eq!(tree[2]["skill"], path("skill", "lunge"), "{tree}");
+
+    let brace = node(&page, "Brace");
+    page.click(&mut editor, brace);
+    page.add_to(&mut editor, "/tree/1/after");
+    page.click_on(&mut editor, "Choose…");
+    page.pick(&mut editor, "Lunge");
+    let tree = page.file(&mut editor)["tree"].clone();
+    assert_eq!(tree[1]["after"][1]["skill"], path("skill", "lunge"));
+
+    let (from, onto) = (node(&page, "Brace"), node(&page, "Lunge"));
+    page.drag(&mut editor, from, onto, Modifiers::NONE);
+    assert_eq!(
+        page.file(&mut editor)["tree"],
+        tree,
+        "none comes after what needs it"
+    );
+}
+
+#[test]
+fn what_a_recipe_takes_and_makes_is_typed_as_it_is_said_and_no_two_recipes_are_one() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let stack = |item: &str, count: u32| json!([{ "item": path("item", item), "count": count }]);
+    let game = ["ore", "coal", "ingot"]
+        .into_iter()
+        .fold(support::game(), |game, item| game.resource(item, 100))
+        .plays("hero", json!({ "forge": "attack" }))
+        .mark("anvil")
+        .row("work", "forge", json!({ "move": "forge" }))
+        .row(
+            "recipe_book",
+            "smithing",
+            json!({
+                "mark": testkit::mark("anvil"),
+                "work": "forge",
+                "recipes": [
+                    { "makes": stack("ingot", 1), "from": stack("ore", 2), "takes": 2.5 },
+                    { "key": "cheap", "makes": stack("ore", 1), "from": stack("coal", 1), "takes": 1.0 },
+                ],
+            }),
+        );
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "recipe_book", "smithing");
+
+    page.type_over(&mut editor, "2 ore", "3 ore, 1 coal");
+    let from = page.file(&mut editor)["recipes"][0]["from"].clone();
+    assert_eq!(
+        from,
+        json!([stack("ore", 3)[0], { "item": path("item", "coal") }])
+    );
+
+    page.type_over(&mut editor, "3 ore, 1 coal", "3 gold");
+    assert_eq!(page.file(&mut editor)["recipes"][0]["from"], from);
+    assert!(
+        page.drawn.any(|text| text.contains("gold")),
+        "{:?}",
+        page.drawn
+    );
+    page.press(&mut editor, Key::Escape, Modifiers::NONE);
+
+    page.type_over(&mut editor, "1 ore", "1 ingot");
+    support::settled(&mut editor);
+}
+
+#[test]
+fn a_test_characters_level_is_its_experience_said_by_its_class() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .edit("class", "hero", |hero| {
+            hero["xp"] = json!([0, 100, 250]);
+            hero["skill_points"] = json!([1, 1, 1]);
+        })
+        .row("test_character", "juno", json!({ "name": "Juno" }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "test_character", "juno");
+    assert_eq!(page.needs, None, "a name is all it needs");
+
+    page.type_in(&mut editor, "/xp", "3");
+    assert_eq!(page.file(&mut editor)["xp"], 250);
+
+    page.type_over(&mut editor, "250", "120");
+    assert_eq!(page.file(&mut editor)["xp"], 120);
+    assert_eq!(page.field("/xp").value.as_deref(), Some("2"));
+}
+
+#[test]
+fn a_test_character_starts_where_the_game_does_until_it_has_a_start_of_its_own() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game().row("test_character", "juno", json!({ "name": "Juno" }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "test_character", "juno");
+    let settings = file_of(&mut editor, SETTINGS_FILE);
+    assert!(page.file(&mut editor).get("start").is_none());
+
+    page.add(&mut editor, "Start");
+    let start = page.file(&mut editor)["start"].clone();
+    assert_eq!(start, settings["start"]);
+}
+
+#[test]
+fn a_test_character_set_up_for_a_quest_moment_has_it_and_starts_beside_whom_it_is_with() {
+    let (giver, taker) = (Pos::<Meters>::new(2.0, 2.0), Pos::<Meters>::new(6.0, 5.0));
+    let person = json!({
+        "type": "life",
+        "who": [{ "what": path("npc", "taker") }],
+        "at": { "x": taker.x, "y": taker.y },
+    });
+    let stone = json!({
+        "type": "thing",
+        "at": { "x": taker.x, "y": taker.y },
+        "use": { "title": "Stone", "reach": 2.0 },
+        "scripts": [{ "script": path("script", "stone") }],
+    });
+    for (moment, with, stands, takes) in [
+        ("just offered", giver, None, &person),
+        ("ready to hand in", taker, Some("on it"), &person),
+        ("ready to hand in", taker, Some("on it"), &stone),
+    ] {
+        let scratch = tempfile::tempdir().expect("scratch");
+        let mut editor = support::open(letter_between(giver, takes), &scratch);
+        let mut page = Page::of(&mut editor, "test_character", "tester");
+        page.add(&mut editor, "Quests");
+
+        page.click_on(&mut editor, "Set up for…");
+        let picked = page.drawn.choice(moment);
+        page.click(&mut editor, picked);
+
+        assert_eq!(
+            page.drawn.rect("Done").is_some(),
+            stands.is_some(),
+            "{moment}: {:?}",
+            page.drawn
+        );
+        let read = editor.read::<TestCharacterDef>(page.key());
+        let character = read.expect("a project").expect("the test character reads");
+        let start = character.start.expect("a place it starts at");
+        let apart = start.at.distance(with);
+        let spacing = support::spacing(&editor);
+        assert!(
+            apart >= spacing && apart <= Meters(spacing.0 * 3.0),
+            "{moment}: starts at {:?}, beside {with:?}",
+            start.at
+        );
+    }
+}
+
+/// A game in which one gives a letter and `taker`, placed in the area, takes it, and a test
+/// character.
+fn letter_between(giver: Pos<Meters>, taker: &Value) -> Game {
+    let resident = json!({
+        "type": "life",
+        "who": [{ "what": path("npc", "giver") }],
+        "at": { "x": giver.x, "y": giver.y },
+    });
+    let talks = |quest: Value| {
+        json!({
+            "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "quest" },
+            "quest": quest,
+        })
+    };
+    let runs = |script: &str| json!([{ "type": "script", "script": path("script", script) }]);
+    let letter = path("quest", "letter");
+    Game::new()
+        .area(support::AREA, &Map::open(8, 8), json!([resident, taker]))
+        .hero(support::AREA, 1.0, 1.0)
+        .script(
+            "giver_talk",
+            "npc",
+            talks(json!({ "type": "offer_quest", "quest": letter })),
+        )
+        .script(
+            "taker_talk",
+            "npc",
+            talks(json!({ "type": "turn_in", "quest": letter })),
+        )
+        .script(
+            "stone",
+            "object",
+            json!({
+                "interacted": { "type": "on", "event": "interacted", "next": "quest" },
+                "quest": { "type": "turn_in", "quest": letter },
+            }),
+        )
+        .npc("giver", 40.0, runs("giver_talk"))
+        .npc("taker", 40.0, runs("taker_talk"))
+        .quest(
+            "letter",
+            json!({
+                "title": "A Letter",
+                "category": "Errands",
+                "blurb": "A letter",
+                "modules": [
+                    { "type": "task", "task": "read", "label": "Read the letter" },
+                    { "type": "hand_over", "text": "I read it." },
+                ],
+            }),
+        )
+        .row(
+            "test_character",
+            "tester",
+            json!({ "name": "Tester", "class": path("class", "hero") }),
+        )
+        .engine_rows()
+        .whole()
+}
+
+#[test]
+fn a_test_character_holds_each_memory_as_what_it_remembers() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .memory("bribed", "never")
+        .row(
+            "memories",
+            "visits",
+            json!({ "name": "Visits", "holds": "integer" }),
+        )
+        .row("test_character", "juno", json!({ "name": "Juno" }));
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of(&mut editor, "test_character", "juno");
+    page.add(&mut editor, "Memories");
+
+    for name in ["bribed", "visits"] {
+        page.add_to(&mut editor, "/memories");
+        page.pick(&mut editor, name);
+    }
+
+    let memories = page.file(&mut editor)["memories"].clone();
+    assert_eq!(memories, json!({ "bribed": true, "visits": 1 }));
+    support::settled(&mut editor);
+}
+
+#[test]
+fn what_players_do_together_is_switched_off_and_back_as_the_starter_has_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game().edit_default("settings", |starter| {
+        starter["party"] = json!({
+            "size": 5,
+            "invite_lasts": 60.0,
+            "call_lasts": 120.0,
+            "absent_for": 300.0,
+            "range": 40.0,
+            "experience": { "split": "even", "bonus": 0.0 },
+        });
+        starter["friends"] = json!({ "most": 100, "requests": 20, "request_lasts": 600.0 });
+        starter["trade"] = json!({ "reach": 6.0, "slots": 8, "accept_waits": 3.0 });
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of_settings(&mut editor);
+    let before = page.file(&mut editor);
+    for name in ["Party", "Friends"] {
+        let key = name.to_lowercase();
+        page.click_on(&mut editor, name);
+        assert_eq!(page.file(&mut editor)[&key], Value::Null, "{name}");
+        assert!(page.file(&mut editor).get(&key).is_some(), "{name} is off");
+        page.click_on(&mut editor, name);
+        assert_eq!(page.file(&mut editor), before, "{name}");
+    }
+
+    page.click_on(&mut editor, "Mail");
+    assert_eq!(page.file(&mut editor), before, "trade needs the mail");
+    assert!(
+        page.drawn.any(|text| text.starts_with("On while Trade is")),
+        "{:?}",
+        page.drawn
+    );
+}
+
+#[test]
+fn a_time_added_to_the_day_stands_in_the_order_of_the_hours() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let time = |name: &str, from: f64| json!({ "name": name, "from": from, "color": [9, 9, 9], "icon": "icons/hero.png" });
+    let game = support::game().edit_settings(|settings| {
+        settings["daylight"] = json!({ "day_length": 1200.0, "start": 10.0, "times": [time("Day", 6.0), time("Night", 20.0)] });
+    });
+    let mut editor = support::open(game, &scratch);
+    let mut page = Page::of_settings(&mut editor);
+
+    page.click_on(&mut editor, "Time");
+    let names = |page: &Page, editor: &mut Editor| -> Vec<(String, f64)> {
+        let times = page.file(editor)["daylight"]["times"].clone();
+        let times = times.as_array().expect("times").iter();
+        times
+            .map(|time| {
+                let name = time["name"].as_str().expect("a name").to_owned();
+                (name, time["from"].as_f64().expect("an hour"))
+            })
+            .collect()
+    };
+    let day = |name: &str, from: f64| (name.to_owned(), from);
+    assert_eq!(
+        names(&page, &mut editor),
+        [day("Day", 6.0), day("Time 1", 13.0), day("Night", 20.0)]
+    );
+
+    page.type_over(&mut editor, "13", "4");
+    assert_eq!(
+        names(&page, &mut editor),
+        [day("Time 1", 4.0), day("Day", 6.0), day("Night", 20.0)]
+    );
+}
+
+#[test]
+fn a_role_added_to_the_settings_is_named_by_its_name() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game(), &scratch);
+    let mut page = Page::of_settings(&mut editor);
+
+    page.click_on(&mut editor, "Role");
+
+    let role = page.file(&mut editor)["roles"][0].clone();
+    assert!(
+        role["word"].as_str().is_some_and(|word| !word.is_empty()),
+        "{role}"
+    );
+    assert!(matches!(
+        page.field("/roles").stands.state(),
+        FieldState::Set { .. } | FieldState::Changed { .. }
+    ));
+}

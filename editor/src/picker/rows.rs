@@ -5,7 +5,7 @@ use engine::core::script::ScriptDef;
 use engine::core::script::Scripts;
 use engine::field;
 use engine::systems::area::group::GroupDef;
-use engine::systems::class::{ClassDef, SkillNode};
+use engine::systems::class::ClassDef;
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::quest::QuestDef;
 use engine::systems::skill::SkillDef;
@@ -24,6 +24,8 @@ pub struct RowSource {
     path: String,
     adds: bool,
     makes: bool,
+    /// What may be picked besides things, each with what it is called.
+    words: Vec<(String, String)>,
 }
 
 impl RowSource {
@@ -37,6 +39,7 @@ impl RowSource {
             path: path.to_owned(),
             adds: false,
             makes: true,
+            words: Vec::new(),
         }
     }
 
@@ -53,6 +56,15 @@ impl RowSource {
             makes: false,
             ..self
         }
+    }
+
+    pub(super) fn or_words(self, words: Vec<(String, String)>) -> RowSource {
+        RowSource { words, ..self }
+    }
+
+    fn word(&self, pick: &PickedKey) -> Option<&str> {
+        let called = self.words.iter().find(|(word, _)| *word == pick.key);
+        called.map(|(_, called)| called.as_str())
     }
 
     fn spoken(&self) -> String {
@@ -94,7 +106,13 @@ impl PickSource for RowSource {
     }
 
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate> {
-        let mut listed = Vec::new();
+        let words = self.words.iter().map(|(word, called)| PickerCandidate {
+            pick: PickedKey::new(self.kind(), word.as_str()),
+            name: called.clone(),
+            folder: String::new(),
+            blocked: None,
+        });
+        let mut listed: Vec<PickerCandidate> = words.collect();
         for table in &self.tables {
             for key in cx.project.names_of(table) {
                 listed.push(PickerCandidate {
@@ -108,12 +126,19 @@ impl PickSource for RowSource {
         listed
     }
 
+    fn comes_first(&self, pick: &PickedKey) -> bool {
+        self.word(pick).is_some()
+    }
+
     fn news(&self, cx: &FormCx, typed: &str) -> Option<PickerNew> {
         let [table] = self.tables.as_slice() else {
             return None;
         };
         let takes = |shape: &Value, at: &Value| {
-            let of = |at: &Value| schema::table_of(schema::non_null(shape, at)) == Some(table);
+            let of = |at: &Value| {
+                let either = schema::row_or_word(shape, at).map(|(table, _)| table);
+                either.or_else(|| schema::table_of(schema::non_null(shape, at))) == Some(table)
+            };
             match schema::kind(shape, schema::non_null(shape, at)) {
                 SchemaKind::Array(items) => of(items),
                 _ => of(at),
@@ -150,7 +175,10 @@ impl PickSource for RowSource {
     }
 
     fn named(&self, cx: &FormCx, pick: &PickedKey) -> String {
-        name_in(cx.project, &pick.category, &pick.key)
+        match self.word(pick) {
+            Some(called) => called.to_owned(),
+            None => name_in(cx.project, &pick.category, &pick.key),
+        }
     }
 
     fn icon(&self, pick: &PickedKey) -> KindIcon {
@@ -158,6 +186,9 @@ impl PickSource for RowSource {
     }
 
     fn opens(&self, pick: &PickedKey) -> Option<FormAction> {
+        if self.word(pick).is_some() {
+            return None;
+        }
         Some(FormAction::OpenRow {
             table: pick.category.clone(),
             key: pick.key.clone(),
@@ -248,14 +279,7 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
             (!skill.basic_attack).then(|| "is no basic attack".to_owned())
         }
         SkillDef::TABLE if cx.row_table.as_deref() == Some(ClassDef::TABLE) => {
-            let node = path
-                .strip_prefix(&format!("{}/", field!(ClassDef, tree)))?
-                .strip_suffix(field!(SkillNode, skill))?;
-            let class = cx.project.read::<ClassDef>(cx.row_key.as_deref()?).ok()?;
-            let reader = cx.project.reader();
-            let mut others = class.tree.0.iter().filter(|held| held.key.as_str() != node);
-            let holder = others.find(|held| reader.path_of(held.skill) == Some(key))?;
-            Some(format!("is the node {} already", holder.key))
+            crate::views::class::out_of_place(cx.project, cx.row_key.as_deref()?, path, key)
         }
         NpcDef::TABLE
             if cx.row_table.as_deref() == Some(QuestDef::TABLE) && path.ends_with("/npc") =>

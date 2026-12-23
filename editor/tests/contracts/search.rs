@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use testkit::{Game, path, png};
 use ui::egui::{Key, Modifiers};
 
-use crate::support::{self, Window};
+use crate::support::{self, Window, of_table};
 
 const MESSAGES: &str = "game.messages.json";
 
@@ -134,7 +134,7 @@ fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
     let mut window = Window::new(1600.0);
     let cases = [
         (
-            "walk distance cap",
+            "longest walk",
             "Game › Settings",
             EditorPage::Game,
             SETTINGS_FILE.to_owned(),
@@ -148,9 +148,9 @@ fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
             "/leash",
         ),
         (
-            "armor",
+            "lowered by armour",
             "Game › Rules › Damage types",
-            EditorPage::Rules,
+            of_table("damage_types"),
             RULES_FILE.to_owned(),
             "/damage_types/0/armor",
         ),
@@ -388,7 +388,7 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
     );
     assert!(pass(&mut editor, support::key(Key::Enter, Modifiers::COMMAND)).is_none());
     assert_eq!(editor.tabs.len(), 1);
-    assert_eq!(page_in_front(&editor), Some(EditorPage::Rules));
+    assert_eq!(page_in_front(&editor), Some(of_table("damage_types")));
     let row = whole.answers.iter().find(|answer| answer.lit);
     pass(&mut editor, Vec::new());
     let (marked, rect) = editor.form.landing.marked().expect("a place");

@@ -798,7 +798,7 @@ pub(super) fn differing(
         Standing::HeldBySome { mixed, .. } => mixed.clone().unwrap_or_default(),
         _ => String::new(),
     };
-    let title = schema::title(field.name);
+    let title = schema::label(field.name, field.schema);
     let list_schema = schema::non_null(cx.root, field.schema);
     let mut lists: Vec<(&Value, Vec<String>)> = Vec::new();
     for thing in reached(cx, &several, path) {

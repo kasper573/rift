@@ -1,0 +1,332 @@
+//! The table of a kind: its cells typed over, pasted into and picked in, each as the page of its row
+//! would write it.
+
+use editor::app::Editor;
+use editor::project::ContentEdit;
+use engine::core::content::fields_file;
+use engine::systems::player::test_character::TestCharacterDef;
+use serde_json::{Value, json};
+use std::sync::Arc;
+use testkit::{GEAR, Game, path};
+use ui::egui::{self, Key, Modifiers};
+
+use crate::page::{Sheet, file_of};
+use crate::support;
+
+/// A class beside the hero's, starting with a hero's body, and a test character of the hero's.
+fn testers() -> Game {
+    support::game()
+        .row(
+            "class",
+            "rogue",
+            json!({
+                "name": "Rogue",
+                "icon": "icons/hero.png",
+                "look": { "body": path("body", "hero") },
+                "xp": [0],
+                "skill_points": [1],
+            }),
+        )
+        .row(
+            "test_character",
+            "juno",
+            json!({ "name": "Juno", "class": path("class", "hero") }),
+        )
+}
+
+#[test]
+fn a_cell_is_typed_over_and_picked_in_from_the_keyboard_alone() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(testers(), &scratch);
+    let juno = path("test_character", "juno");
+    let mut sheet = Sheet::of(&mut editor, "test_character");
+    assert!(sheet.drawn.rect("Juno").is_some(), "{:?}", sheet.drawn);
+
+    sheet.mark(&mut editor, &juno, "Xp");
+    sheet.type_over(&mut editor, "12", Key::Enter);
+    assert_eq!(sheet.cell(&juno, "Xp").0, "12");
+    sheet.mark(&mut editor, &juno, "Class");
+    sheet.type_over(&mut editor, "Rogue", Key::Enter);
+
+    let file = file_of(&mut editor, &juno);
+    assert_eq!(file["xp"], 12);
+    assert_eq!(file["class"], path("class", "rogue"));
+}
+
+#[test]
+fn a_cell_that_holds_a_thing_or_a_word_is_typed_as_either() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game().equipment("charm", json!({})), &scratch);
+    let charm = path("item", "charm");
+    let mut sheet = Sheet::of(&mut editor, "item");
+
+    for (typed, held) in [("Not worn or held", "material"), (GEAR, GEAR)] {
+        sheet.mark(&mut editor, &charm, "Category");
+        sheet.type_over(&mut editor, typed, Key::Enter);
+        assert_eq!(file_of(&mut editor, &charm)["category"], held, "{typed}");
+    }
+}
+
+#[test]
+fn a_paste_asks_once_what_stands_for_a_name_it_cannot_find_before_it_writes_any() {
+    let shortcut = egui::Event::Key {
+        key: Key::V,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Modifiers::COMMAND,
+    };
+    let text = "off hand\nsometimes".to_owned();
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = ["bribed", "fled", "taunted", "warned"]
+        .into_iter()
+        .fold(support::game(), |game, name| game.stance(name, "main_hand"));
+    let mut editor = support::open(game, &scratch);
+    for (paste, pasted, below) in [
+        (vec![egui::Event::Paste(text.clone())], "bribed", "fled"),
+        (vec![shortcut, egui::Event::Text(text)], "taunted", "warned"),
+    ] {
+        let rows = [pasted, below].map(|stance| format!("rules.json/stances/{stance}"));
+        let hands = |editor: &mut Editor| {
+            let sheet = Sheet::of(editor, "stances");
+            rows.each_ref()
+                .map(|row| sheet.cell(row, "Held in").0.to_owned())
+        };
+        let mut sheet = Sheet::of(&mut editor, "stances");
+        sheet.mark(&mut editor, &rows[0], "Held in");
+        sheet.run(&mut editor, paste);
+        support::files(&mut editor);
+        for _ in 0..2 {
+            sheet.run(&mut editor, Vec::new());
+        }
+        if let Some(leave) = sheet.drawn.rect("Leave it out") {
+            assert!(sheet.drawn.rect("sometimes").is_some());
+            assert_eq!(hands(&mut editor), ["Main hand", "Main hand"]);
+            sheet.click(&mut editor, leave.center());
+        }
+        let apply = sheet.drawn.at("Apply");
+        sheet.click(&mut editor, apply);
+
+        assert_eq!(hands(&mut editor), ["Off hand", "Main hand"]);
+    }
+}
+
+#[test]
+fn a_paste_with_a_number_that_is_none_writes_nothing() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = testers().row(
+        "test_character",
+        "mira",
+        json!({ "name": "Mira", "class": path("class", "hero") }),
+    );
+    let mut editor = support::open(game, &scratch);
+    let mut sheet = Sheet::of(&mut editor, "test_character");
+    let both = ["juno", "mira"].map(|name| path("test_character", name));
+
+    for (pasted, xp) in [("12\nmany", [None, None]), ("12\n30", [Some(12), Some(30)])] {
+        sheet.mark(&mut editor, &both[0], "Xp");
+        sheet.send(&mut editor, egui::Event::Paste(pasted.to_owned()));
+        let held = both
+            .each_ref()
+            .map(|key| file_of(&mut editor, key).get("xp").and_then(Value::as_u64));
+        assert_eq!(held, xp, "{pasted}");
+    }
+}
+
+#[test]
+fn a_new_thing_is_made_from_a_cell_that_names_one() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(testers(), &scratch);
+    let juno = path("test_character", "juno");
+    let mut sheet = Sheet::of(&mut editor, "test_character");
+
+    sheet.mark(&mut editor, &juno, "Class");
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    sheet.send(&mut editor, egui::Event::Text("Mage".to_owned()));
+    let new = sheet.drawn.at("New class “Mage”");
+    sheet.click(&mut editor, new);
+
+    let read = editor.read::<TestCharacterDef>(&juno);
+    let character = read.expect("a project").expect("the test character reads");
+    let reader = editor.reader().expect("a project");
+    assert_eq!(
+        character.class.and_then(|class| reader.path_of(class)),
+        Some(path("class", "mage").as_str())
+    );
+}
+
+#[test]
+fn a_table_shows_each_row_as_its_file_holds_it_after_any_edit() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = testers().row("test_character", "mira", json!({ "name": "Mira", "xp": 5 }));
+    let mut editor = support::open(game, &scratch);
+    let told = |editor: &mut Editor| -> Vec<(String, String)> {
+        let sheet = Sheet::of(editor, "test_character");
+        let rows = sheet.shown.names.iter();
+        rows.map(|(row, ..)| (row.clone(), sheet.cell(row, "Xp").0.to_owned()))
+            .collect()
+    };
+    let xp_of = |told: &[(String, String)], character: &str| {
+        let row = path("test_character", character);
+        let row = told.iter().find(|(key, _)| *key == row);
+        row.map(|(_, xp)| xp.clone())
+    };
+    let before = told(&mut editor);
+
+    for (from, to, xp) in [("juno", "juno", 9), ("mira", "tess", 7)] {
+        let mut fields: Value = file_of(&mut editor, &path("test_character", from));
+        fields["xp"] = json!(xp);
+        let mut edit = ContentEdit::new("Write a test character");
+        edit.write(
+            fields_file(&path("test_character", to)),
+            Arc::from(serde_json::to_vec_pretty(&fields).expect("json")),
+        );
+        assert!(editor.apply(edit));
+    }
+
+    let after = told(&mut editor);
+    assert_eq!(xp_of(&after, "juno").as_deref(), Some("9"));
+    assert_eq!(xp_of(&after, "mira"), xp_of(&before, "mira"));
+    assert_eq!(xp_of(&after, "tess").as_deref(), Some("7"));
+    editor.undo();
+    editor.undo();
+    assert_eq!(told(&mut editor), before);
+}
+
+#[test]
+fn a_change_typed_over_marked_cells_is_worked_out_for_each_and_taken_back_as_one() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let testers = [("ada", 10), ("bea", 20), ("cid", 50), ("dov", 100)];
+    let game = testers.iter().fold(support::game(), |game, (name, xp)| {
+        game.row("test_character", name, json!({ "name": name, "xp": xp }))
+    });
+    let new = path("test_character", "bo");
+    let game = game.row("test_character", "bo", json!({ "name": "bo" }));
+    let mut editor = support::open(game, &scratch);
+    let held = |editor: &mut Editor| {
+        testers.map(|(name, _)| {
+            let xp = file_of(editor, &path("test_character", name))["xp"].as_f64();
+            xp.expect("its experience")
+        })
+    };
+    let mut sheet = Sheet::of(&mut editor, "test_character");
+    sheet.mark(&mut editor, &path("test_character", "ada"), "Xp");
+    for _ in 0..3 {
+        sheet.press(&mut editor, Key::ArrowDown, Modifiers::SHIFT);
+    }
+
+    sheet.send(&mut editor, egui::Event::Text("+20%".to_owned()));
+    let marked = sheet.shown.cells.iter().filter(|cell| cell.marked);
+    let becomes: Vec<_> = marked.map(|cell| cell.becomes.as_deref()).collect();
+    assert_eq!(
+        becomes,
+        [Some("12"), Some("24"), None, Some("60")],
+        "one that holds none has nothing to work on"
+    );
+    assert_eq!(held(&mut editor), [10.0, 20.0, 50.0, 100.0]);
+
+    sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+    assert_eq!(held(&mut editor), [12.0, 24.0, 60.0, 100.0]);
+    assert!(file_of(&mut editor, &new).get("xp").is_none());
+    editor.undo();
+    assert_eq!(held(&mut editor), [10.0, 20.0, 50.0, 100.0]);
+}
+
+#[test]
+fn a_row_of_the_rules_is_renamed_with_all_that_names_it_and_the_texts_picked() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = ["fire", "smoke"]
+        .into_iter()
+        .fold(support::game(), |game, name| {
+            game.row(
+                "skill_types",
+                name,
+                json!({ "name": name, "icon": "icons/hero.png" }),
+            )
+        })
+        .row(
+            "skill",
+            "strike",
+            json!({
+                "name": "Strike",
+                "icon": "icons/hero.png",
+                "points": [1],
+                "types": ["fire", "smoke"],
+            }),
+        )
+        .resource("ash", 20)
+        .edit("item", "ash", |ash| ash["flavour"] = json!("Left by fire"))
+        .resource("poker", 20)
+        .edit("item", "poker", |poker| {
+            poker["flavour"] = json!("For a fire")
+        });
+    let mut editor = support::open(game, &scratch);
+    let mut sheet = Sheet::of(&mut editor, "skill_types");
+    let types = |editor: &mut Editor| file_of(editor, &path("skill", "strike"))["types"].clone();
+    let flavour =
+        |editor: &mut Editor, item: &str| file_of(editor, &path("item", item))["flavour"].clone();
+
+    let fire = sheet.named("fire").1.center();
+    sheet.click(&mut editor, fire);
+    sheet.type_over(&mut editor, "flame", Key::Enter);
+    assert_eq!(types(&mut editor), json!(["fire", "smoke"]));
+    assert_eq!(flavour(&mut editor, "ash"), "Left by fire");
+
+    let mut written = sheet.shown.also_written.iter();
+    let (.., tick) = written
+        .find(|(text, ..)| text == "Left by fire")
+        .expect("the text is listed");
+    let tick = tick.center();
+    sheet.click(&mut editor, tick);
+    let change = sheet.shown.change_ticked.expect("what changes them");
+    sheet.click(&mut editor, change.center());
+    assert_eq!(flavour(&mut editor, "ash"), "Left by flame");
+    assert_eq!(flavour(&mut editor, "poker"), "For a fire");
+
+    let mut sheet = Sheet::of(&mut editor, "sounds");
+    let quiet = sheet.named("Quiet").1.center();
+    sheet.click(&mut editor, quiet);
+    sheet.type_over(&mut editor, "hushed", Key::Enter);
+    let sounds = file_of(&mut editor, &path("item", "ash"))["sounds"].clone();
+    assert_eq!(sounds, "hushed", "its word is all it goes by");
+    support::settled(&mut editor);
+}
+
+#[test]
+fn a_cell_no_line_of_text_can_say_is_changed_on_what_opens_over_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .stance("blade", "main_hand")
+        .stance("buckler", "off_hand")
+        .stance("fencer", "main_hand")
+        .body("giant", 3.0)
+        .row(
+            "looks",
+            "guard",
+            json!({ "name": "Guard", "look": { "body": path("body", "hero") } }),
+        );
+    let mut editor = support::open(game, &scratch);
+
+    for (table, row, column, clicks, said) in [
+        (
+            "stances",
+            "fencer",
+            "Made of",
+            ["+ Pair", "+ Pair"],
+            "blade and blade · blade and buckler",
+        ),
+        ("looks", "guard", "Look", ["Hero", "Giant"], "Giant"),
+    ] {
+        let row = format!("rules.json/{table}/{row}");
+        let mut sheet = Sheet::of(&mut editor, table);
+        sheet.mark(&mut editor, &row, column);
+        sheet.press(&mut editor, Key::Enter, Modifiers::NONE);
+        for text in clicks {
+            let at = sheet.drawn.at(text);
+            sheet.click(&mut editor, at);
+            support::settled(&mut editor);
+        }
+        let sheet = Sheet::of(&mut editor, table);
+        assert_eq!(sheet.cell(&row, column).0, said);
+    }
+}

@@ -1,129 +1,145 @@
-pub mod inspect;
-pub mod tree;
+//! A class's page: its levels, its skill tree and the skills that teaches, drawn as parts of the
+//! page beside the fields of its type.
 
-use ui::chip;
-use ui::egui;
-use ui::form;
-use ui::theme;
+mod levels;
+mod tree;
 
-use engine::core::content::{ContentFile, fields_file};
+pub(crate) use tree::out_of_place;
+
+use engine::core::content::ContentFile;
 use engine::systems::class::ClassDef;
-use ui::egui::Ui;
+use engine::systems::skill::SkillDef;
+use engine::{field, field_name, field_names};
+use serde_json::{Map, Value};
+use ui::egui::{self, Ui};
+use ui::{controls, face};
 
 use crate::app::Editor;
-use crate::project::{ContentEdit, RowSelection};
+use crate::forms::{self, FormAction, FormChange, FormCx, PageTerms, name_of_thing};
 use crate::row_form;
-use crate::tabs::shown_path;
-use crate::views::{ViewMap, look};
+use crate::schema;
+use crate::views::look;
 
-pub const TREE_PART: &str = "/tree/";
-
-pub struct ClassViews {
-    pub pages: ViewMap<ClassPage>,
-    /// Whether a dragged node or frame lands on the grid.
-    pub snap: bool,
-    pub drag: Option<tree::NodeDrag>,
-    pub frame_drag: Option<tree::FrameDrag>,
+pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    row_form::page_beside(editor, ui, ClassDef::TABLE, key);
+    look::beside::<ClassDef>(editor, ui, key, |_, _, _| {});
 }
 
-impl Default for ClassViews {
-    fn default() -> ClassViews {
-        ClassViews {
-            pages: ViewMap::default(),
-            snap: true,
-            drag: None,
-            frame_drag: None,
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
-pub enum ClassPage {
-    #[default]
-    Levels,
-    Tree,
-}
-
-impl ClassViews {
-    pub fn page(&self, key: &str) -> ClassPage {
-        self.pages.get(key).copied().unwrap_or_default()
-    }
-}
-
-pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let Some(project) = &editor.project else {
-        return;
+pub(crate) fn terms_of(class: &Value, own_levels: bool) -> PageTerms {
+    let mut terms = PageTerms {
+        first: field_names!(
+            ClassDef,
+            name,
+            icon,
+            flavour,
+            starting_items,
+            skill_points,
+            tree
+        ),
+        drawn: vec![
+            (field_name!(ClassDef, skill_points), levels::show),
+            (field_name!(ClassDef, tree), taught),
+        ],
+        ..PageTerms::default()
     };
-    if !project.files.contains(&fields_file(key)) {
-        ui.label(theme::muted(format!("{} is gone", fields_file(key))));
-        return;
+    terms.hidden.extend(field_names!(ClassDef, stats, xp));
+    if class.pointer(field!(ClassDef, backdrop)).is_none() {
+        terms.hidden.insert(field_name!(ClassDef, backdrop_frame));
     }
-    let page = editor.views.class.page(key);
-    let selection = editor.selection.clone();
-    match page {
-        ClassPage::Tree => ui::panel::inspector(ui, editor, "class", |editor, ui| {
-            if selection.keys.first().is_some_and(|k| k == key) && node_of(&selection).is_some() {
-                inspect::show(editor, ui, &selection);
-            } else {
-                form::nothing_selected(ui, "Select a skill in the tree to inspect it here.");
-            }
-        }),
-        ClassPage::Levels => {}
+    if !own_levels {
+        let (xp, points) = levels::begun(class);
+        terms.offered.push(forms::OfferedField {
+            name: field_name!(ClassDef, xp),
+            fresh: xp,
+            with: vec![(field_name!(ClassDef, skill_points), points)],
+        });
     }
-    egui::Frame::new()
-        .inner_margin(crate::widgets::VIEW_PADDING)
+    terms
+}
+
+/// The skill tree, and under it the numbers of the skills it teaches.
+fn taught(ui: &mut Ui, cx: &mut FormCx, class: &mut Map<String, Value>) -> FormChange {
+    let changed = tree::show(ui, cx, class);
+    let nodes = class.get(field_name!(ClassDef, tree));
+    let nodes = nodes.and_then(Value::as_array).into_iter().flatten();
+    let at = field!(engine::systems::class::SkillNode, skill);
+    let skills: Vec<String> = nodes
+        .filter_map(|node| Some(node.pointer(at)?.as_str()?.to_owned()))
+        .collect();
+    ui.add_space(8.0);
+    forms::headed(ui, cx, "Skills it teaches");
+    if skills.is_empty() {
+        ui.label(face::small_faint("None yet"));
+        return changed;
+    }
+    numbers(ui, cx, &skills);
+    let names: Vec<String> = skills
+        .iter()
+        .map(|path| name_of_thing(cx.project, path))
+        .collect();
+    if controls::link(ui, "Change them in the table of skills").clicked() {
+        cx.actions.push(FormAction::OpenThoseWith {
+            table: SkillDef::TABLE,
+            pointer: None,
+            values: names,
+        });
+    }
+    ui.add_space(6.0);
+    changed
+}
+
+/// What each of `skills` costs and does, rank by rank, a row each.
+fn numbers(ui: &mut Ui, cx: &mut FormCx, skills: &[String]) {
+    let root = cx.shapes.shape_of(SkillDef::TABLE);
+    let columns = [
+        field!(SkillDef, points),
+        field!(SkillDef, power),
+        field!(SkillDef, mana),
+        field!(SkillDef, cooldown),
+    ];
+    egui::Grid::new(ui.id().with("skills taught"))
+        .num_columns(columns.len() + 1)
+        .spacing([22.0, 5.0])
         .show(ui, |ui| {
-            ui.set_min_size(ui.available_size());
-            page_body(editor, ui, key, page);
+            ui.label(face::small_faint("Name"));
+            for at in columns {
+                let field = schema::property(root, &at[1..]);
+                ui.label(face::small_faint(schema::label(&at[1..], field)));
+            }
+            ui.end_row();
+            for path in skills {
+                let name = name_of_thing(cx.project, path);
+                if controls::link(ui, &name).clicked() {
+                    cx.actions.push(FormAction::OpenRow {
+                        table: SkillDef::TABLE.to_owned(),
+                        key: path.clone(),
+                    });
+                }
+                let laid = cx.project.laid_json(path);
+                for at in columns {
+                    let said = laid.as_ref().and_then(|laid| laid.pointer(at));
+                    ui.label(face::small(by_rank(said)));
+                }
+                ui.end_row();
+            }
         });
 }
 
-fn page_body(editor: &mut Editor, ui: &mut Ui, key: &str, page: ClassPage) {
-    ui.horizontal(|ui| {
-        for (target, label) in [
-            (ClassPage::Levels, "levels"),
-            (ClassPage::Tree, "skill tree"),
-        ] {
-            if chip::mode(ui, label, page == target).clicked() {
-                editor.views.class.pages.insert(key, target);
-                if target == ClassPage::Levels {
-                    editor.select(RowSelection::row(ClassDef::TABLE, key));
-                }
-            }
+/// A number at each rank in its order, or the one it is at all of them.
+fn by_rank(told: Option<&Value>) -> String {
+    match told {
+        None | Some(Value::Null) => "—".to_owned(),
+        Some(Value::Array(each)) => {
+            let each: Vec<String> = each.iter().map(plainly).collect();
+            each.join(" · ")
         }
-    });
-    ui.add_space(4.0);
-    match page {
-        ClassPage::Levels => {
-            row_form::page_beside(editor, ui, ClassDef::TABLE, key);
-            look::beside::<ClassDef>(editor, ui, key, |_, _, _| {});
-        }
-        ClassPage::Tree => tree::show(editor, ui, key),
+        Some(all) => plainly(all),
     }
 }
 
-pub fn node_of(selection: &RowSelection) -> Option<&str> {
-    if selection.table != ClassDef::TABLE || selection.keys.len() != 1 {
-        return None;
-    }
-    selection
-        .parts
-        .first()?
-        .strip_prefix(TREE_PART)
-        .filter(|node| !node.is_empty())
-}
-
-pub(crate) fn select_node(editor: &mut Editor, key: &str, node: Option<&str>) {
-    match node {
-        Some(node) => editor.select(RowSelection::parts(
-            ClassDef::TABLE,
-            key,
-            vec![format!("{TREE_PART}{node}")],
-        )),
-        None => editor.select(RowSelection::row(ClassDef::TABLE, key)),
-    }
-}
-
-pub fn edit(key: &str, label: &str) -> ContentEdit {
-    ContentEdit::new(format!("{label} · {}", shown_path(key)))
+/// A number to the thousandth, without the decimals of a whole one.
+fn plainly(number: &Value) -> String {
+    number.as_f64().map_or_else(String::new, |number| {
+        ((number * 1000.0).round() / 1000.0).to_string()
+    })
 }

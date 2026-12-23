@@ -282,6 +282,8 @@ struct RenderedView {
     picked: Option<StagePick>,
     /// The ground its scenery was last drawn over.
     drawn_over: Option<Rect<Meters>>,
+    /// From the frame of the joint that holds the first prop of what stands there to the picture.
+    holding: Option<Mat4>,
 }
 
 impl Viewports {
@@ -322,6 +324,12 @@ impl Viewports {
     pub(crate) fn drawn_whole(&self, world: &World, key: &str) -> Option<Handle<Image>> {
         let view = self.shown.get(key)?;
         view.scene.shows(world).then(|| view.image.clone())
+    }
+
+    /// What takes a point of the frame of the joint that holds the first prop in the view `key` to
+    /// where it is in the picture last drawn, in clip space.
+    pub fn holding(&self, key: &str) -> Option<Mat4> {
+        self.shown.get(key)?.holding
     }
 
     /// The picture last drawn for the view `key`.
@@ -415,6 +423,9 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         .set_if_neq(Clearing(lifting));
     hang_props(world);
     run_layers(world);
+    for viewport in editor.views.area.viewports.shown.values_mut() {
+        viewport.holding = viewport.holds_through(world);
+    }
 }
 
 impl RenderedView {
@@ -462,7 +473,18 @@ impl RenderedView {
             effect: None,
             picked: None,
             drawn_over: None,
+            holding: None,
         }
+    }
+
+    fn holds_through(&self, world: &World) -> Option<Mat4> {
+        let (_, stood) = self.cast.as_ref()?;
+        let props = world.get::<StageProps>(*stood.first()?)?;
+        let joint = world.get::<ChildOf>(*props.hung.first()?)?.parent();
+        let joint = world.get::<GlobalTransform>(joint)?.to_matrix();
+        let eye = world.get::<GlobalTransform>(self.camera)?.to_matrix();
+        let camera = world.get::<Camera>(self.camera)?;
+        Some(camera.clip_from_view() * eye.inverse() * joint)
     }
 
     fn set_active(&self, world: &mut World, active: bool) {

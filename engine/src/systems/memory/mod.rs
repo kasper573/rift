@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentFile, ContentId, FileShape, NamedContent};
+use crate::core::content::{Content, ContentFile, ContentId, FileShape, NamedContent, called};
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, Value, ValueType};
 use crate::core::script::{EffectCall, Expr};
 use crate::core::time::{GameDay, UnixMillis, WallClock};
@@ -51,6 +51,7 @@ pub struct MemoryDef {
     IntoStaticStr,
     VariantArray,
 )]
+#[schemars(transform = called(&[("yes/no", "yes or no"), ("integer", "a whole number"), ("number", "a number"), ("text", "a text")]))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Remembered {
@@ -96,6 +97,7 @@ impl NamedContent for MemoryDef {
 #[derive(
     JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, IntoStaticStr,
 )]
+#[schemars(transform = called(&[("never", "never"), ("daily", "every day"), ("leaving_area", "on leaving the area")]))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Forgets {

@@ -69,8 +69,10 @@ pub struct AbsenceNotice {
 pub struct AbsenceSign {
     /// What stands where someone lives while they are away.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(title = "Absence sign")]
     pub prop: PropId,
     /// From how far the sign is read.
+    #[schemars(title = "Sign seen from")]
     pub reach: Meters,
 }
 

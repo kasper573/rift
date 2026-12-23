@@ -1337,7 +1337,6 @@ fn hangs_from(
 /// mirror image of the way the hands grips are fitted to hold it, mirrored again across the axis
 /// it is its own mirror image across, which leaves it turned over, never inside out.
 pub fn held_at(model: &ActorModel, hand: &Hand, grip: &Grip) -> Transform {
-    let rest = rest_scale(model, hand);
     let mut held = grip_frame(hand) * placed(&grip.offset, &grip.turn);
     if hand.mirrored {
         held *= Mat4::from_scale(match grip.symmetry {
@@ -1346,7 +1345,17 @@ pub fn held_at(model: &ActorModel, hand: &Hand, grip: &Grip) -> Transform {
             PropAxis::Z => Vec3::new(1.0, 1.0, -1.0),
         });
     }
-    Transform::from_scale(Vec3::splat(1.0 / rest)) * Transform::from_matrix(held)
+    unscaled(model, hand) * Transform::from_matrix(held)
+}
+
+/// The frame a grip's move and turn are told in on `model`, in the frame of `hand`'s joint.
+pub fn gripping_frame(model: &ActorModel, hand: &Hand) -> Mat4 {
+    unscaled(model, hand).to_matrix() * grip_frame(hand)
+}
+
+/// What undoes how much the rig scales the hand's joint.
+fn unscaled(model: &ActorModel, hand: &Hand) -> Transform {
+    Transform::from_scale(Vec3::splat(1.0 / rest_scale(model, hand)))
 }
 
 /// How a prop held by `grip` hangs under the joint of `hand` on `model` when it hangs plumb: from

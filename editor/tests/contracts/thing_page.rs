@@ -152,11 +152,12 @@ fn a_list_under_a_thing_is_written_whole_by_its_first_change_and_goes_back_whole
     ));
 
     page.click_on(&mut editor, "Type");
+    page.pick(&mut editor, "smoke");
 
     let own = json!({ "types": ["fire", "smoke"] });
     assert_eq!(page.file(&mut editor), based_skill(own));
     assert!(
-        page.drawn.rect("Its own list").is_some(),
+        page.drawn.rect("as Strike has it").is_some(),
         "{:?}",
         page.drawn
     );
@@ -398,21 +399,34 @@ fn a_thing_that_lacks_what_it_needs_is_set_right_on_its_page() {
 
 #[test]
 fn a_row_of_a_list_is_moved_copied_and_taken_away_by_the_keys() {
-    let list = |names: &[&str]| json!({ "types": names });
+    let wares = |names: &[&str]| -> Value {
+        let coin = json!([{ "item": path("item", "coin") }]);
+        let ware = |name: &&str| json!({ "item": path("item", name), "price": coin });
+        names.iter().map(ware).collect()
+    };
     for (pressed, held, left) in [
-        (Key::ArrowDown, Modifiers::ALT, list(&["smoke", "fire"])),
-        (Key::Delete, Modifiers::NONE, list(&["smoke"])),
+        (Key::ArrowDown, Modifiers::ALT, ["coal", "ore"].as_slice()),
+        (Key::Delete, Modifiers::NONE, &["coal"]),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = support::open(skills(list(&["fire", "smoke"])), &scratch);
-        let mut page = Page::of(&mut editor, "skill", BASED);
-        let row = page.drawn.rect("fire").expect("the first row");
-        let beside_the_box = egui::pos2(row.right() + 420.0, row.center().y);
+        let game = ["coin", "ore", "coal"]
+            .into_iter()
+            .fold(support::game(), |game, item| game.resource(item, 100))
+            .row(
+                "shop",
+                "stall",
+                json!({ "name": "Stall", "sells": wares(&["ore", "coal"]) }),
+            );
+        let mut editor = support::open(game, &scratch);
+        let mut page = Page::of(&mut editor, "shop", "stall");
+        let mut lists = page.thing.lists.iter();
+        let sells = lists.find(|list| list.pointer == "/sells");
+        let row = sells.expect("what it sells").rows[0].rect;
 
-        page.click(&mut editor, beside_the_box);
+        page.click(&mut editor, row.right_bottom() - egui::vec2(3.0, 3.0));
         page.press(&mut editor, pressed, held);
 
-        assert_eq!(page.file(&mut editor), based_skill(left), "{pressed:?}");
+        assert_eq!(page.file(&mut editor)["sells"], wares(left), "{pressed:?}");
     }
 }
 
@@ -474,6 +488,24 @@ fn every_value_of_every_kind_says_what_it_is_for_has_a_control_and_says_what_emp
         found.len(),
         found.join("\n")
     );
+}
+
+/// Whether what stands at `at` is of a kind whose descriptions are held to a designer's words.
+fn in_plain_words(at: &str) -> bool {
+    const KINDS: [&str; 9] = [
+        "class",
+        "game.settings",
+        "item",
+        "recipe_book",
+        "rules",
+        "shop",
+        "skill",
+        "status_effect",
+        "test_character",
+    ];
+    at.split(['/', '<'])
+        .next()
+        .is_some_and(|kind| KINDS.contains(&kind))
 }
 
 /// A walk through every value a kind's type describes.
@@ -559,8 +591,13 @@ impl<'a> Walk<'a> {
             if at == "script/nodes" {
                 continue;
             }
-            if forms::about(self.root, field).is_none_or(str::is_empty) {
-                self.found.push(format!("{at}: says not what it is for"));
+            match forms::about(self.root, field) {
+                None | Some("") => self.found.push(format!("{at}: says not what it is for")),
+                Some(about) if in_plain_words(&at) && about.contains(['`', '_']) => {
+                    let said = format!("{at}: says it in the words of code: {about}");
+                    self.found.push(said);
+                }
+                Some(_) => {}
             }
             let optional = !required.contains(&name.as_str()) || schema::is_optional(field);
             let essential = SchemaMark::Essential.is_on(field);
@@ -660,7 +697,7 @@ fn a_condition_added_holds_until_its_maker_says_otherwise_and_comes_in_sight() {
     let mut page = Page::of(&mut editor, "skill", BASED);
 
     page.click_on(&mut editor, "Add");
-    page.type_text(&mut editor, "requires");
+    page.type_text(&mut editor, "only for");
     page.press(&mut editor, Key::Enter, Modifiers::NONE);
 
     assert_eq!(

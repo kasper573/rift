@@ -103,20 +103,23 @@ pub fn register(app: &mut App) {
         .replicate_private::<ChatChannels>();
 }
 
-/// How much a player may say: no more than `lines` lines within any stretch of `within`, on
-/// every channel alike. And the colours players' names are written in, each player's always the
+/// How much a player may say in a stretch of time, on every channel alike. And the colours players' names are written in, each player's always the
 /// same one of them, so a reader tells one speaker's lines from the next one's.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ChatSettings {
     /// How many lines a player may send within the span below.
+    #[schemars(title = "Lines at once")]
     pub lines: u32,
     /// The span their lines are counted over.
+    #[schemars(title = "Counted over")]
     pub within: Seconds,
     /// The colours players' names are written in, each player always in the same one.
+    #[schemars(title = "Colours of names")]
     pub name_colors: Vec<Rgb>,
     /// How many lines the chat log keeps of each channel. The oldest go first.
+    #[schemars(title = "Lines kept")]
     pub kept_lines: u32,
 }
 

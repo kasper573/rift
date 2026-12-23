@@ -126,10 +126,13 @@ pub fn register(app: &mut App) {
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct FriendSettings {
     /// How many friends an account's list holds, counting those it has asked and waits for.
+    #[schemars(title = "Most friends")]
     pub most: u32,
     /// How many requests for friendship an account may have waiting for their answer.
+    #[schemars(title = "Requests waiting")]
     pub requests: u32,
     /// How long a request for friendship waits for its answer.
+    #[schemars(title = "A request lasts")]
     pub request_lasts: Seconds,
 }
 

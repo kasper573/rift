@@ -305,6 +305,9 @@ pub struct TableView {
     pub descending: bool,
     /// What every row shown passes.
     pub filters: Vec<TableFilter>,
+    /// What is worked out in columns of their own.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub formulas: Vec<String>,
 }
 
 /// A test of a row's value in a column.
@@ -328,6 +331,8 @@ pub enum FilterTest {
     /// Of a list: whether the value is on it.
     Has,
     HasNot,
+    /// Whether it is any of several, a comma between them.
+    IsOneOf,
 }
 
 impl FilterTest {
@@ -339,20 +344,9 @@ impl FilterTest {
             FilterTest::Above => "above",
             FilterTest::IsSet => "is set",
             FilterTest::IsNotSet => "is not set",
+            FilterTest::IsOneOf => "is one of",
             FilterTest::Has => "has",
             FilterTest::HasNot => "has not",
-        }
-    }
-}
-
-impl TableFilter {
-    /// The filter as its chip reads.
-    pub fn label(&self) -> String {
-        let said = format!("{} {}", self.field, self.test.words());
-        if self.value.is_empty() {
-            said
-        } else {
-            format!("{said} {}", self.value)
         }
     }
 }

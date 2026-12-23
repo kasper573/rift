@@ -106,8 +106,10 @@ pub fn register(app: &mut App) {
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct TradeSettings {
     /// How close two players stand to ask and to keep trading.
+    #[schemars(title = "Within")]
     pub reach: Meters,
     /// How many different items each side may give.
+    #[schemars(title = "Slots each")]
     pub slots: u32,
     /// How long Accept stays shut after either side changes what it gives, so an accept already on its way
     /// never takes a deal its player has not seen.

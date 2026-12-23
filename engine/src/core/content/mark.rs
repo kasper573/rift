@@ -20,6 +20,8 @@ static KEYS: LazyLock<Vec<String>> = LazyLock::new(|| {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, VariantArray, IntoStaticStr)]
 #[strum(serialize_all = "kebab-case")]
 pub enum SchemaMark {
+    /// A number whatever takes the field refuses, and every one under it.
+    Above,
     /// The step of a flow a field goes on to.
     Arrow,
     /// A media file of the kind it holds.
@@ -33,6 +35,8 @@ pub enum SchemaMark {
     Base,
     /// What a field left blank stands for, in words.
     Blank,
+    /// What each of the words a value may be is called where a designer picks it, by the word.
+    Called,
     /// The name of a clip of a body.
     Clip,
     /// A colour.
@@ -69,6 +73,8 @@ pub enum SchemaMark {
     /// A field a file may say otherwise than what it is laid over and never take away, as whatever
     /// lacks it is open to more than what holds it.
     Kept,
+    /// The least a number may be where whatever takes the field refuses less than its type holds.
+    Least,
     /// What a player chooses of a body's look.
     LookOption,
     /// The name of a move bodies make.
@@ -96,10 +102,14 @@ pub enum SchemaMark {
     Play,
     /// A position on the ground.
     Pos,
+    /// Something a thing may have, whose empty place its page shows from the start.
+    Ready,
     /// A rectangle on the ground.
     Rect,
     /// A part of the surface of a body.
     Region,
+    /// The name of one of the roles an account may hold, as the game's settings list them.
+    Role,
     /// A script's condition that reads the sky alone.
     SkyCondition,
     /// A place on a body something is worn.
@@ -107,8 +117,13 @@ pub enum SchemaMark {
     /// What a value nothing states yet starts as when a thing is given it, where the least its type
     /// allows would be refused or show nothing.
     Start,
+    /// A number told at every step of something, a rank of a skill or a level of a class: one for all
+    /// of them, or a list with one for each.
+    Steps,
     /// The system a choice belongs to, by the name it holds.
     System,
+    /// Something listed that its page lays as the row of a table, a column for each of its fields.
+    Tabled,
     /// A reference to a file of the table it holds.
     Table,
     /// The name of one of the game's times of day.
@@ -162,9 +177,15 @@ impl SchemaMark {
     fn of_offering(self) -> bool {
         matches!(
             self,
-            SchemaMark::Blank
+            SchemaMark::Above
+                | SchemaMark::Blank
+                | SchemaMark::Called
+                | SchemaMark::Least
                 | SchemaMark::Part
+                | SchemaMark::Ready
                 | SchemaMark::Start
+                | SchemaMark::Steps
+                | SchemaMark::Tabled
                 | SchemaMark::Unordered
                 | SchemaMark::Usage
         )
@@ -217,6 +238,14 @@ impl SchemaMark {
         let value = value.into();
         move |schema: &mut Schema| self.set(schema, value.clone())
     }
+}
+
+/// Marks a type whose values are words with what each is `called`, as a derive's `transform`.
+pub fn called(words: &'static [(&'static str, &'static str)]) -> impl FnMut(&mut Schema) {
+    let called = words
+        .iter()
+        .map(|&(word, called)| (word, Value::from(called)));
+    SchemaMark::Called.with(called.collect::<Value>())
 }
 
 /// Marks a map whose keys name content of the type `Row`, as a derive's `transform`.

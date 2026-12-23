@@ -84,6 +84,10 @@ pub struct EditorSnapshot {
     pub thing: Option<EditorThing>,
     /// What the page in front shows of the things it is about, when it is about several.
     pub several: Option<EditorSeveral>,
+    /// The table in front, when the page is one.
+    pub table: Option<EditorTable>,
+    /// The skill tree of the class in front.
+    pub tree: Option<EditorSkillTree>,
     /// The line under the top bar, while it tells something.
     pub line: Option<EditorLine>,
     /// The menu or the list to choose from that is open, the last opened of several.
@@ -228,6 +232,116 @@ pub struct EditorSeveral {
     #[schemars(with = "Option<RectSchema>")]
     pub add: Option<Rect<WindowPx>>,
     pub fields: Vec<EditorField>,
+}
+
+/// A class's skill tree: its skills, each in the cell it stands in, and where the cells are drawn.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSkillTree {
+    pub nodes: Vec<EditorSkillNode>,
+    /// The middle of the first cell of the first row, and of the second cell of the second.
+    #[schemars(with = "[PosSchema; 2]")]
+    pub cells: [Pos<WindowPx>; 2],
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSkillNode {
+    /// What its skill is called.
+    pub name: String,
+    /// The column and the row it stands at, a half between two.
+    pub cell: [f32; 2],
+    pub picked: bool,
+    /// Where it is drawn, while it is in sight.
+    #[schemars(with = "Option<RectSchema>")]
+    pub rect: Option<Rect<WindowPx>>,
+}
+
+/// The table of a kind, or one of the tables of the game's rules: the rows, columns and cells in
+/// sight.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTable {
+    /// The kind of its rows.
+    pub kind: String,
+    pub title: String,
+    /// How many rows it shows, and how many there are.
+    pub shown: usize,
+    pub total: usize,
+    pub columns: Vec<EditorTableColumn>,
+    pub rows: Vec<EditorTableRow>,
+    pub cells: Vec<EditorTableCell>,
+    /// The handle that fills more cells with the marked ones.
+    #[schemars(with = "Option<RectSchema>")]
+    pub handle: Option<Rect<WindowPx>>,
+    /// What is marked, in numbers.
+    pub foot: Option<String>,
+    pub filters: Vec<EditorTableFilter>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub add_filter: Option<Rect<WindowPx>>,
+    /// The list of all there is to show in columns.
+    #[schemars(with = "Option<RectSchema>")]
+    pub pick_columns: Option<Rect<WindowPx>>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub work_out: Option<Rect<WindowPx>>,
+    /// The box a formula is typed in, while one is.
+    #[schemars(with = "Option<RectSchema>")]
+    pub formula: Option<Rect<WindowPx>>,
+    /// What makes one more row.
+    #[schemars(with = "Option<RectSchema>")]
+    pub new: Option<Rect<WindowPx>>,
+    /// Each text a row's old name is still written in after a rename.
+    pub also_written: Vec<EditorWrittenText>,
+    #[schemars(with = "Option<RectSchema>")]
+    pub change_ticked: Option<Rect<WindowPx>>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTableColumn {
+    /// What it goes by among the columns, whatever it is headed.
+    pub id: String,
+    pub title: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTableRow {
+    /// The path of the thing it is.
+    pub path: String,
+    pub name: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTableCell {
+    /// The row and the column it is of, by the path of the one and the id of the other.
+    pub row: String,
+    pub column: String,
+    pub text: String,
+    /// What it would hold once what is typed is taken.
+    pub becomes: Option<String>,
+    pub inherited: bool,
+    pub marked: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// A filter of a table, as its chip says it: a press on it changes it, and its cross takes it off.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTableFilter {
+    pub said: String,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    #[schemars(with = "RectSchema")]
+    pub cross: Rect<WindowPx>,
+}
+
+/// A text a renamed row's old name is still written in.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorWrittenText {
+    pub text: String,
+    pub ticked: bool,
+    #[schemars(with = "RectSchema")]
+    pub tick: Rect<WindowPx>,
 }
 
 /// A list of values on a page, by the heading it stands under.

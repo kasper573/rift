@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, FileShape, Loading, NamedContent, RowCheck,
-    SchemaMark,
+    SchemaMark, called,
 };
 use crate::core::text::LineText;
 use crate::systems::actor::BodyDef;
@@ -53,6 +53,7 @@ pub struct EquipmentCategoryDef {
     /// Skills whoever wears or holds one of its items knows.
     #[schemars(transform = SchemaMark::Usage.with("known while worn"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(title = "Teaches")]
     pub skills: Vec<SkillId>,
     /// The damage type the blows of whoever holds one are made of, where a skill deals what the
     /// weapon held does.
@@ -65,6 +66,7 @@ pub struct EquipmentCategoryDef {
 
 /// How something held is held.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[schemars(transform = called(&[("hand", "in a hand"), ("tool", "as a tool")]))]
 #[serde(rename_all = "snake_case")]
 pub enum HeldAs {
     /// In the hands its stance takes.

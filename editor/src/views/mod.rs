@@ -14,9 +14,12 @@ pub(crate) mod own_row;
 pub mod prop;
 pub mod recipe_book;
 pub mod script;
+pub mod shop;
+pub mod skill;
 pub mod sound;
 pub mod spreadsheet;
 pub mod stage;
+pub mod status;
 pub mod text;
 mod view_map;
 pub use view_map::ViewMap;
@@ -73,11 +76,8 @@ pub struct EditorViews {
     pub letters: letters::LettersView,
     pub interface: interface::InterfaceView,
     pub text: text::TextView,
-    pub character: character::CharacterView,
     pub look: look::LookViews,
-    pub class: class::ClassViews,
     pub item: ViewMap<item::ItemView>,
-    pub recipe_book: ViewMap<recipe_book::RecipeBookView>,
     pub vfx: vfx::VfxViews,
     pub controls: controls::ControlsView,
     pub preview: RowPreviewState,

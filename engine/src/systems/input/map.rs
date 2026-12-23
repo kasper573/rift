@@ -249,9 +249,8 @@ pub fn check_bound(loading: &mut Loading) {
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlInput {
-    /// The key, by the name of its place on the keyboard (KeyE, Escape), a button of the mouse
-    /// (mouse_left, mouse_right, mouse_middle, mouse_back, mouse_forward, mouse_6), a turn of the
-    /// wheel (wheel_up, wheel_down), or any_key.
+    /// The key of the keyboard, the button of the mouse or the turn of its wheel, or any key at
+    /// all.
     #[schemars(transform = SchemaMark::Start.with("KeyE"))]
     pub input: String,
     /// How many clicks in a row it takes, of a button that is clicked.

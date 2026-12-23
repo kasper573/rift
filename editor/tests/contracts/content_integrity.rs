@@ -17,8 +17,9 @@ use engine::systems::registry;
 use engine::systems::skill::SkillDef;
 use serde_json::{Value, json};
 use testkit::{Game, box_footprint, path, png};
+use ui::egui::{self, Key, Modifiers};
 
-use crate::page::{Page, file_of};
+use crate::page::{Page, Sheet, file_of};
 use crate::support;
 
 fn files(editor: &mut Editor) -> ProjectFiles {
@@ -410,12 +411,16 @@ fn held_as_the_game_writes_it(editor: &mut Editor, act: &str) {
 /// A wolf that states what its kind's default states too, a cub based on it and a fox that stands
 /// alone, in a game whose default states a creature's numbers in another order than their type
 /// has them; the wolf drops ore, and stands in the start with the fox. Beside them an effect, a
-/// shader, a sound that says how loud it is and two bodies.
+/// shader, a sound that says how loud it is, and two bodies, two materials and two skills.
 fn pack() -> Game {
     let drops = json!({ "type": "loot", "items": [{ "count": 2, "item": path("item", "ore") }] });
     let lives = |name: &str| json!({ "type": "life", "who": [{ "what": path("npc", name) }], "at": { "x": 3.0, "y": 3.0 } });
+    let skill = |name: &str| json!({ "name": name, "icon": "icons/hero.png", "points": [1], "scripts": [] });
     support::game()
         .resource("ore", 10)
+        .resource("gem", 10)
+        .row("skill", "slash", skill("Slash"))
+        .row("skill", "cleave", skill("Cleave"))
         .rarity("fine", json!({}))
         .npc("wolf", 10.0, json!([drops]))
         .edit("npc", "wolf", |wolf| wolf["name"] = json!("Wolf"))
@@ -490,23 +495,29 @@ fn whatever_writes_a_file_it_holds_what_it_states_as_the_game_writes_it() {
     assert_eq!(file_of(&mut editor, &fox).get("based_on"), None);
     held_as_the_game_writes_it(&mut editor, "deleted");
 
-    let [elf, imp] = ["elf", "imp"].map(|name| path("body", name));
-    let mut page = Page::at(&mut editor, "body", vec![elf]);
-    page.click_on(&mut editor, "Based on —");
-    let picker = page.picker.clone().expect("the bodies to base it on");
-    let other = picker
-        .rows
-        .iter()
-        .find(|row| row.file.as_ref() == Some(&imp));
-    page.click(&mut editor, other.expect("the other body").rect.center());
-    assert_eq!(page.file(&mut editor)["based_on"], json!(imp));
-    held_as_the_game_writes_it(&mut editor, "a body based on another");
+    for (table, name, other) in [
+        ("body", "elf", "imp"),
+        ("item", "ore", "gem"),
+        ("skill", "slash", "cleave"),
+    ] {
+        let [key, other] = [name, other].map(|name| path(table, name));
+        let mut page = Page::at(&mut editor, table, vec![key]);
+        page.click_on(&mut editor, "Based on —");
+        let picker = page.picker.clone().expect("the things to base it on");
+        let mut rows = picker.rows.iter();
+        let row = rows.find(|row| row.file.as_ref() == Some(&other));
+        page.click(&mut editor, row.expect("the other").rect.center());
+        assert_eq!(page.file(&mut editor)["based_on"], json!(other));
+        held_as_the_game_writes_it(&mut editor, &format!("{table} based on another"));
+    }
 
     let kinds = [
         ("effect", "spark"),
         ("shader", "bark"),
         ("sound", "hit"),
         ("body", "elf"),
+        ("item", "ore"),
+        ("skill", "slash"),
     ];
     for (table, name) in kinds {
         let key = path(table, name);
@@ -522,6 +533,32 @@ fn whatever_writes_a_file_it_holds_what_it_states_as_the_game_writes_it() {
         let left = files(&mut editor);
         let left = left.paths().find(|file| file.starts_with(&copy));
         assert_eq!(left, None, "{table}: every file of its copy went");
+    }
+
+    for (table, name) in [("rarities", "fine"), ("sounds", "Quiet")] {
+        let mut sheet = Sheet::of(&mut editor, table);
+        let (_, at) = sheet.named(name);
+        sheet.drag(&mut editor, at.center(), at.center(), Modifiers::COMMAND);
+        let had = sheet.shown.names.clone();
+        sheet.press(&mut editor, Key::D, Modifiers::COMMAND);
+        held_as_the_game_writes_it(&mut editor, &format!("a row of {table} duplicated"));
+        let mut names = sheet.shown.names.iter();
+        let copy = names.find(|(path, ..)| had.iter().all(|(known, ..)| known != path));
+        let copy = copy.expect("a copy").0.clone();
+
+        sheet.click(&mut editor, at.center());
+        sheet.type_over(&mut editor, "Other", Key::Enter);
+        held_as_the_game_writes_it(&mut editor, &format!("a row of {table} renamed"));
+        let (_, renamed) = sheet.named("Other");
+        if table == "rarities" {
+            let grip = egui::pos2(renamed.left() + 18.0, renamed.center().y);
+            let (_, first) = sheet.named("plain");
+            sheet.drag(&mut editor, grip, first.left_top(), Modifiers::NONE);
+            assert_eq!(sheet.shown.names[0].1, "Other");
+            held_as_the_game_writes_it(&mut editor, "a row of the rules moved");
+        }
+        support::delete(&mut editor, vec![copy]);
+        held_as_the_game_writes_it(&mut editor, &format!("a row of {table} deleted"));
     }
 
     let before = files(&mut editor);

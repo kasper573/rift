@@ -15,7 +15,7 @@ use engine::systems::actor::{
 use engine::systems::class::ClassDef;
 use engine::systems::npc::NpcDef;
 use serde_json::Value;
-use ui::egui::{self, Pos2, Ui};
+use ui::egui::{self, Pos2, Ui, Vec2};
 use ui::field::Beside;
 use ui::input::NumberField;
 use ui::{chip, controls, form, panel, sheet, theme};
@@ -69,8 +69,15 @@ pub(crate) fn edit(
         randomize_key: None,
         randomize_pressed: false,
     };
-    editor.show(ui, cx, look)
+    // It fills the room it is given, and what stands above it on a page may leave it none.
+    let room = Vec2::new(
+        ui.available_width(),
+        ui.available_height().max(LEAST_EDITOR),
+    );
+    ui.allocate_ui(room, |ui| editor.show(ui, cx, look)).inner
 }
+
+const LEAST_EDITOR: f32 = 380.0;
 
 /// A thing that stands in a look, which its page shows beside its other fields.
 pub(crate) trait Looking: ContentFile + Clone {
@@ -117,7 +124,7 @@ pub(crate) fn beside<Row: Looking>(
         above(editor, ui, &row);
         let top = ui.cursor().min;
         sheet::section(ui, "Look");
-        tell_look::<Row>(editor, ui, key, top);
+        tell::<Row>(editor, ui, key, top);
         let Editor { project, views, .. } = &mut *editor;
         let project = project.as_ref().expect("a project");
         let (look, size) = row.sized();
@@ -139,7 +146,7 @@ pub(crate) fn beside<Row: Looking>(
 }
 
 /// Tells a probe of the look, which its page draws beside its fields.
-fn tell_look<Row: ContentFile>(editor: &mut Editor, ui: &Ui, key: &str, top: Pos2) {
+pub(crate) fn tell<Row: ContentFile>(editor: &mut Editor, ui: &Ui, key: &str, top: Pos2) {
     let look = "look";
     let path = "/look";
     let shapes = editor.shapes;
@@ -196,8 +203,32 @@ pub(crate) fn card(
     look: &mut LookDef,
     size: Option<&mut Option<BodySize>>,
 ) -> LookEdit {
+    let edit = shared(ui, project, &project.reader(), key, look);
+    fitted(ui, looks, project, key, look, size).or(edit)
+}
+
+/// Edits a look several share, which is based on none itself, on the card of the row at `key`.
+pub(crate) fn shared_card(
+    ui: &mut Ui,
+    looks: &mut LookViews,
+    project: &Project,
+    key: &str,
+    look: &mut LookDef,
+) -> LookEdit {
+    fitted(ui, looks, project, key, look, None)
+}
+
+/// The body of `look` and all it lets be changed.
+fn fitted(
+    ui: &mut Ui,
+    looks: &mut LookViews,
+    project: &Project,
+    key: &str,
+    look: &mut LookDef,
+    size: Option<&mut Option<BodySize>>,
+) -> LookEdit {
     let reader = project.reader();
-    let mut edit = shared(ui, project, &reader, key, look);
+    let mut edit = LookEdit::None;
     let over = look
         .based_on
         .and_then(|id| Some((id, project.read_id(id)?)));

@@ -172,6 +172,7 @@ fn a_list_they_hold_apart_is_only_replaced_whole_and_a_row_added_to_one_they_sha
     let mut editor = support::open(game(&["fire"]), &scratch);
     let mut page = Page::at(&mut editor, "skill", both.clone());
     page.click_on(&mut editor, "Type");
+    page.pick(&mut editor, "smoke");
     let all = json!(["fire", "smoke"]);
     assert_eq!(types(&mut editor), [all.clone(), all]);
 

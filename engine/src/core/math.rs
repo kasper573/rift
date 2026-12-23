@@ -168,7 +168,7 @@ impl From<Rgba> for egui::Color32 {
     }
 }
 
-/// A colour with no alpha, written `[r, g, b]`: lights, the sun and a grade are never translucent.
+/// A colour nothing shows through.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 #[serde(transparent)]
 #[schemars(transform = SchemaMark::Color.with(true))]

@@ -1495,6 +1495,7 @@ impl Project {
         EditChecker {
             clean: self.whole(),
             files: self.files.clone(),
+            gaps: self.gaps.clone(),
             known: OnceLock::new(),
         }
     }
@@ -2288,13 +2289,22 @@ pub struct EditChecker {
     clean: bool,
     /// The problems the files have as they stand, once worked out.
     known: OnceLock<HashSet<(String, &'static str, String)>>,
+    /// What the things in them lack as they stand.
+    gaps: Arc<[LoadError]>,
 }
 
 impl EditChecker {
-    /// Refuses `edit` when the folder loaded after it has problems it doesn't have now.
-    pub fn check(&self, edit: &ContentEdit) -> Result<(), Box<EditRefusal>> {
-        let Err(report) = load(&files_after(&self.files, edit)) else {
-            return Ok(());
+    /// What the game's things would lack after `edit` that they have now, or why it can't be: the
+    /// folder loaded after it has problems it doesn't have now.
+    pub fn check(&self, edit: &ContentEdit) -> Result<Vec<LoadError>, Box<EditRefusal>> {
+        let report = match load(&files_after(&self.files, edit)) {
+            Ok((content, _)) => {
+                let lacked: HashSet<_> = self.gaps.iter().map(error_key).collect();
+                let gaps = content.gaps().iter();
+                let new = gaps.filter(|gap| !lacked.contains(&error_key(gap)));
+                return Ok(new.cloned().collect());
+            }
+            Err(report) => report,
         };
         let known = self.known.get_or_init(|| {
             if self.clean {
@@ -2311,7 +2321,7 @@ impl EditChecker {
             .filter(|error| !known.contains(&error_key(error)))
             .collect();
         if introduced.is_empty() {
-            Ok(())
+            Ok(Vec::new())
         } else {
             Err(Box::new(EditRefusal::of_errors(&introduced)))
         }

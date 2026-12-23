@@ -3,12 +3,14 @@ use engine::core::units::Meters;
 use serde_json::Value;
 
 use crate::views::area::nodes::CopiedNodes;
+pub use crate::views::spreadsheet::TableClip;
 
-/// What was copied last: nodes of a scene, or modules of a row's list.
+/// What was copied last: nodes of a scene, modules of a row's list, or cells of a table.
 #[derive(Clone)]
 pub enum Clipboard {
     Scene(SceneClip),
     Modules(ModuleClip),
+    Table(TableClip),
 }
 
 /// Nodes copied out of the scene of the area or saved group `from`, moved so what they cover starts
@@ -32,7 +34,7 @@ impl Clipboard {
     pub fn scene(&self) -> Option<&SceneClip> {
         match self {
             Clipboard::Scene(clip) => Some(clip),
-            Clipboard::Modules(_) => None,
+            Clipboard::Modules(_) | Clipboard::Table(_) => None,
         }
     }
 }

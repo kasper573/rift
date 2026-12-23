@@ -10,6 +10,7 @@ use ui::theme;
 use crate::app::Editor;
 use crate::names::title_of_file;
 use crate::project::files::content_holding;
+use crate::rules;
 use crate::schema;
 use crate::widgets;
 
@@ -35,23 +36,28 @@ const TALLEST: f32 = 420.0;
 const ROW: f32 = 26.0;
 
 /// Every place that names the thing or the file at `path`, those a thing names it at in one field
-/// together: what *Used by* opens, and what a page that shows it standing draws.
-pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) {
+/// together: what *Used by* opens, and what a page that shows it standing draws. Whether one was
+/// pressed, which opens what names it.
+pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) -> bool {
     let Some(project) = &editor.project else {
-        return;
+        return false;
     };
     let mut groups: Vec<FieldUsages> = Vec::new();
     let mut total = 0;
     for usage in project.places_naming(path) {
         total += 1;
-        let field = crate::rows::field_of(project, &usage.file, &usage.pointer);
+        let row = (usage.file == RULES_FILE)
+            .then(|| rules::split(project, &usage.pointer))
+            .flatten();
+        let (thing, within) = row.unwrap_or_else(|| (usage.file.clone(), &usage.pointer));
+        let field = crate::rows::field_of(project, &usage.file, within);
         match groups
             .iter_mut()
-            .find(|group| group.file == usage.file && group.field == field)
+            .find(|group| group.thing == thing && group.field == field)
         {
             Some(group) => group.count += 1,
             None => groups.push(FieldUsages {
-                file: usage.file.clone(),
+                thing,
                 field,
                 count: 1,
             }),
@@ -60,7 +66,7 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) {
     form::section_count(ui, "Used by", total);
     if groups.is_empty() {
         form::hint(ui, "nothing names this file");
-        return;
+        return false;
     }
     let mut open = None;
     // The rows have one height, told to the list, so it is as tall as they are from the frame
@@ -72,28 +78,36 @@ pub(crate) fn places(editor: &mut Editor, ui: &mut Ui, path: &str) {
         |ui, shown| {
             for group in &groups[shown] {
                 if place(editor, ui, group).clicked() {
-                    open = content_holding(&group.file).map(str::to_owned);
+                    open = Some(group.thing.clone());
                 }
             }
         },
     );
-    if let Some(path) = open {
-        editor.open_path(&path);
+    let Some(thing) = open else {
+        return false;
+    };
+    if let Some((table, word)) = rules::row_of(&thing) {
+        editor.open_row(table, word);
+    } else if let Some(path) = content_holding(&thing) {
+        editor.open_path(path);
     }
+    true
 }
 
 fn place(editor: &mut Editor, ui: &mut Ui, group: &FieldUsages) -> egui::Response {
-    let row = content_holding(&group.file);
-    let name = match row {
-        Some(row) => editor.name_of(row),
-        None if group.file == RULES_FILE => "The rules".to_owned(),
-        None => title_of_file(&group.file),
+    let of_rules = rules::row_of(&group.thing).is_some();
+    let row = content_holding(&group.thing);
+    let name = match (row, &editor.project) {
+        (_, Some(project)) if of_rules => rules::said(project, &group.thing),
+        (Some(row), _) => editor.name_of(row),
+        _ if group.thing == RULES_FILE => "The rules".to_owned(),
+        _ => title_of_file(&group.thing),
     };
     let field = schema::title(&group.field);
     let size = egui::vec2(ui.available_width(), ROW);
     let response = controls::pressable(ui, |ui| {
         ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-            let table = row.and_then(engine::core::content::table_of);
+            let table = rules::table_of_thing(&group.thing);
             if group.field.is_empty() {
                 widgets::table_mark(ui, table.unwrap_or_default());
             } else {
@@ -181,7 +195,7 @@ fn show_note(editor: &Editor, ui: &mut Ui, path: &str) {
 
 /// The places in one file that name a thing from the same field.
 struct FieldUsages {
-    file: String,
+    thing: String,
     field: String,
     count: usize,
 }

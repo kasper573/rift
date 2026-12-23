@@ -6,7 +6,6 @@ use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, fields_file,
 use engine::core::script::ScriptDef;
 use engine::field;
 use engine::systems::GameSettings;
-use engine::systems::class::ClassDef;
 use engine::systems::registry;
 use ui::egui::{self, Align, Rect, StrokeKind, Ui, Vec2};
 use ui::ink;
@@ -16,10 +15,10 @@ use crate::project::RowSelection;
 use crate::project::files::content_holding;
 use crate::project::scene_file;
 use crate::row_form;
+use crate::rules;
 use crate::scene_graph;
 use crate::tabs::EditorPage;
 use crate::views::area::problems;
-use crate::views::class::ClassPage;
 use crate::views::script::ScriptRow;
 use crate::views::spreadsheet;
 
@@ -178,19 +177,19 @@ impl Editor {
                 }
             }
             EditorPage::Spreadsheet { table } => {
-                let column = place.pointer.trim_start_matches('/').replace('/', ".");
-                spreadsheet::select_cell(self, table, Some(thing), column);
+                let of_row = self
+                    .project
+                    .as_ref()
+                    .filter(|_| rules::lists(table))
+                    .and_then(|project| rules::split(project, &place.pointer));
+                let (key, within) = match &of_row {
+                    Some((path, within)) => (path.as_str(), *within),
+                    None => (thing, place.pointer.as_str()),
+                };
+                let column = spreadsheet::column_at(self, table, within);
+                spreadsheet::select_cell(self, table, Some(key), column);
             }
-            EditorPage::Row { table, key } => {
-                if table == ClassDef::TABLE {
-                    let of_tree = leads_to(field!(ClassDef, tree), &place.pointer);
-                    let shown = if of_tree {
-                        ClassPage::Tree
-                    } else {
-                        ClassPage::Levels
-                    };
-                    self.views.class.pages.insert(key, shown);
-                }
+            EditorPage::Row { key, .. } => {
                 row_form::unfold_to(self, key, &place.pointer);
             }
             _ => {}
@@ -211,7 +210,13 @@ fn page_of(place: &PagePlace) -> Option<EditorPage> {
         );
     }
     if place.file == RULES_FILE {
-        return Some(EditorPage::Rules);
+        let table = place.pointer.split('/').nth(1)?;
+        return Some(EditorPage::Spreadsheet {
+            table: Some(table)
+                .filter(|table| rules::lists(table))
+                .unwrap_or(rules::TABLES[0])
+                .to_owned(),
+        });
     }
     if let Some(table) = registry().default_of(&place.file) {
         return Some(EditorPage::Row {

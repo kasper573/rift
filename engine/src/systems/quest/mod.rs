@@ -46,7 +46,7 @@ use crate::core::text::LineText;
 use crate::core::time::{GameDay, UnixMillis, WallClock};
 use crate::systems::GameSettings;
 use crate::systems::area::PropDef;
-use crate::systems::area::{self, AreaDef, AreaId, AreaTag};
+use crate::systems::area::{self, AreaDef, AreaId, AreaTag, Place};
 use crate::systems::attention::{AttentionId, AttentionMark};
 use crate::systems::combat::credit::KillCredited;
 use crate::systems::dialogue::text::ScriptText;
@@ -782,11 +782,12 @@ pub struct QuestParties {
     pub turn_ins: Vec<QuestParty>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct QuestParty {
     pub name: String,
     pub item: Option<ItemId>,
-    pub npc: Option<NpcId>,
+    /// Where it stands, for one with a place of its own in the world.
+    pub at: Option<Place>,
 }
 
 impl QuestParty {
@@ -875,26 +876,27 @@ fn party_name(content: &Content, owner: OwnerRow) -> Option<QuestParty> {
             QuestParty {
                 name: npc.get(content).name.to_owned(),
                 item: None,
-                npc: Some(npc),
+                at: area::residence(content, npc),
             }
         }
         OBJECT_RUNNER => {
-            let name = match owner.object {
+            let (name, at) = match owner.object {
                 Some(placed) => {
                     let area: AreaId = owner.id();
                     let (_, object) = area::objects(area::placed(content, area))
                         .find(|(index, _)| *index == placed)?;
-                    object
+                    let name = object
                         .title()
                         .map(str::to_owned)
-                        .or_else(|| object.name.clone())?
+                        .or_else(|| object.name.clone())?;
+                    (name, Some(Place::ground(area, object.shape.center())))
                 }
-                None => owner.id::<PropDef>().get(content).title()?.to_owned(),
+                None => (owner.id::<PropDef>().get(content).title()?.to_owned(), None),
             };
             QuestParty {
                 name,
                 item: None,
-                npc: None,
+                at,
             }
         }
         ITEM_RUNNER => {
@@ -902,7 +904,7 @@ fn party_name(content: &Content, owner: OwnerRow) -> Option<QuestParty> {
             QuestParty {
                 name: item.get(content).name.to_owned(),
                 item: Some(item),
-                npc: None,
+                at: None,
             }
         }
         _ => return None,

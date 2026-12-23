@@ -22,10 +22,12 @@ use engine::systems::probe::{
     EditorMoment, EditorNaming, EditorPicker, EditorPickerRow, EditorPlace, EditorPreview,
     EditorProblem, EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer,
     EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf,
-    EditorSnapshot, EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorStrip,
-    EditorStripMark, EditorTab, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
-    EditorTimelineRow, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance,
-    ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorStage,
+    EditorStageGlance, EditorStageMark, EditorStrip, EditorStripMark, EditorTab, EditorTable,
+    EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing,
+    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTree,
+    EditorTreeRow, EditorTrees, EditorWrittenText, FrameSamples, ProbeGlance, ProbeInput,
+    ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
@@ -34,7 +36,8 @@ use crate::drops::FileDrop;
 use crate::forms::Standing;
 use crate::landing::PagePlace;
 use crate::shown::{
-    ShownField, ShownPicker, ShownPickerRow, ShownStrip, ShownThing, ShownTimeline,
+    ShownField, ShownPicker, ShownPickerRow, ShownSkillTree, ShownStrip, ShownTable, ShownThing,
+    ShownTimeline,
 };
 use crate::{drops, lists, shell, shown};
 
@@ -303,6 +306,8 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         top_bar,
         thing,
         several,
+        table: shown.table.map(|table| editor_table(ctx, table)),
+        tree: shown.skill_tree.map(|tree| skill_tree(ctx, tree)),
         picker: shown.picker.map(|picker| editor_picker(ctx, picker)),
         search_box: shown.search_box.map(|search_box| EditorSearchBox {
             rect: at(search_box.rect),
@@ -765,5 +770,75 @@ fn editor_place(place: &PagePlace) -> EditorPlace {
     EditorPlace {
         file: place.file.clone(),
         pointer: place.pointer.clone(),
+    }
+}
+
+fn skill_tree(ctx: &egui::Context, tree: ShownSkillTree) -> EditorSkillTree {
+    let nodes = tree.nodes.into_iter().map(|node| EditorSkillNode {
+        name: node.name,
+        cell: node.cell,
+        picked: node.picked,
+        rect: node.rect.map(|rect| gui::zoomed_window_rect(ctx, rect)),
+    });
+    EditorSkillTree {
+        nodes: nodes.collect(),
+        cells: tree.cells.map(|at| window_pos(ctx, at)),
+    }
+}
+
+fn editor_table(ctx: &egui::Context, table: ShownTable) -> EditorTable {
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
+    EditorTable {
+        kind: table.kind,
+        title: table.title,
+        shown: table.rows,
+        total: table.total,
+        columns: (table.columns.into_iter())
+            .map(|(id, title, rect)| EditorTableColumn {
+                id,
+                title,
+                rect: at(rect),
+            })
+            .collect(),
+        rows: (table.names.into_iter())
+            .map(|(path, name, rect)| EditorTableRow {
+                path,
+                name,
+                rect: at(rect),
+            })
+            .collect(),
+        cells: (table.cells.into_iter())
+            .map(|cell| EditorTableCell {
+                row: cell.row,
+                column: cell.column,
+                text: cell.text,
+                becomes: cell.becomes,
+                inherited: cell.inherited,
+                marked: cell.marked,
+                rect: at(cell.rect),
+            })
+            .collect(),
+        handle: table.handle.map(at),
+        foot: table.foot,
+        filters: (table.filters.into_iter())
+            .map(|(said, rect, cross)| EditorTableFilter {
+                said,
+                rect: at(rect),
+                cross: at(cross),
+            })
+            .collect(),
+        add_filter: table.add_filter.map(at),
+        pick_columns: table.columns_button.map(at),
+        work_out: table.work_out.map(at),
+        formula: table.formula.map(at),
+        new: table.new.map(at),
+        also_written: (table.also_written.into_iter())
+            .map(|(text, ticked, tick)| EditorWrittenText {
+                text,
+                ticked,
+                tick: at(tick),
+            })
+            .collect(),
+        change_ticked: table.change_ticked.map(at),
     }
 }

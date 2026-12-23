@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use engine::core::content::based::{Layer, Lays, Sources};
+use engine::core::content::reader::LaidThing;
 use engine::core::content::{ErrorPlace, SETTINGS_FILE, SchemaMark};
 use engine::systems::messages::MESSAGES_FILE;
 use serde_json::{Map, Value};
@@ -41,7 +42,15 @@ pub struct LaidBase {
 
 impl LaidFields {
     pub fn of(project: &Project, path: &str) -> Option<LaidFields> {
-        let laid = project.reader().laid(path)?;
+        Some(LaidFields::laid(
+            project,
+            path,
+            project.reader().laid(path)?,
+        ))
+    }
+
+    /// What `laid` tells of the thing at `path`, which may not be there yet.
+    pub fn laid(project: &Project, path: &str, laid: LaidThing) -> LaidFields {
         let needs = laid.gaps.into_iter().filter_map(|gap| match gap.at {
             ErrorPlace::Json { pointer, .. } => Some(pointer),
             _ => None,
@@ -57,7 +66,7 @@ impl LaidFields {
             "the default"
         }
         .to_owned();
-        Some(LaidFields {
+        LaidFields {
             base,
             at: String::new(),
             starts_as,
@@ -67,7 +76,7 @@ impl LaidFields {
             values: laid.values,
             groups: laid.groups.into_iter().collect(),
             needs,
-        })
+        }
     }
 
     /// Whether the thing itself states the value at `pointer`.
@@ -120,9 +129,30 @@ impl LaidFields {
         )
     }
 
+    /// How many of the values of the thing, laid as `value`, it states itself, unlike what lies under it, and how many it
+    /// has, those at `besides` left out.
+    pub fn count_unlike(&self, value: &Value, besides: &[&str]) -> (usize, usize) {
+        let within = |pointer: &str, whole: &str| {
+            let rest = pointer.strip_prefix(whole);
+            rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
+        let counted = |pointer: &&String| !besides.iter().any(|whole| within(pointer, whole));
+        let values = || self.values.iter().filter(counted);
+        let unlike = values().filter(|pointer| {
+            let under = self.beneath(pointer).map(|(value, _)| value);
+            self.is_own(pointer) && under.is_none_or(|under| value.pointer(pointer) != Some(under))
+        });
+        (unlike.count(), values().count())
+    }
+
     /// Which of the thing's files states the value at `pointer`.
     pub(super) fn layer_of(&self, pointer: &str) -> Layer {
         self.from.of(pointer)
+    }
+
+    /// Whether what the thing is based on states the value at `pointer`.
+    pub fn is_of_base(&self, pointer: &str) -> bool {
+        self.from.of(pointer) == Layer::Base
     }
 
     /// How the entry of a map at `pointer` stands, where the thing `says` one.
@@ -374,19 +404,41 @@ pub(super) fn says_nothing(root: &Value, field: FieldOf, value: &Value) -> bool 
 
 /// `value` in a word or two, where it is something a word or two can say.
 pub fn worded(cx: &FormCx, schema: &Value, value: &Value) -> Option<String> {
-    let schema = schema::non_null(cx.root, schema);
+    worded_in(cx.project, cx.root, schema, value)
+}
+
+/// `value`, which `schema` of `root` describes, as `worded` says it.
+pub(crate) fn worded_in(
+    project: &Project,
+    root: &Value,
+    schema: &Value,
+    value: &Value,
+) -> Option<String> {
+    let schema = schema::non_null(root, schema);
     Some(match value {
         Value::Number(number) => number.as_f64()?.to_string(),
         Value::Bool(true) => "yes".to_owned(),
         Value::Bool(false) => "no".to_owned(),
         Value::String(text) if let Some(table) = schema::table_of(schema) => {
-            name_in(cx.project, table, text)
+            name_in(project, table, text)
+        }
+        Value::String(text) if let Some((table, words)) = schema::row_or_word(root, schema) => {
+            let called = words.into_iter().find(|(word, _)| word == text);
+            called.map_or_else(|| name_in(project, table, text), |(_, called)| called)
         }
         Value::String(text) if SchemaMark::Asset.is_on(schema) => title_of_file(text),
-        Value::String(text) => match schema::kind(cx.root, schema) {
-            SchemaKind::Enum(_) => schema::title(text),
+        Value::String(text) => match schema::kind(root, schema) {
+            SchemaKind::Enum(_) => schema::called(root, schema, text),
+            SchemaKind::Choice(shapes) => {
+                let shape = shapes.iter().find(|shape| schema::fits(root, shape, value));
+                let said = shape.and_then(|shape| worded_in(project, root, shape, value));
+                said.unwrap_or_else(|| words::clip(text, WORDED))
+            }
             _ => words::clip(text, WORDED),
         },
+        Value::Array(_) if let Some(shape) = schema::stacks_of(root, schema) => {
+            super::said_stacks(project, &shape, value)
+        }
         _ => return None,
     })
 }
@@ -399,6 +451,35 @@ pub fn name_in(project: &Project, table: &str, key: &str) -> String {
     } else {
         name_of_thing(project, key)
     }
+}
+
+/// What the thing of `table` called `text` is named by: its path, or its word.
+pub(crate) fn thing_called(project: &Project, table: &str, text: &str) -> Option<String> {
+    let reader = project.reader();
+    let keys = reader.scope().paths_named(table);
+    if let Some(key) = keys.iter().find(|key| key.as_str() == text) {
+        return Some(key.clone());
+    }
+    let called = text.to_lowercase();
+    let same = |key: &&String| name_in(project, table, key).to_lowercase() == called;
+    keys.iter().find(same).cloned()
+}
+
+/// The things of `table` whose names hold `text`, each by what names it and what it is called: those
+/// that begin with it first.
+pub(crate) fn names_like(project: &Project, table: &str, text: &str) -> Vec<(String, String)> {
+    let sought = text.trim().to_lowercase();
+    let reader = project.reader();
+    let keys = reader.scope().paths_named(table).iter();
+    let mut like: Vec<(String, String)> = keys
+        .map(|key| (key.clone(), name_in(project, table, key)))
+        .filter(|(_, name)| name.to_lowercase().contains(&sought))
+        .collect();
+    like.sort_by_cached_key(|(_, name)| {
+        let name = name.to_lowercase();
+        (!name.starts_with(&sought), name)
+    });
+    like
 }
 
 /// What the thing at `path` is called: the name players read, or its file's.

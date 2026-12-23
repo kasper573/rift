@@ -34,7 +34,6 @@ use crate::views::stage::{self as view_stage, StagePicture, StageShot};
 
 /// The widest a stage is drawn, in points, and how tall it is to that.
 const SIZE: [f32; 2] = [384.0, 288.0];
-const NARROWEST: f32 = 240.0;
 /// How far from its middle the stage takes in.
 const REACH: Meters = Meters(6.0);
 
@@ -117,12 +116,6 @@ pub struct DrawnStage {
 /// Where the stage stands: the game's initial spawn, which every scene is laid out around.
 pub fn center(content: &Content) -> Pos<Meters> {
     content.built::<GameSettings>().start.at
-}
-
-/// The width every view gives its preview out of `room`: the stage's own width, narrowing only as
-/// far as the stage stays readable, so previews look alike across views.
-pub(crate) fn preview_width(room: f32) -> f32 {
-    room.clamp(NARROWEST, SIZE[0])
 }
 
 /// Draws the stage for `key` as wide as the window allows, playing `scene` on it.

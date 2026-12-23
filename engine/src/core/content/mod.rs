@@ -48,7 +48,7 @@ pub use load::{
     load_again, pointer_of, write, write_into, write_laid,
 };
 pub use making::{SpareDefault, load_making};
-pub use mark::{SchemaMark, keyed_by};
+pub use mark::{SchemaMark, called, keyed_by};
 pub use needed::NEEDED;
 pub use ordered::InOrder;
 pub use over::{Over, OverError, Said};

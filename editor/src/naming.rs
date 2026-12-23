@@ -1,7 +1,9 @@
 //! Naming a thing on its page: a new one, whose file is made once it has a name, and one that is
 //! there already.
 
-use engine::core::content::{default_file, parent_of, table_of};
+use std::sync::Arc;
+
+use engine::core::content::{parent_of, table_of};
 use engine::systems::registry;
 use serde_json::Value;
 use ui::egui::{self, Id, Ui};
@@ -10,12 +12,13 @@ use ui::{face, input, theme};
 
 use crate::app::Editor;
 use crate::findings;
-use crate::forms::{self, FormCx};
+use crate::forms::LaidFields;
 use crate::keymap::EditorKey;
 use crate::lists;
 use crate::make;
 use crate::moves::fixed_place;
 use crate::project::{ContentEdit, Project};
+use crate::row_form;
 use crate::rows;
 use crate::shown::{self, ShownNaming};
 use crate::tabs::{EditorPage, page_in_front};
@@ -28,9 +31,18 @@ pub struct Naming {
     typed_path: Option<String>,
     /// Why what is typed can't be, once it was tried.
     pub problem: Option<String>,
-    /// What a new thing will lack, worked out as it is begun.
-    needs: Option<String>,
+    /// A new thing as it will be made, worked out as it is begun.
+    unmade: Option<Unmade>,
     reached: bool,
+}
+
+/// A thing as it will be once it is made with its name alone.
+struct Unmade {
+    path: String,
+    fields: Value,
+    laid: Arc<LaidFields>,
+    /// What it will lack.
+    needs: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,7 +56,7 @@ pub fn begin_new(editor: &mut Editor, table: &str) {
     let Some(project) = &editor.project else {
         return;
     };
-    let needs = needs_of(project, table);
+    let unmade = Unmade::of(project, table);
     drop_unmade(editor);
     if let Some(list) = lists::list_of_kind(table)
         && !list.is_fixed()
@@ -55,7 +67,7 @@ pub fn begin_new(editor: &mut Editor, table: &str) {
         table: table.to_owned(),
     };
     editor.naming = Some(Naming {
-        needs,
+        unmade,
         ..Naming::of(new, String::new())
     });
     editor.open_page(EditorPage::New {
@@ -157,7 +169,7 @@ impl Naming {
             name,
             typed_path: None,
             problem: None,
-            needs: None,
+            unmade: None,
             reached: false,
         }
     }
@@ -275,41 +287,35 @@ pub(crate) fn beneath(editor: &Editor, ui: &mut Ui) {
 
 /// The page of a new thing: what it will start with, to be changed once it has a name.
 pub(crate) fn unmade(editor: &mut Editor, ui: &mut Ui, table: &str) {
-    let Editor {
-        project,
-        form,
-        shapes,
-        ..
-    } = editor;
-    let Some(project) = project.as_ref() else {
+    let unmade = editor
+        .naming
+        .as_ref()
+        .and_then(|naming| naming.unmade.as_ref());
+    let Some((path, fields, laid)) =
+        unmade.map(|new| (new.path.clone(), new.fields.clone(), new.laid.clone()))
+    else {
         return;
     };
-    let mut starts = project
-        .files
-        .json_owned(&default_file(table))
-        .unwrap_or(Value::Object(Default::default()));
-    let mut actions = Vec::new();
-    let mut cx = FormCx::new(project, shapes.shape_of(table), shapes, form, &mut actions)
-        .editing(table, None);
-    let name = registry().name_field(table);
-    let hidden: Vec<&str> = name.into_iter().chain(["modules"]).collect();
-    ui.add_enabled_ui(false, |ui| {
-        let shape = shapes.shape_of(table);
-        forms::object_without(ui, &mut cx, shape, &mut starts, "", &hidden);
-    });
+    row_form::show_unmade(editor, ui, (table, &path), fields, laid);
 }
 
-/// What a new thing of `table` will lack once it is made with its name alone.
-fn needs_of(project: &Project, table: &str) -> Option<String> {
-    let name = rows::unnamed(table);
-    let path = rows::place_for(project, table, &name)?;
-    let mut edit = ContentEdit::new(String::new());
-    make::content_file(&mut edit, project, table, &path, &name).ok()?;
-    let laid = project.reader_after(&edit).laid(&path)?;
-    findings::needs_of_new(project, &path, &laid.gaps)
+impl Unmade {
+    fn of(project: &Project, table: &str) -> Option<Unmade> {
+        let name = rows::unnamed(table);
+        let path = rows::place_for(project, table, &name)?;
+        let mut edit = ContentEdit::new(String::new());
+        make::content_file(&mut edit, project, table, &path, &name).ok()?;
+        let laid = project.reader_after(&edit).laid(&path)?;
+        Some(Unmade {
+            needs: findings::needs_of_new(project, &path, &laid.gaps),
+            fields: laid.fields.clone(),
+            laid: Arc::new(LaidFields::laid(project, &path, laid)),
+            path,
+        })
+    }
 }
 
 /// What the new thing being named will lack, as the line under its header says it.
 pub(crate) fn needs(editor: &Editor) -> Option<String> {
-    editor.naming.as_ref()?.needs.clone()
+    editor.naming.as_ref()?.unmade.as_ref()?.needs.clone()
 }

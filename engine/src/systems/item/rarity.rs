@@ -7,6 +7,7 @@ use crate::core::content::media::ImageSizes;
 use crate::core::content::serial;
 use crate::core::content::{
     ContentFile, ContentId, FileShape, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
+    called,
 };
 use crate::core::math::ColorGradient;
 use crate::core::units::Seconds;
@@ -50,10 +51,12 @@ pub struct ItemRarityDef {
     /// Heard once as a dropped item lands, over the item's own sound.
     #[schemars(transform = SchemaMark::Blank.with("only the item's own"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Landing sound")]
     pub lands_sound: Option<SfxId>,
     /// Whether a dropped item is marked on the minimap, with the rarity's icon.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
+    #[schemars(title = "On the minimap")]
     pub on_minimap: bool,
 }
 
@@ -90,6 +93,7 @@ pub enum DropNaming {
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[schemars(transform = called(&[("on_key", "when asked for"), ("always", "always")]))]
 #[serde(rename_all = "snake_case")]
 pub enum DropNamingRule {
     /// Only under the pointer, or when the player asks for names.

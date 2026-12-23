@@ -246,7 +246,7 @@ fn deleting_takes_a_thing_out_of_all_that_named_it_and_one_undo_brings_every_byt
         [
             (area(), PlaceLeft::TakenOut),
             (area(), PlaceLeft::WentBack),
-            (path("item", "cap"), PlaceLeft::WentBack),
+            (path("item", "cap"), PlaceLeft::Empty),
         ]
     );
     let nodes = scene(&mut editor);

@@ -29,7 +29,7 @@ use engine::core::content::{AssetKind, ContentFile, ContentId, STARTER_DIR, name
 use ui::egui::{Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2};
 use ui::glyph::{self, Mark};
 
-use crate::forms::{FormAction, FormCx, plain_pointer};
+use crate::forms::{self, FormAction, FormCx, plain_pointer};
 use crate::icons::{self, IconTone, KindIcon};
 use crate::keymap::EditorKey;
 use crate::lists;
@@ -137,6 +137,10 @@ pub(crate) trait PickSource {
         Vec::new()
     }
     fn candidates(&self, cx: &FormCx) -> Vec<PickerCandidate>;
+    /// Whether a pick stands before all others, whatever it is called.
+    fn comes_first(&self, _pick: &PickedKey) -> bool {
+        false
+    }
     /// What makes a new one called what was `typed`, linked where the field is: none where the
     /// field can take no new one.
     fn news(&self, cx: &FormCx, typed: &str) -> Option<PickerNew>;
@@ -155,6 +159,23 @@ pub(crate) trait PickSource {
 pub fn row(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &mut String, path: &str) -> bool {
     let mut pick = PickedKey::new(table, key.as_str());
     let changed = field(ui, cx, &RowSource::table(table, path), &mut pick, path);
+    if changed {
+        *key = pick.key;
+    }
+    changed
+}
+
+/// The same where the value may be one of a few `words` besides, each with what it is called.
+pub(crate) fn row_or_word(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (table, words): (&str, Vec<(String, String)>),
+    key: &mut String,
+    path: &str,
+) -> bool {
+    let source = RowSource::table(table, path).or_words(words);
+    let mut pick = PickedKey::new(table, key.as_str());
+    let changed = field(ui, cx, &source, &mut pick, path);
     if changed {
         *key = pick.key;
     }
@@ -206,15 +227,11 @@ pub(crate) fn maybe_content<Row: ContentFile>(
 
 /// A field that holds nothing itself, each pick from `table` being one more of a list: the file
 /// picked, when one just was.
-pub fn row_added(ui: &mut Ui, cx: &mut FormCx, table: &str, path: &str) -> Option<String> {
-    row_added_among(ui, cx, &[table], path).map(|(_, key)| key)
-}
-
-/// The same as a plus alone, for where a list has no room for a field's words.
-pub fn row_added_by_plus(ui: &mut Ui, cx: &mut FormCx, table: &str, path: &str) -> Option<String> {
+pub(crate) fn row_added(ui: &mut Ui, cx: &mut FormCx, table: &str, path: &str) -> Option<String> {
     let mut pick = PickedKey::new(table, "");
     let source = RowSource::table(table, path).adding();
-    (opened(ui, cx, &source, &mut pick, path, Opener::Plus) && !pick.is_empty()).then_some(pick.key)
+    let picked = field(ui, cx, &source, &mut pick, path) && !pick.is_empty();
+    picked.then_some(pick.key)
 }
 
 /// Asks at `opener` which thing of `table` the entry being added at `path` is of, from the frame
@@ -247,36 +264,98 @@ pub(crate) fn asked_at(
     }
 }
 
-/// The same over several tables at once: the table the file picked is of, and the file.
-pub(crate) fn row_added_among(
+/// The button that ends a list, named `one`, each pick from `table` being one more of it: where
+/// it stands, and the file picked when one just was. Why the list at `list` took none is told
+/// beside it.
+pub(crate) fn row_added_by_name(
     ui: &mut Ui,
     cx: &mut FormCx,
-    tables: &[&str],
-    path: &str,
-) -> Option<(String, String)> {
-    let mut pick = PickedKey::new(tables.first().copied().unwrap_or_default(), "");
-    let source = RowSource::tables(tables, path).adding();
-    (field(ui, cx, &source, &mut pick, path) && !pick.is_empty())
-        .then_some((pick.category, pick.key))
+    table: &str,
+    (list, path): (&str, &str),
+    one: &str,
+) -> (Rect, Option<String>) {
+    let id = ui.id().with(path).with("picker");
+    let source = RowSource::table(table, path).adding();
+    wrap_for(ui, one, ADDED);
+    let button = ui::list_row::adder(ui, true, one);
+    if std::mem::take(&mut cx.autofocus) {
+        egui::Popup::open_id(ui.ctx(), id);
+    }
+    let held = PickedKey::new(table, "");
+    let shown = egui::Popup::from_toggle_button_response(&button)
+        .id(id)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(WIDTH)
+        .show(|ui| choose(ui, cx, &source, &held, path, id));
+    let picked = match shown.and_then(|shown| shown.inner) {
+        Some(Chosen::Pick(picked)) => Some(picked.key),
+        Some(Chosen::New(action)) => {
+            cx.actions.push(action);
+            None
+        }
+        None => None,
+    };
+    forms::add_refused(ui, cx, &button, list);
+    (button.rect, picked)
 }
 
-/// A field over several tables at once; the pick names which table its key came from.
-pub(crate) fn row_among(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    tables: &[&str],
-    table: &mut String,
-    key: &mut String,
-    path: &str,
-) -> bool {
-    let mut pick = PickedKey::new(table.as_str(), key.as_str());
-    let changed = field(ui, cx, &RowSource::tables(tables, path), &mut pick, path);
-    if changed {
-        *table = pick.category;
-        *key = pick.key;
-    }
-    changed
+/// A thing named among others, with what takes it off.
+pub(crate) struct NamedThing {
+    pub rect: Rect,
+    pub opened: bool,
+    pub off: egui::Response,
 }
+
+/// The thing of `table` that goes by `key` with its picture, which a press opens.
+pub(crate) fn named(ui: &mut Ui, cx: &mut FormCx, table: &str, key: &str) -> NamedThing {
+    let source = RowSource::table(table, "");
+    let pick = PickedKey::new(table, key);
+    let name = source.named(cx, &pick);
+    wrap_for(ui, &name, NAMED);
+    let shown = input::frame().show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.horizontal(|ui| {
+            ui.set_height(input::ROW_HEIGHT);
+            let (rect, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
+            let mut unlimited = u32::MAX;
+            face(ui, cx, &source, &pick, rect, &mut unlimited);
+            let words = egui::Label::new(face::body(&name))
+                .selectable(false)
+                .sense(Sense::click());
+            let opened = ui
+                .add(words)
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(format!("Open {name}"))
+                .clicked();
+            (opened, controls::remove(ui, &format!("Take {name} off")))
+        })
+        .inner
+    });
+    let (opened, off) = shown.inner;
+    NamedThing {
+        rect: shown.response.rect,
+        opened,
+        off,
+    }
+}
+
+/// Goes on to the next line of a wrapped row where `words` and the `beside` of them don't fit on
+/// this one: a frame is laid out before its width is known, so none wraps by itself.
+fn wrap_for(ui: &mut Ui, words: &str, beside: f32) {
+    let font = face::TextRole::Body.font_id();
+    let words = ui
+        .painter()
+        .layout_no_wrap(words.to_owned(), font, egui::Color32::BLACK);
+    let begun = ui.cursor().left() > ui.max_rect().left() + 1.0;
+    if begun && ui.available_size_before_wrap().x < words.size().x + beside {
+        ui.end_row();
+    }
+}
+
+/// The room a named thing's picture, its cross and its frame take beside its name.
+const NAMED: f32 = 66.0;
+/// The room the plus before what adds one takes.
+const ADDED: f32 = 24.0;
 
 pub(crate) fn asset_of(
     ui: &mut Ui,
@@ -301,26 +380,6 @@ pub fn field(
     pick: &mut PickedKey,
     path: &str,
 ) -> bool {
-    opened(ui, cx, source, pick, path, Opener::Chip)
-}
-
-/// What a picker's popover is opened by.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Opener {
-    /// A chip showing what is held.
-    Chip,
-    /// A plus saying what it adds on hover.
-    Plus,
-}
-
-fn opened(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    source: &dyn PickSource,
-    pick: &mut PickedKey,
-    path: &str,
-    opener: Opener,
-) -> bool {
     let id = ui.id().with(path).with("picker");
     let mut changed = false;
     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -332,13 +391,7 @@ fn opened(
         {
             cx.actions.push(action);
         }
-        let response = match opener {
-            Opener::Chip => chip(ui, cx, source, pick, path),
-            Opener::Plus => {
-                let says = source.invites();
-                glyph::button(ui, Mark::Plus, 22.0, theme::MUTED, &says).on_hover_text(says)
-            }
-        };
+        let response = chip(ui, cx, source, pick, path);
         if let Some(dragged) = response.dnd_hover_payload::<Dragged>() {
             let verdict = source.accepts(cx, &dragged);
             let (ink, text) = match &verdict {
@@ -929,7 +982,10 @@ fn found(ui: &Ui, cx: &FormCx, source: &dyn PickSource, id: egui::Id) -> Found {
         return found;
     }
     let mut candidates = source.candidates(cx);
-    candidates.sort_by_cached_key(|one| (one.name.to_lowercase(), one.pick.key.clone()));
+    candidates.sort_by_cached_key(|one| {
+        let after = !source.comes_first(&one.pick);
+        (after, one.name.to_lowercase(), one.pick.key.clone())
+    });
     let found = Found {
         from,
         groups: groups_of(cx, &candidates).into(),

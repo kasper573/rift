@@ -164,7 +164,7 @@ pub fn shortcuts(editor: &mut Editor, ctx: &Context) {
     for key in pressed {
         match key {
             EditorKey::Search if editor.project.is_some() => editor.search.reach(),
-            EditorKey::New => lists::new_in_open_list(editor),
+            EditorKey::New => lists::new_by_key(editor),
             EditorKey::NextTab => editor.next_tab(),
             EditorKey::CloseTab => editor.close_tabs(TabsClosed::One(editor.tabs.front())),
             EditorKey::Back => editor.go_back(),

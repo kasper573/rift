@@ -22,6 +22,7 @@ use crate::picker::Dragged;
 use crate::project::Project;
 use crate::project::files::{FolderIndex, content_holding};
 use crate::rows::shown_name;
+use crate::rules;
 use crate::tabs::file_title;
 use crate::thing_menu::{MenuOn, ThingAction, ThingMenu};
 use crate::thumbs::{self, Renders, Thumbnails};
@@ -125,7 +126,10 @@ impl<'a> ListRows<'a> {
             index,
             problems,
             copied: panel.copied.len(),
-            look: TreeLook::List { columns: None },
+            look: TreeLook::List {
+                columns: None,
+                told: list.holds == ListedThings::Rules,
+            },
             pictures: None,
         };
         rows.listed = rows.found_from();
@@ -282,6 +286,9 @@ impl<'a> ListRows<'a> {
         {
             return (*title).to_owned();
         }
+        if self.list.holds == ListedThings::Rules {
+            return rules::title(id);
+        }
         if let Some(name) = self.names.get(id) {
             return name.clone();
         }
@@ -323,7 +330,13 @@ impl<'a> ListRows<'a> {
                 size: Vec2::splat(1.0),
             });
         }
-        let large = matches!(self.look, TreeLook::List { columns: Some(_) });
+        let large = matches!(
+            self.look,
+            TreeLook::List {
+                columns: Some(_),
+                ..
+            }
+        );
         icons::listed(ctx, thumbnails, self.project, id, large, budget)
     }
 
@@ -571,6 +584,14 @@ impl TreeSource for ListRows<'_> {
             row.tip = Some("a file the game never reads".to_owned());
         }
         if self.list.holds == ListedThings::Pages {
+            row.tip = None;
+        }
+        if self.list.holds == ListedThings::Rules {
+            let rows = self.project.reader().scope().paths_named(id).len();
+            row.icon = Some(icons::of_table(id));
+            row.under = Some(rules::about(id).to_owned());
+            row.detail = words::thousands(rows);
+            row.count = Some(rows);
             row.tip = None;
         }
         if let Some(list) = self.defaulted(id) {

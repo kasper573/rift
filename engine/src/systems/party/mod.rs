@@ -19,6 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::Content;
+use crate::core::content::called;
 use crate::core::math::Pos;
 use crate::core::store::{Record, RecordId};
 use crate::core::time::UnixMillis;
@@ -163,14 +164,19 @@ pub fn register(app: &mut App) {
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct PartySettings {
     /// The most members a party holds.
+    #[schemars(title = "Most people")]
     pub size: u32,
     /// How long an invitation waits for its answer.
+    #[schemars(title = "An invitation lasts")]
     pub invite_lasts: Seconds,
     /// How long a leader's call to gather the party for an instance stays open.
+    #[schemars(title = "A call lasts")]
     pub call_lasts: Seconds,
     /// How long a member whose player is gone stays in the party.
+    #[schemars(title = "Away after")]
     pub absent_for: Seconds,
     /// How far from where a foe fell or a task was done a member still shares in it.
+    #[schemars(title = "Shares within")]
     pub range: Meters,
     pub experience: SharedExperience,
 }
@@ -180,13 +186,16 @@ pub struct PartySettings {
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct SharedExperience {
+    #[schemars(title = "Experience is split")]
     pub split: ExperienceSplit,
     /// Percent added to a kill's worth for each member who shares in it past the first.
+    #[schemars(title = "Extra experience")]
     pub bonus: f32,
 }
 
 /// How a kill's worth is divided among the members who share in it.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[schemars(transform = called(&[("even", "evenly"), ("by_level", "by level"), ("whole", "whole for each")]))]
 #[serde(rename_all = "snake_case")]
 pub enum ExperienceSplit {
     /// In equal parts.

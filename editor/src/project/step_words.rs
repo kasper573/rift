@@ -127,13 +127,13 @@ fn fields_told(
     for path in changed {
         let (was, now) = (before.laid_json(path)?, after.laid_json(path)?);
         let mut changes = Vec::new();
-        differences(&was, &now, "", &mut changes);
+        differences(after, (&was, &now), "", &mut changes);
         if changes.is_empty() {
             return None;
         }
         if let ([_], [one]) = (changed, &changes[..]) {
             let (old, new) = (name_of(path, &was), name_of(path, &now));
-            if old != new && one.new == Some(shown(&Value::from(new.as_str()))?) {
+            if old != new && one.new == Some(shown(after, &Value::from(new.as_str()))?) {
                 return Some(format!("{old} renamed to {new}"));
             }
         }
@@ -184,35 +184,40 @@ impl FieldChange {
 
 /// Every value `now` holds otherwise than `was` does, each at the deepest place that tells them
 /// apart.
-fn differences(was: &Value, now: &Value, field: &str, found: &mut Vec<FieldChange>) {
+fn differences(
+    after: &FolderReader,
+    (was, now): (&Value, &Value),
+    field: &str,
+    found: &mut Vec<FieldChange>,
+) {
     match (was, now) {
         (was, now) if was == now => {}
         (Value::Object(was), Value::Object(now)) => {
             for (name, value) in now {
                 let before = was.get(name).unwrap_or(&Value::Null);
-                differences(before, value, name, found);
+                differences(after, (before, value), name, found);
             }
             for (name, value) in was {
                 if !now.contains_key(name) {
-                    differences(value, &Value::Null, name, found);
+                    differences(after, (value, &Value::Null), name, found);
                 }
             }
         }
         (Value::Array(was), Value::Array(now)) if was.len() == now.len() => {
             for (was, now) in was.iter().zip(now) {
-                differences(was, now, field, found);
+                differences(after, (was, now), field, found);
             }
         }
         (was, now) => found.push(FieldChange {
-            field: schema::title(field),
-            old: shown(was),
-            new: shown(now),
+            field: thing_named(after, field).unwrap_or_else(|| schema::title(field)),
+            old: shown(after, was),
+            new: shown(after, now),
         }),
     }
 }
 
 /// `value` as a line shows it, none for one a line has no room for.
-fn shown(value: &Value) -> Option<String> {
+fn shown(after: &FolderReader, value: &Value) -> Option<String> {
     const LONGEST: usize = 32;
     match value {
         Value::Null => Some("nothing".to_owned()),
@@ -224,10 +229,18 @@ fn shown(value: &Value) -> Option<String> {
             }
             _ => number.to_string(),
         }),
-        Value::String(text) if table_of(text).is_some() => Some(title_of_file(text)),
-        Value::String(text) => Some(words::clip(text, LONGEST)),
+        Value::String(text) => {
+            let named = thing_named(after, text);
+            Some(named.unwrap_or_else(|| words::clip(text, LONGEST)))
+        }
         Value::Array(_) | Value::Object(_) => None,
     }
+}
+
+/// What the thing at `path` is called, where `path` is one of a thing.
+fn thing_named(after: &FolderReader, path: &str) -> Option<String> {
+    table_of(path)?;
+    Some(name_of(path, &after.laid_json(path).unwrap_or_default()))
 }
 
 fn name_of(path: &str, fields: &Value) -> String {

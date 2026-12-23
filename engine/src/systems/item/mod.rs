@@ -40,7 +40,7 @@ use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    Content, ContentFile, ContentId, DefaultFor, Loading, NamedContent, RowCheck, serial,
+    Content, ContentFile, ContentId, DefaultFor, Loading, NamedContent, RowCheck, called, serial,
 };
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{
@@ -297,6 +297,7 @@ struct ItemStackRow {
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
+    #[schemars(transform = SchemaMark::Least.with(1))]
     count: u32,
 }
 
@@ -958,14 +959,19 @@ pub struct ItemDef {
     #[schemars(transform = SchemaMark::Blank.with("1"))]
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     stack: Option<u32>,
     /// Whether it is currency: a slot holds any number of it.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub money: bool,
     /// Whether it stays with whoever has it.
     #[schemars(extend("default" = Bound::default()))]
     #[serde(default, skip_serializing_if = "Bound::is_no")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(serde_json::json!(Bound::Yes)))]
     pub bound: Bound,
     /// What kind of harm a blow with it does.
     #[schemars(transform = SchemaMark::NoneSaid.with(true))]
@@ -975,27 +981,35 @@ pub struct ItemDef {
         deserialize_with = "serial::said",
         skip_serializing_if = "Option::is_none"
     )]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     damage_type: Option<Option<DamageTypeId>>,
     /// How its wearer stands and moves while it is in hand.
     #[schemars(transform = SchemaMark::Blank.with("its category's"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     stance: Option<StanceId>,
     /// Skills its wearer knows while it is on.
     #[schemars(transform = SchemaMark::Blank.with("its category's"))]
     #[schemars(transform = SchemaMark::Usage.with("known while worn"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Teaches")]
     skills: Option<Vec<SkillId>>,
     /// Who may wear it.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Only for")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub requires: Option<Expr>,
-    /// The skill a use of it casts, aimed as the skill is, by whoever carries the item, learned or
-    /// not. What the cast takes is the skill's to say: the item itself, when it is used up.
+    /// Using it casts this skill, at its first rank, whether its user learned the skill or not.
     #[schemars(transform = SchemaMark::Blank.with("no skill"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Casts a skill")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub casts: Option<SkillId>,
     /// What of it is seen on whoever wears it, one entry a body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(title = "Worn look")]
     looks: Vec<LookDef>,
     /// How it sits in the hand.
     #[schemars(extend("default" = Grip::default()))]
@@ -1054,6 +1068,7 @@ impl JsonSchema for ItemSort {
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         #[derive(JsonSchema)]
         #[serde(rename_all = "snake_case")]
+        #[schemars(transform = called(&[(MATERIAL, "Not worn or held")]))]
         #[expect(dead_code, reason = "only its schema is read")]
         enum Unworn {
             Material,
@@ -1084,6 +1099,7 @@ impl JsonSchema for ItemSort {
     PartialEq,
     Eq,
 )]
+#[schemars(transform = called(&[("no", "no"), ("yes", "yes"), ("quest_item", "a quest item")]))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum Bound {
@@ -1333,6 +1349,19 @@ impl ItemCategory {
     }
 }
 
+/// The names of the fields that are read through what the item's category gives, so that a page can
+/// tell of each what the item states itself.
+impl ItemDef {
+    pub const LOOK: &'static str = field_name!(ItemDef, look);
+    pub const SOUNDS: &'static str = field_name!(ItemDef, sounds);
+    pub const GRIP: &'static str = field_name!(ItemDef, grip);
+    pub const LOOKS: &'static str = field_name!(ItemDef, looks);
+    pub const DAMAGE_TYPE: &'static str = field_name!(ItemDef, damage_type);
+    pub const STANCE: &'static str = field_name!(ItemDef, stance);
+    pub const SKILLS: &'static str = field_name!(ItemDef, skills);
+    pub const STACK: &'static str = field_name!(ItemDef, stack);
+}
+
 impl ItemDef {
     pub fn stack_max(&self) -> u32 {
         if self.money {
@@ -1399,9 +1428,7 @@ impl ItemDef {
         })
     }
 
-    /// Hangs the item by `grip`, in `stance` where that is one of its own.
-    pub fn hang(&mut self, stance: Option<StanceId>, grip: Grip) {
-        self.stance = stance.or(self.stance);
+    pub fn grip_by(&mut self, grip: Grip) {
         self.grip = grip;
     }
 
@@ -1483,24 +1510,25 @@ pub enum Wear<'a> {
 #[schemars(transform = crate::core::content::laid_as_value)]
 #[serde(deny_unknown_fields)]
 pub struct Grip {
-    /// How far it is moved in the hand.
-    #[schemars(transform = SchemaMark::Blank.with("at the model's origin"))]
+    /// How far it is moved from where the hand would hold it: across, along and out of the hand.
+    #[schemars(transform = SchemaMark::Blank.with("where the hand holds it"))]
     #[schemars(extend("default" = LocalOffset::default()))]
     #[serde(default, skip_serializing_if = "LocalOffset::is_zero")]
     pub offset: LocalOffset,
-    /// How it is turned in the hand.
-    #[schemars(transform = SchemaMark::Blank.with("as the model stands"))]
+    /// How it is turned in the hand: over, round its length, then aside.
+    #[schemars(transform = SchemaMark::Blank.with("as it stands"))]
     #[schemars(extend("default" = LocalTurn::default()))]
     #[serde(default, skip_serializing_if = "LocalTurn::is_zero")]
     pub turn: LocalTurn,
-    /// The axis the thing is its own mirror image across, so the other hand turns it over that
-    /// way.
+    /// Which way it looks the same mirrored. The other hand holds it turned over that way.
     #[schemars(extend("default" = PropAxis::default()))]
     #[serde(default, skip_serializing_if = "PropAxis::is_z")]
+    #[schemars(title = "Mirrored across")]
     pub symmetry: PropAxis,
     /// How the hand carries it.
     #[schemars(transform = SchemaMark::Blank.with("in the closed fist"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Held")]
     pub hold: Option<PropHold>,
 }
 
@@ -1528,10 +1556,13 @@ pub struct KeptOff {
     /// Where the hand rests off the chest: outward, up and ahead.
     #[schemars(transform = SchemaMark::Blank.with("the hand goes where the clip takes it"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Start.with(serde_json::json!([0.3, 0.0, 0.3])))]
+    #[schemars(title = "Kept off the chest")]
     pub at: Option<[Meters; 3]>,
     /// How often the hand swings back and forth when let go.
     #[schemars(transform = SchemaMark::Blank.with("no spring"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Swings")]
     pub hz: Option<Hertz>,
     /// How much of each swing it loses, from none at 0 to all at 1.
     #[schemars(transform = SchemaMark::Blank.with("no spring"))]
@@ -1547,10 +1578,15 @@ pub struct KeptOff {
 #[serde(deny_unknown_fields)]
 pub struct Steady {
     /// Where the hand rests off the chest: outward, up and ahead.
+    #[schemars(transform = SchemaMark::Start.with(serde_json::json!([0.3, 0.0, 0.3])))]
+    #[schemars(title = "Kept off the chest")]
     pub at: [Meters; 3],
     /// How often the hand swings back and forth when let go.
+    #[schemars(transform = SchemaMark::Start.with(1.5))]
+    #[schemars(title = "Swings")]
     pub hz: Hertz,
     /// How much of each swing it loses, from none at 0 to all at 1.
+    #[schemars(transform = SchemaMark::Start.with(0.5))]
     pub damping: f32,
 }
 
@@ -1568,6 +1604,7 @@ pub struct Steady {
     VariantArray,
     IntoStaticStr,
 )]
+#[schemars(transform = called(&[("x", "side to side"), ("y", "end to end"), ("z", "front to back")]))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum PropAxis {

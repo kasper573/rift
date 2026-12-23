@@ -279,6 +279,7 @@ impl CardStyleDef {
 
 impl ContentFile for CardStyleRow {
     const TABLE: &'static str = "card_styles";
+    const ONE: &'static str = "card_style";
     const SHAPE: FileShape = FileShape::Row;
 
     fn check(&self, check: &mut RowCheck) {

@@ -4,10 +4,13 @@
 mod choices;
 mod holes;
 mod lists;
+mod numbered;
 mod several;
+mod stacks;
 mod standing;
 mod starts;
 mod takers;
+mod terms;
 mod values;
 
 use std::collections::{HashMap, HashSet};
@@ -16,8 +19,8 @@ use std::sync::Arc;
 
 use engine::core::content::serial::json_of;
 use engine::core::content::{
-    AssetKind, Content, ContentFile, LoadReport, SchemaMark, fields_file, locate, parent_of,
-    with_content,
+    AssetKind, Content, ContentFile, LoadReport, SchemaMark, default_file, fields_file, locate,
+    parent_of, with_content,
 };
 use engine::core::script::{Expr, RunnerKind};
 use engine::core::stage::card::StagedCard;
@@ -28,18 +31,22 @@ use serde_json::{Map, Value};
 use ui::egui::{self, Id, LayerId, Ui};
 use ui::field::{self, Beside, FieldAct, FieldRoom, FieldRow, FieldShown};
 use ui::fold::FoldCard;
-use ui::{controls, face, form, input, menu, sheet, theme};
+use ui::{controls, face, form, input, menu, panel, sheet, theme};
 
 pub use self::holes::{FieldHole, FormHoles, HoleRequest};
 use self::lists::AskedFirst;
-pub(crate) use self::lists::entry_of;
+pub(crate) use self::lists::{entry_of, sentence_in};
+pub(crate) use self::numbered::{NumberedAct, NumberedRow, NumberedTable, Numbers};
 pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at, shared_rows};
+pub(crate) use self::stacks::{read as read_stacks, said as said_stacks};
 pub(crate) use self::standing::{
-    Beneath, FieldOf, LaidFields, Standing, name_in, name_of_thing, standing, worded,
+    Beneath, FieldOf, LaidFields, Standing, name_in, name_of_thing, names_like, standing,
+    thing_called, worded, worded_in,
 };
 pub(crate) use self::starts::StartsFrom;
+pub(crate) use self::terms::{EntryTerms, FieldLead, LentValue, OfferedField, PageTerms};
 pub use self::values::metres;
-pub(crate) use self::values::text_of;
+pub(crate) use self::values::{number_box, text_of};
 use crate::landing::{PageLanding, PagePlace};
 use crate::picker::{self, LastUsed};
 use crate::project::{FileBytes, Project, ProjectFiles};
@@ -63,6 +70,8 @@ pub struct FormCx<'a> {
     pub state: &'a mut FormState,
     pub actions: &'a mut Vec<FormAction>,
     pub speaker: Option<String>,
+    /// The test character the game is played as, where one is.
+    pub(crate) played_as: Option<String>,
     pub row_table: Option<String>,
     pub row_key: Option<String>,
     /// What the scripts the form names run on, when that isn't the row being edited: the object
@@ -83,10 +92,16 @@ pub struct FormCx<'a> {
     /// Whether the form is a page's own.
     is_page: bool,
     pub room: FieldRoom,
+    /// What the kind of the thing the form is of knows of its fields, on its page.
+    pub(crate) terms: Arc<PageTerms>,
+    /// Whether what is drawn stands in a cell of a row laid as a table's.
+    in_a_cell: bool,
     /// How many parts and lists the field being drawn stands within.
     within: usize,
     /// Whose the list being drawn is, where it is none of the thing's own: every row follows it.
     follows: Option<String>,
+    /// The place of the field being drawn, and what its page calls it.
+    named: Option<(String, String)>,
     /// What the field being drawn says while it is empty.
     empty: Option<String>,
     /// The module of a scene the form is of, and where it is in the scene's file.
@@ -111,6 +126,13 @@ impl<'a> FormCx<'a> {
                 pointer: path.to_owned(),
             });
         }
+    }
+
+    /// Has the thing no longer state the value at `path`, so what lies under it shows.
+    pub(crate) fn back_to_inherited(&mut self, path: &str) {
+        self.actions.push(FormAction::BackToInherited {
+            pointer: path.to_owned(),
+        });
     }
 
     /// Draws with `add` the rows of a list that is `from`'s and none of the thing's own.
@@ -171,6 +193,7 @@ impl<'a> FormCx<'a> {
             state,
             actions,
             speaker: None,
+            played_as: None,
             row_table: None,
             row_key: None,
             runner: None,
@@ -183,8 +206,11 @@ impl<'a> FormCx<'a> {
             starts: None,
             is_page: false,
             room: FieldRoom::Narrow,
+            terms: Arc::default(),
+            in_a_cell: false,
             within: 0,
             follows: None,
+            named: None,
             empty: None,
             placed: None,
             report: project.report.as_deref(),
@@ -263,12 +289,25 @@ impl<'a> FormCx<'a> {
             .unwrap_or_else(|| "Choose".to_owned())
     }
 
+    /// What the value at `path` is called where its control is told by name.
+    fn name_at(&self, path: &str) -> String {
+        match &self.named {
+            Some((at, name)) if at == path => name.clone(),
+            _ => values::name_at(path),
+        }
+    }
+
     /// What is wrong with the value at `path`.
     pub(crate) fn wrong_at(&self, path: &str) -> Option<&str> {
         let wrong = self.state.errors.get(path);
         wrong
             .or_else(|| self.load_errors.get(path))
             .map(String::as_str)
+    }
+
+    /// Whether what is at `path` is a field of the thing itself.
+    fn is_at_top(&self, path: &str) -> bool {
+        path.matches('/').count() == 1
     }
 
     fn folds_at(&self, path: &str) -> String {
@@ -333,6 +372,8 @@ pub struct FormState {
     /// The step the form last made at an adder: where it is told why, should the game take the
     /// step back.
     added_last: Option<AddedLast>,
+    /// The fields brought onto the page in front though the thing states none of its own yet.
+    brought: HashSet<String>,
     /// Whether the page in front is asked to open what its thing can be based on.
     pub(crate) base_asked: bool,
     /// The things used last in each kind's picker, the latest first.
@@ -340,6 +381,7 @@ pub struct FormState {
     laid: Option<OfFiles<String, Option<Arc<LaidFields>>>>,
     starts: Option<OfFiles<String, Option<Arc<StartsFrom>>>>,
     several: Option<OfFiles<Vec<String>, Option<Arc<SeveralThings>>>>,
+    terms: Option<OfFiles<(String, u64), Arc<PageTerms>>>,
 }
 
 /// A step made at an adder, which the game has yet to load with.
@@ -393,6 +435,7 @@ impl FormState {
         self.added = None;
         self.add_refused = None;
         self.added_last = None;
+        self.brought.clear();
     }
 
     /// Forgets what was wrong with the form as a whole, once an edit went through: a box that holds
@@ -474,6 +517,19 @@ impl FormState {
         })
     }
 
+    /// What the page of the thing at `path` knows of its fields, worked out as `laid` is and again
+    /// once the game has loaded.
+    pub(crate) fn terms(
+        &mut self,
+        project: &Project,
+        path: &str,
+        make: impl FnOnce(&Project) -> PageTerms,
+    ) -> Arc<PageTerms> {
+        let of = (path.to_owned(), project.generation);
+        let revision = project.files.revision();
+        OfFiles::at(&mut self.terms, revision, of, |_| Arc::new(make(project)))
+    }
+
     /// What the things at `paths` hold together, worked out as `laid` is.
     pub(crate) fn several(
         &mut self,
@@ -506,6 +562,8 @@ pub enum FormAction {
     PickPlace {
         path: String,
     },
+    /// Plays the sound at this path as the game plays it.
+    Hear(String),
     /// Makes a thing of `table` called `name` and names it at `path`.
     NewRow {
         table: String,
@@ -520,6 +578,13 @@ pub enum FormAction {
     /// Makes a thing of the kind of the one the form is of, called `name`, and bases that on it.
     NewBase {
         name: String,
+    },
+    /// Opens the table of the things of `table` whose value at `pointer`, or whose name
+    /// where that is none, is any of `values`.
+    OpenThoseWith {
+        table: &'static str,
+        pointer: Option<&'static str>,
+        values: Vec<String>,
     },
     NewScriptModule,
     /// A script made for the object at the scene node `node` of the area being edited, and named in
@@ -566,8 +631,11 @@ impl FormChange {
         for segment in self.0.as_deref()?.split('/').filter(|s| !s.is_empty()) {
             match segment.parse::<usize>() {
                 Ok(index) => field.push_str(&format!(" #{}", index + 1)),
-                Err(_) if field.is_empty() => field.push_str(segment),
-                Err(_) => field.push_str(&format!(" › {segment}")),
+                Err(_) => {
+                    let called = schema::title(several::without_shape(segment)).to_lowercase();
+                    let after = if field.is_empty() { "" } else { " › " };
+                    field.push_str(&format!("{after}{called}"));
+                }
             }
         }
         Some(match field.as_str() {
@@ -654,10 +722,23 @@ pub(crate) struct AbsentPart {
     name: String,
     pub title: String,
     about: Option<String>,
+    /// Why it can't be given now.
+    barred: Option<String>,
     fresh: Value,
+    /// Whether it is there and empty until it is given its first entry.
+    begins_empty: bool,
+    /// What else the thing is given with it.
+    with: Vec<(&'static str, Value)>,
     path: String,
     /// What its first entry is asked for before the part lands, where it is a list that asks.
     asks: Option<AskedFirst>,
+}
+
+impl AbsentPart {
+    /// What it is called, where it can be given now.
+    pub(crate) fn offered(&self) -> Option<&str> {
+        self.barred.is_none().then_some(self.title.as_str())
+    }
 }
 
 /// The rows and cards of `value` as `object_without` draws them: what it could have besides.
@@ -681,6 +762,7 @@ pub(crate) fn fields(
             tag.as_ref() != Some(*name)
                 && !hidden.contains(&name.as_str())
                 && !SchemaMark::Identity.is_on(field)
+                && !cx.terms.apart.contains(&format!("{path}/{name}"))
         })
         .map(|(name, schema)| {
             let field = FieldOf {
@@ -691,24 +773,51 @@ pub(crate) fn fields(
             (field, Holding::of(cx.root, schema))
         })
         .collect();
+    let terms = if path.is_empty() {
+        cx.terms.clone()
+    } else {
+        Arc::default()
+    };
     if path.is_empty() {
-        listed.sort_by_key(|(field, _)| !field.essential(cx.root));
+        listed.retain(|(field, _)| !terms.hidden.contains(field.name));
+        listed.sort_by_key(|(field, _)| (terms.place(field.name), !field.essential(cx.root)));
     }
+    let is_row = |field: &FieldOf, holding: &Holding| {
+        terms.first.contains(&field.name) || matches!(holding, Holding::Row | Holding::Choice)
+    };
+    let whole = cx.terms.whole;
     let mut absent = Vec::new();
     for rows in [true, false] {
         for (field, holding) in &listed {
-            if (*holding == Holding::Row || *holding == Holding::Choice) != rows {
+            if is_row(field, holding) != rows {
                 continue;
             }
             let at = format!("{path}/{}", locate::escape(field.name));
             let held = value.get(field.name);
-            let stands = standing(cx, *field, held, &at);
-            if holding.waits(cx.root, *field, held, &stands) {
-                absent.push(absent_part(cx, *field, *holding, at));
+            let stands = terms.standing(cx, *field, standing(cx, *field, held, &at));
+            let tucked = terms.tucked.contains(&field.name)
+                && matches!(stands, Standing::Inherited { .. })
+                && !cx.laid.as_ref().is_some_and(|laid| laid.is_of_base(&at))
+                && !cx.state.brought.contains(&cx.folds_at(&at));
+            let brought = cx.state.brought.contains(&cx.folds_at(&at));
+            if tucked || !whole && !brought && holding.waits(cx.root, *field, held, &stands) {
+                absent.push(absent_part(cx, *field, *holding, at, &terms));
                 continue;
             }
             let object = value.as_object_mut().expect("made an object above");
+            if let Some(draws) = terms.draws(field.name) {
+                let top = ui.cursor().min;
+                *changed |= draws(ui, cx, object);
+                let rect = egui::Rect::from_min_size(top, HEADING);
+                cx.drawn(ui, &at, rect);
+                continue;
+            }
             *changed |= match holding {
+                Holding::Part | Holding::List | Holding::Map
+                    if whole && schema::is_optional(field.schema) =>
+                {
+                    switched(ui, cx, (*field, *holding), &stands, object, &at)
+                }
                 Holding::List | Holding::Map | Holding::Given if stands.mixed().is_some() => {
                     several::differing(ui, cx, *field, &stands, &at)
                 }
@@ -719,6 +828,12 @@ pub(crate) fn fields(
                 {
                     gone(ui, cx, *field, &stands, object, &at)
                 }
+                Holding::Row
+                    if stands.mixed().is_some()
+                        && schema::names_several(cx.root, field.schema).is_some() =>
+                {
+                    several::differing(ui, cx, *field, &stands, &at)
+                }
                 Holding::Row => row(ui, cx, *field, &stands, object, &at),
                 Holding::Choice => choice(ui, cx, *field, &stands, object, &at),
                 _ if matches!(stands, Standing::TakenOff { .. }) => {
@@ -727,11 +842,31 @@ pub(crate) fn fields(
                 Holding::Part if !field.may_go(cx.root) => group(ui, cx, *field, object, &at),
                 _ => card(ui, cx, schema, (*field, *holding), &stands, object, &at),
             };
+            if let Some(lead) = terms.leads.get(field.name) {
+                leads_on(ui, cx, lead);
+            }
         }
+    }
+    for offered in &terms.offered {
+        let schema = schema::property(schema, offered.name);
+        absent.push(AbsentPart {
+            name: offered.name.to_owned(),
+            title: schema::label(offered.name, schema),
+            about: about(cx.root, schema).map(str::to_owned),
+            barred: None,
+            fresh: offered.fresh.clone(),
+            begins_empty: false,
+            with: offered.with.clone(),
+            asks: None,
+            path: format!("/{}", offered.name),
+        });
     }
     *changed |= choices::flattened(ui, cx, schema, value, path);
     absent
 }
+
+/// The most names or words a list shows before it is unfolded.
+const UNFOLDED: usize = 8;
 
 /// How a field is drawn, by what it holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -755,7 +890,7 @@ impl Holding {
             return Holding::Given;
         }
         let held = schema::non_null(root, field);
-        if values::one_control(held) {
+        if values::one_control(held) || schema::names_several(root, field).is_some() {
             return Holding::Row;
         }
         match schema::kind(root, held) {
@@ -788,7 +923,7 @@ impl Holding {
                 | Standing::Lacking { .. }
                 | Standing::EachItsOwn { .. }
         );
-        part && !has && !told
+        part && !has && !told && !SchemaMark::Ready.is_on(field.schema)
     }
 
     /// Whether a thing either has the field or doesn't, rather than always having some value there.
@@ -802,24 +937,62 @@ impl Holding {
     }
 }
 
-fn absent_part(cx: &FormCx, field: FieldOf, holding: Holding, path: String) -> AbsentPart {
+/// `fresh`, what a thing begins with at `path`, with each value its kind's default file has there.
+fn over_default(cx: &FormCx, mut fresh: Value, path: &str) -> Value {
+    let Some(fields) = fresh.as_object_mut().filter(|fields| !fields.is_empty()) else {
+        return fresh;
+    };
+    let table = cx.row_table.as_deref();
+    let default = table.and_then(|table| cx.project.files.json(&default_file(table)));
+    let given = default.as_ref().and_then(|default| default.pointer(path));
+    for (name, value) in given.and_then(Value::as_object).into_iter().flatten() {
+        fields.insert(name.clone(), value.clone());
+    }
+    fresh
+}
+
+fn absent_part(
+    cx: &FormCx,
+    field: FieldOf,
+    holding: Holding,
+    path: String,
+    terms: &PageTerms,
+) -> AbsentPart {
     let held = schema::non_null(cx.root, field.schema);
     let start = SchemaMark::Start.on(field.schema);
     let mut asks = None;
     let fresh = match schema::kind(cx.root, held) {
+        _ if let Some(begins) = terms.begins.get(&path) => begins.clone(),
         _ if let Some(start) = start => start.clone(),
         SchemaKind::Array(items) if holding == Holding::List => {
             asks = lists::asked_first(cx, items);
             Value::Array(vec![lists::fresh_item(cx, items, &[], &path)])
         }
         SchemaKind::Map(_) => Value::Object(Map::new()),
-        _ => schema::template(cx.root, held, cx.nearby()),
+        _ => {
+            let template = schema::template(cx.root, held, cx.nearby());
+            let least = SchemaMark::Least.on(field.schema);
+            let below = |least: &&Value| template.as_f64() < least.as_f64();
+            least
+                .filter(|_| template.is_number())
+                .filter(below)
+                .cloned()
+                .unwrap_or(template)
+        }
     };
+    let fresh = over_default(cx, fresh, &path);
+    let title = schema::label(field.name, field.schema);
     AbsentPart {
         name: field.name.to_owned(),
-        title: field.label(),
+        title: match terms.holds.get(field.name) {
+            Some(holds) => format!("{title} ({holds})"),
+            None => title,
+        },
         about: about(cx.root, field.schema).map(str::to_owned),
+        barred: terms.barred.get(field.name).cloned(),
         fresh,
+        begins_empty: holding == Holding::Map,
+        with: Vec::new(),
         path,
         asks,
     }
@@ -886,11 +1059,23 @@ fn put_part(cx: &mut FormCx, absent: &AbsentPart, fresh: Value, value: &mut Valu
         .map_or("", |(around, _)| around);
     cx.state.adding_at(&absent.path, around);
     let folds = cx.folds_at(&absent.path);
+    let is_empty = |value: &Value| value.as_array().is_some_and(Vec::is_empty);
+    let held = fields.get(&absent.name);
+    let begins = held.is_some_and(is_empty) && !is_empty(&absent.fresh);
+    let lies_under = held.is_some() && !begins && absent.with.is_empty();
+    if lies_under || absent.begins_empty {
+        cx.state.brought.insert(folds);
+        cx.come_to(&absent.path);
+        return FormChange::default();
+    }
     cx.state.folded.remove(&folds);
     if fresh.as_object().is_some_and(Map::is_empty) {
         cx.state.unfolded.insert(folds);
     }
     fields.insert(absent.name.clone(), fresh);
+    for (name, value) in &absent.with {
+        fields.insert((*name).to_owned(), value.clone());
+    }
     cx.come_to(&absent.path);
     FormChange::at(&absent.path)
 }
@@ -938,10 +1123,15 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
     }
     input::default_focus(ui, &search);
     let typed = typed.trim().to_lowercase();
-    let found = |title: &str, about: &str| {
-        typed.is_empty()
-            || title.to_lowercase().contains(&typed)
-            || about.to_lowercase().contains(&typed)
+    let near = |title: &str, about: &str| {
+        let title = title.to_lowercase();
+        if title.starts_with(&typed) {
+            Some(0)
+        } else if title.contains(&typed) {
+            Some(1)
+        } else {
+            about.to_lowercase().contains(&typed).then_some(2)
+        }
     };
     let confirmed = ui.input(|i| EditorKey::Confirm.pressed(i));
     let mut first = None;
@@ -951,20 +1141,25 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
         .show(ui, |ui| {
             let part_lines = parts.iter().enumerate().map(|(index, part)| {
                 let about = part.about.as_deref().unwrap_or_default();
-                (Added::Part(index), part.title.as_str(), about, None)
+                let barred = part.barred.as_deref();
+                (Added::Part(index), part.title.as_str(), about, barred)
             });
             let kind_lines = kinds.iter().enumerate().map(|(index, kind)| {
                 let about = kind.about.as_str();
                 (Added::Kind(index), kind.title.as_str(), about, kind.blocked)
             });
+            let parts: Vec<_> = part_lines.collect();
+            let kinds_told: Vec<_> = kind_lines.collect();
+            let free = parts.iter().chain(&kinds_told);
+            let free = free.filter(|(_, _, _, blocked)| blocked.is_none());
+            let nearest = free
+                .filter_map(|(_, title, about, _)| near(title, about))
+                .min();
             let mut any = false;
-            for (heading, lines) in [
-                ("What it has", part_lines.collect::<Vec<_>>()),
-                ("What it does", kind_lines.collect::<Vec<_>>()),
-            ] {
+            for (heading, lines) in [("What it has", parts), ("What it does", kinds_told)] {
                 let lines: Vec<_> = lines
                     .into_iter()
-                    .filter(|(_, title, about, _)| found(title, about))
+                    .filter(|(_, title, about, _)| near(title, about).is_some())
                     .collect();
                 if lines.is_empty() {
                     continue;
@@ -974,7 +1169,7 @@ pub(crate) fn adds(ui: &mut Ui, parts: &[AbsentPart], kinds: &[AddedKind]) -> Op
                     sheet::section(ui, heading);
                 }
                 for (added, title, about, blocked) in lines {
-                    let lit = blocked.is_none() && first.is_none();
+                    let lit = blocked.is_none() && first.is_none() && near(title, about) == nearest;
                     if lit {
                         first = Some(added);
                     }
@@ -1030,7 +1225,15 @@ fn row(
     path: &str,
 ) -> FormChange {
     let mut held = held_of(object, field, stands);
+    if held.is_null() && cx.is_at_top(path) {
+        let terms = cx.terms.clone();
+        held = terms
+            .lent
+            .get(field.name)
+            .map_or(held, |lent| lent.value.clone());
+    }
     let label = field.label();
+    cx.named = Some((path.to_owned(), label.to_lowercase()));
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
     let said = said_under(cx, field, stands, path);
@@ -1080,7 +1283,9 @@ fn settled_whole(cx: &mut FormCx, stands: &Standing, path: &str) {
 /// What stands under the box of `field`: what it is for, and on a page of several things or of what
 /// a kind starts from, what an edit there does.
 fn said_under(cx: &FormCx, field: FieldOf, stands: &Standing, path: &str) -> Option<String> {
-    let about = about(cx.root, field.schema);
+    let said = cx.terms.said.get(field.name);
+    let said = said.filter(|_| cx.is_at_top(path)).map(String::as_str);
+    let about = said.or_else(|| about(cx.root, field.schema));
     let more = match (&cx.starts, &cx.several) {
         (Some(starts), _) => starts.used(path),
         (None, Some(_)) if stands.mixed().is_some() && values::is_number(cx.root, field.schema) => {
@@ -1121,6 +1326,7 @@ fn choice(
         cx.only_in_some(path);
     }
     let label = field.label();
+    cx.named = Some((path.to_owned(), label.to_lowercase()));
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
     let said = said_under(cx, field, stands, path);
@@ -1216,6 +1422,101 @@ fn group(
     changed
 }
 
+/// A part there may be none of, behind a switch that has it or not.
+fn switched(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    (field, holding): (FieldOf, Holding),
+    stands: &Standing,
+    object: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let title = schema::label(field.name, field.schema);
+    let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
+    let was_on = !held.is_null();
+    let kept_on = cx.terms.kept_on.get(path).cloned().filter(|_| was_on);
+    let blank = SchemaMark::Blank.text_on(field.schema);
+    let mut on = was_on;
+    let top = ui.cursor().min;
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        controls::switch(ui, &title, &mut on, kept_on.is_none());
+        match (&kept_on, blank) {
+            (Some(why), _) => ui.label(face::small_faint(why)),
+            (None, Some(blank)) if !was_on => ui.label(face::small_faint(blank)),
+            _ => ui.label(""),
+        };
+    });
+    if cx.room == FieldRoom::Page
+        && let Some(about) = about(cx.root, field.schema)
+    {
+        ui.label(face::small_faint(about));
+    }
+    form::error_line(ui, cx.wrong_at(path));
+    let mut changed = FormChange::default();
+    if was_on {
+        let schema = schema::non_null(cx.root, field.schema);
+        cx.within += 1;
+        ui.indent(ui.id().with(path).with("body"), |ui| {
+            changed = match holding {
+                Holding::Part => object_without(ui, cx, schema, &mut held, path, &[]),
+                _ => value(ui, cx, field.schema, &mut held, path),
+            };
+        });
+        cx.within -= 1;
+        if changed.is_some() {
+            put(object, field.name, held);
+        }
+    }
+    ui.add_space(4.0);
+    let said = Some(if was_on { "On" } else { "Off" }.to_owned());
+    tell_field(ui, cx, (&title, stands, path), said, top, Beside::default());
+    if on == was_on {
+        return changed;
+    }
+    if was_on {
+        object.remove(field.name);
+    } else if matches!(stands, Standing::TakenOff { .. }) {
+        cx.back_to_inherited(path);
+        return changed;
+    } else {
+        let begins = cx.terms.begins.get(path).cloned();
+        let begins = begins.unwrap_or_else(|| Value::Object(Map::new()));
+        object.insert(field.name.to_owned(), begins);
+    }
+    FormChange::at(path)
+}
+
+/// A part of a page: what `add` draws, on a card called `title`.
+pub(crate) fn page_part(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    title: &str,
+    add: impl FnOnce(&mut Ui, &mut FormCx),
+) {
+    let shown = panel::tile_across(ui, false, |ui| {
+        ui.label(theme::strong(title));
+        ui.add_space(4.0);
+        cx.within += 1;
+        add(ui, cx);
+        cx.within -= 1;
+    });
+    heading(cx, title, shown.response.rect);
+    ui.add_space(8.0);
+}
+
+/// The words that lead on from the field just drawn, under its box.
+fn leads_on(ui: &mut Ui, cx: &mut FormCx, lead: &FieldLead) {
+    let pressed = field::under_box(ui, cx.room, |ui| controls::link(ui, &lead.words).clicked());
+    if pressed {
+        cx.actions.push(FormAction::OpenThoseWith {
+            table: lead.table,
+            pointer: lead.pointer,
+            values: lead.values.clone(),
+        });
+    }
+}
+
 /// What stands where a part was taken off that something under has.
 fn gone(
     ui: &mut Ui,
@@ -1226,6 +1527,7 @@ fn gone(
     path: &str,
 ) -> FormChange {
     let label = field.label();
+    cx.named = Some((path.to_owned(), label.to_lowercase()));
     let shown = FieldRow {
         label: &label,
         about: about(cx.root, field.schema),
@@ -1253,7 +1555,19 @@ fn card(
     let held_schema = schema::non_null(cx.root, field.schema);
     let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
     let folds = cx.folds_at(path);
-    let open = !cx.state.folded.contains(&folds);
+    let long = match schema::kind(cx.root, held_schema) {
+        SchemaKind::Array(items) => {
+            let item = schema::resolve(cx.root, items);
+            (has_one_control(item) || matches!(schema::kind(cx.root, item), SchemaKind::Text))
+                && held.as_array().is_some_and(|rows| rows.len() > UNFOLDED)
+        }
+        _ => false,
+    };
+    let open = if long {
+        cx.state.unfolded.contains(&folds)
+    } else {
+        !cx.state.folded.contains(&folds)
+    };
     let listed = matches!(holding, Holding::List | Holding::Map | Holding::Given);
     let used = cx.starts.as_ref().and_then(|starts| starts.used(path));
     let said = match (stands, &used) {
@@ -1272,6 +1586,13 @@ fn card(
     };
     let refused = cx.wrong_at(path).map(str::to_owned);
     let mut changed = FormChange::default();
+    let terms = cx.terms.clone();
+    let tools = terms.tools.iter().find(|(name, _)| *name == field.name);
+    let tools = tools
+        .filter(|_| cx.is_page && cx.is_at_top(path))
+        .map(|(_, tools)| *tools);
+    let mut whole = tools.map(|_| object.clone());
+    let mut reset = FormChange::default();
     let room = cx.room;
     let shown = FoldCard {
         id: Id::new(("card", &folds)),
@@ -1284,10 +1605,15 @@ fn card(
         marked: false,
         room,
     }
-    .show(
+    .show_with(
         ui,
-        |_| {},
-        |ui| {
+        cx,
+        |cx, ui| {
+            if let (Some(tools), Some(whole)) = (tools, &mut whole) {
+                reset = tools(ui, cx, whole);
+            }
+        },
+        |cx, ui| {
             if let Some(refused) = &refused {
                 field::refusal(ui, refused);
             }
@@ -1312,6 +1638,12 @@ fn card(
     heading(cx, &title, shown.rect);
     if changed.is_some() {
         put(object, field.name, held);
+        // One entry more may make the list a long one, which would fold under who added it.
+        cx.state.unfolded.insert(folds);
+    }
+    if let Some(whole) = whole.filter(|_| reset.is_some()) {
+        *object = whole;
+        changed = reset;
     }
     let shown = FieldShown {
         rect: shown.rect,
@@ -1449,6 +1781,23 @@ pub(crate) fn report(
     }
 }
 
+/// A heading of the page, over a part of it a kind draws itself.
+pub(crate) fn headed(ui: &mut Ui, cx: &mut FormCx, title: &str) {
+    let top = ui.cursor().min;
+    sheet::section(ui, title);
+    heading(cx, title, egui::Rect::from_min_size(top, HEADING));
+}
+
+/// How what the thing holds at `path`, which `schema` describes, stands.
+pub(crate) fn stands_at(cx: &FormCx, schema: &Value, held: Option<&Value>, path: &str) -> Standing {
+    let field = FieldOf {
+        name: path.rsplit('/').next().unwrap_or_default(),
+        schema,
+        required: false,
+    };
+    standing(cx, field, held, path)
+}
+
 /// How the value of the field `name` of the thing the form is of stands.
 pub(crate) fn standing_of(cx: &FormCx, name: &str, value: &Value, path: &str) -> Option<Standing> {
     let schema = schema::property(cx.root, name);
@@ -1465,6 +1814,11 @@ pub(crate) fn standing_of(cx: &FormCx, name: &str, value: &Value, path: &str) ->
 /// not on a card there only while it holds something.
 pub fn is_on_a_row(root: &Value, field: &Value) -> bool {
     matches!(Holding::of(root, field), Holding::Row | Holding::Choice)
+}
+
+/// Whether a page draws the field as a part with fields of its own.
+pub(crate) fn is_a_part(root: &Value, field: &Value) -> bool {
+    Holding::of(root, field) == Holding::Part
 }
 
 /// Whether what `schema` describes has one control, whatever its shape as JSON.

@@ -219,8 +219,7 @@ pub struct ShakeLettering {
     pub down: Swing,
 }
 
-/// A swing to and fro, as far as `reach` either way, turning at `rate`, each word of a line
-/// `step` further round than the one before.
+/// A swing to and fro, each letter of a line a little further round than the one before.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
@@ -234,7 +233,7 @@ pub struct Swing {
 }
 
 /// How lines type out in the game: at its pace unless a player chooses another between its
-/// slowest and fastest, a slow span's characters each taking `slow_by` times as long.
+/// slowest and fastest, and slower where a text says so.
 #[derive(JsonSchema, Resource, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]

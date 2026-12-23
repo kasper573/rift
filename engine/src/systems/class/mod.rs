@@ -66,8 +66,12 @@ pub struct ClassDef {
     /// What a new character of the class has on when it is made: at most one item a slot or a
     /// hand, each with a look on the class's own body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(title = "Starts with")]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     pub starting_items: Vec<ItemId>,
     /// The total experience at which each level is reached: as many as there are levels.
+    #[schemars(title = "Experience for each level")]
     pub xp: Vec<u32>,
     /// What a character of each level has over the base of every player.
     #[schemars(extend("default" = LevelStats::default()))]
@@ -78,10 +82,12 @@ pub struct ClassDef {
     /// The skills the class can learn and what unlocks each.
     #[schemars(extend("default" = SkillTree::default()))]
     #[serde(default, skip_serializing_if = "SkillTree::is_empty")]
+    #[schemars(title = "Skill tree")]
     pub tree: SkillTree,
     /// The picture drawn behind the skill tree.
     #[schemars(transform = SchemaMark::Blank.with("plain ground"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub backdrop: Option<ImageRef>,
     /// Where the backdrop lies on the canvas the tree is drawn on.
     pub backdrop_frame: CanvasRect,

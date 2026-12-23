@@ -53,9 +53,11 @@ pub struct TestCharacterDef {
     /// What the character has on, put on in order, each where equipping puts it.
     #[schemars(transform = SchemaMark::Blank.with("the class's starting items"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
     pub wears: Option<Vec<ItemId>>,
     /// What it carries, from the first slot on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(title = "Carries")]
     pub bag: Vec<ItemStack>,
     /// The rank of each skill it learned in its class's tree.
     #[schemars(transform = keyed_by::<SkillDef>, transform = laid_as_value)]
@@ -87,15 +89,18 @@ pub struct TestCharacterDef {
     /// The areas the character has been to.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(title = "Areas")]
     pub known_areas: Vec<AreaId>,
     /// Where the character appears on joining.
     #[schemars(transform = SchemaMark::Blank.with("the game's start"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub start: Option<Place>,
 }
 
 /// A status a test character starts under.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[schemars(title = "Status")]
 #[serde(deny_unknown_fields)]
 pub struct StartsUnder {
     /// The status it is under.

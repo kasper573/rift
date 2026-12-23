@@ -11,7 +11,7 @@ use strum::VariantArray;
 
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, FileShape, Loading, NamedContent, RowCheck,
-    SchemaMark,
+    SchemaMark, called,
 };
 use crate::systems::item::{ItemId, Wear};
 
@@ -38,6 +38,15 @@ pub struct StanceRow {
 #[derive(
     JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, VariantArray,
 )]
+#[schemars(transform = called(&[
+    ("main_hand", "Main hand"),
+    ("off_hand", "Off hand"),
+    ("either_hand", "Either hand"),
+    ("both_hands", "Both hands"),
+    ("both_hands_off", "Both hands, hanging from the off hand"),
+    ("any_two_hands", "Any two free hands"),
+    ("any_two_hands_last", "Any two free hands, hanging from the second"),
+]))]
 #[serde(rename_all = "snake_case")]
 pub enum HeldIn {
     /// The first hand.

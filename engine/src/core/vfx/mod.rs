@@ -140,7 +140,8 @@ pub struct VfxPlay {
     #[schemars(extend("default" = VfxPart::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub part: VfxPart,
-    /// What is set of what the effect lets whoever plays it set.
+    /// What the effect lets whoever plays it choose.
+    #[schemars(title = "Choices")]
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("effect"))]
     pub params: BTreeMap<String, ParamValue>,

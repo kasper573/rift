@@ -1,4 +1,4 @@
-//! The game's day in the editor: the track its times of day are edited on, the picker that names
+//! The game's day in the editor: the rows its times of day are edited on, the picker that names
 //! one, the strip that plots what follows the sky over a day, and where content names a time.
 
 use std::collections::BTreeMap;
@@ -17,10 +17,11 @@ use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::{AreaDef, DayCycle, TimeOfDay, TimeOfDayName, Weather};
 use serde_json::Value;
 use ui::egui::{self, Id, Sense, Ui, UiBuilder};
-use ui::timespans::{self, Timespan, TimespanEdit};
-use ui::{chip, controls, day_strip, form, theme};
+use ui::input::{InputField, NumberField};
+use ui::timespans::Timespan;
+use ui::{chip, controls, day_strip, draft, form, list_row, theme};
 
-use crate::forms::{FormAction, FormChange, FormCx};
+use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::picker;
 use crate::project::files::content_of;
 use crate::project::{ContentEdit, Project, file_pointer, scene_file};
@@ -31,94 +32,143 @@ const DAY: std::ops::RangeInclusive<f32> = 0.0..=24.0;
 /// How many times an hour a strip asks what it plots.
 const PER_HOUR: usize = 4;
 
-/// The game's times of day on one track: each dragged, split, renamed, coloured and given its
-/// icon there, with what follows the picked one listed under it.
-pub(crate) fn track(
+/// The game's times of day in the order of their hours: each named, set to its hour and given its
+/// look where it stands.
+pub(crate) fn times(
     ui: &mut Ui,
     cx: &mut FormCx,
     times: &mut Vec<TimeOfDay>,
     path: &str,
 ) -> FormChange {
-    let ctx = ui.ctx().clone();
-    let spans = timespans_of(times, |icon| icon_of(cx, &ctx, icon));
     let mut changed = FormChange::default();
-    ui.vertical(|ui| {
-        if times.is_empty() {
-            form::hint(
-                ui,
-                "The day has no times yet: double-click the track to begin one.",
-            );
-        }
-        match timespans::timespans(ui, DAY, &spans) {
-            Some(TimespanEdit::Added { at, from }) => {
-                let like = times
-                    .get(at.checked_sub(1).unwrap_or(times.len().saturating_sub(1)))
-                    .cloned();
-                times.insert(
-                    at.min(times.len()),
-                    TimeOfDay {
-                        name: unused_name(times),
-                        from: HourOfDay(from),
-                        eases: DayHours(0.0),
-                        color: like.as_ref().map_or(Rgb::WHITE, |like| like.color),
-                        icon: like.map_or_else(|| ImageRef::new(String::new()), |like| like.icon),
-                    },
-                );
+    let mut remove = None;
+    let one = times.len() == 1;
+    for at in 0..times.len() {
+        let pointer = format!("{path}/{at}");
+        let row = ui.horizontal(|ui| {
+            look(ui, cx, &mut times[at], &pointer, &mut changed);
+            let id = ui.id().with((path, at, "name"));
+            let called = times[at].name.0.clone();
+            let typed = draft::drafted(ui, id, &called, |ui, text| {
+                InputField::new(text).width(NAME).show(ui)
+            });
+            let typed = typed.map(|typed| typed.trim().to_owned());
+            if let Some(typed) = typed.filter(|typed| !typed.is_empty() && *typed != called) {
+                if times.iter().any(|time| time.name.0 == typed) {
+                    cx.state.status = vec![format!("A time of day is called {typed} already")];
+                } else {
+                    times[at].name = TimeOfDayName(typed);
+                    changed = FormChange::at(path);
+                }
+            }
+            ui.label(theme::muted("from"));
+            let number = NumberField::new(&mut times[at].from.0);
+            if number.range(DAY).unit("h").width(HOUR).show(ui) {
                 changed = FormChange::at(path);
             }
-            Some(TimespanEdit::Removed { at }) if at < times.len() => {
-                times.remove(at);
-                changed = FormChange::at(path);
-            }
-            Some(TimespanEdit::Renamed { at, name }) => {
-                if times.iter().any(|time| time.name.0 == name) {
-                    cx.state.status = vec![format!("A time of day is called {name} already")];
-                } else if let Some(time) = times.get_mut(at) {
-                    time.name = TimeOfDayName(name);
-                    changed = FormChange::at(path);
-                }
-            }
-            Some(TimespanEdit::Moved { at, from }) => {
-                if let Some(time) = times.get_mut(at) {
-                    time.from = HourOfDay(from);
-                    changed = FormChange::at(path);
-                }
-            }
-            Some(TimespanEdit::Eased { at, eases }) => {
-                if let Some(time) = times.get_mut(at) {
-                    time.eases = DayHours(eases);
-                    changed = FormChange::at(path);
-                }
-            }
-            Some(TimespanEdit::Coloured { at, color }) => {
-                if let Some(time) = times.get_mut(at) {
-                    time.color = Rgb([color.r(), color.g(), color.b()]);
-                    changed = FormChange::at(path);
-                }
-            }
-            Some(TimespanEdit::PickIcon { .. }) => cx.autofocus = true,
-            Some(TimespanEdit::Removed { .. }) | None => {}
-        }
-        let Some((at, time)) = timespans::picked(ui).and_then(|at| Some((at, times.get_mut(at)?)))
-        else {
-            return;
-        };
-        form::kv(ui, "icon", |ui| {
-            let mut file = time.icon.path();
-            if picker::asset_of(
-                ui,
-                cx,
-                AssetKind::Image,
-                &mut file,
-                &format!("{path}/{at}/icon"),
-            ) {
-                time.icon = ImageRef::new(file);
-                changed = FormChange::at(path);
+            let cross = format!("Remove {called}: its hours go to the time before");
+            if !one && controls::remove(ui, &cross).clicked() {
+                remove = Some(at);
             }
         });
-        followers(ui, cx, &time.name);
-    });
+        cx.drawn(ui, &pointer, row.response.rect);
+    }
+    if let Some(at) = remove {
+        times.remove(at);
+        changed = FormChange::at(path);
+    }
+    if list_row::adder(ui, true, "Time").clicked() {
+        let added = added_time(times);
+        let name = added.name.clone();
+        times.push(added);
+        in_order(times);
+        let at = times.iter().position(|time| time.name == name);
+        cx.come_to(&format!("{path}/{}", at.unwrap_or_default()));
+        changed = FormChange::at(path);
+    }
+    if changed.is_some() {
+        in_order(times);
+    }
     changed
+}
+
+const NAME: f32 = 150.0;
+const HOUR: f32 = 84.0;
+
+fn in_order(times: &mut [TimeOfDay]) {
+    times.sort_by(|one, other| one.from.0.total_cmp(&other.from.0));
+}
+
+/// The picture of `time`, which opens to what shows it, how slowly it comes on and what follows
+/// it.
+fn look(ui: &mut Ui, cx: &mut FormCx, time: &mut TimeOfDay, path: &str, changed: &mut FormChange) {
+    let ctx = ui.ctx().clone();
+    let icon = icon_of(cx, &ctx, &time.icon);
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::splat(controls::CONTROL_HEIGHT), Sense::click());
+    let name = format!("How {} is shown", time.name.0);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &name));
+    ui.painter()
+        .rect_filled(rect, 4.0, egui::Color32::from(time.color));
+    if let Some(icon) = icon {
+        egui::Image::new((icon, rect.shrink(3.0).size())).paint_at(ui, rect.shrink(3.0));
+    }
+    let response = response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Its picture, its colour and how slowly it comes on");
+    egui::Popup::from_toggle_button_response(&response)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .width(LOOK)
+        .show(|ui| {
+            let mut file = time.icon.path();
+            form::kv(ui, "Picture", |ui| {
+                let at = format!("{path}/icon");
+                if picker::asset_of(ui, cx, AssetKind::Image, &mut file, &at) {
+                    time.icon = ImageRef::new(file);
+                    *changed = FormChange::at(path);
+                }
+            });
+            form::kv(ui, "Colour", |ui| {
+                *changed |= forms::of_type(ui, cx, &mut time.color, &format!("{path}/color"));
+            });
+            form::kv(ui, "Comes on over", |ui| {
+                let eases = NumberField::new(&mut time.eases.0);
+                if eases.range(DAY).unit("h").width(HOUR).show(ui) {
+                    *changed = FormChange::at(path);
+                }
+            });
+            followers(ui, cx, &time.name);
+        });
+}
+
+const LOOK: f32 = 320.0;
+
+/// A time that begins in the middle of the longest stretch no time divides, shown as the one it
+/// divides is.
+fn added_time(times: &[TimeOfDay]) -> TimeOfDay {
+    let hours = *DAY.end();
+    let lasts = |at: usize| {
+        let until = times[(at + 1) % times.len()].from.0;
+        match (until - times[at].from.0).rem_euclid(hours) {
+            0.0 => hours,
+            lasts => lasts,
+        }
+    };
+    let longest = (0..times.len()).max_by(|one, other| lasts(*one).total_cmp(&lasts(*other)));
+    let divided = longest.map(|at| (&times[at], lasts(at)));
+    let from = divided.map_or(0.0, |(time, lasts)| {
+        ((time.from.0 + lasts / 2.0) * 2.0).round() / 2.0 % hours
+    });
+    TimeOfDay {
+        name: unused_name(times),
+        from: HourOfDay(from),
+        eases: DayHours(0.0),
+        color: divided.map_or(Rgb::WHITE, |(time, _)| time.color),
+        icon: divided.map_or_else(
+            || ImageRef::new(String::new()),
+            |(time, _)| time.icon.clone(),
+        ),
+    }
 }
 
 /// One of the game's times of day, picked among them by their marks and hours.
@@ -179,7 +229,7 @@ pub(crate) fn strip(ui: &mut Ui, cx: &mut FormCx, when: &SkyCondition) {
     let Some(cycle) = daylight(&content) else {
         return;
     };
-    let spans = timespans_of(&cycle.times, |_| None);
+    let spans = timespans_of(&cycle.times);
     match shares(&content, when) {
         Ok(shares) => {
             day_strip::day_strip(ui, DAY, &spans, |hour| {
@@ -338,19 +388,14 @@ fn daylight(content: &Content) -> Option<&DayCycle> {
     content.try_built::<GameSettings>()?.daylight.as_ref()
 }
 
-/// The day's times as spans of its 24 hours, each with the texture `icon` gives its icon.
-fn timespans_of(
-    times: &[TimeOfDay],
-    mut icon: impl FnMut(&ImageRef) -> Option<egui::TextureId>,
-) -> Vec<Timespan> {
+/// The day's times as spans of its 24 hours.
+fn timespans_of(times: &[TimeOfDay]) -> Vec<Timespan> {
     times
         .iter()
         .map(|time| Timespan {
-            name: time.name.0.clone(),
             from: time.from.0,
             eases: time.eases.0,
             color: time.color.into(),
-            icon: icon(&time.icon),
         })
         .collect()
 }

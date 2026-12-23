@@ -38,6 +38,7 @@ pub struct EmoteRow {
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     /// The picture that stands for it on the wheel.
+    #[schemars(title = "Picture")]
     pub icon: ImageRef,
     /// What the character does. Sitting, resting and sleeping are held, anything else is made
     /// once.

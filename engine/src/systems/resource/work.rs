@@ -40,10 +40,12 @@ pub struct WorkDef {
     /// Heard as each move of the work lands, in place of the sounds of the move's clip.
     #[schemars(transform = SchemaMark::Blank.with("the clip's own"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Sound")]
     pub lands_sound: Option<SfxId>,
     /// Heard as the last of what is harvested is taken.
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "When it runs out")]
     pub ran_out_sound: Option<SfxId>,
 }
 

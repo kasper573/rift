@@ -39,6 +39,17 @@ impl FoldCard<'_> {
         tools: impl FnOnce(&mut Ui),
         body: impl FnOnce(&mut Ui),
     ) -> FoldShown {
+        self.show_with(ui, &mut (), |(), ui| tools(ui), |(), ui| body(ui))
+    }
+
+    /// Shows the card where `tools` and `body` both work on `state`.
+    pub fn show_with<S: ?Sized>(
+        self,
+        ui: &mut Ui,
+        state: &mut S,
+        tools: impl FnOnce(&mut S, &mut Ui),
+        body: impl FnOnce(&mut S, &mut Ui),
+    ) -> FoldShown {
         let mut shown = FoldShown {
             rect: Rect::NOTHING,
             head: Rect::NOTHING,
@@ -62,12 +73,11 @@ impl FoldCard<'_> {
             let mut line = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             let ((), aside) = ends::show(
                 &mut line,
-                &mut (),
-                |(), ui| self.titled(ui),
-                |(), ui| {
-                    let aside = self.aside(ui);
-                    tools(ui);
-                    aside
+                &mut *state,
+                |_, ui| self.titled(ui),
+                |state, ui| {
+                    tools(state, ui);
+                    self.aside(ui)
                 },
             );
             shown.beside = aside;
@@ -83,7 +93,7 @@ impl FoldCard<'_> {
                     ui.add(Label::new(face::small_faint(about)).wrap());
                 }
                 ui.add_space(2.0);
-                body(ui);
+                body(state, ui);
             }
         });
         shown.rect = card.response.rect;

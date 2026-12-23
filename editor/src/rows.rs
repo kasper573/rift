@@ -271,11 +271,7 @@ pub(crate) fn make_thing(
 /// Opens the page of the thing `made` of `table` in the next tab, now the one used last.
 pub(crate) fn show_made(editor: &mut Editor, table: &str, made: &str) {
     editor.form.last_used.used(table, made);
-    editor.open_page_behind(if rules::lists(table) {
-        EditorPage::Rules
-    } else {
-        EditorPage::for_row(table, made)
-    });
+    editor.open_page_behind(EditorPage::for_row(table, made));
 }
 
 /// Makes a content file of `table` called `name` and bases the thing at `key` on it, as one step. Its

@@ -93,7 +93,7 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
         "effect" => json!({ "lasts": 1.0 }),
         "sound" => json!({ "volume": 1.0, "pitch": 1.0 }),
         "shop" => json!({ "mark": first_mark(files), "buys_back": 12 }),
-        "skill" => json!({ "target": "self", "points": [1], "cast_time": { "move": "idle" } }),
+        "skill" => json!({ "target": "self", "points": [1] }),
         "status_effect" => json!({}),
         "terrain" => json!({}),
         "wall" => json!({

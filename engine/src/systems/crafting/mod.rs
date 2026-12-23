@@ -128,6 +128,7 @@ pub struct RecipeBookDef {
     pub work: WorkId,
     /// In the order the crafting window lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
     pub recipes: Vec<Recipe>,
     /// Scripts that run on the recipe book.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -155,6 +156,7 @@ pub struct Recipe {
 }
 
 #[derive(JsonSchema, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::Tabled.with(true))]
 #[serde(deny_unknown_fields)]
 struct RecipeRow {
     /// What one craft gives, all of it together.
@@ -162,6 +164,8 @@ struct RecipeRow {
     /// What one craft takes. Every one is spent.
     from: Vec<ItemStack>,
     /// How long one craft takes at a crafting speed of 100%.
+    #[schemars(title = "Seconds")]
+    #[schemars(transform = SchemaMark::Least.with(0))]
     takes: Seconds,
     /// The work its crafter is seen doing while it is under way.
     #[schemars(transform = SchemaMark::Blank.with("the book's"))]
@@ -176,6 +180,7 @@ struct RecipeRow {
     #[serde(default, skip_serializing_if = "serial::is_false")]
     mastery: bool,
     /// What saves and masteries know it by.
+    #[schemars(transform = SchemaMark::Identity.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("the name the first item's file was made by"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     key: Option<RecipeId>,

@@ -15,22 +15,31 @@ mod styles;
 pub mod tune;
 pub mod usages;
 
+use std::sync::Arc;
+
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{AssetKind, ContentFile, ModuleRule, fields_file, name_of};
+use engine::core::content::{AssetKind, ContentFile, ModuleRule, fields_file, name_of, table_of};
 use engine::core::script::{RunnerKind, ScriptDef, ScriptId};
 use engine::core::vfx::{VfxDef, VfxShaderDef};
 use engine::systems::actor::body::BodyDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::class::ClassDef;
+use engine::systems::crafting::RecipeBookDef;
+use engine::systems::item::ItemDef;
 use engine::systems::npc::NpcDef;
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::registry;
+use engine::systems::shop::ShopDef;
+use engine::systems::skill::SkillDef;
+use engine::systems::status::StatusEffectDef;
+use engine::{field, field_names};
 use serde_json::Value;
 use ui::controls;
 use ui::egui::{self, Rect, Ui};
 use ui::glyph::Mark;
 use ui::legend::{self, LegendEntry};
-use ui::{panel, theme, words};
+use ui::{face, panel, theme, words};
 
 pub(crate) use self::modules::DoingList;
 use self::modules::ModuleOp;
@@ -39,7 +48,9 @@ use self::scripts::{module_lines, speaker_of};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::{Clipboard, ModuleClip};
 use crate::findings;
-use crate::forms::{self, Added, FormAction, FormChange, FormCx};
+use crate::forms::{
+    self, AbsentPart, Added, FormAction, FormChange, FormCx, LaidFields, PageTerms,
+};
 use crate::keymap::EditorKey;
 use crate::modal::{ConfirmAction, ConfirmDialog, ModalDialog, TextComparison};
 use crate::project::{ContentEdit, Project};
@@ -50,10 +61,13 @@ use crate::tabs::shown_path;
 use crate::views::EditorViews;
 use crate::views::body::page;
 use crate::views::sound;
-use crate::views::vfx::{self, page::EFFECT_FIELDS};
+use crate::views::vfx::page::EFFECT_FIELDS;
+use crate::views::{character, class, item, recipe_book, shop, skill, spreadsheet, status, vfx};
 
 /// The widest a page's fields are laid out: any wider, and what stands beside a box strays from it.
 const FIELDS: f32 = 680.0;
+/// The widest they are where the page is a table of rows with many cells.
+const ROWS: f32 = 960.0;
 /// The room the legend stands in beside the fields, and the least gap between them.
 const LEGEND: f32 = legend::WIDTH + 20.0;
 const LEAST_FIELDS: f32 = 480.0;
@@ -142,6 +156,42 @@ fn show_fields_after(
     });
 }
 
+/// The fields a thing that isn't made yet will have at `key`, `laid` as `value`: none can be
+/// changed until it is there.
+pub(crate) fn show_unmade(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    (table, key): (&str, &str),
+    mut value: Value,
+    laid: Arc<LaidFields>,
+) {
+    let Editor {
+        project: Some(project),
+        form,
+        shapes,
+        ..
+    } = editor
+    else {
+        return;
+    };
+    let root = shapes.shape_of(table);
+    let mut hidden: Vec<&str> = registry().name_field(table).into_iter().collect();
+    hidden.extend(DoingList::of(shapes, table).map(DoingList::key));
+    let mut actions = Vec::new();
+    ui.set_max_width(ui.available_width().min(widest_of(table)));
+    let width = ui.available_width();
+    let mut cx = FormCx::new(project, root, shapes, form, &mut actions)
+        .editing(table, None)
+        .page_of(key, width);
+    cx.terms = Arc::new(terms_of(project, (table, key), &value, Some(&laid)));
+    cx.laid = Some(laid);
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.add_enabled_ui(false, |ui| {
+            forms::object_without(ui, &mut cx, root, &mut value, "", &hidden);
+        });
+    });
+}
+
 /// The fields of the page of the thing at `key`, which scroll, with the legend of them at the top
 /// right while they are longer than the room, those above the first heading under its `name`.
 fn with_legend(
@@ -153,12 +203,13 @@ fn with_legend(
     let id = ui.id().with(("page", key));
     let room = ui.available_rect_before_wrap();
     let beside = room.width() >= LEAST_FIELDS + LEGEND;
+    let widest = table_of(key).map_or(FIELDS, widest_of);
     let known: Option<PageLength> = ui.data(|data| data.get_temp(id));
     let long = known
         .as_ref()
         .is_some_and(|known| known.content > room.height() + 1.0 && !known.headings.is_empty());
     let width = if beside {
-        (room.width() - LEGEND).min(FIELDS)
+        (room.width() - LEGEND).min(widest)
     } else {
         room.width()
     };
@@ -211,6 +262,13 @@ fn with_legend(
         let place = Rect::from_min_size(at, egui::vec2(legend::WIDTH, room.height()));
         let mut aside = ui.new_child(egui::UiBuilder::new().max_rect(place));
         legend_of(&mut aside, id, &room);
+    }
+}
+
+fn widest_of(table: &str) -> f32 {
+    match table {
+        ShopDef::TABLE | RecipeBookDef::TABLE => ROWS,
+        _ => FIELDS,
     }
 }
 
@@ -317,7 +375,9 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let mut actions = Vec::new();
     let mut changed = FormChange::default();
     let mut typed: Option<TypedWrite> = None;
+    let played_as = editor.remembered().and_then(|game| game.play_as.clone());
     let mut ops: Vec<ModuleOp> = Vec::new();
+    let settles;
     {
         let Editor {
             project,
@@ -331,6 +391,12 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             .editing(table, Some(key))
             .page_of(key, ui.available_width());
         cx.speaker = speaker_of(table, key);
+        cx.played_as = played_as;
+        let laid = cx.laid.clone();
+        cx.terms = cx.state.terms(project, key, |project| {
+            terms_of(project, (table, key), &value, laid.as_deref())
+        });
+        settles = cx.terms.settles;
         ui.push_id(("row", table, key), |ui| {
             forms::error_line(ui, &cx, "");
             let mut hidden = drawn_apart(project, table, key);
@@ -351,7 +417,22 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                 return;
             }
             ui.add_space(6.0);
-            let button = controls::marked(ui, Mark::Plus, "Add");
+            let offered: Vec<&str> = (absent.iter())
+                .filter_map(AbsentPart::offered)
+                .chain(
+                    kinds
+                        .iter()
+                        .filter_map(|kind| kind.blocked.is_none().then_some(kind.title.as_str())),
+                )
+                .collect();
+            let button = ui
+                .horizontal(|ui| {
+                    let button = controls::marked(ui, Mark::Plus, "Add");
+                    let names = face::small_faint(offered.join(" · "));
+                    ui.add(egui::Label::new(names).truncate().selectable(false));
+                    button
+                })
+                .inner;
             shown::thing(ui.ctx(), |thing| {
                 thing.add = Some(button.rect).filter(|rect| ui.clip_rect().intersects(*rect));
             });
@@ -398,6 +479,11 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             }
         }
     }
+    if changed.is_some()
+        && let (Some(settles), Some(project)) = (settles, &editor.project)
+    {
+        settles(project, &mut value);
+    }
     if let Some(write) = typed {
         write(editor);
     } else if changed.is_some() {
@@ -412,6 +498,30 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     }
     for action in actions {
         act(editor, action, table, key);
+    }
+}
+
+/// What the page of the thing at `key` knows of its fields by its kind.
+fn terms_of(
+    project: &Project,
+    (table, key): (&str, &str),
+    value: &Value,
+    laid: Option<&LaidFields>,
+) -> PageTerms {
+    match table {
+        // What every thing of a kind starts from is no thing of it: nothing is ruled out there.
+        _ if registry().default_of(key).is_some() => PageTerms::default(),
+        ItemDef::TABLE => item::terms::terms_of(project, value),
+        SkillDef::TABLE => skill::terms_of(project, key, value, laid),
+        StatusEffectDef::TABLE => status::terms_of(project, value),
+        ShopDef::TABLE => shop::terms_of(),
+        RecipeBookDef::TABLE => recipe_book::terms_of(),
+        TestCharacterDef::TABLE => character::terms_of(project, value),
+        ClassDef::TABLE => {
+            let own = laid.is_some_and(|laid| laid.is_own(field!(ClassDef, xp)));
+            class::terms_of(value, own)
+        }
+        _ => PageTerms::default(),
     }
 }
 
@@ -503,6 +613,7 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
     }
     let reads = match table {
         ClassDef::TABLE => project.read::<ClassDef>(key).is_ok(),
+        TestCharacterDef::TABLE => project.read::<TestCharacterDef>(key).is_ok(),
         VfxDef::TABLE => project.read::<VfxDef>(key).is_ok(),
         VfxShaderDef::TABLE => project.read::<VfxShaderDef>(key).is_ok(),
         SfxDef::TABLE => project.read::<SfxDef>(key).is_ok(),
@@ -512,12 +623,13 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
     };
     let apart: &[&str] = match table {
         _ if !reads || registry().default_of(key).is_some() => &[],
-        ClassDef::TABLE => &["look", "tree", "backdrop", "backdrop_frame"],
+        ClassDef::TABLE => field_names!(ClassDef, look),
+        TestCharacterDef::TABLE => field_names!(TestCharacterDef, look),
         VfxDef::TABLE => &EFFECT_FIELDS,
-        VfxShaderDef::TABLE => &["params"],
-        SfxDef::TABLE => &["volume", "pitch"],
-        NpcDef::TABLE => &["look", "size"],
-        PropDef::TABLE => &["materials", "footprint"],
+        VfxShaderDef::TABLE => field_names!(VfxShaderDef, params),
+        SfxDef::TABLE => field_names!(SfxDef, volume, pitch),
+        NpcDef::TABLE => field_names!(NpcDef, look, size),
+        PropDef::TABLE => field_names!(PropDef, materials, footprint),
         _ => &[],
     };
     apart.to_vec()
@@ -593,6 +705,7 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
         FormAction::OpenRow { table, key } => {
             editor.open_row(&table, &key);
         }
+        FormAction::Hear(sound) => editor.views.sound.play.push(sound),
         FormAction::PickPlace { path } => {
             editor.pick = Some(PlacePick {
                 file: fields_file(key),
@@ -653,6 +766,11 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
                 editor.warn(error);
             }
         }
+        FormAction::OpenThoseWith {
+            table,
+            pointer,
+            values,
+        } => spreadsheet::open_narrowed(editor, table, pointer, &values),
         FormAction::NewScriptModule => {
             if let Err(error) = crate::rows::new_script_module(editor, table, key) {
                 editor.warn(error);

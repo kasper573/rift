@@ -274,7 +274,8 @@ fn based_on(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         (Some(refused), _) => chip.on_disabled_hover_text(refused),
         (None, Some(base)) => chip.on_hover_text(shown_path(base)),
         (None, None) => chip.on_hover_text(
-            "Every value it doesn't state itself then comes from the thing picked, as that changes",
+            "It stays as it is. What it has alike with the thing picked comes from there from then \
+             on, as that changes; what it lacks stays off until you take it back",
         ),
     };
     let mut off = None;

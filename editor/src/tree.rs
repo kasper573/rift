@@ -60,7 +60,11 @@ pub enum TreeLook {
     Rows,
     /// Groups of things under headings, each thing with its picture: a row each, or as cards in
     /// `columns` where given.
-    List { columns: Option<usize> },
+    List {
+        columns: Option<usize>,
+        /// Whether a line under each name says what the thing is.
+        told: bool,
+    },
 }
 
 /// How one row reads.
@@ -76,6 +80,8 @@ pub struct TreeRow {
     pub suffix: Option<(String, Color32)>,
     /// A mark after the name in its own colour, such as the clock of what follows the hour.
     pub mark: Option<(Mark, Color32)>,
+    /// A line under the name that says what the thing is.
+    pub under: Option<String>,
     /// Read at the right end, such as a folder's count.
     pub detail: String,
     /// How many things a group shows.
@@ -378,13 +384,16 @@ pub fn show<S: TreeSource>(
     let tree = VirtualTree::new(id, list).indent(INDENT);
     let tree = match look {
         TreeLook::Rows => tree.row_height(ROW).empty_room(EMPTY_ROWS),
-        TreeLook::List { columns } => tree.row_height(LIST_ROW).empty_room(1).as_list(ListLook {
-            inset: LIST_INSET,
-            cards: columns.map(|columns| ListCards {
-                columns,
-                height: CARD_HEIGHT,
+        TreeLook::List { columns, told } => tree
+            .row_height(if told { TOLD_ROW } else { LIST_ROW })
+            .empty_room(1)
+            .as_list(ListLook {
+                inset: LIST_INSET,
+                cards: columns.map(|columns| ListCards {
+                    columns,
+                    height: CARD_HEIGHT,
+                }),
             }),
-        }),
     };
     let said = tree.show(
         ui,
@@ -527,6 +536,7 @@ const ROW: f32 = 22.0;
 const EMPTY_ROWS: usize = 3;
 const INDENT: f32 = 14.0;
 const LIST_ROW: f32 = 30.0;
+const TOLD_ROW: f32 = 44.0;
 const LIST_INSET: f32 = 8.0;
 const LIST_PICTURE: f32 = 24.0;
 /// How tall a card of a list is: its picture, and its name under it.
@@ -632,8 +642,10 @@ fn row_ui<S: TreeSource>(
     match look {
         TreeLook::Rows => {}
         TreeLook::List { .. } if line.folder => return heading_ui(ui, cx, line, &row),
-        TreeLook::List { columns: Some(_) } => return card_ui(ui, cx, line, &row),
-        TreeLook::List { columns: None } => {
+        TreeLook::List {
+            columns: Some(_), ..
+        } => return card_ui(ui, cx, line, &row),
+        TreeLook::List { columns: None, .. } => {
             let size = Vec2::new(LIST_PICTURE, ui.available_height());
             let (picture, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             paint_picture(ui, picture, LIST_PICTURE, &row);
@@ -865,7 +877,19 @@ fn name_label(ui: &mut Ui, row: &TreeRow, width: f32, ink: NameInk) {
     let spoken = row.spoken.clone().unwrap_or_else(|| row.name.clone());
     let response = ui
         .allocate_ui(Vec2::new(width, ui.available_height()), |ui| {
-            ui.add(egui::Label::new(job).selectable(false).truncate())
+            let name = egui::Label::new(job).selectable(false).truncate();
+            let Some(under) = &row.under else {
+                return ui.add(name);
+            };
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                ui.add_space(3.0);
+                let name = ui.add(name);
+                let under = ui::face::small_faint(under);
+                ui.add(egui::Label::new(under).selectable(false).truncate());
+                name
+            })
+            .inner
         })
         .inner;
     response.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &spoken));

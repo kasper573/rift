@@ -65,6 +65,7 @@ pub struct ShopDef {
     pub name: String,
     /// Its wares, in the order they are shown. Saves know each by its place here.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
     pub sells: Vec<ShopWare>,
     /// What it takes from players. The first row that fits an item decides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -102,9 +103,8 @@ impl ContentFile for ShopDef {
                 check.at_least(format!("{at}/stock"), stock, 1, "in stock");
             }
             match (ware.stock, ware.restock) {
-                (Some(_), None) => check.error(
+                (Some(_), None) => check.gap(
                     format!("{at}/restock"),
-                    "needed",
                     "stock without restock",
                     "how long until one is back, in seconds",
                 ),
@@ -207,6 +207,7 @@ impl ShopDef {
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(title = "Ware", transform = SchemaMark::Tabled.with(true))]
 #[serde(deny_unknown_fields)]
 pub struct ShopWare {
     /// The item sold.
@@ -215,21 +216,26 @@ pub struct ShopWare {
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
+    #[schemars(transform = SchemaMark::Least.with(1))]
     pub count: u32,
     /// The items one purchase costs.
     pub price: Vec<ItemStack>,
     /// How many times each player may buy it before it is sold out.
     #[schemars(transform = SchemaMark::Blank.with("no limit"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Least.with(1))]
     pub stock: Option<u32>,
-    /// How long until one is back.
-    #[schemars(transform = SchemaMark::Blank.with("never sold out"))]
+    /// How long until one is back, in real time and not the game's.
+    #[schemars(transform = SchemaMark::Blank.with("never"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Back after")]
+    #[schemars(transform = SchemaMark::Above.with(0))]
     pub restock: Option<Seconds>,
     /// Who may buy it.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
+    #[schemars(title = "Only for")]
     pub requires: Option<Expr>,
 }
 
@@ -241,15 +247,18 @@ impl ShopWare {
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(title = "Bought item", transform = SchemaMark::Tabled.with(true))]
 #[serde(deny_unknown_fields)]
 pub struct ShopBuys {
     /// The one item the shop takes.
     #[schemars(transform = SchemaMark::Blank.with("any of a sort"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "An item")]
     pub item: Option<ItemId>,
     /// Everything of a sort, where it isn't one item.
-    #[schemars(transform = SchemaMark::Blank.with("one item alone"))]
+    #[schemars(transform = SchemaMark::Blank.with("no"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "A whole sort")]
     pub sort: Option<BoughtSort>,
     /// What the shop pays for each one.
     pub pays: Vec<ItemStack>,
@@ -257,6 +266,7 @@ pub struct ShopBuys {
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Start.with(true))]
+    #[schemars(title = "Only for")]
     pub requires: Option<Expr>,
 }
 

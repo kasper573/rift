@@ -82,13 +82,13 @@ pub struct StatusEffectDef {
     /// The picture that stands for it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
-    /// What sort of state it is: what its tooltip shows, and what a cure, a count or a ward can
-    /// single out.
+    /// What sort of state it is. Cures and wards name kinds.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub kind: StatusKinds,
     /// Whether it harms who carries it.
     #[schemars(transform = SchemaMark::Blank.with("its kind's"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     harmful: Option<bool>,
     /// What players read about it.
     #[schemars(transform = SchemaMark::Blank.with("no description"))]
@@ -99,14 +99,18 @@ pub struct StatusEffectDef {
     /// The colour its name pops in over whoever gains it.
     #[schemars(transform = SchemaMark::Blank.with("no pop-up"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Part.with(true))]
     pub pop_colour: Option<Rgb>,
     /// Shown on its carrier for as long as it lasts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Looks like")]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("nothing shows"))]
     pub effect: Option<VfxPlay>,
     /// Heard for as long as it lasts.
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Sound while it lasts")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub sound: Option<SfxId>,
     /// Shown as it takes hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -114,6 +118,7 @@ pub struct StatusEffectDef {
     /// Heard as it takes hold.
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub start_sound: Option<SfxId>,
     /// Shown as it ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -121,6 +126,7 @@ pub struct StatusEffectDef {
     /// Heard as it ends.
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub end_sound: Option<SfxId>,
     /// The scripts that say what it does while it holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -171,6 +177,9 @@ impl JsonSchema for StatusKinds {
 }
 
 impl StatusEffectDef {
+    /// The name of the field that is read through what the status's kinds say.
+    pub const HARMFUL: &'static str = field_name!(StatusEffectDef, harmful);
+
     /// Whether it harms who carries it: as it says itself, else as any of its kinds does.
     pub fn category(&self, content: &Content) -> StatusCategory {
         let by_kind = || self.kind.0.iter().any(|kind| kind.get(content).harmful);

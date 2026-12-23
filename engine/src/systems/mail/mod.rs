@@ -194,17 +194,23 @@ impl LetterTexts {
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct MailSettings {
     /// How many letters from players an inbox holds. Letters from the system are not counted.
+    #[schemars(title = "Letters kept")]
     pub inbox: u32,
     /// How many stacks of items a letter carries at the most.
+    #[schemars(title = "Stacks a letter carries")]
     pub attachments: u32,
     /// How many characters a title is long at the most.
+    #[schemars(title = "Longest title")]
     pub title_length: u32,
     /// How many characters of a title the notice of its letter's arrival shows; a longer title is
     /// cut there.
+    #[schemars(title = "Title in a notice")]
     pub notice_title_length: u32,
     /// How many characters a text is long at the most.
+    #[schemars(title = "Longest letter")]
     pub text_length: u32,
     /// How many letters a player sends within a minute at the most.
+    #[schemars(title = "Letters a minute")]
     pub a_minute: u32,
 }
 

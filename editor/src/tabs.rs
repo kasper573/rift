@@ -22,6 +22,7 @@ use crate::icons::{self, KindIcon};
 use crate::lists::{self, EditorList};
 use crate::moves::file_name;
 use crate::project::{ProjectFiles, RowSelection};
+use crate::rules;
 use crate::user::RememberedGame;
 use crate::views::script::ScriptRow;
 
@@ -60,8 +61,6 @@ pub enum EditorPage {
         table: String,
     },
     Game,
-    /// The tables of the game's rules.
-    Rules,
     /// What the game draws its interface with.
     Interface,
     /// The keys and buttons each thing a player does goes by.
@@ -93,9 +92,6 @@ impl EditorPage {
 
     pub fn title(&self) -> String {
         match self {
-            EditorPage::Row { table, .. } if table == TestCharacterDef::TABLE => {
-                "Test characters".to_owned()
-            }
             EditorPage::Row { table, .. } if table == Messages::TABLE => "Text".to_owned(),
             EditorPage::Row { table, .. } if self.is_default() => {
                 let one = lists::list_of_kind(table).map_or(table.as_str(), |list| list.one);
@@ -112,10 +108,10 @@ impl EditorPage {
             ),
             EditorPage::Rows { table, keys } => EditorPage::title_of_several(table, keys.len()),
             EditorPage::Script(owner) => owner.title(),
+            EditorPage::Spreadsheet { table } if rules::lists(table) => rules::title(table),
             EditorPage::Spreadsheet { table } => lists::list_of_kind(table)
-                .map_or_else(|| table.clone(), |list| format!("{} table", list.title)),
+                .map_or_else(|| table.clone(), |list| format!("{} · table", list.title)),
             EditorPage::Game => "Settings".to_owned(),
-            EditorPage::Rules => "Rules".to_owned(),
             EditorPage::Interface => "Interface".to_owned(),
             EditorPage::Controls => "Controls".to_owned(),
             EditorPage::Asset { path } => file_name(path).to_owned(),
@@ -142,7 +138,7 @@ impl EditorPage {
             EditorPage::Problems => Mark::Warning.into(),
             EditorPage::PlayLog => Mark::List.into(),
             EditorPage::Help => Mark::Help.into(),
-            EditorPage::Spreadsheet { .. } | EditorPage::Rules => icons::TABLE,
+            EditorPage::Spreadsheet { .. } => icons::TABLE,
             EditorPage::New { table } => icons::of_table(table),
             EditorPage::Rows { table, .. } => {
                 lists::list_named(table).map_or(icons::FILE, EditorList::icon)
@@ -169,7 +165,6 @@ impl EditorPage {
             | EditorPage::Rows { .. }
             | EditorPage::Spreadsheet { .. }
             | EditorPage::Game
-            | EditorPage::Rules
             | EditorPage::Interface
             | EditorPage::Controls
             | EditorPage::Asset { .. }
@@ -200,6 +195,7 @@ impl EditorPage {
     /// the kind it is the table of.
     pub(crate) fn shows(&self, file: &str) -> bool {
         match self {
+            EditorPage::Spreadsheet { table } if rules::lists(table) => file == RULES_FILE,
             EditorPage::Spreadsheet { table } => table_of(file) == Some(table),
             EditorPage::Rows { keys, .. } => keys.iter().any(|key| key == file),
             other => other.kept_as().as_deref() == Some(file),
@@ -215,7 +211,9 @@ impl EditorPage {
     fn kept_as(&self) -> Option<String> {
         match self {
             EditorPage::Game => Some(SETTINGS_FILE.to_owned()),
-            EditorPage::Rules => Some(RULES_FILE.to_owned()),
+            EditorPage::Spreadsheet { table } if rules::lists(table) => {
+                Some(rules::table_path(table))
+            }
             other => other.file(),
         }
     }
@@ -223,9 +221,7 @@ impl EditorPage {
     /// Whether the page is about one thing, which it goes by the name of.
     fn names_a_thing(&self) -> bool {
         match self {
-            EditorPage::Row { table, .. } => {
-                table != TestCharacterDef::TABLE && table != Messages::TABLE && !self.is_default()
-            }
+            EditorPage::Row { table, .. } => table != Messages::TABLE && !self.is_default(),
             EditorPage::Asset { .. } => false,
             other => other.row().is_some(),
         }
@@ -246,7 +242,9 @@ impl EditorPage {
 
     pub fn for_row(table: &str, key: &str) -> EditorPage {
         if registry().shape_of(table) == Some(FileShape::Row) {
-            return EditorPage::Rules;
+            return EditorPage::Spreadsheet {
+                table: table.to_owned(),
+            };
         }
         match table {
             AreaDef::TABLE => EditorPage::Area {
@@ -282,8 +280,14 @@ impl EditorPage {
             })
         } else if path == SETTINGS_FILE {
             Some(EditorPage::Game)
+        } else if let Some(table) = rules::table_at(path) {
+            Some(EditorPage::Spreadsheet {
+                table: table.to_owned(),
+            })
         } else if path == RULES_FILE {
-            Some(EditorPage::Rules)
+            Some(EditorPage::Spreadsheet {
+                table: rules::TABLES[0].to_owned(),
+            })
         } else if index.is_content(path) {
             Some(EditorPage::for_row(table_of(path)?, path))
         } else if index.media.contains(path) || index.notes.contains(path) {
@@ -656,8 +660,14 @@ pub fn shown_path(path: &str) -> &str {
 
 impl Editor {
     pub fn page_title(&mut self, page: &EditorPage) -> String {
-        match page.file() {
-            Some(file) if page.names_a_thing() => self.name_of(&file),
+        match (page.file(), page) {
+            (Some(file), EditorPage::Row { table, .. })
+                if table == TestCharacterDef::TABLE && !page.is_default() =>
+            {
+                let told_apart = self.shown_names().get(&file).cloned();
+                told_apart.unwrap_or_else(|| self.name_of(&file))
+            }
+            (Some(file), _) if page.names_a_thing() => self.name_of(&file),
             _ => page.title(),
         }
     }

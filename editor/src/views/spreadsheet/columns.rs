@@ -1,0 +1,557 @@
+//! The columns a table can show: a field of the kind each, with what a cell of it says and how it is
+//! edited.
+
+use std::cmp::Reverse;
+use std::sync::Arc;
+
+use engine::core::audio::playback::SfxDef;
+use engine::core::content::serial::TypeTag;
+use engine::core::content::{ContentFile, MODULES, SchemaMark};
+use engine::core::math::Rgb;
+use engine::field;
+use engine::systems::actor::{LookRow, StanceRow};
+use engine::systems::equipment::category::EquipmentCategoryDef;
+use engine::systems::registry;
+use serde::Deserialize;
+use serde_json::Value;
+use ui::egui::Color32;
+use ui::words;
+
+use super::formula::Formula;
+use super::rows::{SheetRows, SpreadsheetRow};
+use super::{CellKind, cells};
+use crate::forms;
+use crate::project::Project;
+use crate::rules;
+use crate::schema::{self, SchemaKind, SchemaShapes};
+
+/// The id of the column that counts what names a row, and of the one that says where it is kept.
+pub(super) const USED_BY: &str = "#used";
+pub(super) const FILE: &str = "#file";
+
+#[derive(Clone, Debug)]
+pub enum ColumnSource {
+    /// The path of the row's file.
+    File,
+    First(Vec<String>),
+    Module {
+        tag: String,
+        path: Vec<String>,
+    },
+    /// How many files name the row.
+    UsedBy,
+    /// Whether its things are held, or where they are worn: one choice of two fields.
+    HeldOrWorn,
+    /// Worked out from the row's other numbers.
+    Formula(Arc<Formula>),
+}
+
+#[derive(Clone, Debug)]
+pub struct SpreadsheetColumn {
+    pub id: String,
+    pub title: String,
+    pub about: Option<String>,
+    pub source: ColumnSource,
+    pub schema: Value,
+    pub numeric: bool,
+    pub cell: CellKind,
+}
+
+/// What the cells of a column hold, by how they are typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CellHolds {
+    Number {
+        whole: bool,
+    },
+    /// One number for every rank, or one for each.
+    Numbers {
+        whole: bool,
+    },
+    Text,
+    YesOrNo,
+    /// One of a few words, or a thing by its name.
+    Named,
+    /// Things with how many of each.
+    Stacks,
+    /// Something a line of text can't say.
+    Shaped,
+}
+
+impl SpreadsheetColumn {
+    pub fn get<'a>(&self, row: &'a SpreadsheetRow) -> Option<&'a Value> {
+        let held = match &self.source {
+            ColumnSource::First(path) => dig(&row.value, path),
+            ColumnSource::Module { tag, path } => dig(row.module(tag)?, path),
+            ColumnSource::HeldOrWorn => {
+                let held = row.value.pointer(field!(EquipmentCategoryDef, held));
+                held.filter(|held| !held.is_null())
+                    .or_else(|| row.value.pointer(field!(EquipmentCategoryDef, slot)))
+            }
+            ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_) => None,
+        };
+        held.filter(|held| !held.is_null())
+    }
+
+    /// What the cell of `row` says: nothing where the row has no such thing.
+    pub(super) fn text(&self, project: &Project, root: &Value, row: &SpreadsheetRow) -> String {
+        match &self.source {
+            ColumnSource::File => row.key.clone(),
+            ColumnSource::UsedBy => match row.used {
+                0 => "nothing".to_owned(),
+                count => words::counted(count, "place"),
+            },
+            ColumnSource::Formula(formula) => formula
+                .worked(row)
+                .map_or_else(String::new, |number| two_places(number).to_string()),
+            _ => self
+                .get(row)
+                .map_or_else(String::new, |value| self.said(project, root, value)),
+        }
+    }
+
+    /// What holds where a cell of a table of the rules holds nothing.
+    pub(super) fn unsaid(&self, project: &Project, root: &Value) -> Option<String> {
+        if !self.editable() {
+            return None;
+        }
+        match schema::usual(&self.schema) {
+            Some(usual) => Some(self.said(project, root, usual)),
+            None if self.holds(root) == CellHolds::YesOrNo => {
+                Some(self.said(project, root, &Value::Bool(false)))
+            }
+            None => schema::blank_words(root, &self.schema).map(str::to_owned),
+        }
+    }
+
+    /// The colours the cell of `row` holds.
+    pub(super) fn colors(&self, root: &Value, row: &SpreadsheetRow) -> Vec<Color32> {
+        let held = schema::non_null(root, &self.schema);
+        let read = |value: &Value| {
+            let [r, g, b] = Rgb::deserialize(value).ok()?.0;
+            Some(Color32::from_rgb(r, g, b))
+        };
+        let Some(value) = self.get(row) else {
+            return Vec::new();
+        };
+        if SchemaMark::Color.is_on(held) {
+            return read(value).into_iter().collect();
+        }
+        let parts = schema::properties(held);
+        let colors = parts.iter().map(|(name, field)| {
+            let colored = SchemaMark::Color.is_on(schema::non_null(root, field));
+            colored.then(|| read(value.get(name.as_str())?)).flatten()
+        });
+        colors.collect::<Option<Vec<_>>>().unwrap_or_default()
+    }
+
+    /// `value` as a cell of the column says it.
+    pub(super) fn said(&self, project: &Project, root: &Value, value: &Value) -> String {
+        match (self.cell, value) {
+            (_, Value::Array(numbers)) if matches!(self.holds(root), CellHolds::Numbers { .. }) => {
+                let numbers = numbers.iter().filter_map(Value::as_f64);
+                let numbers: Vec<String> = numbers.map(plainly).collect();
+                numbers.join(", ")
+            }
+            (_, Value::Number(number)) => {
+                let number = number.as_f64().unwrap_or_default();
+                let seconds = SchemaMark::Unit.text_on(schema::non_null(root, &self.schema));
+                seconds
+                    .filter(|unit| *unit == "s")
+                    .and_then(|_| crate::relative::long_time(number))
+                    .unwrap_or_else(|| plainly(number))
+            }
+            (_, Value::String(text)) if text.is_empty() => String::new(),
+            (_, Value::Array(items)) if items.is_empty() => String::new(),
+            (CellKind::Look, value) => cells::said_look(project, value).unwrap_or_default(),
+            (CellKind::Pairs, value) => cells::said_pairs(project, value).unwrap_or_default(),
+            (_, value) => {
+                let schema = match &self.source {
+                    ColumnSource::HeldOrWorn => {
+                        let of = held_or_worn(root, value);
+                        let said = forms::worded_in(project, root, of, value);
+                        return said
+                            .map(|said| words::capitalised(&said))
+                            .unwrap_or_default();
+                    }
+                    _ => &self.schema,
+                };
+                if let Some(name) = named_by(project, root, schema, value) {
+                    return name;
+                }
+                forms::worded_in(project, root, schema, value).unwrap_or_else(|| {
+                    let shape = schema::non_null(root, schema);
+                    forms::sentence_in(project, root, shape, value)
+                })
+            }
+        }
+    }
+
+    pub fn number(&self, row: &SpreadsheetRow) -> Option<f64> {
+        match &self.source {
+            ColumnSource::Formula(formula) => formula.worked(row),
+            ColumnSource::UsedBy => Some(row.used as f64),
+            _ => self.get(row).and_then(Value::as_f64),
+        }
+    }
+
+    /// Whether a cell of the column is written into its row, rather than read off it.
+    pub fn editable(&self) -> bool {
+        !matches!(
+            self.source,
+            ColumnSource::File | ColumnSource::UsedBy | ColumnSource::Formula(_)
+        )
+    }
+
+    pub(super) fn holds(&self, root: &Value) -> CellHolds {
+        if let ColumnSource::HeldOrWorn = self.source {
+            return CellHolds::Named;
+        }
+        if !matches!(self.cell, CellKind::Form) {
+            return CellHolds::Shaped;
+        }
+        let held = schema::non_null(root, &self.schema);
+        if schema::table_of(held).is_some() || schema::row_or_word(root, held).is_some() {
+            return CellHolds::Named;
+        }
+        if schema::stacks_of(root, held).is_some() {
+            return CellHolds::Stacks;
+        }
+        match schema::kind(root, held) {
+            SchemaKind::Choice(shapes) => ranked(root, &shapes)
+                .map_or(CellHolds::Shaped, |whole| CellHolds::Numbers { whole }),
+            _ if !plain(held) => CellHolds::Shaped,
+            SchemaKind::Integer => CellHolds::Number { whole: true },
+            SchemaKind::Number => CellHolds::Number { whole: false },
+            SchemaKind::Boolean => CellHolds::YesOrNo,
+            SchemaKind::Enum(_) => CellHolds::Named,
+            SchemaKind::Text => CellHolds::Text,
+            _ => CellHolds::Shaped,
+        }
+    }
+
+    /// Where a value of the column stands in its row, by its place there.
+    pub(super) fn place_in(&self, row: &SpreadsheetRow) -> String {
+        let path = match &self.source {
+            ColumnSource::First(path) | ColumnSource::Module { path, .. } => path.join("/"),
+            ColumnSource::HeldOrWorn => field!(EquipmentCategoryDef, held)[1..].to_owned(),
+            _ => String::new(),
+        };
+        format!("{}/{path}", row.pointer)
+    }
+
+    /// How wide the column stands, before its designer says otherwise.
+    pub(super) fn width(&self, root: &Value) -> f32 {
+        let held = schema::non_null(root, &self.schema);
+        let words = match schema::kind(root, held) {
+            SchemaKind::Enum(words) => words,
+            _ => Vec::new(),
+        };
+        let words = words.iter().map(|word| schema::called(root, held, word));
+        let longest = words.map(|word| word.chars().count()).max();
+        let longest = longest.unwrap_or_default().max(self.title.chars().count());
+        let titled = longest as f32 * 7.4 + 30.0;
+        let least = match (&self.source, self.numeric) {
+            (ColumnSource::File, _) => 320.0,
+            (_, true) => 84.0,
+            _ => match self.cell {
+                CellKind::Tune(_) => 90.0,
+                CellKind::Form | CellKind::Look => 132.0,
+                CellKind::Pairs => 220.0,
+            },
+        };
+        titled.clamp(least, 320.0)
+    }
+}
+
+/// Whether a value with the mark `schema` has, if any, is typed as it is.
+fn plain(schema: &Value) -> bool {
+    matches!(
+        schema::marker(schema),
+        None | Some(SchemaMark::Unit | SchemaMark::Count | SchemaMark::Name | SchemaMark::Words)
+    ) && !SchemaMark::TimeOfDay.is_on(schema)
+        && !SchemaMark::DayTimes.is_on(schema)
+}
+
+/// Whether the numbers `shapes` hold are whole, where they are one number or one for each rank.
+fn ranked(root: &Value, shapes: &[&Value]) -> Option<bool> {
+    let [one, each] = shapes else {
+        return None;
+    };
+    let whole = match schema::kind(root, one) {
+        SchemaKind::Integer => true,
+        SchemaKind::Number => false,
+        _ => return None,
+    };
+    match schema::kind(root, each) {
+        SchemaKind::Array(items) => matches!(
+            schema::kind(root, items),
+            SchemaKind::Integer | SchemaKind::Number
+        )
+        .then_some(whole),
+        _ => None,
+    }
+}
+
+/// The field of the two a category states `value` in.
+pub(super) fn held_or_worn<'r>(root: &'r Value, value: &Value) -> &'r Value {
+    let held = schema::property(root, &field!(EquipmentCategoryDef, held)[1..]);
+    if schema::fits(root, schema::non_null(root, held), value) {
+        held
+    } else {
+        schema::property(root, &field!(EquipmentCategoryDef, slot)[1..])
+    }
+}
+
+pub(super) fn dig<'a>(value: &'a Value, path: &[String]) -> Option<&'a Value> {
+    path.iter().try_fold(value, |value, step| value.get(step))
+}
+
+/// The name of the one thing `value`, a group of fields, can't be without.
+fn named_by(project: &Project, root: &Value, schema: &Value, value: &Value) -> Option<String> {
+    let shape = schema::non_null(root, schema);
+    let required = schema::required(shape);
+    let named = schema::properties(shape).into_iter().find(|(name, field)| {
+        let table = schema::table_of(schema::non_null(root, field));
+        table.is_some() && required.contains(&name.as_str())
+    });
+    let (name, _) = named?;
+    Some(forms::name_of_thing(
+        project,
+        value.get(name.as_str())?.as_str()?,
+    ))
+}
+
+/// `number` without the tail of digits a value kept in single precision has.
+fn plainly(number: f64) -> String {
+    ((number * 1.0e4).round() / 1.0e4).to_string()
+}
+
+fn two_places(number: f64) -> f64 {
+    (number * 100.0).round() / 100.0
+}
+
+/// Every column the table of `table` can show, in the order its page has them.
+pub(super) fn columns_of(
+    shapes: &SchemaShapes,
+    sheet: &SheetRows,
+    table: &str,
+) -> Vec<SpreadsheetColumn> {
+    let mut columns = Vec::new();
+    let Some(shape) = shapes.table(table) else {
+        return columns;
+    };
+    let root = &shape.shape;
+    fields(
+        root,
+        root,
+        &mut Vec::new(),
+        &mut Vec::new(),
+        if rules::lists(table) { 1 } else { DEEPEST },
+        &mut |path, within, schema| {
+            columns.push(field_column(root, table, path.to_vec(), within, schema));
+        },
+    );
+    if table == EquipmentCategoryDef::TABLE {
+        merge_worn(&mut columns);
+    }
+    for variant in shapes.module_variants(table) {
+        let mut within = vec![schema::title(&variant.tag)];
+        let tag = variant.tag.as_str();
+        fields(
+            root,
+            variant.schema,
+            &mut Vec::new(),
+            &mut within,
+            DEEPEST,
+            &mut |path, within, schema| {
+                if path.first() == Some(&variant.field) {
+                    return;
+                }
+                let column = field_column(root, table, path.to_vec(), within, schema);
+                columns.push(SpreadsheetColumn {
+                    id: format!("{tag}.{}", column.id),
+                    source: ColumnSource::Module {
+                        tag: tag.to_owned(),
+                        path: path.to_vec(),
+                    },
+                    ..column
+                });
+            },
+        );
+    }
+    columns.push(read_off(USED_BY, "Used by", ColumnSource::UsedBy));
+    if *sheet == SheetRows::Files {
+        columns.push(read_off(FILE, "File", ColumnSource::File));
+    }
+    columns
+}
+
+fn read_off(id: &str, title: &str, source: ColumnSource) -> SpreadsheetColumn {
+    SpreadsheetColumn {
+        id: id.to_owned(),
+        title: title.to_owned(),
+        about: None,
+        source,
+        schema: Value::Null,
+        numeric: false,
+        cell: CellKind::Form,
+    }
+}
+
+/// The column of what `formula` works out.
+pub(super) fn formula_column(formula: Formula) -> SpreadsheetColumn {
+    SpreadsheetColumn {
+        numeric: true,
+        about: Some("Worked out from the row; never written to the game".to_owned()),
+        ..read_off(
+            &formula_id(&formula.text),
+            &formula.text.clone(),
+            ColumnSource::Formula(Arc::new(formula)),
+        )
+    }
+}
+
+pub(super) fn formula_id(text: &str) -> String {
+    format!("={text}")
+}
+
+/// Puts whether a category's things are held and where they are worn in one column.
+fn merge_worn(columns: &mut Vec<SpreadsheetColumn>) {
+    let of = |field: &str| field[1..].to_owned();
+    let slot = of(field!(EquipmentCategoryDef, slot));
+    let held = of(field!(EquipmentCategoryDef, held));
+    columns.retain(|column| column.id != slot);
+    if let Some(column) = columns.iter_mut().find(|column| column.id == held) {
+        column.title = "Held or worn".to_owned();
+        column.about =
+            Some("Whether its things are held, or where on the body they are worn".into());
+        column.source = ColumnSource::HeldOrWorn;
+    }
+}
+
+fn field_column(
+    root: &Value,
+    table: &str,
+    path: Vec<String>,
+    within: &[String],
+    schema: &Value,
+) -> SpreadsheetColumn {
+    let name = path.last().map_or("", String::as_str);
+    let titles: Vec<String> = within
+        .iter()
+        .cloned()
+        .chain([schema::label(name, schema)])
+        .collect();
+    let held = schema::non_null(root, schema);
+    SpreadsheetColumn {
+        id: path.join("."),
+        title: titles.join(" · "),
+        about: schema::description(schema)
+            .or_else(|| schema::description(held))
+            .map(str::to_owned),
+        cell: kind_of(table, &path),
+        numeric: plain(held)
+            && matches!(
+                schema::kind(root, held),
+                SchemaKind::Integer | SchemaKind::Number
+            ),
+        source: ColumnSource::First(path),
+        schema: schema.clone(),
+    }
+}
+
+fn kind_of(table: &str, path: &[String]) -> CellKind {
+    let [name] = path else {
+        return CellKind::Form;
+    };
+    match table {
+        SfxDef::TABLE => {
+            crate::row_form::tune::sfx_tune_field(name).map_or(CellKind::Form, CellKind::Tune)
+        }
+        LookRow::TABLE if *name == field!(LookRow, look)[1..] => CellKind::Look,
+        StanceRow::TABLE if *name == field!(StanceRow, made_of)[1..] => CellKind::Pairs,
+        _ => CellKind::Form,
+    }
+}
+
+/// Where a category says its things are worn, which one column shows with how they are held.
+pub(super) const SLOT: &str = "slot";
+
+const DEEPEST: usize = 3;
+
+/// Told each field by its pointer's parts and the titles of the parts it is within.
+type TellsField<'f> = dyn FnMut(&[String], &[String], &Value) + 'f;
+
+/// Every field of what `schema` describes, those of a part of it by themselves down to `deepest`.
+fn fields(
+    root: &Value,
+    schema: &Value,
+    path: &mut Vec<String>,
+    within: &mut Vec<String>,
+    deepest: usize,
+    found: &mut TellsField,
+) {
+    for (name, field) in schema::properties(schema::non_null(root, schema)) {
+        let headed = [SchemaMark::Identity, SchemaMark::Base, SchemaMark::Word]
+            .iter()
+            .any(|mark| mark.is_on(field));
+        if headed || path.is_empty() && name == MODULES {
+            continue;
+        }
+        path.push(name.clone());
+        let held = schema::non_null(root, field);
+        let part = forms::is_a_part(root, field) && path.len() < deepest;
+        if part {
+            within.push(schema::label(name, field));
+            fields(root, held, path, within, deepest, found);
+            within.pop();
+        } else {
+            found(path, within, field);
+        }
+        path.pop();
+    }
+}
+
+/// The columns a table opens with: every one of a table of the rules, and of others the few that
+/// most of `rows` have something in.
+pub(super) fn first_columns(
+    table: &str,
+    columns: &[SpreadsheetColumn],
+    rows: &[SpreadsheetRow],
+) -> Vec<String> {
+    let name = registry().name_field(table);
+    let shown = columns.iter().filter(|column| {
+        Some(column.id.as_str()) != name && !matches!(column.source, ColumnSource::File)
+    });
+    let shown = shown.filter(|column| column.id != PICTURE);
+    if rules::lists(table) {
+        return shown.map(|column| column.id.clone()).collect();
+    }
+    let told =
+        shown.filter(|column| column.id != USED_BY && !SchemaMark::Asset.is_on(&column.schema));
+    // A cell says of a list of parts only how many there are: any other column tells more.
+    let of_parts = |column: &SpreadsheetColumn| {
+        let mut held = rows.iter().filter_map(|row| column.get(row)?.as_array());
+        held.any(|entries| entries.iter().any(Value::is_object))
+    };
+    let mut told: Vec<(usize, &SpreadsheetColumn)> = told.enumerate().collect();
+    told.sort_by_cached_key(|(_, column)| {
+        let stated = rows.iter().filter(|row| column.get(row).is_some()).count();
+        (of_parts(column), Reverse(stated))
+    });
+    told.truncate(FIRST);
+    told.sort_by_key(|(place, _)| *place);
+    told.into_iter()
+        .map(|(_, column)| column.id.clone())
+        .collect()
+}
+
+/// The field of a kind the picture beside its name comes from.
+const PICTURE: &str = "icon";
+const FIRST: usize = 7;
+
+pub(super) fn module_of<'m>(modules: &'m [Value], tag: &str) -> Option<&'m Value> {
+    modules
+        .iter()
+        .find(|module| TypeTag::of_json(module).as_deref() == Some(tag))
+}

@@ -11,6 +11,7 @@ use rayon::prelude::*;
 use serde_json::Value;
 
 use crate::project::{FileBytes, FileStamp, ProjectFiles};
+use crate::rules;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ContentUsage {
@@ -18,12 +19,22 @@ pub struct ContentUsage {
     pub pointer: String,
     pub key: bool,
     pub known: bool,
+    /// The table of the rules the row it names is of, for one that names a row.
+    pub row_of: Option<&'static str>,
 }
 
 impl ContentUsage {
     /// The path its file names here as `file` holds it now, which differs from the path it was
     /// found naming once the file changed since.
     pub(crate) fn named_in(&self, file: &Value) -> Option<String> {
+        let named = self.written_in(file)?;
+        Some(match self.row_of {
+            Some(table) => rules::path_of(table, &named),
+            None => named,
+        })
+    }
+
+    fn written_in(&self, file: &Value) -> Option<String> {
         if !self.key {
             return file.pointer(&self.pointer)?.as_str().map(str::to_owned);
         }
@@ -129,20 +140,27 @@ impl ContentUsages {
         {
             usages.held.insert(file.clone(), held);
             for reference in references.iter() {
+                let row_of = match reference.kind {
+                    LeafKind::Row(table) if rules::lists(table) => Some(table),
+                    _ => None,
+                };
                 let usage = ContentUsage {
                     file: file.clone(),
                     pointer: reference.pointer.clone(),
                     key: reference.key,
                     known: reference.known,
+                    row_of,
                 };
                 let named = match reference.kind {
                     LeafKind::Row(_) => &mut usages.content,
                     LeafKind::Asset | LeafKind::Folder => &mut usages.media,
                 };
-                named
-                    .entry(reference.value.clone())
-                    .or_default()
-                    .push(usage);
+                // A word may be a row of several tables, so a row goes by its place among them.
+                let path = match row_of {
+                    Some(table) => rules::path_of(table, &reference.value),
+                    None => reference.value.clone(),
+                };
+                named.entry(path).or_default().push(usage);
             }
             usages.read_from.insert(file.clone(), stamp);
             usages.by_file.insert(file, references);

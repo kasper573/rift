@@ -397,12 +397,14 @@ pub struct SpellCourse {
 pub struct DayCycle {
     /// How long a whole day of the game lasts in real time.
     pub day_length: Seconds,
+    #[schemars(title = "A new world starts at")]
     pub start: HourOfDay,
     /// The times the day is divided into, in the order they come. Without any the day has its
     /// clock and nothing can follow a time of it.
     #[schemars(transform = SchemaMark::DayTimes.with(true))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Blank.with("no times of its own"))]
+    #[schemars(title = "Times of day")]
     pub times: Vec<TimeOfDay>,
 }
 

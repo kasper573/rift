@@ -35,7 +35,7 @@ use crate::core::card::{CardFinish, CardWearer};
 use crate::core::content::ImageRef;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
-    serial,
+    called, serial,
 };
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{ColorGradient, Pos};
@@ -395,7 +395,10 @@ pub type SkillId = ContentId<SkillDef>;
 pub struct CastTime {
     /// How long the cast takes.
     #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Above.with(0))]
+    #[schemars(transform = SchemaMark::Start.with(1.0))]
     pub seconds: Seconds,
+    /// What the body does meanwhile.
     pub r#move: MoveName,
     /// Shown for as long as the cast lasts and no longer: over the ground the skill would cover
     /// when it lands on an area, else on its user.
@@ -416,15 +419,19 @@ pub struct SkillDef {
     /// The picture that stands for the skill.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
-    /// What kinds of skill this is: what its card shows, and what a ban, a `cast` event or a
-    /// might can single out.
+    /// What kinds of skill it is. What stops a kind of skill stops this one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Ready.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("no type"))]
     pub types: Vec<SkillTypeId>,
     /// Whom it is aimed at. A passive skill has no aim, whatever this says.
+    #[schemars(title = "Aimed at")]
     pub target: SkillTarget,
     /// How far away what it is aimed at may be.
-    #[schemars(transform = SchemaMark::Blank.with("the caster's own Range"))]
+    #[schemars(transform = SchemaMark::Blank.with("own range"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Within")]
+    #[schemars(transform = SchemaMark::Above.with(0))]
     pub range: Option<PerRank<Meters>>,
     /// The ground a cast covers. Without one, it lands on one target.
     #[schemars(transform = SchemaMark::Blank.with("one target alone"))]
@@ -437,6 +444,9 @@ pub struct SkillDef {
     /// The most an area lands on, the nearest first.
     #[schemars(transform = SchemaMark::Blank.with("no limit"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(title = "Most targets")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Least.with(1))]
     pub max_targets: Option<u32>,
     /// The skill points each rank costs: as many as it has ranks.
     pub points: Vec<SkillPoints>,
@@ -447,20 +457,25 @@ pub struct SkillDef {
     /// How long what it does lasts, as its scripts read it.
     #[schemars(transform = SchemaMark::Blank.with("no duration"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(5.0))]
     pub duration: Option<PerRank<Seconds>>,
     /// The mana each cast takes.
     #[schemars(transform = SchemaMark::Blank.with("0"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Least.with(0))]
     pub mana: Option<PerRank<f32>>,
     /// How long before it can be used again.
     #[schemars(transform = SchemaMark::Blank.with("0"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Least.with(0))]
     pub cooldown: Option<PerRank<Seconds>>,
     /// Sounded as its user sets about it: as the cast begins, for a skill with a cast time.
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub sound: Option<SfxId>,
-    /// Left out, the skill is performed the moment its user is ready and in reach.
+    /// The caster turns to its aim and makes a move for this long before the skill is cast.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_time: Option<CastTime>,
     /// What must hold for it to be used.
@@ -468,6 +483,7 @@ pub struct SkillDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     #[schemars(transform = SchemaMark::Start.with(true))]
+    #[schemars(title = "Only for")]
     pub requires: Option<Expr>,
     /// The categories of equipment of which its user must hold or wear any one to use it.
     #[schemars(transform = SchemaMark::Blank.with("anything in hand"))]
@@ -480,15 +496,19 @@ pub struct SkillDef {
     /// Whether it can be set as the attack a click on an enemy uses.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub basic_attack: bool,
     /// The recipes whoever knows the skill masters, for as long as they know it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
+    #[schemars(title = "Masters recipes")]
     pub masters: Vec<RecipeKey>,
     /// How the skill's card is dressed. It paints in the two colours of its kind of card.
     #[schemars(transform = SchemaMark::Blank.with("a plain card"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(title = "Card")]
     pub finish: Option<CardFinish>,
     /// The scripts that say what the skill does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -508,6 +528,7 @@ pub struct SkillDef {
     VariantArray,
     IntoStaticStr,
 )]
+#[schemars(transform = called(&[("enemy", "an enemy"), ("ally", "an ally"), ("self", "myself"), ("spot", "a spot")]))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum SkillTarget {
@@ -535,6 +556,7 @@ pub enum SkillTarget {
     VariantArray,
     IntoStaticStr,
 )]
+#[schemars(transform = called(&[("target", "the target"), ("self", "the caster")]))]
 #[serde(rename_all = "snake_case")]
 #[strum(serialize_all = "snake_case")]
 pub enum AreaFrom {
@@ -560,25 +582,31 @@ pub enum SkillArea {
     /// All within a distance of its middle.
     Circle {
         /// How far the area reaches from its centre.
+        #[schemars(transform = SchemaMark::Start.with(3.0))]
         radius: PerRank<Meters>,
     },
     /// A box, turned the way the caster faces.
     Rect {
         /// How wide the area is.
+        #[schemars(transform = SchemaMark::Start.with(2.0))]
         width: Meters,
         /// How tall the area is.
+        #[schemars(transform = SchemaMark::Start.with(2.0))]
         height: Meters,
     },
     /// A cone opening away from the caster.
     Cone {
         /// How wide the cone opens.
+        #[schemars(transform = SchemaMark::Start.with(90.0))]
         angle: Degrees,
         /// How far the cone reaches.
+        #[schemars(transform = SchemaMark::Start.with(3.0))]
         length: PerRank<Meters>,
     },
     /// A strip leading away from the caster.
     Line {
         /// How far the line reaches.
+        #[schemars(transform = SchemaMark::Start.with(5.0))]
         length: PerRank<Meters>,
         /// How wide the line is.
         #[schemars(extend("default" = 1.0))]
@@ -737,7 +765,7 @@ pub enum Targeting {
     Spot,
 }
 
-/// Whom a skill lands on, by how its caster regards them: the part of `Regard` a skill may name.
+/// Whom a skill lands on, by how its caster regards them.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[serde(rename_all = "snake_case")]
 pub enum Affects {

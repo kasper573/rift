@@ -327,6 +327,8 @@ pub(crate) fn picture_of(project: &Project, path: &str) -> Option<FilePicture> {
     match table {
         ItemDef::TABLE => whole(&project.read::<ItemDef>(path).ok()?.icon),
         SkillDef::TABLE => whole(&project.read::<SkillDef>(path).ok()?.icon),
+        ClassDef::TABLE => whole(&project.read::<ClassDef>(path).ok()?.icon),
+        StatusEffectDef::TABLE => whole(&project.read::<StatusEffectDef>(path).ok()?.icon),
         _ => None,
     }
 }

@@ -9,7 +9,7 @@ use testkit::{Game, path};
 use ui::egui::{Key, Modifiers, PointerButton};
 
 use crate::page::{Page, file_of};
-use crate::support::{self, Window};
+use crate::support::{self, Window, of_table};
 
 fn smithy() -> Game {
     support::game()
@@ -43,7 +43,10 @@ fn what_is_typed_makes_a_new_thing_and_links_it_in_one_step_with_its_page_in_the
     assert_eq!(made, [json!({ "word": "epic", "name": "Epic" })]);
     assert_eq!(file_of(&mut editor, &ore)["rarity"], "epic");
     let tabs: Vec<_> = editor.tabs.pages().cloned().collect();
-    assert_eq!(tabs, [EditorPage::for_row("item", &ore), EditorPage::Rules]);
+    assert_eq!(
+        tabs,
+        [EditorPage::for_row("item", &ore), of_table("rarities")]
+    );
     let front = editor.tabs.in_front().and_then(EditorPage::file);
     assert_eq!(
         front,

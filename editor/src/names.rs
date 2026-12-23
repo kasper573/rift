@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use engine::core::content::table_of;
+use engine::core::content::{ContentFile, table_of};
+use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::registry;
 
 use crate::app::Editor;
@@ -9,6 +10,7 @@ use crate::lists::list_of_kind;
 use crate::project::Project;
 use crate::project::files::content_of;
 use crate::rows::shown_name;
+use crate::rules;
 use crate::tabs::file_title;
 use ui::words;
 
@@ -37,12 +39,12 @@ impl ShownNames {
                 let name = registry.shown_name(table, &*project.laid_json(path)?)?;
                 Some((path.to_owned(), name))
             });
-            self.by_path = Arc::new(
-                whole
-                    .chain(lacking)
-                    .filter(|(_, name)| !name.trim().is_empty())
-                    .collect(),
-            );
+            let mut by_path = whole
+                .chain(lacking)
+                .filter(|(_, name)| !name.trim().is_empty())
+                .collect();
+            tell_testers_apart(&mut by_path);
+            self.by_path = Arc::new(by_path);
             self.generation = Some(project.generation);
         }
         self.by_path.clone()
@@ -58,6 +60,12 @@ impl Editor {
     /// now or did when the game last loaded, or its file's for a kind that carries none.
     pub fn name_of(&mut self, path: &str) -> String {
         let project = self.project.as_ref();
+        if let Some((table, word)) = rules::row_of(path) {
+            return project.map_or_else(
+                || in_words(word),
+                |project| rules::name_of(project, table, word),
+            );
+        }
         let named = project.and_then(|project| {
             let table = table_of(path).filter(|_| project.files.index().is_content(path))?;
             shown_name(project, table, path)
@@ -74,6 +82,22 @@ impl Editor {
         project
             .map(|project| self.names.of(project))
             .unwrap_or_default()
+    }
+}
+
+/// Adds what its file is called to the name of each test character that shares it: one person is
+/// often set up in several ways.
+fn tell_testers_apart(names: &mut HashMap<String, String>) {
+    let is_tester = |path: &str| table_of(path) == Some(TestCharacterDef::TABLE);
+    let mut called: HashMap<String, usize> = HashMap::new();
+    for (_, name) in names.iter().filter(|(path, _)| is_tester(path)) {
+        *called.entry(name.clone()).or_default() += 1;
+    }
+    for (path, name) in names.iter_mut().filter(|(path, _)| is_tester(path)) {
+        let file = title_of_file(path);
+        if called[name] > 1 && file != *name {
+            *name = format!("{name} · {}", file.to_lowercase());
+        }
     }
 }
 

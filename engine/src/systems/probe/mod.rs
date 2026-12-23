@@ -15,9 +15,11 @@ pub use editor::{
     EditorPickerRow, EditorPlace, EditorPlay, EditorPreview, EditorProblem, EditorRegion,
     EditorRegionShown, EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer,
     EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf,
-    EditorSnapshot, EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorStrip,
-    EditorStripMark, EditorTab, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
-    EditorTimelineRow, EditorTopBar, EditorTree, EditorTreeRow, EditorTrees,
+    EditorSkillNode, EditorSkillTree, EditorSnapshot, EditorSounding, EditorStage,
+    EditorStageGlance, EditorStageMark, EditorStrip, EditorStripMark, EditorTab, EditorTable,
+    EditorTableCell, EditorTableColumn, EditorTableFilter, EditorTableRow, EditorThing,
+    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTopBar,
+    EditorTree, EditorTreeRow, EditorTrees, EditorWrittenText,
 };
 
 pub use frames::{

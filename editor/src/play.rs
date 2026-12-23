@@ -925,6 +925,21 @@ pub(crate) fn current_character(editor: &Editor) -> Option<String> {
         .then(|| picked.clone())
 }
 
+/// The body of who *Play* plays as.
+pub(crate) fn played_body(editor: &Editor, content: &Content) -> String {
+    let character = current_character(editor)
+        .and_then(|path| content.by_path::<TestCharacterDef>(&path))
+        .map(|character| character.get(content));
+    let look = match character {
+        Some(character) => character.look(content),
+        None => {
+            let settings = content.built::<GameSettings>();
+            &settings.player.first_class().get(content).look
+        }
+    };
+    look.resolve(content).body.path(content).to_owned()
+}
+
 /// Who *Play* plays as, in words.
 pub(crate) fn played_name(editor: &Editor) -> String {
     current_character(editor).map_or_else(

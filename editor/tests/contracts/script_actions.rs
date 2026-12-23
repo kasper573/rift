@@ -5,6 +5,7 @@ use ui::egui;
 
 use editor::app::Editor;
 use editor::project::RowSelection;
+use editor::shown::{self, ShownTable};
 use editor::tabs::{EditorPage, TabsClosed};
 use editor::views::script::{self, ScriptDoc, ScriptPart, ScriptRow};
 use editor::views::spreadsheet;
@@ -76,22 +77,36 @@ fn a_closed_script_view_leaves_its_keys_to_the_view_shown_where_it_was() {
     editor.close_tabs(TabsClosed::All);
 
     let wolf = path("npc", "wolf");
+    editor.remember(|game| {
+        let table = game.tables.entry("npc".to_owned()).or_default();
+        table.columns = vec!["leash".to_owned()];
+    });
+    let mut cells = ShownTable::default();
     let mut sheet = |editor: &mut Editor, events: Vec<egui::Event>| {
         frames.run(events, |ui| {
+            shown::begin(ui.ctx(), true, Vec::new());
             editor::shell::shortcuts(editor, ui.ctx());
             spreadsheet::show(editor, ui, "npc");
+            cells = shown::pass(ui.ctx()).table.unwrap_or_default();
         });
+        cells.clone()
     };
     sheet(&mut editor, over());
-    editor.views.spreadsheet.view_or_default("npc").selected =
-        Some((wolf.clone(), "name".to_owned()));
-    for events in [
-        key(egui::Key::Enter, egui::Modifiers::NONE),
-        key(egui::Key::A, egui::Modifiers::COMMAND),
-        vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)],
-        vec![egui::Event::Text("Grey wolf".to_owned())],
-        key(egui::Key::Enter, egui::Modifiers::NONE),
-    ] {
+    let shown = sheet(&mut editor, Vec::new());
+    let leash = shown.columns.iter().find(|(_, title, _)| title == "Leash");
+    let (id, ..) = leash.expect("a column of leashes");
+    let cell = shown
+        .cells
+        .iter()
+        .find(|cell| cell.row == wolf && cell.column == *id);
+    for events in click(cell.expect("the wolf's leash").rect.center())
+        .into_iter()
+        .chain([
+            vec![egui::Event::Text("12".to_owned())],
+            Vec::new(),
+            key(egui::Key::Enter, egui::Modifiers::NONE),
+        ])
+    {
         sheet(&mut editor, events);
         sheet(&mut editor, Vec::new());
     }
@@ -100,7 +115,7 @@ fn a_closed_script_view_leaves_its_keys_to_the_view_shown_where_it_was() {
         .read::<NpcDef>(&wolf)
         .expect("a project")
         .expect("the npc reads");
-    assert_eq!(npc.name, "Grey wolf");
+    assert_eq!(npc.leash.0, 12.0);
 }
 
 #[test]

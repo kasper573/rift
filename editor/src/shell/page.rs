@@ -6,7 +6,6 @@ use std::time::Duration;
 use engine::core::content::ContentFile;
 use engine::core::vfx::{VfxDef, VfxShaderDef};
 use engine::systems::class::ClassDef;
-use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
 use engine::systems::messages::Messages;
 use engine::systems::npc::NpcDef;
@@ -27,8 +26,7 @@ use crate::shown;
 use crate::tabs::{EditorPage, page_in_front};
 use crate::thing_menu::{self, MenuOn, ThingAction, ThingMenu};
 use crate::views::{
-    area, body as body_view, character, class, item, npc, prop, recipe_book, script, spreadsheet,
-    vfx,
+    area, body as body_view, character, class, item, npc, prop, script, spreadsheet, vfx,
 };
 use crate::widgets::VIEW_PADDING;
 
@@ -54,7 +52,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui) {
         editor.form.drop_refused();
         editor.shown_page = Some(page.clone());
     }
-    if !heads_itself(editor, &page) {
+    if !heads_itself(&page) {
         header(editor, ui, &page);
         needs(editor, ui, &page);
     }
@@ -147,6 +145,13 @@ fn header(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
                         if let Some(file) = &file {
                             kind_of(editor, ui, file);
                         }
+                        let project = editor.project.as_ref();
+                        if let Some(said) = project
+                            .filter(|_| *page == EditorPage::Game)
+                            .and_then(row_form::settings::differs)
+                        {
+                            ui.label(face::small_faint(said));
+                        }
                     },
                     |editor, ui| {
                         if let Some(file) = &file {
@@ -224,9 +229,7 @@ fn speaks_at_foot(page: &EditorPage) -> bool {
         | EditorPage::Spreadsheet { .. }
         | EditorPage::Body { .. }
         | EditorPage::Prop { .. } => true,
-        EditorPage::Row { table, .. } => {
-            [ClassDef::TABLE, TestCharacterDef::TABLE].contains(&table.as_str())
-        }
+        EditorPage::Row { table, .. } => table == ClassDef::TABLE,
         _ => false,
     }
 }
@@ -277,18 +280,13 @@ fn working_on(editor: &Editor) -> Option<String> {
 }
 
 /// Whether the page is a thing's own, which has its head on it.
-fn heads_itself(editor: &Editor, page: &EditorPage) -> bool {
+fn heads_itself(page: &EditorPage) -> bool {
     match page {
-        EditorPage::Body { .. } | EditorPage::Prop { .. } | EditorPage::Rows { .. } => true,
-        EditorPage::Row { table, key } if table == ClassDef::TABLE => {
-            editor.views.class.page(key) == class::ClassPage::Levels
-        }
-        EditorPage::Row { table, .. } => ![
-            RecipeBookDef::TABLE,
-            TestCharacterDef::TABLE,
-            Messages::TABLE,
-        ]
-        .contains(&table.as_str()),
+        EditorPage::Body { .. }
+        | EditorPage::Prop { .. }
+        | EditorPage::Rows { .. }
+        | EditorPage::Spreadsheet { .. } => true,
+        EditorPage::Row { table, .. } => table != Messages::TABLE,
         _ => false,
     }
 }
@@ -305,11 +303,10 @@ fn lays_itself_out(page: &EditorPage) -> bool {
         | EditorPage::Spreadsheet { .. }
         | EditorPage::Rows { .. }
         | EditorPage::Game
-        | EditorPage::Rules
         | EditorPage::Interface
         | EditorPage::Controls
-        | EditorPage::PlayLog => true,
-        EditorPage::Row { table, .. } => table != TestCharacterDef::TABLE,
+        | EditorPage::PlayLog
+        | EditorPage::Row { .. } => true,
         _ => false,
     }
 }
@@ -330,7 +327,6 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
             EditorPage::New { table } => naming::unmade(editor, ui, table),
             EditorPage::Rows { table, keys } => row_form::show_rows_tab(editor, ui, table, keys),
             EditorPage::Game => row_form::settings::show_game(editor, ui),
-            EditorPage::Rules => row_form::settings::show_rules(editor, ui),
             EditorPage::Controls => crate::views::controls::show(editor, ui),
             EditorPage::Asset { path } => row_form::usages::show_asset(editor, ui, path),
             EditorPage::Problems => problems::show(editor, ui),
@@ -344,11 +340,10 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
 
 fn row(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     match table {
-        ClassDef::TABLE => class::show(editor, ui, key),
         ItemDef::TABLE => item::show(editor, ui, key),
         NpcDef::TABLE => npc::show(editor, ui, key),
-        RecipeBookDef::TABLE => recipe_book::show(editor, ui, key),
-        TestCharacterDef::TABLE => padded(ui, |ui| character::show(editor, ui, key)),
+        ClassDef::TABLE => class::show(editor, ui, key),
+        TestCharacterDef::TABLE => character::show(editor, ui, key),
         VfxDef::TABLE => vfx::show_vfx(editor, ui, key),
         VfxShaderDef::TABLE => vfx::show_shader(editor, ui, key),
         Messages::TABLE => crate::views::text::show(editor, ui, key),

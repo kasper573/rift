@@ -1,4 +1,5 @@
 use std::any::TypeId;
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
@@ -24,6 +25,8 @@ use engine::systems::area::{self, AreaDef, AreaModule};
 use engine::systems::registry;
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
+
+use ui::words;
 
 use crate::project::{Project, ProjectFiles};
 
@@ -165,6 +168,17 @@ pub fn at_pointer<'a>(
     Some(schema)
 }
 
+/// The field `pointer` leads to within `value`, the object `root` describes, as whatever holds it
+/// describes it rather than the shape its value has.
+pub(crate) fn field_at<'a>(root: &'a Value, value: &Value, pointer: &str) -> Option<&'a Value> {
+    let (within, name) = pointer.rsplit_once('/')?;
+    let holds = at_pointer(root, root, value, within)?;
+    match kind(root, holds) {
+        SchemaKind::Map(values) => Some(values),
+        _ => holds.get("properties")?.get(&*locate::unescape(name)),
+    }
+}
+
 pub fn settle<'a>(root: &'a Value, schema: &'a Value, value: &Value) -> &'a Value {
     let schema = resolve(root, schema);
     match kind(root, schema) {
@@ -200,6 +214,106 @@ pub fn non_null<'a>(root: &'a Value, schema: &'a Value) -> &'a Value {
         (Some(only), None) if alternatives.len() > 1 => resolve(root, only),
         _ => schema,
     }
+}
+
+/// The table and the few words a value is one of, where it is a thing of the table or a word: each
+/// word with what it is called.
+pub(crate) fn row_or_word<'a>(
+    root: &'a Value,
+    field: &'a Value,
+) -> Option<(&'a str, Vec<(String, String)>)> {
+    let SchemaKind::Choice(shapes) = kind(root, non_null(root, field)) else {
+        return None;
+    };
+    let [words, row] = shapes.as_slice() else {
+        return None;
+    };
+    let table = table_of(row)?;
+    let SchemaKind::Enum(_) = kind(root, words) else {
+        return None;
+    };
+    let words = words_of(root, words).into_iter();
+    let shape = shapes[0];
+    let called = words.map(|(word, _)| {
+        let called = called(root, shape, &word);
+        (word, called)
+    });
+    Some((table, called.collect()))
+}
+
+/// The table whose things `field` names, one alone or several in a list, where it holds no more than
+/// names: either is written the one way.
+pub(crate) fn names_several<'a>(root: &'a Value, field: &'a Value) -> Option<&'a str> {
+    let schema = non_null(root, field);
+    let of = |schema: &'a Value| table_of(resolve(root, schema));
+    match kind(root, schema) {
+        SchemaKind::Array(items) => SchemaMark::Ready.is_on(field).then(|| of(items))?,
+        SchemaKind::Choice(shapes) => {
+            let [one, several] = shapes.as_slice() else {
+                return None;
+            };
+            let SchemaKind::Array(items) = kind(root, several) else {
+                return None;
+            };
+            of(one).filter(|table| of(items) == Some(*table))
+        }
+        _ => None,
+    }
+}
+
+/// The fields of a stack of things: which it is of, and how many.
+pub(crate) struct StackShape<'a> {
+    pub table: &'a str,
+    pub thing: &'a str,
+    pub count: &'a str,
+}
+
+/// How the entries of the list `field` name a thing each and how many of it, where they say no more.
+pub(crate) fn stacks_of<'a>(root: &'a Value, field: &'a Value) -> Option<StackShape<'a>> {
+    let SchemaKind::Array(items) = kind(root, non_null(root, field)) else {
+        return None;
+    };
+    let fields = properties(resolve(root, items));
+    let [(thing, of), (count, number)] = fields.as_slice() else {
+        return None;
+    };
+    let table = table_of(non_null(root, of))?;
+    SchemaMark::Count.is_on(number).then_some(StackShape {
+        table,
+        thing: thing.as_str(),
+        count: count.as_str(),
+    })
+}
+
+/// What one entry of the list `field` is.
+pub(crate) fn item_of<'a>(root: &'a Value, field: &'a Value) -> Option<&'a Value> {
+    match kind(root, non_null(root, field)) {
+        SchemaKind::Array(items) => Some(resolve(root, items)),
+        _ => None,
+    }
+}
+
+/// What one number of `field` is, where it holds a number told at every step of something.
+pub(crate) fn step_of<'a>(root: &'a Value, field: &'a Value) -> Option<Cow<'a, Value>> {
+    let schema = non_null(root, field);
+    if !SchemaMark::Steps.is_on(schema) {
+        return None;
+    }
+    let shapes = schema.get("anyOf")?.as_array()?;
+    shapes.first().map(|one| bounded(field, resolve(root, one)))
+}
+
+/// The number `held` describes, bounded as the field that holds it says.
+pub(crate) fn bounded<'a>(field: &Value, held: &'a Value) -> Cow<'a, Value> {
+    let mut held = Cow::Borrowed(held);
+    for mark in [SchemaMark::Least, SchemaMark::Above] {
+        if let Some(bound) = mark.on(field)
+            && !mark.is_on(&held)
+        {
+            mark.put(held.to_mut(), bound.clone());
+        }
+    }
+    held
 }
 
 pub(crate) fn number_shorthand(root: &Value, field: &Value, number: f64) -> Option<String> {
@@ -323,16 +437,24 @@ pub(crate) fn summary_of(
         if tag_of(shape).is_some_and(|(tag, _)| tag == *name) {
             continue;
         }
+        let of = property(shape, name);
+        let called_so = || label(name, of).to_lowercase();
         match field {
+            Value::String(text)
+                if matches!(kind(root, non_null(root, of)), SchemaKind::Enum(_)) =>
+            {
+                parts.push(called(root, of, text));
+            }
             Value::String(text) => parts.push(text.clone()),
             Value::Number(number) => {
                 let number = number.as_f64().unwrap_or(0.0);
                 parts.push(
-                    number_shorthand(root, property(shape, name), number)
-                        .unwrap_or_else(|| format!("{name} {number}")),
+                    number_shorthand(root, of, number)
+                        .unwrap_or_else(|| format!("{} {number}", called_so())),
                 );
             }
-            Value::Array(items) => parts.push(format!("{} {name}", items.len())),
+            Value::Array(_) if cells(root, non_null(root, of)).is_some() => parts.push(called_so()),
+            Value::Array(items) => parts.push(format!("{} {}", items.len(), called_so())),
             Value::Object(_) => parts.extend(object(field)),
             _ => {}
         }
@@ -379,16 +501,16 @@ pub fn words_of<'a>(root: &'a Value, schema: &'a Value) -> Vec<(String, Option<&
         .collect()
 }
 
-/// What the word `word` of those `schema` lists is called: by the title it is given, else by itself.
-pub fn word_title(root: &Value, schema: &Value, word: &str) -> String {
-    let schema = resolve(root, schema);
-    let alternatives = schema.get("oneOf").or_else(|| schema.get("anyOf"));
-    let alternatives = alternatives.and_then(Value::as_array).into_iter().flatten();
-    let mut titled = alternatives
-        .map(|alternative| resolve(root, alternative))
-        .filter(|alternative| alternative.get("const").and_then(Value::as_str) == Some(word))
-        .filter_map(|alternative| alternative.get("title")?.as_str());
-    titled.next().map_or_else(|| title(word), str::to_owned)
+/// The title given to `word`, one of those `schema` lists.
+fn titled<'a>(root: &'a Value, schema: &'a Value, word: &str) -> Option<&'a str> {
+    let schema = non_null(root, schema);
+    let alternatives = schema.get("oneOf").or_else(|| schema.get("anyOf"))?;
+    let mut alternatives = alternatives.as_array()?.iter();
+    let of_word = alternatives.find_map(|alternative| {
+        let alternative = resolve(root, alternative);
+        (alternative.get("const")?.as_str()? == word).then_some(alternative)
+    });
+    of_word?.get("title")?.as_str()
 }
 
 /// How few and how many numbers a colour that `schema` describes is written with.
@@ -411,9 +533,10 @@ pub struct Bounds {
 impl Bounds {
     pub fn of(schema: &Value) -> Bounds {
         let bound = |key: &str| schema.get(key).and_then(Value::as_f64);
+        let refused = |mark: SchemaMark| mark.on(schema).and_then(Value::as_f64);
         Bounds {
-            least: bound("minimum"),
-            above: bound("exclusiveMinimum"),
+            least: refused(SchemaMark::Least).or(bound("minimum")),
+            above: refused(SchemaMark::Above).or(bound("exclusiveMinimum")),
             most: bound("maximum"),
             below: bound("exclusiveMaximum"),
         }
@@ -423,6 +546,9 @@ impl Bounds {
     pub fn refuse(self, number: f64) -> Option<String> {
         let low = self.least.is_some_and(|least| number < least)
             || self.above.is_some_and(|above| number <= above);
+        if let Some(above) = self.above.filter(|_| low) {
+            return Some(format!("must be more than {above}"));
+        }
         let high = self.most.is_some_and(|most| number > most)
             || self.below.is_some_and(|below| number >= below);
         if !low && !high {
@@ -432,10 +558,9 @@ impl Bounds {
             (Some(least), Some(most)) => format!("must be from {least} to {most}"),
             (Some(least), _) if low => format!("must be {least} or more"),
             (_, Some(most)) if high => format!("must be {most} or less"),
-            _ => match (self.above, self.below) {
-                (Some(above), _) if low => format!("must be above {above}"),
-                (_, Some(below)) => format!("must be below {below}"),
-                _ => "can't be that".to_owned(),
+            _ => match self.below {
+                Some(below) => format!("must be less than {below}"),
+                None => "can't be that".to_owned(),
             },
         })
     }
@@ -454,7 +579,7 @@ pub(crate) fn is_one_value(schema: &Value) -> bool {
 
 /// What a value of `schema` is called among others no tag tells it from.
 pub fn told_as(schema: &Value) -> String {
-    if let Some(title) = schema.get("title").and_then(Value::as_str) {
+    if let Some(title) = called_itself(schema) {
         return title.to_owned();
     }
     if let Some(table) = SchemaMark::Table.text_on(schema) {
@@ -604,6 +729,7 @@ fn collect_variants<'a>(
         .and_then(Value::as_array)
         && schema.get("properties").is_none()
         && marker(schema).is_none()
+        && !SchemaMark::Called.is_on(schema)
     {
         for alternative in nested {
             collect_variants(root, alternative, variants, plain);
@@ -809,6 +935,11 @@ pub fn table_of(schema: &Value) -> Option<&str> {
     SchemaMark::Table.text_on(schema)
 }
 
+/// The table whose things a map's keys name, where they name any.
+pub(crate) fn keyed_table(map: &Value) -> Option<&str> {
+    table_of(map.get("propertyNames")?)
+}
+
 /// The kind of name a map's keys are, when they are names a body lists.
 pub fn key_names(map: &Value) -> Option<crate::body_names::NameKind> {
     crate::body_names::kind_of_schema(map.get("propertyNames")?)
@@ -981,6 +1112,11 @@ impl<'a> Nearby<'a> {
         serde_json::to_value(Assignment { target, to }).ok()
     }
 
+    /// The first thing a body plays that a move or a gesture can ask it for.
+    fn asked(&self) -> Option<String> {
+        crate::body_names::first_asked(self.loaded?)
+    }
+
     /// The script nearest the file written into that a script run by `kind` may run: one for that
     /// kind, or for any.
     pub(crate) fn script_run_by(&self, kind: RunnerKind) -> Option<String> {
@@ -1037,6 +1173,7 @@ pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
     let fresh = match marker(resolve(root, schema)) {
         Some(SchemaMark::Place) => nearby.place(),
         Some(SchemaMark::Assignment) => nearby.assignment(),
+        Some(SchemaMark::Move | SchemaMark::Gesture) => nearby.asked().map(Value::String),
         _ => None,
     };
     if let Some(fresh) = fresh {
@@ -1157,9 +1294,28 @@ fn marked(mut schema: Value, mark: SchemaMark, value: impl Into<Value>) -> Value
     schema
 }
 
+/// What the field `name`, which `schema` describes, is called on its page.
 pub fn label(name: &str, schema: &Value) -> String {
-    let given = schema.get("title").and_then(Value::as_str);
-    given.map_or_else(|| title(name), str::to_owned)
+    called_itself(schema).map_or_else(|| title(name), str::to_owned)
+}
+
+/// What `schema` says that what it describes is called.
+pub(crate) fn called_itself(schema: &Value) -> Option<&str> {
+    schema.get("title")?.as_str()
+}
+
+/// What `word`, one of those the values `schema` describes may be, is called.
+pub fn called(root: &Value, schema: &Value, word: &str) -> String {
+    let given = SchemaMark::Called
+        .on(schema)
+        .or_else(|| SchemaMark::Called.on(non_null(root, schema)));
+    match given
+        .and_then(|given| given.get(word))
+        .and_then(Value::as_str)
+    {
+        Some(given) => words::capitalised(given),
+        None => titled(root, schema, word).map_or_else(|| title(word), str::to_owned),
+    }
 }
 
 pub fn title(name: &str) -> String {

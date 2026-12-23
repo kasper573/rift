@@ -336,11 +336,14 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
             FormAction::PickPlace { .. }
             | FormAction::NewBase { .. }
             | FormAction::TakeStarters { .. }
+            | FormAction::OpenThoseWith { .. }
             | FormAction::NewScriptModule
             | FormAction::LetChoose { .. }
             | FormAction::RenameValue { .. }
             | FormAction::NewObjectScript { .. } => {}
-            open @ FormAction::OpenRow { .. } => act(editor, open, table, ""),
+            open @ (FormAction::OpenRow { .. } | FormAction::Hear(_)) => {
+                act(editor, open, table, "");
+            }
         }
     }
 }

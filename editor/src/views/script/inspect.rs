@@ -43,7 +43,7 @@ use crate::project::{Project, RowSelection};
 use crate::row_form;
 use crate::tabs::shown_path;
 use crate::widgets;
-use crate::{condition, picker, rows, schema, spans};
+use crate::{condition, picker, rows, rules, schema, spans};
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, selection: &RowSelection) {
     super::sync_with_content(editor);
@@ -898,27 +898,41 @@ fn move_card(editor: &Editor, ui: &mut Ui, asked: &engine::systems::actor::skele
         });
 }
 
+/// The memory a step reads or sets, set right where it is used.
 fn memory_row_card(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, memory: &str) {
     let Some(Ok(row)) = editor.read::<MemoryDef>(memory) else {
         return;
     };
+    let mut row = (*row).clone();
     let mut open = false;
+    let mut changed = FormChange::default();
+    let mut actions = Vec::new();
     panel::tile_across(ui, false, |ui| {
-        panel::header(ui, memory, "memory", |ui| {
-            if menu::entry(ui, "Open the rules").clicked() {
+        let title = format!("Memory {}", row.name);
+        panel::header(ui, &title, "memory", |ui| {
+            if menu::entry(ui, "Open the memories").clicked() {
                 open = true;
                 ui.close();
             }
         });
-        form::kv_text(ui, "name", &row.name);
-        form::kv_text(ui, "holds", <&str>::from(row.holds));
-        form::kv_text(ui, "forgets", <&str>::from(row.forgets));
+        let mut cx = doc.form_cx(editor, &Value::Null, &mut actions);
+        form::kv(ui, "holds", |ui| {
+            changed |= forms::of_type(ui, &mut cx, &mut row.holds, field!(MemoryDef, holds));
+        });
+        form::kv(ui, "forgets", |ui| {
+            changed |= forms::of_type(ui, &mut cx, &mut row.forgets, field!(MemoryDef, forgets));
+        });
     });
+    if changed.is_some() {
+        rules::write(editor, memory, &row);
+    }
     if open {
-        let action = FormAction::OpenRow {
+        actions.push(FormAction::OpenRow {
             table: MemoryDef::TABLE.to_owned(),
             key: memory.to_owned(),
-        };
+        });
+    }
+    for action in actions {
         act(editor, action, doc);
     }
 }

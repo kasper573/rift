@@ -20,6 +20,7 @@ pub struct DamageTypeDef {
     /// Whether the target's Armor lowers it.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
+    #[schemars(title = "Lowered by armour")]
     pub armor: bool,
 }
 

@@ -18,6 +18,7 @@ pub mod fold;
 mod fonts;
 pub mod form;
 pub mod glyph;
+pub mod grid;
 pub mod ink;
 pub mod input;
 pub mod keys;

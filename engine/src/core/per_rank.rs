@@ -1,9 +1,12 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::content::SchemaMark;
+
 /// A number at each rank of a skill, or each level of a class: in a file one number, the same at all
 /// of them, or a list with one for each. It is always the whole number, never what a rank adds.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[schemars(transform = SchemaMark::Steps.with(true))]
 #[serde(untagged)]
 pub enum PerRank<T> {
     #[schemars(title = "The same for all")]

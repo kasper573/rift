@@ -1,20 +1,26 @@
 //! The control of one value, by what its type says it is.
 
+use engine::core::audio::playback::SfxDef;
 use engine::core::content::{AssetKind, ContentFile, SchemaMark};
 use engine::core::script::{Assignment, Target};
 use engine::field;
 use engine::systems::area::{AreaDef, Place};
+use engine::systems::item::sounds::ItemSoundsDef;
 use serde_json::{Map, Value};
 use ui::draft::{Typed, typed};
 use ui::egui::{self, Ui};
 use ui::field::{self as control, Choice, FieldRoom};
+use ui::glyph::{self, Mark};
 use ui::input::InputField;
-use ui::{controls, ends, face, theme};
+use ui::{controls, face, theme};
 
-use super::{FormAction, FormChange, FormCx, as_type, choices, error_line, lists, object, several};
+use super::{
+    FormAction, FormChange, FormCx, as_type, choices, error_line, lists, name_in, object, several,
+    stacks,
+};
 use crate::body_names::{self, NameKind};
 use crate::keymap::EditorKey;
-use crate::relative::{is_relative, number_typed};
+use crate::relative::{is_relative, long_time, number_typed, time_typed};
 use crate::schema::{self, SchemaKind};
 use crate::{condition, day, picker, spans};
 
@@ -27,10 +33,28 @@ pub(super) fn plain(
     path: &str,
 ) -> FormChange {
     let field = schema;
-    let schema = schema::non_null(cx.root, field);
+    let schema = &*schema::bounded(field, schema::non_null(cx.root, field));
+    if let Some(one) = schema::step_of(cx.root, field) {
+        return at_each_step(ui, cx, &one, value, path);
+    }
+    if let Some(shape) = schema::stacks_of(cx.root, field).filter(|_| cx.in_a_cell) {
+        return stacks::line(ui, cx, &shape, value, path);
+    }
+    if let Some(table) = schema::names_several(cx.root, field) {
+        let table = table.to_owned();
+        return lists::names_of_things(ui, cx, (field, &table), value, path);
+    }
+    if let Some(among) = schema::row_or_word(cx.root, schema) {
+        let mut key = value.as_str().unwrap_or_default().to_owned();
+        if picker::row_or_word(ui, cx, among, &mut key, path) {
+            *value = Value::String(key);
+            return FormChange::at(path);
+        }
+        return FormChange::default();
+    }
     if value.is_null() && begins_with_a_press(cx.root, schema) {
         let words = cx.empty_words();
-        let said = format!("Set {}", name_at(path));
+        let said = format!("Set {}", cx.name_at(path));
         if control::blank(ui, &words, &said).clicked() {
             *value = schema::template(cx.root, field, cx.nearby());
             if value.is_null() {
@@ -55,7 +79,7 @@ pub(super) fn plain(
     }
     if SchemaMark::DayTimes.is_on(schema) {
         return as_type(ui, cx, value, path, |ui, cx, times| {
-            day::track(ui, cx, times, path)
+            day::times(ui, cx, times, path)
         });
     }
     if let Some(marker) = schema::marker(schema) {
@@ -67,6 +91,7 @@ pub(super) fn plain(
             SchemaMark::Asset => return asset(ui, cx, schema, value, path),
             SchemaMark::Place => return place(ui, cx, value, path),
             SchemaMark::Color => return color(ui, cx, schema, value, path),
+            SchemaMark::Role => return role(ui, cx, value, path),
             SchemaMark::Line => {
                 return as_type(ui, cx, value, path, |ui, cx, text| {
                     spans::line_field(ui, cx, text, path)
@@ -105,7 +130,8 @@ pub(super) fn plain(
         SchemaKind::Object => object(ui, cx, schema, value, path),
         SchemaKind::Array(items) => lists::items(ui, cx, schema, items, value, path),
         SchemaKind::Map(values) => {
-            lists::entries(ui, cx, values, schema::key_names(schema), value, path)
+            let keys = (schema::key_names(schema), schema::keyed_table(schema));
+            lists::entries(ui, cx, values, keys, value, path)
         }
         SchemaKind::Text => text(ui, cx, value, path),
         SchemaKind::Integer => number(ui, cx, schema, value, path, true),
@@ -122,7 +148,8 @@ pub(super) fn plain(
 pub(super) fn one_control(schema: &Value) -> bool {
     let sky = SchemaMark::SkyCondition.is_on(schema);
     let times = SchemaMark::TimeOfDay.is_on(schema) || SchemaMark::DayTimes.is_on(schema);
-    sky || times || geometry_of(schema).is_some() || schema::marker(schema).is_some()
+    let steps = SchemaMark::Steps.is_on(schema);
+    sky || times || steps || geometry_of(schema).is_some() || schema::marker(schema).is_some()
 }
 
 /// Whether the value `schema` describes is made by a press, there being nothing to type or pick
@@ -207,11 +234,21 @@ pub(super) fn width_of(root: &Value, field: &Value) -> Option<f32> {
         Some(FieldGeometry::Rect) => return Some(210.0),
         None => {}
     }
+    if let Some(one) = schema::step_of(root, field) {
+        return width_of(root, &one);
+    }
+    if schema::names_several(root, field).is_some() {
+        return None;
+    }
+    if schema::row_or_word(root, schema).is_some() {
+        return Some(REFERENCE);
+    }
     if let Some(marker) = schema::marker(schema) {
         let named = NameKind::of_mark(marker).is_some();
         match marker {
             SchemaMark::Table | SchemaMark::Asset => return Some(REFERENCE),
             SchemaMark::Color => return Some(COLOUR),
+            SchemaMark::Role => return Some(CHOICE),
             _ if named || SchemaMark::TimeOfDay.is_on(schema) => return Some(CHOICE),
             _ => {}
         }
@@ -223,7 +260,13 @@ pub(super) fn width_of(root: &Value, field: &Value) -> Option<f32> {
         }
         SchemaKind::Boolean => Some(side_by_side(["No", "Yes"].into_iter())),
         SchemaKind::Enum(words) if words.len() > SIDE_BY_SIDE => Some(CHOICE),
-        SchemaKind::Enum(words) => Some(side_by_side(words.iter().map(String::as_str))),
+        SchemaKind::Enum(words) => {
+            let called: Vec<String> = words
+                .iter()
+                .map(|word| schema::called(root, schema, word))
+                .collect();
+            Some(side_by_side(called.iter().map(String::as_str)))
+        }
         _ => None,
     }
 }
@@ -271,10 +314,14 @@ pub(super) fn sides(root: &Value, field: &Value) -> bool {
     }
 }
 
-/// The room beside a field: a condition is a tree of its own, and takes all of its row.
+/// The room beside a field: a condition is a tree of its own, and takes all of its row, as do three
+/// numbers side by side.
 pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
     let schema = schema::non_null(cx.root, field);
-    let spreads = schema::marker(schema) == Some(SchemaMark::Condition);
+    let spreads = match schema::marker(schema) {
+        Some(marker) => marker == SchemaMark::Condition,
+        None => schema::cells(cx.root, schema).is_some_and(|cells| cells.len() > 2),
+    };
     if spreads && cx.room == FieldRoom::Page {
         FieldRoom::Spread
     } else {
@@ -283,6 +330,8 @@ pub(super) fn room_of(cx: &FormCx, field: &Value) -> FieldRoom {
 }
 
 const NUMBER: f32 = 104.0;
+/// The unit of a time.
+const SECONDS: &str = "s";
 const CHOICE: f32 = 190.0;
 const REFERENCE: f32 = 260.0;
 const COLOUR: f32 = 128.0;
@@ -334,7 +383,7 @@ pub(crate) fn text_of(ui: &mut Ui, cx: &mut FormCx, text: &mut String, path: &st
 
 /// A box typed into, which goes on showing what was refused until it is typed over or left with
 /// the key that cancels: what was typed, once it was.
-fn boxed(
+pub(super) fn boxed(
     ui: &mut Ui,
     cx: &mut FormCx,
     id: egui::Id,
@@ -381,8 +430,13 @@ pub(super) fn number(
     whole: bool,
 ) -> FormChange {
     let before = value.as_f64();
-    let held = before.map(|number| number.to_string()).unwrap_or_default();
-    let unit = SchemaMark::Unit.text_on(schema).map(str::to_owned);
+    let seconds = SchemaMark::Unit.text_on(schema) == Some(SECONDS);
+    let long = before.filter(|_| seconds).and_then(long_time);
+    // A long time says its own unit.
+    let unit = SchemaMark::Unit.text_on(schema).filter(|_| long.is_none());
+    let unit = unit.map(str::to_owned);
+    let held = long.or_else(|| before.map(|number| number.to_string()));
+    let held = held.unwrap_or_default();
     let hint = if held.is_empty() {
         cx.empty_words()
     } else {
@@ -415,6 +469,10 @@ pub(super) fn number(
         *value = Value::Null;
         return FormChange::at(path);
     }
+    let typed = match time_typed(&typed).filter(|_| seconds) {
+        Some(seconds) => seconds.to_string(),
+        None => typed,
+    };
     if cx.several.is_some() && is_relative(&typed) {
         let worked = cx.work_on_each(path, &typed, (&schema::Bounds::of(schema), whole));
         return match worked {
@@ -454,6 +512,68 @@ pub(super) fn number(
     FormChange::default()
 }
 
+/// The box of the number `schema` describes, for what draws the rest of its field itself.
+pub(crate) fn number_box(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    schema: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let whole = matches!(schema::kind(cx.root, schema), SchemaKind::Integer);
+    number(ui, cx, schema, value, path, whole)
+}
+
+/// A number told at every step: one box for all of them, or each in its order where they differ.
+fn at_each_step(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    one: &Value,
+    value: &mut Value,
+    path: &str,
+) -> FormChange {
+    let whole = matches!(schema::kind(cx.root, one), SchemaKind::Integer);
+    let Some(each) = value.as_array() else {
+        return number(ui, cx, one, value, path, whole);
+    };
+    let each: Vec<String> = each.iter().map(Value::to_string).collect();
+    let held = each.join(", ");
+    let unit = SchemaMark::Unit.text_on(one).map(str::to_owned);
+    let id = ui.id().with(path).with("each step");
+    let typed = boxed(ui, cx, id, &held, path, |ui, draft| {
+        let field = InputField::new(draft);
+        match &unit {
+            Some(unit) => field.unit(unit).show(ui),
+            None => field.show(ui),
+        }
+    });
+    let Some(typed) = typed else {
+        return FormChange::default();
+    };
+    let read: Option<Vec<Value>> = typed
+        .split(',')
+        .map(|number| Some(Value::from(number_typed(number, None, whole)?)))
+        .collect();
+    let Some(read) = read else {
+        cx.state.refuse(
+            path,
+            typed,
+            "must be numbers, a comma between them".to_owned(),
+        );
+        return FormChange::default();
+    };
+    cx.state.accept(path);
+    let told = match read.as_slice() {
+        [all] => all.clone(),
+        _ => Value::Array(read),
+    };
+    if told == *value {
+        return FormChange::default();
+    }
+    *value = told;
+    FormChange::at(path)
+}
+
 pub fn metres(value: f64) -> String {
     ((value * 1000.0).round() / 1000.0).to_string()
 }
@@ -469,7 +589,7 @@ fn boolean(
     let stands = standing_in(ui, value, usual);
     let picked = stands.and_then(Value::as_bool).map(usize::from);
     let answers = ["No", "Yes"].map(|title| Choice { title, about: None });
-    let (response, pressed) = control::sides(ui, &name_at(path), &answers, picked);
+    let (response, pressed) = control::sides(ui, &cx.name_at(path), &answers, picked);
     if std::mem::take(&mut cx.autofocus) {
         response.request_focus();
     }
@@ -498,7 +618,7 @@ fn word(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &s
     let words = schema::words_of(cx.root, schema);
     let titles: Vec<String> = words
         .iter()
-        .map(|(word, _)| schema::word_title(cx.root, schema, word))
+        .map(|(word, _)| schema::called(cx.root, schema, word))
         .collect();
     let choices: Vec<Choice> = titles
         .iter()
@@ -534,7 +654,7 @@ pub(super) fn one_of(
     picked: Option<usize>,
     path: &str,
 ) -> Option<usize> {
-    let name = name_at(path);
+    let name = cx.name_at(path);
     let (response, pressed) = ui
         .push_id(path, |ui| {
             let needed = side_by_side(choices.iter().map(|choice| choice.title));
@@ -653,12 +773,38 @@ fn reference(
 ) -> FormChange {
     let table = schema::table_of(schema).unwrap_or_default().to_owned();
     let mut key = value.as_str().unwrap_or_default().to_owned();
-    let changed = picker::row(ui, cx, &table, &mut key, path);
+    let sound = sound_of(cx, &table, &key);
+    let mut changed = false;
+    if let Some(sound) = sound {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let said = format!("Play {}", name_in(cx.project, &table, &key));
+            if glyph::button(ui, Mark::Play, 22.0, theme::MUTED, &said).clicked() {
+                cx.actions.push(FormAction::Hear(sound));
+            }
+            changed = picker::row(ui, cx, &table, &mut key, path);
+        });
+    } else {
+        changed = picker::row(ui, cx, &table, &mut key, path);
+    }
     if changed {
         *value = Value::String(key);
         return FormChange::at(path);
     }
     FormChange::default()
+}
+
+/// The sound heard for the thing of `table` at `key`, where it is one or a set of them: of a set,
+/// the one an item makes as it is picked up.
+fn sound_of(cx: &FormCx, table: &str, key: &str) -> Option<String> {
+    match table {
+        _ if key.is_empty() || cx.in_a_cell => None,
+        SfxDef::TABLE => Some(key.to_owned()),
+        ItemSoundsDef::TABLE => {
+            let set = cx.project.read::<ItemSoundsDef>(key).ok()?;
+            cx.project.reader().path_of(set.pick_up).map(str::to_owned)
+        }
+        _ => None,
+    }
 }
 
 fn asset(
@@ -710,7 +856,7 @@ fn named(
         egui::RichText::new(&current).color(theme::DANGER)
     };
     let combo = controls::combo(ui.id().with(path).with("named"))
-        .named(name_at(path))
+        .named(cx.name_at(path))
         .width(ui.available_width().min(CHOICE))
         .truncate()
         .selected_text(shown)
@@ -759,6 +905,42 @@ fn named(
     FormChange::default()
 }
 
+/// One of the roles the game's settings give accounts.
+fn role(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
+    let settings = cx.project.settings();
+    let roles = settings
+        .as_ref()
+        .map_or(&[][..], |settings| &settings.roles);
+    let titles: Vec<&str> = roles.iter().map(|role| role.name.as_str()).collect();
+    let choices: Vec<Choice> = titles
+        .iter()
+        .map(|title| Choice { title, about: None })
+        .collect();
+    let held = value.as_str().unwrap_or_default().to_owned();
+    let picked = roles.iter().position(|role| role.word.0 == held);
+    let shown = match picked {
+        Some(at) => egui::RichText::new(titles[at]),
+        None if held.is_empty() => theme::muted(cx.empty_words()),
+        None => egui::RichText::new(&held).color(theme::DANGER),
+    };
+    let width = ui.available_width().min(CHOICE);
+    let (_, pressed) = ui
+        .push_id(path, |ui| {
+            control::dropdown(ui, &cx.name_at(path), shown, width, &choices, picked)
+        })
+        .inner;
+    if picked.is_none() && !held.is_empty() {
+        control::refusal(ui, "no role of the game's settings");
+    }
+    match pressed {
+        Some(at) => {
+            *value = Value::String(roles[at].word.0.clone());
+            FormChange::at(path)
+        }
+        None => FormChange::default(),
+    }
+}
+
 /// A place of the world: its area, and where in it, typed or pointed at.
 fn place(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormChange {
     let mut changed = FormChange::default();
@@ -780,20 +962,12 @@ fn place(ui: &mut Ui, cx: &mut FormCx, value: &mut Value, path: &str) -> FormCha
         }
         changed = FormChange::at(path);
     }
-    ui.horizontal(|ui| {
-        ends::show(
-            ui,
-            cx,
-            |cx, ui| changed |= geometry(ui, cx, FieldGeometry::Pos, value, path),
-            |cx, ui| {
-                if cx.several.is_none() && controls::button(ui, "Pick on the map").clicked() {
-                    cx.actions.push(FormAction::PickPlace {
-                        path: path.to_owned(),
-                    });
-                }
-            },
-        );
-    });
+    changed |= geometry(ui, cx, FieldGeometry::Pos, value, path);
+    if cx.several.is_none() && controls::button(ui, "Pick on the map").clicked() {
+        cx.actions.push(FormAction::PickPlace {
+            path: path.to_owned(),
+        });
+    }
     changed
 }
 

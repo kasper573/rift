@@ -30,7 +30,6 @@ use engine::systems::status::StatusEffectDef;
 use strum::VariantArray;
 use ui::controls;
 use ui::egui::{Ui, Vec2};
-use ui::face;
 use ui::glyph::{self, Mark};
 use ui::theme;
 
@@ -41,6 +40,7 @@ use super::reads;
 use super::styles;
 use crate::app::Editor;
 use crate::forms::FormState;
+use crate::play;
 use crate::stage::{self, Scenario, Scene};
 use crate::thumbs::ProjectImages;
 use crate::views::area::viewport::StageClip;
@@ -52,9 +52,10 @@ pub struct RowPreviewState {
     pub action: Action,
     pub playing: bool,
     pub started: f64,
-    /// The body a status effect is shown on; the player's until one is picked.
+    /// The body a status is shown on; whoever is played as until one is picked.
     pub status_body: Option<String>,
-    pub status_applied: bool,
+    /// Whether the status shown was taken off.
+    pub status_off: bool,
     /// The turntable of each actor row shown, by the row.
     pub stages: HashMap<String, StageState>,
     /// The light a liquid's and a terrain's previews are drawn under.
@@ -74,7 +75,7 @@ impl Default for RowPreviewState {
             playing: true,
             started: 0.0,
             status_body: None,
-            status_applied: false,
+            status_off: false,
             stages: HashMap::new(),
             light: PreviewLight::default(),
             under: None,
@@ -121,7 +122,10 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     match table {
         StatusEffectDef::TABLE => return show_status(editor, ui, &loaded),
         SkillDef::TABLE => return show_skill(editor, ui, &loaded),
-        SfxDef::TABLE => return super::usages::places(editor, ui, key),
+        SfxDef::TABLE => {
+            super::usages::places(editor, ui, key);
+            return;
+        }
         LiquidDef::TABLE => return grounds::show_liquid(editor, ui, &loaded),
         TerrainDef::TABLE => return grounds::show_terrain(editor, ui, &loaded),
         MaterialDef::TABLE
@@ -182,37 +186,44 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.label(theme::muted("the preview plays once the row loads"));
         return;
     };
-    let bodies: Vec<String> = content.table::<BodyDef>().paths().to_vec();
+    let bodies = content.table::<BodyDef>().paths().iter();
+    let bodies: Vec<(String, String)> = bodies
+        .map(|path| (path.clone(), editor.name_of(path)))
+        .collect();
+    let played = play::played_body(editor, &content);
     let state = &mut editor.views.preview;
-    let chosen = state
-        .status_body
-        .get_or_insert_with(|| starting_body(&content));
+    let mut chosen = state.status_body.clone().unwrap_or(played);
+    let called = bodies.iter().find(|(path, _)| *path == chosen);
+    let called = called.map_or("", |(_, name)| name.as_str()).to_owned();
     ui.horizontal_wrapped(|ui| {
         controls::combo("preview-status-body")
-            .selected_text(face::mono(chosen.as_str()).size(13.0))
+            .selected_text(called)
             .width(160.0)
             .show_ui(ui, |ui| {
-                for candidate in &bodies {
-                    ui.selectable_value(chosen, candidate.clone(), candidate);
+                for (path, name) in &bodies {
+                    let picked = ui.selectable_value(&mut chosen, path.clone(), name);
+                    if picked.clicked() {
+                        state.status_body = Some(path.clone());
+                    }
                 }
             });
-        let label = if state.status_applied {
-            "remove status effect"
+        let label = if state.status_off {
+            "Put it on"
         } else {
-            "apply status effect"
+            "Take it off"
         };
         if controls::button(ui, label).clicked() {
-            state.status_applied = !state.status_applied;
+            state.status_off = !state.status_off;
         }
     });
-    let Some(body) = content.by_path::<BodyDef>(chosen) else {
-        ui.label(theme::warn("pick a body to show the status on"));
+    let Some(body) = content.by_path::<BodyDef>(&chosen) else {
+        ui.label(theme::warn("Pick a body to show the status on"));
         return;
     };
     let scene = Scene::Live(Scenario::Status {
         body,
         effect,
-        applied: state.status_applied,
+        applied: !state.status_off,
     });
     stage::show(editor, ui, &format!("status_effect/{key}"), scene);
     reads::status(ui, &content, effect);

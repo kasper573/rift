@@ -10,6 +10,7 @@ use editor::doc::SceneEdit;
 use editor::messages::EditorMessage;
 use editor::project::{Project, ProjectFiles};
 use editor::schema::SchemaShapes;
+use editor::tabs::EditorPage;
 use editor::user::{EditorSettings, UserFolder};
 use editor::views::area::AreaSnapshot;
 use editor::views::area::nodes::SceneTree;
@@ -634,6 +635,13 @@ impl Window {
         }
         let let_go = egui::Event::ModifiersChanged(egui::Modifiers::NONE);
         self.frame(editor, vec![let_go]);
+    }
+}
+
+/// The page of the table of `table`.
+pub fn of_table(table: &str) -> EditorPage {
+    EditorPage::Spreadsheet {
+        table: table.to_owned(),
     }
 }
 

@@ -13,6 +13,8 @@ pub use engine::systems::actor::skeleton::NameKind;
 use engine::systems::actor::skeleton::{ClipName, MoveName, PlayName, Rung};
 use engine::systems::actor::{ActorModel, LookDef, LookRow, Motion, Pose};
 use engine::systems::class::ClassDef;
+use engine::systems::emote::EmoteRow;
+use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::{ItemDef, Wear};
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
@@ -94,7 +96,10 @@ pub fn known(
 ) -> Option<Vec<NameChoice>> {
     match (kind, row) {
         (NameKind::Move | NameKind::Gesture, _) => return Some(asked(content)),
-        (NameKind::Slot, Some((ItemDef::TABLE, _))) => return Some(every_slot(content)),
+        (NameKind::Play, Some((EmoteRow::TABLE, _))) => return Some(asked(content)),
+        (NameKind::Slot, Some((ItemDef::TABLE | EquipmentCategoryDef::TABLE, _))) => {
+            return Some(every_slot(content));
+        }
         _ => {}
     }
     let body = body_of(content, row?, path)?;
@@ -192,6 +197,13 @@ fn asked(content: &Content) -> Vec<NameChoice> {
     named
         .map(|(name, by)| NameChoice::new(name.as_str(), by.join(", ")))
         .collect()
+}
+
+/// The first name a move or a gesture can hold that some body plays.
+pub(crate) fn first_asked(content: &Content) -> Option<String> {
+    let mut asked = asked(content).into_iter();
+    let played = asked.find(|choice| !choice.note.is_empty());
+    played.map(|choice| choice.name)
 }
 
 fn about(name: &str) -> &'static str {

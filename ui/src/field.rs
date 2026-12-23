@@ -189,6 +189,19 @@ impl FieldRow<'_> {
     }
 }
 
+/// What `add` draws under the box of the field just shown, in line with it.
+pub fn under_box<R>(ui: &mut Ui, room: FieldRoom, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let labels = match room {
+        FieldRoom::Page | FieldRoom::Spread => PAGE_LABELS,
+        FieldRoom::Narrow => NARROW_LABELS,
+    };
+    ui.horizontal_top(|ui| {
+        ui.add_space(labels + GAP);
+        ui.vertical(add).inner
+    })
+    .inner
+}
+
 /// Why something can't be, with the sign of it.
 pub fn refusal(ui: &mut Ui, reason: &str) {
     ui.horizontal_top(|ui| {
@@ -328,7 +341,15 @@ pub fn sides(
     let mut pressed = None;
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        for (index, choice) in choices.iter().enumerate() {
+        let backwards = ui.layout().prefer_right_to_left();
+        for nth in 0..choices.len() {
+            // They read from left to right wherever they are laid from the right.
+            let index = if backwards {
+                choices.len() - 1 - nth
+            } else {
+                nth
+            };
+            let choice = &choices[index];
             let on = picked == Some(index);
             let ink = if on { ink::RUBRIC } else { ink::INK2 };
             let text = egui::WidgetText::from(face::body(choice.title).color(ink)).into_galley(

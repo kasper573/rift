@@ -28,6 +28,8 @@ pub struct ShownPass {
     pub tabs: Vec<ShownTab>,
     pub thing: Option<ShownThing>,
     pub several: Option<ShownSeveral>,
+    pub table: Option<ShownTable>,
+    pub skill_tree: Option<ShownSkillTree>,
     pub picker: Option<ShownPicker>,
     pub list_head: Option<ShownListHead>,
     pub line: Option<ShownLine>,
@@ -604,4 +606,75 @@ fn with_pass(ctx: &Context, change: impl FnOnce(&mut ShownPass)) {
 
 fn id() -> Id {
     egui::Id::new("shown pass")
+}
+
+/// A class's skill tree: its skills, and where the first cell stands and the one a column on and a
+/// row down.
+#[derive(Clone)]
+pub struct ShownSkillTree {
+    pub nodes: Vec<ShownNode>,
+    pub cells: [egui::Pos2; 2],
+}
+
+#[derive(Clone)]
+pub struct ShownNode {
+    pub name: String,
+    pub cell: [f32; 2],
+    /// Where it is drawn, while it is in sight.
+    pub rect: Option<Rect>,
+    pub picked: bool,
+}
+
+pub fn skill_tree(ctx: &Context, nodes: Vec<ShownNode>, first: egui::Pos2, next: egui::Pos2) {
+    let cells = [first, next];
+    with_pass(ctx, |pass| {
+        pass.skill_tree = Some(ShownSkillTree { nodes, cells })
+    });
+}
+
+/// The table in front: its columns, the rows and cells in sight, and what stands around them.
+#[derive(Clone, Default)]
+pub struct ShownTable {
+    pub kind: String,
+    pub title: String,
+    /// How many rows it shows, and how many there are.
+    pub rows: usize,
+    pub total: usize,
+    /// The headings in sight, each by its column's id and what it is called.
+    pub columns: Vec<(String, String, Rect)>,
+    /// The names in sight, each by its row's path and what it is called.
+    pub names: Vec<(String, String, Rect)>,
+    pub cells: Vec<ShownCell>,
+    pub handle: Option<Rect>,
+    pub foot: Option<String>,
+    /// Each filter as its chip says it, where it is pressed to change it and to take it off.
+    pub filters: Vec<(String, Rect, Rect)>,
+    pub add_filter: Option<Rect>,
+    pub columns_button: Option<Rect>,
+    pub work_out: Option<Rect>,
+    /// The box a formula is typed in.
+    pub formula: Option<Rect>,
+    /// What makes a new row.
+    pub new: Option<Rect>,
+    /// Each text the name a row had is still written in, whether it is ticked, and its tick.
+    pub also_written: Vec<(String, bool, Rect)>,
+    pub change_ticked: Option<Rect>,
+}
+
+#[derive(Clone)]
+pub struct ShownCell {
+    pub row: String,
+    pub column: String,
+    pub text: String,
+    /// What it would hold once what is typed is taken.
+    pub becomes: Option<String>,
+    pub inherited: bool,
+    pub marked: bool,
+    pub rect: Rect,
+}
+
+pub fn table(ctx: &Context, change: impl FnOnce(&mut ShownTable)) {
+    if probed(ctx) {
+        with_pass(ctx, |pass| change(pass.table.get_or_insert_default()));
+    }
 }

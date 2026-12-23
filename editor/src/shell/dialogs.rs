@@ -7,7 +7,7 @@ use ui::input;
 use ui::panel;
 use ui::theme;
 
-use engine::core::content::{ContentFile, table_of, valid_name};
+use engine::core::content::{ContentFile, valid_name};
 use engine::systems::area::group::GroupDef;
 use ui::egui::Context;
 use ui::glyph::Mark;
@@ -21,6 +21,7 @@ use crate::keymap::EditorKey;
 use crate::modal::{CloseThen, ConfirmAction, ModalDialog, NewGameDialog, PickRowThen};
 use crate::project::ContentEdit;
 use crate::rows;
+use crate::rules;
 use crate::shell::{self, start};
 use crate::shown::{self, ShownPicker, ShownPickerRow};
 use crate::widgets;
@@ -291,7 +292,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                 }
                                 PickRowThen::ReplaceGroup { .. } => icons::of_table(&dialog.table),
                                 PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. } => {
-                                    match table_of(key) {
+                                    match rules::table_of_thing(key) {
                                         Some(table) => icons::of_table(table),
                                         None => icons::of_media(key),
                                     }

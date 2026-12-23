@@ -350,7 +350,7 @@ impl<'a> Reading<'a> {
         At {
             schema,
             pointer: format!("{pointer}/{}", escape(name)),
-            label: schema::title(name),
+            label: schema::label(name, schema),
             read: read || self.is_read(schema),
         }
     }

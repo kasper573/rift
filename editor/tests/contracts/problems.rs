@@ -12,7 +12,7 @@ use testkit::{Game, path};
 use ui::egui::{Key, Modifiers};
 
 use crate::page::Page;
-use crate::support::{self, Window};
+use crate::support::{self, Window, of_table};
 
 fn camp() -> Game {
     support::game()
@@ -239,7 +239,7 @@ fn a_row_of_the_rules_lacking_a_value_is_told_by_its_name_and_the_rest_loads_wit
     );
 
     findings::go_to(&mut editor, &finding);
-    assert_eq!(page_in_front(&editor), Some(EditorPage::Rules));
+    assert_eq!(page_in_front(&editor), Some(of_table("damage_types")));
 }
 
 #[test]

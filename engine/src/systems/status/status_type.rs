@@ -31,7 +31,7 @@ pub struct StatusTypeDef {
 
 impl ContentFile for StatusTypeDef {
     const TABLE: &'static str = "status_types";
-    const ONE: &'static str = "status_type";
+    const ONE: &'static str = "status_kind";
     const SHAPE: FileShape = FileShape::Row;
     const SAVED: bool = true;
 
