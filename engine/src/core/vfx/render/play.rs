@@ -39,10 +39,12 @@ use crate::core::render::{CameraFocus, CameraRig, RenderOrigin};
 use crate::core::time::shown_now;
 use crate::core::units::{Meters, Percent, Seconds};
 
-/// The client's side of an instance: what each of its layers drew, and the seed its shapes and
-/// shaders vary by.
+/// The client's side of an instance: the effect it draws, what each of its layers drew, and the seed
+/// its shapes and shaders vary by.
 #[derive(Component)]
 pub(super) struct VfxView {
+    def: Arc<VfxDef>,
+    /// One for each layer of `def`.
     layers: Vec<Pieces>,
     seed: f32,
 }
@@ -102,15 +104,31 @@ pub(super) struct Shining(HashSet<Entity>);
 /// onto another entity, as onto the stand-in a client keeps of what a server despawned, keeps
 /// drawing with its pieces.
 pub(super) fn forget(gone: On<Despawn<VfxView>>, views: Query<&VfxView>, mut commands: Commands) {
-    let Ok(view) = views.get(gone.entity) else {
-        return;
-    };
+    if let Ok(view) = views.get(gone.entity) {
+        take_down(view, &mut commands);
+    }
+}
+
+/// Lets go of what every instance drew once the content is loaded anew, and of what one drew once
+/// its preview is another, so each is drawn as its effect now is.
+pub(super) fn redraw(
+    content: Option<Res<Content>>,
+    views: Query<(Entity, &VfxView, Option<Ref<VfxPreview>>)>,
+    mut commands: Commands,
+) {
+    let loaded = content.is_some_and(|content| content.is_changed());
+    for (instance, view, preview) in &views {
+        if loaded || preview.is_some_and(|preview| preview.is_changed()) {
+            take_down(view, &mut commands);
+            commands.entity(instance).remove::<VfxView>();
+        }
+    }
+}
+
+fn take_down(view: &VfxView, commands: &mut Commands) {
     for pieces in &view.layers {
-        for entity in pieces
-            .shown
-            .iter()
-            .chain(pieces.emitters.iter().map(|(_, entity)| entity))
-        {
+        let emitters = pieces.emitters.iter().map(|(_, entity)| entity);
+        for entity in pieces.shown.iter().chain(emitters) {
             commands.entity(*entity).try_despawn();
         }
     }
@@ -152,15 +170,23 @@ pub(super) fn play(world: &mut World) {
     let mut shake = Vec3::ZERO;
     for (entity, instance) in instances {
         let preview = world.get::<VfxPreview>(entity).cloned().unwrap_or_default();
-        let def = preview
-            .def
-            .as_deref()
-            .unwrap_or_else(|| instance.vfx.get(&content));
-        if world.get::<VfxView>(entity).is_none() {
-            let seed = (entity.to_bits() % 997) as f32 * 0.37;
-            let layers = def.layers.iter().map(|_| Pieces::default()).collect();
-            world.entity_mut(entity).insert(VfxView { layers, seed });
-        }
+        let def = match world.get::<VfxView>(entity) {
+            Some(view) => view.def.clone(),
+            None => {
+                let made_up = preview.def.clone();
+                let def = made_up.unwrap_or_else(|| Arc::new(instance.vfx.get(&content).clone()));
+                let layers = def.layers.iter().map(|_| Pieces::default()).collect();
+                let seed = (entity.to_bits() % 997) as f32 * 0.37;
+                let view = VfxView {
+                    def: def.clone(),
+                    layers,
+                    seed,
+                };
+                world.entity_mut(entity).insert(view);
+                def
+            }
+        };
+        let def = def.as_ref();
         let Some(mut scene) = Scene::of(world, entity, &instance) else {
             for index in 0..def.layers.len() {
                 clear(world, entity, index);

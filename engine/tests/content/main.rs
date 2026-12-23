@@ -14,6 +14,7 @@ mod media;
 mod messages;
 mod names;
 mod needed;
+mod offered;
 mod pictures;
 mod rarity;
 mod reader;

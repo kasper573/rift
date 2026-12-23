@@ -49,11 +49,13 @@ pub struct Thing {
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(1))]
     pub storey: Storey,
     /// How far over that floor its foot stands. Below zero it is sunk into it.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(0.5))]
     pub lift: Meters,
     /// What its light has of its own over its prop's.
     #[serde(

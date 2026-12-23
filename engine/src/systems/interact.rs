@@ -93,6 +93,7 @@ pub struct ThingUse {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub plate: bool,
 }
 

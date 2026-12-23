@@ -6,7 +6,7 @@
 //! the game folder, ending in `.json` once: `items/sword.item.json` for a file,
 //! `props/crate.prop.json` for the fields of a bundle, and `yard.area/scene.json` for a part of
 //! one that is itself JSON, `rules.json/memories/met_smith.json` for a row of the rules. `built/files.json` tells the bytes of every other file of the game, such
-//! as its pictures, sounds, models and painted ground.
+//! as its pictures, sounds, models and painted ground, and a shader's code apart from its fields.
 
 mod built;
 mod canonical;

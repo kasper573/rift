@@ -45,6 +45,7 @@ pub struct MaterialDef {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(0.5))]
     pub translucency: f32,
     /// Whether what is drawn in it casts a shadow. It takes light and shadow either way.
     #[schemars(extend("default" = true))]

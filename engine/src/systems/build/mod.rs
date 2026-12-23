@@ -133,6 +133,7 @@ pub struct WallDef {
     #[schemars(extend("default" = WallCrest::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with("level"))]
     pub top: WallCrest,
     /// The prop stood at each corner and end, where it is made of a prop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -315,6 +316,7 @@ pub struct FloorDef {
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     #[schemars(transform = SchemaMark::Blank.with("cut sheer"))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(2.0))]
     pub skirt: Meters,
 }
 

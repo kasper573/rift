@@ -84,6 +84,7 @@ pub struct BuildingDef {
     #[schemars(extend("default" = MountsAllowed::NONE))]
     #[serde(default = "no_mounts", skip_serializing_if = "MountsAllowed::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub mounts: MountsAllowed,
     /// What is laid round it: ivy up its shaded walls, a barrel by its door.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

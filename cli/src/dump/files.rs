@@ -1,13 +1,16 @@
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::{fs, io};
 
-use engine::core::content::FileHash;
+use engine::core::content::files::with_fields;
+use engine::core::content::{FileHash, FileShape, shape_of, without_extension};
 use rayon::prelude::*;
 use walkdir::{DirEntry, WalkDir};
 
 /// The bytes of every file under the game folder `game` but those `defined` says a definition
-/// tells of, by its path in it. Hidden files and folders are left out, as they are no part of a
+/// tells of, by its path in it. A definition tells only the fields of a file of code, so the code
+/// apart from them is told here. Hidden files and folders are left out, as they are no part of a
 /// game.
 pub fn of(
     game: &Path,
@@ -22,13 +25,28 @@ pub fn of(
         .into_par_iter()
         .filter(|entry| entry.file_type().is_file())
         .map(|entry| (path_in(game, entry.path()), entry))
-        .filter(|(path, _)| !defined(path))
+        .filter(|(path, _)| holds_code(path) || !defined(path))
         .map(|(path, entry)| {
             let bytes = fs::read(entry.path())
                 .map_err(|error| io::Error::new(error.kind(), format!("{path}: {error}")))?;
-            Ok((path, FileHash::of(&bytes)))
+            let told = FileHash::of(&apart_from_fields(&path, &bytes));
+            Ok((path, told))
         })
         .collect()
+}
+
+fn holds_code(file: &str) -> bool {
+    let shape = without_extension(file).and_then(shape_of);
+    matches!(shape, Some(FileShape::Source(_)))
+}
+
+/// What `file` holds beside its definition's fields.
+fn apart_from_fields<'b>(file: &str, bytes: &'b [u8]) -> Cow<'b, [u8]> {
+    let code = holds_code(file)
+        .then(|| std::str::from_utf8(bytes).ok())
+        .flatten();
+    code.and_then(|code| with_fields(file, code, b"{}"))
+        .map_or(Cow::Borrowed(bytes), Cow::Owned)
 }
 
 fn hidden(entry: &DirEntry) -> bool {

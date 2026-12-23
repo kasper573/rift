@@ -101,6 +101,31 @@ fn every_file_of_a_game_that_is_no_definition_is_told_by_its_bytes() {
     }
 }
 
+/// A shader's file holds its fields and its code: each change shows where it is told, and there
+/// alone.
+#[test]
+fn a_shaders_code_is_told_apart_from_its_fields() {
+    let lit = |strength: f64, code: &str| {
+        let fields =
+            json!({ "params": { "strength": { "default": strength, "min": 0.0, "max": 1.0 } } });
+        dump_of(&game().shader_with("lit", fields, code))
+    };
+    let (red, blue) = (
+        "fn fx(i: FxIn) -> vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }",
+        "fn fx(i: FxIn) -> vec4<f32> { return vec4<f32>(0.0, 0.0, 1.0, 1.0); }",
+    );
+    let before = lit(0.5, red);
+
+    assert_eq!(
+        defined_otherwise(&before, &lit(0.5, blue)),
+        names([FILES.to_owned()])
+    );
+    assert_eq!(
+        defined_otherwise(&before, &lit(0.75, red)),
+        names([format!("definitions/{}.json", path("shader", "lit"))])
+    );
+}
+
 #[test]
 fn a_definition_says_all_its_file_leaves_out_in_one_form() {
     let dumped = dump_of(&game());

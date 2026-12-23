@@ -112,7 +112,8 @@ impl Plugin for VfxInstancesPlugin {
             )
             .add_systems(
                 PostUpdate,
-                play::play
+                (play::redraw, play::play)
+                    .chain()
                     .in_set(WorldViewSystems)
                     .after(BodiesPosed)
                     .before(MeshesTagged)

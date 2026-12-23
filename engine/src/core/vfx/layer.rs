@@ -85,6 +85,7 @@ pub struct ShaderLayer {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub faces_viewer: bool,
     /// Where it stands.
     #[schemars(extend("default" = LayerPlace::default()))]
@@ -144,6 +145,7 @@ pub struct LayerMotion {
     #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(serde_json::json!([0.0, 90.0, 0.0])))]
     pub spin: [DegreesPerSec; 3],
 }
 
@@ -585,6 +587,7 @@ pub struct LightLayer {
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     #[schemars(extend("minimum" = 0.0, "maximum" = 1.0))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(0.2))]
     pub flicker: f32,
     /// How far from the light whatever stands in it starts casting a shadow away from it; left
     /// out, nothing casts one. What carries the light stands nearer and is spared, as the head of
@@ -647,10 +650,12 @@ pub struct LayerPlace {
     #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(serde_json::json!([0.0, 45.0, 0.0])))]
     pub turn: [Degrees; 3],
     /// How far it is tipped about the way it faces: which way across a slash cuts.
     #[schemars(extend("default" = 0.0))]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(45.0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub roll: Degrees,
     /// A number setting of the effect, in degrees, added to the roll.
@@ -662,6 +667,7 @@ pub struct LayerPlace {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub stays: bool,
     /// Flies along the path the effect plays on, from its first point to its last over the
     /// layer's run.

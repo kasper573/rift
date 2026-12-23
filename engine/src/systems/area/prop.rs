@@ -129,6 +129,7 @@ pub struct PropDef {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     pub carvable: bool,
     /// How it is used: what is read over it and from how far.
     #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]

@@ -129,85 +129,122 @@ fn an_effects_ground_layer_lies_on_the_ground_of_the_view_that_shows_it() {
     let gpu = gpu::exclusive();
     let profile = tempfile::tempdir().expect("a scratch profile");
     let mut app = studio(&gpu, profile.path());
-    let content = Game::new()
-        .bound(&[])
-        .shader_of(
-            "red",
-            Stage::EFFECT,
-            "fn fx(i: FxIn) -> vec4<f32> { return vec4<f32>(1.0, 0.0, 0.0, 1.0); }",
-        )
-        .row(
-            "effect",
-            "aimed",
-            json!({
-                "lasts": 1.0,
-                "layers": [{
-                    "type": "shader",
-                    "shader": path("shader", "red"),
-                    "on": { "type": "ground", "size": 1.0 },
-                    "fit": "area",
-                    "blend": "alpha",
-                }],
-            }),
-        )
-        .load();
-    let aimed = content
-        .by_path::<VfxDef>(&path("effect", "aimed"))
-        .expect("the effect");
-    let began = UnixMillis(1_000_000);
-    let mut clock = ServerClock::default();
-    clock.record(began, Seconds(0.0));
-    app.insert_resource::<Content>(content)
-        .insert_resource(clock);
+    play_on(&mut app, laid_on_the_ground(&["red"]));
 
-    let middle = Pos::new(8.0, 8.0);
     let stills: Vec<Entity> = [0.0, 6.0]
         .map(|height| {
             let world = app.world_mut();
-            let still = still::stand(
-                world,
-                StillFrame {
-                    center: Vec3::new(8.0, height, 8.0),
-                    side: 2.0,
-                },
-            );
-            let Propagate(seen_by) = world
-                .get::<Propagate<RenderLayers>>(still)
-                .expect("a still has a layer")
-                .clone();
-            world.spawn((
-                VfxInstance {
-                    vfx: aimed,
-                    site: VfxSite::Area(PlacedShape {
-                        at: middle,
-                        facing: Radians(0.0),
-                        shape: Shape::Circle {
-                            radius: Meters(2.0),
-                        },
-                    }),
-                    part: VfxPart::Whole,
-                    params: VfxParams::default(),
-                    dealer: None,
-                    heading: None,
-                    started: began,
-                    until: None,
-                    storey: Storey::GROUND,
-                },
-                DrawnOver(Arc::new(rising_from_the_eye(f64::from(height)))),
-                seen_by,
-            ));
-            still
+            aimed_at(world, height)
         })
         .to_vec();
 
     for (_, picture) in take_all(&mut app, &stills) {
-        let pixels = read(&mut app, &picture);
-        let shown = pixels[(still::SIDE * still::SIDE / 2 + still::SIDE / 2) as usize];
+        let shown = middle_of(&read(&mut app, &picture));
         assert!(
             shown[0] > 100 && shown[1] < 40 && shown[2] < 40,
             "the red layer lies on the view's own ground: {shown:?}"
         );
     }
+}
+
+/// An effect that is edited while it plays goes on as it now is: with the layers it now has, each
+/// drawn as it now says.
+#[test]
+fn an_effect_edited_while_it_plays_is_drawn_as_it_now_is() {
+    let gpu = gpu::exclusive();
+    let profile = tempfile::tempdir().expect("a scratch profile");
+    let mut app = studio(&gpu, profile.path());
+    play_on(&mut app, laid_on_the_ground(&["red"]));
+    let still = aimed_at(app.world_mut(), 0.0);
+    for _ in 0..10 {
+        app.update();
+    }
+
+    app.insert_resource(laid_on_the_ground(&["blue", "blue"]));
+
+    let (_, picture) = &take_all(&mut app, &[still])[0];
+    let shown = middle_of(&read(&mut app, picture));
+    assert!(
+        shown[2] > 100 && shown[0] < 40,
+        "blue as it now is, where it was red: {shown:?}"
+    );
+}
+
+/// A game of one effect, `aimed`, which lays a layer over the ground for each of `shaders`.
+fn laid_on_the_ground(shaders: &[&str]) -> Content {
+    let layer = |shader: &&str| {
+        json!({
+            "type": "shader",
+            "shader": path("shader", shader),
+            "on": { "type": "ground", "size": 1.0 },
+            "fit": "area",
+            "blend": "alpha",
+        })
+    };
+    let layers: Vec<_> = shaders.iter().map(layer).collect();
+    let plain =
+        |color: &str| format!("fn fx(i: FxIn) -> vec4<f32> {{ return vec4<f32>({color}, 1.0); }}");
+    Game::new()
+        .bound(&[])
+        .shader_of("red", Stage::EFFECT, &plain("1.0, 0.0, 0.0"))
+        .shader_of("blue", Stage::EFFECT, &plain("0.0, 0.0, 1.0"))
+        .row("effect", "aimed", json!({ "lasts": 1.0, "layers": layers }))
+        .load()
+}
+
+/// When the effects of a studio begin.
+const BEGAN: UnixMillis = UnixMillis(1_000_000);
+
+/// Has `app` play the effects of `content`, its clock running.
+fn play_on(app: &mut App, content: Content) {
+    let mut clock = ServerClock::default();
+    clock.record(BEGAN, Seconds(0.0));
+    app.insert_resource(content).insert_resource(clock);
+}
+
+/// A still of the effect `aimed` playing over a slope of its own, `height` high in the middle.
+fn aimed_at(world: &mut World, height: f32) -> Entity {
+    let aimed = world
+        .resource::<Content>()
+        .by_path::<VfxDef>(&path("effect", "aimed"))
+        .expect("the effect");
+    let still = still::stand(
+        world,
+        StillFrame {
+            center: Vec3::new(8.0, height, 8.0),
+            side: 2.0,
+        },
+    );
+    let Propagate(seen_by) = world
+        .get::<Propagate<RenderLayers>>(still)
+        .expect("a still has a layer")
+        .clone();
+    world.spawn((
+        VfxInstance {
+            vfx: aimed,
+            site: VfxSite::Area(PlacedShape {
+                at: Pos::new(8.0, 8.0),
+                facing: Radians(0.0),
+                shape: Shape::Circle {
+                    radius: Meters(2.0),
+                },
+            }),
+            part: VfxPart::Whole,
+            params: VfxParams::default(),
+            dealer: None,
+            heading: None,
+            started: BEGAN,
+            until: None,
+            storey: Storey::GROUND,
+        },
+        DrawnOver(Arc::new(rising_from_the_eye(f64::from(height)))),
+        seen_by,
+    ));
+    still
+}
+
+fn middle_of(pixels: &[[u8; 4]]) -> [u8; 4] {
+    pixels[(still::SIDE * still::SIDE / 2 + still::SIDE / 2) as usize]
 }
 
 /// A slope as high as `height` in its middle, rising away from whoever looks at it from the south.

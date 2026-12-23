@@ -58,6 +58,7 @@ pub struct BodyDef {
     /// Whether it walks over ground that is blocked for others.
     #[schemars(title = "Flies")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub flies: bool,
@@ -65,6 +66,7 @@ pub struct BodyDef {
     /// its own.
     #[schemars(title = "Moves in step")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(true))]
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub in_step: bool,

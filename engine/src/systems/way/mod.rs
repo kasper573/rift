@@ -67,6 +67,7 @@ pub struct WayDef {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(0.5))]
     pub ford: Meters,
     /// What stands along each of its sides.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

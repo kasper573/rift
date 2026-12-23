@@ -24,8 +24,8 @@ use ui::theme;
 use engine::core::content::{ContentFile, ErrorPlace, fields_file, opening_comment};
 use engine::core::units::{Degrees, Seconds};
 use engine::core::vfx::{
-    LayerMotion, LayerPlace, LayerSpan, ParamFill, ShaderLayer, ShaderShape, VfxBlend, VfxDef,
-    VfxLayer, VfxShaderDef, names_read,
+    LayerMotion, LayerPlace, LayerSpan, ParamFill, ShaderLayer, ShaderShape, StageKind, VfxBlend,
+    VfxDef, VfxLayer, VfxShaderDef, names_read,
 };
 use ui::egui::{Color32, FontId, Ui, Vec2 as EVec2};
 
@@ -84,7 +84,6 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(read) = editor.read::<VfxShaderDef>(key) else {
         return;
     };
-    let def = read.as_ref().ok();
     let file = fields_file(key);
     let current = editor
         .project
@@ -101,57 +100,73 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
     });
     panel::scrolled(ui, |ui| {
         crate::shell::preview_heading(ui);
-        let loaded = editor.loaded().and_then(|content| {
-            let shader = content.by_path::<VfxShaderDef>(key)?;
-            Some((shader, content.table::<VfxDef>().ids().next()?))
-        });
-        let Some((def, (shader, effect))) = def.zip(loaded) else {
-            return;
-        };
-        let layer = VfxLayer::Shader(ShaderLayer {
-            name: None,
-            on: ShaderShape::Sphere {
-                angle: Degrees(360.0),
-                from: Degrees(-90.0),
-                to: Degrees(90.0),
-            },
-            fit: None,
-            shader,
-            params: def
-                .params
-                .names()
-                .map(|name| (name.to_owned(), ParamFill::Param(name.to_owned())))
-                .collect(),
-            blend: VfxBlend::Alpha,
-            place: LayerPlace::default(),
-            motion: LayerMotion::default(),
-            faces_viewer: false,
-            time: LayerSpan::default(),
-        });
-        let declared = def.params.iter();
-        let specs: Vec<ParamSpec> = declared
-            .map(|(name, param)| ParamSpec::of_shader(name, param))
-            .collect();
-        let shown = VfxDef {
-            lasts: Seconds(1.0),
-            params: specs
-                .iter()
-                .map(|spec| (spec.name.clone(), spec.default))
-                .collect(),
-            layers: vec![layer],
-            socket: None,
-            on_actors_inside: None,
-        };
-        let shown = Previewed {
-            key,
-            effect,
-            def: shown,
-            made_up: true,
-            inside: None,
-            specs: &specs,
-        };
-        preview(editor, ui, shown);
+        show_shader_played(editor, ui, key);
+        ui.add_space(6.0);
+        crate::row_form::usages::places(editor, ui, key);
     });
+}
+
+/// The shader at `key` on a ball, where it draws an effect's layers: one that draws anything else is
+/// built for the place it draws in, and shows there alone.
+fn show_shader_played(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let loaded = editor.loaded().and_then(|content| {
+        let shader = content.by_path::<VfxShaderDef>(key)?;
+        let effect = content.table::<VfxDef>().ids().next()?;
+        Some((shader, shader.get(&content).clone(), effect))
+    });
+    let Some((shader, def, effect)) = loaded else {
+        ui.label(theme::muted("the preview plays once the shader loads"));
+        return;
+    };
+    if def.stage.kind() != StageKind::Effect {
+        ui.label(theme::muted(
+            "Only an effect's shader plays here. What this one draws shows where it is used.",
+        ));
+        return;
+    }
+    let layer = VfxLayer::Shader(ShaderLayer {
+        name: None,
+        on: ShaderShape::Sphere {
+            angle: Degrees(360.0),
+            from: Degrees(-90.0),
+            to: Degrees(90.0),
+        },
+        fit: None,
+        shader,
+        params: def
+            .params
+            .names()
+            .map(|name| (name.to_owned(), ParamFill::Param(name.to_owned())))
+            .collect(),
+        blend: VfxBlend::Alpha,
+        place: LayerPlace::default(),
+        motion: LayerMotion::default(),
+        faces_viewer: false,
+        time: LayerSpan::default(),
+    });
+    let declared = def.params.iter();
+    let specs: Vec<ParamSpec> = declared
+        .map(|(name, param)| ParamSpec::of_shader(name, param))
+        .collect();
+    let shown = VfxDef {
+        lasts: Seconds(1.0),
+        params: specs
+            .iter()
+            .map(|spec| (spec.name.clone(), spec.default))
+            .collect(),
+        layers: vec![layer],
+        socket: None,
+        on_actors_inside: None,
+    };
+    let shown = Previewed {
+        key,
+        effect,
+        def: shown,
+        made_up: true,
+        inside: None,
+        specs: &specs,
+    };
+    preview(editor, ui, shown);
 }
 
 const READS: f32 = 170.0;

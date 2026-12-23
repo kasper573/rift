@@ -6,6 +6,7 @@ use editor::forms;
 use editor::row_form;
 use editor::schema::{self, SchemaKind, SchemaShapes};
 use engine::core::content::SchemaMark;
+use engine::core::vfx::Stage;
 use engine::systems::area::prop::PropLight;
 use serde_json::{Map, Value, json};
 use testkit::{Game, path};
@@ -296,6 +297,28 @@ fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
         opened > 15,
         "the game holds a thing of most kinds: {opened}"
     );
+}
+
+/// A shader draws only in the place it is built for, so its page plays an effect's alone.
+#[test]
+fn a_shaders_page_plays_it_where_it_draws_an_effect_and_says_where_any_other_shows() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let game = support::game()
+        .vfx("spark")
+        .shader("glow")
+        .shader_on("plate", Stage::TEXT);
+    let mut editor = support::open(game, &scratch);
+    for (name, plays) in [("glow", true), ("plate", false)] {
+        editor.open_path(&path("shader", name));
+        let drawn = Window::new(1600.0).frame(&mut editor, Vec::new());
+        assert_eq!(
+            drawn.any(|text| text == "Played on"),
+            plays,
+            "{name}: {drawn:?}"
+        );
+        let elsewhere = drawn.any(|text| text.contains("shows where it is used"));
+        assert_eq!(elsewhere, !plays, "{name}: {drawn:?}");
+    }
 }
 
 #[test]
