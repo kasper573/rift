@@ -58,10 +58,12 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
         ([], [(_, name)]) => Some(format!("{name} deleted")),
         ([], many) => Some(format!("{} deleted", things(&paths(many)))),
         ([to], [(from, name)]) if table_of(from) == table_of(to) => {
-            Some(if parent_of(from) == parent_of(to) {
+            Some(if parent_of(from) != parent_of(to) {
+                format!("{name} moved to {}", folder_of(to))
+            } else if *name == now(to) {
                 format!("{} renamed to {}", title_of_file(from), title_of_file(to))
             } else {
-                format!("{name} moved to {}", folder_of(to))
+                format!("{name} renamed to {}", now(to))
             })
         }
         (to, from) if to.len() == from.len() => {

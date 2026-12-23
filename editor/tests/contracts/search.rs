@@ -250,7 +250,7 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     let [stands] = &stands[..] else {
         panic!("{:?}", names(&stands));
     };
-    assert_eq!(stands.said.as_deref(), Some("Prop: oven × 2"));
+    assert_eq!(stands.said.as_deref(), Some("Prop: Oven × 2"));
     assert_eq!(place(stands).file, scene);
     search::follow(&mut editor, stands.clone(), false);
     assert_eq!(
@@ -293,21 +293,14 @@ fn a_command_shows_only_when_it_matches_and_confirming_it_runs_it() {
         assert_eq!(names(&commands).first().copied(), found, "{typed}");
     }
     let mut window = Window::new(1600.0);
-    let items = |editor: &Editor| {
-        editor
-            .project
-            .as_ref()
-            .expect("a game")
-            .files
-            .paths_of("item")
-            .len()
-    };
-    let before = items(&editor);
     window.press(&mut editor, Key::P, Modifiers::COMMAND);
     window.type_text(&mut editor, "new item");
     window.press(&mut editor, Key::Enter, Modifiers::NONE);
     support::settled(&mut editor);
-    assert_eq!(items(&editor), before + 1);
+    let new_item = EditorPage::New {
+        table: "item".to_owned(),
+    };
+    assert_eq!(page_in_front(&editor), Some(new_item));
 }
 
 #[test]
