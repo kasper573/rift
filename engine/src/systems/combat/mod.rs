@@ -10,17 +10,17 @@ use bevy_ecs::entity::{EntityMapper, MapEntities};
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::content::{Content, Fixture, Loading, RowCheck};
+use crate::core::content::{Content, RowCheck};
 use crate::core::math::Pos;
 use crate::core::render::Pointed;
 use crate::core::script::Value;
 use crate::core::time;
 use crate::core::units::{Meters, Seconds};
-use crate::core::vfx::{SiteKind, VfxDef, VfxSite, check_fixtures_played};
+use crate::core::vfx::VfxSite;
 use crate::systems::actor::{self, Actor};
 use crate::systems::area;
+use crate::systems::interface::InterfaceEffect;
 use crate::systems::messages::messages;
 use crate::systems::mount;
 use crate::systems::notification::pop::{PopShader, PopSubject, PoppedBlow};
@@ -141,23 +141,6 @@ messages! {
         /// `{direction}` is `up` or `down`.
         shield_gain(direction: Text, share: Number),
     }
-}
-
-/// The vfx every game provides, played on an actor where it is defeated.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum DefeatVfx {
-    Defeated,
-}
-
-impl Fixture for DefeatVfx {
-    type Row = VfxDef;
-    const FOLDER: Option<&'static str> = Some("vfx");
-}
-
-pub fn check_vfx(loading: &mut Loading) {
-    check_fixtures_played::<DefeatVfx>(loading, |_| &[SiteKind::Actor]);
-    check_fixtures_played::<VerdictVfx>(loading, |_| &[SiteKind::Actor]);
 }
 
 pub fn register(app: &mut App) {
@@ -474,20 +457,6 @@ impl Landed {
     }
 }
 
-/// The vfx every game provides, played on whoever takes a blow that says what it came to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum VerdictVfx {
-    StruckWeak,
-    StruckResisted,
-    StruckImmune,
-}
-
-impl Fixture for VerdictVfx {
-    type Row = VfxDef;
-    const FOLDER: Option<&'static str> = Some("vfx");
-}
-
 /// How much of a blow resistances may take off and weaknesses add, and when a blow says so.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -637,12 +606,12 @@ pub fn strike(world: &mut World, blow: Blow) -> Landed {
     }
     let shown = match landed.verdict {
         Verdict::Plain => None,
-        Verdict::Weak => Some(VerdictVfx::StruckWeak),
-        Verdict::Resisted => Some(VerdictVfx::StruckResisted),
-        Verdict::Immune => Some(VerdictVfx::StruckImmune),
+        Verdict::Weak => Some(InterfaceEffect::StruckWeak),
+        Verdict::Resisted => Some(InterfaceEffect::StruckResisted),
+        Verdict::Immune => Some(InterfaceEffect::StruckImmune),
     };
     if let Some(shown) = shown {
-        area::vfx::play_fixture(world, shown, VfxSite::Actor(target));
+        area::vfx::play_interface(world, shown, VfxSite::Actor(target));
     }
     if landed.absorbed > 0.0 && shielded {
         shield::ripple(world, target, attacker);
@@ -793,7 +762,7 @@ pub fn defeats(world: &mut World, standing: &mut Standing) {
             .entity_mut(entity)
             .remove::<Attackers>()
             .insert(Dead { at: time });
-        area::vfx::play_fixture(world, DefeatVfx::Defeated, VfxSite::Actor(entity));
+        area::vfx::play_interface(world, InterfaceEffect::Defeated, VfxSite::Actor(entity));
         world.write_message(Died { entity });
     }
 }

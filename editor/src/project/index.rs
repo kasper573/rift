@@ -183,6 +183,16 @@ enum Class {
 /// The set a file or bundle at `path` is sorted into, none for the settings and the rules.
 fn class_of(path: &str, dir: bool) -> Option<Class> {
     static TYPES: LazyLock<Vec<FileType>> = LazyLock::new(|| registry().file_types());
+    let beside =
+        |ty: &&FileType| ty.shape.leaves_extension_out() && files::table_of(path) == Some(ty.table);
+    if let Some(ty) = TYPES.iter().filter(|_| dir).find(beside) {
+        let named = files::valid_name(files::name_of(path));
+        return Some(if named {
+            Class::Content(ty.table)
+        } else {
+            Class::Unknown
+        });
+    }
     match files::classify(path, dir, &TYPES) {
         Ok(Some(GameFile::Content { table, .. })) => Some(Class::Content(table)),
         Ok(Some(GameFile::Media(_))) => Some(Class::Media),
@@ -202,7 +212,8 @@ struct Node<'a> {
 
 #[derive(Clone, Copy)]
 enum NodeKind {
-    /// A file, or a bundle when `dir`.
+    /// A file, or when `dir` what is kept in several: a bundle, or a clip or code by the path that
+    /// leaves out the extension of its files.
     File {
         dir: bool,
     },

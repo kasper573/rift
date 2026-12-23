@@ -13,7 +13,7 @@ use engine::systems::stat::{self, StatKind};
 use serde_json::{Value, json};
 use testkit::{Sim, dialogue, path};
 
-use crate::game::{field, health, module, scripted_npc, spawn};
+use crate::game::{field, gulls, health, module, sails, scripted_npc, spawn};
 
 #[test]
 fn a_wait_pauses_the_flow_and_an_effect_takes_the_output_it_earns() {
@@ -43,7 +43,7 @@ fn a_wait_pauses_the_flow_and_an_effect_takes_the_output_it_earns() {
 #[test]
 fn flows_run_in_the_order_their_events_were_raised() {
     let (mut sim, player) = field();
-    let (gulls, sails) = (sim.spoken("gulls"), sim.spoken("sails"));
+    let (gulls, sails) = (sim.spoken(gulls()), sim.spoken(sails()));
     let (_, owner) = scripted_npc(&mut sim, player, &[&module("flow_notices")]);
     sim.forget_notified();
 
@@ -186,26 +186,26 @@ pub fn scripts() -> Vec<(&'static str, Value)> {
             npc(json!({
                 "interacted": interacted("wait"),
                 "wait": { "type": "wait", "seconds": 1, "at_most": 5.0, "next": "hello" },
-                "hello": dialogue("Pay up.", json!([{ "label": ["Pay."], "to": "pay" }])),
+                "hello": dialogue("Pay up.", json!([{ "label": "Pay.", "to": "pay" }])),
                 "pay": {
                     "type": "items",
                     "take": [{ "item": "gold.item.json", "count": 5 }],
                     "done": "paid",
                     "refused": "broke"
                 },
-                "paid": dialogue("Thanks.", json!([{ "label": ["Bye."] }])),
-                "broke": dialogue("No coin?", json!([{ "label": ["Bye."] }])),
+                "paid": dialogue("Thanks.", json!([{ "label": "Bye." }])),
+                "broke": dialogue("No coin?", json!([{ "label": "Bye." }])),
             })),
         ),
         (
             "flow_notices",
             npc(json!({
                 "interacted": interacted("first"),
-                "first": { "type": "notify", "notification": "gulls.notification.json" },
+                "first": { "type": "notify", "notice": gulls() },
                 "came_near": {
                     "type": "on", "event": "came_near", "within": 3.0, "by": "characters", "fliers": false, "next": "second"
                 },
-                "second": { "type": "notify", "notification": "sails.notification.json" },
+                "second": { "type": "notify", "notice": sails() },
             })),
         ),
         (
@@ -275,8 +275,8 @@ pub fn scripts() -> Vec<(&'static str, Value)> {
                 "talk": interacted("hello"),
                 "hello": {
                     "type": "dialogue",
-                    "lines": [{ "by": { "type": "narrator" }, "text": ["Pay ", { "value": "Gold" }, " or go."] }],
-                    "choices": [{ "label": ["Pay ", { "value": "Gold" }] }]
+                    "lines": [{ "by": { "type": "narrator" }, "text": { "text": "Pay {coin} or go.", "values": { "coin": "Gold" } } }],
+                    "choices": [{ "label": { "text": "Pay {coin}", "values": { "coin": "Gold" } } }]
                 },
             })),
         ),

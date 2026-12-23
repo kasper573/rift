@@ -456,6 +456,16 @@ impl Sources {
         }
     }
 
+    /// Tells that `layer` states the value at `pointer`.
+    pub fn states(&mut self, pointer: String, layer: Layer) {
+        self.stated.insert(pointer, layer);
+    }
+
+    /// Tells that nothing states the value at `pointer` any more.
+    pub fn forget(&mut self, pointer: &str) {
+        self.stated.remove(pointer);
+    }
+
     /// The layer that takes the value at `pointer` away, where one does.
     pub fn taken_off(&self, pointer: &str) -> Option<Layer> {
         self.taken.get(pointer).copied()

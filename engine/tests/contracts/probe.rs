@@ -242,7 +242,7 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
         .row(
             "prop_material",
             "stone",
-            json!({ "shader": path("vfx_shader", "stone") }),
+            json!({ "shader": path("shader", "stone") }),
         )
         .sfx("creak")
         .row(
@@ -252,7 +252,7 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": path("prop_material", "stone"), "tile": 2.0,
-                    "thick": 0.2, "footstep": path("sfx", "creak"),
+                    "thick": 0.2, "footstep": path("sound", "creak"),
                 },
             }),
         )

@@ -1,0 +1,114 @@
+{
+  "lasts": 1.0,
+  "layers": [
+    {
+      "type": "shader",
+      "on": {
+        "type": "ring",
+        "inner": 0.8,
+        "outer": 1.0
+      },
+      "blend": "add"
+    },
+    {
+      "type": "model"
+    },
+    {
+      "type": "particles",
+      "emit": {
+        "type": "burst",
+        "count": 24
+      },
+      "from": {
+        "type": "sphere",
+        "radius": 0.1
+      },
+      "velocity": {
+        "type": "out",
+        "speed": [
+          1.0,
+          2.0
+        ]
+      },
+      "life": [
+        0.4,
+        0.8
+      ],
+      "size": [
+        [
+          0.0,
+          0.1
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "size_spread": [
+        0.7,
+        1.3
+      ],
+      "color": [
+        [
+          0.0,
+          [
+            255,
+            255,
+            255
+          ]
+        ],
+        [
+          1.0,
+          {
+            "color": [
+              255,
+              255,
+              255
+            ],
+            "alpha": 0.0
+          }
+        ]
+      ],
+      "look": {
+        "type": "glow"
+      },
+      "blend": "add"
+    },
+    {
+      "type": "surface"
+    },
+    {
+      "type": "light",
+      "color": [
+        255,
+        255,
+        255
+      ],
+      "intensity": {
+        "keys": [
+          [
+            0.0,
+            1.0
+          ],
+          [
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "radius": 4.0,
+      "place": {
+        "offset": [
+          0.0,
+          1.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "type": "shake",
+      "strength": 0.05,
+      "reach": 8.0
+    }
+  ]
+}

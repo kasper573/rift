@@ -82,7 +82,7 @@ use crate::core::audio::Hearing;
 use crate::core::audio::playback::{SfxDef, SfxPlugin};
 use crate::core::audio::soundscape::SoundscapePlugin;
 use crate::core::babble::{BabblePlugin, Speech};
-use crate::core::card::{CardHandling, CardStyleDef, CardStyleFixture};
+use crate::core::card::{CardHandling, CardStyleRow};
 use crate::core::content::sync::SyncedContent;
 use crate::core::content::{
     Content, ContentFolder, ContentProblem, ContentRegistry, ContentVersion, LoadPurpose,
@@ -105,6 +105,8 @@ use crate::core::units::{Hertz, HourOfDay, Meters, Seconds, WindowPx};
 use crate::core::vfx::Stages;
 use crate::core::vfx::render::VfxRenderPlugin;
 use crate::systems::area::AreaId;
+use crate::systems::input::map::Controls;
+use crate::systems::interface::InterfaceSettings;
 
 pub const TICK_HZ: Hertz = Hertz(30.0);
 
@@ -117,7 +119,6 @@ pub const REPLICATION_PERIOD: Seconds = Seconds(REPLICATION_INTERVAL as f32 / TI
 pub fn protocol(app: &mut App) {
     identity::register(app);
     actor::register(app);
-    crate::core::babble::register(app);
     notification::register(app);
     area::register(app);
     attention::register(app);
@@ -306,9 +307,13 @@ pub struct GameSettings {
     pub vital_bars: stat::bars::VitalBarStyles,
     pub slots: SlotCounts,
     pub drops: DroppedItems,
-    /// The colour behind the picture on an item's card, by the item's type.
-    pub item_type_art_colors: item::card::ItemTypeArtColors,
     pub cards: CardHandling,
+    /// The pictures, sounds, effects and colours the interface asks for by name.
+    #[serde(default)]
+    pub interface: InterfaceSettings,
+    /// The keys and the buttons of the mouse that set off each action.
+    #[serde(default)]
+    pub controls: Controls,
     pub reading: ReadingPace,
     pub notices: NoticeSettings,
     pub typing: Typing,
@@ -324,7 +329,6 @@ pub struct GameSettings {
     /// How many ways to go on the terminal offers at the most for a command being typed, and how
     /// many players a search by name lists.
     pub suggestions: u32,
-    pub interface: InterfaceSettings,
     /// The fewest letters of a name a search for a player goes by, as friends and party invites
     /// search.
     pub search_letters: u32,
@@ -362,17 +366,6 @@ pub struct ReachSettings {
     /// How close one must be to use a thing.
     #[serde(rename = "use")]
     pub to_use: Meters,
-}
-
-/// What of the game its interface shows.
-#[derive(JsonSchema, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_group)]
-pub struct InterfaceSettings {
-    /// The area seen behind character select, where an account's characters wait: never a world
-    /// anybody plays in.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub character_select_area: area::AreaId,
 }
 
 /// How much a character keeps.
@@ -914,7 +907,8 @@ pub fn registry() -> &'static ContentRegistry {
     static REGISTRY: std::sync::LazyLock<ContentRegistry> = std::sync::LazyLock::new(|| {
         let mut registry = settled_tables();
         registry
-            .require_fixtures()
+            .hook(LoadStep::Whole, interface::slots::check_filled)
+            .hook(LoadStep::Whole, input::map::check_bound)
             .hook(LoadStep::Whole, quest::check_reached)
             .hook(LoadStep::Whole, shop::check_reached)
             .hook(LoadStep::Whole, crafting::check_reached);
@@ -930,7 +924,11 @@ pub fn settled_tables() -> ContentRegistry {
     let mut registry = tables();
     registry
         .settings::<GameSettings>()
-        .hook(LoadStep::Settings, check_settings);
+        .hook(LoadStep::Settings, attention::list)
+        .hook(LoadStep::Settings, interface::cursors::list)
+        .hook(LoadStep::Settings, check_settings)
+        .hook(LoadStep::Settings, interface::slots::check)
+        .hook(LoadStep::Settings, interact::check_marked);
     registry
 }
 
@@ -943,31 +941,9 @@ pub fn tables() -> ContentRegistry {
     install_spans();
     let mut registry = ContentRegistry::default();
     registry
-        .fixture::<input::map::InputFixture>()
-        .fixture::<screen::characters::glyph::GlyphFixture>()
-        .fixture::<attention::AttentionMark>()
-        .fixture::<interface::InterfaceSound>()
-        .fixture::<interface::CursorShape>()
-        .fixture::<interface::InterfaceIcon>()
-        .fixture::<chat::ChatChannel>()
-        .fixture::<stat::VitalVfx>()
-        .fixture::<combat::DefeatVfx>()
-        .fixture::<combat::VerdictVfx>()
-        .fixture::<shield::ShieldVfx>()
-        .fixture::<shield::ShieldSound>()
-        .fixture::<class::LevelVfx>()
-        .fixture::<notification::pop::PopShader>()
-        .fixture::<skill::aim::AimVfx>()
-        .fixture::<CardStyleFixture>()
         .bundle::<SfxDef>()
-        .file::<CardStyleDef>()
-        .file::<attention::AttentionDef>()
-        .named::<attention::AttentionDef>()
-        .file::<input::map::InputDef>()
-        .file::<interface::CursorDef>()
-        .file::<interface::InterfaceIconDef>()
-        .file::<chat::ChatChannelDef>()
-        .named::<chat::ChatChannelDef>()
+        .row::<CardStyleRow>()
+        .named::<CardStyleRow>()
         .file::<item::ItemDef>()
         .named::<item::ItemDef>()
         .row::<item::rarity::ItemRarityDef>()
@@ -986,11 +962,9 @@ pub fn tables() -> ContentRegistry {
         .named::<memory::MemoryDef>()
         .file::<class::ClassDef>()
         .named::<class::ClassDef>()
-        .file::<notification::NotificationDef>()
         .file::<npc::NpcDef>()
         .named::<npc::NpcDef>()
         .modules::<npc::NpcDef>()
-        .file::<screen::characters::glyph::GlyphDef>()
         .file::<player::test_character::TestCharacterDef>()
         .named::<player::test_character::TestCharacterDef>()
         .file::<crafting::RecipeBookDef>()
@@ -1014,8 +988,8 @@ pub fn tables() -> ContentRegistry {
         .named::<mount::MountDef>()
         .modules::<mount::MountDef>()
         .list_kind(MODULES, "unknown module type", "a module type")
-        .hook(LoadStep::Files, crate::core::content::media::check_media);
-    crate::core::babble::content(&mut registry);
+        .hook(LoadStep::Files, crate::core::content::media::check_media)
+        .hook(LoadStep::Files, crate::core::audio::playback::check_copies);
     messages::content(&mut registry);
     actor::content(&mut registry);
     area::content(&mut registry);
@@ -1030,7 +1004,6 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, crafting::check_all)
         .hook(LoadStep::Across, quest::check_all)
         .hook(LoadStep::Settings, command::check_all)
-        .hook(LoadStep::Across, notification::check_all)
         .hook(LoadStep::Across, area::script::check_places)
         .hook(LoadStep::Across, area::object::check_watched)
         .hook(LoadStep::Across, area::sky::check_times)
@@ -1048,14 +1021,9 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, item::rarity::check_all)
         .hook(LoadStep::Across, equipment::category::check_all)
         .hook(LoadStep::Across, resource::work::check_all)
-        .hook(LoadStep::Across, attention::check_icons)
-        .hook(LoadStep::Across, stat::check_vfx)
-        .hook(LoadStep::Across, combat::check_vfx)
-        .hook(LoadStep::Across, shield::check_vfx)
         .hook(LoadStep::Across, shield::check_all)
         .hook(LoadStep::Across, status::check_vfx)
         .hook(LoadStep::Across, actor::model::check_vfx)
-        .hook(LoadStep::Across, skill::aim::check_vfx)
         .hook(LoadStep::Settings, player::test_character::check_all);
     registry
 }

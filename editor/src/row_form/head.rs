@@ -25,7 +25,7 @@ use crate::{lists, naming, schema};
 const PICTURE: f32 = 58.0;
 const LISTS_WIDTH: f32 = 380.0;
 
-pub(super) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     shown::thing(ui.ctx(), |thing| {
         thing.path = key.to_owned();
         thing.kind = table.to_owned();
@@ -152,9 +152,7 @@ fn titled(editor: &Editor, ui: &mut Ui, name: &str, table: &str, key: &str) {
         let index = project.files.index();
         lists::list_of(&index, key).map_or_else(|| schema::title(table), |list| list.one.into())
     });
-    let fixed = editor.shapes.is_fixture(table, key);
-    let beside = 110.0 + if fixed { 90.0 } else { 0.0 };
-    let room = (ui.available_width() - beside).max(80.0);
+    let room = (ui.available_width() - 110.0).max(80.0);
     let title = egui::WidgetText::from(theme::strong(name).size(24.0)).into_galley(
         ui,
         Some(egui::TextWrapMode::Truncate),
@@ -164,10 +162,6 @@ fn titled(editor: &Editor, ui: &mut Ui, name: &str, table: &str, key: &str) {
     ui.add(Label::new(title)).on_hover_text(shown_path(key));
     if let Some(kind) = kind {
         ui.label(face::TextRole::Band.widget_text(&kind, theme::MUTED));
-    }
-    if fixed {
-        let reason = "Every game has this one: the engine looks for it at this place";
-        chip::plain(ui, "always there").on_hover_text(reason);
     }
 }
 

@@ -3,10 +3,12 @@ pub mod budget;
 pub mod error;
 pub mod feed;
 pub mod intro;
+pub mod notice;
 pub mod pop;
 mod rows;
 
 pub use intro::IntroAppearance;
+pub use notice::{Notice, NoticeLook, Notifies, Notify};
 pub use pop::{pop, pop_about, pop_as, pop_status};
 pub use rows::{NotificationRow, NotificationRows};
 
@@ -26,21 +28,17 @@ use serde::{Deserialize, Serialize};
 use ui::egui;
 
 use crate::core::audio::playback::{PlaySfx, SfxId, SfxPlace};
+use crate::core::content::Content;
 use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentFile, ContentId, Fixture, Loading, RowCheck};
 use crate::core::gui::{self, Band};
-use crate::core::math::{Pos, Rgba};
-use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault, ValueType};
-use crate::core::script::{EffectCall, Expr, condition};
+use crate::core::math::Pos;
+use crate::core::script::EffectCall;
+use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault};
 use crate::core::text::LineText;
-use crate::core::text::TextMotion;
 use crate::core::time::{UnixMillis, WallClock, shown_now};
 use crate::core::units::{Meters, Seconds};
 use crate::core::vfx::{VfxParams, VfxShaderId};
-use crate::systems::aim::is_character;
-use crate::systems::aim::{self as effects, AimedAll, Reaching};
-use crate::systems::dialogue::span::ScriptSpan;
 use crate::systems::history::{self, HistoryEntry, HistoryMark, HistoryTopic, RecordTally};
 use crate::systems::interface::InterfaceSound;
 use crate::systems::messages::messages;
@@ -51,9 +49,6 @@ use crate::systems::screen::ClientScreen;
 use crate::systems::{GameSettings, visibility};
 use rows::NoticePlace;
 
-pub type NotificationId = ContentId<NotificationDef>;
-
-const LONGEST_ROW_WORDS: usize = 30;
 const COLUMN_TOP: f32 = 16.0;
 const GROUP_GAP: f32 = 8.0;
 const CENTRE_BELOW: f32 = 0.15;
@@ -89,7 +84,7 @@ pub enum NotificationKind {
         sfx: Option<SfxId>,
     },
     Intro {
-        title: Cow<'static, str>,
+        title: LineText,
         appearance: IntroAppearance,
         sfx: Option<SfxId>,
     },
@@ -337,7 +332,10 @@ impl Notification {
             }
             NotificationKind::Error { .. } => entry(HistoryTopic::Error, None),
             NotificationKind::Milestone { label, topic, .. } => entry(*topic, Some(label)),
-            NotificationKind::Intro { title, .. } => entry(HistoryTopic::Notification, Some(title)),
+            NotificationKind::Intro { title, .. } => entry(
+                HistoryTopic::Notification,
+                Some(title.plain_words(content).as_str()),
+            ),
             NotificationKind::Feed(FeedRow {
                 topic,
                 icon,
@@ -350,173 +348,6 @@ impl Notification {
                 .mark(failure.then_some(HistoryMark::Failed)),
             NotificationKind::Pop { .. } => return None,
         })
-    }
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct NotificationDef {
-    /// Who tells it, and how it shows.
-    pub kind: NotificationDefKind,
-    /// What it says.
-    pub text: Vec<ScriptSpan>,
-    /// How long it stays.
-    #[schemars(transform = SchemaMark::Blank.with("as long as it takes to read"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub lasts: Option<Seconds>,
-}
-
-/// The kinds content may send; the others are raised by the game itself.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum NotificationDefKind {
-    /// Said by someone, under their name.
-    Speech {
-        /// Who says it.
-        speaker: NpcId,
-    },
-    /// Told by nobody, under a label.
-    Narration {
-        /// What stands over it.
-        #[schemars(transform = SchemaMark::Words.with(true))]
-        label: String,
-        /// The sound it comes with.
-        #[schemars(transform = SchemaMark::Blank.with("no sound"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sfx: Option<SfxId>,
-    },
-    /// A title across the screen.
-    Intro {
-        /// The words across the screen.
-        #[schemars(transform = SchemaMark::Words.with(true))]
-        title: String,
-        /// The colour of the title.
-        #[schemars(transform = SchemaMark::Blank.with("the usual colour"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        tint: Option<Rgba>,
-        /// How the title moves.
-        #[schemars(transform = SchemaMark::Blank.with("keeps still"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        motion: Option<TextMotion>,
-        /// The picture over the title.
-        #[schemars(transform = SchemaMark::Blank.with("no picture"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        emblem: Option<ImageRef>,
-        /// The sound it comes with.
-        #[schemars(transform = SchemaMark::Blank.with("no sound"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        sfx: Option<SfxId>,
-    },
-}
-
-impl ContentFile for NotificationDef {
-    const TABLE: &'static str = "notification";
-}
-
-impl NotificationDef {
-    pub fn notification(&self, text: LineText) -> Notification {
-        Notification {
-            kind: (&self.kind).into(),
-            text,
-            lasts: self.lasts,
-        }
-    }
-
-    fn speaker(&self) -> Option<NpcId> {
-        match self.kind {
-            NotificationDefKind::Speech { speaker } => Some(speaker),
-            _ => None,
-        }
-    }
-}
-
-impl From<&NotificationDefKind> for NotificationKind {
-    fn from(kind: &NotificationDefKind) -> NotificationKind {
-        match kind {
-            NotificationDefKind::Speech { speaker } => {
-                NotificationKind::Speech { speaker: *speaker }
-            }
-            NotificationDefKind::Narration { label, sfx } => NotificationKind::Narration {
-                label: Cow::Owned(label.clone()),
-                sfx: *sfx,
-            },
-            NotificationDefKind::Intro {
-                title,
-                tint,
-                motion,
-                emblem,
-                sfx,
-            } => NotificationKind::Intro {
-                title: Cow::Owned(title.clone()),
-                appearance: IntroAppearance {
-                    tint: *tint,
-                    motion: *motion,
-                    emblem: emblem.clone(),
-                },
-                sfx: *sfx,
-            },
-        }
-    }
-}
-
-/// Shows a notification.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("notification"))]
-pub struct Notify {
-    /// Who is shown it: the characters this names, one or several. Defaults to the subject.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(extend("default" = {"type": "subject"}))]
-    pub who: Option<Expr>,
-    pub notification: NotificationId,
-    #[serde(default, skip_serializing_if = "Arrow::is_none")]
-    pub next: Arrow,
-}
-
-impl EffectDef for Notify {
-    fn needs_subject(&self) -> bool {
-        self.who.is_none()
-    }
-    crate::outputs!(NEXT => next);
-    fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
-        let who = effects::aim_all_anywhere(cx, &self.who)?;
-        let row = self.notification.get(cx.content);
-        let values = ScriptSpan::values(&row.text)
-            .into_iter()
-            .map(|value| cx.expr(value, ValueType::Text))
-            .collect::<Result<Vec<_>, _>>()?;
-        let def = row.clone();
-        Ok(Box::new(move |world, flow, cx| {
-            let aimed = effects::aimed_all_anywhere(world, cx, &who);
-            let spoken: Vec<_> = values.iter().map(|value| value(world, cx)).collect();
-            let notification = def.notification(ScriptSpan::said(&def.text, &spoken));
-            match aimed {
-                AimedAll::Here(actors) => {
-                    // Whoever speaks it is an entity of this world.
-                    let speaker = cx.owner;
-                    let characters: Vec<Entity> = actors
-                        .into_iter()
-                        .filter(|&actor| is_character(world, actor))
-                        .collect();
-                    for actor in characters {
-                        notify(world, actor, speaker, notification.clone());
-                    }
-                    EffectStep::Done
-                }
-                AimedAll::Elsewhere(client) => effects::carry(
-                    world,
-                    flow,
-                    cx,
-                    client,
-                    Reaching::quietly(NEXT),
-                    move |world, player| {
-                        notify(world, player, None, notification);
-                        Ok(())
-                    },
-                ),
-            }
-        }))
-    }
-    fn reach(&self, _cx: &Compiler) -> Vec<Reach> {
-        vec![Reach::new(Notifies(self.notification))]
     }
 }
 
@@ -566,52 +397,6 @@ pub fn play_sound_at(
                 visibility::send_private(world, subject, played);
             }
         }
-    }
-}
-
-pub fn check_all(loading: &mut Loading) {
-    let content = loading.content();
-    for (id, def) in loading.rows::<NotificationDef>(&content) {
-        let mut check = RowCheck::default();
-        for (index, span) in def.text.iter().enumerate() {
-            if let ScriptSpan::Value { value, .. } = span
-                && let Err(fault) = condition::check_value(&content, value)
-            {
-                check.error(
-                    format!("/text/{index}/value"),
-                    fault.rule,
-                    "the value",
-                    fault.expected,
-                );
-            }
-        }
-        let words: usize = def
-            .text
-            .iter()
-            .map(|span| match span {
-                ScriptSpan::Text { text, .. } => text.split_whitespace().count(),
-                ScriptSpan::Input(_) | ScriptSpan::Value { .. } => 1,
-            })
-            .sum();
-        if words > LONGEST_ROW_WORDS {
-            check.error(
-                "/text",
-                "too many words",
-                format!("{words} words"),
-                format!("at most {LONGEST_ROW_WORDS} words, a value counting as one"),
-            );
-        }
-        if let Some(speaker) = def.speaker()
-            && speaker.get(&content).voice().is_none()
-        {
-            check.error(
-                "/kind/speaker",
-                "needs a voice",
-                speaker.path(&content),
-                "an npc with a voice module",
-            );
-        }
-        loading.row_errors(id, check);
     }
 }
 
@@ -834,12 +619,6 @@ impl EffectDef for PlaySound {
             .collect()
     }
 }
-
-/// A script that may send the notification.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Notifies(pub NotificationId);
-
-impl ReachDef for Notifies {}
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary

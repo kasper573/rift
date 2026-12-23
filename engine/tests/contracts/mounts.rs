@@ -906,12 +906,12 @@ fn game() -> Game {
             "line",
             json!({
                 "move": "angle",
-                "cursor": path("cursor", "hook"),
-                "lands_sound": path("sfx", "plop"),
-                "ran_out_sound": path("sfx", "plop"),
+                "cursor": { "picture": "hook.png" },
+                "lands_sound": path("sound", "plop"),
+                "ran_out_sound": path("sound", "plop"),
             }),
         )
-        .cursor("hook")
+        .asset("hook.png", testkit::png(1, 1))
         .sfx("plop")
         .prop("ripples", json!({ "type": "none" }))
         .resource("lure", 20)

@@ -62,7 +62,7 @@ pub fn check_vfx(loading: &mut Loading) {
                 continue;
             };
             let carriers = &[SiteKind::Actor, SiteKind::Object];
-            check_played(loading, play.vfx, carriers, id.path(&content));
+            check_played(loading, play.effect, carriers, id.path(&content));
             check_play(&content, play, pointer, &mut check);
         }
         loading.row_errors(id, check);

@@ -12,8 +12,7 @@ use ui::face::Face;
 use ui::raster::{Stretch, raster_line};
 
 use super::{Notification, NotificationKind, NotificationSent};
-use crate::core::content::fixture::FixtureLock;
-use crate::core::content::{Content, Fixture, ImageRef, RowCheck};
+use crate::core::content::{Content, ImageRef, RowCheck};
 use crate::core::gui;
 use crate::core::math::{Rgb, Rgba, Rng};
 use crate::core::render::camera;
@@ -26,9 +25,7 @@ use crate::core::vfx::render::{
     Run, SiteFrame, SiteTexture, compiled_shader, hide, present_shader, screen_piece,
 };
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
-use crate::core::vfx::{
-    ParamKind, ParamValue, ShaderParam, Stage, VfxParams, VfxShaderDef, VfxShaderId,
-};
+use crate::core::vfx::{ParamValue, VfxParams, VfxShaderId};
 use crate::systems::GameSettings;
 use crate::systems::actor::{Hitbox, plate};
 use crate::systems::combat::damage_type::DamageTypeId;
@@ -200,7 +197,7 @@ pub fn check_damage_steps(
     }
 }
 
-/// The shaders every game provides for the pops that burst out of actors, one look for each kind of
+/// The shaders of the pops that burst out of actors, one look for each kind of
 /// moment they mark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
 #[strum(serialize_all = "snake_case")]
@@ -212,32 +209,6 @@ pub enum PopShader {
     ImmunePop,
     LevelPop,
     FailurePop,
-}
-
-impl Fixture for PopShader {
-    type Row = VfxShaderDef;
-    const FOLDER: Option<&'static str> = Some("vfx");
-
-    fn locks(self) -> Vec<FixtureLock> {
-        VfxShaderDef::fixture_locks(Stage::TEXT, &self.params())
-    }
-}
-
-impl PopShader {
-    /// What the engine fills in of the shader's parameters: for a blow, the colour of the style
-    /// the game gives one of its size, and for a status, the colour the status pops in.
-    fn params(self) -> Vec<ShaderParam> {
-        match self {
-            PopShader::DamagePop | PopShader::StatusPop => vec![ShaderParam {
-                name: TINT.to_owned(),
-                kind: ParamKind::Color,
-                default: ParamValue::Color(Rgba::WHITE),
-                min: None,
-                max: None,
-            }],
-            _ => Vec::new(),
-        }
-    }
 }
 
 /// A pop drawn by the game's own shader for the kind of moment it marks.

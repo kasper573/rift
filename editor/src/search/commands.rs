@@ -1,7 +1,6 @@
 //! What the window can do by name.
 
 use engine::core::content::ContentFile;
-use engine::systems::input::map::InputDef;
 use engine::systems::messages::Messages;
 use strum::VariantArray;
 use ui::glyph::Mark;
@@ -50,7 +49,7 @@ impl SearchCommand {
             EditorPage::Game,
             EditorPage::Rules,
             EditorPage::Interface,
-            EditorPage::for_row(InputDef::TABLE, ""),
+            EditorPage::Controls,
         ];
         let pages = pages
             .into_iter()

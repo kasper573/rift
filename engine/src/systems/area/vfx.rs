@@ -7,7 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AreaObject, AreaTag, PropDef};
-use crate::core::content::{Content, Fixture, Loading, SchemaMark};
+use crate::core::content::{Content, Loading, SchemaMark, serial};
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::{Pos, Rgba};
 use crate::core::script::{
@@ -18,10 +18,11 @@ use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, Radians, Seconds, Storey};
 use crate::core::vfx::{
-    ParamKind, ParamValue, PathStop, SiteKind, VfxDef, VfxId, VfxInstance, VfxParams, VfxPart,
-    VfxPlay, VfxSite, check_play, check_played,
+    ParamKind, ParamValue, PathStop, SiteKind, VfxId, VfxInstance, VfxParams, VfxPart, VfxPlay,
+    VfxSite, check_play, check_played,
 };
 use crate::systems::WorldArea;
+use crate::systems::interface::InterfaceEffect;
 use crate::systems::movement::displace::Displace;
 use crate::systems::movement::{Position, position, storey};
 use crate::systems::roster::{Among, TickRoster};
@@ -42,7 +43,7 @@ pub fn check_sites(loading: &mut Loading) {
             };
             let by = format!("{}, node {key}", id.path(&content));
             if let Some(play) = effect.downcast_ref::<PlayVfx>() {
-                check_played(loading, play.vfx, play.sites(), &by);
+                check_played(loading, play.effect, play.sites(), &by);
             }
             if let Some(trail) = effect
                 .downcast_ref::<Displace>()
@@ -56,7 +57,7 @@ pub fn check_sites(loading: &mut Loading) {
         let mut check = crate::core::content::RowCheck::default();
         for (index, effect) in prop.effects.iter().enumerate() {
             let play = &effect.play;
-            check_played(loading, play.vfx, &[SiteKind::Object], id.path(&content));
+            check_played(loading, play.effect, &[SiteKind::Object], id.path(&content));
             check_play(
                 &content,
                 play,
@@ -93,10 +94,10 @@ pub fn site_on(world: &World, thing: Entity) -> VfxSite {
     }
 }
 
-/// Plays the vfx a fixture is on `site`, shown to everyone nearby.
-pub fn play_fixture<F: Fixture<Row = VfxDef>>(world: &mut World, fixture: F, site: VfxSite) {
-    let content = world.resource::<Content>().clone();
-    show(world, &VfxPlay::of(fixture.id(&content)), site);
+/// Plays one of the interface's effects on `site`, shown to everyone nearby.
+pub fn play_interface(world: &mut World, effect: InterfaceEffect, site: VfxSite) {
+    let play = effect.play(world.resource::<Content>());
+    show(world, &play, site);
 }
 
 pub fn show(world: &mut World, play: &VfxPlay, site: VfxSite) -> Option<Entity> {
@@ -148,12 +149,15 @@ pub fn spawn(
                 .map_or(Storey::GROUND, |dealer| storey(world, dealer))
         }),
     };
-    let params = play.params();
+    let params = play.set();
     let started = delivery
         .started
         .unwrap_or_else(|| world.resource::<WallClock>().now);
     if let VfxSite::Area(footprint) = &site
-        && let Some(inner) = play.vfx.get(world.resource::<Content>()).on_actors_inside
+        && let Some(inner) = play
+            .effect
+            .get(world.resource::<Content>())
+            .on_actors_inside
     {
         for (actor, stood) in reached(world, (footprint, on), delivery.struck.as_deref()) {
             let instance = VfxInstance {
@@ -170,7 +174,7 @@ pub fn spawn(
         dealer: delivery.dealer,
         heading,
         storey: on,
-        ..instance(world, play.vfx, site, params, started)
+        ..instance(world, play.effect, site, params, started)
     };
     Some(spawn_at(world, instance, at))
 }
@@ -249,13 +253,14 @@ pub fn follow(world: &mut World, instances: &mut QueryState<(Entity, &VfxInstanc
     }
 }
 
-/// Plays a vfx on whatever `on` names: each actor of a set, a point or an area; or on a path from
+/// Plays an effect on whatever is named: each actor of a set, a point or an area; or on a path from
 /// the subject through the actors named, each nearest to the last. The subject deals it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = SchemaMark::System.with("vfx"))]
 pub struct PlayVfx {
-    pub vfx: VfxId,
+    /// The effect that plays.
+    pub effect: VfxId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("default" = {"type": "subject"}))]
     pub on: Option<Expr>,
@@ -264,22 +269,16 @@ pub struct PlayVfx {
     pub site: VfxTarget,
     /// The part of each thing it plays on that it covers.
     #[schemars(extend("default" = VfxPart::default()))]
-    #[serde(
-        default,
-        skip_serializing_if = "crate::core::content::serial::is_default"
-    )]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub part: VfxPart,
-    /// Keyed by the vfx's declared parameters, each given or left to the layers' own values.
+    /// What of the effect is set here, of what it lets others set.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = SchemaMark::ParamsOf.with("vfx"))]
+    #[schemars(transform = SchemaMark::ParamsOf.with("effect"))]
     pub params: BTreeMap<String, VfxArg>,
-    /// Goes on once the vfx lands: when its last layer that travels its path arrives, or, with
+    /// Goes on once the effect lands: when its last layer that travels its path arrives, or, with
     /// none travelling, when it ends. A shot lands before the blow it deals.
     #[schemars(extend("default" = false))]
-    #[serde(
-        default,
-        skip_serializing_if = "crate::core::content::serial::is_false"
-    )]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
     pub wait: bool,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
@@ -290,19 +289,23 @@ pub struct PlayVfx {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum VfxArg {
-    Color(Rgba),
+    Color(
+        #[serde(with = "serial::color")]
+        #[schemars(schema_with = "serial::color::schema")]
+        Rgba,
+    ),
     Expr(Expr),
 }
 
 #[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VfxTarget {
-    /// On each actor `on` names, or on the area or point it names.
+    /// On each actor named, or on the area or point named.
     #[default]
     Place,
-    /// Along a path from the subject: through every actor `on` names, nearest first, or to the
-    /// point it names, or the middle of the area. With `from`, the path starts there instead: at
-    /// an actor, or at a point of the ground, so a path may run between two points.
+    /// Along a path from the subject: through every actor named, nearest first, or to the point
+    /// named, or the middle of the area. The path may start elsewhere instead: at an actor, or at
+    /// a point of the ground, so that it runs between two points.
     Path {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Expr>,
@@ -363,7 +366,7 @@ impl EffectDef for PlayVfx {
             }
             None => cx.actor(None)?,
         };
-        let def = self.vfx.get(cx.content);
+        let def = self.effect.get(cx.content);
         let mut fillers: Vec<(String, ParamFiller)> = Vec::new();
         for (name, arg) in &self.params {
             let filler = match (def.declares(name), arg) {
@@ -383,7 +386,7 @@ impl EffectDef for PlayVfx {
                 (None, _) => {
                     return Err(ScriptFault::new(
                         "unknown parameter",
-                        format!("{} declares no {name}", def.name),
+                        format!("{} takes no {name}", self.effect.path(cx.content)),
                     ));
                 }
             };
@@ -403,7 +406,7 @@ impl EffectDef for PlayVfx {
                 Some(Some(eval))
             }
         };
-        let (vfx, part, wait) = (self.vfx, self.part.clone(), self.wait);
+        let (effect, part, wait) = (self.effect, self.part.clone(), self.wait);
         let lands = def.lands();
         let cast = cx
             .owner_row()
@@ -411,9 +414,9 @@ impl EffectDef for PlayVfx {
             .map(|row| row.id::<SkillDef>());
         Ok(Box::new(move |world, flow, cx| {
             let play = VfxPlay {
-                vfx,
+                effect,
                 part: part.clone(),
-                fill: fillers
+                params: fillers
                     .iter()
                     .map(|(name, filler)| (name.clone(), filler.fill(world, cx)))
                     .collect(),
@@ -582,7 +585,7 @@ fn instance(
         dealer: None,
         heading: None,
         started,
-        until: Some(started.after(vfx.get(world.resource::<Content>()).lasts())),
+        until: Some(started.after(vfx.get(world.resource::<Content>()).ends())),
         storey: Storey::GROUND,
     }
 }

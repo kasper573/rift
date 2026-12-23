@@ -61,7 +61,7 @@ fn check_crate(package: &Package, out: &mut Vec<String>) {
         if !rel.starts_with("core/content/") {
             for (line, call) in visited(&file, KeyLookups::default()).hits {
                 out.push(format!(
-                    "[{name}] src/{rel}:{line}: `{call}` — code names content: use a fixture, or a setting in game.settings.json"
+                    "[{name}] src/{rel}:{line}: `{call}` — code names content: use a setting in game.settings.json"
                 ));
             }
         }

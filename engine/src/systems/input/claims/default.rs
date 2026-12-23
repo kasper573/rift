@@ -13,7 +13,7 @@ impl Claimant for DefaultClaimant {
 
     fn drive(&self, _world: &mut World, _claim: Option<ClickClaim>, _start: bool) {}
 
-    fn cursor(&self, world: &mut World, _claim: ClickClaim) -> Option<Cursor> {
-        Some(Cursor::fixed(world, CursorShape::Default))
+    fn cursor(&self, _: &mut World, _claim: ClickClaim) -> Option<Cursor> {
+        Some(Cursor::fixed(CursorShape::Default))
     }
 }

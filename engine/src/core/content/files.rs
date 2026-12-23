@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::{PoisonError, RwLock};
 
 use crate::core::content::AssetKind;
 
@@ -24,18 +26,6 @@ pub fn default_file(table: &str) -> String {
     format!("{STARTER_DIR}/default.{table}.json")
 }
 
-/// The folder fixtures declared under `folder` sit in: `fixtures/<folder>`, or `fixtures/` itself.
-pub fn fixture_dir(folder: Option<&str>) -> String {
-    match folder {
-        Some(folder) => format!("{FIXTURES_DIR}/{folder}"),
-        None => FIXTURES_DIR.to_owned(),
-    }
-}
-
-/// Where the engine looks for the settings and for every fixture, each under the folder of the
-/// system that declares it.
-pub const FIXTURES_DIR: &str = "fixtures";
-
 /// A bundle's own fields, beside the parts it keeps.
 pub const CONFIG_FILE: &str = "config.json";
 
@@ -52,6 +42,66 @@ pub enum FileShape {
     Json,
     Bundle,
     Row,
+    /// One media file `<name>.<type>.<ext>`, and beside it `<name>.<type>.json` where it states
+    /// anything. Its path is `<name>.<type>`, whichever its extension.
+    Media(AssetKind),
+    /// One file of code `<name>.<type>.<ext>`, with one of these extensions, whose fields are the
+    /// JSON of the comment that opens it. Its path is `<name>.<type>`.
+    Source(&'static [&'static str]),
+}
+
+impl FileShape {
+    /// The extensions of the file a thing of the shape is, where its path leaves one out.
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            FileShape::Media(kind) => kind.extensions(),
+            FileShape::Source(extensions) => extensions,
+            FileShape::Json | FileShape::Bundle | FileShape::Row => &[],
+        }
+    }
+
+    /// Whether the path of a thing of the shape leaves out the extension of its files.
+    pub fn leaves_extension_out(self) -> bool {
+        matches!(self, FileShape::Media(_) | FileShape::Source(_))
+    }
+}
+
+/// How every type a registry holds is kept, by its table: a path alone tells its table, and what
+/// file holds its fields follows from how the table is kept.
+static SHAPES: RwLock<BTreeMap<&'static str, FileShape>> = RwLock::new(BTreeMap::new());
+
+pub(super) fn keeps(table: &'static str, shape: FileShape) {
+    let mut shapes = SHAPES.write().unwrap_or_else(PoisonError::into_inner);
+    shapes.insert(table, shape);
+}
+
+/// How the type of the thing at `path` is kept, where a registry holds it.
+pub fn shape_of(path: &str) -> Option<FileShape> {
+    table_of(path).and_then(kept_as)
+}
+
+fn kept_as(table: &str) -> Option<FileShape> {
+    let shapes = SHAPES.read().unwrap_or_else(PoisonError::into_inner);
+    shapes.get(table).copied()
+}
+
+/// The part of a thing that holds its media file's or its code's fields, or the file itself, named
+/// by its extension.
+fn extension_part(ext: &str) -> String {
+    format!(".{ext}")
+}
+
+/// The part of a media file that holds what it states.
+pub const DATA_PART: &str = ".json";
+
+/// The file `part` of the thing at `path` is: inside its folder, or beside its other files where
+/// the part is only an extension.
+pub fn part_file(path: &str, part: &str) -> String {
+    if part.starts_with('.') {
+        format!("{path}{part}")
+    } else {
+        format!("{path}/{part}")
+    }
 }
 
 /// What a file is, told from its name and where it sits alone.
@@ -118,15 +168,25 @@ impl Listing {
         self.content.get(table).cloned().unwrap_or_default()
     }
 
-    /// The bundle the listing holds that `file` is a part of, when it is one.
+    /// The thing the listing holds that `file` is a part of, when it is one.
     pub fn bundle_holding(&self, file: &str) -> Option<&str> {
+        let beside = file.rsplit_once('.').map(|(path, _)| path);
         file.match_indices('/')
             .map(|(end, _)| &file[..end])
-            .find_map(|folder| {
+            .chain(beside)
+            .find_map(|path| {
                 self.parts
-                    .get_key_value(folder)
+                    .get_key_value(path)
                     .map(|(path, _)| path.as_str())
             })
+    }
+
+    /// Every file the content file at `path` is kept in.
+    pub fn files_of(&self, path: &str) -> Vec<String> {
+        match self.parts.get(path) {
+            Some(parts) => parts.iter().map(|part| part_file(path, part)).collect(),
+            None => vec![path.to_owned()],
+        }
     }
 }
 
@@ -170,6 +230,19 @@ pub fn classify(
     if let Some(table) = default_of(path, types) {
         return Ok(Some(GameFile::Default(table)));
     }
+    if let Some((ty, ext)) = rest.and_then(|rest| extension_left_out(rest, types)) {
+        let known = ty.shape.extensions();
+        let data = matches!(ty.shape, FileShape::Media(_)) && ext == "json";
+        if !data && !known.contains(&ext) {
+            let known: Vec<String> = known.iter().map(|ext| ext.to_uppercase()).collect();
+            return Err(ContentProblem::new(
+                "another container",
+                name,
+                format!("a {} is a {}", ty.table, known.join(" or a ")),
+            ));
+        }
+        return content_named(stem, name, ty, ty.shape);
+    }
     // Nothing names a note or fetches it by URL, so its name is free, as README.md is.
     if rest == Some(NOTE_EXTENSION) {
         return Ok(Some(GameFile::Note));
@@ -187,6 +260,7 @@ pub fn classify(
                 format!("file {name}"),
                 format!("a row of {table} in {RULES_FILE}"),
             )),
+            Some(ty) if ty.shape.leaves_extension_out() => content_named(stem, name, ty, ty.shape),
             Some(ty) => Err(ContentProblem::new(
                 "bundle kept as one file",
                 format!("file {name}"),
@@ -305,20 +379,84 @@ pub fn parent_of(path: &str) -> &str {
     path.rsplit_once('/').map_or("", |(parent, _)| parent)
 }
 
-/// The file a content file's own fields are read from: the file itself, or a bundle's config.
+/// The file a content file's own fields are read from: the file itself, a bundle's config, what
+/// states anything beside a media file, or the code whose opening comment holds them.
 pub fn fields_file(path: &str) -> String {
     if path.ends_with(".json") {
-        path.to_owned()
-    } else {
-        format!("{path}/{CONFIG_FILE}")
+        return path.to_owned();
     }
+    match shape_of(path) {
+        Some(FileShape::Media(_)) => part_file(path, DATA_PART),
+        Some(FileShape::Source([ext, ..])) => part_file(path, &extension_part(ext)),
+        _ => format!("{path}/{CONFIG_FILE}"),
+    }
+}
+
+/// The path of the thing `file` is the media, the data or the code of, where the paths of its type
+/// leave the extension out.
+pub fn without_extension(file: &str) -> Option<&str> {
+    let (path, ext) = file.rsplit_once('.')?;
+    let shape = shape_of(path)
+        .filter(|_| table_of(path).is_none_or(|table| default_file(table) != file))?;
+    let known =
+        shape.extensions().contains(&ext) || matches!(shape, FileShape::Media(_)) && ext == "json";
+    known.then_some(path)
+}
+
+/// Whether `file` holds what a media file states, which one that states nothing goes without.
+pub fn may_be_left_out(file: &str) -> bool {
+    file.strip_suffix(DATA_PART)
+        .and_then(shape_of)
+        .is_some_and(|shape| matches!(shape, FileShape::Media(_)))
+}
+
+/// The fields `text`, what `file` holds, states as JSON, each where it is in the file: all of it, or
+/// of code the comment that opens it, everything else blanked out.
+pub fn fields_text<'t>(file: &str, text: &'t str) -> Cow<'t, str> {
+    if file.ends_with(".json") {
+        return Cow::Borrowed(text);
+    }
+    match opening_comment(text) {
+        Some((comment, _)) => Cow::Owned(format!("  {comment}")),
+        None => Cow::Borrowed("{}"),
+    }
+}
+
+/// What the comment that opens `code` says, and the code after it.
+pub fn opening_comment(code: &str) -> Option<(&str, &str)> {
+    code.strip_prefix("/*")?.split_once("*/")
+}
+
+/// `file` as it holds `fields`, a thing's own fields as JSON, where it holds `text` now: nothing
+/// where it goes without stating anything.
+pub fn with_fields(file: &str, text: &str, fields: &[u8]) -> Option<Vec<u8>> {
+    let states = |fields: &[u8]| {
+        let read = serde_json::from_slice::<serde_json::Map<String, serde_json::Value>>(fields);
+        read.map_or(true, |fields| !fields.is_empty())
+    };
+    if file.ends_with(".json") {
+        return (states(fields) || !may_be_left_out(file)).then(|| fields.to_vec());
+    }
+    let (apart, code) = match opening_comment(text) {
+        Some((_, code)) => ("", code),
+        None => ("\n", text),
+    };
+    if !states(fields) {
+        return Some(code.strip_prefix('\n').unwrap_or(code).as_bytes().to_vec());
+    }
+    // Only a string of the fields can hold what would end the comment, and JSON writes it another
+    // way too.
+    let fields = String::from_utf8_lossy(fields).replace("*/", "*\\/");
+    Some(format!("/*{}*/{apart}{code}", fields.trim_end()).into_bytes())
 }
 
 /// The path of the content file of `table` named `name` in `folder`.
 pub fn content_path(folder: &str, name: &str, table: &str, shape: FileShape) -> String {
     let file = match shape {
         FileShape::Json => format!("{name}.{table}.json"),
-        FileShape::Bundle => format!("{name}.{table}"),
+        FileShape::Bundle | FileShape::Media(_) | FileShape::Source(_) => {
+            format!("{name}.{table}")
+        }
         FileShape::Row => return name.to_owned(),
     };
     match folder {
@@ -334,14 +472,15 @@ pub fn table_of(path: &str) -> Option<&str> {
     Some(rest.strip_suffix(".json").unwrap_or(rest))
 }
 
-/// The bundle `file` sits in, and its path inside the bundle, when it is a part of one: the first
-/// folder on its path named as a bundle of a type among `bundles`, the bundle types' tables.
+/// The thing `file` is a part of, and what part of it, when it is one: the first folder on its
+/// path named as a bundle of a type among `bundles`, the bundle types' tables, or the thing whose
+/// path leaves out the file's extension.
 pub fn bundle_of<'f>(file: &'f str, bundles: &[&str]) -> Option<(&'f str, &'f str)> {
     let mut at = 0;
     for segment in file.split('/') {
         let end = at + segment.len();
         if end == file.len() {
-            return None;
+            return without_extension(file).map(|path| file.split_at(path.len()));
         }
         if segment
             .split_once('.')
@@ -388,6 +527,7 @@ fn walk(
 ) {
     let entries = entries(folder, dir);
     clashes(dir, &entries, errors);
+    let mut beside: BTreeMap<String, (&'static str, Vec<String>)> = BTreeMap::new();
     for entry in entries {
         let path = join(dir, &entry.name);
         match classify(&path, entry.dir, types) {
@@ -401,6 +541,14 @@ fn walk(
             Ok(Some(GameFile::Note)) => listing.notes.push(path),
             Ok(Some(GameFile::Other)) => listing.other.push(path),
             Ok(Some(GameFile::Media(_))) => listing.media.push(path),
+            Ok(Some(GameFile::Content { table, shape })) if shape.leaves_extension_out() => {
+                if let Some((thing, ext)) = path.rsplit_once('.') {
+                    let (_, parts) = beside
+                        .entry(thing.to_owned())
+                        .or_insert((table, Vec::new()));
+                    parts.push(extension_part(ext));
+                }
+            }
             Ok(Some(GameFile::Content { table, shape })) => {
                 if shape == FileShape::Bundle {
                     let declared = types
@@ -419,6 +567,48 @@ fn walk(
             }),
         }
     }
+    for (path, (table, parts)) in beside {
+        errors.extend(several_files(&path, &parts));
+        listing.content.entry(table).or_default().push(path.clone());
+        listing.parts.insert(path, parts);
+    }
+}
+
+/// What is wrong with the thing at `path` having `parts`, where it is more than one file.
+fn several_files(path: &str, parts: &[String]) -> Option<LoadError> {
+    let files: Vec<String> = parts
+        .iter()
+        .filter(|part| *part != DATA_PART)
+        .map(|part| {
+            let file = part_file(path, part);
+            file.rsplit('/').next().unwrap_or(&file).to_owned()
+        })
+        .collect();
+    (files.len() > 1).then(|| LoadError {
+        file: path.to_owned(),
+        at: ErrorPlace::WholeFile,
+        problem: ContentProblem::new(
+            SEVERAL_FILES,
+            format!("two files for {}: {}", name_of(path), files.join(" and ")),
+            "one of them",
+        ),
+    })
+}
+
+/// The rule a thing breaks that is one file, when there are several.
+const SEVERAL_FILES: &str = "two files for one";
+
+/// The type among `types` that `rest`, a file's name after its first dot, says its file is of where
+/// paths of the type leave the extension out, and the extension.
+fn extension_left_out<'t, 'r>(
+    rest: &'r str,
+    types: &'t [FileType],
+) -> Option<(&'t FileType, &'r str)> {
+    let (table, ext) = rest.split_once('.')?;
+    let ty = types
+        .iter()
+        .find(|ty| ty.table == table && ty.shape.leaves_extension_out())?;
+    (!ext.contains('.')).then_some((ty, ext))
 }
 
 /// `listing`, and the `errors` listing a folder found, as listing `folder` again finds them when
@@ -448,10 +638,34 @@ pub fn relist_bundles(
             })
             .and_then(|(table, _)| types.iter().find(|ty| ty.table == *table))
             .map_or(&[][..], |ty| ty.parts);
-        let parts = bundle_parts(folder, bundle, declared, &mut errors);
+        let parts = match types.iter().find(|ty| Some(ty.table) == table_of(bundle)) {
+            Some(ty) if ty.shape.leaves_extension_out() => {
+                let parts = files_beside(folder, bundle, ty.shape);
+                errors.extend(several_files(bundle, &parts));
+                parts
+            }
+            _ => bundle_parts(folder, bundle, declared, &mut errors),
+        };
         listing.parts.insert(bundle.to_owned(), parts);
     }
     (listing, errors)
+}
+
+/// The files `folder` holds of the thing at `path`, by their extensions.
+pub(super) fn files_beside(
+    folder: &dyn ContentFolder,
+    path: &str,
+    shape: FileShape,
+) -> Vec<String> {
+    let mut parts: Vec<String> = shape
+        .extensions()
+        .iter()
+        .chain(matches!(shape, FileShape::Media(_)).then_some(&"json"))
+        .map(|ext| extension_part(ext))
+        .filter(|part| folder.version(&part_file(path, part)).is_some())
+        .collect();
+    parts.sort_unstable();
+    parts
 }
 
 /// Whether listing the parts of `bundle` reported `error`.
@@ -460,7 +674,7 @@ fn of_bundle(error: &LoadError, bundle: &str) -> bool {
         .file
         .strip_prefix(bundle)
         .is_some_and(|rest| rest.starts_with('/'))
-        || (error.file == bundle && error.problem.rule == MISSING_FILE)
+        || (error.file == bundle && [MISSING_FILE, SEVERAL_FILES].contains(&error.problem.rule))
 }
 
 /// Every file of the bundle at `path`, from inside it, reporting a missing config and every file

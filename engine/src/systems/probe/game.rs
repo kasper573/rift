@@ -10,7 +10,7 @@ use serde_json::Value;
 
 use crate::core::content::ContentId;
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{Content, ContentScope, Fixture, with_content};
+use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::geometry::Shape;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm, StoreyPos};
@@ -623,8 +623,8 @@ fn game(content: &Content) -> ProbeGame {
         interface_icons: <InterfaceIcon as strum::VariantArray>::VARIANTS
             .iter()
             .map(|&icon| ProbeInterfaceIcon {
-                name: icon.name().to_owned(),
-                image: icon.get(content).image.path(),
+                name: <&str>::from(icon).to_owned(),
+                image: icon.picture(content).path(),
             })
             .collect(),
     }

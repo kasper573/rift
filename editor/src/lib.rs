@@ -7,6 +7,7 @@ mod condition;
 pub mod day;
 pub mod deletion;
 pub mod doc;
+pub mod drops;
 pub mod findings;
 pub mod forms;
 pub mod icons;

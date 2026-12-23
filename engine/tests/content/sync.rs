@@ -53,7 +53,7 @@ fn a_first_visit_fetches_everything_content_names_keeping_only_it_and_a_later_vi
     let fetched: HashSet<&str> = synced.files.iter().map(|file| file.path.as_str()).collect();
     assert!(fetched.contains(slash_clip().as_str()), "{fetched:?}");
     assert!(
-        fetched.contains("starter/default.sfx.json"),
+        fetched.contains("starter/default.sound.json"),
         "what the game's files start from comes with them: {fetched:?}"
     );
     assert!(
@@ -167,7 +167,7 @@ fn a_store_lacking_files_or_holding_rotten_ones_is_made_whole_by_fetching_exactl
 #[test]
 fn a_file_gone_from_the_server_restarts_from_the_manifest() {
     let v1 = served(sounding());
-    let v2 = served(sounding().part("sfx", "slash", "clip.wav", longer_slash()));
+    let v2 = served(sounding().clip("slash", longer_slash()));
     let changed = v1.manifest.index.hash.clone();
     let server = FakeServer::new(v1);
     *server.deploy_on_404.lock().unwrap() = Some((changed, v2));
@@ -190,8 +190,7 @@ fn a_deploy_fetches_only_what_changed_and_drops_what_it_replaced() {
     let store = TestStore::default();
     run(&server, &store).expect("the first visit syncs");
     let before: HashSet<String> = store.hashes().into_iter().collect();
-    *server.served.lock().unwrap() =
-        served(many().part("sfx", "clip_300", "clip.wav", longer_slash()));
+    *server.served.lock().unwrap() = served(many().clip("clip_300", longer_slash()));
     server.forget_requests();
     run(&server, &store).expect("the deploy syncs");
     let requested: HashSet<String> = server.requested_hashes().into_iter().collect();
@@ -211,7 +210,7 @@ fn a_deploy_fetches_only_what_changed_and_drops_what_it_replaced() {
 
     let after = sounding()
         .edit("class", "hero", |row| row["name"] = "Wanderer".into())
-        .part("sfx", "slash", "clip.wav", longer_slash());
+        .clip("slash", longer_slash());
     let server = FakeServer::new(served(sounding()));
     let store = TestStore::default();
     let v1 = run(&server, &store).expect("the first visit syncs");
@@ -398,7 +397,7 @@ fn whoever_holds_a_game_folder_knows_whether_a_server_runs_that_game() {
         "a row that differs is another game"
     );
     assert!(
-        !holds(sounding().part("sfx", "slash", "clip.wav", longer_slash())),
+        !holds(sounding().clip("slash", longer_slash())),
         "media that differs is another game"
     );
 }
@@ -519,7 +518,7 @@ fn sounding() -> Game {
 }
 
 fn slash_clip() -> String {
-    format!("{}/clip.wav", testkit::path("sfx", "slash"))
+    format!("{}.wav", testkit::path("sound", "slash"))
 }
 
 fn longer_slash() -> Vec<u8> {

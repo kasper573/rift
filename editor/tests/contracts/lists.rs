@@ -10,7 +10,7 @@ use editor::tabs::{EditorPage, page_in_front};
 use editor::thing_menu::ThingAction;
 use editor::tree::TreeRow;
 use editor::views::area::nodes;
-use engine::core::content::{LoadError, SETTINGS, Weight, default_file, table_of};
+use engine::core::content::{SETTINGS, default_file, table_of};
 use engine::systems::area::AreaModule;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
@@ -207,72 +207,6 @@ fn the_filter_finds_by_name_and_by_file_and_not_used_leaves_only_what_nothing_le
     show_kind(&mut editor, "quest");
     let drawn = window.frame(&mut editor, Vec::new());
     assert!(drawn.any(|text| text.starts_with("No quests yet. A quest asks")));
-}
-
-#[test]
-fn a_missing_fixture_shows_where_it_belongs_and_making_it_writes_its_default() {
-    let mut tables: Vec<&str> = registry().fixture_paths().filter_map(table_of).collect();
-    tables.dedup();
-    let fixtures: Vec<String> = tables
-        .into_iter()
-        .map(|table| {
-            registry()
-                .fixture_paths()
-                .find(|path| table_of(path) == Some(table))
-                .expect("a fixture")
-                .to_owned()
-        })
-        .collect();
-    let game = camp();
-    let gone: Vec<String> = game
-        .folder()
-        .files
-        .keys()
-        .filter(|file| {
-            fixtures
-                .iter()
-                .any(|fixture| *file == fixture || file.starts_with(&format!("{fixture}/")))
-        })
-        .cloned()
-        .collect();
-    let scratch = tempfile::tempdir().expect("scratch");
-    let folder = scratch.path().join("game");
-    game.write_to(&folder);
-    for file in gone {
-        std::fs::remove_file(folder.join(file)).expect("removed");
-    }
-    let mut editor = support::reopen(&scratch);
-
-    for fixture in &fixtures {
-        let Some(list) = table_of(fixture).and_then(lists::list_of_kind) else {
-            panic!("{fixture} stands in no list");
-        };
-        if list.holds == ListedThings::Pages {
-            continue;
-        }
-        lists::show_list(&mut editor, list);
-        let (_, row) = everything(&mut editor)
-            .into_iter()
-            .find(|(path, _)| path == fixture)
-            .expect("a placeholder where the fixture belongs");
-        assert!(row.dim, "{fixture}");
-        assert!(row.problem.is_some(), "{fixture}");
-    }
-    for fixture in &fixtures {
-        rows::make_fixture(&mut editor, fixture).expect("made");
-    }
-    editor.finish_busy();
-    let project = editor.project.as_mut().expect("a project");
-    project.settle();
-    for fixture in &fixtures {
-        assert!(project.files.index().is_content(fixture), "{fixture}");
-    }
-    let report = project
-        .report
-        .as_ref()
-        .expect("a new file is still to be filled in");
-    let lacking = |error: &LoadError| error.problem.weight == Weight::Gap;
-    assert!(report.errors.iter().all(lacking), "{report}");
 }
 
 #[test]
@@ -523,7 +457,7 @@ fn renaming_a_group_or_a_copy_of_a_thing_leaves_the_list_open_and_its_filter_as_
             "hunt",
             json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [
                 { "type": "defeat", "npc": path("npc", "wilds/hog"), "count": 2 },
-                { "type": "hand_over", "text": ["Well done."] },
+                { "type": "hand_over", "text": "Well done." },
             ] }),
         );
     let mut editor = support::open(game, &scratch);

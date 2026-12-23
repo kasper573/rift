@@ -2,26 +2,18 @@ use std::time::Duration;
 
 use bevy::ecs::system::SystemParam;
 use bevy::prelude::*;
-use bevy_replication::AppReplicationExt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{HushVoice, PlayClip, SfxPlace, SfxTune};
-use crate::core::content::{AssetKind, AudioRef};
-use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, ContentProblem, ContentRegistry, ErrorPlace,
-    FileShape, FileWriter, MISSING_FILE, PartSpec, Parts, RowCheck,
-};
+use crate::core::content::{ClipFolder, RowCheck, SchemaMark, laid_as_group};
 use crate::core::math::Rng;
 use crate::core::text::{
     StyledLine, TextPiece, TextVoice, Typewriter, TypewriterReveal, TypingPace,
     advance_typewriters, reveal_times,
 };
 use crate::core::units::{Hertz, PlaybackRate, Seconds};
-
-pub type BabbleId = ContentId<BabbleDef>;
-pub type BabbleBankId = ContentId<BabbleBankDef>;
 
 pub const LETTERS: &str = "abcdefghijklmnopqrstuvwxyz";
 const VOWELS: [char; 5] = ['a', 'e', 'i', 'o', 'u'];
@@ -60,7 +52,7 @@ pub struct SpeechGaps {
     pub sentence: Seconds,
 }
 
-/// How a way of speaking moves a voice: its pitch by `lift`, its loudness `loudness` times.
+/// How a way of speaking moves a voice: how much higher, and how much louder.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
@@ -71,107 +63,75 @@ pub struct VoiceShift {
     pub loudness: f32,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct BabbleDef {
-    /// The letters the voice speaks with.
-    pub babble_bank: BabbleBankId,
-    /// How high the voice is: 1 is as its letters were recorded.
+/// How somebody speaks: a line is spoken letter by letter, one clip for each. It has a voice
+/// once it has letters.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = laid_as_group)]
+pub struct Voice {
+    /// The folder with a clip for each letter: a.wav to z.wav, or .flac.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub letters: ClipFolder,
+    /// How high the voice is: 1 is as its letters were recorded, and higher is a smaller voice.
     pub pitch: PlaybackRate,
     /// How far its letters wander up and down round that pitch.
     pub range: Semitones,
     /// How many letters it speaks in a second.
     pub pace: Hertz,
-}
-
-impl ContentFile for BabbleDef {
-    const TABLE: &'static str = "babble";
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct BabbleBankDef {
-    /// The clip of each letter, by its place in [`LETTERS`]; none where the bundle lacks it.
-    #[serde(skip)]
-    pub letters: Vec<Option<AudioRef>>,
     /// How loud its letters play: 1 is as they were recorded.
     pub volume: f32,
 }
 
-impl BabbleBankDef {
-    /// The clip `letter` is voiced with, where the bank has one.
-    pub fn letter(&self, letter: char) -> Option<AudioRef> {
-        self.letters.get(LETTERS.find(letter)?)?.clone()
-    }
-}
-
-pub const BABBLE_LETTERS: PartSpec = PartSpec::Keyed {
-    folder: "letters",
-    exts: AssetKind::Audio.extensions(),
-};
-
-impl ContentFile for BabbleBankDef {
-    const TABLE: &'static str = "babble_bank";
-    const SHAPE: FileShape = FileShape::Bundle;
-
-    fn check(&self, cx: &mut RowCheck) {
-        cx.range("/volume", self.volume, 0.0, 4.0, "a volume");
-    }
-}
-
-impl Bundle for BabbleBankDef {
-    const PARTS: &'static [PartSpec] = &[BABBLE_LETTERS];
-
-    fn read_parts(&mut self, parts: &mut Parts) {
-        let keyed = parts.keyed(BABBLE_LETTERS);
-        self.letters = LETTERS
-            .chars()
-            .map(|letter| {
-                keyed
-                    .iter()
-                    .find(|(key, _)| key.chars().eq([letter]))
-                    .map(|(_, part)| AudioRef::new(parts.path(part)))
-            })
-            .collect();
-        for (key, part) in keyed {
-            let letter = key.len() == 1 && LETTERS.contains(key);
-            if !letter {
-                parts.error(
-                    part,
-                    ErrorPlace::WholeFile,
-                    ContentProblem::new("babble letter", key, "a clip named by one letter, a to z"),
+impl Voice {
+    /// Refuses, under `pointer`, a loudness no voice has, and letters that aren't one clip for each.
+    pub fn check(&self, pointer: &str, check: &mut RowCheck) {
+        check.range(
+            format!("{pointer}/volume"),
+            self.volume,
+            0.0,
+            4.0,
+            "a volume",
+        );
+        let letters = &self.letters;
+        let at = format!("{pointer}/letters");
+        let mut spoken: Vec<&str> = Vec::new();
+        for (name, clip) in letters.clips() {
+            if name.len() != 1 || !LETTERS.contains(name) {
+                check.error(
+                    &at,
+                    "babble letter",
+                    clip.as_str(),
+                    "only clips named by one letter, a to z",
                 );
+            } else if spoken.contains(&name) {
+                check.error(
+                    &at,
+                    "two files for one",
+                    format!("two clips for {name} in {}", letters.path()),
+                    "one of them",
+                );
+            } else {
+                spoken.push(name);
             }
         }
-        let missing: Vec<char> = LETTERS
+        let missing: Vec<String> = LETTERS
             .chars()
-            .zip(&self.letters)
-            .filter(|(_, clip)| clip.is_none())
-            .map(|(letter, _)| letter)
+            .map(String::from)
+            .filter(|letter| !spoken.contains(&letter.as_str()))
             .collect();
-        if !missing.is_empty() {
-            let missing: String = missing.into_iter().collect();
-            parts.error(
-                "",
-                ErrorPlace::WholeFile,
-                ContentProblem::new(
-                    MISSING_FILE,
-                    format!("no clip for {missing}"),
-                    format!(
-                        "a clip for every letter, a to z, {}",
-                        BABBLE_LETTERS.describe()
-                    ),
-                )
-                .gap(),
+        // A folder that isn't there is told where it is named.
+        if let ([_, ..], [before @ .., last]) = (spoken.as_slice(), missing.as_slice()) {
+            let lacking = match before {
+                [] => last.clone(),
+                before => format!("{} and {last}", before.join(", ")),
+            };
+            check.gap(
+                &at,
+                format!("no clip for {lacking}"),
+                "a clip for every letter, a to z",
             );
         }
     }
-
-    fn write_parts(&self, _: &str, _: &mut FileWriter) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-pub fn content(registry: &mut ContentRegistry) {
-    registry.file::<BabbleDef>().bundle::<BabbleBankDef>();
 }
 
 #[derive(
@@ -179,12 +139,10 @@ pub fn content(registry: &mut ContentRegistry) {
 )]
 pub struct Semitones(pub f32);
 
-#[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
-pub struct Babbler(pub BabbleId);
-
-#[derive(Component, Clone, Copy, Debug)]
+/// A line somebody speaks aloud as it types out.
+#[derive(Component, Clone, Debug)]
 pub struct Babbling {
-    pub babble: BabbleId,
+    pub voice: Voice,
     pub place: SfxPlace,
     pub rank: BabbleRank,
 }
@@ -196,10 +154,6 @@ pub enum BabbleRank {
     Foremost,
 }
 
-pub fn register(app: &mut App) {
-    app.replicate_once::<Babbler>();
-}
-
 pub struct BabblePlugin;
 
 impl Plugin for BabblePlugin {
@@ -207,7 +161,6 @@ impl Plugin for BabblePlugin {
         app.add_systems(
             Update,
             babble
-                .run_if(resource_exists::<Content>)
                 .run_if(resource_exists::<TypingPace>)
                 .run_if(resource_exists::<Speech>)
                 .after(advance_typewriters),
@@ -233,19 +186,18 @@ struct Delivery<'w> {
 }
 
 #[derive(SystemParam)]
-struct Voice<'w> {
+struct VoiceQueue<'w> {
     sounds: MessageWriter<'w, PlayClip>,
     hushes: MessageWriter<'w, HushVoice>,
 }
 
 fn babble(
-    content: Res<Content>,
     mut revealed: MessageReader<TypewriterReveal>,
     typing: Query<(Entity, &Babbling, &Typewriter, &StyledLine)>,
     delivery: Delivery,
     time: Res<Time>,
     mut mouth: Local<Mouth>,
-    mut voice: Voice,
+    mut queue: VoiceQueue,
 ) {
     let heard = typing
         .iter()
@@ -255,7 +207,7 @@ fn babble(
         && heard.is_none_or(|(entity, ..)| entity != speaker)
     {
         if time.elapsed() < mouth.ends_at {
-            voice.hushes.write(HushVoice);
+            queue.hushes.write(HushVoice);
         }
         mouth.speaker = None;
     }
@@ -272,8 +224,7 @@ fn babble(
         .map(|reveal| reveal.index)
         .min()
         .and_then(|index| moments.get(index).copied());
-    let babble = babbling.babble.get(&content);
-    let babble_bank = babble.babble_bank.get(&content);
+    let voice = &babbling.voice;
     let now = time.elapsed();
     let mut ends_at = now;
     let mut busy_until = first_shown.unwrap_or(typewriter.elapsed());
@@ -288,18 +239,18 @@ fn babble(
             busy_until = moment + Duration::from_secs_f32(syllable.pause.0);
             continue;
         };
-        busy_until = moment + babble.pace.period();
-        let Some(clip) = babble_bank.letter(letter) else {
+        busy_until = moment + voice.pace.period();
+        let Some(clip) = voice.letters.clip(letter.encode_utf8(&mut [0; 4])) else {
             continue;
         };
         ends_at = now + moment.saturating_sub(typewriter.elapsed());
-        voice.sounds.write(PlayClip {
-            clip,
+        queue.sounds.write(PlayClip {
+            clip: clip.clone(),
             category: AudioCategory::Voice,
             place: babbling.place,
             tune: SfxTune {
-                pitch: babble.pitch_for(&syllable),
-                volume: babble_bank.volume * syllable.loudness,
+                pitch: voice.pitch_for(&syllable),
+                volume: voice.volume * syllable.loudness,
             },
             due: ends_at,
         });
@@ -310,7 +261,7 @@ fn babble(
     };
 }
 
-impl BabbleDef {
+impl Voice {
     fn pitch_for(&self, syllable: &Syllable) -> PlaybackRate {
         let step = Semitones(self.range.0 * syllable.step);
         PlaybackRate(self.pitch.0 * (step + syllable.intonation).ratio())

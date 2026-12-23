@@ -12,7 +12,7 @@ use ui::egui::Ui;
 use ui::{controls, sheet};
 
 use crate::core::audio::mix::{AudioCategory, AudioFader, AudioMix, AudioVolume};
-use crate::core::content::{Content, Fixture};
+use crate::core::content::Content;
 use crate::core::gui::{self, GuiImage};
 use crate::core::math::{Pos, Size};
 use crate::core::os::{Profile, StartParams};
@@ -187,7 +187,7 @@ impl MenuTab for SettingsMenuTab {
                 AttentionMark::News,
                 AttentionMark::Talking,
             ]
-            .map(|mark| gui::image(world, &mark.get(&content).icon))
+            .map(|mark| gui::image(world, mark.picture(&content)))
             .to_vec(),
         };
         let ([], pane) = sheet::columns(ui, ui.available_rect_before_wrap(), []);

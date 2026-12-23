@@ -445,7 +445,7 @@ fn plan_deletion(
                     places.add(file, left, 1);
                     lines.extend(line.map(|line| ((*file).to_owned(), line)));
                 }
-                edit.write_json((*file).to_owned(), &taken.value);
+                edit.write_fields(&project.files, file, &taken.value);
             }
         }
     }

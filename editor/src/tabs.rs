@@ -11,12 +11,11 @@ use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::class::ClassDef;
-use engine::systems::input::map::InputDef;
 use engine::systems::messages::Messages;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::registry;
 use serde::{Deserialize, Serialize};
-use ui::glyph::Mark;
+use ui::glyph::{Mark, phosphor};
 use ui::words;
 
 use crate::app::Editor;
@@ -69,6 +68,8 @@ pub enum EditorPage {
     Rules,
     /// What the game draws its interface with.
     Interface,
+    /// The keys and buttons each thing a player does goes by.
+    Controls,
     Asset {
         path: String,
     },
@@ -116,12 +117,12 @@ impl EditorPage {
             ),
             EditorPage::Rows { table, keys } => EditorPage::title_of_several(table, keys.len()),
             EditorPage::Script(owner) => owner.title(),
-            EditorPage::Spreadsheet { table } if table == InputDef::TABLE => "Controls".to_owned(),
             EditorPage::Spreadsheet { table } => lists::list_of_kind(table)
                 .map_or_else(|| table.clone(), |list| format!("{} table", list.title)),
             EditorPage::Game => "Settings".to_owned(),
             EditorPage::Rules => "Rules".to_owned(),
             EditorPage::Interface => "Interface".to_owned(),
+            EditorPage::Controls => "Controls".to_owned(),
             EditorPage::Asset { path } => file_name(path).to_owned(),
             EditorPage::Problems => "Problems".to_owned(),
             EditorPage::PlayLog => "Play log".to_owned(),
@@ -142,6 +143,7 @@ impl EditorPage {
         match self {
             EditorPage::Game | EditorPage::EditorSettings => Mark::Settings.into(),
             EditorPage::Interface => Mark::Grid.into(),
+            EditorPage::Controls => KindIcon::plain(phosphor::KEYBOARD),
             EditorPage::Problems => Mark::Warning.into(),
             EditorPage::PlayLog => Mark::List.into(),
             EditorPage::Help => Mark::Help.into(),
@@ -175,6 +177,7 @@ impl EditorPage {
             | EditorPage::Game
             | EditorPage::Rules
             | EditorPage::Interface
+            | EditorPage::Controls
             | EditorPage::Asset { .. }
             | EditorPage::Problems
             | EditorPage::PlayLog
@@ -268,9 +271,6 @@ impl EditorPage {
                 key: key.to_owned(),
             },
             ScriptDef::TABLE => EditorPage::Script(ScriptRow::new(key)),
-            InputDef::TABLE => EditorPage::Spreadsheet {
-                table: table.to_owned(),
-            },
             _ => EditorPage::Row {
                 table: table.to_owned(),
                 key: key.to_owned(),

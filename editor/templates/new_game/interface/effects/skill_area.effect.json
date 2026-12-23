@@ -1,0 +1,23 @@
+{
+  "lasts": 5.9,
+  "params": {
+    "hostile": false,
+    "melee": false
+  },
+  "layers": [
+    {
+      "type": "shader",
+      "shader": "vfx/shaders/aim.shader",
+      "on": {
+        "type": "ground",
+        "size": 1.25
+      },
+      "fit": "area",
+      "params": {
+        "hostile": "hostile",
+        "melee": "melee"
+      },
+      "blend": "alpha"
+    }
+  ]
+}

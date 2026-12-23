@@ -1215,8 +1215,8 @@ fn choice_card(ui: &mut Ui, cx: &mut FormCx, choice: &mut Choice, at: &ChoiceAt)
                     egui::FontId::new(13.5, theme::medium()),
                     "the choice",
                 );
-                if let Some(spans) = edit.spans {
-                    choice.label = ChoiceLabel::new(spans);
+                if let Some(text) = edit.text {
+                    choice.label = ChoiceLabel::new(text);
                     changed = FormChange::at(choice_path);
                 }
             });

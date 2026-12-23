@@ -2,8 +2,7 @@
 //! one, or else the icon of its kind.
 
 use engine::core::audio::playback::SfxDef;
-use engine::core::babble::{BabbleBankDef, BabbleDef};
-use engine::core::card::CardStyleDef;
+use engine::core::card::CardStyleRow;
 use engine::core::content::{AssetKind, ImageRef};
 use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, table_of};
 use engine::core::script::ScriptDef;
@@ -19,17 +18,13 @@ use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::spawnable::SpawnableDef;
 use engine::systems::area::terrain::TerrainDef;
 use engine::systems::area::{AreaDef, WeatherDef};
-use engine::systems::attention::AttentionDef;
 use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
-use engine::systems::chat::ChatChannelDef;
 use engine::systems::class::ClassDef;
 use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::command::TerminalCommandDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::emote::EmoteDef;
 use engine::systems::equipment::category::EquipmentCategoryDef;
-use engine::systems::input::map::InputDef;
-use engine::systems::interface::{CursorDef, InterfaceIconDef};
 use engine::systems::item::ItemDef;
 use engine::systems::item::rarity::ItemRarityDef;
 use engine::systems::item::sounds::ItemSoundsDef;
@@ -37,13 +32,11 @@ use engine::systems::liquid::LiquidDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::messages::Messages;
 use engine::systems::mount::MountDef;
-use engine::systems::notification::NotificationDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
 use engine::systems::resource::work::WorkDef;
-use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::{SkillDef, SkillTypeDef};
 use engine::systems::status::{StatusEffectDef, StatusTypeDef};
@@ -211,19 +204,11 @@ impl KindFamily {
             | MountDef::TABLE
             | VfxDef::TABLE
             | VfxShaderDef::TABLE => KindFamily::Abilities,
-            QuestDef::TABLE | MemoryDef::TABLE | NotificationDef::TABLE | ScriptDef::TABLE => {
-                KindFamily::Story
+            QuestDef::TABLE | MemoryDef::TABLE | ScriptDef::TABLE => KindFamily::Story,
+            SfxDef::TABLE => KindFamily::Sound,
+            CardStyleRow::TABLE | Messages::TABLE | TerminalCommandDef::TABLE => {
+                KindFamily::Interface
             }
-            SfxDef::TABLE | BabbleDef::TABLE | BabbleBankDef::TABLE => KindFamily::Sound,
-            InputDef::TABLE
-            | CursorDef::TABLE
-            | InterfaceIconDef::TABLE
-            | AttentionDef::TABLE
-            | CardStyleDef::TABLE
-            | GlyphDef::TABLE
-            | ChatChannelDef::TABLE
-            | Messages::TABLE
-            | TerminalCommandDef::TABLE => KindFamily::Interface,
             _ => return None,
         })
     }
@@ -260,7 +245,6 @@ pub fn of_table(table: &str) -> KindIcon {
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
         TestCharacterDef::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
-        GlyphDef::TABLE => KindIcon::plain(phosphor::CIRCLE_DASHED).unpictured(),
         ModelDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
         ModelPresetDef::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
         ModelPartDef::TABLE => KindIcon::plain(phosphor::PUZZLE_PIECE).unpictured(),
@@ -273,7 +257,7 @@ pub fn of_table(table: &str) -> KindIcon {
         ItemSoundsDef::TABLE => KindIcon::plain(phosphor::SPEAKER_LOW),
         EquipmentCategoryDef::TABLE => KindIcon::plain(phosphor::SWORD),
         ItemRarityDef::TABLE => KindIcon::plain(phosphor::SPARKLE).unpictured(),
-        CardStyleDef::TABLE => KindIcon::plain(phosphor::CARDS).unpictured(),
+        CardStyleRow::TABLE => KindIcon::plain(phosphor::CARDS).unpictured(),
         ResourceDef::TABLE => KindIcon::plain(phosphor::DIAMOND).unpictured(),
         SpawnableDef::TABLE => KindIcon::plain(phosphor::TENT),
         SkillDef::TABLE => KindIcon::plain(phosphor::LIGHTNING),
@@ -286,18 +270,10 @@ pub fn of_table(table: &str) -> KindIcon {
         ShopDef::TABLE => KindIcon::plain(phosphor::STOREFRONT),
         RecipeBookDef::TABLE => KindIcon::plain(phosphor::BOOK_OPEN_TEXT),
         MemoryDef::TABLE => KindIcon::plain(phosphor::BRAIN),
-        NotificationDef::TABLE => KindIcon::plain(phosphor::BELL_RINGING),
         ScriptDef::TABLE => KindIcon::plain(phosphor::TREE_STRUCTURE),
-        InputDef::TABLE => KindIcon::plain(phosphor::KEYBOARD),
-        CursorDef::TABLE => KindIcon::plain(phosphor::CURSOR),
-        InterfaceIconDef::TABLE => KindIcon::plain(phosphor::APP_WINDOW),
-        AttentionDef::TABLE => KindIcon::plain(phosphor::SEAL_WARNING),
-        ChatChannelDef::TABLE => KindIcon::plain(phosphor::CHAT_CIRCLE),
         Messages::TABLE => KindIcon::plain(phosphor::TRANSLATE),
         TerminalCommandDef::TABLE => KindIcon::plain(phosphor::TERMINAL_WINDOW),
         SfxDef::TABLE => KindIcon::plain(phosphor::SPEAKER_HIGH),
-        BabbleDef::TABLE => KindIcon::plain(phosphor::WAVEFORM),
-        BabbleBankDef::TABLE => KindIcon::plain(phosphor::CHATS),
         VfxDef::TABLE => KindIcon::plain(phosphor::SPARKLE),
         VfxShaderDef::TABLE => KindIcon::plain(phosphor::MAGIC_WAND),
         _ => FILE,
@@ -373,9 +349,6 @@ pub(crate) fn picture_of(project: &Project, path: &str) -> Option<FilePicture> {
     match table {
         ItemDef::TABLE => whole(&project.read::<ItemDef>(path).ok()?.icon),
         SkillDef::TABLE => whole(&project.read::<SkillDef>(path).ok()?.icon),
-        AttentionDef::TABLE => whole(&project.read::<AttentionDef>(path).ok()?.icon),
-        InterfaceIconDef::TABLE => whole(&project.read::<InterfaceIconDef>(path).ok()?.image),
-        CursorDef::TABLE => whole(&project.read::<CursorDef>(path).ok()?.image),
         _ => None,
     }
 }
@@ -464,14 +437,7 @@ pub(crate) fn listed(
 }
 
 pub(crate) fn has_pictures(table: &str) -> bool {
-    [
-        ItemDef::TABLE,
-        SkillDef::TABLE,
-        AttentionDef::TABLE,
-        InterfaceIconDef::TABLE,
-        CursorDef::TABLE,
-    ]
-    .contains(&table)
+    [ItemDef::TABLE, SkillDef::TABLE].contains(&table)
 }
 
 /// What stands for the file at `path` in a list: its preview, or else its kind's icon.

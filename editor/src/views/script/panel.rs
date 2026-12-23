@@ -460,7 +460,7 @@ fn may_do_rows(content: &Content, doc: &ScriptDoc, may: &MayDo) -> Vec<MayRow> {
         may.reaches
             .iter()
             .filter_map(|r| r.downcast_ref::<Notifies>())
-            .map(|Notifies(n)| shown_path(n.path(content)).to_owned()),
+            .map(|Notifies(words)| words::clip(words, 40)),
     );
     if !notices.is_empty() {
         rows.push(MayRow::present("notifies", notices.join(", ")));
@@ -702,8 +702,8 @@ pub(crate) fn describe_reach(content: &Content, reach: &Reach) -> String {
     if let Some(OpensShop(shop)) = reach.downcast_ref() {
         return format!("opens shop {}", named(shop.path(content)));
     }
-    if let Some(Notifies(notification)) = reach.downcast_ref() {
-        return format!("notifies {}", named(notification.path(content)));
+    if let Some(Notifies(words)) = reach.downcast_ref() {
+        return format!("shows “{words}”");
     }
     if let Some(Crafts(book)) = reach.downcast_ref() {
         return format!("crafts from {}", named(book.path(content)));

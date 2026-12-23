@@ -3,6 +3,8 @@ use std::time::{Duration, Instant};
 use editor::project::watch::{FolderChange, FolderWatcher};
 use editor::project::{ContentEdit, EditViewpoint};
 
+use testkit::path;
+
 use crate::support;
 
 #[test]
@@ -53,6 +55,40 @@ fn an_edit_the_editor_writes_is_no_change_to_take_in() {
     );
     assert_eq!(project.history.applied(), 1);
     assert!(project.undo().is_some());
+}
+
+/// Another program saves over a clip without the editor's leave, so what it held before is kept for
+/// the step that takes it back.
+#[test]
+fn what_another_program_saves_over_a_clip_is_a_step_that_undo_takes_back() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game().sfx("hit"), &scratch);
+    let clip = format!("{}.wav", path("sound", "hit"));
+    let project = editor.project.as_mut().expect("a project");
+    let before = project.files.get(&clip).expect("the clip");
+    let mut louder = before.to_vec();
+    if let Some(last) = louder.last_mut() {
+        *last ^= 1;
+    }
+    let mut edit = ContentEdit::new("A plan");
+    edit.write("plan.md", b"Dig".as_slice().into());
+    project
+        .apply(edit, EditViewpoint::default())
+        .expect("applies");
+    support::written(&mut editor);
+    std::fs::write(scratch.path().join("game").join(&clip), &louder).expect("saved");
+
+    let project = editor.project.as_mut().expect("a project");
+    let taken = project.outside_changes(FolderChange::Files(vec![clip.clone()]));
+    assert_eq!(taken, std::slice::from_ref(&clip));
+    assert_eq!(project.files.get(&clip).as_deref(), Some(&louder[..]));
+    assert_eq!(project.history.applied(), 2, "what was done before stands");
+
+    project.undo().expect("the save is undone");
+    assert_eq!(project.files.get(&clip), Some(before.clone()));
+    support::written(&mut editor);
+    let on_disk = std::fs::read(scratch.path().join("game").join(&clip));
+    assert_eq!(on_disk.expect("the clip"), before.to_vec());
 }
 
 const QUIET: Duration = Duration::from_millis(50);

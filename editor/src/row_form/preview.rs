@@ -1,6 +1,4 @@
-use engine::core::audio::playback::{SFX_CLIP, SfxDef};
-use engine::core::babble::{BABBLE_LETTERS, BabbleBankDef, BabbleDef, LETTERS};
-use engine::core::card::CardStyleDef;
+use engine::core::audio::playback::SfxDef;
 use engine::core::content::{Content, ContentFile, MODULES, NamedContent};
 use engine::core::units::{Degrees, Meters, Seconds};
 use engine::systems::area::prop::Footprint;
@@ -36,7 +34,6 @@ use ui::face;
 use ui::glyph::{self, Mark};
 use ui::sheet;
 use ui::theme;
-use ui::words;
 use ui::{chip, controls};
 
 use super::grounds::{self, PreviewLight};
@@ -45,7 +42,6 @@ use super::reads;
 use super::styles;
 use crate::app::Editor;
 use crate::forms::FormState;
-use crate::rows;
 use crate::stage::{self, Scenario, Scene};
 use crate::tabs::shown_path;
 use crate::thumbs::{FULL_UV, ProjectImages};
@@ -54,9 +50,7 @@ use crate::views::area::shapes::draw_footprint;
 use crate::views::area::viewport::StageClip;
 use crate::views::character;
 use crate::views::script::panel;
-use crate::views::sound::BabbleRequest;
 use crate::views::stage::{self as view_stage, StageState};
-use ui::input::InputField;
 
 pub struct RowPreviewState {
     pub action: Action,
@@ -96,31 +90,23 @@ pub(super) struct Pose {
     playing: bool,
 }
 
-/// Where a table's preview goes: a column beside the form for one that shows a picture, under the
-/// form for one that is a control or two.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PreviewPlace {
-    Beside,
-    Below,
-}
-
-pub(crate) fn preview_place(table: &str) -> Option<PreviewPlace> {
-    match table {
+/// Whether something shows a thing of `table` beside its page.
+pub(crate) fn is_shown(table: &str) -> bool {
+    matches!(
+        table,
         NpcDef::TABLE
-        | ClassDef::TABLE
-        | ModelDef::TABLE
-        | QuestDef::TABLE
-        | TestCharacterDef::TABLE
-        | StatusEffectDef::TABLE
-        | SkillDef::TABLE
-        | ResourceDef::TABLE
-        | CardStyleDef::TABLE
-        | MaterialDef::TABLE
-        | LiquidDef::TABLE
-        | TerrainDef::TABLE => Some(PreviewPlace::Beside),
-        SfxDef::TABLE | BabbleDef::TABLE | BabbleBankDef::TABLE => Some(PreviewPlace::Below),
-        _ => None,
-    }
+            | ClassDef::TABLE
+            | ModelDef::TABLE
+            | QuestDef::TABLE
+            | TestCharacterDef::TABLE
+            | StatusEffectDef::TABLE
+            | SkillDef::TABLE
+            | ResourceDef::TABLE
+            | MaterialDef::TABLE
+            | LiquidDef::TABLE
+            | TerrainDef::TABLE
+            | SfxDef::TABLE
+    )
 }
 
 /// The row as the game shows it, beside its form: the actor, item or quest card it stands for, a
@@ -129,12 +115,9 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     match table {
         StatusEffectDef::TABLE => return show_status(editor, ui, key),
         SkillDef::TABLE => return show_skill(editor, ui, key),
-        SfxDef::TABLE => return show_sfx(editor, ui, key),
-        BabbleBankDef::TABLE => return show_babble_bank(editor, ui, key),
-        BabbleDef::TABLE => return show_babble(editor, ui, key),
+        SfxDef::TABLE => return super::usages::show_usages_grouped(editor, ui, key),
         MaterialDef::TABLE => return show_material(editor, ui, key),
         ResourceDef::TABLE => return show_resource(editor, ui, key),
-        CardStyleDef::TABLE => return styles::show_card_style(editor, ui, key),
         LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key),
         TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key),
         _ => {}
@@ -309,18 +292,9 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
     };
     let models: Vec<String> = content.table::<ModelDef>().paths().to_vec();
     let state = &mut editor.views.preview;
-    let chosen = state.status_model.get_or_insert_with(|| {
-        content
-            .built::<GameSettings>()
-            .player
-            .first_class()
-            .get(&content)
-            .look
-            .resolve(&content)
-            .model
-            .path(&content)
-            .to_owned()
-    });
+    let chosen = state
+        .status_model
+        .get_or_insert_with(|| starting_model(&content));
     ui.horizontal_wrapped(|ui| {
         controls::combo("preview-status-model")
             .selected_text(face::mono(chosen.as_str()).size(13.0))
@@ -370,71 +344,6 @@ fn show_skill(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.label(theme::muted(report).size(12.0));
     }
     reads::skill(ui, &content, skill);
-}
-
-/// An sfx played as the game plays it, and the clip it plays put in from a file.
-fn show_sfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let mut replace = false;
-    ui.horizontal(|ui| {
-        let sound = &mut editor.views.sound;
-        if sound.sounding.contains(key) {
-            if controls::marked_primary(ui, Mark::Stop, "stop").clicked() {
-                sound.stop.push(key.to_owned());
-            }
-        } else if controls::marked_primary(ui, Mark::Play, "play").clicked() {
-            sound.play.push(key.to_owned());
-        }
-        replace = controls::button(ui, "Replace the clip…").clicked();
-    });
-    if replace
-        && let Some(source) = rfd::FileDialog::new()
-            .set_title(format!("The clip of {}", editor.name_of(key)))
-            .add_filter("sound", SFX_CLIP.exts())
-            .pick_file()
-        && let Err(error) = rows::put_parts(editor, key, SFX_CLIP, &[source])
-    {
-        editor.warn(error);
-    }
-}
-
-/// The letters a babble bank speaks with, the ones it lacks named, and more put in from files
-/// named by their letters.
-fn show_babble_bank(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let Some(files) = editor.project.as_ref().map(|project| &project.files) else {
-        return;
-    };
-    let lacking: Vec<String> = LETTERS
-        .chars()
-        .map(String::from)
-        .filter(|letter| {
-            !BABBLE_LETTERS
-                .exts()
-                .iter()
-                .any(|ext| files.contains(&format!("{key}/{}", BABBLE_LETTERS.named(letter, ext))))
-        })
-        .collect();
-    let mut import = false;
-    ui.horizontal(|ui| {
-        ui.label(theme::muted(if lacking.is_empty() {
-            "every letter, a to z".to_owned()
-        } else {
-            format!("lacks {}", words::join_and(&lacking))
-        }));
-        import = controls::button(ui, "Import letters…").clicked();
-    });
-    if import
-        && let Some(sources) = rows::picked_files(
-            rfd::FileDialog::new()
-                .set_title(format!(
-                    "Letters for {}, each named by its letter",
-                    shown_path(key)
-                ))
-                .add_filter("sound", BABBLE_LETTERS.exts()),
-        )
-        && let Err(error) = rows::put_parts(editor, key, BABBLE_LETTERS, &sources)
-    {
-        editor.warn(error);
-    }
 }
 
 /// A material as the game paints it in its skeleton's colours, and the tint each channel of its
@@ -506,22 +415,6 @@ fn show_material(editor: &mut Editor, ui: &mut Ui, key: &str) {
     }
 }
 
-/// A babble speaking a line of the designer's choosing, through the game's own typewriter.
-fn show_babble(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let sound = &mut editor.views.sound;
-    InputField::new(&mut sound.babble_text).rows(2).show(ui);
-    if sound.babbling() {
-        if controls::marked_primary(ui, Mark::Stop, "stop").clicked() {
-            sound.stop_babble = true;
-        }
-    } else if controls::marked_primary(ui, Mark::Play, "play").clicked() {
-        sound.babble = Some(BabbleRequest {
-            babble: key.to_owned(),
-            text: sound.babble_text.clone(),
-        });
-    }
-}
-
 fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: &Pose) {
     let ctx = ui.ctx().clone();
     let Some(content) = editor.loaded() else {
@@ -537,11 +430,11 @@ fn draw_preview(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str, pose: 
             files: &project.as_ref().expect("a project").files,
             thumbnails,
         };
-        let style = content
-            .by_path::<QuestDef>(key)
-            .and_then(|quest| quest.get(&content).card_style);
-        let material = &CardStyleDef::of(&content, style).material;
-        styles::on_stage(staged, ui, material, |ui| {
+        let Some(quest) = content.by_path::<QuestDef>(key) else {
+            return;
+        };
+        let material = quest::card::style_of(&content, quest).material;
+        styles::on_stage(staged, ui, &material, |ui| {
             quest_card(ui, &mut images, &content, key);
         });
         return;
@@ -737,4 +630,12 @@ fn attitude(content: &Content, key: &str, npc: &NpcDef) -> Option<bool> {
         }
     }
     friendly.then_some(false)
+}
+
+/// The model a new character of the game begins as.
+pub(crate) fn starting_model(content: &Content) -> String {
+    let settings = content.built::<GameSettings>();
+    let class = settings.player.first_class().get(content);
+    let look = class.look.resolve(content);
+    look.model.path(content).to_owned()
 }

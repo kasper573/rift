@@ -34,7 +34,7 @@ use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::systems::aim as effects;
 use crate::systems::area::TimeOfDayName;
-use crate::systems::attention::AttentionId;
+use crate::systems::attention::{AttentionId, MarkPicture, Marks};
 use crate::systems::dialogue::ScriptLine;
 use crate::systems::item::{
     self, Bound, ExchangeRefusal, Inventory, ItemCategory, ItemId, ItemStack, SlotStack,
@@ -72,7 +72,7 @@ pub struct ShopDef {
     /// How many of the wares a player last sold here they may buy back.
     pub buys_back: u32,
     /// The marker shown over whoever or whatever runs the shop.
-    pub mark: AttentionId,
+    pub mark: MarkPicture,
     /// Lines said as players trade.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reactions: Option<ShopReactions>,
@@ -727,8 +727,11 @@ pub(crate) fn marks(
         return;
     };
     let content = world.resource::<Content>();
+    let marks = content.built::<Marks>();
     for OpensShop(shop) in may_do.reaching::<OpensShop>() {
-        let mark = shop.get(content).mark;
+        let Some(mark) = marks.of(&shop.get(content).mark) else {
+            continue;
+        };
         for &player in viewers {
             out(player, mark);
         }

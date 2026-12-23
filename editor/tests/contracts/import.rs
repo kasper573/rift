@@ -2,8 +2,8 @@ use std::io::Write;
 use std::path::Path;
 
 use editor::import;
-use engine::core::content::gltf;
-use testkit::png;
+use engine::core::content::{gltf, parent_of};
+use testkit::{path, png};
 
 use crate::support;
 
@@ -122,4 +122,23 @@ fn importing_brings_folders_whole_unpacks_archives_and_converts_fbx() {
 fn write(path: &Path, bytes: &[u8]) {
     std::fs::create_dir_all(path.parent().expect("a folder")).expect("its folder");
     std::fs::write(path, bytes).expect("written");
+}
+
+#[test]
+fn a_clip_dropped_on_the_game_comes_in_as_a_sound_of_its_name() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let mut editor = support::open(support::game().sfx("growl"), &scratch);
+    let folder = parent_of(&path("sound", "growl")).to_owned();
+    let dropped = tempfile::tempdir().expect("dropped");
+    let hit = dropped.path().join("Big Hit.wav");
+    write(&hit, &testkit::wav());
+
+    let files = &support::settled(&mut editor).files;
+    let gathered = import::gather(std::slice::from_ref(&hit), &|_| {});
+    let (incoming, _) = import::review(files, &folder, gathered);
+    let made = import::import(&mut editor, incoming).expect("imported");
+
+    let sound = path("sound", "big_hit");
+    assert_eq!(made, [format!("{sound}.wav")]);
+    assert!(support::files(&mut editor).index().is_content(&sound));
 }

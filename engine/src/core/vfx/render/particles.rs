@@ -15,7 +15,9 @@ use bevy_hanabi::{
 use serde::{Deserialize, Serialize};
 
 use super::super::VfxBlend;
-use super::super::{ParticleEmit, ParticleLayer, ParticleLook, ParticleSource, ParticleVelocity};
+use super::super::{
+    LayerRun, ParticleEmit, ParticleLayer, ParticleLook, ParticleSource, ParticleVelocity,
+};
 
 /// How many points of its part's surface a `part` emitter reads each frame.
 pub const SURFACE_POINTS: usize = 32;
@@ -50,9 +52,9 @@ pub enum AreaKind {
 }
 
 /// The effect a particle layer compiles to, emitting from an area of `area`'s kind when its site
-/// is one, coloured as `colors` resolves its colours, in linear light.
+/// is one, as long as `run` says, coloured as `colors` resolves its colours, in linear light.
 pub fn effect(
-    layer: &ParticleLayer,
+    (layer, run): (&ParticleLayer, LayerRun),
     area: Option<AreaKind>,
     colors: &[(f32, Vec4)],
 ) -> EffectAsset {
@@ -157,7 +159,7 @@ pub fn effect(
     for (t, s) in &layer.size {
         size.add_key(*t, Vec3::splat(s.0 as f32));
     }
-    let run = layer.run.duration.0;
+    let run = run.duration.0;
     let spawner = match layer.emit {
         ParticleEmit::Burst { count } => SpawnerSettings::once((count as f32).into()),
         ParticleEmit::Rate { per_second } => {
@@ -170,7 +172,7 @@ pub fn effect(
     }
     .max(16);
     let orient = match layer.look {
-        ParticleLook::Streak { .. } | ParticleLook::Model { .. } | ParticleLook::Spike => {
+        ParticleLook::Streak { .. } | ParticleLook::Model { .. } => {
             OrientModifier::new(OrientMode::AlongVelocity)
         }
         _ => OrientModifier::new(OrientMode::FaceCameraPosition),
@@ -317,7 +319,7 @@ impl From<&ParticleLook> for LookModifier {
             ParticleLook::Streak { stretch } => (LookKind::Streak, *stretch),
             ParticleLook::Puff => (LookKind::Puff, 0.0),
             ParticleLook::Shard => (LookKind::Shard, 0.0),
-            ParticleLook::Spike | ParticleLook::Model { .. } => (LookKind::Solid, 0.0),
+            ParticleLook::Model { .. } => (LookKind::Solid, 0.0),
             ParticleLook::Rune => (LookKind::Rune, 0.0),
             ParticleLook::Flame => (LookKind::Flame, 0.0),
             ParticleLook::Smoke => (LookKind::Smoke, 0.0),

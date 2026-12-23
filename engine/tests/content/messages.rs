@@ -1,5 +1,5 @@
 use engine::core::content::{ErrorPlace, LoadReport};
-use engine::core::text::{LineText, SpanText};
+use engine::core::text::{LineText, SpanText, TextFx, TextInk, TextVoice};
 use engine::core::units::Seconds;
 use engine::systems::input::map::InputAction;
 use engine::systems::messages;
@@ -74,6 +74,76 @@ fn the_catalog_holds_each_message_to_icu_and_to_the_arguments_it_takes() {
             case.what
         );
     }
+}
+
+#[test]
+fn a_line_wears_the_styles_its_tags_give_and_a_message_shown_plain_takes_none() {
+    let line = |words: &str| {
+        let content = game()
+            .edit_messages(|catalog| catalog["interface"]["list_pair"] = json!(words))
+            .try_load()
+            .map_err(|report| report.to_string())?;
+        let (first, second) = (LineText::plain("pan"), LineText::plain("vino"));
+        Ok::<_, String>(messages::of(&content).interface.list_pair(first, second))
+    };
+    let styled = |text: &str, fx: &[TextFx]| SpanText::Text {
+        text: text.to_owned(),
+        fx: fx.to_vec(),
+    };
+    let (shout, item) = (TextFx::Voice(TextVoice::Shout), TextFx::Ink(TextInk::Item));
+    let said = [
+        (
+            "<shout>{first} <item>{second}</item></shout>!",
+            vec![
+                styled("pan ", &[shout]),
+                styled("vino", &[item, shout]),
+                styled("!", &[]),
+            ],
+        ),
+        (
+            "{first} < {second}, '<item>'",
+            vec![styled("pan < vino, <item>", &[])],
+        ),
+        (
+            "{first}, {second}: <key>interact</key>",
+            vec![
+                styled("pan, vino: ", &[]),
+                SpanText::from(InputAction::Interact),
+            ],
+        ),
+    ];
+    for (words, spans) in said {
+        assert_eq!(line(words), Ok(LineText(spans)), "{words}");
+    }
+
+    let refused = [
+        ("<shout>{first} {second}", "list_pair"),
+        ("<bold>{first} {second}</bold>", "no style named bold"),
+        (
+            "<shout><whisper>{first}</whisper> {second}</shout>",
+            "whisper",
+        ),
+        (
+            "{first} {second}<pause>0.5</pause>",
+            "a pause only counts in a spoken line",
+        ),
+        ("{first} {second} <key>jump</key>", "no action named jump"),
+    ];
+    for (words, told) in refused {
+        let report = line(words).expect_err(words);
+        assert!(report.contains(told), "{words}: {report}");
+    }
+
+    let plain = game()
+        .edit_messages(|catalog| catalog["interface"]["ok"] = json!("<item>OK</item>"))
+        .try_load()
+        .err()
+        .expect("refused")
+        .to_string();
+    assert!(
+        plain.contains("this text is shown plain and takes no styles"),
+        "{plain}"
+    );
 }
 
 #[test]

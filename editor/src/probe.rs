@@ -11,27 +11,28 @@ use bevy::window::{CursorOptions, PrimaryWindow};
 use bevy_egui::{EguiContext, EguiPostUpdateSet, PrimaryEguiContext};
 use engine::core::gui;
 use engine::core::math::{Pos, Size};
-use engine::core::units::{Meters, WindowPx};
+use engine::core::units::{Meters, Seconds, WindowPx};
 use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
-    self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDrawing,
-    EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion,
-    EditorHotbarSlot, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
-    EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming, EditorPicker,
-    EditorPickerRow, EditorPlace, EditorProblem, EditorRegionShown, EditorScenery, EditorSearch,
-    EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral,
-    EditorShelf, EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark, EditorTab,
-    EditorThing, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput,
-    ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDragged,
+    EditorDrawing, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
+    EditorFrameQuestion, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry, EditorLine,
+    EditorLineButton, EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming,
+    EditorPicker, EditorPickerRow, EditorPlace, EditorProblem, EditorRegionShown, EditorScenery,
+    EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown,
+    EditorSeveral, EditorShelf, EditorSnapshot, EditorSounding, EditorStage, EditorStageGlance,
+    EditorStageMark, EditorTab, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
+    EditorTimelineRow, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance,
+    ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
 use crate::forms::Standing;
 use crate::landing::PagePlace;
-use crate::shown::{ShownField, ShownPicker, ShownPickerRow, ShownThing};
-use crate::{lists, shell, shown};
+use crate::shown::{ShownField, ShownPicker, ShownPickerRow, ShownThing, ShownTimeline};
+use crate::{drops, lists, shell, shown};
 
 /// Marks an editor a probe watches: whether the probe asked this frame for what only a probe reads
 /// of the interface's pass, such as what the stage shows, so the pass works that out only then, and
@@ -208,6 +209,11 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         steps.map(|step| step.words.clone()).collect()
     });
     let list = lists::told(editor, ctx);
+    let sounding = editor.views.sound.told();
+    let dragged = drops::dragged(ctx).map(|files| EditorDragged {
+        files,
+        drop: drops::FileDrop::on(editor).said(editor),
+    });
     let top_bar = shell::top_bar::told(editor);
     let game = shell::top_bar::game_name(editor);
     let shown = shown::pass(ctx);
@@ -383,6 +389,16 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         catalogue: shown
             .catalogue
             .map(|catalogue| editor_catalogue(ctx, catalogue)),
+        timelines: shown
+            .timelines
+            .into_iter()
+            .map(|timeline| editor_timeline(ctx, timeline))
+            .collect(),
+        sounding: sounding
+            .into_iter()
+            .map(|(path, since)| EditorSounding { path, since })
+            .collect(),
+        dragged,
         scenery: latest
             .as_ref()
             .map_or(EditorScenery::None, |pass| pass.scenery),
@@ -397,6 +413,42 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
         undoable,
         redoable,
         gpu_memory: probe::gpu_memory(world),
+    }
+}
+
+fn editor_timeline(ctx: &egui::Context, timeline: ShownTimeline) -> EditorTimeline {
+    let at = |rect| gui::zoomed_window_rect(ctx, rect);
+    EditorTimeline {
+        pointer: timeline.pointer,
+        lasts: Seconds(timeline.lasts),
+        playhead: Seconds(timeline.playhead),
+        rect: at(timeline.rect),
+        playhead_rect: at(timeline.playhead_rect),
+        rows: timeline
+            .rows
+            .into_iter()
+            .map(|row| EditorTimelineRow {
+                pointer: row.pointer,
+                name: row.name,
+                open: row.open,
+                seen: row.seen,
+                rect: at(row.rect),
+                eye: row.eye.map(at),
+                bar: row.bar.map(|(from, to, rect)| EditorTimelineBar {
+                    from: Seconds(from),
+                    to: Seconds(to),
+                    rect: at(rect),
+                }),
+                keys: row
+                    .keys
+                    .into_iter()
+                    .map(|(moment, rect)| EditorTimelineKey {
+                        at: Seconds(moment),
+                        rect: at(rect),
+                    })
+                    .collect(),
+            })
+            .collect(),
     }
 }
 

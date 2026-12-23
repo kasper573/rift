@@ -15,7 +15,7 @@ use bevy::prelude::*;
 use bevy::render::gpu_readback::ReadbackOnce;
 use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::world_serialization::WorldAssetRoot;
-use bevy_egui::{EguiTextureHandle, EguiUserTextures};
+use bevy_egui::EguiUserTextures;
 use engine::core::content::media::GltfInfos;
 use engine::core::render::Look;
 use engine::core::render::camera::{self as world_camera};
@@ -130,13 +130,13 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             .stamp_of(&def.model.path())
             .map(|stamp| stamp.to_string())
     };
-    let freed = editor.form.prop_thumbnails.forget_stale(&model_hash);
+    let freed = editor.form.renders.props.forget_stale(&model_hash);
     for image in freed {
         world
             .resource_mut::<EguiUserTextures>()
             .remove_image(&image);
     }
-    let thumbnails = &mut editor.form.prop_thumbnails;
+    let thumbnails = &mut editor.form.renders.props;
     if let (Some(drawing), Some(stage)) = (&mut thumbnails.drawing, &thumbnails.stage) {
         let model = world
             .get::<WorldAssetRoot>(drawing.shown)
@@ -183,22 +183,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
         } else if let Some(pixels) = read {
             let drawing = thumbnails.drawing.take().expect("a thumbnail being drawn");
             stage.put_away(world, drawing.shown);
-            let mut image = Image::new(
-                bevy::render::render_resource::Extent3d {
-                    width: SIZE,
-                    height: SIZE,
-                    depth_or_array_layers: 1,
-                },
-                bevy::render::render_resource::TextureDimension::D2,
-                pixels,
-                TextureFormat::Rgba8UnormSrgb,
-                bevy::asset::RenderAssetUsages::default(),
-            );
-            image.sampler = bevy::image::ImageSampler::linear();
-            let image = world.resource_mut::<Assets<Image>>().add(image);
-            let texture = world
-                .resource_mut::<EguiUserTextures>()
-                .add_image(EguiTextureHandle::Strong(image.clone()));
+            let (texture, image) = super::keep(world, pixels, SIZE);
             thumbnails.ready.insert(
                 drawing.prop,
                 Ready {

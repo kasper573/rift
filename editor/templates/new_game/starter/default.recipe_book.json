@@ -1,4 +1,7 @@
 {
-  "mark": "fixtures/attention/talking.attention.json",
+  "mark": {
+    "picture": "interface/marks/talking.png",
+    "name": "Talking"
+  },
   "work": "craft"
 }

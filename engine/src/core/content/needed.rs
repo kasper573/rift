@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 
 use super::based::{Field, Holds, Lays, Seen, map_values, under};
 use super::locate::unescape;
+use super::mark::SchemaMark;
 use super::report::{ContentProblem, article};
 use super::serial::TypeTag;
 
@@ -27,6 +28,8 @@ pub(super) struct Lack {
     within: Option<String>,
     /// The line of a list or the entry of a map it is missing in, by pointer.
     pub line: Option<String>,
+    /// Whether only the thing itself can state it.
+    pub essential: bool,
     holds: Holds,
 }
 
@@ -119,6 +122,7 @@ impl Lays {
                 within: within.map(str::to_owned),
                 holds: self.field(name).map_or(Holds::One, |field| field.holds),
                 line: None,
+                essential: true,
             });
         }
         let empty = Map::new();
@@ -152,6 +156,7 @@ impl Lays {
                 kind,
                 within: within.map(str::to_owned),
                 line: None,
+                essential: field.essential,
                 holds: field.holds,
             });
         }
@@ -318,6 +323,11 @@ impl<'s> LineTypes<'s> {
                     kind: LackKind::Needed,
                     within: Some(line.words.to_owned()),
                     line: Some(line.pointer.to_owned()),
+                    essential: property(name).is_some_and(|property| {
+                        let marks = Seen::of(property, self.root).marks;
+                        let mut marks = marks.iter();
+                        marks.any(|schema| SchemaMark::Essential.is_on(schema.as_value()))
+                    }),
                     holds: property(name).map_or(Holds::One, |property| {
                         Holds::of(Seen::of(property, self.root).schema)
                     }),

@@ -5,7 +5,7 @@ use bevy::camera::primitives::Aabb;
 use bevy::prelude::*;
 
 use super::super::{
-    LayerPlace, ParamValue, PathStop, VfxAnchor, VfxDef, VfxInstance, VfxPart, VfxSite,
+    LayerPlace, ParamValue, PartNode, PathStop, VfxAnchor, VfxDef, VfxInstance, VfxPart, VfxSite,
 };
 use crate::core::geometry::Shape;
 use crate::core::render::world::body::Body;
@@ -203,7 +203,7 @@ impl Placing<'_> {
             .into_iter()
             .filter(|(at, held)| {
                 let wanted = match self.instance.part {
-                    VfxPart::Whole | VfxPart::Node { .. } => true,
+                    VfxPart::Whole | VfxPart::Node(_) => true,
                     VfxPart::Held => *held,
                     VfxPart::Body => !held,
                 };
@@ -228,7 +228,7 @@ impl Placing<'_> {
             .get::<GlobalTransform>(thing.entity)
             .map(GlobalTransform::compute_transform)
             .unwrap_or(Transform::from_translation(thing.feet));
-        if let VfxPart::Node { node, radius } = &self.instance.part {
+        if let VfxPart::Node(PartNode { name: node, radius }) = &self.instance.part {
             let center = named_node(self.world, thing.entity, node)
                 .map(|node| posed(self.world, node).translation())
                 .or_else(|| self.hand(thing.entity))?;

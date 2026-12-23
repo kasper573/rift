@@ -1,22 +1,51 @@
 pub mod areas;
+pub mod effects;
 pub mod props;
 
 use std::collections::{BTreeSet, HashMap};
 use ui::egui;
 
 use bevy::asset::RenderAssetUsages;
+use bevy::image::ImageSampler;
 use bevy::prelude::*;
 use bevy::render::gpu_readback::ReadbackComplete;
+use bevy::render::render_resource::{Extent3d, TextureDimension, TextureFormat};
+use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 
-use engine::core::content::ImageRef;
+use engine::core::content::{ContentFile, ImageRef, table_of};
 use engine::core::gui::{GuiImage, ImageSource};
 use engine::core::render::SurfaceFinish;
 use engine::core::render::world::paint::{Paint, bake};
+use engine::core::vfx::VfxDef;
+use engine::systems::area::prop::PropDef;
 use image::RgbaImage;
 use image::imageops::FilterType;
 use ui::egui::{ColorImage, TextureHandle, TextureOptions};
 
 use crate::project::ProjectFiles;
+
+/// What stands for things nobody drew a picture of: pictures the game's renderer made of them.
+#[derive(Default)]
+pub struct Renders {
+    pub props: props::PropThumbnails,
+    pub effects: effects::EffectStills,
+}
+
+impl Renders {
+    /// Whether the things of `table` are pictured so.
+    pub fn picture(table: &str) -> bool {
+        [PropDef::TABLE, VfxDef::TABLE].contains(&table)
+    }
+
+    /// The picture of the thing at `path`, made before long when there is none yet.
+    pub fn of(&mut self, ctx: &egui::Context, path: &str) -> Option<egui::TextureId> {
+        match table_of(path)? {
+            PropDef::TABLE => self.props.thumbnail(path),
+            VfxDef::TABLE => self.effects.still(ctx, path),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Thumbnails {
@@ -257,6 +286,31 @@ pub struct ReadThumbnails(Vec<(Entity, Vec<u8>)>);
 pub fn took(read: On<ReadbackComplete>, mut taken: ResMut<ReadThumbnails>, mut commands: Commands) {
     taken.0.push((read.entity, read.data.clone()));
     commands.entity(read.entity).despawn();
+}
+
+/// Keeps `pixels`, a picture `side` wide and high, for the interface to draw.
+pub(crate) fn keep(
+    world: &mut World,
+    pixels: Vec<u8>,
+    side: u32,
+) -> (egui::TextureId, Handle<Image>) {
+    let mut image = Image::new(
+        Extent3d {
+            width: side,
+            height: side,
+            depth_or_array_layers: 1,
+        },
+        TextureDimension::D2,
+        pixels,
+        TextureFormat::Rgba8UnormSrgb,
+        RenderAssetUsages::default(),
+    );
+    image.sampler = ImageSampler::linear();
+    let image = world.resource_mut::<Assets<Image>>().add(image);
+    let texture = world
+        .resource_mut::<EguiUserTextures>()
+        .add_image(EguiTextureHandle::Strong(image.clone()));
+    (texture, image)
 }
 
 /// The pixels read back for `readback`, once they are.

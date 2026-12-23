@@ -228,7 +228,7 @@ fn game() -> Game {
             "recipe_book",
             "smithing",
             json!({
-                "mark": path("attention", "anvil"),
+                "mark": testkit::mark("anvil"),
                 "work": "forge",
                 "recipes": [
                     {

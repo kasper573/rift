@@ -111,10 +111,10 @@ fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
                 "talked": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "greet" },
                 "greet": dialogue(
                     "Fine weather for it.",
-                    json!([{ "label": ["What news?"], "to": "news" }, { "label": ["Goodbye."] }]),
+                    json!([{ "label": "What news?", "to": "news" }, { "label": "Goodbye." }]),
                 ),
                 "news": said("Raiders on the north road again.", "parting"),
-                "parting": dialogue("Mind how you go.", json!([{ "label": ["Goodbye."] }])),
+                "parting": dialogue("Mind how you go.", json!([{ "label": "Goodbye." }])),
             }),
         )
         .script(

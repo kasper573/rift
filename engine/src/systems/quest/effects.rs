@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Accepts, Completes, Decides, Fails, Objective, Offers, QuestId, TurnsIn};
+use crate::core::content::Content;
 use crate::core::content::SchemaMark;
-use crate::core::content::{Content, Fixture};
 use crate::core::script::ChoiceReveal;
 use crate::core::script::{
     ACCEPTED, Answer, Arrow, Compiler, DECLINED, DONE, EffectDef, EffectStep, NEXT, REFUSED,
@@ -367,7 +367,7 @@ fn offer_card(world: &World, player: Entity, quest: QuestId) -> Vec<CardOffer> {
         CardOffer {
             label: LineText::plain(words.accept()),
             tag: ChoiceTag::Quest,
-            icon: Some(super::offered_mark(def).get(content).icon.clone()),
+            icon: Some(super::offered_mark(def).picture(content).clone()),
             chips,
             locked: !open,
             warn: None,
@@ -411,9 +411,12 @@ fn turn_in_card(world: &World, player: Entity, quest: QuestId) -> Vec<CardOffer>
     };
     let mut offers: Vec<CardOffer> = if def.pick_one().is_empty() {
         vec![CardOffer {
-            label: dialogue::spoken(world, player, def.hand_over()),
+            label: def
+                .hand_over()
+                .map(|said| dialogue::spoken(world, player, said))
+                .unwrap_or_default(),
             tag: ChoiceTag::Quest,
-            icon: Some(super::ready_mark(def).get(content).icon.clone()),
+            icon: Some(super::ready_mark(def).picture(content).clone()),
             chips: chips(None),
             locked: false,
             warn: None,

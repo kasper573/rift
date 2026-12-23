@@ -132,7 +132,7 @@ impl ContentUsages {
                 };
                 let named = match reference.kind {
                     LeafKind::Row(_) => &mut usages.content,
-                    LeafKind::Asset => &mut usages.media,
+                    LeafKind::Asset | LeafKind::Folder => &mut usages.media,
                 };
                 named
                     .entry(reference.value.clone())

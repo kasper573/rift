@@ -172,7 +172,7 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
     );
     assert_eq!(
         yard.footstep_at(on_pier),
-        Some(&content.by_path(&path("sfx", "creak")).expect("the creak")),
+        Some(&content.by_path(&path("sound", "creak")).expect("the creak")),
         "a step on it sounds as its kind says"
     );
     let walk = yard.walk();
@@ -645,14 +645,14 @@ fn yard(scene: Value) -> Game {
             "setts",
             json!({
                 "color": [120, 120, 120, 255],
-                "footstep": path("sfx", testkit::STEP),
+                "footstep": path("sound", testkit::STEP),
             }),
         )
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
             "prop_material",
             "stone",
-            json!({ "shader": path("vfx_shader", "stone") }),
+            json!({ "shader": path("shader", "stone") }),
         )
         .row(
             "wall",
@@ -707,7 +707,7 @@ fn yard(scene: Value) -> Game {
                 "name": "Boards",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sfx", "creak"),
+                    "footstep": path("sound", "creak"),
                     "ground": path("terrain", "setts"),
                 },
             }),
@@ -719,7 +719,7 @@ fn yard(scene: Value) -> Game {
                 "name": "Pier",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sfx", "creak"),
+                    "footstep": path("sound", "creak"),
                     "posts": { "material": stone, "tile": 2.0, "thick": 0.3, "every": 3.0 },
                 },
             }),

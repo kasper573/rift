@@ -5,12 +5,14 @@ mod content_integrity;
 mod day;
 mod default_page;
 mod fit;
-mod fixtures;
+
 mod icons;
 mod import;
+mod interface_pages;
 mod item_view;
 mod journal;
 mod keymap;
+mod letters;
 mod lists;
 mod look_views;
 mod messages;

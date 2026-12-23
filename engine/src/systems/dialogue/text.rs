@@ -1,0 +1,199 @@
+//! A text a script says: words with the styles, pauses and caps their tags give, and the values
+//! filled in as it is said.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::fmt;
+
+use formatjs_icu_messageformat_parser::ArgumentKind;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::de::value::MapAccessDeserializer;
+use serde::de::{MapAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+use crate::core::content::{RowCheck, SchemaMark};
+use crate::core::script::{Expr, Value, WordsDef};
+use crate::core::text::LineText;
+use crate::systems::messages::tags::{self, TextRun};
+use crate::systems::messages::{ArgumentKindOf, Phrase, Rich, Text};
+
+/// Words a script says. Every `{name}` in them stands for the value of that name, said as text.
+#[derive(Clone)]
+pub struct ScriptText {
+    text: Phrase,
+    values: BTreeMap<String, Expr>,
+}
+
+impl ScriptText {
+    /// `text` said with `values`, refused where one of the two names what the other lacks.
+    pub fn new(text: Phrase, values: BTreeMap<String, Expr>) -> Result<ScriptText, String> {
+        for (name, uses) in text.arguments() {
+            if !values.contains_key(&name) {
+                return Err(format!("{{{name}}} names no value of the text"));
+            }
+            let read_as_text = uses.iter().all(|used| Text::USES.contains(used));
+            if !read_as_text || uses.contains(&ArgumentKind::Number) {
+                return Err(format!("{{{name}}} is filled in as words alone"));
+            }
+        }
+        let used = text.arguments();
+        if let Some(unused) = values
+            .keys()
+            .find(|name| !used.iter().any(|(used, _)| used == *name))
+        {
+            return Err(format!("the text never says its value {unused}"));
+        }
+        Ok(ScriptText { text, values })
+    }
+
+    /// The words `runs` read as, said with those of `values` they name.
+    pub fn of_runs(
+        runs: &[TextRun],
+        mut values: BTreeMap<String, Expr>,
+    ) -> Result<ScriptText, String> {
+        let text = Phrase::unfinished(tags::written(runs))?;
+        let used = text.arguments();
+        values.retain(|name, _| used.iter().any(|(used, _)| used == name));
+        ScriptText::new(text, values)
+    }
+
+    /// `words` said as they are, whatever they hold.
+    pub fn plain(words: impl Into<String>) -> ScriptText {
+        ScriptText::of_runs(&[TextRun::words(words)], BTreeMap::new())
+            .expect("words alone are written so that they read as themselves")
+    }
+
+    /// The runs the words are written in.
+    pub fn runs(&self) -> Vec<TextRun> {
+        tags::runs(self.text.source()).expect("a text is read only when its runs are")
+    }
+
+    /// The words as they are written, tags and all.
+    pub fn source(&self) -> &str {
+        self.text.source()
+    }
+
+    /// Every value the words name, by its name.
+    pub fn named(&self) -> &BTreeMap<String, Expr> {
+        &self.values
+    }
+
+    pub fn named_mut(&mut self) -> impl Iterator<Item = (&str, &mut Expr)> {
+        self.values
+            .iter_mut()
+            .map(|(name, value)| (name.as_str(), value))
+    }
+
+    /// What is said, each value as `values` has it in the order [`WordsDef::values`] lists them.
+    pub fn said(&self, values: &[Value]) -> LineText {
+        let mut values = values.iter();
+        let arguments = self.values.keys().map(|name| {
+            let value = values.next().map(Value::as_text).unwrap_or_default();
+            (name.clone(), Rich::from(Text::from(value)))
+        });
+        self.text.line(arguments.collect())
+    }
+
+    /// How many words the text has, whatever is filled in counting as one.
+    pub fn word_count(&self) -> usize {
+        self.runs()
+            .iter()
+            .map(|run| match run {
+                TextRun::Words { text, .. } => text.split_whitespace().count(),
+                TextRun::Key(_) | TextRun::Filled { .. } => 1,
+            })
+            .sum()
+    }
+
+    /// Refuses, at `pointer`, a pause in words that show whole rather than typed out.
+    pub fn check_unspoken(&self, pointer: &str, cx: &mut RowCheck) {
+        self.text.check_unspoken(pointer, cx);
+    }
+}
+
+impl TryFrom<&str> for ScriptText {
+    type Error = String;
+
+    fn try_from(source: &str) -> Result<ScriptText, String> {
+        ScriptText::new(Phrase::unfinished(source.to_owned())?, BTreeMap::new())
+    }
+}
+
+impl WordsDef for ScriptText {
+    fn values(&self) -> Vec<&Expr> {
+        self.values.values().collect()
+    }
+}
+
+/// A text with values, as files write it. One without is written as its words alone.
+#[derive(JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(title = "words with values")]
+struct FilledText {
+    /// The words, with `{name}` where the value of that name stands.
+    #[schemars(schema_with = "words_schema")]
+    text: String,
+    /// The values the words name.
+    values: BTreeMap<String, Expr>,
+}
+
+impl Serialize for ScriptText {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        if self.values.is_empty() {
+            return self.text.serialize(serializer);
+        }
+        FilledText {
+            text: self.source().to_owned(),
+            values: self.values.clone(),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for ScriptText {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<ScriptText, D::Error> {
+        deserializer.deserialize_any(TextVisitor)
+    }
+}
+
+struct TextVisitor;
+
+impl<'de> Visitor<'de> for TextVisitor {
+    type Value = ScriptText;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "words, or words with values")
+    }
+
+    fn visit_str<E: serde::de::Error>(self, source: &str) -> Result<ScriptText, E> {
+        ScriptText::try_from(source).map_err(E::custom)
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<ScriptText, A::Error> {
+        let row = FilledText::deserialize(MapAccessDeserializer::new(map))?;
+        Phrase::unfinished(row.text)
+            .and_then(|text| ScriptText::new(text, row.values))
+            .map_err(serde::de::Error::custom)
+    }
+}
+
+impl JsonSchema for ScriptText {
+    fn schema_name() -> Cow<'static, str> {
+        "ScriptText".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let mut words = words_schema(generator);
+        words.insert("title".to_owned(), "words alone".into());
+        let filled = FilledText::json_schema(generator);
+        let mut schema = schemars::json_schema!({ "anyOf": [words, filled] });
+        SchemaMark::Line.set(&mut schema, true);
+        schema
+    }
+}
+
+fn words_schema(_: &mut SchemaGenerator) -> Schema {
+    let mut schema = schemars::json_schema!({ "type": "string" });
+    SchemaMark::Words.set(&mut schema, true);
+    schema
+}

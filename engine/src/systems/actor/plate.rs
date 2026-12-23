@@ -452,7 +452,7 @@ pub fn draw_plates(world: &mut World) {
             let marks: Vec<Option<GuiImage>> = attention::plate_marks(world, viewer, actor)
                 .into_iter()
                 .take(1 + MOST_PIPS)
-                .map(|mark| gui::image(world, &mark.get(&content).icon))
+                .map(|mark| gui::image(world, &mark.get(&content).picture))
                 .collect();
             let sees_me = seers.contains(&actor).then(|| seen.to_owned());
             let vitals = vitals_of(world, &content, viewer, actor);

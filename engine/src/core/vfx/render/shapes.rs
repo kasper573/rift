@@ -1,4 +1,4 @@
-//! The shapes mesh layers are drawn on, and the meshes particles are drawn as. Each shape has uvs
+//! The shapes shader layers are drawn on, and the meshes particles are drawn as. Each shape has uvs
 //! a shader can read as directions: u across the sweep (round, or along a path), v across the
 //! width (outward, up, or round a path).
 
@@ -8,18 +8,19 @@ use bevy::asset::RenderAssetUsages;
 use bevy::mesh::{Indices, PrimitiveTopology};
 use bevy::prelude::*;
 
-use super::super::MeshShape;
+use super::super::ShaderShape;
+use crate::core::units::Meters;
 
 /// The mesh a shape is drawn on, for the shapes made of their measures alone: none for one drawn
-/// along a path.
-pub fn build(shape: &MeshShape) -> Option<Mesh> {
+/// along a path, over a thing or on the ground.
+pub fn build(shape: &ShaderShape) -> Option<Mesh> {
     match *shape {
-        MeshShape::Band {
+        ShaderShape::Ring {
             angle,
             inner,
             outer,
         } => Some(band(angle.0, inner.0 as f32, outer.0 as f32)),
-        MeshShape::Tube {
+        ShaderShape::Tube {
             angle,
             bottom,
             top,
@@ -34,20 +35,18 @@ pub fn build(shape: &MeshShape) -> Option<Mesh> {
             twist.0,
             sides,
         )),
-        MeshShape::Sphere { angle, from, to } => Some(sphere(angle.0, from.0, to.0)),
-        MeshShape::Jaw {
-            radius,
-            angle,
-            teeth,
-        } => Some(jaw(radius.0 as f32, angle.0, teeth)),
-        MeshShape::Burst {
-            spikes,
-            inner,
-            outer,
-        } => Some(burst(spikes, inner.0 as f32, outer.0 as f32)),
-        MeshShape::PathTube { .. } => None,
+        ShaderShape::Sphere { angle, from, to } => Some(sphere(angle.0, from.0, to.0)),
+        ShaderShape::Jaw { angle, teeth } => Some(jaw(JAW_RADIUS.0 as f32, angle.0, teeth)),
+        ShaderShape::Burst { spikes, inner } => {
+            Some(burst(spikes, inner.0 as f32, BURST_REACH.0 as f32))
+        }
+        ShaderShape::Bolt { .. } | ShaderShape::Body { .. } | ShaderShape::Ground { .. } => None,
     }
 }
+
+/// How far a jaw and a burst reach before their layer sizes them.
+const JAW_RADIUS: Meters = Meters(1.0);
+const BURST_REACH: Meters = Meters(0.5);
 
 /// The tubes of a bolt through `path`: the main one jagged by `jitter`, and `branches` forks off
 /// each stretch, drawn anew for each `seed`.
@@ -236,7 +235,7 @@ pub fn shard() -> Mesh {
     finish(positions, normals, uvs, indices)
 }
 
-/// An upper jaw, as `Shape::Jaw`: u runs along the ridge, and down each tooth to its tip.
+/// An upper jaw, as `ShaderShape::Jaw`: u runs along the ridge, and down each tooth to its tip.
 pub fn jaw(radius: f32, angle: f32, teeth: u32) -> Mesh {
     let centre = Vec3::new(0.0, 0.0, radius * 1.25);
     let half = angle.to_radians() / 2.0;
@@ -277,7 +276,7 @@ pub fn jaw(radius: f32, angle: f32, teeth: u32) -> Mesh {
     merge(parts)
 }
 
-/// A starburst, as `Shape::Burst`: u runs out along each spike to its tip.
+/// A starburst, as `ShaderShape::Burst`: u runs out along each spike to its tip.
 pub fn burst(spikes: u32, inner: f32, outer: f32) -> Mesh {
     let mut parts = vec![ico(1).scaled_by(Vec3::splat(inner * 2.0))];
     let golden = PI * (3.0 - 5f32.sqrt());
@@ -322,11 +321,6 @@ fn merge(parts: Vec<Mesh>) -> Mesh {
         }
     }
     finish(positions, normals, uvs, indices)
-}
-
-/// A thorn laid along +x, from its base at the origin to its point a unit out.
-pub fn spike() -> Mesh {
-    tube(360.0, 0.16, 0.0, 1.0, 0.0).rotated_by(Quat::from_rotation_z(-PI / 2.0))
 }
 
 /// A model's mesh as a particle is drawn as, laid along +x, with the uvs and normals the

@@ -10,6 +10,7 @@ use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
+use crate::systems::interface::slots;
 
 /// Where a character of the account waits on the character select screen, and how the camera
 /// closes in on it.
@@ -77,7 +78,7 @@ pub struct CharacterPlaceIndex(pub u32);
 /// The game's character select area: none in a game whose settings didn't load.
 pub fn area(content: &Content) -> Option<AreaId> {
     let settings = content.try_built::<GameSettings>()?;
-    Some(settings.interface.character_select_area)
+    settings.interface.character_select_area
 }
 
 /// Whether `area` is the character select scene, which is never a world.
@@ -106,13 +107,14 @@ pub fn overlook(content: &Content) -> Option<&Overlook> {
 /// area has either.
 pub(super) fn check_all(loading: &mut Loading) {
     let content = loading.content();
-    let Some(select) = area(&content) else {
+    let Some(interface) = slots::try_of(&content) else {
         return;
     };
+    let select = interface.character_select_area;
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let mut check = RowCheck::default();
         match &def.overlook {
-            None if id == select => check.problem(
+            None if Some(id) == select => check.problem(
                 "/overlook",
                 ContentProblem::new(
                     "no overlook",
@@ -120,14 +122,14 @@ pub(super) fn check_all(loading: &mut Loading) {
                     "Character select needs a camera.",
                 ),
             ),
-            Some(overlook) if id == select && overlook.slots.is_empty() => check.error(
+            Some(overlook) if Some(id) == select && overlook.slots.is_empty() => check.error(
                 "/overlook/slots",
                 "no character slot",
                 "none",
                 "Character select needs a slot: an account holds as many characters as there are \
                  slots.",
             ),
-            Some(_) if id != select => check.error(
+            Some(_) if Some(id) != select => check.error(
                 "/overlook",
                 "not the character select scene",
                 "a camera for character select",

@@ -53,8 +53,8 @@ impl PickSource for BaseSource<'_> {
             .collect()
     }
 
-    fn news(&self, cx: &FormCx, typed: &str) -> Option<PickerNew> {
-        (!cx.shapes.is_closed(self.table)).then(|| PickerNew {
+    fn news(&self, _: &FormCx, typed: &str) -> Option<PickerNew> {
+        Some(PickerNew {
             label: new_label(&self.one(), typed),
             action: FormAction::NewBase {
                 name: called(self.table, typed),

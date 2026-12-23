@@ -272,7 +272,7 @@ fn wolves_and_moss(game: Game) -> Game {
         "moss",
         json!({
             "color": [70, 110, 60, 255],
-            "footstep": path("sfx", testkit::STEP),
+            "footstep": path("sound", testkit::STEP),
         }),
     )
 }

@@ -29,9 +29,9 @@
   "sounds": [
     {
       "word": "step",
-      "pick_up": "footstep.sfx",
-      "trade": "footstep.sfx",
-      "drop": "footstep.sfx"
+      "pick_up": "footstep.sound",
+      "trade": "footstep.sound",
+      "drop": "footstep.sound"
     }
   ],
   "work": [

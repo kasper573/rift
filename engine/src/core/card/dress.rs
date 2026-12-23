@@ -2,28 +2,22 @@ use ui::card::{
     ArtLook, BorderLook, CardDress, CornerLook, CrestLook, DividerLook, HaloLook, LabelLineLook,
     NameBandLook, PaperLook,
 };
-use ui::ink;
 
 use super::{
-    CardArt, CardBorder, CardCorners, CardCrest, CardDividers, CardHalo, CardLabelLine,
-    CardNameBand, CardPaper, CardStyleDef,
+    CardBorder, CardCorners, CardCrest, CardDividers, CardLabelLine, CardNameBand, CardPaper,
+    CardStyleDef,
 };
 use crate::core::content::ImageRef;
 use crate::core::gui::ImageSource;
-use crate::core::math::ColorGradient;
 
 impl CardStyleDef {
-    /// The style as a card is drawn in it, its colours and pictures ready. `ground` stands in
-    /// place of the style's own behind the picture, for a card that brings its own.
-    pub fn dress(
-        &self,
-        images: &mut (impl ImageSource + ?Sized),
-        ground: Option<ColorGradient>,
-    ) -> CardDress<'_> {
+    /// The style as a card is drawn in it, its colours and pictures ready.
+    pub fn dress(&self, images: &mut (impl ImageSource + ?Sized)) -> CardDress<'_> {
+        let icon = self.name_icon;
         let mut texture = |image: &ImageRef| images.image(image).map(|image| image.texture);
         CardDress {
-            ground: ground.unwrap_or(self.ground).colors(),
-            gradient: self.gradient.map_or([ink::FRAME; 2], ColorGradient::colors),
+            ground: self.ground.colors(),
+            gradient: self.gradient.colors(),
             icon: self.icon.as_ref().and_then(&mut texture),
             label: self.label.as_deref(),
             border: match &self.border {
@@ -53,10 +47,10 @@ impl CardStyleDef {
                 CardCrest::Banner => CrestLook::Banner,
             },
             name_band: match self.name_band {
-                CardNameBand::Plain { icon } => NameBandLook::Plain { icon },
-                CardNameBand::Washed { strength, icon } => NameBandLook::Washed { strength, icon },
-                CardNameBand::Filled { icon } => NameBandLook::Filled { icon },
-                CardNameBand::Ribbon { overhang, icon } => NameBandLook::Ribbon {
+                CardNameBand::Plain => NameBandLook::Plain { icon },
+                CardNameBand::Washed { strength } => NameBandLook::Washed { strength, icon },
+                CardNameBand::Filled => NameBandLook::Filled { icon },
+                CardNameBand::Ribbon { overhang } => NameBandLook::Ribbon {
                     overhang: overhang.0,
                     icon,
                 },
@@ -66,9 +60,9 @@ impl CardStyleDef {
                 CardLabelLine::Strip => LabelLineLook::Strip,
                 CardLabelLine::Seal => LabelLineLook::Seal,
             },
-            art: match self.art {
-                CardArt::Flush => ArtLook::Flush,
-                CardArt::Inset { margin } => ArtLook::Inset { margin: margin.0 },
+            art: match self.art_margin {
+                None => ArtLook::Flush,
+                Some(margin) => ArtLook::Inset { margin: margin.0 },
             },
             paper: match self.paper {
                 CardPaper::Cream => PaperLook::Cream,
@@ -80,9 +74,9 @@ impl CardStyleDef {
                 CardDividers::Gradient => DividerLook::Gradient,
                 CardDividers::Ornament => DividerLook::Ornament,
             },
-            halo: match self.halo {
-                CardHalo::Shadow => HaloLook::Shadow,
-                CardHalo::Glow { spread } => HaloLook::Glow { spread: spread.0 },
+            halo: match self.glow {
+                None => HaloLook::Shadow,
+                Some(spread) => HaloLook::Glow { spread: spread.0 },
             },
         }
     }

@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use engine::core::content::based::{Layer, Sources};
 use engine::core::content::{ErrorPlace, SETTINGS_FILE, SchemaMark};
+use engine::systems::messages::MESSAGES_FILE;
 use serde_json::Value;
 use ui::field::FieldState;
 use ui::words;
@@ -48,7 +49,7 @@ impl LaidFields {
             name: name_of_thing(project, &path),
             path,
         });
-        let starts_as = if path == SETTINGS_FILE {
+        let starts_as = if [SETTINGS_FILE, MESSAGES_FILE].contains(&path) {
             "the starter"
         } else {
             "the default"
@@ -63,6 +64,11 @@ impl LaidFields {
             groups: laid.groups.into_iter().collect(),
             needs,
         })
+    }
+
+    /// Whether the thing itself states the value at `pointer`.
+    pub(crate) fn is_own(&self, pointer: &str) -> bool {
+        self.from.of(pointer) == Layer::Own
     }
 
     /// How many of the thing's values its base states, and how many it has.
@@ -93,7 +99,7 @@ impl LaidFields {
     }
 
     /// What lies under the value at `pointer`, and whose it is.
-    fn beneath(&self, pointer: &str) -> Option<(&Value, &str)> {
+    pub(crate) fn beneath(&self, pointer: &str) -> Option<(&Value, &str)> {
         let value = self
             .under
             .pointer(pointer)
@@ -182,6 +188,11 @@ pub struct FieldOf<'s> {
 }
 
 impl FieldOf<'_> {
+    /// What the field is called: by the title its type gives it, else by its name.
+    pub fn label(&self) -> String {
+        schema::label(self.name, self.schema)
+    }
+
     pub fn essential(&self, root: &Value) -> bool {
         marked(root, self.schema, SchemaMark::Essential)
     }

@@ -1,12 +1,15 @@
 //! What a step of the history did, in words: what became of the things it touched, worked out from
 //! their files before it and after it.
 
-use engine::core::content::{FolderReader, RULES_FILE, SETTINGS_FILE, parent_of, table_of};
+use engine::core::content::files::{may_be_left_out, without_extension};
+use engine::core::content::{
+    FolderReader, RULES_FILE, SETTINGS_FILE, fields_file, parent_of, table_of,
+};
 use engine::systems;
 use serde_json::Value;
 use ui::words;
 
-use super::files::content_holding;
+use super::files::{content_holding, fields_in};
 use super::history::EditStep;
 use super::{Project, laid_path};
 use crate::lists::{self, LISTS, ListedThings};
@@ -38,6 +41,27 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
     let mut gone = Vec::new();
     let mut changed = Vec::new();
     for change in &step.before {
+        // A clip is the thing it is a sound of, whether or not a file beside it states anything.
+        if let Some(path) = without_extension(&change.file)
+            && fields_file(path) != change.file
+        {
+            match (&change.bytes, project.files.contains(&change.file)) {
+                (None, true) => made.push(path),
+                (Some(_), false) => gone.push((path, title_of_file(path))),
+                _ => return None,
+            }
+            continue;
+        }
+        if may_be_left_out(&change.file) {
+            let thing = content_holding(&change.file)?;
+            let with_its_clip = step.before.iter().any(|other| {
+                other.file != change.file && without_extension(&other.file) == Some(thing)
+            });
+            if !with_its_clip {
+                changed.push(thing);
+            }
+            continue;
+        }
         let Some(path) = laid_path(&change.file) else {
             // A part of a thing that comes or goes with it is no news beside the thing.
             let beside = content_holding(&change.file).is_some_and(|thing| {
@@ -53,7 +77,7 @@ fn told(project: &Project, step: &EditStep) -> Option<String> {
         match (&change.bytes, project.files.contains(&change.file)) {
             (None, true) => made.push(path),
             (Some(bytes), false) => {
-                let fields = serde_json::from_slice(bytes).unwrap_or_default();
+                let fields = fields_in(&change.file, bytes).unwrap_or_default();
                 gone.push((path, name_of(path, &fields)));
             }
             _ => changed.push(path),

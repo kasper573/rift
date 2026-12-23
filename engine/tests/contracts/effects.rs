@@ -874,26 +874,26 @@ fn clinic() -> (Sim, Entity) {
                 { "key": "fireball", "skill": "fireball.skill.json", "at": [0.5, -0.428571] },
             ]);
         })
-        .status("guarded", effect("buff", json!({ "start_effect": { "vfx": "guard_up.vfx.json" } }), "guarded_boost"))
+        .status("guarded", effect("buff", json!({ "start_effect": { "effect": "guard_up.effect.json" } }), "guarded_boost"))
         .script("guarded_boost", "status_effect", boost_by_power())
         .status("warded",
             effect(
                 "buff",
-                json!({ "start_effect": { "vfx": "ward_up.vfx.json" }, "effect": { "vfx": "ward_bubble.vfx.json" }, "end_effect": { "vfx": "ward_break.vfx.json" } }),
+                json!({ "start_effect": { "effect": "ward_up.effect.json" }, "effect": { "effect": "ward_bubble.effect.json" }, "end_effect": { "effect": "ward_break.effect.json" } }),
                 "warded_boost",
             ),
         )
         .script("warded_boost", "status_effect", boost_by_power())
         .status("poisoned",
-            effect("debuff", json!({ "effect": { "vfx": "poison_bubbles.vfx.json" } }), "poisoned_damage"),
+            effect("debuff", json!({ "effect": { "effect": "poison_bubbles.effect.json" } }), "poisoned_damage"),
         )
         .script("poisoned_damage", "status_effect", every(2.0, "damage"))
         .status("sanctified",
-            effect("buff", json!({ "effect": { "vfx": "holy_motes.vfx.json" } }), "sanctified_heal"),
+            effect("buff", json!({ "effect": { "effect": "holy_motes.effect.json" } }), "sanctified_heal"),
         )
         .script("sanctified_heal", "status_effect", every(2.0, "heal"))
         .status("burning",
-            effect("debuff", json!({ "effect": { "vfx": "embers.vfx.json" } }), "burning_damage"),
+            effect("debuff", json!({ "effect": { "effect": "embers.effect.json" } }), "burning_damage"),
         )
         .script("burning_damage", "status_effect", every(1.0, "damage"))
         .status("slowed", effect("debuff", json!({}), "slowed_share"))
@@ -1113,7 +1113,6 @@ fn clinic() -> (Sim, Entity) {
         .shader("immune_pop")
         .vfx("defeated")
         .sfx("ui_refuse")
-        .default_card_style()
         .load();
     let mut sim = Sim::new(content);
     sim.serve("clinic")

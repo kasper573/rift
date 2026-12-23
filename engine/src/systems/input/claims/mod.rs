@@ -21,7 +21,7 @@ use ui::float;
 
 use super::map::{self, InputAction};
 use super::marks::HoverMark;
-use crate::core::content::{Content, Fixture};
+use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::math::Pos;
 use crate::core::render::transition::WorldViewSystems;
@@ -29,7 +29,7 @@ use crate::core::render::world::decal::GroundDecal;
 use crate::core::render::{self, Pointed, PointerReach};
 use crate::core::units::{Meters, Storey, StoreyPos};
 use crate::systems::GameSettings;
-use crate::systems::interface::{CursorDef, CursorId, CursorShape};
+use crate::systems::interface::{CursorId, CursorShape, Cursors};
 use crate::systems::movement::Position;
 use crate::systems::player::session::{self, MyCharacter};
 use crate::systems::screen::ClientScreen;
@@ -94,9 +94,9 @@ pub enum Cursor {
 }
 
 impl Cursor {
-    /// One of the cursors every game provides.
-    pub fn fixed(world: &World, shape: CursorShape) -> Cursor {
-        Cursor::Shaped(shape.id(world.resource::<Content>()))
+    /// One of the interface's own cursors.
+    pub fn fixed(shape: CursorShape) -> Cursor {
+        Cursor::Shaped(shape.id())
     }
 }
 
@@ -216,10 +216,11 @@ fn load_cursors(
 ) {
     let picture = &crate::core::assets::INTERFACE_PICTURES;
     let images = content
-        .ids::<CursorDef>()
-        .map(|cursor| {
-            let path = cursor.get(&content).image.path();
-            (cursor, work.load(&assets, picture, path))
+        .built::<Cursors>()
+        .iter()
+        .map(|(id, cursor)| {
+            let path = cursor.picture.path();
+            (id, work.load(&assets, picture, path))
         })
         .collect();
     commands.insert_resource(CursorImages(images));
@@ -334,8 +335,8 @@ fn say_pointer_body(world: &mut World, chosen: Option<Cursor>) {
         Some(Cursor::Shaped(cursor)) => {
             let content = world.resource::<Content>().clone();
             let cursor = cursor.get(&content);
-            let hotspot = egui::vec2(f32::from(cursor.hotspot.x), f32::from(cursor.hotspot.y));
-            gui::image(world, &cursor.image)
+            let hotspot = egui::Vec2::from(cursor.point.map(f32::from));
+            gui::image(world, &cursor.picture)
                 .map(|image| egui::Rect::from_min_size(egui::Pos2::ZERO - hotspot, image.size))
         }
         Some(Cursor::System(_)) | None => None,
@@ -352,8 +353,8 @@ fn draw_cursor(world: &mut World) {
     };
     let content = world.resource::<Content>().clone();
     let cursor = shown.get(&content);
-    let hotspot = egui::vec2(f32::from(cursor.hotspot.x), f32::from(cursor.hotspot.y));
-    let Some(image) = gui::image(world, &cursor.image) else {
+    let hotspot = egui::Vec2::from(cursor.point.map(f32::from));
+    let Some(image) = gui::image(world, &cursor.picture) else {
         return;
     };
     float::at_pointer(
@@ -378,6 +379,6 @@ fn content_cursor(world: &World, shown: CursorId) -> CursorIcon {
         flip_x: false,
         flip_y: false,
         rect: None,
-        hotspot: (cursor.hotspot.x, cursor.hotspot.y),
+        hotspot: cursor.point.into(),
     }))
 }

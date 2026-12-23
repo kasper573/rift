@@ -646,7 +646,7 @@ fn game() -> Game {
                 "modules": [
                     { "type": "task", "task": "quiet", "label": "Quiet the vault" },
                     { "type": "task", "task": "warden", "label": "Lay the Warden to rest" },
-                    { "type": "hand_over", "text": ["The vault is quiet now."] },
+                    { "type": "hand_over", "text": "The vault is quiet now." },
                 ],
             }),
         )

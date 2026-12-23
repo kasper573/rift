@@ -492,7 +492,7 @@ fn housing() -> Game {
         .row(
             "prop_material",
             "stone",
-            json!({ "shader": path("vfx_shader", "stone") }),
+            json!({ "shader": path("shader", "stone") }),
         )
         .row(
             "wall",
@@ -511,7 +511,7 @@ fn housing() -> Game {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sfx", "creak"),
+                    "footstep": path("sound", "creak"),
                 },
             }),
         )

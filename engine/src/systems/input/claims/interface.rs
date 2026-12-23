@@ -40,6 +40,6 @@ impl Claimant for InterfaceClaimant {
             }
             _ => CursorShape::Default,
         };
-        Some(Cursor::fixed(world, shape))
+        Some(Cursor::fixed(shape))
     }
 }

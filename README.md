@@ -549,8 +549,9 @@ drives them to read.
 A game is a folder of folders, arranged however the game likes, in which each file says what it is
 by its name: `fire_priestess.npc.json` is an npc, and the folder `emberfall_shrine.area/` is an area
 whose scene and grids are its parts. The game's settings are `game.settings.json` and what it says to
-its players `game.messages.json`, and the content the engine itself asks for has fixed places under
-`fixtures/`; everything else is found by its path, so folders only organize. What players keep names a file by the path it was made at, which the file
+its players `game.messages.json`; everything else is found by its path, so folders only organize. The
+pictures, sounds, effects and keys the engine itself asks for are named by the settings, under
+`interface` and `controls`. What players keep names a file by the path it was made at, which the file
 states as its `id` once it is anywhere else: the editor writes it as it moves or renames a file, so
 what a player holds of it stays theirs, and no two files go by one. The server loads the folder at start and serves it; clients sync it and keep
 it on the device; the same binaries run any folder that fits their build.

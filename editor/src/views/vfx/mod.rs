@@ -1,28 +1,35 @@
 //! The vfx views: a vfx row beside its preview, and a shader row beside its code and preview.
 
+mod colour;
+mod keys;
+pub(crate) mod page;
 mod params;
 mod preview;
 mod shader_code;
 
+pub use page::fresh_layer;
 pub use params::{ParamOwner, ParamSpec, param_fill, params_of, shader_params};
+pub(crate) use params::{let_choose, rename_value};
+pub(crate) use preview::PlayedOnKind;
 pub use preview::VfxViews;
 
 use std::sync::Arc;
+use ui::controls;
 use ui::egui;
 use ui::form;
 use ui::panel;
 use ui::sheet;
 use ui::theme;
 
-use engine::core::content::{ContentFile, ContentScope, ErrorPlace, fields_file, rescoped};
+use engine::core::content::{ContentFile, ErrorPlace, fields_file, opening_comment};
 use engine::core::units::{Degrees, Seconds};
 use engine::core::vfx::{
-    LayerMotion, LayerPlace, LayerRun, MeshFit, MeshLayer, MeshShape, ParamFill, VfxBlend, VfxDef,
-    VfxLayer, VfxShaderDef, shader_file,
+    LayerMotion, LayerPlace, LayerSpan, ParamFill, ShaderLayer, ShaderShape, VfxBlend, VfxDef,
+    VfxLayer, VfxShaderDef, names_read,
 };
 use ui::egui::{Color32, FontId, Ui, Vec2 as EVec2};
 
-use self::preview::preview;
+use self::preview::{Previewed, preview};
 use crate::app::Editor;
 use crate::project::ContentEdit;
 use crate::row_form;
@@ -32,6 +39,31 @@ use crate::widgets;
 const HEADING_HEIGHT: f32 = 24.0;
 const MIN_TITLE_WIDTH: f32 = 60.0;
 
+/// The effect at `key` played by itself, on what it can play on.
+pub(crate) fn show_played(editor: &mut Editor, ui: &mut Ui, key: &str) {
+    let Some(project) = &editor.project else {
+        return;
+    };
+    let specs = params_of(project, ParamOwner::Vfx, key);
+    let shown = editor.loaded().and_then(|content| {
+        let effect = content.by_path::<VfxDef>(key)?;
+        Some((effect, effect.get(&content).clone()))
+    });
+    let Some((effect, def)) = shown else {
+        ui.label(theme::muted("the preview plays once the effect loads"));
+        return;
+    };
+    let shown = Previewed {
+        key,
+        effect,
+        inside: def.on_actors_inside,
+        def,
+        made_up: false,
+        specs: &specs,
+    };
+    preview(editor, ui, shown);
+}
+
 pub(crate) fn show_vfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(project) = &editor.project else {
         return;
@@ -40,36 +72,12 @@ pub(crate) fn show_vfx(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.label(theme::muted(format!("{} is gone", fields_file(key))));
         return;
     }
-    let vfx = project.read::<VfxDef>(key).ok();
-    let specs = params_of(project, ParamOwner::Vfx, key);
-    let reader = project.reader();
-    let (layers, inside) = match (editor.loaded(), vfx) {
-        (Some(content), Some(vfx)) => {
-            let loaded = ContentScope::of(&content);
-            let layers = rescoped(&vfx.layers, reader.scope(), &loaded).unwrap_or_default();
-            let inside = vfx
-                .on_actors_inside
-                .map(|inner| match reader.path_of(inner) {
-                    Some(inner) if inner == key => layers.clone(),
-                    inner => inner
-                        .and_then(|inner| content.by_path::<VfxDef>(inner))
-                        .map_or_else(Vec::new, |id| id.get(&content).layers.clone()),
-                });
-            (layers, inside)
-        }
-        _ => (Vec::new(), None),
-    };
     row_form::page_beside(editor, ui, VfxDef::TABLE, key);
     panel::scrolled(ui, |ui| {
         crate::shell::preview_heading(ui);
-        preview(
-            editor,
-            ui,
-            &format!("{}/{key}", VfxDef::TABLE),
-            layers,
-            inside,
-            &specs,
-        );
+        show_played(editor, ui, key);
+        ui.add_space(6.0);
+        crate::row_form::usages::show_usages_grouped(editor, ui, key);
     });
 }
 
@@ -78,7 +86,7 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     let def = read.as_ref().ok();
-    let file = shader_file(key);
+    let file = fields_file(key);
     let current = editor
         .project
         .as_ref()
@@ -94,50 +102,85 @@ pub(crate) fn show_shader(editor: &mut Editor, ui: &mut Ui, key: &str) {
     });
     panel::scrolled(ui, |ui| {
         crate::shell::preview_heading(ui);
-        let Some((def, shader)) = def.zip(
-            editor
-                .loaded()
-                .and_then(|content| content.by_path::<VfxShaderDef>(key)),
-        ) else {
+        let loaded = editor.loaded().and_then(|content| {
+            let shader = content.by_path::<VfxShaderDef>(key)?;
+            Some((shader, content.table::<VfxDef>().ids().next()?))
+        });
+        let Some((def, (shader, effect))) = def.zip(loaded) else {
             return;
         };
-        let layer = VfxLayer::Mesh(MeshLayer {
-            shape: MeshShape::Sphere {
+        let layer = VfxLayer::Shader(ShaderLayer {
+            name: None,
+            on: ShaderShape::Sphere {
                 angle: Degrees(360.0),
                 from: Degrees(-90.0),
                 to: Degrees(90.0),
             },
-            fit: MeshFit::None,
+            fit: None,
             shader,
             params: def
                 .params
-                .iter()
-                .map(|param| {
-                    let fill = ParamFill::Param {
-                        param: param.name.clone(),
-                    };
-                    (param.name.clone(), fill)
-                })
+                .names()
+                .map(|name| (name.to_owned(), ParamFill::Param(name.to_owned())))
                 .collect(),
             blend: VfxBlend::Alpha,
             place: LayerPlace::default(),
             motion: LayerMotion::default(),
             faces_viewer: false,
-            run: LayerRun {
-                delay: Seconds(0.0),
-                duration: Seconds(1.0),
-            },
+            time: LayerSpan::default(),
         });
-        let specs: Vec<ParamSpec> = def.params.iter().map(ParamSpec::from).collect();
-        preview(
-            editor,
-            ui,
-            &format!("{}/{key}", VfxShaderDef::TABLE),
-            vec![layer],
-            None,
-            &specs,
-        );
+        let declared = def.params.iter();
+        let specs: Vec<ParamSpec> = declared
+            .map(|(name, param)| ParamSpec::of_shader(name, param))
+            .collect();
+        let shown = VfxDef {
+            lasts: Seconds(1.0),
+            params: specs
+                .iter()
+                .map(|spec| (spec.name.clone(), spec.default))
+                .collect(),
+            layers: vec![layer],
+            socket: None,
+            on_actors_inside: None,
+        };
+        let shown = Previewed {
+            key,
+            effect,
+            def: shown,
+            made_up: true,
+            inside: None,
+            specs: &specs,
+        };
+        preview(editor, ui, shown);
     });
+}
+
+const READS: f32 = 170.0;
+
+/// The names the engine gives a shader of `def`'s stage and its own params: the one pressed, to
+/// put where the caret is.
+fn reads(ui: &mut Ui, def: &VfxShaderDef) -> Option<String> {
+    let mut put = None;
+    ui.label(form::section_heading("Reads"));
+    egui::ScrollArea::vertical()
+        .id_salt("reads")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            let own = def.params.names().map(|name| format!("params.{name}"));
+            for name in own.chain(names_read(def.stage)) {
+                let line = egui::RichText::new(&name).monospace().size(11.5);
+                if ui.selectable_label(false, line).clicked() {
+                    put = Some(name);
+                }
+            }
+        });
+    put
+}
+
+/// The code of `text`, from the line after the comment that opens it.
+fn code_under(text: &str) -> &str {
+    let code = opening_comment(text).map_or(text, |(_, code)| code);
+    code.strip_prefix('\n').unwrap_or(code)
 }
 
 /// The shader's code, edited in place: every change is a step in the editor's history, merged with
@@ -153,10 +196,46 @@ fn code_pane(
     let heading_slot = ui.available_rect_before_wrap();
     ui.add_space(HEADING_HEIGHT);
     let height = ui.available_height();
-    let mut text = current.to_owned();
     let id = egui::Id::new(("shader-code", key));
-    let (response, verdict) = shader_code::show(ui, id, &mut text, def, height);
-    if response.changed() {
+    let unfolds = id.with("comment");
+    let unfolded = ui.data(|data| data.get_temp(unfolds)).unwrap_or(false);
+    let (above, code) = match current.len() - code_under(current).len() {
+        apart if !unfolded => current.split_at(apart),
+        _ => ("", current),
+    };
+    let mut code = code.to_owned();
+    let mut put = None;
+    let (response, verdict) = ui
+        .horizontal_top(|ui| {
+            ui.allocate_ui(EVec2::new(READS, height), |ui| {
+                ui.set_width(READS);
+                ui.vertical(|ui| {
+                    let turns = if unfolded {
+                        "Fold what it says of itself"
+                    } else {
+                        "Show what it says of itself"
+                    };
+                    if controls::faded(ui, turns).clicked() {
+                        ui.data_mut(|data| data.insert_temp(unfolds, !unfolded));
+                    }
+                    put = reads(ui, def);
+                });
+            });
+            shader_code::show(ui, id, (above, &mut code), def, height)
+        })
+        .inner;
+    if let Some(name) = &put {
+        let state = egui::TextEdit::load_state(ui.ctx(), response.id);
+        let caret = state.and_then(|state| state.cursor.char_range());
+        let caret = caret.map_or(usize::MAX, |range| range.primary.index.0);
+        let at = code
+            .char_indices()
+            .nth(caret)
+            .map_or(code.len(), |(at, _)| at);
+        code.insert_str(at, name);
+    }
+    if response.changed() || put.is_some() {
+        let text = format!("{above}{code}");
         let mut edit = ContentEdit::new(format!("Edit the code of {}", file_title(key))).merging();
         edit.write(file.to_owned(), Arc::from(text.as_bytes()));
         editor.apply(edit);

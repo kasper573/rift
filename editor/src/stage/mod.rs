@@ -5,20 +5,23 @@
 pub mod live;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bevy::prelude::*;
 use engine::core::content::Content;
-use engine::core::geometry::PlacedShape;
+use engine::core::ground::Heightfield;
 use engine::core::math::Pos;
 use engine::core::render::WorldPlace;
 use engine::core::units::{Meters, Seconds};
-use engine::core::vfx::{VfxLayer, VfxParams};
+use engine::core::vfx::render::{SiteExtent, VfxPreview};
+use engine::core::vfx::{VfxId, VfxParams};
 use engine::systems::GameSettings;
 use engine::systems::actor::ModelId;
 use engine::systems::actor::model::ActorModel;
 use engine::systems::actor::plate::{self, PlateLabel};
-use engine::systems::area::Pictured;
+use engine::systems::area::prop::PropId;
+use engine::systems::area::{Picture, Pictured};
 use engine::systems::skill::SkillId;
 use engine::systems::status::StatusEffectId;
 use ui::egui::{self, Ui, Vec2 as EVec2};
@@ -27,8 +30,8 @@ use ui::theme;
 use self::live::LiveWorld;
 use crate::app::Editor;
 use crate::views::area::camera::{AreaCanvas, OrbitCamera};
-use crate::views::area::viewport::StandingActor;
-use crate::views::stage::{self as view_stage, StagePicture};
+use crate::views::area::viewport::{Ghost, PlayedEffect, PlayedOn, StandingActor};
+use crate::views::stage::{self as view_stage, StagePicture, StageShot};
 
 /// The widest a stage is drawn, in points, and how tall it is to that.
 const SIZE: [f32; 2] = [384.0, 288.0];
@@ -55,6 +58,8 @@ pub enum Scene {
 #[derive(Clone, PartialEq, Default)]
 pub struct PosedScene {
     pub actors: Vec<PosedActor>,
+    /// A prop standing in its middle.
+    pub prop: Option<PropId>,
     pub vfx: Option<PosedVfx>,
 }
 
@@ -76,21 +81,18 @@ impl PosedActor {
     }
 }
 
+/// An effect played over and over on the scene, held where `at` says of its run.
 #[derive(Clone, PartialEq)]
 pub struct PosedVfx {
-    pub layers: Vec<VfxLayer>,
-    pub on: PosedSite,
-    /// Layers each actor standing inside an area site also plays, as the game plays a vfx's
+    pub effect: VfxId,
+    /// What it is drawn as, and without which of its layers.
+    pub preview: VfxPreview,
+    pub on: PlayedOn,
+    /// What each actor standing inside an area site also plays, as the game plays a vfx's
     /// `on_actors_inside` on whoever an area catches.
-    pub inside: Option<Vec<VfxLayer>>,
+    pub inside: Option<VfxId>,
     pub params: VfxParams,
-    pub elapsed: Seconds,
-}
-
-#[derive(Clone, PartialEq)]
-pub enum PosedSite {
-    Actor(usize),
-    Area(PlacedShape),
+    pub at: Seconds,
 }
 
 /// A scene the game's mechanics play out in a live world.
@@ -136,8 +138,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option
     };
     let stages = &mut editor.views.stage;
     stages.shown.insert(key.to_owned());
-    let (actors, has_vfx, report) = match &scene {
-        Scene::Posed(posed) => (posed.actors.clone(), posed.vfx.is_some(), None),
+    let prop = match &scene {
+        Scene::Posed(posed) => posed.prop,
+        Scene::Live(_) => None,
+    };
+    let (actors, unshown, effect, report) = match &scene {
+        Scene::Posed(posed) => (posed.actors.clone(), false, posed.vfx.clone(), None),
         Scene::Live(scenario) => {
             let live = match stages.live.get_mut(key) {
                 Some(live) if live.generation == generation && !live.stale => live,
@@ -158,14 +164,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option
             (
                 live.actors(),
                 !live.vfx().is_empty(),
+                None,
                 Some(live.report.clone()),
             )
         }
     };
-    let spawn = &content.built::<GameSettings>().start;
-    let picture = stages
-        .picture
-        .of(&content, generation, Pictured::Area(spawn.area));
+    let picture = stages.picture(&content, generation);
     let width = ui.available_width().min(SIZE[0]);
     let (rect, _) = ui.allocate_exact_size(
         EVec2::new(width, width * SIZE[1] / SIZE[0]),
@@ -179,33 +183,87 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option
     };
     let view_key = format!("stage/{key}");
     view_stage::show_picture(editor, ui, &painter, rect, &view_key);
-    let camera = OrbitCamera {
-        target: spawn.at,
-        ..view_stage::framing(REACH.0)
-    };
-    let canvas = AreaCanvas::new(rect, camera, picture.area.clone());
-    let cast = actors
-        .iter()
-        .map(|actor| standing(&content, &canvas, actor))
-        .collect();
+    let canvas = AreaCanvas::new(rect, camera(&content), picture.area.clone());
     for actor in &actors {
         if let Some(label) = &actor.plate {
             let height = ActorModel::get(&content, actor.model).hitbox().height;
             plate::draw_label(ui, canvas.lifted(actor.at, height), label);
         }
     }
-    if has_vfx {
-        ui.label(theme::warn("vfx don't play on the stage yet"));
+    if unshown {
+        ui.label(theme::warn(
+            "What it plays shows on the page of each effect, not here",
+        ));
     }
-    ui.ctx().request_repaint();
-    let shot = view_stage::StageShot {
-        camera,
-        picture,
-        cast,
-        lit: view_stage::StageLight::default(),
+    let posed = PosedScene {
+        actors,
+        prop,
+        vfx: effect,
     };
+    ui.ctx().request_repaint();
+    let shot = shot(&content, picture, posed);
     view_stage::request(editor, ui, &view_key, rect, shot);
     Some(DrawnStage { canvas, report })
+}
+
+/// `posed` round the middle of the stage `picture` is of, as the stage's camera sees it.
+pub(crate) fn shot(content: &Content, picture: Arc<Picture>, posed: PosedScene) -> StageShot {
+    let spawn = &content.built::<GameSettings>().start;
+    let PosedScene { actors, prop, vfx } = posed;
+    let heights = &picture.area.heights;
+    let size = |actor: &PosedActor| {
+        let hitbox = ActorModel::get(content, actor.model).hitbox();
+        SiteExtent {
+            footprint: bevy::math::Vec2::splat(hitbox.radius.0 as f32 * 2.0),
+            height: hitbox.height.0 as f32,
+        }
+    };
+    let effect = vfx.map(|posed| PlayedEffect {
+        on: posed.on,
+        vfx: posed.effect,
+        params: posed.params,
+        preview: posed.preview,
+        inside: posed.inside,
+        sizes: actors.iter().map(size).collect(),
+        ghost: prop.map(|prop| {
+            let body = prop.get(content).body(content);
+            SiteExtent {
+                footprint: bevy::math::Vec2::splat(body.radius.0 as f32 * 2.0),
+                height: body.height.0 as f32,
+            }
+        }),
+        at: posed.at,
+    });
+    StageShot {
+        camera: camera(content),
+        cast: actors
+            .iter()
+            .map(|actor| standing(content, heights, actor))
+            .collect(),
+        effect,
+        prop: prop.map(|prop| Ghost {
+            prop,
+            place: WorldPlace::at(spawn.at, heights.height_at(spawn.at)),
+        }),
+        lit: view_stage::StageLight::default(),
+        picture,
+    }
+}
+
+/// Where the stage is seen from.
+pub(crate) fn camera(content: &Content) -> OrbitCamera {
+    OrbitCamera {
+        target: center(content),
+        ..view_stage::framing(REACH.0)
+    }
+}
+
+impl Stages {
+    /// The place every scene is played at, as the game draws it.
+    pub(crate) fn picture(&mut self, content: &Content, generation: u64) -> Option<Arc<Picture>> {
+        let area = content.built::<GameSettings>().start.area;
+        self.picture.of(content, generation, Pictured::Area(area))
+    }
 }
 
 /// Lets go of the live worlds of the stages no window showed since the last call.
@@ -215,9 +273,9 @@ pub fn sync(editor: &mut Editor) {
     stages.live.retain(|key, _| shown.contains(key));
 }
 
-fn standing(content: &Content, canvas: &AreaCanvas, actor: &PosedActor) -> StandingActor {
+fn standing(content: &Content, heights: &Heightfield, actor: &PosedActor) -> StandingActor {
     let model = ActorModel::get(content, actor.model);
-    let ground = canvas.area().heights.height_at(actor.at);
+    let ground = heights.height_at(actor.at);
     StandingActor {
         body: model.body(),
         clip: Some(view_stage::model_idle_clip(model)),

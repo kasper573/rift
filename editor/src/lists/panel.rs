@@ -308,7 +308,7 @@ fn rows_of(
     let mut rows = ListRows::new(project, lists, list, named).with_pictures(
         ui.ctx(),
         &mut form.thumbnails,
-        &mut form.prop_thumbnails,
+        &mut form.renders,
     );
     if wide >= GRID_FROM && pictured(list) {
         rows.look = TreeLook::List {
@@ -570,11 +570,6 @@ fn act(editor: &mut Editor, list: &'static EditorList, action: ListAction) {
                 .unwrap_or_default();
             let state = editor.lists.state(list);
             state.folded = if fold { groups } else { BTreeSet::new() };
-        }
-        ListAction::MakeFixture(path) => {
-            if let Err(error) = rows::make_fixture(editor, &path) {
-                editor.warn(error);
-            }
         }
     }
 }

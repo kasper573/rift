@@ -3,12 +3,12 @@ use std::collections::BTreeMap;
 use bevy_ecs::entity::{EntityHashMap, MapEntities};
 use bevy_ecs::prelude::*;
 use engine::core::geometry::{PlacedShape, Shape};
-use engine::core::math::{Offset, Pos, Rgba};
+use engine::core::math::{Offset, Pos, Rgb, Rgba};
 use engine::core::time::UnixMillis;
 use engine::core::units::{Degrees, Meters, Radians, Storey};
 use engine::core::vfx::sheet::VfxSheet;
 use engine::core::vfx::{
-    ColorFill, ParamValue, PathStop, SiteKind, VfxColor, VfxDef, VfxInstance, VfxParams, VfxPart,
+    ParamValue, PartNode, PathStop, SiteKind, VfxColor, VfxDef, VfxInstance, VfxParams, VfxPart,
     VfxSite,
 };
 use engine::systems::actor;
@@ -217,10 +217,10 @@ fn an_instance_arrives_as_the_server_sent_it_whatever_its_parameters_and_site() 
             PathStop::Actor(player),
             PathStop::Point(Pos::new(2.0, 1.5)),
         ]),
-        part: VfxPart::Node {
-            node: "hand_r".to_owned(),
+        part: VfxPart::Node(PartNode {
+            name: "hand_r".to_owned(),
             radius: Meters(0.3),
-        },
+        }),
         dealer: Some(player),
         params: VfxParams(vec![
             ("amount".to_owned(), ParamValue::Number(4.5)),
@@ -292,9 +292,9 @@ fn arena() -> (Sim, Entity) {
             "cleave_sweep",
             "skill",
             area_nodes(json!({
-                "sweep": { "type": "vfx", "vfx": "swoosh.vfx.json", "on": { "type": "skill_area" }, "next": "hit" },
+                "sweep": { "type": "vfx", "effect": "swoosh.effect.json", "on": { "type": "skill_area" }, "next": "hit" },
                 "hit": damage("show"),
-                "show": { "type": "vfx", "vfx": "slash_hit.vfx.json", "on": { "type": "skill_targets" } },
+                "show": { "type": "vfx", "effect": "slash_hit.effect.json", "on": { "type": "skill_targets" } },
             }), "sweep"),
         )
         .row(
@@ -306,7 +306,7 @@ fn arena() -> (Sim, Entity) {
             "fireball_blast",
             "skill",
             area_nodes(json!({
-                "blast": { "type": "vfx", "vfx": "blast.vfx.json", "on": { "type": "skill_area" }, "next": "hit" },
+                "blast": { "type": "vfx", "effect": "blast.effect.json", "on": { "type": "skill_area" }, "next": "hit" },
                 "hit": damage_last(),
             }), "blast"),
         )
@@ -321,7 +321,7 @@ fn arena() -> (Sim, Entity) {
             area_nodes(json!({
                 "arc": {
                     "type": "vfx",
-                    "vfx": "arc.vfx.json",
+                    "effect": "arc.effect.json",
                     "on": { "type": "skill_targets" },
                     "site": { "type": "path" },
                     "params": { "tint": [255, 0, 128, 255], "width": 1.5 },
@@ -341,7 +341,7 @@ fn arena() -> (Sim, Entity) {
             area_nodes(json!({
                 "fly": {
                     "type": "vfx",
-                    "vfx": "flight.vfx.json",
+                    "effect": "flight.effect.json",
                     "on": { "type": "skill_area" },
                     "site": { "type": "path" },
                     "wait": true,
@@ -361,7 +361,7 @@ fn arena() -> (Sim, Entity) {
             area_nodes(json!({
                 "streak": {
                     "type": "vfx",
-                    "vfx": "streak.vfx.json",
+                    "effect": "streak.effect.json",
                     "on": { "type": "position" },
                     "site": { "type": "path", "from": { "type": "aimed_point" } },
                 },
@@ -377,9 +377,9 @@ fn arena() -> (Sim, Entity) {
             "paced_beats",
             "skill",
             area_nodes(json!({
-                "early": { "type": "vfx", "vfx": "early.vfx.json", "on": { "type": "position" }, "next": "pause" },
+                "early": { "type": "vfx", "effect": "early.effect.json", "on": { "type": "position" }, "next": "pause" },
                 "pause": { "type": "wait", "seconds": 0.35, "at_most": 0.35, "next": "late" },
-                "late": { "type": "vfx", "vfx": "late.vfx.json", "on": { "type": "position" } },
+                "late": { "type": "vfx", "effect": "late.effect.json", "on": { "type": "position" } },
             }), "early"),
         )
         .vfx("early")
@@ -389,16 +389,13 @@ fn arena() -> (Sim, Entity) {
         .vfx("slash_hit")
         .vfx("swoosh")
         .vfx("blast")
-        .edit("vfx", "blast", |blast| blast["on_actors_inside"] = json!(path("vfx", "blast")))
+        .edit("effect", "blast", |blast| blast["on_actors_inside"] = json!(path("effect", "blast")))
         .vfx("arc")
-        .edit("vfx", "arc", |arc| {
-            arc["params"] = json!([
-                { "name": "tint", "default": [255, 255, 255, 255] },
-                { "name": "width", "default": 1.0 },
-            ]);
+        .edit("effect", "arc", |arc| {
+            arc["params"] = json!({ "tint": [255, 255, 255], "width": 1.0 });
         })
         .vfx("flight")
-        .edit("vfx", "flight", |flight| flight["layers"][0]["place"] = json!({ "travel": {} }))
+        .edit("effect", "flight", |flight| flight["layers"][0]["place"] = json!({ "travel": {} }))
         .shader("damage_pop")
         .vfx("healed")
         .shader("heal_pop")
@@ -520,30 +517,22 @@ fn dummy_toward(sim: &mut Sim, player: Entity, east: f64) -> Entity {
 
 #[test]
 fn a_vfx_sheet_is_read_against_the_game_it_films() {
-    let white = VfxColor {
-        color: ColorFill::Value(Rgba::WHITE),
-        brightness: 1.0,
-        alpha: 1.0,
-    };
+    let white = VfxColor::plain(Rgb::WHITE);
     let content = Game::new()
         .area("field", &Map::open(5, 5), json!([]))
         .vfx("glow")
         .vfx("spark")
         .row(
-            "vfx",
+            "effect",
             "sheen",
             json!({
-                "name": "sheen",
-                "layers": [{
-                    "type": "surface",
-                    "glow": { "keys": [[0.0, white]] },
-                    "run": { "delay": 0.0, "duration": 1.0 },
-                }],
+                "lasts": 1.0,
+                "layers": [{ "type": "surface", "glow": { "keys": [[0.0, white]] } }],
             }),
         )
         .load();
     let body = json!({ "model": "hero.model.json" });
-    let tile = |label: &str, vfx: &str, on: Value| json!({ "label": label, "vfx": path("vfx", vfx), "on": on });
+    let tile = |label: &str, vfx: &str, on: Value| json!({ "label": label, "effect": path("effect", vfx), "on": on });
     let sheet = json!({
         "columns": 2,
         "rows": 2,
@@ -586,8 +575,8 @@ fn a_vfx_sheet_is_read_against_the_game_it_films() {
     assert_eq!(
         refused,
         [
-            "Path: sheen: sheen.vfx.json cannot play on a path: its surface layer 0 can't",
-            "Hit: nothing: no vfx nothing.vfx.json",
+            "Path: sheen: sheen.effect.json cannot play on a path: its surface layer 0 can't",
+            "Hit: nothing: no effect nothing.effect.json",
         ],
         "a tile is refused by name when its vfx cannot play on what it stands on, or is not the game's"
     );
@@ -618,7 +607,7 @@ fn a_vfx_sheet_is_read_against_the_game_it_films() {
     );
     assert_eq!(
         sheet.unshown(&content),
-        [path("vfx", "spark")],
+        [path("effect", "spark")],
         "the vfx of the game that no tile shows are named"
     );
 }

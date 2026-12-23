@@ -543,8 +543,7 @@ fn course() -> (Sim, Entity, Entity) {
         .prop("dagger", json!({ "type": "none" }))
         .npc("dummy", 100.0, json!([]))
         .shader("immune_pop")
-        .sfx("ui_refuse")
-        .default_card_style();
+        .sfx("ui_refuse");
     let held = [
         ("rooted", json!({ "type": "ban", "acts": ["move"] })),
         (

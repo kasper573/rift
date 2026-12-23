@@ -686,7 +686,7 @@ fn game(forest: Option<&Map>) -> Game {
                 "blurb": "Bring five tokens.",
                 "modules": [
                     { "type": "hold", "item": "token.item.json", "count": 5 },
-                    { "type": "hand_over", "text": ["Done."] },
+                    { "type": "hand_over", "text": "Done." },
                 ],
             }),
         )

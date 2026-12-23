@@ -188,7 +188,7 @@ pub fn game() -> Game {
             "item",
             json!({
                 "used": { "type": "on", "event": "used", "next": "look" },
-                "look": { "type": "notify", "notification": "gulls.notification.json" },
+                "look": { "type": "notify", "notice": gulls() },
             }),
         )
         .memory("bribed", "never")
@@ -212,7 +212,7 @@ pub fn game() -> Game {
                 "blurb": "Dig.",
                 "modules": [
                     { "type": "task", "task": "find_stone", "label": "Find the stone" },
-                    { "type": "hand_over", "text": ["Here."] },
+                    { "type": "hand_over", "text": "Here." },
                 ],
             }),
         )
@@ -236,7 +236,7 @@ pub fn game() -> Game {
             "shop",
             "box",
             json!({
-                "mark": "merchant.attention.json",
+                "mark": testkit::mark("merchant"),
                 "buys_back": 12,
                 "name": "Honesty box",
                 "sells": [
@@ -248,9 +248,6 @@ pub fn game() -> Game {
             }),
         )
         .mark("merchant")
-        .row("notification", "gulls", narration("Gulls squabble."))
-        .row("notification", "sails", narration("A sail on the horizon."))
-        .row("notification", "intro", narration("Pines close in."))
         .sfx("waves")
         .sfx("ui_pick")
         .sfx("ui_refuse")
@@ -304,6 +301,14 @@ fn striking(npc: &mut Value) {
     npc["basic_attack"] = json!("strike.skill.json");
 }
 
+pub fn gulls() -> Value {
+    narration("Gulls squabble.")
+}
+
+pub fn sails() -> Value {
+    narration("A sail on the horizon.")
+}
+
 fn narration(text: &str) -> Value {
-    json!({ "kind": { "type": "narration", "label": "Shore", "sfx": "waves.sfx" }, "text": [text] })
+    json!({ "text": text, "as": { "narration": { "heading": "Shore", "sound": "waves.sound" } } })
 }

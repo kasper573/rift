@@ -1,7 +1,7 @@
 //! Lists of values: rows of a few plain fields, cards of larger things, and values by a name of
 //! the designer's own or one another file gives.
 
-use engine::core::content::serial::TypeTag;
+use engine::core::content::serial::{self, TypeTag};
 use engine::core::content::{SchemaMark, locate};
 use serde_json::{Map, Value};
 use ui::draft::{self, drafted};
@@ -13,13 +13,13 @@ use ui::list_row::{self, ListRow, RowAct, RowMarks};
 use ui::{chip, controls, face, glyph, theme, words};
 
 use super::standing::name_of_thing;
-use super::{FormChange, FormCx, Holding, KEPT_TIP, choices, error_line, several, value, values};
+use super::{FormChange, FormCx, Holding, choices, error_line, several, value, values};
 use crate::body_names::{self, NameChoice, NameKind};
+use crate::condition;
 use crate::keymap::EditorKey;
-use crate::schema::{self, SchemaKind, SchemaVariant};
+use crate::schema::{self, SchemaKind};
 use crate::shown::{self, ShownList, ShownListRow};
 use crate::views::vfx;
-use crate::{condition, spans};
 
 /// What the keys or the marks of a row do to its list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,11 +97,6 @@ pub(super) fn items(
     path: &str,
 ) -> FormChange {
     let item = schema::resolve(cx.root, item_of);
-    if schema::marker(item) == Some(SchemaMark::Span) {
-        return super::as_type(ui, cx, list, path, |ui, cx, line| {
-            spans::line_field(ui, cx, line, path)
-        });
-    }
     if !list.is_array() {
         *list = Value::Array(Vec::new());
     }
@@ -139,14 +134,12 @@ pub(super) fn items(
     let probed = cx.is_page && shown::probed(ui.ctx());
     for (index, entry) in held.iter_mut().enumerate() {
         let entry_path = format!("{path}/{index}");
-        let kept = cx.locks.iter().any(|lock| lock.keeps(path, entry));
         let place = RowPlace {
             id,
             index,
             count,
             name: format!("{noun} {}", index + 1),
             ordered: ordered && count > 1,
-            kept,
         };
         let EntryShown {
             rect,
@@ -160,7 +153,7 @@ pub(super) fn items(
                 cx,
                 (item, look),
                 entry,
-                (path, &entry_path),
+                &entry_path,
                 &place,
                 &mut changed,
             ),
@@ -251,7 +244,6 @@ struct RowPlace {
     count: usize,
     name: String,
     ordered: bool,
-    kept: bool,
 }
 
 /// How an entry of a list is drawn.
@@ -294,7 +286,7 @@ fn is_cell(root: &Value, field: &Value) -> bool {
         schema::marker(schema),
         Some(
             SchemaMark::Condition
-                | SchemaMark::Span
+                | SchemaMark::Line
                 | SchemaMark::Assignment
                 | SchemaMark::Place
                 | SchemaMark::DayTimes
@@ -404,27 +396,21 @@ fn entry_row(
     cx: &mut FormCx,
     (item, look): (&Value, ItemLook),
     entry: &mut Value,
-    (path, entry_path): (&str, &str),
+    entry_path: &str,
     place: &RowPlace,
     changed: &mut FormChange,
 ) -> EntryShown {
-    let pinned: Vec<String> = cx
-        .locks
-        .iter()
-        .flat_map(|lock| lock.pinned(path, entry))
-        .map(str::to_owned)
-        .collect();
     let shown = ListRow {
         list: place.id,
         index: place.index,
         name: &place.name,
         ordered: place.ordered,
         copies: true,
-        kept: place.kept.then_some(KEPT_TIP),
+        kept: None,
     }
     .show(ui, |ui| {
         if look == ItemLook::Cells {
-            *changed |= cells(ui, cx, item, entry, entry_path, &pinned);
+            *changed |= cells(ui, cx, item, entry, entry_path);
         } else {
             // What is left of the row is where it is pressed to have the keys.
             let room = ui.available_width() - PRESSED;
@@ -451,23 +437,15 @@ fn entry_row(
     }
 }
 
-/// `edit`, unless the row may not go.
+/// `edit`, unless the order means nothing.
 fn allowed(edit: Option<ListEdit>, place: &RowPlace) -> Option<ListEdit> {
     edit.filter(|edit| match edit {
-        ListEdit::Remove(_) => !place.kept,
         ListEdit::Move(..) => place.ordered,
-        ListEdit::Copy(_) | ListEdit::Below(_) => true,
+        ListEdit::Remove(_) | ListEdit::Copy(_) | ListEdit::Below(_) => true,
     })
 }
 
-fn cells(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    item: &Value,
-    entry: &mut Value,
-    path: &str,
-    pinned: &[String],
-) -> FormChange {
+fn cells(ui: &mut Ui, cx: &mut FormCx, item: &Value, entry: &mut Value, path: &str) -> FormChange {
     if !entry.is_object() {
         *entry = Value::Object(Map::new());
     }
@@ -497,9 +475,6 @@ fn cells(
             let layout = egui::Layout::top_down(egui::Align::Min);
             ui.allocate_ui_with_layout(size, layout, |ui| {
                 ui.set_width(width);
-                if pinned.contains(name) {
-                    ui.disable();
-                }
                 let edited = value(ui, cx, field, &mut cell, &at);
                 if edited.is_some() {
                     super::put(held, name, cell);
@@ -590,8 +565,6 @@ fn entry_fields(
     let SchemaKind::Union(variants) = schema::kind(cx.root, item) else {
         return value(ui, cx, item, entry, path);
     };
-    let list = path.rsplit_once('/').map_or("", |(list, _)| list);
-    let variants = within(cx, variants, list);
     let mut changed = choices::variant(ui, cx, &variants, entry, path);
     ui.add_space(2.0);
     changed |= choices::variant_body(ui, cx, &variants, entry, path);
@@ -599,10 +572,6 @@ fn entry_fields(
 }
 
 fn marks(ui: &mut Ui, place: &RowPlace, stand: &mut RowMarks) -> Option<ListEdit> {
-    if place.kept {
-        glyph::show(ui, glyph::Mark::Lock, 13.0, theme::FAINT).on_hover_text(KEPT_TIP);
-        return None;
-    }
     let mut edit = None;
     if place.ordered {
         stand.grip = Some(controls::drag_handle(ui, place.id, place.index).rect);
@@ -735,7 +704,7 @@ pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &st
         return Value::String(name);
     }
     let mut fresh = match schema::kind(cx.root, item) {
-        SchemaKind::Union(variants) => within(cx, variants, path)
+        SchemaKind::Union(variants) => variants
             .first()
             .map(|variant| schema::variant_template(cx.root, variant, cx.nearby())),
         _ => None,
@@ -753,17 +722,6 @@ pub(super) fn fresh_item(cx: &FormCx, item_of: &Value, held: &[Value], path: &st
         }
     }
     fresh
-}
-
-/// The variants an entry of the list at `path` may be: those a lock holds it to, when one does.
-fn within<'v>(cx: &FormCx, variants: Vec<SchemaVariant<'v>>, path: &str) -> Vec<SchemaVariant<'v>> {
-    match cx.locks.iter().find_map(|lock| lock.variants(path)) {
-        Some(allowed) => variants
-            .into_iter()
-            .filter(|variant| allowed.contains(&variant.tag))
-            .collect(),
-        None => variants,
-    }
 }
 
 /// A map's entries, each under its name: typed, or picked among the names a skeleton lists when
@@ -921,6 +879,25 @@ fn typed_name(ui: &mut Ui, held: &Map<String, Value>, path: &str) -> Option<Stri
     .inner
 }
 
+/// The one of the forms `values` takes that `spec` is declared in, or all of them where `held` is
+/// in another.
+fn as_declared<'a>(
+    root: &'a Value,
+    values: &'a Value,
+    spec: &vfx::ParamSpec,
+    held: &Value,
+) -> &'a Value {
+    let Ok(default) = serial::json_of(&spec.default) else {
+        return values;
+    };
+    let declared = schema::settle(root, values, &default);
+    if held.is_null() || std::ptr::eq(schema::settle(root, values, held), declared) {
+        declared
+    } else {
+        values
+    }
+}
+
 /// The values of the parameters another file declares, that file named by the field beside this
 /// one: every one of them there already, set or empty, and any it no longer declares said so.
 pub(super) fn given(
@@ -975,6 +952,7 @@ pub(super) fn given(
             continue;
         }
         let mut entry = held.get(&spec.name).cloned().unwrap_or(Value::Null);
+        let values = as_declared(cx.root, values, spec, &entry);
         cx.empty = Some("as it has it".to_owned());
         let refused = cx.wrong_at(&at).map(str::to_owned);
         let shown = FieldRow {

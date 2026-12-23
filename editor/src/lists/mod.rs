@@ -8,17 +8,16 @@ mod source;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
+use engine::core::card::CardStyleRow;
 use engine::core::content::{
     AssetKind, ContentFile, STARTER_DIR, default_file, parent_of, table_of,
 };
 use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::equipment::category::EquipmentCategoryDef;
-use engine::systems::input::map::InputDef;
 use engine::systems::item::rarity::ItemRarityDef;
 use engine::systems::item::sounds::ItemSoundsDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::messages::Messages;
-use engine::systems::registry;
 use engine::systems::resource::work::WorkDef;
 use engine::systems::skill::SkillTypeDef;
 use engine::systems::status::StatusTypeDef;
@@ -169,8 +168,6 @@ pub const LISTS: &[EditorList] = {
         list(Creatures, "Body materials", "body material", Kind("material"), "A body material is what a body part is painted with."),
         list(Creatures, "Skeletons", "skeleton", Kind("skeleton"), "A skeleton is what bodies move on."),
         list(Creatures, "Stances", "stance", Kind("stance"), "A stance is how a body holds what it carries."),
-        list(Creatures, "Voices", "voice", Kind("babble"), "A voice is how a creature sounds as it talks."),
-        list(Creatures, "Voice clips", "set of voice clips", Kind("babble_bank"), "Voice clips are the letters voices are spoken with."),
 
         list(Items, "Items", "item", Kind("item"), "An item is a thing a player carries, wears or uses."),
 
@@ -185,23 +182,16 @@ pub const LISTS: &[EditorList] = {
         list(Story, "Recipe books", "recipe book", Kind("recipe_book"), "A recipe book is what can be made in one place."),
         list(Story, "Commands", "command", Kind("command"), "A command is a word a player types to make something happen."),
 
-        list(LookAndSound, "Effects", "effect", Kind("vfx"), "An effect is light, smoke or sparks played on something."),
-        list(LookAndSound, "Shaders", "shader", Kind("vfx_shader"), "A shader is how a layer of an effect is drawn."),
-        list(LookAndSound, "Sounds", "sound", Kind("sfx"), "A sound is what is heard when something happens."),
+        list(LookAndSound, "Effects", "effect", Kind("effect"), "An effect is light, smoke or sparks played on something."),
+        list(LookAndSound, "Shaders", "shader", Kind("shader"), "A shader is how a layer of an effect is drawn."),
+        list(LookAndSound, "Sounds", "sound", Kind("sound"), "A sound is what is heard when something happens."),
         list(LookAndSound, "Pictures", "picture", Media(AssetKind::Image), "A picture is an icon, an art or a texture other things show."),
         list(LookAndSound, "Model files", "model file", Media(AssetKind::Model), "A model file is a shape made in a 3D program."),
         list(LookAndSound, "Sound files", "sound file", Media(AssetKind::Audio), "A sound file is a recording sounds are made from."),
-        list(LookAndSound, "Card styles", "card style", Kind("card_style"), "A card style is what cards are drawn in."),
-        list(LookAndSound, "Ground glyphs", "ground glyph", Kind("glyph"), "A ground glyph is a mark of light on the ground."),
 
         list(Game, "Pages", "page", Pages, "Here are the pages about the game as a whole."),
         list(Game, "Defaults", "default", Defaults, "A default is what every thing of a kind starts from."),
         list(Game, "Test characters", "test character", Kind("test_character"), "A test character is who you play as to try the game."),
-        list(Game, "Notifications", "notification", Kind("notification"), "A notification tells a player of something that happened."),
-        list(Game, "Attention marks", "attention mark", Kind("attention"), "An attention mark stands over somebody worth talking to."),
-        list(Game, "Interface icons", "interface icon", Kind("interface_icon"), "An interface icon is a picture of the game's interface."),
-        list(Game, "Cursors", "cursor", Kind("cursor"), "A cursor is what the pointer looks like."),
-        list(Game, "Chat channels", "chat channel", Kind("chat_channel"), "A chat channel is where players talk together."),
         list(Game, "Notes and other files", "note", Notes, "A note is written for whoever makes the game."),
     ]
 };
@@ -216,8 +206,8 @@ const PAGES: [(&str, &str); 5] = [
 ];
 
 const PAGE_KINDS: &[&str] = &[
-    InputDef::TABLE,
     Messages::TABLE,
+    CardStyleRow::TABLE,
     ItemRarityDef::TABLE,
     EquipmentCategoryDef::TABLE,
     ItemSoundsDef::TABLE,
@@ -265,13 +255,9 @@ impl EditorList {
         matches!(self.holds, ListedThings::Pages | ListedThings::Defaults)
     }
 
-    /// Whether *New* makes one: a kind of the engine's fixtures alone takes no more.
+    /// Whether *New* makes one.
     pub(crate) fn makes_new(&self) -> bool {
-        match self.holds {
-            ListedThings::Kind(table) => !registry().closed(table),
-            ListedThings::Media(_) | ListedThings::Notes => true,
-            ListedThings::Pages | ListedThings::Defaults => false,
-        }
+        !self.is_fixed()
     }
 
     pub fn holds(&self, index: &FolderIndex, path: &str) -> bool {
@@ -632,9 +618,7 @@ fn page_of(project: &Project, list: &EditorList, id: &str) -> Option<EditorPage>
         "settings" => Some(EditorPage::Game),
         "rules" => Some(EditorPage::Rules),
         "interface" => Some(EditorPage::Interface),
-        "controls" => Some(EditorPage::Spreadsheet {
-            table: InputDef::TABLE.to_owned(),
-        }),
+        "controls" => Some(EditorPage::Controls),
         "text" => {
             let messages = project.files.paths_of(Messages::TABLE);
             EditorPage::of_file(&project.files, messages.first()?)

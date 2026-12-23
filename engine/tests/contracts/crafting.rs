@@ -558,7 +558,7 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
     let unopened = game(|_| {}).whole().row(
         "recipe_book",
         "spare",
-        json!({ "mark": path("attention", "anvil"), "work": "forge", "recipes": [] }),
+        json!({ "mark": testkit::mark("anvil"), "work": "forge", "recipes": [] }),
     );
     let report = refused(unopened);
     assert!(
@@ -617,7 +617,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
     let stack = |item: &str, count: u32| json!({ "item": path("item", item), "count": count });
     let dagger = json!({ "book": path("recipe_book", "smithing"), "recipe": "dagger" });
     let mut smithing = json!({
-        "mark": path("attention", "anvil"),
+        "mark": testkit::mark("anvil"),
         "work": "forge",
         "recipes": [
             {
@@ -734,7 +734,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
             "recipe_book",
             "salvage",
             json!({
-                "mark": path("attention", "anvil"),
+                "mark": testkit::mark("anvil"),
                 "work": "forge",
                 "recipes": [
                     {
@@ -764,7 +764,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
             "shop",
             "stall",
             json!({
-                "mark": path("attention", "anvil"),
+                "mark": testkit::mark("anvil"),
                 "name": "Stall",
                 "sells": [{ "item": path("item", "coal"), "price": [stack("gold", 2)] }],
                 "buys": [{ "item": path("item", "gem"), "pays": [stack("gold", 5)] }],

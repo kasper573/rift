@@ -157,7 +157,7 @@ fn a_script_asking_for_a_gesture_no_skeleton_declares_is_refused() {
     let bowing = json!({ "type": "animate", "who": { "type": "owner" }, "gesture": "bow" });
     let said_bowing = json!({
         "type": "dialogue",
-        "lines": [{ "by": { "type": "npc", "npc": "guard.npc.json", "gesture": "bow" }, "text": ["Welcome."] }],
+        "lines": [{ "by": { "type": "npc", "npc": "guard.npc.json", "gesture": "bow" }, "text": "Welcome." }],
     });
     for (asks, bow) in [("an animation", bowing), ("a line", said_bowing)] {
         let report = game(json!({

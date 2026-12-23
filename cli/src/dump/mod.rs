@@ -21,9 +21,9 @@ use std::path::Path;
 use std::sync::Arc;
 
 use engine::core::content::{
-    AnyTable, CONFIG_FILE, Content, ContentScope, FileWriter, Filed, FilesystemFolder,
-    FolderReader, Layer, LoadPurpose, RULES_FILE, SETTINGS, SETTINGS_FILE, Worded, fields_file,
-    table_of, version, with_content, write_laid,
+    AnyTable, Content, ContentScope, FileWriter, Filed, FilesystemFolder, FolderReader, Layer,
+    LoadPurpose, RULES_FILE, SETTINGS, SETTINGS_FILE, Worded, fields_file, fields_text, table_of,
+    version, with_content, write_laid,
 };
 use engine::systems::area::AreaDef;
 use engine::systems::worlds::Worlds;
@@ -167,7 +167,7 @@ impl Shapes {
             return Some((&self.settings, file.to_owned()));
         }
         match registry().bundle_of(file) {
-            Some((bundle, CONFIG_FILE)) => {
+            Some((bundle, _)) if fields_file(bundle) == file => {
                 Some((self.kinds.get(kind(bundle)?)?, format!("{bundle}.json")))
             }
             Some((bundle, part)) => {
@@ -181,7 +181,8 @@ impl Shapes {
 
 /// Every definition `content` holds, by the path it is dumped at, with nothing left out.
 fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)>, String> {
-    let mut writer = FileWriter::in_memory().only(|file| file.ends_with(".json"));
+    let mut writer =
+        FileWriter::in_memory().only(|file| file.ends_with(".json") || holds_fields(file));
     write_laid(registry(), content, &mut writer).map_err(|error| error.to_string())?;
     let mut files = writer.into_files();
     let rules = files.remove(RULES_FILE);
@@ -191,8 +192,9 @@ fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)
             let (shape, path) = shapes
                 .of(&file)
                 .ok_or_else(|| format!("{file}: its kind states no shape"))?;
-            let fields: Value =
-                serde_json::from_slice(&bytes).map_err(|error| format!("{file}: {error}"))?;
+            let text = String::from_utf8(bytes).map_err(|error| format!("{file}: {error}"))?;
+            let fields: Value = serde_json::from_str(&fields_text(&file, &text))
+                .map_err(|error| format!("{file}: {error}"))?;
             let whole = |own: &Value| shape.whole(own).map_err(|problem| told(&file, &problem));
             let definition = if states_identity(&file) {
                 let filed = Filed::<Value>::deserialize(fields)
@@ -273,10 +275,17 @@ fn stated(content: &Content, game: &Path) -> Vec<(String, BTreeMap<String, Layer
 
 /// Whether `file` may state what saves know its definition by beside the definition's own fields.
 fn states_identity(file: &str) -> bool {
-    let path = registry()
-        .bundle_of(file)
-        .map_or(file, |(bundle, _)| bundle);
-    fields_file(path) == file && table_of(path).is_some_and(|table| registry().saved(table))
+    holds_fields(file) && table_of(thing_of(file)).is_some_and(|table| registry().saved(table))
+}
+
+/// Whether `file` is the one that holds a definition's own fields, among the files it is kept in.
+fn holds_fields(file: &str) -> bool {
+    fields_file(thing_of(file)) == file
+}
+
+fn thing_of(file: &str) -> &str {
+    let part = registry().bundle_of(file);
+    part.map_or(file, |(thing, _)| thing)
 }
 
 fn told(name: &str, misshapen: &Misshapen) -> String {

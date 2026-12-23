@@ -3,7 +3,7 @@
 
 use std::time::Duration;
 
-use engine::core::content::{ContentFile, table_of};
+use engine::core::content::ContentFile;
 use engine::core::vfx::{VfxDef, VfxShaderDef};
 use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::SkeletonDef;
@@ -11,14 +11,15 @@ use engine::systems::actor::stance::StanceDef;
 use engine::systems::class::ClassDef;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::ItemDef;
+use engine::systems::messages::Messages;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Align, Layout, Ui};
 use ui::glyph::{self, Mark};
-use ui::{chip, controls, ends, face, ink, panel, theme, words};
+use ui::{controls, ends, face, ink, panel, theme, words};
 
-use super::{empty_page, help, interface, play_log, preferences, problems, region};
+use super::{empty_page, help, play_log, preferences, problems, region};
 use crate::app::Editor;
 use crate::findings;
 use crate::icons::IconTone;
@@ -198,10 +199,6 @@ fn kind_of(editor: &Editor, ui: &mut Ui, file: &str) {
     if let Some(list) = lists::list_of(&index, file) {
         ui.label(face::small_faint(list.one));
     }
-    if table_of(file).is_some_and(|table| editor.shapes.is_fixture(table, file)) {
-        let reason = "Every game has this one: the engine looks for it at this place";
-        chip::plain(ui, "always there").on_hover_text(reason);
-    }
 }
 
 fn thing_buttons(editor: &mut Editor, ui: &mut Ui, file: &str) {
@@ -318,6 +315,7 @@ fn heads_itself(editor: &Editor, page: &EditorPage) -> bool {
             SkeletonDef::TABLE,
             RecipeBookDef::TABLE,
             TestCharacterDef::TABLE,
+            Messages::TABLE,
         ]
         .contains(&table.as_str()),
         _ => false,
@@ -338,6 +336,8 @@ fn lays_itself_out(page: &EditorPage) -> bool {
         | EditorPage::Rows { .. }
         | EditorPage::Game
         | EditorPage::Rules
+        | EditorPage::Interface
+        | EditorPage::Controls
         | EditorPage::PlayLog => true,
         EditorPage::Row { table, .. } => table != TestCharacterDef::TABLE,
         _ => false,
@@ -352,6 +352,7 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
         EditorPage::ModelPart { key } => model_part::show(editor, ui, key),
         EditorPage::Prop { key } => prop::show(editor, ui, key),
         EditorPage::Spreadsheet { table } => spreadsheet::show(editor, ui, table),
+        EditorPage::Interface => crate::views::interface::show(editor, ui),
         EditorPage::Row { table, key } if page.is_default() => {
             padded(ui, |ui| row_form::show_row(editor, ui, table, key));
         }
@@ -361,7 +362,7 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
             EditorPage::Rows { table, keys } => row_form::show_rows_tab(editor, ui, table, keys),
             EditorPage::Game => row_form::settings::show_game(editor, ui),
             EditorPage::Rules => row_form::settings::show_rules(editor, ui),
-            EditorPage::Interface => interface::show(editor, ui),
+            EditorPage::Controls => crate::views::controls::show(editor, ui),
             EditorPage::Asset { path } => row_form::usages::show_asset(editor, ui, path),
             EditorPage::Problems => problems::show(editor, ui),
             EditorPage::PlayLog => play_log::show(editor, ui),
@@ -384,6 +385,7 @@ fn row(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         TestCharacterDef::TABLE => padded(ui, |ui| character::show(editor, ui, key)),
         VfxDef::TABLE => vfx::show_vfx(editor, ui, key),
         VfxShaderDef::TABLE => vfx::show_shader(editor, ui, key),
+        Messages::TABLE => crate::views::text::show(editor, ui, key),
         _ => row_form::show_row_tab(editor, ui, table, key),
     }
 }

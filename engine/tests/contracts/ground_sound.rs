@@ -31,7 +31,7 @@ fn a_terrain_is_heard_where_it_lies_as_loud_as_the_ground_near_the_listener_it_c
             "moss",
             json!({
                 "color": [70, 110, 60, 255],
-                "footstep": path("sfx", testkit::STEP),
+                "footstep": path("sound", testkit::STEP),
                 "sounds": [{ "sound": WIND, "volume": 0.5, "reach": REACH, "layer": "detail" }],
             }),
         )
@@ -176,7 +176,7 @@ fn sounds_give_way_on_a_layer_to_those_of_their_own_kind_alone() {
     let sounding = |color: [u8; 4], src: &str| {
         json!({
             "color": color,
-            "footstep": path("sfx", testkit::STEP),
+            "footstep": path("sound", testkit::STEP),
             "sounds": [{ "sound": src, "reach": REACH }],
         })
     };

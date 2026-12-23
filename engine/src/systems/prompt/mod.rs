@@ -3,7 +3,7 @@ pub mod tray;
 
 use crate::core::script::Reach;
 use crate::core::script::ReachDef;
-use crate::core::script::Vocabulary;
+use crate::core::script::{Vocabulary, WordsDef};
 use crate::systems::player::session;
 use bevy_app::App;
 use bevy_ecs::prelude::*;
@@ -19,7 +19,7 @@ use crate::core::script::{EffectCall, Expr, FlowKey, Instances};
 use crate::core::text::LineText;
 use crate::systems::aim as effects;
 use crate::systems::dialogue;
-use crate::systems::dialogue::span::ScriptSpan;
+use crate::systems::dialogue::text::ScriptText;
 use crate::systems::item::{self, Inventory, ItemStack};
 use crate::systems::messages::{self, messages};
 use crate::systems::player::RequestNeeds;
@@ -63,8 +63,8 @@ pub struct ItemPrompt {
     pub who: Option<Expr>,
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub text: Vec<ScriptSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ScriptText>,
     #[schemars(transform = SchemaMark::Count.with(true))]
     pub slots: u32,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
@@ -87,11 +87,13 @@ impl EffectDef for ItemPrompt {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         check_slots(self.slots)?;
         let who = effects::aim(cx, &self.who)?;
-        let values = ScriptSpan::values(&self.text)
-            .into_iter()
+        let values = self
+            .text
+            .iter()
+            .flat_map(WordsDef::values)
             .map(|value| cx.expr(value, ValueType::Text))
             .collect::<Result<Vec<_>, _>>()?;
-        let (title, spans, slots) = (self.title.clone(), self.text.clone(), self.slots);
+        let (title, text, slots) = (self.title.clone(), self.text.clone(), self.slots);
         let camera = cx.camera();
         Ok(Box::new(move |world, flow, cx| {
             let Some(player) = effects::aimed_character(world, cx, &who) else {
@@ -100,7 +102,7 @@ impl EffectDef for ItemPrompt {
             let spoken: Vec<_> = values.iter().map(|value| value(world, cx)).collect();
             let asked = Asked {
                 title: title.clone(),
-                text: (!spans.is_empty()).then(|| ScriptSpan::said(&spans, &spoken)),
+                text: text.as_ref().map(|text| text.said(&spoken)),
                 slots,
                 camera,
                 on_leave: CLOSED,

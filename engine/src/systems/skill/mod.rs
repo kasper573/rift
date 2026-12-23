@@ -31,14 +31,14 @@ use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
 use crate::core::audio::playback::SfxId;
-use crate::core::card::CardStyleId;
+use crate::core::card::{CardFinish, CardWearer};
 use crate::core::content::ImageRef;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
     serial,
 };
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
-use crate::core::math::Pos;
+use crate::core::math::{ColorGradient, Pos};
 use crate::core::per_rank::PerRank;
 use crate::core::script::FlowCx;
 use crate::core::script::{
@@ -484,11 +484,11 @@ pub struct SkillDef {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub masters: Vec<RecipeKey>,
-    /// What the skill's card is drawn in. Left out, the game's default card style.
-    #[schemars(transform = SchemaMark::Blank.with("the game's default"))]
+    /// How the skill's card is dressed. It paints in the two colours of its kind of card.
+    #[schemars(transform = SchemaMark::Blank.with("a plain card"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
-    pub finish: Option<CardStyleId>,
+    pub finish: Option<CardFinish>,
     /// The scripts that say what the skill does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<ScriptModule>,
@@ -1487,6 +1487,10 @@ pub fn check_all(loading: &mut Loading) {
     let declared = content.built::<Declared>();
     for (id, def) in loading.rows::<SkillDef>(&content) {
         let mut check = RowCheck::default();
+        if let Some(finish) = &def.finish {
+            let worn = CardWearer::plain(ColorGradient::BLANK);
+            finish.check(&content, "/finish", worn, &mut check);
+        }
         if let Some(cast) = &def.cast_time {
             if !declared.moves.contains(&cast.r#move) {
                 check.error(

@@ -37,8 +37,8 @@ fn village() -> Game {
                 "met": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "says" },
                 "says": {
                     "type": "dialogue",
-                    "lines": [line(json!(["The loaves are ", { "text": "scorched", "ink": "danger" }, " again."]))],
-                    "choices": [{ "label": ["Blow on them."], "to": "burn" }],
+                    "lines": [line(json!("The loaves are <danger>scorched</danger> again."))],
+                    "choices": [{ "label": "Blow on them.", "to": "burn" }],
                 },
                 "burn": { "type": "damage", "by": 1.0, "of": path("damage_types", "oven") },
             }),

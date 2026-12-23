@@ -1,18 +1,24 @@
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::path::Path;
-use ui::egui;
+use std::sync::mpsc::channel;
+use ui::egui::{self, Vec2};
 use ui::face;
 use ui::theme;
 
-use bevy::prelude::{Entity, World};
-use engine::core::audio::playback::{self, PlaySfx, SfxDef, SfxPlace};
+use bevy::prelude::{Assets, Entity, Time, World};
+use engine::core::audio::loader::SoundClip;
+use engine::core::audio::mix::AudioCategory;
+use engine::core::audio::playback::{
+    self, PlayClip, PlaySfx, SfxDef, SfxPlace, SfxScalar, SfxTune, SoundClips,
+};
 use engine::core::audio::playback::{Hush, Listener};
 use engine::core::audio::soundscape::{Soundscape, SoundscapeZone};
-use engine::core::babble::{BabbleDef, BabbleRank, Babbling};
-use engine::core::content::Content;
+use engine::core::babble::{BabbleRank, Babbling, Voice};
+use engine::core::content::files::without_extension;
+use engine::core::content::{AssetKind, AudioRef, Content, sound};
 use engine::core::text::{StyledLine, Typewriter};
-use engine::core::units::Meters;
-use engine::core::units::StoreyPos;
+use engine::core::units::{Meters, PlaybackRate, Seconds, StoreyPos};
+use engine::core::work::{WorkKind, WorkStep};
 use engine::systems::GameSettings;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::soundscape::{self, HeardAround, SoundOver, ZoneSource};
@@ -20,14 +26,23 @@ use engine::systems::area::{self, AreaId};
 use ui::egui::Ui;
 
 use crate::app::Editor;
+use crate::forms::{self, FieldOf, FormChange, FormCx};
+use crate::inbox::ChannelInbox;
 use crate::keymap::EditorKey;
-use crate::project::RowSelection;
+use crate::project::{
+    ContentEdit, FileBytes, FileStamp, Project, ProjectFiles, RowSelection, clip_of,
+};
+use crate::row_form::tune::{self, SFX_TUNE_FIELDS};
+use crate::schema;
 use crate::tabs::EditorPage;
-use crate::tabs::file_title;
+use crate::tabs::{file_title, shown_path};
 use crate::views::area::hour::ShownSky;
+use crate::views::own_row::OwnRow;
+use serde_json::Value;
 use ui::controls;
+use ui::glyph::{self, Mark};
 
-const BABBLE_SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
+const SPOKEN_SAMPLE: &str = "The quick brown fox jumps over the lazy dog";
 
 pub struct ListeningPoint {
     pub area: String,
@@ -110,10 +125,35 @@ pub fn listen(
     });
 }
 
-/// What a babble preview says, for the engine to speak in a babble's voice.
-pub struct BabbleRequest {
-    pub babble: String,
+/// A line to speak aloud, and the voice it is spoken in.
+pub struct SpokenLine {
+    pub voice: Voice,
     pub text: String,
+}
+
+/// A clip asked to play as it is, in the game or only brought to it, by its name.
+pub enum AskedClip {
+    Held(String),
+    Brought(String, FileBytes),
+}
+
+/// A sound played at one end of what it is drawn between.
+struct AskedEnd {
+    key: String,
+    end: SoundEnd,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoundEnd {
+    Lowest,
+    Highest,
+}
+
+/// A sound the editor plays, until when, for one that says itself when it is over.
+struct PlayingSound {
+    path: String,
+    since: Seconds,
+    until: Option<Seconds>,
 }
 
 pub struct SoundViews {
@@ -121,17 +161,39 @@ pub struct SoundViews {
     /// Sfx rows asked to play this frame, and to stop.
     pub play: Vec<String>,
     pub stop: Vec<String>,
-    /// Sfx rows still sounding, as of the last sync.
-    pub sounding: HashSet<String>,
-    pub babble: Option<BabbleRequest>,
-    pub stop_babble: bool,
-    pub babble_text: String,
+    ends: Vec<AskedEnd>,
+    clips: Vec<AskedClip>,
+    playing: Vec<PlayingSound>,
+    /// The clock the sounds are played by, as of the last sync.
+    now: Seconds,
+    waves: Waveforms,
+    pub speak: Option<SpokenLine>,
+    pub stop_speaking: bool,
+    pub line: String,
+    /// The voice the creature in front was last seen with, and whose it is.
+    pub(super) voice_of: Option<(String, Voice)>,
     babbler: Option<Entity>,
 }
 
 impl SoundViews {
-    pub fn babbling(&self) -> bool {
+    pub fn speaking(&self) -> bool {
         self.babbler.is_some()
+    }
+
+    pub(super) fn hear(&mut self, clip: AskedClip) {
+        self.clips.push(clip);
+    }
+
+    fn sounds(&self, path: &str) -> bool {
+        self.playing.iter().any(|sound| sound.path == path)
+    }
+
+    /// Every sound the editor plays and how long ago it began, the first begun first.
+    pub(crate) fn told(&self) -> Vec<(String, Seconds)> {
+        let playing = self.playing.iter();
+        playing
+            .map(|sound| (sound.path.clone(), self.now - sound.since))
+            .collect()
     }
 }
 
@@ -141,17 +203,22 @@ impl Default for SoundViews {
             listening: None,
             play: Vec::new(),
             stop: Vec::new(),
-            sounding: HashSet::new(),
-            babble: None,
-            stop_babble: false,
-            babble_text: BABBLE_SAMPLE.to_owned(),
+            ends: Vec::new(),
+            clips: Vec::new(),
+            playing: Vec::new(),
+            now: Seconds(0.0),
+            waves: Waveforms::default(),
+            speak: None,
+            stop_speaking: false,
+            line: SPOKEN_SAMPLE.to_owned(),
+            voice_of: None,
             babbler: None,
         }
     }
 }
 
 /// Plays what the windows asked for through the engine's audio: sfx rows as the game plays them,
-/// and a babble speaking a line through the game's own typewriter.
+/// and a voice speaking a line through the game's own typewriter.
 pub fn sync(editor: &mut Editor, world: &mut World) {
     play_listening(
         &editor.views.sound,
@@ -165,52 +232,84 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let Some(content) = &project.content else {
         return;
     };
+    views.now = Seconds(world.resource::<Time>().elapsed_secs());
+    let now = views.now;
     for key in std::mem::take(&mut views.play) {
         if let Some(id) = content.by_path::<SfxDef>(&key) {
-            playback::play(
-                world,
-                PlaySfx {
-                    id,
-                    place: SfxPlace::Interface,
-                },
-            );
-            views.sounding.insert(key);
+            let place = SfxPlace::Interface;
+            playback::play(world, PlaySfx { id, place });
+            views.playing.push(PlayingSound {
+                path: key,
+                since: now,
+                until: None,
+            });
         }
+    }
+    for AskedEnd { key, end } in std::mem::take(&mut views.ends) {
+        let Some(sound) = content.by_path::<SfxDef>(&key).map(|id| id.get(content)) else {
+            continue;
+        };
+        let tune = SfxTune {
+            pitch: PlaybackRate(end.of(sound.pitch)),
+            volume: end.of(sound.volume),
+        };
+        play_clip(world, sound.file.clone(), tune);
+        views.playing.push(PlayingSound {
+            path: key,
+            since: now,
+            until: Some(now + Seconds(sound.lasts.0 / tune.pitch.0.max(f32::EPSILON))),
+        });
+    }
+    for clip in std::mem::take(&mut views.clips) {
+        let plain = SfxTune {
+            pitch: PlaybackRate(1.0),
+            volume: 1.0,
+        };
+        let (path, bytes) = match clip {
+            AskedClip::Held(path) => {
+                play_clip(world, AudioRef::new(path.clone()), plain);
+                let bytes = project.files.get(&path);
+                (path, bytes)
+            }
+            AskedClip::Brought(name, bytes) => {
+                play_brought(world, &bytes);
+                (name, Some(bytes))
+            }
+        };
+        let lasts = bytes.and_then(|bytes| sound::length(bytes).ok());
+        views.playing.push(PlayingSound {
+            path,
+            since: now,
+            until: Some(now + lasts.unwrap_or_default()),
+        });
     }
     for key in std::mem::take(&mut views.stop) {
         if let Some(id) = content.by_path::<SfxDef>(&key) {
             playback::stop(world, id);
-            views.sounding.remove(&key);
         }
+        views.playing.retain(|sound| sound.path != key);
     }
-    let still: Vec<String> = views
-        .sounding
-        .iter()
-        .filter(|key| {
-            content
-                .by_path::<SfxDef>(key)
-                .is_some_and(|id| playback::is_sounding(world, id))
-        })
-        .cloned()
-        .collect();
-    views.sounding = still.into_iter().collect();
-    if std::mem::take(&mut views.stop_babble)
+    views.playing.retain(|sound| match sound.until {
+        Some(until) => now < until,
+        None => content
+            .by_path::<SfxDef>(&sound.path)
+            .is_some_and(|id| playback::is_sounding(world, id)),
+    });
+    if std::mem::take(&mut views.stop_speaking)
         && let Some(previous) = views.babbler.take()
     {
         world.despawn(previous);
     }
-    if let Some(request) = views.babble.take()
-        && let Some(babble) = content.by_path::<BabbleDef>(&request.babble)
-    {
+    if let Some(line) = views.speak.take() {
         if let Some(previous) = views.babbler.take() {
             world.despawn(previous);
         }
         let speaker = world
             .spawn((
                 Typewriter::default(),
-                StyledLine::plain_text(request.text),
+                StyledLine::plain_text(line.text),
                 Babbling {
-                    babble,
+                    voice: line.voice,
                     place: SfxPlace::Interface,
                     rank: BabbleRank::Foremost,
                 },
@@ -324,6 +423,318 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui) {
         Some(SourcePick::File(path)) => editor.open_path(&path),
         None => {}
     }
+}
+
+/// The page of a sound: its clip, how it plays, and what puts another in its place.
+pub(crate) fn fields(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    key: &str,
+    views: &mut SoundViews,
+    value: &mut Value,
+) -> (FormChange, Option<SoundAct>) {
+    let project = cx.project;
+    let clip = clip_of(&project.files, key);
+    let since = views.playing.iter().find(|sound| sound.path == key);
+    let since = since.map(|sound| views.now - sound.since);
+    if let Some(clip) = &clip {
+        views.waves.show(ui, project, clip, since);
+        if since.is_some() {
+            ui.ctx().request_repaint();
+        }
+    }
+    let mut asked = None;
+    let sound = project.read::<SfxDef>(key).ok();
+    ui.horizontal_wrapped(|ui| {
+        let plays = ui.input(|input| EditorKey::PlayPreview.pressed(input));
+        let cap = EditorKey::PlayPreview.cap();
+        if views.sounds(key) {
+            if controls::keyed(ui, "Stop", Some(&cap), true).clicked() || plays {
+                views.stop.push(key.to_owned());
+            }
+        } else if controls::keyed(ui, "Play", Some(&cap), true).clicked() || plays {
+            views.play.push(key.to_owned());
+        }
+        let varies = sound.as_ref().is_some_and(|sound| {
+            [sound.volume, sound.pitch]
+                .iter()
+                .any(|scalar| matches!(scalar, SfxScalar::Random(_)))
+        });
+        for (label, end) in [("Lowest", SoundEnd::Lowest), ("Highest", SoundEnd::Highest)] {
+            let button = controls::button_if(ui, varies, label);
+            let why = "It always plays the same";
+            if button.on_disabled_hover_text(why).clicked() {
+                views.ends.push(AskedEnd {
+                    key: key.to_owned(),
+                    end,
+                });
+            }
+        }
+        if controls::marked(ui, Mark::Folder, "Replace the clip…").clicked() {
+            asked = Some(SoundAct::Replace);
+        }
+    });
+    ui.add_space(6.0);
+    let mut changed = FormChange::default();
+    if let Value::Object(object) = value {
+        for tuned in &SFX_TUNE_FIELDS {
+            let path = format!("/{}", tuned.name);
+            let schema = schema::property(cx.root, tuned.name);
+            let row = OwnRow {
+                label: &schema::title(tuned.name),
+                about: forms::about(cx.root, schema),
+                field: FieldOf {
+                    name: tuned.name,
+                    schema,
+                    required: true,
+                },
+                path: &path,
+                width: None,
+                back: None,
+            };
+            changed |= row.show(ui, cx, object, |ui, cx, held| {
+                forms::as_type::<SfxScalar>(ui, cx, held, &path, |ui, _, scalar| {
+                    if tune::scalar(ui, scalar, &tuned.range) {
+                        FormChange::at(&path)
+                    } else {
+                        FormChange::default()
+                    }
+                })
+            });
+        }
+    }
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if controls::marked(ui, Mark::Edit, "Edit in your audio program").clicked() {
+            asked = Some(SoundAct::Edit);
+        }
+        let more = glyph::button(ui, Mark::More, 14.0, theme::TEXT, "Which program");
+        egui::Popup::menu(&more).show(|ui| {
+            if ui.button("Another program…").clicked() {
+                asked = Some(SoundAct::EditWithAnother);
+            }
+        });
+    });
+    (changed, asked)
+}
+
+/// What the page of a sound was asked to do with its clip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SoundAct {
+    Replace,
+    Edit,
+    EditWithAnother,
+}
+
+/// Does what the page of the sound at `key` was asked to.
+pub(crate) fn act(editor: &mut Editor, key: &str, asked: SoundAct) {
+    let done = match asked {
+        SoundAct::Replace => rfd::FileDialog::new()
+            .set_title(format!("The clip of {}", shown_path(key)))
+            .add_filter("sound", AssetKind::Audio.extensions())
+            .pick_file()
+            .map_or(Ok(()), |source| replace_clip(editor, key, &source)),
+        SoundAct::Edit => open_clip(editor, key),
+        SoundAct::EditWithAnother => {
+            let picked = rfd::FileDialog::new()
+                .set_title("The program sounds are edited in")
+                .pick_file();
+            let Some(program) = picked else {
+                return;
+            };
+            editor.settings.audio_program = Some(program);
+            editor.save_settings();
+            open_clip(editor, key)
+        }
+    };
+    if let Err(why) = done {
+        editor.warn(why);
+    }
+}
+
+/// Opens the clip of the sound at `key` in the program its designer picked, else in the one the
+/// system opens sounds with.
+fn open_clip(editor: &Editor, key: &str) -> Result<(), String> {
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let clip = clip_of(&project.files, key).ok_or("it has no clip")?;
+    let file = project.root.join(clip);
+    let opened = match &editor.settings.audio_program {
+        Some(program) => std::process::Command::new(program)
+            .arg(&file)
+            .spawn()
+            .map(drop)
+            .map_err(|error| format!("{}: {error}", program.display())),
+        None => opener::open(&file).map_err(|error| error.to_string()),
+    };
+    opened.map_err(|why| format!("The clip can't be opened: {why}"))
+}
+
+/// Puts the clip in the file `source` in place of the one of the sound at `key`, whichever kind of
+/// file either is.
+pub fn replace_clip(editor: &mut Editor, key: &str, source: &Path) -> Result<(), String> {
+    let name = source.file_name().unwrap_or_default().to_string_lossy();
+    let ext = name.rsplit_once('.').map(|(_, ext)| ext.to_lowercase());
+    let known = AssetKind::Audio.extensions();
+    let Some(ext) = ext.filter(|ext| known.contains(&ext.as_str())) else {
+        return Err(format!("{name}: a sound is a WAV or a FLAC"));
+    };
+    let bytes = std::fs::read(source).map_err(|error| format!("{name}: {error}"))?;
+    let called = editor.name_of(key);
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let mut edit = ContentEdit::new(format!("Replace the clip of {called} with {name}"));
+    put_clip(
+        &mut edit,
+        &project.files,
+        &format!("{key}.{ext}"),
+        FileBytes::from(bytes),
+    );
+    editor.try_apply(edit)
+}
+
+/// Writes `bytes` as the clip at `file`, in place of whichever its sound has now.
+pub(crate) fn put_clip(edit: &mut ContentEdit, files: &ProjectFiles, file: &str, bytes: FileBytes) {
+    let held = without_extension(file).and_then(|sound| clip_of(files, sound));
+    if let Some(held) = held.filter(|held| held != file) {
+        edit.remove(held);
+    }
+    edit.write(file, bytes);
+}
+
+/// The waveform of each clip shown, worked out once for the clip as it stands.
+#[derive(Default)]
+struct Waveforms(HashMap<String, (Option<FileStamp>, Waveform)>);
+
+enum Waveform {
+    Coming(ChannelInbox<Option<ClipShape>>),
+    Drawn(Option<ClipShape>),
+}
+
+/// How loud a clip is from its start to its end, as evenly spaced peaks from 0 to 1.
+struct ClipShape {
+    peaks: Vec<f32>,
+    lasts: Seconds,
+}
+
+const PEAKS: usize = 100;
+const WAVE_HEIGHT: f32 = 84.0;
+
+impl Waveforms {
+    fn show(&mut self, ui: &mut Ui, project: &Project, clip: &str, since: Option<Seconds>) {
+        let stamp = project.files.stamp_of(clip);
+        let held = self.0.get(clip).is_some_and(|(at, _)| *at == stamp);
+        if !held && let Some(bytes) = project.files.get(clip) {
+            let (sender, receiver) = channel();
+            project.work.thread(&SHAPING, move || {
+                let _ = sender.send(ClipShape::of(&bytes));
+            });
+            let coming = Waveform::Coming(ChannelInbox::new(receiver));
+            self.0.insert(clip.to_owned(), (stamp, coming));
+        }
+        let size = Vec2::new(ui.available_width(), WAVE_HEIGHT);
+        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Image, true, "The clip as a wave")
+        });
+        ui::sheet::sunk(ui.painter(), rect, 4.0);
+        let Some((_, wave)) = self.0.get_mut(clip) else {
+            return;
+        };
+        if let Waveform::Coming(coming) = wave {
+            match coming.try_recv() {
+                Ok(shape) => *wave = Waveform::Drawn(shape),
+                Err(_) => ui.ctx().request_repaint(),
+            }
+        }
+        match wave {
+            Waveform::Coming(_) => {}
+            Waveform::Drawn(None) => {
+                let mut within = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink(10.0)));
+                ui::field::refusal(
+                    &mut within,
+                    "The clip can't be read; the last one that could still plays",
+                );
+            }
+            Waveform::Drawn(Some(shape)) => {
+                shape.paint(ui, rect.shrink2(Vec2::new(4.0, 6.0)), since)
+            }
+        }
+    }
+}
+
+impl ClipShape {
+    fn of(bytes: &[u8]) -> Option<ClipShape> {
+        let sound = sound::decode(bytes).ok()?;
+        let every = sound.frames.len().div_ceil(PEAKS).max(1);
+        let loud = |frame: &[f32; 2]| frame[0].abs().max(frame[1].abs());
+        let peaks: Vec<f32> = sound
+            .frames
+            .chunks(every)
+            .map(|some| {
+                let louds = some.iter().map(|frame| loud(&[frame.left, frame.right]));
+                louds.fold(0.0, f32::max).min(1.0)
+            })
+            .collect();
+        Some(ClipShape {
+            peaks,
+            lasts: Seconds(sound.frames.len() as f32 / sound.sample_rate as f32),
+        })
+    }
+
+    fn paint(&self, ui: &Ui, rect: egui::Rect, since: Option<Seconds>) {
+        let painter = ui.painter();
+        let step = rect.width() / self.peaks.len().max(1) as f32;
+        for (index, peak) in self.peaks.iter().enumerate() {
+            let x = rect.left() + (index as f32 + 0.5) * step;
+            let half = (peak * rect.height() / 2.0).max(0.5);
+            let stroke = egui::Stroke::new((step * 0.7).max(1.0), theme::ACCENT);
+            painter.vline(x, rect.center().y - half..=rect.center().y + half, stroke);
+        }
+        if let Some(since) = since.filter(|_| self.lasts.0 > 0.0) {
+            let through = (since.0 / self.lasts.0).min(1.0);
+            let x = rect.left() + through * rect.width();
+            painter.vline(x, rect.y_range(), egui::Stroke::new(1.5, theme::TEXT));
+        }
+    }
+}
+
+static SHAPING: WorkKind = WorkKind::new("Drawing sounds as waves", WorkStep::Preparing);
+
+impl SoundEnd {
+    fn of(self, scalar: SfxScalar) -> f32 {
+        match (scalar, self) {
+            (SfxScalar::Fixed(value), _) => value,
+            (SfxScalar::Random([least, _]), SoundEnd::Lowest) => least,
+            (SfxScalar::Random([_, most]), SoundEnd::Highest) => most,
+        }
+    }
+}
+
+/// Plays a clip the game doesn't hold.
+fn play_brought(world: &mut World, bytes: &FileBytes) {
+    let Ok(decoded) = sound::decode(bytes) else {
+        return;
+    };
+    let file = AudioRef::new(blake3::hash(bytes).to_hex().to_string());
+    let clip = SoundClip(decoded);
+    let handle = world.resource_mut::<Assets<SoundClip>>().add(clip);
+    let mut clips = world.resource_mut::<SoundClips>();
+    clips.hold(file.clone(), handle);
+    let plain = SfxTune {
+        pitch: PlaybackRate(1.0),
+        volume: 1.0,
+    };
+    play_clip(world, file, plain);
+}
+
+fn play_clip(world: &mut World, clip: AudioRef, tune: SfxTune) {
+    let due = world.resource::<Time>().elapsed();
+    world.write_message(PlayClip {
+        clip,
+        category: AudioCategory::Effects,
+        place: SfxPlace::Interface,
+        tune,
+        due,
+    });
 }
 
 /// A layer of a zone heard, by its place, and its power in the mix.

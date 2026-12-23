@@ -1326,7 +1326,7 @@ fn marked(ui: &mut Ui, world: &mut World, view: &MapView, marks: &[MapMark]) {
         };
         let over = at + Vec2::new(0.0, -PERSON - ATTENTION / 2.0);
         let tint = Color32::WHITE.gamma_multiply(mark.opacity);
-        if let Some(icon) = gui::image(world, &first.get(&content).icon) {
+        if let Some(icon) = gui::image(world, &first.get(&content).picture) {
             let rect = egui::Rect::from_center_size(over, Vec2::splat(ATTENTION));
             haloed(ui.painter(), &icon, rect, tint);
         }
@@ -1436,7 +1436,7 @@ fn ringed(
     for (place, &mark) in marks.iter().enumerate() {
         let angle = -TAU / 4.0 + TAU * place as f32 / marks.len() as f32;
         let spot = at + Vec2::angled(angle) * RING * t;
-        if let Some(icon) = gui::image(world, &mark.get(&content).icon) {
+        if let Some(icon) = gui::image(world, &mark.get(&content).picture) {
             let rect = egui::Rect::from_center_size(spot, Vec2::splat(ATTENTION));
             haloed(&painter, &icon, rect, Color32::WHITE.gamma_multiply(t));
         }

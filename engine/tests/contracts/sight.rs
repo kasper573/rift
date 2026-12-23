@@ -401,7 +401,6 @@ fn hiding() -> Server {
             }),
         )
         .sfx("ui_refuse")
-        .default_card_style()
         .edit_settings(|settings| {
             settings["party"] = json!({
                 "size": 3,

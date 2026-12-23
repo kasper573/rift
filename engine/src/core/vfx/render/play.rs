@@ -1,8 +1,11 @@
 //! Plays every vfx instance on the client: each frame, each of its layers is drawn where its site
 //! and its placement put it, as far through its run as the instance is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
+use bevy::app::Propagate;
+use bevy::camera::visibility::RenderLayers;
 use bevy::light::{NotShadowCaster, NotShadowReceiver};
 use bevy::mesh::skinning::{SkinnedMesh, SkinnedMeshInverseBindposes};
 use bevy::platform::collections::{HashMap, HashSet};
@@ -13,9 +16,10 @@ use bevy_hanabi::prelude::{EffectAsset, EffectMesh, EffectProperties, ParticleEf
 use super::super::standing::HeldStill;
 use super::super::uniform::{EffectFrame, ParamsUniform, ShaderValue};
 use super::super::{
-    LayerMotion, LayerPlace, LightLayer, MeshFit, MeshLayer, MeshShape, ModelLayer, ParamFill,
-    ParticleLayer, ParticleLook, ParticleSource, ParticleVelocity, ShakeLayer, SurfaceLayer,
-    VfxBlend, VfxColor, VfxDef, VfxId, VfxInstance, VfxLayer, VfxPart, VfxShaderId,
+    LayerMotion, LayerPlace, LayerRun, LightLayer, ModelLayer, ParamFill, PartNode, ParticleLayer,
+    ParticleLook, ParticleSource, ParticleVelocity, ShaderFit, ShaderLayer, ShaderShape,
+    ShakeLayer, SurfaceLayer, VfxAnchor, VfxBlend, VfxColor, VfxDef, VfxId, VfxInstance, VfxLayer,
+    VfxPart, VfxShaderId, VfxTrack,
 };
 use super::effect::EffectMaterial;
 use super::particles::{self, AreaKind, SURFACE_POINTS};
@@ -43,6 +47,15 @@ pub(super) struct VfxView {
     seed: f32,
 }
 
+/// How a viewer of its own has an instance drawn.
+#[derive(Component, Clone, Default, PartialEq)]
+pub struct VfxPreview {
+    /// What it is drawn as, in place of what the loaded content holds.
+    pub def: Option<Arc<VfxDef>>,
+    /// The layers left out, by their place.
+    pub hidden: BTreeSet<usize>,
+}
+
 /// What a layer drew: its pieces in the world and the material they share, the bolt or the patch
 /// they were last built for, and its particle emitters, one for each run of the vfx that started
 /// one, each kept until its last particle dies.
@@ -68,7 +81,6 @@ pub(super) struct ParticleAssets {
     effects: HashMap<ParticleKey, Handle<EffectAsset>>,
     puff: Option<Handle<Mesh>>,
     shard: Option<Handle<Mesh>>,
-    spike: Option<Handle<Mesh>>,
     sources: HashMap<String, Handle<Mesh>>,
     laid: HashMap<String, Handle<Mesh>>,
 }
@@ -139,7 +151,11 @@ pub(super) fn play(world: &mut World) {
     let mut shines: HashMap<Entity, SurfaceShine> = HashMap::default();
     let mut shake = Vec3::ZERO;
     for (entity, instance) in instances {
-        let def = instance.vfx.get(&content);
+        let preview = world.get::<VfxPreview>(entity).cloned().unwrap_or_default();
+        let def = preview
+            .def
+            .as_deref()
+            .unwrap_or_else(|| instance.vfx.get(&content));
         if world.get::<VfxView>(entity).is_none() {
             let seed = (entity.to_bits() % 997) as f32 * 0.37;
             let layers = def.layers.iter().map(|_| Pieces::default()).collect();
@@ -168,25 +184,30 @@ pub(super) fn play(world: &mut World) {
                 held,
                 paint,
             };
+            if preview.hidden.contains(&index) {
+                clear(world, entity, index);
+                continue;
+            }
             if let VfxLayer::Particles(layer) = layer {
                 emit(world, &cx, layer);
                 continue;
             }
-            let Some(time) = layer.at(clock.into_cycle) else {
+            let Some(time) = cx.run().at(clock.into_cycle) else {
                 clear(world, entity, index);
                 continue;
             };
             let life = time.progress;
             match layer {
-                VfxLayer::Mesh(mesh) => draw_mesh(world, &cx, mesh, time.local, life),
+                VfxLayer::Shader(drawn) => match drawn.on {
+                    ShaderShape::Body { off } => {
+                        draw_coat(world, &cx, drawn, off, life, time.local);
+                    }
+                    ShaderShape::Ground { size } => {
+                        draw_ground(world, &cx, drawn, size, life, time.local);
+                    }
+                    _ => draw_shape(world, &cx, drawn, time.local, life),
+                },
                 VfxLayer::Model(model) => draw_model(world, &cx, model, time.local, life),
-                VfxLayer::Coat(coat) => {
-                    let frame = |placing: &Placing| {
-                        coat_frame(placing, &cx, coat.inflate, life, time.local)
-                    };
-                    draw_coat(world, &cx, coat.shader, &coat.params, coat.blend, frame);
-                }
-                VfxLayer::Ground(ground) => draw_ground(world, &cx, ground, life, time.local),
                 VfxLayer::Light(light) => draw_light(world, &cx, light, life),
                 VfxLayer::Surface(surface) => {
                     shine(world, &cx, surface, life, &mut shines);
@@ -195,6 +216,7 @@ pub(super) fn play(world: &mut World) {
                 VfxLayer::Particles(_) => {}
             }
         }
+        seen_where_its_instance_is(world, entity);
     }
     let lit: HashSet<Entity> = shines.keys().copied().collect();
     let was = std::mem::take(&mut world.resource_mut::<Shining>().0);
@@ -216,6 +238,28 @@ pub(super) fn play(world: &mut World) {
         .set_if_neq(CameraShake(shake));
 }
 
+/// Has the pieces of `instance` seen by the cameras that see it alone, where only some do.
+fn seen_where_its_instance_is(world: &mut World, instance: Entity) {
+    let Some(layers) = world.get::<RenderLayers>(instance).cloned() else {
+        return;
+    };
+    let Some(view) = world.get::<VfxView>(instance) else {
+        return;
+    };
+    let drawn = view.layers.iter().flat_map(|pieces| {
+        let emitters = pieces.emitters.iter().map(|(_, entity)| *entity);
+        pieces.shown.iter().copied().chain(emitters)
+    });
+    let drawn: Vec<Entity> = drawn.collect();
+    for piece in drawn {
+        if world.get::<Propagate<RenderLayers>>(piece).is_none()
+            && let Ok(mut piece) = world.get_entity_mut(piece)
+        {
+            piece.insert((Propagate(layers.clone()), layers.clone()));
+        }
+    }
+}
+
 /// Where an instance is in its run: the seconds since it started, how many times a vfx played
 /// over and over has started again, and how far into the run it is now.
 #[derive(Clone, Copy)]
@@ -228,7 +272,7 @@ struct Clock {
 
 impl Clock {
     fn of(instance: &VfxInstance, def: &VfxDef, elapsed: Seconds, held: bool) -> Clock {
-        let period = Seconds(def.cycle().0.max(f32::EPSILON));
+        let period = Seconds(def.lasts.0.max(f32::EPSILON));
         if held {
             return Clock {
                 elapsed,
@@ -320,12 +364,13 @@ impl Cx<'_> {
     /// A shader's parameters as the layer fills them and the instance fills the row's.
     fn params(&self, shader: VfxShaderId, fills: &BTreeMap<String, ParamFill>) -> ParamsUniform {
         ParamsUniform::pack(shader.get(self.content), |name| match fills.get(name)? {
-            ParamFill::Param { param } => self
+            ParamFill::Param(param) => self
                 .def
                 .param(param, &self.instance.params)
                 .map(ShaderValue::from),
             ParamFill::Color(color) => Some(ShaderValue::Light(self.color(color))),
-            ParamFill::Value(value) => Some(ShaderValue::from(*value)),
+            ParamFill::Number(number) => Some(ShaderValue::Number(*number)),
+            ParamFill::Flag(flag) => Some(ShaderValue::Bool(*flag)),
         })
     }
 
@@ -338,7 +383,12 @@ impl Cx<'_> {
         if self.instance.until.is_none() && !self.held {
             return Seconds(0.0);
         }
-        self.def.layers[self.index].run().duration
+        self.run().duration
+    }
+
+    /// When the layer runs.
+    fn run(&self) -> LayerRun {
+        self.def.run(&self.def.layers[self.index])
     }
 
     /// How long the layer has played: across every cycle of a vfx that loops, so what animates by
@@ -378,7 +428,7 @@ const SHAPE_SOFTNESS: f32 = 0.25;
 const ON_SURFACE: f32 = 1.0;
 const ON_GROUND: f32 = 2.0;
 
-fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life: f32) {
+fn draw_shape(world: &mut World, cx: &Cx, mesh: &ShaderLayer, local: Seconds, life: f32) {
     let Some(shader) = compiled_shader(world, mesh.shader) else {
         clear(world, cx.entity, cx.index);
         return;
@@ -398,7 +448,7 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
             None => placed,
         };
         let placed = match (mesh.fit, placing.part()) {
-            (MeshFit::Wrap, Some(part)) => {
+            (Some(ShaderFit::Wrap), Some(part)) => {
                 let across = part.size.x.max(part.size.z);
                 scale *= Vec3::new(across, part.size.y, across);
                 let floor = part.center - Vec3::Y * part.size.y / 2.0;
@@ -408,7 +458,7 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
             _ => placed,
         };
         let mut placed = placed;
-        if let (MeshFit::Area, Some(area)) = (mesh.fit, &cx.scene.area) {
+        if let (Some(ShaderFit::Area), Some(area)) = (mesh.fit, &cx.scene.area) {
             scale.x *= area.across / 2.0;
             scale.z *= area.along / 2.0;
             placed.0 += area.middle - placing.area_point();
@@ -424,12 +474,12 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
         mesh.blend,
         false,
     );
-    if let MeshShape::PathTube {
+    if let ShaderShape::Bolt {
         radius,
         jitter,
         rate,
         branches,
-    } = mesh.shape
+    } = mesh.on
     {
         let tick = (local.0 * rate.0).floor() as i64;
         let material = EffectMaterial {
@@ -455,10 +505,10 @@ fn draw_mesh(world: &mut World, cx: &Cx, mesh: &MeshLayer, local: Seconds, life:
         .with_rotation(placed.1)
         .with_scale(scale);
     if shown(world, cx).is_empty() {
-        let built = match (&mesh.shape, mesh.fit, cx.scene.area.map(|area| area.shape)) {
+        let built = match (&mesh.on, mesh.fit, cx.scene.area.map(|area| area.shape)) {
             (
-                MeshShape::Band { inner, outer, .. },
-                MeshFit::Cone,
+                ShaderShape::Ring { inner, outer, .. },
+                Some(ShaderFit::Cone),
                 Some(Shape::Cone { angle, length }),
             ) => Some(shapes::band(
                 angle.0,
@@ -535,7 +585,7 @@ fn moved(
         }
     }
     let scale = motion.size.as_ref().map_or(Vec3::ONE, |size| {
-        Vec3::from_array(size.at(life, |scale| *scale))
+        Vec3::from_array(size.at(life, |scale| scale.0))
     });
     (placing.place(&place, life, spun), scale)
 }
@@ -612,24 +662,24 @@ fn coat_frame(
 fn draw_coat(
     world: &mut World,
     cx: &Cx,
-    shader: VfxShaderId,
-    fills: &BTreeMap<String, ParamFill>,
-    blend: VfxBlend,
-    frame: impl Fn(&Placing) -> Option<EffectFrame>,
+    coat: &ShaderLayer,
+    off: Meters,
+    life: f32,
+    local: Seconds,
 ) {
-    let Some(compiled) = compiled_shader(world, shader) else {
+    let Some(compiled) = compiled_shader(world, coat.shader) else {
         clear(world, cx.entity, cx.index);
         return;
     };
-    let Some(frame) = frame(&cx.placing(world)) else {
+    let Some(frame) = coat_frame(&cx.placing(world), cx, off, life, local) else {
         clear(world, cx.entity, cx.index);
         return;
     };
     let material = cx.material(
         frame,
-        (shader, fills),
+        (coat.shader, &coat.params),
         compiled,
-        blend,
+        coat.blend,
         cx.scene.area.is_none(),
     );
     if let Some(area) = cx.scene.area {
@@ -693,7 +743,8 @@ fn draw_coat(
 fn draw_ground(
     world: &mut World,
     cx: &Cx,
-    ground: &super::super::GroundLayer,
+    ground: &ShaderLayer,
+    size: Meters,
     life: f32,
     local: Seconds,
 ) {
@@ -701,19 +752,14 @@ fn draw_ground(
         clear(world, cx.entity, cx.index);
         return;
     };
-    let place = LayerPlace {
-        offset: ground.offset,
-        ..LayerPlace::default()
-    };
-    let (at, _) = cx.placing(world).place(&place, life, Quat::IDENTITY);
+    let (at, _) = cx.placing(world).place(&ground.place, life, Quat::IDENTITY);
     let turn = cx.scene.heading;
-    let size = match (ground.fit, &cx.scene.area) {
-        (true, Some(area)) => Vec2::new(area.across, area.along) * ground.size.0 as f32,
-        _ => Vec2::splat(ground.size.0 as f32),
-    };
-    let at = match (ground.fit, &cx.scene.area) {
-        (true, Some(area)) => area.middle,
-        _ => at,
+    let (at, size) = match (ground.fit, &cx.scene.area) {
+        (Some(ShaderFit::Area), Some(area)) => (
+            area.middle,
+            Vec2::new(area.across, area.along) * size.0 as f32,
+        ),
+        _ => (at, Vec2::splat(size.0 as f32)),
     };
     let seed = cx.seed(world);
     let mut frame = cx.frame(
@@ -737,7 +783,7 @@ fn draw_ground(
         .and_then(|handle| world.resource::<Assets<EffectMaterial>>().get(handle))
         .map(|material| material.frame);
     match laid {
-        Some(laid) if ground.stays => {
+        Some(laid) if ground.place.stays => {
             let material = EffectMaterial {
                 frame: EffectFrame {
                     life: material.frame.life,
@@ -834,14 +880,14 @@ fn shine(
     let Some(thing) = cx.scene.thing else {
         return;
     };
-    let color = |track: &Option<super::super::VfxTrack<VfxColor>>| {
+    let color = |track: &Option<VfxTrack<VfxColor>>| {
         track
             .as_ref()
             .map(|track| track.at(life, |color| cx.color(color)).to_vec4())
     };
     let (tint, rim, glow) = (color(&layer.tint), color(&layer.rim), color(&layer.glow));
     let mask = match &cx.instance.part {
-        VfxPart::Node { .. } => cx
+        VfxPart::Node(_) => cx
             .placing(world)
             .part()
             .map_or(Vec4::ZERO, |part| part.mask),
@@ -850,7 +896,7 @@ fn shine(
     let (body, held) = match cx.instance.part {
         VfxPart::Held => (false, true),
         VfxPart::Body => (true, false),
-        VfxPart::Whole | VfxPart::Node { .. } => (true, true),
+        VfxPart::Whole | VfxPart::Node(_) => (true, true),
     };
     let lit = shines.entry(thing.entity).or_default();
     for (look, covered) in [(&mut lit.body, body), (&mut lit.held, held)] {
@@ -886,7 +932,7 @@ fn laid_over(
 /// How far a shake layer throws the camera this frame: hardest at its start, easing to rest, and
 /// less the farther the camera's subject stands from where it plays, nothing past its reach.
 fn shaking(world: &World, cx: &Cx, layer: &ShakeLayer, local: Seconds, life: f32) -> Vec3 {
-    let at = cx.placing(world).anchor(super::super::VfxAnchor::Feet);
+    let at = cx.placing(world).anchor(VfxAnchor::Feet);
     let near = world.get_resource::<CameraRig>().map_or(0.0, |rig| {
         1.0 - (rig.target().distance(at) / layer.reach.0 as f32).min(1.0)
     });
@@ -904,9 +950,10 @@ fn shaking(world: &World, cx: &Cx, layer: &ShakeLayer, local: Seconds, life: f32
 /// Runs a particle layer's emitters: one starts as each run of the vfx reaches the layer, follows
 /// where the layer stands while it emits, and goes once its last particle has died.
 fn emit(world: &mut World, cx: &Cx, layer: &ParticleLayer) {
-    let run = layer.run;
+    let run = cx.run();
     let started = cx.clock.into_cycle >= run.delay;
-    let emitting = cx.def.layers[cx.index].at(cx.clock.into_cycle).is_some();
+    let now = run.at(cx.clock.into_cycle);
+    let emitting = now.is_some();
     let lingers = run.ends() + layer.life[1];
     let cycle = cx.clock.cycle;
     let period = cx.clock.period;
@@ -937,9 +984,7 @@ fn emit(world: &mut World, cx: &Cx, layer: &ParticleLayer) {
             .emitters
             .retain(|(_, entity)| !done.contains(entity));
     }
-    let life = cx.def.layers[cx.index]
-        .at(cx.clock.into_cycle)
-        .map_or(1.0, |time| time.progress);
+    let life = now.map_or(1.0, |time| time.progress);
     let placed = {
         let placing = cx.placing(world);
         let (at, turn) = placing.place(&layer.place, life, Quat::IDENTITY);
@@ -1119,7 +1164,7 @@ fn compiled_effect(
     if let Some(known) = world.resource::<ParticleAssets>().effects.get(&key) {
         return Some(known.clone());
     }
-    let effect = particles::effect(layer, area, &colors);
+    let effect = particles::effect((layer, cx.run()), area, &colors);
     let handle = world.resource_mut::<Assets<EffectAsset>>().add(effect);
     world
         .resource_mut::<ParticleAssets>()
@@ -1132,7 +1177,6 @@ fn particle_mesh(look: &ParticleLook, assets: &ParticleAssets) -> Option<Handle<
     match look {
         ParticleLook::Puff => assets.puff.clone(),
         ParticleLook::Shard => assets.shard.clone(),
-        ParticleLook::Spike => assets.spike.clone(),
         ParticleLook::Model { model } => assets.laid.get(&model.path()).cloned(),
         _ => None,
     }
@@ -1143,15 +1187,10 @@ fn particle_mesh(look: &ParticleLook, assets: &ParticleAssets) -> Option<Handle<
 fn lay_particle_meshes(world: &mut World) {
     if world.resource::<ParticleAssets>().puff.is_none() {
         let mut meshes = world.resource_mut::<Assets<Mesh>>();
-        let (puff, shard, spike) = (
-            meshes.add(shapes::ico(2)),
-            meshes.add(shapes::shard()),
-            meshes.add(shapes::spike()),
-        );
+        let (puff, shard) = (meshes.add(shapes::ico(2)), meshes.add(shapes::shard()));
         let mut assets = world.resource_mut::<ParticleAssets>();
         assets.puff = Some(puff);
         assets.shard = Some(shard);
-        assets.spike = Some(spike);
     }
     let pending: Vec<(String, Handle<Mesh>)> = {
         let assets = world.resource::<ParticleAssets>();
@@ -1197,7 +1236,7 @@ fn sample_surface(placing: &Placing, world: &World) -> Option<Surface> {
         .get_resource::<Time>()
         .map_or(0, |time| (time.elapsed_secs() * 60.0) as usize);
     let points: Vec<(Vec3, Vec3)> = match &placing.instance.part {
-        VfxPart::Node { radius, .. } => {
+        VfxPart::Node(PartNode { radius, .. }) => {
             let golden = std::f32::consts::PI * (3.0 - 5f32.sqrt());
             (0..SURFACE_POINTS)
                 .map(|k| {

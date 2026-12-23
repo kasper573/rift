@@ -4,8 +4,8 @@ mod vital;
 pub mod widget;
 
 pub use vital::{
-    Immortal, SettleVitals, VitalVfx, apply_damage, check_vfx, current, current_health, dead,
-    drain, heal, is_dead, max_health, most, refill, restore, revive, stands, whole,
+    Immortal, SettleVitals, apply_damage, current, current_health, dead, drain, heal, is_dead,
+    max_health, most, refill, restore, revive, stands, whole,
 };
 
 use crate::core::content::{RowCheck, SchemaMark};

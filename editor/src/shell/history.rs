@@ -16,7 +16,7 @@ use ui::words;
 
 use crate::app::Editor;
 use crate::project::FileBytes;
-use crate::project::files::content_of;
+use crate::project::files::{content_of, fields_in};
 use crate::project::history::{EditStep, HeldAfter};
 use crate::tabs::shown_path;
 
@@ -135,7 +135,9 @@ fn step_card(ui: &mut Ui, step: &EditStep) {
             let said = match (before.and_then(|b| b.bytes.as_ref()), &change.held) {
                 (None, _) => "new file".to_owned(),
                 (_, HeldAfter::Bytes(None) | HeldAfter::Hash(None)) => "removed".to_owned(),
-                (Some(before), HeldAfter::Bytes(Some(after))) => touched(before, after),
+                (Some(before), HeldAfter::Bytes(Some(after))) => {
+                    touched(&change.file, before, after)
+                }
                 (Some(_), HeldAfter::Hash(Some(_))) => String::new(),
             };
             ui.label(face::small_faint(said));
@@ -147,8 +149,8 @@ fn step_card(ui: &mut Ui, step: &EditStep) {
     ui.label(face::small_faint(format!("Restores {}", restores(step))));
 }
 
-fn touched(before: &FileBytes, after: &FileBytes) -> String {
-    let parse = |bytes: &FileBytes| serde_json::from_slice::<Value>(bytes).ok();
+fn touched(file: &str, before: &FileBytes, after: &FileBytes) -> String {
+    let parse = |bytes: &FileBytes| fields_in(file, bytes);
     let (Some(before), Some(after)) = (parse(before), parse(after)) else {
         return "the grid".to_owned();
     };

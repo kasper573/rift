@@ -13,6 +13,7 @@ use crate::core::vfx::{ShaderPass, Stage, StageKind, StageSpec, Stages};
 /// A shader the cover a terrain grows or lies under runs in.
 pub const COVER: Stage = Stage::registered(&StageSpec {
     name: "cover",
+    title: "Grass and leaves",
     kind: StageKind::Pass,
     header: cover_header,
     check_header: cover_check_header,
@@ -46,6 +47,7 @@ pub const COVER: Stage = Stage::registered(&StageSpec {
 /// A shader run in a material of a prop.
 pub const PROP: Stage = Stage::registered(&StageSpec {
     name: "prop",
+    title: "A thing's surface",
     kind: StageKind::Pass,
     header: prop_header,
     check_header: prop_check_header,
@@ -73,6 +75,7 @@ pub const PROP: Stage = Stage::registered(&StageSpec {
 /// A shader painting an area's whole sky.
 pub const SKY: Stage = Stage::registered(&StageSpec {
     name: "sky",
+    title: "The sky",
     kind: StageKind::Pass,
     header: sky_header,
     check_header: sky_check_header,
@@ -104,6 +107,7 @@ pub const SKY: Stage = Stage::registered(&StageSpec {
 /// A shader painting the rain falling round the eye.
 pub const RAIN: Stage = Stage::registered(&StageSpec {
     name: "rain",
+    title: "Rain and snow",
     kind: StageKind::Pass,
     header: rain_header,
     check_header: rain_check_header,

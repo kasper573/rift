@@ -2,6 +2,7 @@ use std::any::{Any, TypeId};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use engine::core::content::files::without_extension;
 use engine::core::content::{
     AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, RULES_FILE, ReadRow,
     SETTINGS, SETTINGS_FILE, Unreadable, default_file, fields_file, table_of,
@@ -214,11 +215,13 @@ impl TypedFiles {
                             .unwrap_or_default();
                         let reader =
                             listed.unwrap_or_else(|| last.reader.listed_again(folder, &changed));
-                        // A bundle read before parts came or went read none of those it gained.
+                        // A thing read before parts came or went read none of those it gained.
                         read.retain(|(_, path), _| {
                             !changed.iter().any(|file| {
-                                file.strip_prefix(path.as_str())
-                                    .is_some_and(|rest| rest.starts_with('/'))
+                                without_extension(file) == Some(path.as_str())
+                                    || file
+                                        .strip_prefix(path.as_str())
+                                        .is_some_and(|rest| rest.starts_with('/'))
                             })
                         });
                         (reader, read)

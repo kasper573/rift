@@ -14,7 +14,7 @@ use super::{
     WindowStep, windows,
 };
 use crate::core::audio::playback::SfxPlace;
-use crate::core::babble::{BabbleRank, Babbler, Babbling};
+use crate::core::babble::{BabbleRank, Babbling};
 use crate::core::content::Content;
 use crate::core::gui::{self, Band, Tier};
 use crate::core::script::DialogueCamera;
@@ -574,17 +574,13 @@ fn refuse(world: &mut World, refused: RefusedPick) {
 }
 
 fn babble_along(world: &mut World, by: Speaker, line: Entity) {
-    let content = world.resource::<Content>().clone();
-    let babble = match by {
-        Speaker::Npc(npc) => npc.get(&content).voice(),
-        Speaker::Character => session::me(world)
-            .and_then(|seen| world.get::<Babbler>(seen))
-            .map(|babbler| babbler.0),
-        Speaker::Object | Speaker::Narrator => None,
+    let Speaker::Npc(npc) = by else {
+        return;
     };
-    if let Some(babble) = babble {
+    let voice = npc.get(world.resource::<Content>()).voice().cloned();
+    if let Some(voice) = voice {
         world.entity_mut(line).insert(Babbling {
-            babble,
+            voice,
             place: SfxPlace::Interface,
             rank: BabbleRank::Foremost,
         });

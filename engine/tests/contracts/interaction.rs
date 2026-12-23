@@ -174,5 +174,5 @@ fn plated(mut object: Value, title: &str) -> Value {
 }
 
 fn said(text: &str) -> Value {
-    dialogue(text, json!([{ "label": ["Step back."] }]))
+    dialogue(text, json!([{ "label": "Step back." }]))
 }

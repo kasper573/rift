@@ -11,6 +11,7 @@ use engine::core::units::Meters;
 use engine::systems::probe::EditorRegion;
 use ui::egui::{self, Context, Id, Pos2, Rect};
 use ui::list_row::RowMarks;
+use ui::timeline::{TimelineHolds, TimelineRow, TimelineShown};
 
 use crate::forms::Standing;
 use crate::landing::PagePlace;
@@ -41,8 +42,33 @@ pub struct ShownPass {
     pub trees: Vec<ShownTree>,
     pub stage: Option<ShownStage>,
     pub catalogue: Option<ShownCatalogue>,
+    pub timelines: Vec<ShownTimeline>,
     pub tree_time: Duration,
     pub overlay_time: Duration,
+}
+
+/// A strip of time with its bars or keys, and what of the thing's file each is.
+#[derive(Clone)]
+pub struct ShownTimeline {
+    pub pointer: String,
+    pub lasts: f32,
+    pub playhead: f32,
+    pub rect: Rect,
+    pub playhead_rect: Rect,
+    pub rows: Vec<ShownTimelineRow>,
+}
+
+#[derive(Clone)]
+pub struct ShownTimelineRow {
+    pub pointer: String,
+    pub name: String,
+    pub open: bool,
+    pub seen: bool,
+    pub rect: Rect,
+    pub eye: Option<Rect>,
+    /// When its bar starts and ends, and where it is drawn.
+    pub bar: Option<(f32, f32, Rect)>,
+    pub keys: Vec<(f32, Rect)>,
 }
 
 #[derive(Clone)]
@@ -446,6 +472,50 @@ pub fn search(ctx: &Context, search: ShownSearch) {
 
 pub fn search_box(ctx: &Context, search_box: ShownSearchBox) {
     with_pass(ctx, |pass| pass.search_box = Some(search_box));
+}
+
+/// Tells of the timeline of what stands at `pointer`, `lasts` seconds long, each of its rows at
+/// what `row_at` says of its index.
+pub fn timeline(
+    ctx: &Context,
+    pointer: &str,
+    (lasts, playhead): (f32, f32),
+    (rows, drawn): (&[TimelineRow], &TimelineShown),
+    row_at: impl Fn(usize) -> String,
+) {
+    if !probed(ctx) {
+        return;
+    }
+    let rows = rows.iter().zip(&drawn.rows).enumerate();
+    let timeline = ShownTimeline {
+        pointer: pointer.to_owned(),
+        lasts,
+        playhead,
+        rect: drawn.rect,
+        playhead_rect: drawn.playhead,
+        rows: rows
+            .map(|(index, (row, drawn))| ShownTimelineRow {
+                pointer: row_at(index),
+                name: row.name.to_owned(),
+                open: row.open,
+                seen: row.seen.unwrap_or(true),
+                rect: drawn.name,
+                eye: drawn.eye,
+                bar: match row.holds {
+                    TimelineHolds::Bar { from, to, .. } => drawn.bar.map(|rect| (from, to, rect)),
+                    TimelineHolds::Keys(_) => None,
+                },
+                keys: match row.holds {
+                    TimelineHolds::Keys(keys) => {
+                        let moments = keys.iter().map(|(at, _)| *at);
+                        moments.zip(drawn.keys.iter().copied()).collect()
+                    }
+                    TimelineHolds::Bar { .. } => Vec::new(),
+                },
+            })
+            .collect(),
+    };
+    with_pass(ctx, |pass| pass.timelines.push(timeline));
 }
 
 pub fn cover(ctx: &Context, rect: Rect) {

@@ -26,7 +26,7 @@ use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::babble::{BabbleId, Babbler};
+use crate::core::babble::Voice;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
     RowCheck, SchemaMark,
@@ -189,6 +189,11 @@ pub struct Npc {
     pub def: NpcId,
 }
 
+/// An npc with a voice. Whoever draws first from the world's chance in a tick follows from what each
+/// thing is made of, so a seeded world plays out alike only while this keeps those who speak apart.
+#[derive(Component, Clone, Copy, Debug)]
+pub struct Voiced;
+
 /// The npcs spawned together, named from their world's pool so no two packs of an area are alike.
 /// The world's [`Packs`] follows it.
 #[derive(Component, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -279,6 +284,11 @@ pub struct NpcDef {
     #[schemars(transform = SchemaMark::Usage.with("shown in its hands"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub held: Vec<ItemId>,
+    /// How the npc sounds as it speaks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub voice: Option<Voice>,
     /// What else the npc has or does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub modules: Vec<NpcModule>,
@@ -312,6 +322,9 @@ impl ContentFile for NpcDef {
 
     fn check(&self, check: &mut RowCheck) {
         self.stats.check_base("/stats", check);
+        if let Some(voice) = &self.voice {
+            voice.check("/voice", check);
+        }
         let mut seen = std::collections::BTreeSet::new();
         for (index, known) in self.skills.iter().enumerate() {
             if !seen.insert(known.skill) {
@@ -375,8 +388,6 @@ impl ScriptedRow for NpcDef {
 pub enum NpcModule {
     /// When its nameplate shows, and what is on it.
     Nameplate(Nameplate),
-    /// The voice heard as it speaks.
-    Voice(Voice),
     Loot(Reward),
     Script(ScriptModule),
     Absence(Absence),
@@ -410,12 +421,6 @@ pub enum NameplateShown {
     SingledOut,
 }
 
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
-pub struct Voice {
-    /// The voice.
-    pub babble: BabbleId,
-}
-
 impl NpcDef {
     /// What the npc looks like: its own look, or its preset's.
     pub fn look<'c>(&'c self, content: &'c Content) -> &'c Appearance {
@@ -435,11 +440,9 @@ impl NpcDef {
         })
     }
 
-    pub fn voice(&self) -> Option<BabbleId> {
-        self.modules.iter().find_map(|module| match module {
-            NpcModule::Voice(voice) => Some(voice.babble),
-            _ => None,
-        })
+    /// The voice the npc speaks with, where it has one.
+    pub fn voice(&self) -> Option<&Voice> {
+        self.voice.as_ref()
     }
 
     pub fn loot(&self) -> Option<&Reward> {
@@ -516,8 +519,8 @@ pub fn spawn(
             name: row.name.to_owned(),
         },
     ));
-    if let Some(babble) = row.voice() {
-        entity_mut.insert(Babbler(babble));
+    if row.voice.is_some() {
+        entity_mut.insert(Voiced);
     }
     let entity = entity_mut.id();
     start_scripts(world, entity, def);

@@ -22,7 +22,11 @@ enum Decoded {
     Plain,
     Image((u32, u32)),
     Model(Box<GltfInfo>),
-    Sound(Seconds),
+    Sound {
+        lasts: Seconds,
+        /// How loud it is at its loudest, where it was decoded whole: 1 is full.
+        peak: Option<f32>,
+    },
 }
 
 #[derive(Clone)]
@@ -98,7 +102,17 @@ pub fn check_media(loading: &mut Loading) {
                 }
                 models.insert(path, *info);
             }
-            Ok(Decoded::Plain | Decoded::Sound(_)) => {}
+            Ok(Decoded::Sound {
+                peak: Some(peak), ..
+            }) if peak > FULL => loading.file_warning(
+                path,
+                ContentProblem::new(
+                    "too loud",
+                    format!("{:.1} dB above full at its loudest", 20.0 * peak.log10()),
+                    "a clip no louder than full",
+                ),
+            ),
+            Ok(Decoded::Plain | Decoded::Sound { .. }) => {}
             Err(problem) => loading.file_error(
                 path,
                 ErrorPlace::WholeFile,
@@ -109,6 +123,9 @@ pub fn check_media(loading: &mut Loading) {
     loading.built(ImageSizes(sizes));
     loading.built(GltfInfos(models));
 }
+
+/// The loudest a clip may be without its waves being cut, with room for how a sample rounds.
+const FULL: f32 = 1.001;
 
 /// What a model's images must be: PNG files beside it that the game holds, never kept inside it,
 /// so each is read at its own pace and only when the model is drawn.
@@ -196,7 +213,7 @@ pub(super) fn image_size(path: &str, hash: Option<&str>, bytes: &[u8]) -> Option
 /// How long the sound at `path` of `bytes`, hashed `hash` when known, plays, when it reads.
 pub(super) fn sound_length(path: &str, hash: Option<&str>, bytes: &[u8]) -> Option<Seconds> {
     match decoded(path, hash, bytes)? {
-        Decoded::Sound(length) => Some(length),
+        Decoded::Sound { lasts, .. } => Some(lasts),
         _ => None,
     }
 }
@@ -227,7 +244,10 @@ fn decode(path: &str, bytes: &[u8]) -> MediaCheck {
             .map(Decoded::Image)
             .map_err(unreadable_image),
         Some(AssetKind::Audio) => super::sound::decode(bytes)
-            .map(|sound| Decoded::Sound(Seconds(sound.duration().as_secs_f32())))
+            .map(|sound| Decoded::Sound {
+                lasts: Seconds(sound.duration().as_secs_f32()),
+                peak: Some(super::sound::peak(&sound)),
+            })
             .map_err(unreadable_sound),
         Some(AssetKind::Model) => gltf::inspect(bytes)
             .map(|info| Decoded::Model(Box::new(info)))
@@ -249,7 +269,7 @@ fn measure(path: &str, bytes: &[u8]) -> MediaCheck {
             .map(Decoded::Image)
             .map_err(unreadable_image),
         Some(AssetKind::Audio) => super::sound::length(bytes.to_vec())
-            .map(Decoded::Sound)
+            .map(|lasts| Decoded::Sound { lasts, peak: None })
             .map_err(unreadable_sound),
         Some(AssetKind::Model) => decode(path, bytes),
         None => Ok(Decoded::Plain),

@@ -67,9 +67,9 @@ pub(super) fn plain(
             SchemaMark::Asset => return asset(ui, cx, schema, value, path),
             SchemaMark::Place => return place(ui, cx, value, path),
             SchemaMark::Color => return color(ui, cx, schema, value, path),
-            SchemaMark::Span => {
-                return as_type(ui, cx, value, path, |ui, cx, span| {
-                    spans::edit(ui, cx, span, path)
+            SchemaMark::Line => {
+                return as_type(ui, cx, value, path, |ui, cx, text| {
+                    spans::line_field(ui, cx, text, path)
                 });
             }
             SchemaMark::Condition => {
@@ -496,7 +496,10 @@ fn standing_in<'v>(ui: &mut Ui, value: &'v Value, usual: Option<&'v Value>) -> O
 fn word(ui: &mut Ui, cx: &mut FormCx, field: &Value, value: &mut Value, path: &str) -> FormChange {
     let schema = schema::non_null(cx.root, field);
     let words = schema::words_of(cx.root, schema);
-    let titles: Vec<String> = words.iter().map(|(word, _)| schema::title(word)).collect();
+    let titles: Vec<String> = words
+        .iter()
+        .map(|(word, _)| schema::word_title(cx.root, schema, word))
+        .collect();
     let choices: Vec<Choice> = titles
         .iter()
         .zip(&words)
@@ -561,18 +564,20 @@ fn color(
     value: &mut Value,
     path: &str,
 ) -> FormChange {
-    if schema::channels(schema) == Some(3) {
-        as_type(ui, cx, value, path, |ui, cx, rgb: &mut [u8; 3]| {
-            let mut rgba = [rgb[0], rgb[1], rgb[2], u8::MAX];
-            let changed = coloured(ui, cx, &mut rgba, false, path);
-            *rgb = [rgba[0], rgba[1], rgba[2]];
-            changed
-        })
-    } else {
-        as_type(ui, cx, value, path, |ui, cx, rgba: &mut [u8; 4]| {
-            coloured(ui, cx, rgba, true, path)
-        })
-    }
+    let schema = schema::non_null(cx.root, schema);
+    let (least, most) = schema::channels(schema);
+    as_type(ui, cx, value, path, |ui, cx, held: &mut Vec<u8>| {
+        let mut rgba = [0, 0, 0, u8::MAX];
+        for (channel, held) in rgba.iter_mut().zip(held.iter()) {
+            *channel = *held;
+        }
+        let changed = coloured(ui, cx, &mut rgba, most > 3, path);
+        if changed.is_some() {
+            let written = if rgba[3] == u8::MAX { least } else { most };
+            *held = rgba[..written].to_vec();
+        }
+        changed
+    })
 }
 
 fn coloured(

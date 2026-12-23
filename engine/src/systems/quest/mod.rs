@@ -31,13 +31,13 @@ use serde::{Deserialize, Serialize};
 use strum::{EnumDiscriminants, EnumString};
 
 use crate::core::audio::playback::SfxId;
-use crate::core::card::CardStyleId;
+use crate::core::card::{CardFinish, CardWearer};
 use crate::core::content::ImageRef;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Fixture, Loading, ModuleRule, ModuleSet,
-    NamedContent, RowCheck, SchemaMark,
+    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
+    RowCheck, SchemaMark,
 };
-use crate::core::math::Rng;
+use crate::core::math::{ColorGradient, Rng};
 use crate::core::script::ChoiceReveal;
 use crate::core::script::condition::{self, CompiledCondition};
 use crate::core::script::{
@@ -50,7 +50,7 @@ use crate::systems::area::spawnable::SpawnableDef;
 use crate::systems::area::{self, AreaDef, AreaId, AreaTag};
 use crate::systems::attention::{AttentionId, AttentionMark};
 use crate::systems::combat::credit::KillCredited;
-use crate::systems::dialogue::span::ScriptSpan;
+use crate::systems::dialogue::text::ScriptText;
 use crate::systems::dialogue::{self, Revealable};
 use crate::systems::equipment::{self, Belongings, Equipment};
 use crate::systems::history::{HistoryTopic, RecordTally};
@@ -296,11 +296,11 @@ pub struct QuestDef {
     /// what it says of the quest, and reads best of one taller than it is wide.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub art: ImageRef,
-    /// What the quest's card is drawn in. Left out, the game's default card style.
-    #[schemars(transform = SchemaMark::Blank.with("the game's default"))]
+    /// How the quest's card is dressed. It paints in the two colours of its kind of card.
+    #[schemars(transform = SchemaMark::Blank.with("a plain card"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
-    pub card_style: Option<CardStyleId>,
+    pub finish: Option<CardFinish>,
     /// What players are told before choosing to take or hand in the quest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Blank.with("nothing"))]
@@ -383,7 +383,7 @@ pub enum QuestModule {
     /// What the player says to hand it in.
     HandOver {
         /// The words of the choice.
-        text: Vec<ScriptSpan>,
+        text: ScriptText,
     },
     /// What completing it gives.
     Reward(Reward),
@@ -452,14 +452,11 @@ impl QuestDef {
         })
     }
 
-    pub fn hand_over(&self) -> &[ScriptSpan] {
-        self.modules
-            .iter()
-            .find_map(|module| match module {
-                QuestModule::HandOver { text } => Some(text.as_slice()),
-                _ => None,
-            })
-            .unwrap_or(&[])
+    pub fn hand_over(&self) -> Option<&ScriptText> {
+        self.modules.iter().find_map(|module| match module {
+            QuestModule::HandOver { text } => Some(text),
+            _ => None,
+        })
     }
 
     pub fn reward(&self) -> Option<&Reward> {
@@ -625,12 +622,12 @@ impl QuestDef {
 
     pub fn icon<'a>(&'a self, content: &'a Content) -> &'a ImageRef {
         if self.daily() {
-            return &AttentionMark::RepeatableOffered.get(content).icon;
+            return AttentionMark::RepeatableOffered.picture(content);
         }
         self.objectives()
             .next()
             .and_then(|objective| objective.icon(content))
-            .unwrap_or(&AttentionMark::QuestOffered.get(content).icon)
+            .unwrap_or(AttentionMark::QuestOffered.picture(content))
     }
 
     pub fn hand_in_hint(&self, content: &Content, parties: &Parties, quest: QuestId) -> LineText {
@@ -1072,7 +1069,7 @@ pub fn accept(world: &mut World, player: Entity, quest: QuestId) -> Result<(), L
         world,
         player,
         words(&content).accepted(Mention::Quest(quest).span(&content)),
-        Some(&offered_mark(def).get(&content).icon),
+        Some(offered_mark(def).picture(&content)),
         Some(InterfaceSound::QuestAccepted.id(&content)),
     );
     raise(world, quest, EventKind::of::<Accepted>(), player);
@@ -1177,7 +1174,7 @@ pub fn abandon(world: &mut World, player: Entity, quest: QuestId) {
         world,
         player,
         words(&content).abandoned_notice(&quest.get(&content).title),
-        Some(&AttentionMark::QuestInProgress.get(&content).icon),
+        Some(AttentionMark::QuestInProgress.picture(&content)),
         Some(InterfaceSound::QuestAbandoned.id(&content)),
     );
     raise(world, quest, EventKind::of::<Failed>(), player);
@@ -1357,7 +1354,7 @@ fn announcement(world: &World, player: Entity, clock: WallClock) -> Option<Annou
             let def = quest.get(content);
             told.push((
                 words(content).ready_notice(def.hand_in_hint(content, parties, quest)),
-                ready_mark(def).get(content).icon.clone(),
+                ready_mark(def).picture(content).clone(),
                 Some(InterfaceSound::UiChime.id(content)),
             ));
         }
@@ -1368,7 +1365,7 @@ fn announcement(world: &World, player: Entity, clock: WallClock) -> Option<Annou
             finished.resets_at = None;
             told.push((
                 words(content).open_again(Mention::Quest(finished.quest).line(content)),
-                AttentionMark::RepeatableOffered.get(content).icon.clone(),
+                AttentionMark::RepeatableOffered.picture(content).clone(),
                 Some(InterfaceSound::UiPage.id(content)),
             ));
         }
@@ -1391,6 +1388,10 @@ pub fn check_all(loading: &mut Loading) {
     for (id, quest) in loading.rows::<QuestDef>(&content) {
         let key = id.path(&content);
         let mut check = RowCheck::default();
+        if let Some(finish) = &quest.finish {
+            let worn = CardWearer::plain(ColorGradient::BLANK);
+            finish.check(&content, "/finish", worn, &mut check);
+        }
         for (index, module) in quest.modules.iter().enumerate() {
             match module {
                 QuestModule::Shown { condition } | QuestModule::Requires { condition } => {
@@ -1442,7 +1443,7 @@ pub fn check_all(loading: &mut Loading) {
                 "a decide objective settles the quest, so no pick_one",
             );
         }
-        if quest.decision().is_none() && quest.pick_one().is_empty() && quest.hand_over().is_empty()
+        if quest.decision().is_none() && quest.pick_one().is_empty() && quest.hand_over().is_none()
         {
             check.error(
                 "/modules",
@@ -1659,7 +1660,7 @@ fn announce(world: &mut World, player: Entity, clock: WallClock) {
             let def = quest.get(&content);
             told.push((
                 words(&content).ready_notice(def.hand_in_hint(&content, &parties, quest)),
-                &ready_mark(def).get(&content).icon,
+                ready_mark(def).picture(&content),
                 Some(InterfaceSound::UiChime.id(&content)),
             ));
         }
@@ -1670,7 +1671,7 @@ fn announce(world: &mut World, player: Entity, clock: WallClock) {
             finished.resets_at = None;
             told.push((
                 words(&content).open_again(Mention::Quest(finished.quest).line(&content)),
-                &AttentionMark::RepeatableOffered.get(&content).icon,
+                AttentionMark::RepeatableOffered.picture(&content),
                 Some(InterfaceSound::UiPage.id(&content)),
             ));
         }
@@ -1870,7 +1871,7 @@ pub(crate) fn marks(
                 }
                 None => continue,
             };
-            out(player, kind.id(content));
+            out(player, kind.id());
         }
     }
 }

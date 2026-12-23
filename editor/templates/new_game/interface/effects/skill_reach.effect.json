@@ -1,0 +1,14 @@
+{
+  "lasts": 5.9,
+  "layers": [
+    {
+      "type": "shader",
+      "shader": "vfx/shaders/reach.shader",
+      "on": {
+        "type": "ground",
+        "size": 1.05
+      },
+      "fit": "area"
+    }
+  ]
+}

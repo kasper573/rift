@@ -283,7 +283,7 @@ fn market() -> Sim {
             "shop",
             "wares",
             json!({
-                "mark": "merchant.attention.json",
+                "mark": testkit::mark("merchant"),
                 "buys_back": 12,
                 "name": "Wares",
                 "sells": [
@@ -302,11 +302,11 @@ fn market() -> Sim {
                     },
                 ],
                 "reactions": {
-                    "bought": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": ["A fine choice."] }],
-                    "sold": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": ["It'll do."] }],
+                    "bought": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": "A fine choice." }],
+                    "sold": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": "It'll do." }],
                     "cant_afford": [{
                         "by": { "type": "npc", "npc": "merchant.npc.json" },
-                        "text": ["Come back when your purse is heavier."],
+                        "text": "Come back when your purse is heavier.",
                     }],
                 },
             }),
@@ -315,7 +315,7 @@ fn market() -> Sim {
             "shop",
             "exchange",
             json!({
-                "mark": "collector.attention.json",
+                "mark": testkit::mark("collector"),
                 "buys_back": 12,
                 "name": "Exchange",
                 "sells": [
@@ -331,7 +331,7 @@ fn market() -> Sim {
             "shop",
             "box",
             json!({
-                "mark": "merchant.attention.json",
+                "mark": testkit::mark("merchant"),
                 "buys_back": 12,
                 "name": "Honesty box",
                 "sells": [
@@ -381,8 +381,8 @@ fn keeper(ask: &str, browsing: &str, shop: &str) -> Value {
         "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
         "hello": {
             "type": "dialogue",
-            "lines": [{ "by": { "type": "narrator" }, "text": ["Welcome."] }],
-            "choices": [{ "label": [ask], "to": browsing }, { "label": ["Goodbye."] }],
+            "lines": [{ "by": { "type": "narrator" }, "text": "Welcome." }],
+            "choices": [{ "label": ask, "to": browsing }, { "label": "Goodbye." }],
         },
         "shop": { "type": "open_shop", "shop": path("shop", shop) },
     });

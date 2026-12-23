@@ -1,6 +1,7 @@
 use super::SchemaMark;
 use std::borrow::Cow;
 use std::fmt::{Display, Formatter};
+use std::sync::Arc;
 
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
@@ -93,6 +94,79 @@ macro_rules! asset_ref {
 asset_ref!(ImageRef, Image);
 asset_ref!(AudioRef, Audio);
 asset_ref!(ModelRef, Model);
+
+/// A folder of clips, named by its path from the game folder, each clip telling what it is of by
+/// its own name.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ClipFolder {
+    path: String,
+    clips: Arc<[AudioRef]>,
+}
+
+impl ClipFolder {
+    /// The folder at `path`, holding `clips`.
+    pub fn of(path: impl Into<String>, clips: impl IntoIterator<Item = AudioRef>) -> ClipFolder {
+        ClipFolder {
+            path: path.into(),
+            clips: clips.into_iter().collect(),
+        }
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
+    }
+
+    /// Every clip in it, with the name of each without its extension.
+    pub fn clips(&self) -> impl Iterator<Item = (&str, &AudioRef)> {
+        self.clips.iter().map(|clip| {
+            let (path, _) = clip.0.rsplit_once('.').unwrap_or((&clip.0, ""));
+            (path.rsplit('/').next().unwrap_or(path), clip)
+        })
+    }
+
+    /// The clip named `name`, where it has one.
+    pub fn clip(&self, name: &str) -> Option<&AudioRef> {
+        self.clips()
+            .find(|(known, _)| *known == name)
+            .map(|(_, clip)| clip)
+    }
+}
+
+impl JsonSchema for ClipFolder {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ClipFolder")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let mut schema = String::json_schema(generator);
+        let kind: &'static str = AssetKind::Audio.into();
+        SchemaMark::AssetFolder.set(&mut schema, kind);
+        schema
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+}
+
+impl Serialize for ClipFolder {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        // A folder moves as every file in it does.
+        let goes = self.clips.first().map(|clip| {
+            let written = super::id::written_path(&clip.0);
+            super::files::parent_of(&written).to_owned()
+        });
+        serializer.serialize_str(goes.as_deref().unwrap_or(&self.path))
+    }
+}
+
+impl<'de> Deserialize<'de> for ClipFolder {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<ClipFolder, D::Error> {
+        let path = String::deserialize(deserializer)?;
+        let clips = super::id::scope_folder(&path, AssetKind::Audio);
+        Ok(ClipFolder::of(path, clips.into_iter().map(AudioRef)))
+    }
+}
 
 /// How much a file weighs to download.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]

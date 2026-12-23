@@ -28,7 +28,9 @@ use engine::systems::item::{Grip, ItemId, Wear};
 use ui::egui::{Response, Sense, Vec2};
 
 use super::area::camera::{self, AreaCanvas, LENS, OrbitCamera, PITCH};
-use super::area::viewport::{Request, StageClip, StageLayers, StandingActor, StandingProp};
+use super::area::viewport::{
+    Ghost, PlayedEffect, Request, StageClip, StageLayers, StandingActor, StandingProp,
+};
 use crate::app::Editor;
 
 /// How fast a stage turns on its own.
@@ -268,6 +270,8 @@ impl Turntable {
                 camera: self.canvas.camera,
                 picture: self.picture,
                 cast,
+                effect: None,
+                prop: None,
                 lit,
             },
         );
@@ -280,6 +284,9 @@ pub struct StageShot {
     pub camera: OrbitCamera,
     pub picture: Arc<Picture>,
     pub cast: Vec<StandingActor>,
+    /// The effect played on the stage, and the prop standing there for one to play on.
+    pub effect: Option<PlayedEffect>,
+    pub prop: Option<Ghost>,
     pub lit: StageLight,
 }
 
@@ -377,10 +384,20 @@ pub(crate) fn show_picture(
 
 /// Asks the viewport `view_key` to draw `shot` at `rect`'s size next frame.
 pub fn request(editor: &mut Editor, ui: &Ui, view_key: &str, rect: Rect, shot: StageShot) {
+    let pixels_per_point = ui.ctx().pixels_per_point();
+    let size =
+        [rect.width(), rect.height()].map(|side| (side * pixels_per_point).round().max(1.0) as u32);
+    ask(editor, view_key, size, shot);
+}
+
+/// Asks the viewport `view_key` to draw `shot`, `size` pixels large, next frame.
+pub(crate) fn ask(editor: &mut Editor, view_key: &str, size: [u32; 2], shot: StageShot) {
     let StageShot {
         camera,
         picture,
         cast,
+        effect,
+        prop,
         lit,
     } = shot;
     let Some(project) = editor.project.as_ref() else {
@@ -389,11 +406,6 @@ pub fn request(editor: &mut Editor, ui: &Ui, view_key: &str, rect: Rect, shot: S
     let Some(content) = project.content.clone() else {
         return;
     };
-    let pixels_per_point = ui.ctx().pixels_per_point();
-    let size = [
-        (rect.width() * pixels_per_point).round().max(1.0) as u32,
-        (rect.height() * pixels_per_point).round().max(1.0) as u32,
-    ];
     editor.views.area.viewports.request(Request {
         key: view_key.to_owned(),
         size,
@@ -405,9 +417,10 @@ pub fn request(editor: &mut Editor, ui: &Ui, view_key: &str, rect: Rect, shot: S
         content,
         stroke: None,
         bare_bed: false,
-        ghost: None,
+        ghost: prop,
         stood: Arc::new([]),
         cast: cast.into(),
+        effect,
         outlines: Default::default(),
         pointer: None,
         lifted: None,

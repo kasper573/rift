@@ -1,34 +1,16 @@
 use bevy_ecs::prelude::*;
 use rayon::prelude::*;
-use strum::{IntoStaticStr, VariantArray};
 
 use super::{StatKind, Stats, Vital, base, effective};
-use crate::core::content::{Fixture, Loading};
 use crate::core::par;
 use crate::core::tick::{Cached, Planner};
-use crate::core::vfx::{SiteKind, VfxDef, VfxSite, check_fixtures_played};
+use crate::core::vfx::VfxSite;
 use crate::systems::actor::Hurt;
-use crate::systems::area::vfx::play_fixture;
+use crate::systems::area::vfx::play_interface;
+use crate::systems::interface::InterfaceEffect;
 use crate::systems::notification;
 use crate::systems::notification::pop::PopShader;
 use crate::systems::status::Traits;
-
-/// The vfx every game provides, played on an actor where a heal lands. Where damage lands, the
-/// blow's own vfx shows it and the actor flinches.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum VitalVfx {
-    Healed,
-}
-
-impl Fixture for VitalVfx {
-    type Row = VfxDef;
-    const FOLDER: Option<&'static str> = Some("vfx");
-}
-
-pub fn check_vfx(loading: &mut Loading) {
-    check_fixtures_played::<VitalVfx>(loading, |_| &[SiteKind::Actor]);
-}
 
 /// Worn down by damage like anyone, but always left standing: a blow that would fell it leaves its
 /// health as it was.
@@ -92,7 +74,7 @@ pub fn heal(world: &mut World, entity: Entity, amount: f32) {
     let before = current_health(world, entity);
     restore(world, entity, Vital::Health, amount);
     if current_health(world, entity) > before {
-        play_fixture(world, VitalVfx::Healed, VfxSite::Actor(entity));
+        play_interface(world, InterfaceEffect::Healed, VfxSite::Actor(entity));
         let shown = format!("+{}", whole(amount));
         notification::pop_as(world, entity, shown, PopShader::HealPop);
     }

@@ -15,7 +15,8 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::SchemaMark;
-use super::files::{FileShape, RULES_FILE, bundle_of, fields_file, name_of, table_of};
+use super::asset::AssetKind;
+use super::files::{FileShape, RULES_FILE, bundle_of, fields_file, name_of, parent_of, table_of};
 use super::identity::{FileNames, Header};
 use super::report::ContentProblem;
 use super::rows::{ListedNames, row_pointer};
@@ -59,7 +60,7 @@ impl<Row: ContentFile> ContentId<Row> {
     pub fn kept_at(self, content: &Content) -> (String, String) {
         match Row::SHAPE {
             FileShape::Row => (RULES_FILE.to_owned(), row_pointer(Row::TABLE, self.index())),
-            FileShape::Json | FileShape::Bundle => (fields_file(self.path(content)), String::new()),
+            _ => (fields_file(self.path(content)), String::new()),
         }
     }
 
@@ -267,7 +268,12 @@ impl Leaf {
                 format!("a media file outside every bundle: {bundle} keeps its parts to itself"),
                 None,
             ),
-            (LeafKind::Row(_), LeafProblem::InBundle { .. }) => return None,
+            (LeafKind::Folder, LeafProblem::Unknown { among }) => (
+                super::MISSING_FILE,
+                "the path of a folder with media files in it, from the game folder".to_owned(),
+                among.as_ref().and_then(|among| among.nearest(&self.value)),
+            ),
+            (LeafKind::Row(_) | LeafKind::Folder, LeafProblem::InBundle { .. }) => return None,
             (_, LeafProblem::Unsafe) => (
                 "unsafe path",
                 "a path from the game folder: forward slashes, never absolute or through .."
@@ -286,6 +292,8 @@ impl Leaf {
 pub enum LeafKind {
     Row(&'static str),
     Asset,
+    /// A folder of media files.
+    Folder,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -508,12 +516,43 @@ impl ContentScope {
         &self.leaves
     }
 
+    /// Reads `path` as a folder of media, and with it every file of `kind` right in it, which it
+    /// gives.
+    pub fn folder(&mut self, path: &str, kind: AssetKind) -> Vec<String> {
+        let files = self.media.clone();
+        let held: Vec<String> = files
+            .iter()
+            .flat_map(|files| files.iter())
+            .filter(|file| parent_of(file) == path && AssetKind::of(file) == Some(kind))
+            .cloned()
+            .collect();
+        let problem = if unsafe_path(path) {
+            Some(LeafProblem::Unsafe)
+        } else {
+            files.filter(|_| held.is_empty()).map(|files| {
+                let mut folders: Vec<String> = files
+                    .iter()
+                    .map(|file| parent_of(file).to_owned())
+                    .collect();
+                folders.dedup();
+                LeafProblem::Unknown {
+                    among: Some(Among(Arc::new(folders))),
+                }
+            })
+        };
+        self.leaves.push(Leaf {
+            kind: LeafKind::Folder,
+            value: path.to_owned(),
+            problem,
+        });
+        for file in &held {
+            self.asset(file);
+        }
+        held
+    }
+
     pub fn asset(&mut self, path: &str) {
-        let unsafe_path = path.starts_with('/')
-            || path.contains('\\')
-            || path.split('/').any(|part| part == ".." || part.is_empty())
-            || path.chars().nth(1) == Some(':');
-        let problem = if unsafe_path {
+        let problem = if unsafe_path(path) {
             Some(LeafProblem::Unsafe)
         } else if let Some((bundle, _)) = bundle_of(path, &self.bundles) {
             Some(LeafProblem::InBundle {
@@ -627,6 +666,24 @@ pub fn written_path(path: &str) -> String {
     })
 }
 
+fn unsafe_path(path: &str) -> bool {
+    path.starts_with('/')
+        || path.contains('\\')
+        || path.split('/').any(|part| part == ".." || part.is_empty())
+        || path.chars().nth(1) == Some(':')
+}
+
+/// Names the folder of media at `path` in the scope being read in, which gives the files of `kind`
+/// in it: none where no scope knows the game's media.
+pub fn scope_folder(path: &str, kind: AssetKind) -> Vec<String> {
+    SCOPE.with(|scope| {
+        let mut scope = scope.borrow_mut();
+        scope
+            .as_mut()
+            .map_or(Vec::new(), |scope| scope.folder(path, kind))
+    })
+}
+
 pub fn scope_asset(path: &str) {
     SCOPE.with(|scope| {
         if let Some(scope) = scope.borrow_mut().as_mut() {
@@ -671,7 +728,7 @@ pub(super) fn forget_missing_since(met: usize) -> Vec<MissingFile> {
                     table,
                     path: leaf.value.clone(),
                 }),
-                LeafKind::Asset => None,
+                LeafKind::Asset | LeafKind::Folder => None,
             })
             .collect();
         if !missing.is_empty() {

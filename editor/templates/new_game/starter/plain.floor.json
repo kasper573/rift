@@ -5,6 +5,6 @@
     "material": "starter/plain.prop_material.json",
     "tile": 2.0,
     "thick": 0.2,
-    "footstep": "footstep.sfx"
+    "footstep": "footstep.sound"
   }
 }

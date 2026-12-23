@@ -2,6 +2,7 @@ pub mod camera;
 pub mod line;
 pub mod sheet;
 pub mod span;
+pub mod text;
 
 pub mod stage;
 pub(crate) mod windows;
@@ -14,14 +15,14 @@ use bevy_app::App;
 use bevy_ecs::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::core::content::Content;
 use crate::core::content::ImageRef;
-use crate::core::content::{Content, Fixture};
 use crate::core::script::{
     self, Answer, BoxEnding, ChoiceOffer, ChoiceState, DialogueView, ScriptFault,
 };
 use crate::core::script::{
     ChoiceReveal, DialogueCamera, DialogueHost, EventKind, FlowKey, Instances, Value, ValueType,
-    Vocabulary, condition,
+    Vocabulary, WordsDef, condition,
 };
 use crate::core::text::LineText;
 use crate::core::units::{MeterPos, Meters};
@@ -49,7 +50,7 @@ use crate::systems::visibility;
 use crate::systems::window::{WindowStep, WindowSteps};
 pub use line::{ScriptLine, Speaker};
 use schemars::JsonSchema;
-use span::ScriptSpan;
+use text::ScriptText;
 
 messages! {
     /// What the game says of a conversation's choices.
@@ -207,12 +208,13 @@ impl Heard {
     }
 }
 
-pub fn spoken(world: &World, subject: Entity, spans: &[ScriptSpan]) -> LineText {
-    let values: Vec<Value> = ScriptSpan::values(spans)
+pub fn spoken(world: &World, subject: Entity, text: &ScriptText) -> LineText {
+    let values: Vec<Value> = text
+        .values()
         .into_iter()
         .map(|value| condition::eval(world, subject, value, ValueType::Text))
         .collect();
-    ScriptSpan::said(spans, &values)
+    text.said(&values)
 }
 
 pub fn heard(world: &World, player: Entity, script: &str, node: &str) -> bool {
@@ -263,7 +265,7 @@ pub fn show(world: &mut World, flow: FlowKey, subject: Entity, view: DialogueVie
             by: line.by,
             gesture: line.gesture.clone(),
             camera: line.camera,
-            text: ScriptSpan::said(&line.text, values),
+            text: line.text.said(values),
         })
         .collect();
     let bystanders = bystanders(world, subject, &lines);
@@ -764,13 +766,11 @@ fn choice_view(world: &World, player: Entity, choice: &ChoiceOffer) -> ChoiceVie
         }
     }
     ChoiceView {
-        label: ScriptSpan::said(
-            choice
-                .label
-                .downcast_ref::<Vec<ScriptSpan>>()
-                .expect("a choice is labelled with spans"),
-            &choice.label_values,
-        ),
+        label: choice
+            .label
+            .downcast_ref::<ScriptText>()
+            .expect("a choice is labelled with a text")
+            .said(&choice.label_values),
         tag: ChoiceTag::Dialogue,
         icon: None,
         chips,
@@ -895,7 +895,7 @@ fn refuse(world: &mut World, player: Entity, choice: u32, reason: LineText) {
 }
 
 pub(crate) fn talking(world: &World, player: Entity) -> Option<AttentionId> {
-    in_conversation(world, player).then_some(AttentionMark::Talking.id(world.resource::<Content>()))
+    in_conversation(world, player).then_some(AttentionMark::Talking.id())
 }
 
 fn broken(world: &World, player: Entity) -> Option<Ending> {
@@ -918,6 +918,6 @@ fn broken(world: &World, player: Entity) -> Option<Ending> {
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .line::<ScriptLine>()
-        .label::<Vec<ScriptSpan>>()
+        .label::<ScriptText>()
         .dialogue(DialogueHost { show, close });
 }

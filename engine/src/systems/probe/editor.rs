@@ -10,7 +10,7 @@ use strum::VariantArray;
 use super::{ProbeInput, ProbeUiElement};
 use crate::core::math::{MatrixSchema, Offset, Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::render::world::OnItsWay;
-use crate::core::units::{Bytes, Meters, Radians, WindowPx};
+use crate::core::units::{Bytes, Meters, Radians, Seconds, WindowPx};
 use crate::core::work::ProbeWork;
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -102,6 +102,12 @@ pub struct EditorSnapshot {
     pub stage: Option<EditorStage>,
     /// The catalogue of the view in front, when it shows.
     pub catalogue: Option<EditorCatalogue>,
+    /// The strips of time in sight, in reading order.
+    pub timelines: Vec<EditorTimeline>,
+    /// The sounds the editor plays, the first begun first.
+    pub sounding: Vec<EditorSounding>,
+    /// The files dragged over the window from another program, while any are.
+    pub dragged: Option<EditorDragged>,
     pub scenery: EditorScenery,
     /// How many views' sceneries have yet to stand what their sight takes in.
     pub sceneries_standing: u32,
@@ -341,6 +347,72 @@ pub enum EditorFieldState {
     EachItsOwn {
         said: String,
     },
+}
+
+/// A strip of time: the layers of an effect, or the keys of a value that changes over time.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTimeline {
+    /// What it shows of the thing's file, as a JSON pointer.
+    pub pointer: String,
+    pub lasts: Seconds,
+    pub playhead: Seconds,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    #[schemars(with = "RectSchema")]
+    pub playhead_rect: Rect<WindowPx>,
+    pub rows: Vec<EditorTimelineRow>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTimelineRow {
+    /// What the row shows of the thing's file, as a JSON pointer.
+    pub pointer: String,
+    pub name: String,
+    /// Whether its fields are open under the strip.
+    pub open: bool,
+    /// Whether the preview shows it.
+    pub seen: bool,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+    /// The eye that hides it in the preview.
+    #[schemars(with = "Option<RectSchema>")]
+    pub eye: Option<Rect<WindowPx>>,
+    pub bar: Option<EditorTimelineBar>,
+    pub keys: Vec<EditorTimelineKey>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTimelineBar {
+    pub from: Seconds,
+    pub to: Seconds,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorTimelineKey {
+    pub at: Seconds,
+    #[schemars(with = "RectSchema")]
+    pub rect: Rect<WindowPx>,
+}
+
+/// A sound the editor plays.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorSounding {
+    /// The sound or the clip in the game folder, or the folder of letters a line is spoken with.
+    pub path: String,
+    /// How long ago it began.
+    pub since: Seconds,
+}
+
+/// Files another program has the pointer drag over the window. Where over it they are isn't
+/// known: the window system tells of them alone.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorDragged {
+    /// The names of the files.
+    pub files: Vec<String>,
+    /// What letting go of them does.
+    pub drop: String,
 }
 
 /// The list open in the list panel. Its rows are the tree of its name among the [`EditorTrees`].

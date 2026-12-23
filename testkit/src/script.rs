@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 pub fn dialogue(text: &str, choices: Value) -> Value {
     json!({
         "type": "dialogue",
-        "lines": [{ "by": { "type": "narrator" }, "text": [text] }],
+        "lines": [{ "by": { "type": "narrator" }, "text": text }],
         "choices": choices,
     })
 }
@@ -13,7 +13,7 @@ pub fn dialogue(text: &str, choices: Value) -> Value {
 pub fn said(text: &str, next: &str) -> Value {
     json!({
         "type": "dialogue",
-        "lines": [{ "by": { "type": "narrator" }, "text": [text] }],
+        "lines": [{ "by": { "type": "narrator" }, "text": text }],
         "next": next,
     })
 }

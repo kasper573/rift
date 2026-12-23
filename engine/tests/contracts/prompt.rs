@@ -158,7 +158,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
         "ask": {
             "type": "item_prompt",
             "title": "The lock",
-            "text": ["What fits?"],
+            "text": "What fits?",
             "slots": 2,
             "submitted": "fits",
             "closed": "left",
@@ -169,7 +169,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
             "yes": "sure",
             "no": "wrong",
         },
-        "sure": asks("The key fits.", json!([{ "label": ["Turn it."], "to": "take" }])),
+        "sure": asks("The key fits.", json!([{ "label": "Turn it.", "to": "take" }])),
         "take": { "type": "take_offer", "done": "open", "refused": "wrong" },
         "open": { "type": "items", "give": [{ "item": path("item", "pass") }] },
         "wrong": said("Nothing happens.", "ask"),

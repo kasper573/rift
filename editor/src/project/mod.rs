@@ -1,3 +1,4 @@
+mod clips;
 pub mod files;
 mod gltfs;
 pub mod history;
@@ -11,6 +12,7 @@ mod typed;
 pub mod watch;
 
 use self::history::{FileAfter, HeldAfter, LaterEdit, StepVersion};
+pub use clips::clip_of;
 pub use files::{
     FileBytes, FileChange, FileStamp, LaterHash, OnDisk, ProjectFiles, hash, json_bytes,
 };
@@ -29,11 +31,12 @@ use std::time::{Duration, Instant, SystemTime};
 
 use engine::core::content::ErrorPlace::WholeFile;
 use engine::core::content::check::RowError;
+use engine::core::content::files::with_fields;
 use engine::core::content::media;
 use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
-    FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NEEDED,
+    FieldsFile, FileHashes, FolderReader, LoadError, LoadPurpose, LoadReport, MISSING_FILE, NEEDED,
     NamedContent, ReadRow, SETTINGS, SETTINGS_FILE, Unreadable, Weight, fields_file, identified,
     parent_of, table_of,
 };
@@ -52,6 +55,7 @@ use engine::systems::requirement::{self, ConditionNames};
 use engine::systems::status::{StatusEffectId, StatusTypeId};
 use engine::systems::{self, GameSettings, messages};
 
+use self::clips::HeldClips;
 use self::files::{Vouched, content_holding, content_of};
 use self::journal::{HistoryKeeper, HistoryRead};
 use self::save::{HistoryKept, WriteRefusal, Writing, WritingDone};
@@ -63,10 +67,12 @@ use crate::doc::ops::apply_all;
 use crate::inbox::ChannelInbox;
 use crate::moves::PathMove;
 use crate::schema::SchemaShapes;
+use crate::tabs::file_title;
 use crate::unused::UnusedContent;
 use crate::usages::ContentUsages;
 use crate::views::area::nodes::SceneBundle;
 use crate::views::script::nodes::NodeCatalogue;
+use ui::words;
 
 #[derive(Clone, Debug, Default)]
 pub struct ContentEdit {
@@ -161,7 +167,7 @@ impl ContentEdit {
     ) -> Option<()> {
         let mut json = self.pending_json(files, file)?;
         update(&mut json)?;
-        self.write_json(file, &json);
+        self.write_fields(files, file, &json);
         Some(())
     }
 
@@ -196,7 +202,7 @@ impl ContentEdit {
         *at = reader.to_json(&value)?;
         match under {
             Some((path, _)) => self.write_laid(project, path, &json),
-            None => self.write_json(file.to_owned(), &json),
+            None => self.write_fields(&project.files, file, &json),
         };
         Ok(())
     }
@@ -206,7 +212,7 @@ impl ContentEdit {
         match self.changes.iter().find(|change| change.file == file) {
             Some(FileChange {
                 bytes: Some(bytes), ..
-            }) => serde_json::from_slice(bytes).ok(),
+            }) => files::fields_in(file, bytes),
             Some(FileChange { bytes: None, .. }) => None,
             None => files.json_owned(file),
         }
@@ -234,8 +240,31 @@ impl ContentEdit {
         };
         let own = systems::registry().own_fields(table, fields.clone());
         match project.reader().stating(path, &own) {
-            Some(bytes) => self.write_loose(fields_file(path), FileBytes::from(bytes)),
-            None => self.write_json(fields_file(path), fields),
+            Some(stated) => self.hold(path, stated),
+            None => self.write_fields(&project.files, &fields_file(path), fields),
+        }
+    }
+
+    /// Has the file of the thing at `path` hold what `stated` says, or be gone.
+    pub(crate) fn hold(&mut self, path: &str, stated: FieldsFile) -> &mut ContentEdit {
+        match stated {
+            FieldsFile::Holds(bytes) => self.write_loose(fields_file(path), FileBytes::from(bytes)),
+            FieldsFile::Gone => self.remove(fields_file(path)),
+        }
+    }
+
+    /// Writes `value` as the fields `file` holds, whatever else it holds staying as it is.
+    pub(crate) fn write_fields(
+        &mut self,
+        files: &ProjectFiles,
+        file: &str,
+        value: &serde_json::Value,
+    ) -> &mut ContentEdit {
+        let held = self.pending_bytes(files, file);
+        let text = held.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+        match with_fields(file, &text.unwrap_or_default(), &json_bytes(value)) {
+            Some(bytes) => self.write_loose(file.to_owned(), FileBytes::from(bytes)),
+            None => self.remove(file),
         }
     }
 
@@ -452,6 +481,7 @@ pub struct Project {
     pub generation: u64,
     /// The files that held the same bytes as another when the content was loaded.
     pub asset_copies: Arc<AssetCopies>,
+    clips: Arc<HeldClips>,
     pub outside_rewrote: usize,
     /// The paths references name that were moved away on disk, while the folder doesn't load.
     pub moved_outside: Vec<MovedOutside>,
@@ -535,6 +565,8 @@ struct Loaded {
     flaws: Option<Arc<[LoadError]>>,
     gaps: Arc<[LoadError]>,
     asset_copies: Arc<AssetCopies>,
+    /// What the clips of its sounds hold, when it held the files to every rule.
+    clips: Option<Arc<HeldClips>>,
 }
 
 /// The problems a load found in one file, by JSON pointer (an empty pointer for the file as a
@@ -610,6 +642,7 @@ impl Project {
             last_usages: None,
             generation: 0,
             asset_copies: Arc::default(),
+            clips: Arc::default(),
             outside_rewrote: 0,
             moved_outside: Vec::new(),
             catalogue,
@@ -755,7 +788,12 @@ impl Project {
         self.stale = false;
         self.unverified = None;
         let opening = (LoadPurpose::Play, Beside::NoView);
-        match Loaded::of(&self.files, opening, None, self.content.as_ref()) {
+        match Loaded::of(
+            &self.files,
+            opening,
+            None,
+            (self.content.as_ref(), &self.clips),
+        ) {
             Ok(loaded) => {
                 self.report = None;
                 self.gaps = loaded.gaps.clone();
@@ -1427,11 +1465,12 @@ impl Project {
             self.stale = true;
             return;
         }
-        let (files, last, unused, earlier) = (
+        let (files, last, unused, earlier, clips) = (
             self.files.clone(),
             self.usages.clone(),
             self.unused.clone(),
             self.content.clone(),
+            self.clips.clone(),
         );
         let (sender, receiver) = mpsc::channel();
         self.loading = Some(ChannelInbox::new(receiver));
@@ -1441,7 +1480,7 @@ impl Project {
                     &files,
                     (LoadPurpose::Check, Beside::Views),
                     Some((&last, &unused)),
-                    earlier.as_ref(),
+                    (earlier.as_ref(), &clips),
                 )
             });
             let _ = sender.send(outcome);
@@ -1450,6 +1489,9 @@ impl Project {
 
     fn install(&mut self, loaded: Loaded) {
         self.keep_rows(&loaded);
+        if let Some(clips) = loaded.clips {
+            self.clips = clips;
+        }
         self.moved_outside.clear();
         self.last_load = Some(loaded.took);
         self.last_usages = Some(loaded.usages_took);
@@ -1687,10 +1729,64 @@ impl Project {
             }
         }
         if !taken.is_empty() {
-            self.history.forget(&taken);
+            let (saved, rest) = self.saved_over(&taken);
+            self.history.forget(&rest);
+            if !saved.is_empty() {
+                self.saved_outside(saved);
+            }
             self.reload();
         }
         taken.into_iter().collect()
+    }
+
+    /// The clips among `taken` another program saved over what the editor still has a copy of, each
+    /// as it was and as it is, and the rest of `taken`.
+    fn saved_over(
+        &self,
+        taken: &BTreeSet<String>,
+    ) -> (Vec<(FileChange, FileAfter)>, BTreeSet<String>) {
+        let mut saved = Vec::new();
+        let mut rest = BTreeSet::new();
+        for file in taken {
+            let both = self.clips.get(file).zip(self.files.get(file));
+            let Some((was, now)) = both else {
+                rest.insert(file.clone());
+                continue;
+            };
+            let change = |bytes| FileChange {
+                file: file.clone(),
+                bytes: Some(bytes),
+            };
+            saved.push((change(was), FileAfter::of(change(now))));
+        }
+        (saved, rest)
+    }
+
+    /// Makes what another program saved over clips a step of the history, which takes them back.
+    fn saved_outside(&mut self, saved: Vec<(FileChange, FileAfter)>) {
+        let called = match saved.as_slice() {
+            [(one, _)] => {
+                let thing = content_holding(&one.file).unwrap_or(&one.file);
+                file_title(thing).to_owned()
+            }
+            many => words::counted(many.len(), "clip"),
+        };
+        let (before, after): (Vec<_>, Vec<_>) = saved.into_iter().unzip();
+        let step = EditStep {
+            label: format!("Save {called} in another program"),
+            words: String::new(),
+            before,
+            after,
+            scenes: Vec::new(),
+            moves: Vec::new(),
+            selection: RowSelection::default(),
+            camera: None,
+            at: SystemTime::now(),
+            version: StepVersion::new(),
+        };
+        let words = step_words::of(self, &step);
+        self.history.push(step);
+        self.history.told(words);
     }
 
     /// The entries keeping folders that were empty and that `changes` put something in: a folder
@@ -1794,7 +1890,7 @@ impl Loaded {
         files: &ProjectFiles,
         (purpose, beside): (LoadPurpose, Beside),
         last: Option<(&ContentUsages, &Arc<UnusedContent>)>,
-        earlier: Option<&Content>,
+        (earlier, clips): (Option<&Content>, &HeldClips),
     ) -> Result<Loaded, LoadReport> {
         let began = Instant::now();
         let reader = FolderReader::new(systems::registry(), Arc::new(files.clone()));
@@ -1847,6 +1943,7 @@ impl Loaded {
             Beside::Views => read_for_views(),
         }
         Ok(Loaded {
+            clips: (purpose == LoadPurpose::Check).then(|| HeldClips::of(files, clips)),
             flaws: (purpose == LoadPurpose::Check).then(|| content.flaws().into()),
             gaps,
             vouched,

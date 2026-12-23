@@ -22,7 +22,7 @@ use crate::systems::area::sky;
 use crate::systems::area::{DayCycle, PropId, Resident, TimeOfDayName};
 use crate::systems::combat::Attackers;
 use crate::systems::dialogue;
-use crate::systems::dialogue::span::ScriptSpan;
+use crate::systems::dialogue::text::ScriptText;
 use crate::systems::dialogue::{ScriptLine, Speaker};
 use crate::systems::interact::Interacted;
 use crate::systems::interact::{Interactive, Verb};
@@ -55,7 +55,7 @@ pub struct AbsenceSpan {
 #[serde(deny_unknown_fields)]
 pub struct AbsenceNotice {
     /// What the sign says.
-    pub text: Vec<ScriptSpan>,
+    pub text: ScriptText,
     /// The prop that stands as the sign.
     #[schemars(transform = SchemaMark::Blank.with("the game's own sign"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]

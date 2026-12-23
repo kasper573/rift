@@ -122,16 +122,16 @@ fn the_page_of_several_says_only_what_their_kind_has_and_leaves_a_choice_held_ap
     let scratch = tempfile::tempdir().expect("scratch");
     let round = json!({ "type": "circle", "radius": 0.5 });
     let game = support::game()
-        .babble("crier")
-        .babble("singer")
+        .sfx("bell")
+        .sfx("horn")
         .prop("lamp", json!({ "type": "none" }))
         .prop("post", round);
     let mut editor = support::open(game, &scratch);
-    let voices = paths("babble", &["crier", "singer"]);
-    let voices = Page::at(&mut editor, "babble", voices);
-    assert!(voices.field("/pace").stands.mixed().is_none());
+    let sounds = paths("sound", &["bell", "horn"]);
+    let sounds = Page::at(&mut editor, "sound", sounds);
+    assert!(sounds.field("/volume").stands.mixed().is_none());
     assert!(
-        !voices.drawn.any(|text| text == "What it does"),
+        !sounds.drawn.any(|text| text == "What it does"),
         "nothing of modules for a kind that has none"
     );
 
@@ -194,19 +194,18 @@ fn a_list_they_hold_apart_is_only_replaced_whole_and_a_row_added_to_one_they_sha
 #[test]
 fn what_only_some_have_is_added_to_all_as_the_first_has_it_and_its_cross_takes_it_from_all() {
     let light = json!({ "color": [255, 0, 0], "radius": 3.0, "intensity": 1.0 });
-    let voice = json!([{ "type": "voice", "babble": path("babble", "crier") }]);
+    let plate = json!([{ "type": "nameplate", "shown": "always" }]);
     let game = || {
         support::game()
-            .babble("crier")
             .prop("lamp", json!({ "type": "none" }))
             .prop("post", json!({ "type": "none" }))
             .edit("prop", "lamp", |lamp| lamp["light"] = light.clone())
-            .npc("crier", 10.0, voice.clone())
+            .npc("crier", 10.0, plate.clone())
             .npc("mute", 10.0, json!([]))
     };
     for (table, names, pointer, held) in [
         ("prop", ["lamp", "post"], "/light", light.clone()),
-        ("npc", ["crier", "mute"], "/modules/0", voice[0].clone()),
+        ("npc", ["crier", "mute"], "/modules/0", plate[0].clone()),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
         let mut editor = support::open(game(), &scratch);

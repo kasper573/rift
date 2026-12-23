@@ -14,7 +14,7 @@ const GUARD: &str = "world/areas/island/npcs/a_rather_long_named_harbour_guard";
 
 fn open(scratch: &tempfile::TempDir) -> Editor {
     let line =
-        |text: &str| json!({ "by": { "type": "npc", "npc": path("npc", GUARD) }, "text": [text] });
+        |text: &str| json!({ "by": { "type": "npc", "npc": path("npc", GUARD) }, "text": text });
     let game = support::game()
         .npc(GUARD, 10.0, json!([]))
         .script(
@@ -28,7 +28,7 @@ fn open(scratch: &tempfile::TempDir) -> Editor {
                         line("Short."),
                         line("A line long enough that it has to wrap to stay inside the card it is written in, twice over at least."),
                     ],
-                    "choices": [{ "label": ["A choice long enough that it has to wrap to stay inside its card as well."] }],
+                    "choices": [{ "label": "A choice long enough that it has to wrap to stay inside its card as well." }],
                 },
             }),
         );

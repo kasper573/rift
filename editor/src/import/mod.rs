@@ -8,7 +8,9 @@ mod gather;
 
 use std::path::PathBuf;
 
-use engine::core::content::files::{GameFile, classify};
+use engine::core::audio::playback::SfxDef;
+use engine::core::content::files::{GameFile, classify, without_extension};
+use engine::core::content::{AssetKind, ContentFile};
 use engine::systems::registry;
 use ui::egui::{self, Context, Ui};
 use ui::{controls, dialog, form, theme, words};
@@ -20,7 +22,9 @@ use crate::app::Editor;
 use crate::lists;
 use crate::modal::ModalDialog;
 use crate::moves::file_name;
-use crate::project::{ContentEdit, FileBytes, ProjectFiles, files};
+use crate::project::{ContentEdit, FileBytes, ProjectFiles, clip_of, files};
+use crate::rows::name_from;
+use crate::views::sound::put_clip;
 
 pub struct ImportDialog {
     pub folder: String,
@@ -58,6 +62,14 @@ pub fn begin(editor: &mut Editor, folder: String, sources: Vec<PathBuf>) {
                 return;
             };
             let (files, failed) = review(&project.files, &folder, gathered);
+            let plain = |file: &Incoming| file.take && without_extension(&file.path).is_some();
+            if failed.is_empty() && !files.is_empty() && files.iter().all(plain) {
+                match import(editor, files) {
+                    Ok(made) => came_in(editor, &made),
+                    Err(error) => editor.warn(error),
+                }
+                return;
+            }
             editor.dialogs.push(ModalDialog::Import(ImportDialog {
                 folder,
                 files,
@@ -81,13 +93,16 @@ pub fn review(
         .files
         .into_iter()
         .map(|found| {
+            let named = as_sound(&found.path).unwrap_or(found.path);
             let path = if folder.is_empty() {
-                found.path
+                named
             } else {
-                format!("{folder}/{}", found.path)
+                format!("{folder}/{named}")
             };
             let refused = refusal(&path, &types);
-            let replaces = files.contains(&path);
+            let sound = without_extension(&path);
+            let replaces =
+                files.contains(&path) || sound.is_some_and(|sound| clip_of(files, sound).is_some());
             Incoming {
                 take: refused.is_none() && !replaces,
                 path,
@@ -110,14 +125,16 @@ pub fn import(editor: &mut Editor, incoming: Vec<Incoming>) -> Result<Vec<String
     if taken.is_empty() {
         return Err("no file is picked to import".to_owned());
     }
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
     let mut edit = ContentEdit::new(match &taken[..] {
         [one] => format!("Import {}", crate::tabs::shown_path(&one.path)),
         many => format!("Import {}", words::counted(many.len(), "file")),
     });
     let mut made = Vec::with_capacity(taken.len());
     for file in taken {
-        made.push(file.path.clone());
-        edit.write(file.path, FileBytes::from(file.bytes));
+        let bytes = FileBytes::from(file.bytes);
+        put_clip(&mut edit, &project.files, &file.path, bytes);
+        made.push(file.path);
     }
     editor.try_apply(edit)?;
     Ok(made)
@@ -149,9 +166,7 @@ pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> O
     match outcome {
         Some(true) => match import(editor, std::mem::take(&mut dialog.files)) {
             Ok(made) => {
-                if let Some(first) = made.first() {
-                    lists::reveal(editor, first);
-                }
+                came_in(editor, &made);
                 editor.tell(format!(
                     "Imported {} into {into}",
                     words::counted(made.len(), "file")
@@ -166,6 +181,35 @@ pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> O
         Some(false) => None,
         None => Some(ModalDialog::Import(dialog)),
     }
+}
+
+/// Shows the first of the files `made`, the page of a sound for its clip.
+fn came_in(editor: &mut Editor, made: &[String]) {
+    let Some(first) = made.first() else {
+        return;
+    };
+    match without_extension(first) {
+        Some(sound) => {
+            lists::reveal(editor, sound);
+            editor.open_path(sound);
+        }
+        None => lists::reveal(editor, first),
+    }
+}
+
+/// The name a clip brought in goes by as a sound of the game: `hit.wav` is `hit.sound.wav`.
+fn as_sound(path: &str) -> Option<String> {
+    let (folders, name) = path.rsplit_once('/').unwrap_or(("", path));
+    let (stem, ext) = name.rsplit_once('.')?;
+    let ext = ext.to_lowercase();
+    if !AssetKind::Audio.extensions().contains(&ext.as_str()) || without_extension(name).is_some() {
+        return None;
+    }
+    let named = format!("{}.{}.{ext}", name_from(stem), SfxDef::TABLE);
+    Some(match folders {
+        "" => named,
+        folders => format!("{folders}/{named}"),
+    })
 }
 
 fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
@@ -280,7 +324,8 @@ fn refusal(path: &str, types: &[engine::core::content::files::FileType]) -> Opti
     if path.split('/').any(|part| part.starts_with('.')) {
         return Some("hidden: the game never sees it".to_owned());
     }
-    if files::content_holding(path).is_some() {
+    let is_clip = without_extension(path).is_some() && AssetKind::of(path).is_some();
+    if files::content_holding(path).is_some() && !is_clip {
         return Some("named as content, which is made in the editor".to_owned());
     }
     match classify(path, false, types) {

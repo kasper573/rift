@@ -2,37 +2,35 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
-use engine::core::audio::playback::SFX_CLIP;
-use engine::core::babble::BABBLE_LETTERS;
+use engine::core::babble::LETTERS;
+use engine::core::content::files::{may_be_left_out, with_fields};
 use engine::core::content::{
-    CONFIG_FILE, Content, ContentFile, ContentFolder, ContentId, ContentRegistry, FileHash,
-    FileShape, FileVersion, FolderEntry, LoadReport, MemoryFolder, PartSpec, RULES_FILE, SETTINGS,
-    SETTINGS_FILE, content_path, default_file, name_of, table_of, version,
+    Content, ContentFile, ContentFolder, ContentId, ContentRegistry, FileHash, FileShape,
+    FileVersion, FolderEntry, LoadReport, MemoryFolder, PartSpec, RULES_FILE, SETTINGS,
+    SETTINGS_FILE, content_path, default_file, fields_file, fields_text, name_of, table_of,
+    version, without_extension,
 };
 use engine::core::ground::{
     GroundGrid, GroundSize, GroundValue, Heightfield, LiquidSurface, MIN_SIDE, PaintMap, Relief,
     SAMPLES_PER_METER,
 };
-use engine::core::math::Rgba;
 use engine::core::units::{Meters, MetersPerSec};
 use engine::core::units::{Millis, Seconds};
-use engine::core::vfx::shader::SHADER_SOURCE;
-use engine::core::vfx::{
-    ColorFill, LayerPlace, LayerRun, LightLayer, Stage, VfxColor, VfxDef, VfxEase, VfxLayer,
-    VfxTrack,
-};
+use engine::core::vfx::Stage;
 use engine::systems::actor::Action;
 use engine::systems::area;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
 use engine::systems::area::stages::RAIN;
+use engine::systems::input::map::{InputAction, InputBinding};
 use engine::systems::item;
 use engine::systems::liquid::LIQUID;
+use engine::systems::notification::pop::PopShader;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
 use crate::art::{glb, library_glb, png, rig, rig_glb, skin_glb, wav, wav_of};
-use crate::defaults;
+use crate::{defaults, interface};
 
 /// A game folder held in memory, of only the files a test declares, loaded by the engine's own
 /// loader against every type a game is made of. A file the test leaves out is simply absent, so a
@@ -40,33 +38,13 @@ use crate::defaults;
 pub struct Game {
     files: BTreeMap<String, Arc<[u8]>>,
     settings: Option<Value>,
+    pub(crate) bound: Vec<(InputAction, InputBinding)>,
     whole: bool,
 }
 
 // Built once a process: hashing every shape for the content version takes a while.
 static TABLES: LazyLock<ContentRegistry> = LazyLock::new(engine::systems::tables);
 static SETTLED_TABLES: LazyLock<ContentRegistry> = LazyLock::new(engine::systems::settled_tables);
-
-/// The area seen behind the character select of a game whose settings name none.
-pub const CHARACTER_SELECT_AREA: &str = "character_select";
-
-/// The files of that area: three slots in a row, looked on from the south.
-static CHARACTER_SELECT: LazyLock<BTreeMap<String, Arc<[u8]>>> = LazyLock::new(|| {
-    let slot = |x: f32| json!({ "at": { "x": x, "y": 4.0 } });
-    let mut files = Game::new()
-        .area(CHARACTER_SELECT_AREA, &Map::open(8, 8), json!([]))
-        .edit("area", CHARACTER_SELECT_AREA, |area| {
-            area["overlook"] = json!({
-                "eye": { "x": 4.0, "y": 7.5 }, "eye_height": 2.0,
-                "target": { "x": 4.0, "y": 4.0 }, "target_height": 1.0,
-                "fov": 40.0,
-                "slots": [slot(2.0), slot(4.0), slot(6.0)],
-            });
-        })
-        .files;
-    files.remove(SETTINGS_FILE);
-    files
-});
 
 /// Looks up the files a test declared by the names it declared them under.
 pub trait Declared {
@@ -159,8 +137,8 @@ pub fn still_liquid() -> Value {
         "color": [22, 74, 112],
         "clarity": 4.0,
         "murk": 0.2,
-        "drawn_by": { "shader": path("vfx_shader", POND) },
-        "footstep": path("sfx", POND),
+        "drawn_by": { "shader": path("shader", POND) },
+        "footstep": path("sound", POND),
         "wading": { "slowest": 1.0, "deepest": 100.0, "too_deep": 1.0e6 },
     })
 }
@@ -186,25 +164,20 @@ pub fn box_border([x, y, w, h]: [f64; 4]) -> Value {
     ])
 }
 
+/// The folder of the letters [`Game::letters`] declares as `name`.
+pub fn letters(name: &str) -> String {
+    format!("letters/{name}")
+}
+
 /// What names the content of type `table` a test declares as `name`: a row of the rules its word,
-/// and a file its path. That is the fixture of that name where
-/// the engine has one, and otherwise `<name>.<table>.json`, or the bundle `<name>.<table>`, at the
-/// top of the game folder.
+/// and a file its path, `<name>.<table>.json`, or `<name>.<table>` where its files' extensions are
+/// left out or it is a bundle, at the top of the game folder.
 pub fn path(table: &str, name: &str) -> String {
     let registry = engine::systems::registry();
-    if let Some(fixture) = registry
-        .fixture_paths()
-        .find(|path| table_of(path) == Some(table) && name_of(path) == name)
-    {
-        return fixture.to_owned();
-    }
     let shape = registry
         .shape_of(table)
         .unwrap_or_else(|| panic!("no content type `{table}`"));
-    match shape {
-        FileShape::Row => name.to_owned(),
-        FileShape::Json | FileShape::Bundle => content_path("", name, table, shape),
-    }
+    content_path("", name, table, shape)
 }
 
 /// Where every test game keeps the catalog of what it says.
@@ -215,6 +188,7 @@ impl Game {
         let mut game = Game {
             files: BTreeMap::new(),
             settings: None,
+            bound: Vec::new(),
             whole: false,
         };
         game.put(SETTINGS_FILE, b"{}".to_vec());
@@ -348,9 +322,9 @@ impl Game {
 
     /// A sword that, held, lets its wearer strike: a basic attack on one enemy, landing the wearer's
     /// damage at the height of its swing; it puts its wearer in the sword stance and takes the main
-    /// hand. The strike is named to its wearer in the colour of the default card style.
+    /// hand.
     pub fn sword(self) -> Game {
-        self.default_card_style().row(
+        self.row(
             "skill",
             "strike",
             json!({
@@ -555,7 +529,7 @@ impl Game {
 
     /// The set of quiet sounds every declared item and category is of.
     fn sounds(self) -> Game {
-        let sfx = path("sfx", "item");
+        let sfx = path("sound", "item");
         self.sfx("item").row(
             "sounds",
             QUIET,
@@ -586,46 +560,19 @@ impl Game {
         self.row("rarities", name, row)
     }
 
-    /// A card style of `fields`, named after its file, on a grey ground.
-    pub fn card_style(self, name: &str, fields: Value) -> Game {
-        let mut row = json!({ "ground": { "from": [128, 128, 128], "to": [96, 96, 96] } });
-        for (field, value) in fields.as_object().expect("a card style's fields") {
-            row[field] = value.clone();
-        }
-        self.row("card_style", name, row)
+    /// A card style of the finish `finish`, named after its word.
+    pub fn card_style(self, name: &str, finish: Value) -> Game {
+        self.row("card_styles", name, json!({ "name": name, "card": finish }))
     }
 
-    /// A quest of `fields`, named after its file, with a picture for its art. It is named to its
-    /// players in the colour of the default card style.
+    /// A quest of `fields`, named after its file, with a picture for its art.
     pub fn quest(self, name: &str, fields: Value) -> Game {
         let art = format!("quests/{name}.png");
         let mut row = json!({ "art": art });
         for (field, value) in fields.as_object().expect("a quest's fields") {
             row[field] = value.clone();
         }
-        self.default_card_style()
-            .row("quest", name, row)
-            .asset(&art, png(1, 1))
-    }
-
-    /// The card style a quest or a skill with none of its own is drawn in, and named in the
-    /// colour of: a plain one, unless the test declared its own.
-    pub fn default_card_style(self) -> Game {
-        if self
-            .files
-            .contains_key(&fields_path("card_style", "default"))
-        {
-            self
-        } else {
-            self.card_style("default", json!({}))
-        }
-    }
-
-    /// An icon of the interface, named after its file: a blank picture.
-    pub fn interface_icon(self, name: &str) -> Game {
-        let image = format!("icons/interface/{name}.png");
-        self.row("interface_icon", name, json!({ "image": image }))
-            .asset(&image, png(1, 1))
+        self.row("quest", name, row).asset(&art, png(1, 1))
     }
 
     /// Changes the fields of a file or a row declared before.
@@ -637,13 +584,21 @@ impl Game {
             });
         }
         let file = fields_path(table, name);
-        let bytes = self
-            .files
-            .get(&file)
-            .unwrap_or_else(|| panic!("no {table} `{name}` declared"));
-        let mut row: Value = serde_json::from_slice(bytes).expect("a declared file is json");
+        let bytes = match self.files.get(&file) {
+            Some(bytes) => std::str::from_utf8(bytes).expect("a declared file is text"),
+            None if may_be_left_out(&file) => "{}",
+            None => panic!("no {table} `{name}` declared"),
+        };
+        let fields = fields_text(&file, bytes);
+        let mut row: Value = serde_json::from_str(&fields).expect("a declared file is json");
         change(&mut row);
-        self.put(&file, json_bytes(&row));
+        let held = with_fields(&file, bytes, &json_bytes(&row));
+        match held {
+            Some(held) => self.put(&file, held),
+            None => {
+                self.files.remove(&file);
+            }
+        }
         self
     }
 
@@ -700,52 +655,29 @@ impl Game {
 
     /// A sound of a moment's silence.
     pub fn sfx(self, name: &str) -> Game {
-        self.row("sfx", name, json!({ "volume": 1.0, "pitch": 1.0 }))
-            .part("sfx", name, &SFX_CLIP.named("", "wav"), wav())
+        self.clip(name, wav())
     }
 
-    /// A babbling voice of silent letters, a character's `voice` module names it by its path.
-    pub fn babble(self, name: &str) -> Game {
-        let game = self
-            .row("babble_bank", name, json!({ "volume": 0.22 }))
-            .row(
-                "babble",
-                name,
-                json!({
-                    "babble_bank": path("babble_bank", name),
-                    "pitch": 1.0,
-                    "range": 1.5,
-                    "pace": 12.0,
-                }),
-            );
-        ('a'..='z').fold(game, |game, letter| {
-            let letter = BABBLE_LETTERS.named(&letter.to_string(), "wav");
-            game.part("babble_bank", name, &letter, wav())
+    /// A sound of the clip `clip`.
+    pub fn clip(self, name: &str, clip: Vec<u8>) -> Game {
+        self.asset(&format!("{}.wav", path("sound", name)), clip)
+    }
+
+    /// A folder of silent letters, which a character's `voice` names by [`letters`].
+    pub fn letters(self, name: &str) -> Game {
+        LETTERS.chars().fold(self, |game, letter| {
+            game.asset(&format!("{}/{letter}.wav", letters(name)), wav())
         })
     }
 
-    /// A cursor of a plain image, pointing with its corner.
-    pub fn cursor(self, name: &str) -> Game {
-        let image = format!("icons/cursors/{name}.png");
-        self.row(
-            "cursor",
-            name,
-            json!({ "image": image, "hotspot": { "x": 0, "y": 0 } }),
-        )
-        .asset(&image, png(1, 1))
-    }
-
-    /// An attention mark of a plain icon.
-    pub fn mark(self, name: &str) -> Game {
-        let icon = format!("icons/marks/{name}.png");
-        let (width, height) = engine::systems::attention::MARK_ICON_SIZE;
-        self.row("attention", name, json!({ "name": name, "icon": icon }))
-            .asset(&icon, png(width, height))
-    }
-
-    /// An effect shader that draws nothing, of no parameters.
+    /// A shader that draws nothing: the one that fills a slot of the pops where it goes by the
+    /// slot's name, and else an effect's of no parameters.
     pub fn shader(self, name: &str) -> Game {
-        self.shader_on(name, Stage::EFFECT)
+        let mut pops = PopShader::VARIANTS.iter().copied();
+        match pops.find(|&pop| <&str>::from(pop) == name) {
+            Some(pop) => self.pop(pop),
+            None => self.shader_on(name, Stage::EFFECT),
+        }
     }
 
     /// A visual effect shader that draws nothing, of no parameters, on `stage`; a cover or a prop
@@ -756,49 +688,25 @@ impl Game {
 
     /// A visual effect shader of no parameters on `stage`, written as `source`.
     pub fn shader_of(self, name: &str, stage: Stage, source: &str) -> Game {
-        self.row(
-            "vfx_shader",
-            name,
-            json!({ "name": name, "stage": stage, "params": [] }),
-        )
-        .part(
-            "vfx_shader",
-            name,
-            &SHADER_SOURCE.named("", "wgsl"),
-            source.as_bytes().to_vec(),
-        )
+        self.shader_with(name, json!({ "stage": stage }), source)
+    }
+
+    /// A shader whose opening comment states `fields`, written as `source`.
+    pub fn shader_with(self, name: &str, fields: Value, source: &str) -> Game {
+        let file = format!("{}.wgsl", path("shader", name));
+        let held = with_fields(&file, source, &json_bytes(&fields)).expect("a shader has code");
+        self.asset(&file, held)
     }
 
     /// A visual effect of one light, dimming out over a second.
     pub fn vfx(self, name: &str) -> Game {
-        let light = LightLayer {
-            color: VfxColor {
-                color: ColorFill::Value(Rgba::WHITE),
-                brightness: 1.0,
-                alpha: 1.0,
-            },
-            intensity: VfxTrack {
-                keys: vec![(0.0, 1.0), (1.0, 0.0)],
-                ease: VfxEase::Linear,
-            },
-            radius: Meters(4.0),
-            flicker: 0.0,
-            shadows_from: None,
-            aura: None,
-            place: LayerPlace::default(),
-            run: LayerRun {
-                delay: Seconds(0.0),
-                duration: Seconds(1.0),
-            },
-        };
-        let vfx = VfxDef {
-            name: name.to_owned(),
-            params: Vec::new(),
-            layers: vec![VfxLayer::Light(light)],
-            socket: None,
-            on_actors_inside: None,
-        };
-        self.row("vfx", name, serde_json::to_value(vfx).expect("a vfx row"))
+        let light = json!({
+            "type": "light",
+            "color": [255, 255, 255],
+            "intensity": { "keys": [[0.0, 1.0], [1.0, 0.0]] },
+            "radius": 4.0,
+        });
+        self.row("effect", name, json!({ "lasts": 1.0, "layers": [light] }))
     }
 
     /// A model nobody would notice on the plain skeleton [`BODY`], declared with it unless the test
@@ -991,7 +899,7 @@ impl Game {
         self.shader_on("falling", RAIN)
             .edit("weather", name, |weather| {
                 weather["rain"] = json!({
-                    "drawn_by": { "shader": path("vfx_shader", "falling") },
+                    "drawn_by": { "shader": path("shader", "falling") },
                     "shells": [4.0], "slant": 0.0, "wets": 10.0, "dries": 10.0,
                 });
             })
@@ -1045,19 +953,13 @@ impl Game {
     /// The two terrains every declared area is painted with: turf to walk on and rock that
     /// blocks, each sounding like a step, a tick of a clip unlike any other declared sound.
     pub fn terrains(self) -> Game {
-        self.sfx(STEP)
-            .part(
-                "sfx",
-                STEP,
-                &SFX_CLIP.named("", "wav"),
-                wav_of(&[0, 64, 0, -64, 0, 64, 0, -64]),
-            )
+        self.clip(STEP, wav_of(&[0, 64, 0, -64, 0, 64, 0, -64]))
             .row(
                 "terrain",
                 TURF,
                 json!({
                     "color": [106, 143, 59, 255],
-                    "footstep": path("sfx", STEP),
+                    "footstep": path("sound", STEP),
                 }),
             )
             .row(
@@ -1065,7 +967,7 @@ impl Game {
                 ROCK,
                 json!({
                     "color": [96, 96, 104, 255],
-                    "footstep": path("sfx", STEP),
+                    "footstep": path("sound", STEP),
                     "blocks": true,
                 }),
             )
@@ -1150,7 +1052,7 @@ impl Game {
         .and_then(Content::held)
     }
 
-    /// What the game is held to: a whole game's every type, settings and fixture, or, unless it is
+    /// What the game is held to: a whole game's every kind and the settings, or, unless it is
     /// whole, only the types of the files declared, with the settings if there are any.
     pub fn registry(&self) -> &'static ContentRegistry {
         match (self.whole, &self.settings) {
@@ -1182,7 +1084,8 @@ impl Game {
         let file = default_file(table);
         let mut fields = match self.files.get(&file) {
             Some(bytes) => serde_json::from_slice(bytes).expect("a declared file is json"),
-            None => defaults::of(table, &self.files)
+            None => self
+                .default_of(table)
                 .unwrap_or_else(|| panic!("a {table} has no default file")),
         };
         change(&mut fields);
@@ -1193,12 +1096,6 @@ impl Game {
     /// default file for each type a file is declared of that has one.
     pub fn folder(&self) -> MemoryFolder {
         let mut files = self.files.clone();
-        let selects = (self.settings.as_ref()).is_some_and(|own| own.get("interface").is_none());
-        if selects {
-            for (file, bytes) in CHARACTER_SELECT.iter() {
-                files.entry(file.clone()).or_insert_with(|| bytes.clone());
-            }
-        }
         let held = files.clone();
         let mut declared: BTreeSet<&str> = held.keys().filter_map(|file| holding(file)).collect();
         if self.settings.is_some() {
@@ -1207,18 +1104,13 @@ impl Game {
         for table in declared {
             let file = default_file(table);
             if !files.contains_key(&file)
-                && let Some(fields) =
-                    defaults::of(table, &self.files).or_else(|| defaults::of(table, &held))
+                && let Some(fields) = self.default_of(table)
             {
                 files.insert(file, json_bytes(&fields).into());
             }
         }
         if let Some(settings) = &self.settings {
             let mut settings = settings.clone();
-            if selects {
-                settings["interface"] =
-                    json!({ "character_select_area": path("area", CHARACTER_SELECT_AREA) });
-            }
             if settings.get("content_version").is_none() {
                 settings["content_version"] = json!(self.registry().version().0);
             }
@@ -1228,6 +1120,16 @@ impl Game {
             name: "test game".to_owned(),
             files,
         }
+    }
+
+    /// The small default file of the type `table`, for the files declared so far.
+    fn default_of(&self, table: &str) -> Option<Value> {
+        let mut fields = defaults::of(table, &self.files)?;
+        if table == SETTINGS {
+            fields["interface"] = interface::interface(&self.files);
+            fields["controls"] = interface::controls(&self.bound);
+        }
+        Some(fields)
     }
 
     fn put(&mut self, path: &str, bytes: Vec<u8>) {
@@ -1308,17 +1210,13 @@ impl ContentFolder for AsWas {
 fn holding(file: &str) -> Option<&str> {
     file.match_indices('/')
         .map(|(at, _)| &file[..at])
-        .chain([file])
+        .chain([without_extension(file).unwrap_or(file)])
         .find_map(table_of)
 }
 
 /// The file holding the fields of the file of type `table` named `name`.
 fn fields_path(table: &str, name: &str) -> String {
-    let file = path(table, name);
-    match engine::systems::registry().shape_of(table) {
-        Some(FileShape::Bundle) => format!("{file}/{CONFIG_FILE}"),
-        _ => file,
-    }
+    fields_file(&path(table, name))
 }
 
 impl Default for Game {

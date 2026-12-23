@@ -252,8 +252,8 @@ fn harbour() -> Sim {
                 },
                 "hello": {
                     "type": "dialogue",
-                    "lines": [{ "by": { "type": "narrator" }, "text": ["Fresh bread!"] }],
-                    "choices": [{ "label": ["Your bread is stale."], "to": "angry" }],
+                    "lines": [{ "by": { "type": "narrator" }, "text": "Fresh bread!" }],
+                    "choices": [{ "label": "Your bread is stale.", "to": "angry" }],
                 },
                 "angry": { "type": "set_attitude", "attitude": "hostile" },
             }),
@@ -313,20 +313,20 @@ fn gambling() -> Value {
                 "no": "hello",
             },
             "hello": dialogue("Ten gold a roll.", json!([
-                { "label": ["Roll the dice."], "to": "stake" },
-                { "label": ["Not today."] },
+                { "label": "Roll the dice.", "to": "stake" },
+                { "label": "Not today." },
             ])),
             "stake": { "type": "items", "take": [{ "item": "gold.item.json", "count": 10 }], "done": "roll" },
             "roll": { "type": "random", "weights": [45, 55], "outputs": ["payout", "wins"] },
             "payout": { "type": "items", "give": [{ "item": "gold.item.json", "count": 20 }], "done": "loses" },
             "loses": dialogue("Beginner's luck.", json!([
-                { "label": ["Roll again."], "to": "stake" },
-                { "label": ["Quit."] },
+                { "label": "Roll again.", "to": "stake" },
+                { "label": "Quit." },
             ])),
             "wins": dialogue("The house wins!", json!([
-                { "label": ["Roll again."], "to": "stake" },
-                { "label": ["You're cheating."], "to": "remember_grudge" },
-                { "label": ["Leave."] },
+                { "label": "Roll again.", "to": "stake" },
+                { "label": "You're cheating.", "to": "remember_grudge" },
+                { "label": "Leave." },
             ])),
             "remember_grudge": { "type": "remember", "memory": "grudge", "next": "guards" },
             "guards": {
@@ -338,8 +338,8 @@ fn gambling() -> Value {
                 "shown": "subject",
             },
             "grudging": dialogue("You've got some nerve.", json!([
-                { "label": ["Then let's settle this."], "to": "remember_fight" },
-                { "label": ["I'm leaving."] },
+                { "label": "Then let's settle this.", "to": "remember_fight" },
+                { "label": "I'm leaving." },
             ])),
             "remember_fight": { "type": "remember", "memory": "fighting", "next": "copy" },
             "copy": {
@@ -438,7 +438,7 @@ fn yard() -> Sim {
         .area("yard", &Map::open(20, 9), scene)
         .sfx("creak")
         .shader_on("stone", engine::systems::area::stages::PROP)
-        .row("prop_material", "stone", json!({ "shader": path("vfx_shader", "stone") }))
+        .row("prop_material", "stone", json!({ "shader": path("shader", "stone") }))
         .row(
             "floor",
             "slab",
@@ -446,7 +446,7 @@ fn yard() -> Sim {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sfx", "creak"),
+                    "footstep": path("sound", "creak"),
                 },
             }),
         )

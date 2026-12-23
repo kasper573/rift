@@ -1,7 +1,7 @@
 {
   "litter": {
     "drawn_by": {
-      "shader": "starter/grass.vfx_shader"
+      "shader": "starter/grass.shader"
     }
   }
 }

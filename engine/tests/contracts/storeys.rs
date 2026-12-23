@@ -8,7 +8,6 @@ use bevy::prelude::Ray3d;
 use bevy_ecs::prelude::*;
 use engine::core::audio::playback::{Hush, HushedRooms};
 use engine::core::content::Content;
-use engine::core::content::Fixture;
 use engine::core::geometry::{PlacedShape, Shape, inside_outline};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::world::gpu::arena::Housed;
@@ -229,7 +228,7 @@ fn a_balcony_is_walked_onto_through_a_door_upstairs_and_railed_where_it_drops() 
                     "name": "Balcony",
                     "look": {
                         "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                        "footstep": path("sfx", "creak"),
+                        "footstep": path("sound", "creak"),
                     },
                     "edge": { "along": [{ "type": "wall", "wall": path("wall", "rail") }] },
                 }),
@@ -704,7 +703,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
                     "lasts": [60.0, 60.0],
                 }],
                 "rain": {
-                    "drawn_by": { "shader": path("vfx_shader", "falling") },
+                    "drawn_by": { "shader": path("shader", "falling") },
                     "shells": [4.0],
                     "slant": 0.0,
                     "wets": 10.0,
@@ -918,7 +917,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
 /// never the ground past it.
 #[test]
 fn a_move_by_a_skill_lands_where_its_mover_could_walk_within_its_reach() {
-    let game = town(house(true, "open", false)).sfx(InterfaceSound::UiMove.name());
+    let game = town(house(true, "open", false)).sfx(InterfaceSound::UiMove.into());
     let (mut sim, player) = play(game);
     let mut landed = |skill: &str, from: StoreyPos, to: StoreyPos| {
         sim.world
@@ -1358,7 +1357,7 @@ fn town(house: Value) -> Game {
         .row(
             "prop_material",
             "stone",
-            json!({ "shader": path("vfx_shader", "stone") }),
+            json!({ "shader": path("shader", "stone") }),
         )
         .row(
             "wall",
@@ -1377,7 +1376,7 @@ fn town(house: Value) -> Game {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sfx", "creak"),
+                    "footstep": path("sound", "creak"),
                 },
             }),
         )

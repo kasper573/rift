@@ -1,0 +1,293 @@
+{
+  "lasts": 1.8,
+  "layers": [
+    {
+      "type": "shader",
+      "shader": "vfx/shaders/pillar.shader",
+      "on": {
+        "type": "tube",
+        "bottom": 0.7,
+        "top": 0.55,
+        "height": 4.0
+      },
+      "params": {
+        "color": {
+          "color": [
+            255,
+            208,
+            96
+          ],
+          "brightness": 1.8
+        },
+        "speed": 2.5,
+        "streaks": 14.0
+      },
+      "motion": {
+        "size": {
+          "keys": [
+            [
+              0.0,
+              [
+                0.6,
+                0.1,
+                0.6
+              ]
+            ],
+            [
+              0.2,
+              1.0
+            ],
+            [
+              1.0,
+              [
+                1.1,
+                1.2,
+                1.1
+              ]
+            ]
+          ],
+          "ease": "out"
+        }
+      },
+      "time": {
+        "lasts": 1.6
+      }
+    },
+    {
+      "type": "shader",
+      "shader": "vfx/shaders/sigil.shader",
+      "on": {
+        "type": "ground",
+        "size": 2.6
+      },
+      "params": {
+        "color": {
+          "color": [
+            255,
+            208,
+            96
+          ],
+          "brightness": 2.5
+        },
+        "spin": 1.2
+      }
+    },
+    {
+      "type": "shader",
+      "shader": "vfx/shaders/shock.shader",
+      "on": {
+        "type": "ring",
+        "inner": 0.85,
+        "outer": 1.0
+      },
+      "params": {
+        "color": {
+          "color": [
+            255,
+            224,
+            144
+          ],
+          "brightness": 3.0
+        }
+      },
+      "place": {
+        "offset": [
+          0.0,
+          0.08,
+          0.0
+        ]
+      },
+      "motion": {
+        "size": {
+          "keys": [
+            [
+              0.0,
+              0.3
+            ],
+            [
+              1.0,
+              2.6
+            ]
+          ],
+          "ease": "out"
+        }
+      },
+      "time": {
+        "lasts": 0.6
+      }
+    },
+    {
+      "type": "particles",
+      "emit": {
+        "type": "rate",
+        "per_second": 40.0
+      },
+      "from": {
+        "type": "disc",
+        "radius": 0.6
+      },
+      "velocity": {
+        "type": "cone",
+        "way": [
+          0.0,
+          1.0,
+          0.0
+        ],
+        "spread": 15.0,
+        "speed": [
+          1.5,
+          3.0
+        ]
+      },
+      "drag": 1.0,
+      "life": [
+        0.8,
+        1.3
+      ],
+      "size": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.2,
+          0.3
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "color": [
+        [
+          0.0,
+          {
+            "color": [
+              255,
+              255,
+              255
+            ],
+            "brightness": 5.0
+          }
+        ],
+        [
+          1.0,
+          {
+            "color": [
+              255,
+              192,
+              64
+            ],
+            "brightness": 3.0
+          }
+        ]
+      ],
+      "look": {
+        "type": "twinkle"
+      },
+      "place": {
+        "offset": [
+          0.0,
+          0.1,
+          0.0
+        ]
+      },
+      "time": {
+        "lasts": 1.2
+      }
+    },
+    {
+      "type": "surface",
+      "rim": {
+        "keys": [
+          [
+            0.0,
+            {
+              "color": [
+                255,
+                208,
+                96
+              ],
+              "brightness": 3.0
+            }
+          ],
+          [
+            1.0,
+            {
+              "color": [
+                0,
+                0,
+                0
+              ],
+              "alpha": 0.0
+            }
+          ]
+        ]
+      },
+      "glow": {
+        "keys": [
+          [
+            0.0,
+            {
+              "color": [
+                255,
+                208,
+                96
+              ],
+              "brightness": 0.4
+            }
+          ],
+          [
+            1.0,
+            {
+              "color": [
+                0,
+                0,
+                0
+              ],
+              "alpha": 0.0
+            }
+          ]
+        ]
+      },
+      "time": {
+        "lasts": 1.2
+      }
+    },
+    {
+      "type": "light",
+      "color": [
+        255,
+        208,
+        96
+      ],
+      "intensity": {
+        "keys": [
+          [
+            0.0,
+            0.0
+          ],
+          [
+            0.15,
+            50.0
+          ],
+          [
+            1.0,
+            0.0
+          ]
+        ]
+      },
+      "radius": 7.0,
+      "place": {
+        "offset": [
+          0.0,
+          1.5,
+          0.0
+        ]
+      },
+      "time": {
+        "lasts": 1.6
+      }
+    }
+  ]
+}

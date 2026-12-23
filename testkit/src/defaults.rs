@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use engine::core::audio::Hearing;
 use engine::core::babble::{Semitones, Speech, SpeechGaps, VoiceShift};
-use engine::core::content::{RULES_FILE, SETTINGS, parent_of, table_of};
+use engine::core::content::{RULES_FILE, SETTINGS, parent_of, table_of, without_extension};
 use engine::core::math::Rgb;
 use engine::core::render::{
     CameraFraming, ClearingLook, CloudLook, LightLook, Look, PictureGrade, SkyLook, SurfaceFinish,
@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 
 use crate::HEIGHTS;
 use crate::game::{path, stats};
+use crate::interface::mark;
 
 type Files = BTreeMap<String, Arc<[u8]>>;
 
@@ -29,9 +30,11 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
     let first = |named: &str| {
         files
             .keys()
-            .flat_map(|file| [file.as_str(), parent_of(file)])
-            .filter(|file| table_of(file) == Some(named))
-            .min_by_key(|file| file.starts_with("fixtures/"))
+            .flat_map(|file| {
+                let named = without_extension(file).unwrap_or(file);
+                [named, parent_of(file)]
+            })
+            .find(|file| table_of(file) == Some(named))
             .map_or_else(|| path(named, "missing"), str::to_owned)
     };
     Some(match table {
@@ -67,25 +70,40 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
         }),
         "item" => json!({ "rarity": "plain", "sounds": "quiet" }),
         "liquid" => json!({
-            "drawn_by": { "shader": first("vfx_shader") },
-            "footstep": first("sfx"),
+            "drawn_by": { "shader": first("shader") },
+            "footstep": first("sound"),
             "wading": { "slowest": 0.45, "deepest": 1.0, "too_deep": 1.4 },
         }),
-        "npc" => json!({ "stats": stats(1.0), "leash": 8.0, "attitude": "friendly" }),
+        "npc" => json!({
+            "stats": stats(1.0),
+            "leash": 8.0,
+            "attitude": "friendly",
+            "voice": { "pitch": 1.0, "range": 1.0, "pace": 11.0, "volume": 0.2 },
+        }),
         "prop" => json!({ "footprint": { "type": "none" } }),
         "quest" => json!({ "category": "Side" }),
-        "recipe_book" => json!({ "mark": first("attention"), "work": first_word("work", files) }),
-        "sfx" => json!({ "volume": 1.0, "pitch": 1.0 }),
-        "shop" => json!({ "mark": first("attention"), "buys_back": 12 }),
+        "recipe_book" => json!({ "mark": first_mark(files), "work": first_word("work", files) }),
+        "effect" => json!({ "lasts": 1.0 }),
+        "sound" => json!({ "volume": 1.0, "pitch": 1.0 }),
+        "shop" => json!({ "mark": first_mark(files), "buys_back": 12 }),
         "skill" => json!({ "target": "self", "points": [1], "cast_time": { "move": "idle" } }),
         "status_effect" => json!({}),
         "terrain" => json!({}),
         "wall" => json!({ "height": 3.0 }),
         "weather" => json!({ "spells": [{ "name": "Calm" }], "turns": 1.0 }),
         "way" => json!({ "terrain": first("terrain"), "steepest": 30.0, "shoulder": 1.0 }),
-        "floor" | "material" | "model" | "prop_material" | "vfx" => json!({}),
+        "floor" | "material" | "model" | "prop_material" => json!({}),
         _ => return None,
     })
+}
+
+/// The first mark a game of `files` declares.
+fn first_mark(files: &Files) -> Value {
+    let marks = "interface/marks/";
+    let first = files
+        .keys()
+        .find_map(|file| file.strip_prefix(marks)?.strip_suffix(".png"));
+    mark(first.unwrap_or("missing"))
 }
 
 /// The word of the first row the rules among `files` hold of the type `table`.
@@ -147,11 +165,6 @@ fn settings(area: String, class: String) -> Value {
         "names_reach": 12.0,
         "names_shown": 24,
         "effects_shown": 6,
-    },
-    "item_type_art_colors": {
-        "equipment": { "from": [128, 128, 128], "to": [96, 96, 96] },
-        "usable": { "from": [128, 128, 128], "to": [96, 96, 96] },
-        "resource": { "from": [128, 128, 128], "to": [96, 96, 96] },
     },
     "cards": {
         "tilt": 4.0,

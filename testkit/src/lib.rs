@@ -8,8 +8,8 @@ mod art;
 mod bag;
 mod crowd;
 mod defaults;
-mod fixtures;
 mod game;
+mod interface;
 mod notices;
 mod players;
 mod script;
@@ -26,10 +26,11 @@ pub use bag::saved_bag;
 pub use crowd::{crowd, wide_crowd};
 pub use defaults::{look, speech, typing};
 pub use game::{
-    APEX, BODY, CHARACTER_SELECT_AREA, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK,
-    RUN_PACE, STEP, TURF, WALK_PACE, box_border, clip, clip_on, part_file, path, rig_clips,
-    rig_file, stats, still_liquid, strewn_over,
+    APEX, BODY, CLIP, Declared, GEAR, Game, HEIGHTS, Map, POND, ROCK, RUN_PACE, STEP, TURF,
+    WALK_PACE, box_border, clip, clip_on, letters, part_file, path, rig_clips, rig_file, stats,
+    still_liquid, strewn_over,
 };
+pub use interface::{CHARACTER_SELECT_AREA, mark};
 pub use players::{confer, saved_as};
 pub use script::{dialogue, hunting, said};
 pub use sim::{Sim, drawn_seed, sent};

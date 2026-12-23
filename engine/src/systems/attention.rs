@@ -8,16 +8,18 @@ use strum::VariantArray;
 
 use crate::core::chunk::{CHUNK_SIDE, ChunkIndex};
 use crate::core::content::media::ImageSizes;
-use crate::core::content::{
-    Content, ContentFile, ContentId, Fixture, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
-};
+use crate::core::content::{Content, ImageRef, Loading, RowCheck, SchemaMark, laid_as_value};
 use crate::core::par;
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::{MeterPos, Meters};
 use crate::systems::area::AreaTag;
+use crate::systems::crafting::RecipeBookDef;
 use crate::systems::interact::{self, Interactive};
+use crate::systems::interface::slots::{self, InterfaceSettings, Slots};
+use crate::systems::messages::{Messages, messages};
 use crate::systems::movement::Position;
 use crate::systems::player::Players;
+use crate::systems::shop::ShopDef;
 use crate::systems::{stat, visibility};
 
 const REFRESH_ROUNDS: u32 = 3;
@@ -28,52 +30,25 @@ pub fn register(app: &mut App) {
         .replicate::<StatusBadges>();
 }
 
-pub type AttentionId = ContentId<AttentionDef>;
-
-/// The pixels of every mark's icon: enough to stay sharp at the largest plate on a 4K screen.
+/// The pixels of every mark's picture: enough to stay sharp at the largest plate on a 4K screen.
 /// Marks are drawn from mipmaps, so they shrink cleanly too.
-pub const MARK_ICON_SIZE: (u32, u32) = (128, 128);
+pub const MARK_PICTURE_SIZE: (u32, u32) = (128, 128);
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+/// A mark of the game's own, for over the heads of those with something to offer.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AttentionDef {
-    /// What the mark tells, as a player hovering it reads: "Quest to give", "Innkeeper".
+#[schemars(transform = laid_as_value)]
+pub struct MarkPicture {
+    /// The picture of the mark, 128 × 128 pixels.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub picture: ImageRef,
+    /// What the mark tells, as a player hovering it reads: "Innkeeper".
     #[schemars(transform = SchemaMark::Words.with(true))]
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub name: String,
-    /// The picture of the mark.
-    pub icon: ImageRef,
 }
 
-impl ContentFile for AttentionDef {
-    const TABLE: &'static str = "attention";
-}
-
-impl NamedContent for AttentionDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-/// Every mark's icon is the size marks are drawn from.
-pub fn check_icons(loading: &mut Loading) {
-    let content = loading.content();
-    let sizes = content.built::<ImageSizes>();
-    for (id, mark) in loading.rows::<AttentionDef>(&content) {
-        let mut check = RowCheck::default();
-        if let Some(&size) = sizes.0.get(mark.icon.as_str())
-            && size != MARK_ICON_SIZE
-        {
-            check.error(
-                "/icon",
-                "wrong size",
-                format!("{} × {} pixels", size.0, size.1),
-                format!("{} × {} pixels", MARK_ICON_SIZE.0, MARK_ICON_SIZE.1),
-            );
-        }
-        loading.row_errors(id, check);
-    }
-}
-
+/// The marks the engine itself puts over a head, the most pressing first.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::VariantArray)]
 #[strum(serialize_all = "snake_case")]
 pub enum AttentionMark {
@@ -87,9 +62,208 @@ pub enum AttentionMark {
     Talking,
 }
 
-impl Fixture for AttentionMark {
-    type Row = AttentionDef;
-    const FOLDER: Option<&'static str> = Some("attention");
+messages! {
+    /// What a player hovering a mark over somebody's head reads.
+    pub struct MarkMessages {
+        /// What the mark tells over whoever a finished quest is handed in to.
+        quest_ready,
+        /// What the mark tells over whoever has a quest to give.
+        quest_offered,
+        /// What the mark tells over whoever a finished quest that comes back is handed in to.
+        repeatable_ready,
+        /// What the mark tells over whoever has a quest to give that comes back.
+        repeatable_offered,
+        /// What the mark tells over whoever a quest still under way ends at.
+        quest_in_progress,
+        /// What the mark tells over whoever has a quest the character can't take yet.
+        quest_locked,
+        /// What the mark tells over whoever has something to say the player hasn't heard.
+        news,
+        /// What the mark tells over a character who is talking to somebody.
+        talking,
+    }
+}
+
+/// One of the marks this game puts over heads: its place among [`Marks`], the most pressing first.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
+)]
+#[serde(transparent)]
+pub struct AttentionId(u32);
+
+impl AttentionId {
+    pub fn get(self, content: &Content) -> &ShownMark {
+        content.built::<Marks>().0[self.0 as usize]
+            .as_ref()
+            .expect("a mark is only named where the game has it")
+    }
+
+    /// What tells the mark from the game's others: the word its files name it by, or the name of
+    /// one only its owner holds.
+    pub fn told(self, content: &Content) -> &str {
+        let mark = self.get(content);
+        mark.word.as_ref().unwrap_or(&mark.name)
+    }
+}
+
+/// A mark as it is shown: its picture, and what a player hovering it reads.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShownMark {
+    /// What the game's files name it by, where it is a slot's or one of the game's own marks.
+    pub word: Option<String>,
+    pub picture: ImageRef,
+    pub name: String,
+}
+
+/// Every mark of the game: the engine's slots in their order, then the game's own and those a shop
+/// or a recipe book brings.
+pub struct Marks(Vec<Option<ShownMark>>);
+
+impl Marks {
+    /// The mark the game's files name `word`.
+    pub fn named(&self, word: &str) -> Option<AttentionId> {
+        self.place(|mark| mark.word.as_deref() == Some(word))
+    }
+
+    /// The mark of `picture` and its name.
+    pub fn of(&self, mark: &MarkPicture) -> Option<AttentionId> {
+        self.place(|shown| shown.picture == mark.picture && shown.name == mark.name)
+    }
+
+    /// The words the game's files may name a mark by.
+    pub fn words(&self) -> impl Iterator<Item = &String> {
+        self.0
+            .iter()
+            .flatten()
+            .filter_map(|mark| mark.word.as_ref())
+    }
+
+    fn place(&self, is: impl Fn(&ShownMark) -> bool) -> Option<AttentionId> {
+        self.0
+            .iter()
+            .position(|mark| mark.as_ref().is_some_and(&is))
+            .map(|place| AttentionId(place as u32))
+    }
+}
+
+impl AttentionMark {
+    /// The mark that fills the slot. Only a game checked for being whole has them all.
+    pub fn id(self) -> AttentionId {
+        AttentionId(self as u32)
+    }
+
+    pub fn picture(self, content: &Content) -> &ImageRef {
+        slots::of(content).marks.filled("marks", self)
+    }
+
+    fn name(self, words: &MarkMessages) -> &str {
+        match self {
+            AttentionMark::QuestReady => words.quest_ready(),
+            AttentionMark::QuestOffered => words.quest_offered(),
+            AttentionMark::RepeatableReady => words.repeatable_ready(),
+            AttentionMark::RepeatableOffered => words.repeatable_offered(),
+            AttentionMark::QuestInProgress => words.quest_in_progress(),
+            AttentionMark::QuestLocked => words.quest_locked(),
+            AttentionMark::News => words.news(),
+            AttentionMark::Talking => words.talking(),
+        }
+    }
+}
+
+/// Lists every mark of the game.
+pub fn list(loading: &mut Loading) {
+    let content = loading.content();
+    let Some(interface) = slots::try_of(&content) else {
+        return;
+    };
+    let words = content.try_built::<Messages>();
+    let mut marks: Vec<Option<ShownMark>> = AttentionMark::VARIANTS
+        .iter()
+        .map(|&slot| {
+            let word: &str = slot.into();
+            Some(ShownMark {
+                word: Some(word.to_owned()),
+                picture: interface.marks.get(slot)?.clone(),
+                name: slot.name(&words?.marks).to_owned(),
+            })
+        })
+        .collect();
+    let mut others: Vec<ShownMark> = interface
+        .own_marks
+        .iter()
+        .map(|(word, mark)| ShownMark {
+            word: Some(word.clone()),
+            picture: mark.picture.clone(),
+            name: mark.name.clone(),
+        })
+        .collect();
+    let shops = content.table::<ShopDef>().rows().map(|shop| &shop.mark);
+    let books = content
+        .table::<RecipeBookDef>()
+        .rows()
+        .map(|book| &book.mark);
+    for mark in shops.chain(books) {
+        let known = marks.iter().flatten().chain(&others);
+        if !known
+            .into_iter()
+            .any(|shown| shown.picture == mark.picture && shown.name == mark.name)
+        {
+            others.push(ShownMark {
+                word: None,
+                picture: mark.picture.clone(),
+                name: mark.name.clone(),
+            });
+        }
+    }
+    others.sort_by(|a, b| (a.picture.as_str(), &a.name).cmp(&(b.picture.as_str(), &b.name)));
+    marks.extend(others.into_iter().map(Some));
+    loading.built(Marks(marks));
+}
+
+/// Refuses a mark of another size than marks are drawn at, and one of the game's own that takes the
+/// word of a slot.
+pub fn check_marks(content: &Content, interface: &InterfaceSettings, check: &mut RowCheck) {
+    for &slot in AttentionMark::VARIANTS {
+        let word: &str = slot.into();
+        if let Some(picture) = interface.marks.get(slot) {
+            check_picture(content, picture, format!("/interface/marks/{word}"), check);
+        }
+        if interface.own_marks.contains_key(word) {
+            check.error(
+                format!("/interface/own_marks/{word}"),
+                "mark named twice",
+                format!("{word} is a mark of the game's already"),
+                "a word none of the marks above has",
+            );
+        }
+    }
+    for (word, mark) in &interface.own_marks {
+        mark.check(content, &format!("/interface/own_marks/{word}"), check);
+    }
+}
+
+impl MarkPicture {
+    /// Refuses a mark that can't be drawn or read.
+    pub fn check(&self, content: &Content, pointer: &str, check: &mut RowCheck) {
+        check_picture(content, &self.picture, format!("{pointer}/picture"), check);
+        if self.name.trim().is_empty() {
+            check.gap(format!("{pointer}/name"), "no name", "what the mark tells");
+        }
+    }
+}
+
+fn check_picture(content: &Content, picture: &ImageRef, pointer: String, check: &mut RowCheck) {
+    let sizes = content.built::<ImageSizes>();
+    if let Some(&size) = sizes.0.get(picture.as_str())
+        && size != MARK_PICTURE_SIZE
+    {
+        check.error(
+            pointer,
+            "wrong size",
+            format!("{} × {} pixels", size.0, size.1),
+            format!("{} × {} pixels", MARK_PICTURE_SIZE.0, MARK_PICTURE_SIZE.1),
+        );
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -123,24 +297,15 @@ impl Attention {
 pub struct StatusBadges(pub Vec<AttentionId>);
 
 /// Every mark `actor` wears for `viewer`, most pressing first: the badges of its status, or else
-/// the quest marks in `AttentionMark`'s order, then the marks of what the actor offers in the
-/// order their sources gave them.
+/// the engine's marks in the order of their slots, then the marks of what the actor offers.
 pub fn plate_marks(world: &World, viewer: Option<Entity>, actor: Entity) -> Vec<AttentionId> {
     if let Some(badges) = world.get::<StatusBadges>(actor) {
         return badges.0.clone();
     }
-    let content = world.resource::<Content>();
-    let mut marks: Vec<AttentionId> = viewer
+    viewer
         .and_then(|viewer| world.get::<Attention>(viewer))
         .map(|attention| attention.of(actor).to_vec())
-        .unwrap_or_default();
-    marks.sort_by_key(|&mark| {
-        AttentionMark::VARIANTS
-            .iter()
-            .position(|fixture| fixture.id(content) == mark)
-            .unwrap_or(AttentionMark::VARIANTS.len())
-    });
-    marks
+        .unwrap_or_default()
 }
 
 pub type MarkSource = fn(&World, Entity, &[Entity], &mut dyn FnMut(Entity, AttentionId));

@@ -1,7 +1,6 @@
 use bevy::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use strum::{IntoStaticStr, VariantArray};
 use ui::egui;
 use ui::egui::Stroke;
 use ui::egui::emath::TSTransform;
@@ -9,24 +8,20 @@ use ui::face::{self, Face, TextRole};
 use ui::{dialog, dusk, ink};
 
 use super::{CastAim, Rank, SkillId, Targeting, UseSkillRequest, casting};
-use crate::core::content::fixture::FixtureLock;
-use crate::core::content::{Content, Fixture, Loading};
+use crate::core::content::Content;
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::render::Pointed;
 use crate::core::text::LineText;
 use crate::core::text::{self, StyledLine, TextLook};
 use crate::core::time::{self};
 use crate::core::units::{MeterPos, Meters, Radians, Storey, StoreyPos};
-use crate::core::vfx::{
-    ParamValue, SiteKind, VfxDef, VfxInstance, VfxParam, VfxParams, VfxPart, VfxSite,
-    check_fixtures_played,
-};
+use crate::core::vfx::{ParamValue, VfxInstance, VfxParams, VfxPart, VfxSite};
 use crate::core::{gui, render};
 use crate::systems::actor::{self, Actor, Hitbox};
 use crate::systems::input::claims::{Claimant, ClickClaim, Cursor};
 use crate::systems::input::escape::{self, Dismissal};
 use crate::systems::input::map::{self, InputAction};
-use crate::systems::interface::{CursorShape, InterfaceSound};
+use crate::systems::interface::{CursorShape, InterfaceEffect, InterfaceSound};
 use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::mount::seat::MountRequest;
@@ -40,48 +35,6 @@ use crate::systems::{area, movement, notification};
 /// hurts whom it lands on, and whether it is swung from where the character stands.
 pub const HOSTILE: &str = "hostile";
 pub const MELEE: &str = "melee";
-
-/// The vfx every game provides for a skill being aimed: the ground its area would land on, the
-/// ring of how far it reaches round the character, and the mark on each actor its area would
-/// land on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum AimVfx {
-    SkillArea,
-    SkillReach,
-    SkillTarget,
-}
-
-impl Fixture for AimVfx {
-    type Row = VfxDef;
-    const FOLDER: Option<&'static str> = Some("vfx");
-
-    fn locks(self) -> Vec<FixtureLock> {
-        VfxDef::fixture_locks(&self.params())
-    }
-}
-
-/// Refuses a layer of an aim's vfx that the site the engine shows it on cannot carry.
-pub fn check_vfx(loading: &mut Loading) {
-    check_fixtures_played::<AimVfx>(loading, |fixture| match fixture {
-        AimVfx::SkillArea | AimVfx::SkillReach => &[SiteKind::Area],
-        AimVfx::SkillTarget => &[SiteKind::Actor],
-    });
-}
-
-impl AimVfx {
-    fn params(self) -> Vec<VfxParam> {
-        let flag = |name: &str| VfxParam {
-            name: name.to_owned(),
-            default: ParamValue::Bool(false),
-        };
-        match self {
-            AimVfx::SkillArea => vec![flag(HOSTILE), flag(MELEE)],
-            AimVfx::SkillReach => Vec::new(),
-            AimVfx::SkillTarget => vec![flag(HOSTILE)],
-        }
-    }
-}
 
 /// What a press armed, waiting for the click that aims it, and the vfx shown for it: the ground
 /// an area skill would land on, the ring of its reach, and the mark on each actor it would land on.
@@ -270,7 +223,7 @@ pub fn surface(world: &mut World) {
     let area_shown = show(
         world,
         shown,
-        AimVfx::SkillArea.id(&content),
+        InterfaceEffect::SkillArea.id(&content),
         site.zip(area_flags),
     );
     world.resource_mut::<Aiming>().area = area_shown;
@@ -278,7 +231,7 @@ pub fn surface(world: &mut World) {
     let reach_shown = show(
         world,
         shown,
-        AimVfx::SkillReach.id(&content),
+        InterfaceEffect::SkillReach.id(&content),
         reach.map(|reach| (VfxSite::Area(reach), VfxParams::default())),
     );
     world.resource_mut::<Aiming>().reach = reach_shown;
@@ -309,7 +262,7 @@ pub fn surface(world: &mut World) {
             .map(|(_, mark)| *mark);
         let hostile = area.as_ref().is_some_and(|aimed| aimed.hostile);
         let flags = VfxParams(vec![(HOSTILE.to_owned(), ParamValue::Bool(hostile))]);
-        let target = AimVfx::SkillTarget.id(&content);
+        let target = InterfaceEffect::SkillTarget.id(&content);
         if let Some(mark) = show(world, kept, target, Some((VfxSite::Actor(actor), flags))) {
             marks.push((actor, mark));
         }
@@ -427,7 +380,7 @@ impl Claimant for AimClaimant {
     }
 
     fn cursor(&self, world: &mut World, _claim: ClickClaim) -> Option<Cursor> {
-        aiming(world).map(|_| Cursor::fixed(world, CursorShape::Target))
+        aiming(world).map(|_| Cursor::fixed(CursorShape::Target))
     }
 }
 

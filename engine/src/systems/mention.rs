@@ -10,10 +10,9 @@ use ui::ink;
 use ui::ink::{Ground, Prose};
 use ui::suggest::DrawnSuggestion;
 
-use crate::core::card::CardStyleDef;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, Fixture, ImageRef};
+use crate::core::content::{Content, ImageRef};
 use crate::core::math::Rgb;
 use crate::core::text::{
     self, KeyNames, LineText, PluggedSpan, SpanDef, SpanKinds, SpanText, StyledLine, StyledSpan,
@@ -141,7 +140,7 @@ impl Mention {
                 ShownMention {
                     name: def.title.clone(),
                     icon: def.icon(content).clone(),
-                    color: CardStyleDef::of(content, def.card_style).ground.from,
+                    color: quest::card::style_of(content, quest).ground.from,
                     hint: None,
                 }
             }
@@ -150,7 +149,7 @@ impl Mention {
                 ShownMention {
                     name: def.name.clone(),
                     icon: def.icon.clone(),
-                    color: CardStyleDef::of(content, def.finish).ground.from,
+                    color: skill::card::style_of(content, skill).ground.from,
                     hint: None,
                 }
             }
@@ -160,7 +159,7 @@ impl Mention {
                 let hint = shown.told();
                 ShownMention {
                     name: shown.label,
-                    icon: InterfaceIcon::Map.get(content).image.clone(),
+                    icon: InterfaceIcon::Map.picture(content).clone(),
                     color: Rgb([place.r(), place.g(), place.b()]),
                     hint,
                 }

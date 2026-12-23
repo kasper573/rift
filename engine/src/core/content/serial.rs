@@ -32,6 +32,72 @@ pub struct RectRow {
     h: f64,
 }
 
+/// A colour that may be seen through, written `[r, g, b]`, or `[r, g, b, a]` where it isn't wholly
+/// solid.
+pub mod color {
+    use schemars::{Schema, SchemaGenerator, json_schema};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    use crate::core::content::SchemaMark;
+    use crate::core::math::{Rgb, Rgba};
+
+    #[derive(Serialize, Deserialize)]
+    #[serde(untagged)]
+    enum ColorRow {
+        Solid([u8; 3]),
+        SeenThrough([u8; 4]),
+    }
+
+    pub fn serialize<S: Serializer>(color: &Rgba, serializer: S) -> Result<S::Ok, S::Error> {
+        let row = match <[u8; 4]>::from(*color) {
+            [r, g, b, u8::MAX] => ColorRow::Solid([r, g, b]),
+            color => ColorRow::SeenThrough(color),
+        };
+        row.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Rgba, D::Error> {
+        Ok(match ColorRow::deserialize(deserializer)? {
+            ColorRow::Solid(color) => Rgb(color).solid(),
+            ColorRow::SeenThrough(color) => Rgba::from(color),
+        })
+    }
+
+    pub fn schema(_: &mut SchemaGenerator) -> Schema {
+        let mut schema = json_schema!({
+            "type": "array",
+            "items": { "type": "integer", "minimum": 0, "maximum": 255 },
+            "minItems": 3,
+            "maxItems": 4,
+        });
+        SchemaMark::Color.set(&mut schema, true);
+        schema
+    }
+
+    /// The same where there may be none.
+    pub mod maybe {
+        use serde::{Deserializer, Serializer};
+
+        use crate::core::math::Rgba;
+
+        pub fn serialize<S: Serializer>(
+            color: &Option<Rgba>,
+            serializer: S,
+        ) -> Result<S::Ok, S::Error> {
+            match color {
+                Some(color) => super::serialize(color, serializer),
+                None => serializer.serialize_none(),
+            }
+        }
+
+        pub fn deserialize<'de, D: Deserializer<'de>>(
+            deserializer: D,
+        ) -> Result<Option<Rgba>, D::Error> {
+            super::deserialize(deserializer).map(Some)
+        }
+    }
+}
+
 /// `value` as JSON holding each number as the files print it.
 // `serde_json::to_value` widens an f32 bit-exactly, so 538.33 would come out as
 // 538.3300170898438 while a written file holds the shortest form; going through text keeps both

@@ -114,6 +114,9 @@ pub struct EditorSettings {
     pub text_size: TextSize,
     /// Whether nothing on screen flashes, slides or fades.
     pub less_motion: bool,
+    /// The program sounds are edited in, where it isn't the system's own choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub audio_program: Option<PathBuf>,
     /// What is remembered of each game, by its folder.
     pub games: BTreeMap<String, RememberedGame>,
 }

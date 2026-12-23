@@ -12,5 +12,11 @@
     "crafting_speed": 100.0
   },
   "leash": 8.0,
-  "attitude": "friendly"
+  "attitude": "friendly",
+  "voice": {
+    "pitch": 1.0,
+    "range": 1.0,
+    "pace": 11.0,
+    "volume": 0.2
+  }
 }

@@ -1,4 +1,4 @@
-use engine::core::content::ErrorPlace;
+use engine::core::content::{ErrorPlace, SETTINGS, default_file};
 use engine::systems::area::stages::COVER;
 use serde_json::{Value, json};
 use testkit::{Game, path};
@@ -7,13 +7,13 @@ use crate::support::game;
 
 /// A game with a vfx of one `layer`, which an object's script plays `on` a `site`.
 fn playing(layer: Value, site: Value, on: Option<Value>) -> Game {
-    let mut show = json!({ "type": "vfx", "vfx": path("vfx", "glow"), "site": site });
+    let mut show = json!({ "type": "vfx", "effect": path("effect", "glow"), "site": site });
     if let Some(on) = on {
         show["on"] = on;
     }
     game()
         .shader("glare")
-        .row("vfx", "glow", json!({ "name": "Glow", "layers": [layer] }))
+        .row("effect", "glow", json!({ "lasts": 0.5, "layers": [layer] }))
         .script(
             "shine",
             "object",
@@ -48,17 +48,12 @@ fn refused_at_the_layer(game: Game, rule: &str, file: &str, case: &str) -> bool 
     }
 }
 
-fn run() -> Value {
-    json!({ "duration": 0.5 })
-}
-
-fn mesh(shape: Value, fit: Option<&str>) -> Value {
+fn drawn(on: Value, fit: Option<&str>) -> Value {
     let mut layer = json!({
-        "type": "mesh",
-        "shape": shape,
-        "shader": path("vfx_shader", "glare"),
+        "type": "shader",
+        "on": on,
+        "shader": path("shader", "glare"),
         "blend": "add",
-        "run": run(),
     });
     if let Some(fit) = fit {
         layer["fit"] = json!(fit);
@@ -67,7 +62,7 @@ fn mesh(shape: Value, fit: Option<&str>) -> Value {
 }
 
 fn sphere() -> Value {
-    json!({ "type": "sphere", "angle": 360.0, "from": -90.0, "to": 90.0 })
+    json!({ "type": "sphere" })
 }
 
 #[test]
@@ -76,23 +71,17 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
     let along = json!({ "type": "path" });
     let targets = Some(json!({ "type": "skill_targets" }));
     let aimed = Some(json!({ "type": "aimed_point" }));
-    let surface = json!({ "type": "surface", "run": run() });
-    let coat = json!({
-        "type": "coat", "shader": path("vfx_shader", "glare"), "blend": "add", "run": run(),
-    });
-    let fitted_ground = json!({
-        "type": "ground", "shader": path("vfx_shader", "glare"), "blend": "alpha",
-        "size": 2.0, "fit": true, "run": run(),
-    });
+    let surface = json!({ "type": "surface" });
+    let coat = drawn(json!({ "type": "body" }), None);
+    let fitted_ground = drawn(json!({ "type": "ground", "size": 2.0 }), Some("area"));
     let travelling_light = json!({
         "type": "light",
-        "color": { "color": [255, 255, 255, 255] },
+        "color": [255, 255, 255],
         "intensity": { "keys": [[0.0, 1.0]] },
         "radius": 2.0,
         "place": { "travel": {} },
-        "run": run(),
     });
-    let tube = json!({ "type": "path_tube", "radius": 0.1, "jitter": 0.1, "rate": 10.0 });
+    let tube = json!({ "type": "bolt", "radius": 0.1, "jitter": 0.1, "rate": 10.0 });
     let cases = [
         (
             "a surface on its object",
@@ -126,49 +115,49 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
         ("a coat along a path", coat, along.clone(), None, true),
         (
             "a shape on its object",
-            mesh(sphere(), None),
+            drawn(sphere(), None),
             place.clone(),
             None,
             false,
         ),
         (
             "a shape along a path",
-            mesh(sphere(), None),
+            drawn(sphere(), None),
             along.clone(),
             None,
             false,
         ),
         (
             "a fitted shape on an aimed point",
-            mesh(sphere(), Some("area")),
+            drawn(sphere(), Some("area")),
             place.clone(),
             aimed.clone(),
             false,
         ),
         (
             "a fitted shape on the actors hit",
-            mesh(sphere(), Some("area")),
+            drawn(sphere(), Some("area")),
             place.clone(),
             targets,
             true,
         ),
         (
             "a wrapped shape on an aimed point",
-            mesh(sphere(), Some("wrap")),
+            drawn(sphere(), Some("wrap")),
             place.clone(),
             aimed.clone(),
             true,
         ),
         (
-            "a path tube along a path",
-            mesh(tube.clone(), None),
+            "a bolt along a path",
+            drawn(tube.clone(), None),
             along.clone(),
             None,
             false,
         ),
         (
-            "a path tube on its object",
-            mesh(tube, None),
+            "a bolt on its object",
+            drawn(tube, None),
             place.clone(),
             None,
             true,
@@ -205,30 +194,77 @@ fn a_vfx_layer_fits_the_site_it_is_played_on_and_draws_only_with_a_shader_of_its
     for (case, layer, site, on, refused) in cases {
         let game = playing(layer, site, on);
         assert_eq!(
-            refused_at_the_layer(game, "layer off its site", &path("vfx", "glow"), case),
+            refused_at_the_layer(game, "layer off its site", &path("effect", "glow"), case),
             refused,
             "{case}"
         );
     }
     let covering =
-        playing(mesh(sphere(), None), json!({ "type": "place" }), None).shader_on("glare", COVER);
+        playing(drawn(sphere(), None), json!({ "type": "place" }), None).shader_on("glare", COVER);
     assert!(refused_at_the_layer(
         covering,
         "shader of another stage",
-        &path("vfx", "glow"),
+        &path("effect", "glow"),
         "a shape drawn with a cover shader"
     ));
-    let healed_over_an_area = game().engine_rows().whole().shader("glare").row(
-        "vfx",
-        "healed",
-        json!({ "name": "Healed", "layers": [mesh(sphere(), Some("area"))] }),
+    let slot = game()
+        .engine_rows()
+        .whole()
+        .shader("glare")
+        .row(
+            "effect",
+            "healed",
+            json!({ "lasts": 0.5, "layers": [drawn(sphere(), Some("area"))] }),
+        )
+        .try_load()
+        .err()
+        .expect("a slot's fitted shape is refused");
+    assert!(
+        slot.errors.iter().any(|error| {
+            error.problem.rule == "layer off its site"
+                && error.file == default_file(SETTINGS)
+                && pointer(&error.at) == "/interface/effects/healed"
+        }),
+        "{slot}"
     );
-    assert!(refused_at_the_layer(
-        healed_over_an_area,
-        "layer off its site",
-        &path("vfx", "healed"),
-        "a fixture's fitted shape"
-    ));
+
+    let takes = |on: Value, fit: Option<&str>, field: &str, value: Value| {
+        let mut layer = drawn(on, fit);
+        if !value.is_null() {
+            layer[field] = value;
+        }
+        layer
+    };
+    let place = json!({ "offset": [0.0, 1.0, 0.0] });
+    let turned = json!({ "turn": [0.0, 90.0, 0.0] });
+    let grown = json!({ "size": { "keys": [[0.0, 1.0], [1.0, 2.0]] } });
+    let (body, ground) = (json!({ "type": "body" }), json!({ "type": "ground" }));
+    let ring = json!({ "type": "ring", "inner": 0.5, "outer": 1.0 });
+    let shapes = [
+        (takes(body.clone(), None, "place", place.clone()), true),
+        (takes(body.clone(), None, "motion", grown.clone()), true),
+        (takes(body, Some("wrap"), "fit", Value::Null), true),
+        (takes(ground.clone(), None, "place", place), false),
+        (takes(ground.clone(), None, "place", turned), true),
+        (takes(ground, None, "motion", grown), true),
+        (takes(sphere(), Some("cone"), "fit", Value::Null), true),
+        (takes(ring, Some("cone"), "fit", Value::Null), false),
+    ];
+    for (layer, refused) in shapes {
+        let case = layer.to_string();
+        let glow = json!({ "lasts": 0.5, "layers": [layer] });
+        let game = game().shader("glare").row("effect", "glow", glow);
+        assert_eq!(
+            refused_at_the_layer(
+                game,
+                "nothing its shape takes",
+                &path("effect", "glow"),
+                &case
+            ),
+            refused,
+            "{case}"
+        );
+    }
 }
 
 fn pointer(at: &ErrorPlace) -> &str {

@@ -182,6 +182,12 @@ impl Rgb {
         bevy::color::Color::srgb_u8(r, g, b)
     }
 
+    /// The colour as one that can't be seen through.
+    pub fn solid(self) -> Rgba {
+        let [r, g, b] = self.0;
+        Rgba::from([r, g, b, u8::MAX])
+    }
+
     /// The colour `share` of the way from this one to `other`, as light blends.
     pub fn toward(self, other: Rgb, share: f32) -> Rgb {
         use bevy::color::Mix;
@@ -218,6 +224,12 @@ pub struct ColorGradient {
 }
 
 impl ColorGradient {
+    /// Of no colour at either end.
+    pub const BLANK: ColorGradient = ColorGradient {
+        from: Rgb([0; 3]),
+        to: Rgb([0; 3]),
+    };
+
     pub fn colors(self) -> [egui::Color32; 2] {
         [self.from.into(), self.to.into()]
     }

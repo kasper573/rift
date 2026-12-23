@@ -30,6 +30,8 @@ pub struct Stage(&'static StageSpec);
 /// What a stage composes its shaders with and where they run.
 pub struct StageSpec {
     pub name: &'static str,
+    /// What its shaders draw, as a designer reads it.
+    pub title: &'static str,
     pub kind: StageKind,
     /// The header a shader of the stage is composed with at run time, WGSL or, when `wesl` says
     /// so, WESL.
@@ -83,6 +85,7 @@ static INSTALLED: OnceLock<Stages> = OnceLock::new();
 impl Stage {
     pub const EFFECT: Stage = Stage(&StageSpec {
         name: "effect",
+        title: "An effect",
         kind: StageKind::Effect,
         header: effect_header,
         check_header: effect_check_header,
@@ -98,6 +101,7 @@ impl Stage {
     });
     pub const TEXT: Stage = Stage(&StageSpec {
         name: "text",
+        title: "Text",
         kind: StageKind::Text,
         header: present_quad_header,
         check_header: present_quad_header,
@@ -313,11 +317,14 @@ impl JsonSchema for Stage {
     }
 
     fn json_schema(_: &mut SchemaGenerator) -> Schema {
-        let names: Vec<&str> = Stages::get()
+        let named: Vec<Schema> = Stages::get()
             .all()
             .iter()
-            .map(|stage| stage.name())
+            .map(|stage| {
+                let spec = stage.spec();
+                json_schema!({ "type": "string", "const": spec.name, "title": spec.title })
+            })
             .collect();
-        json_schema!({ "type": "string", "enum": names })
+        json_schema!({ "oneOf": named })
     }
 }

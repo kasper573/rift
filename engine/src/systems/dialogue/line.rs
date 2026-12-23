@@ -5,7 +5,7 @@ use crate::core::content::Content;
 use crate::core::content::SchemaMark;
 use crate::core::script::{DialogueCamera, Expr, ScriptFault, WordsDef};
 use crate::systems::actor::skeleton::{Declared, GestureName};
-use crate::systems::dialogue::span::ScriptSpan;
+use crate::systems::dialogue::text::ScriptText;
 use crate::systems::npc::NpcId;
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -14,7 +14,7 @@ pub struct ScriptLine {
     pub by: Speaker,
     pub gesture: Option<GestureName>,
     pub camera: Option<DialogueCamera>,
-    pub text: Vec<ScriptSpan>,
+    pub text: ScriptText,
 }
 
 #[derive(JsonSchema, Serialize, Deserialize)]
@@ -27,7 +27,7 @@ struct LineRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     camera: Option<DialogueCamera>,
     /// What is said.
-    text: Vec<ScriptSpan>,
+    text: ScriptText,
 }
 
 #[derive(JsonSchema, Serialize, Deserialize)]
@@ -112,16 +112,10 @@ pub enum Speaker {
 
 impl WordsDef for ScriptLine {
     fn values(&self) -> Vec<&Expr> {
-        ScriptSpan::values(&self.text)
+        self.text.values()
     }
 
     fn check(&self, content: &Content) -> Result<(), ScriptFault> {
         self.fault(content).map_or(Ok(()), Err)
-    }
-}
-
-impl WordsDef for Vec<ScriptSpan> {
-    fn values(&self) -> Vec<&Expr> {
-        ScriptSpan::values(self)
     }
 }

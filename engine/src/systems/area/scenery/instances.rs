@@ -2635,16 +2635,15 @@ fn built_dress(world: &mut World, streaming: &Streaming, row: u32) -> Option<Dre
         .iter()
         .map(|look| material::plain_material(world, look))
         .collect::<Option<_>>()?;
-    let overhang =
-        drawn_in
-            .iter()
-            .map(|material| material.overhang)
-            .fold(
-                Meters(0.0),
-                |most, overhang| {
-                    if overhang > most { overhang } else { most }
-                },
-            );
+    let overhang = drawn_in
+        .iter()
+        .map(|material| material.reach(content))
+        .fold(
+            Meters(0.0),
+            |most, overhang| {
+                if overhang > most { overhang } else { most }
+            },
+        );
     let keys: Vec<BakeMaterialKey> = drawn_in
         .iter()
         .map(|material| BakeMaterialKey {

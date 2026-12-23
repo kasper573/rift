@@ -501,7 +501,7 @@ fn art_of(
     };
     if let Armed::File(path) = armed {
         let pictured = match table {
-            Some(PropDef::TABLE) => editor.form.prop_thumbnails.thumbnail(path),
+            Some(PropDef::TABLE) => editor.form.renders.props.thumbnail(path),
             Some(TerrainDef::TABLE) => snapshot
                 .content
                 .by_path::<TerrainDef>(path)

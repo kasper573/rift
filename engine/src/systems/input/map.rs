@@ -1,4 +1,6 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::{self, Formatter};
 use ui::egui;
 
 use bevy::input::InputSystems;
@@ -6,18 +8,21 @@ use bevy::input::mouse::{AccumulatedMouseScroll, MouseScrollUnit};
 use bevy::prelude::*;
 use bevy_egui::helpers::bevy_to_egui_physical_key;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
-use serde::{Deserialize, Serialize};
+use serde::de::value::{Error as NameError, StrDeserializer};
+use serde::de::{DeserializeSeed, Error, IntoDeserializer, MapAccess, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
 
 use super::InputMessages;
 use super::scope;
-use crate::core::content::SchemaMark;
-use crate::core::content::fixture::FixtureLock;
-use crate::core::content::{Content, ContentFile, Fixture, RowCheck, serial};
+use crate::core::content::{
+    Content, ContentProblem, Loading, RowCheck, SETTINGS_FILE, SchemaMark, laid_as_group, serial,
+};
 use crate::core::text::{
     InputRef, KeyNames, PluggedSpan, SpanDef, SpanKinds, SpanText, TextKey, TextPiece,
 };
-use crate::systems::messages;
+use crate::systems::GameSettings;
+use crate::systems::messages::{self, messages};
 use ui::keys::{CapFace, KeyCap, MouseGlyph};
 
 #[derive(
@@ -127,38 +132,10 @@ pub enum InputAction {
     ActorOptions,
 }
 
-/// The one file that binds every action, a fixture every game provides.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "snake_case")]
-pub enum InputFixture {
-    Game,
-}
-
-impl Fixture for InputFixture {
-    type Row = InputDef;
-    const FOLDER: Option<&'static str> = None;
-    const WHOLE_TABLE: bool = true;
-
-    fn locks(self) -> Vec<FixtureLock> {
-        InputAction::VARIANTS
-            .iter()
-            .map(|&action| FixtureLock::Variants {
-                list: format!("{}/bindings", action.pointer()),
-                variants: action
-                    .readings()
-                    .iter()
-                    .flat_map(|gesture| gesture.bindings())
-                    .map(|kind| <&'static str>::from(*kind).to_owned())
-                    .collect(),
-            })
-            .collect()
-    }
-}
-
 impl InputAction {
-    /// Where the action sits in the input file.
+    /// Where the settings bind the action.
     pub fn pointer(self) -> String {
-        format!("/actions/{}", <&'static str>::from(self))
+        format!("/controls/{}", <&'static str>::from(self))
     }
 
     pub fn readings(self) -> &'static [ActionReading] {
@@ -225,61 +202,500 @@ impl ActionReading {
     }
 }
 
-/// What every action is called and bound to. The engine fixes which actions there are; content
-/// words them for the player and picks their bindings, of the kinds each action reads.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InputDef {
-    /// Every action of the game, and the keys and gestures that set it off.
-    #[schemars(schema_with = "actions_schema")]
-    pub actions: BTreeMap<InputAction, BoundAction>,
+/// What sets off every action. The engine fixes which actions there are; a game picks what each is
+/// bound to, of the kinds the action reads.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Controls(BTreeMap<InputAction, Vec<InputBinding>>);
+
+impl Controls {
+    pub fn bindings(&self, action: InputAction) -> &[InputBinding] {
+        self.0.get(&action).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (InputAction, &[InputBinding])> {
+        self.0
+            .iter()
+            .map(|(action, bindings)| (*action, bindings.as_slice()))
+    }
+
+    pub fn bind(&mut self, action: InputAction, bindings: Vec<InputBinding>) {
+        self.0.insert(action, bindings);
+    }
 }
 
-/// An action as the player reads it and binds it.
-#[derive(JsonSchema, Clone, Default, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct BoundAction {
-    /// What players read the action as.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub label: String,
-    /// What sets it off, any one of them.
-    pub bindings: Vec<InputBinding>,
-}
-
-impl ContentFile for InputDef {
-    const TABLE: &'static str = "input";
-
-    fn check(&self, cx: &mut RowCheck) {
-        for &action in InputAction::VARIANTS {
-            match self.actions.get(&action) {
-                Some(bound) => cx.text(format!("{}/label", action.pointer()), &bound.label, 1, 80),
-                None => cx.error(
-                    action.pointer(),
-                    "missing input",
-                    "no such action",
-                    "every action the engine reads",
+/// Tells of every action a whole game leaves with nothing that sets it off.
+pub fn check_bound(loading: &mut Loading) {
+    let content = loading.content();
+    let Some(GameSettings { controls, .. }) = content.try_built::<GameSettings>() else {
+        return;
+    };
+    for &action in InputAction::VARIANTS {
+        if controls.bindings(action).is_empty() {
+            let name: &str = action.into();
+            loading.json_error(
+                SETTINGS_FILE,
+                &action.pointer(),
+                ContentProblem::new(
+                    "action without a key",
+                    format!("nothing sets off {name}"),
+                    "a key or a button of the mouse for every action",
                 ),
-            }
+            );
         }
     }
 }
 
-/// Every action keys a row of its own: a sheet lists them, and none is added, removed or renamed.
-fn actions_schema(generator: &mut SchemaGenerator) -> Schema {
-    let actions = generator.subschema_for::<InputAction>();
-    let bound = generator.subschema_for::<BoundAction>();
-    let mut schema = json_schema!({
-        "type": "object",
-        "propertyNames": actions,
-        "additionalProperties": bound,
-    });
-    SchemaMark::FixedRows.set(&mut schema, true);
-    schema
+/// A key or a button of the mouse, and what is held with it, as the settings write one.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ControlInput {
+    /// The key, by the name of its place on the keyboard (KeyE, Escape), a button of the mouse
+    /// (mouse_left, mouse_right, mouse_middle, mouse_back, mouse_forward, mouse_6), a turn of the
+    /// wheel (wheel_up, wheel_down), or any_key.
+    #[schemars(transform = SchemaMark::Start.with("KeyE"))]
+    pub input: String,
+    /// How many clicks in a row it takes, of a button that is clicked.
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    #[schemars(
+        with = "u8",
+        extend("minimum" = 1, "maximum" = 3, "default" = 1),
+        transform = SchemaMark::Count.with(true)
+    )]
+    pub times: Clicks,
+    /// Only while Ctrl is held.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub ctrl: bool,
+    /// Only while Shift is held.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub shift: bool,
+    /// Only while Alt is held.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub alt: bool,
+    /// Only while the Windows or Command key is held.
+    #[schemars(extend("default" = false))]
+    #[serde(default, rename = "super", skip_serializing_if = "serial::is_false")]
+    pub super_key: bool,
 }
 
-#[derive(
-    JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, EnumDiscriminants,
-)]
+/// What `action` is bound to by `written`, where the action reads such a thing: whether a button of
+/// the mouse is held, clicked or dragged follows from what the action reads.
+fn bound(action: InputAction, written: &ControlInput) -> Result<InputBinding, String> {
+    let name: &str = action.into();
+    let ControlInput {
+        input,
+        times,
+        ctrl,
+        shift,
+        alt,
+        super_key,
+    } = written;
+    let held = KeyModifiers {
+        ctrl: *ctrl,
+        shift: *shift,
+        alt: *alt,
+        super_key: *super_key,
+    };
+    let reads = |reading| action.readings().contains(&reading);
+    let presses = reads(ActionReading::Press);
+    let binding = if let Some(button) = mouse_button(input) {
+        let gesture = if reads(ActionReading::Click) {
+            InputBinding::Click(ClickGesture {
+                button,
+                times: *times,
+                modifiers: KeyModifiers::NONE,
+            })
+        } else if reads(ActionReading::Drag) {
+            InputBinding::drag(button)
+        } else if presses {
+            InputBinding::mouse(button)
+        } else {
+            return Err(format!(
+                "{name} can't read a button of the mouse: it takes keys"
+            ));
+        };
+        if pointer_button(button).is_none() && !matches!(gesture, InputBinding::Mouse { .. }) {
+            return Err(format!(
+                "{name} can't read {input}: it takes the left, right, middle, back or forward button"
+            ));
+        }
+        gesture
+    } else if let Some(turn) = wheel_turn(input) {
+        if !reads(ActionReading::Wheel) {
+            return Err(format!("{name} can't read the wheel"));
+        }
+        InputBinding::wheel(turn)
+    } else if input == ANY_KEY {
+        if !presses {
+            return Err(format!("{name} can't read any key"));
+        }
+        if held != KeyModifiers::NONE {
+            return Err("any_key takes nothing held with it".to_owned());
+        }
+        InputBinding::AnyKey
+    } else {
+        let key = KeyCode::deserialize(StrDeserializer::<NameError>::new(input))
+            .map_err(|_| format!("no key named {input}"))?;
+        if !presses && !reads(ActionReading::Shortcut) {
+            return Err(format!(
+                "{name} can't read a key: it takes a button of the mouse"
+            ));
+        }
+        InputBinding::key(key)
+    };
+    if *times != Clicks::Single && !matches!(binding, InputBinding::Click(_)) {
+        return Err(format!(
+            "times {}, which only a button of the mouse that is clicked takes",
+            u8::from(*times)
+        ));
+    }
+    Ok(binding.with(held))
+}
+
+impl From<&InputBinding> for ControlInput {
+    fn from(binding: &InputBinding) -> ControlInput {
+        let KeyModifiers {
+            ctrl,
+            shift,
+            alt,
+            super_key,
+        } = binding.modifiers();
+        let (input, times) = match *binding {
+            InputBinding::Key(gesture) => (format!("{:?}", gesture.key), Clicks::Single),
+            InputBinding::AnyKey => (ANY_KEY.to_owned(), Clicks::Single),
+            InputBinding::Mouse { button, .. } => (mouse_word(button), Clicks::Single),
+            InputBinding::Click(gesture) => (mouse_word(gesture.button), gesture.times),
+            InputBinding::Drag(gesture) => (mouse_word(gesture.button), Clicks::Single),
+            InputBinding::Wheel(gesture) => {
+                let turned = match gesture.turn {
+                    WheelTurn::Up => WHEEL_UP,
+                    WheelTurn::Down => WHEEL_DOWN,
+                };
+                (turned.to_owned(), Clicks::Single)
+            }
+        };
+        ControlInput {
+            input,
+            times,
+            ctrl,
+            shift,
+            alt,
+            super_key,
+        }
+    }
+}
+
+const ANY_KEY: &str = "any_key";
+const WHEEL_UP: &str = "wheel_up";
+const WHEEL_DOWN: &str = "wheel_down";
+const MOUSE: &str = "mouse_";
+
+const MOUSE_WORDS: [(&str, MouseButton); 5] = [
+    ("left", MouseButton::Left),
+    ("right", MouseButton::Right),
+    ("middle", MouseButton::Middle),
+    ("back", MouseButton::Back),
+    ("forward", MouseButton::Forward),
+];
+
+fn mouse_button(input: &str) -> Option<MouseButton> {
+    let button = input.strip_prefix(MOUSE)?;
+    MOUSE_WORDS
+        .iter()
+        .find(|(word, _)| *word == button)
+        .map(|(_, button)| *button)
+        .or_else(|| button.parse().ok().map(MouseButton::Other))
+}
+
+fn mouse_word(button: MouseButton) -> String {
+    let word = MOUSE_WORDS.iter().find(|(_, known)| *known == button);
+    match (word, button) {
+        (Some((word, _)), _) => format!("{MOUSE}{word}"),
+        (None, MouseButton::Other(number)) => format!("{MOUSE}{number}"),
+        (None, _) => format!("{MOUSE}{button:?}"),
+    }
+}
+
+fn wheel_turn(input: &str) -> Option<WheelTurn> {
+    match input {
+        WHEEL_UP => Some(WheelTurn::Up),
+        WHEEL_DOWN => Some(WheelTurn::Down),
+        _ => None,
+    }
+}
+
+impl Serialize for Controls {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(self.iter().map(|(action, bindings)| {
+            let written: Vec<ControlInput> = bindings.iter().map(ControlInput::from).collect();
+            (action, written)
+        }))
+    }
+}
+
+impl<'de> Deserialize<'de> for Controls {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Controls, D::Error> {
+        deserializer.deserialize_map(ReadControls)
+    }
+}
+
+struct ReadControls;
+
+impl<'de> Visitor<'de> for ReadControls {
+    type Value = Controls;
+
+    fn expecting(&self, f: &mut Formatter) -> fmt::Result {
+        f.write_str("a list of keys and buttons for each action")
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Controls, A::Error> {
+        let mut controls = Controls::default();
+        // An error is told at the keys it passed only where each was read as text.
+        while let Some(name) = map.next_key::<String>()? {
+            let action = InputAction::deserialize(name.into_deserializer())?;
+            controls.bind(action, map.next_value_seed(ReadBindings(action))?);
+        }
+        Ok(controls)
+    }
+}
+
+struct ReadBindings(InputAction);
+
+impl<'de> DeserializeSeed<'de> for ReadBindings {
+    type Value = Vec<InputBinding>;
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<Self::Value, D::Error> {
+        from.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for ReadBindings {
+    type Value = Vec<InputBinding>;
+
+    fn expecting(&self, f: &mut Formatter) -> fmt::Result {
+        f.write_str("a list of keys and buttons")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut bindings = Vec::new();
+        while let Some(binding) = seq.next_element_seed(ReadBinding(self.0))? {
+            bindings.push(binding);
+        }
+        Ok(bindings)
+    }
+}
+
+struct ReadBinding(InputAction);
+
+impl<'de> DeserializeSeed<'de> for ReadBinding {
+    type Value = InputBinding;
+
+    fn deserialize<D: Deserializer<'de>>(self, from: D) -> Result<InputBinding, D::Error> {
+        bound(self.0, &ControlInput::deserialize(from)?).map_err(D::Error::custom)
+    }
+}
+
+/// Every action keys a row of its own: a sheet lists them, and none is added, removed or renamed.
+impl JsonSchema for Controls {
+    fn schema_name() -> Cow<'static, str> {
+        "Controls".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let actions = generator.subschema_for::<InputAction>();
+        let inputs = generator.subschema_for::<Vec<ControlInput>>();
+        let mut schema = json_schema!({
+            "type": "object",
+            "propertyNames": actions,
+            "additionalProperties": inputs,
+        });
+        laid_as_group(&mut schema);
+        schema
+    }
+}
+
+/// Declares the message that names each action, and which of them names which.
+macro_rules! action_messages {
+    ($($(#[$meta:meta])* $message:ident: $action:ident,)+) => {
+        messages! {
+            /// What players read each action as, where its keys are shown and bound.
+            pub struct ActionMessages {
+                $($(#[$meta])* $message,)+
+            }
+        }
+
+        impl ActionMessages {
+            /// What players read `action` as.
+            pub fn of(&self, action: InputAction) -> &str {
+                match action {
+                    $(InputAction::$action => self.$message(),)+
+                }
+            }
+        }
+    };
+}
+
+action_messages! {
+    /// Walks where the player clicks, or attacks, talks to or picks up what is there.
+    interact: Interact,
+    /// Selects a row or ticks a box.
+    select: Select,
+    /// Shows an item's card.
+    inspect_item: InspectItem,
+    /// Uses an item, wears it or takes it off.
+    use_item: UseItem,
+    /// Drops an item from the inventory.
+    drop_item: DropItem,
+    /// Splits a stack in two, or moves some of it to or from an open window.
+    split_stack: SplitStack,
+    /// Moves one of an item to or from an open window.
+    place_item: PlaceItem,
+    /// Moves a whole stack to or from an open window.
+    place_stack: PlaceStack,
+    /// Carries an item or a skill to where it goes.
+    carry_item: CarryItem,
+    /// Opens the tab with the character.
+    open_character: OpenCharacter,
+    /// Opens the tab with the skills.
+    open_skills: OpenSkills,
+    /// Opens the tab with the quests.
+    open_quests: OpenQuests,
+    /// Opens the tab with the map.
+    open_map: OpenMap,
+    /// Opens the tab with what happened lately.
+    open_history: OpenHistory,
+    /// Opens the tab with friends and the party.
+    open_social: OpenSocial,
+    /// Opens the tab with the settings.
+    open_settings: OpenSettings,
+    /// Accepts the request on the card in front.
+    accept_request: AcceptRequest,
+    /// Denies the request on the card in front.
+    deny_request: DenyRequest,
+    /// Steps out of what is open, or opens the menu.
+    dismiss: Dismiss,
+    /// Sends what the player typed.
+    submit_text: SubmitText,
+    /// Takes the suggested way to go on typing.
+    complete_text: CompleteText,
+    /// Reads a page back through what was said.
+    page_back: PageBack,
+    /// Reads a page on toward the latest line.
+    page_forward: PageForward,
+    /// Shows the next of chat's tabs.
+    next_chat_tab: NextChatTab,
+    /// Shows the tab of chat before this one.
+    previous_chat_tab: PreviousChatTab,
+    /// Brings back an earlier line of the player's own.
+    recall_earlier: RecallEarlier,
+    /// Brings back a later line of the player's own.
+    recall_later: RecallLater,
+    /// Gives a question its default answer.
+    take_default: TakeDefault,
+    /// Changes what isn't kept of a look being made.
+    randomize: Randomize,
+    /// Gets the character up after it fell.
+    respawn: Respawn,
+    /// Turns the camera left.
+    turn_left: TurnLeft,
+    /// Turns the camera right.
+    turn_right: TurnRight,
+    /// Tilts the camera up toward the horizon.
+    tilt_up: TiltUp,
+    /// Tilts the camera down.
+    tilt_down: TiltDown,
+    /// Brings the camera back to where it began.
+    camera_home: CameraHome,
+    /// Turns the camera while held, as the pointer moves.
+    turn_camera: TurnCamera,
+    /// Tilts the camera while held, as the pointer moves.
+    tilt_camera: TiltCamera,
+    /// Brings the camera closer, or the map under the pointer.
+    zoom_in: ZoomIn,
+    /// Draws the camera back, or widens the map under the pointer.
+    zoom_out: ZoomOut,
+    /// Moves to the choice before.
+    choose_previous: ChoosePrevious,
+    /// Moves to the choice after.
+    choose_next: ChooseNext,
+    /// Picks the selected choice, or the one clicked.
+    pick_choice: PickChoice,
+    /// Finishes a line, or goes on to the next.
+    advance: Advance,
+    /// Picks the first choice.
+    choice1: Choice1,
+    /// Picks the second choice.
+    choice2: Choice2,
+    /// Picks the third choice.
+    choice3: Choice3,
+    /// Picks the fourth choice.
+    choice4: Choice4,
+    /// Picks the fifth choice.
+    choice5: Choice5,
+    /// Picks the sixth choice.
+    choice6: Choice6,
+    /// Picks the seventh choice.
+    choice7: Choice7,
+    /// Picks the eighth choice.
+    choice8: Choice8,
+    /// Picks the ninth choice.
+    choice9: Choice9,
+    /// Uses what the first slot of the bar holds.
+    bar_slot1: BarSlot1,
+    /// Uses what the second slot of the bar holds.
+    bar_slot2: BarSlot2,
+    /// Uses what the third slot of the bar holds.
+    bar_slot3: BarSlot3,
+    /// Uses what the fourth slot of the bar holds.
+    bar_slot4: BarSlot4,
+    /// Uses what the fifth slot of the bar holds.
+    bar_slot5: BarSlot5,
+    /// Uses what the sixth slot of the bar holds.
+    bar_slot6: BarSlot6,
+    /// Uses what the seventh slot of the bar holds.
+    bar_slot7: BarSlot7,
+    /// Uses what the eighth slot of the bar holds.
+    bar_slot8: BarSlot8,
+    /// Uses what the ninth slot of the bar holds.
+    bar_slot9: BarSlot9,
+    /// Puts something on the bar, or takes it off.
+    pin_to_bar: PinToBar,
+    /// Picks one more rank of a skill in the tree.
+    raise_rank: RaiseRank,
+    /// Takes back a rank picked in the tree.
+    lower_rank: LowerRank,
+    /// Shows a skill's card.
+    inspect_skill: InspectSkill,
+    /// Uses what a slot of the bar holds.
+    use_slot: UseSlot,
+    /// Opens the options of a slot of the bar.
+    slot_options: SlotOptions,
+    /// Adds what the pointer is on to the chat message.
+    add_to_chat: AddToChat,
+    /// Holds the wheel of emotes open.
+    emotes: Emotes,
+    /// Names the items lying nearby.
+    name_items: NameItems,
+    /// Starts typing in chat.
+    focus_chat: FocusChat,
+    /// Steps off what the character rides.
+    step_off: StepOff,
+    /// Shows what can be done with another player's character.
+    actor_options: ActorOptions,
+}
+
+impl ActionMessages {
+    /// Refuses a name too long for the rows that show it.
+    pub fn check_length(&self, cx: &mut RowCheck) {
+        for &action in InputAction::VARIANTS {
+            cx.text(action.pointer(), self.of(action), 1, 80);
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, EnumDiscriminants)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[strum_discriminants(
     name(InputBindingKind),
@@ -294,7 +710,6 @@ pub enum InputBinding {
     /// A button of the mouse pressed, wherever the pointer is.
     Mouse {
         /// The button of the mouse that is pressed.
-        #[schemars(schema_with = "mouse_button_schema")]
         button: MouseButton,
         #[serde(flatten)]
         modifiers: KeyModifiers,
@@ -466,13 +881,11 @@ pub struct InputMap {
 
 impl InputMap {
     pub fn new(content: &Content) -> InputMap {
-        let file = InputFixture::Game.get(content);
-        let bindings: HashMap<InputAction, Vec<InputBinding>> = InputAction::VARIANTS
+        let bindings: HashMap<InputAction, Vec<InputBinding>> = content
+            .built::<GameSettings>()
+            .controls
             .iter()
-            .map(|&action| {
-                let bound = file.actions.get(&action).cloned().unwrap_or_default();
-                (action, bound.bindings)
-            })
+            .map(|(action, bindings)| (action, bindings.to_vec()))
             .collect();
         let own_keys = bindings
             .values()
@@ -731,10 +1144,9 @@ pub(super) fn plugin(app: &mut App) {
     );
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct KeyGesture {
     /// The key that is pressed.
-    #[schemars(schema_with = "key_code_schema")]
     pub key: KeyCode,
     #[serde(flatten)]
     pub modifiers: KeyModifiers,
@@ -750,22 +1162,23 @@ impl KeyGesture {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct ClickGesture {
     /// The button of the mouse that is clicked.
-    #[schemars(schema_with = "mouse_button_schema")]
     pub button: MouseButton,
     /// How many clicks in a row it takes.
-    #[schemars(with = "u8", extend("minimum" = 1, "maximum" = 3), transform = SchemaMark::Count.with(true))]
     pub times: Clicks,
     #[serde(flatten)]
     pub modifiers: KeyModifiers,
 }
 
 /// How many clicks in a row make a gesture, as many as a pointer tells apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, Default, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(try_from = "u8", into = "u8")]
 pub enum Clicks {
+    #[default]
     Single,
     Double,
     Triple,
@@ -813,10 +1226,9 @@ impl ClickGesture {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct DragGesture {
     /// The button of the mouse held as it is dragged.
-    #[schemars(schema_with = "mouse_button_schema")]
     pub button: MouseButton,
     #[serde(flatten)]
     pub modifiers: KeyModifiers,
@@ -834,7 +1246,7 @@ impl DragGesture {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct WheelGesture {
     pub turn: WheelTurn,
     #[serde(flatten)]
@@ -865,19 +1277,15 @@ impl WheelGesture {
 #[serde(default)]
 pub struct KeyModifiers {
     /// Only while Ctrl is held.
-    #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub ctrl: bool,
     /// Only while Shift is held.
-    #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub shift: bool,
     /// Only while Alt is held.
-    #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub alt: bool,
     /// Only while the Windows or Command key is held.
-    #[schemars(extend("default" = false))]
     #[serde(skip_serializing_if = "serial::is_false")]
     pub super_key: bool,
 }
@@ -942,14 +1350,6 @@ impl KeyModifiers {
     }
 }
 
-pub fn key_code_schema(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({ "$comment": "bevy_input::keyboard::KeyCode", "type": ["string", "object"] })
-}
-
-pub fn mouse_button_schema(_: &mut SchemaGenerator) -> Schema {
-    json_schema!({ "$comment": "bevy_input::mouse::MouseButton", "type": ["string", "object"] })
-}
-
 fn publish(map: Res<InputMap>, mut names: ResMut<KeyNames>) {
     *names = map.key_names();
 }
@@ -984,7 +1384,9 @@ fn pointer_button(button: MouseButton) -> Option<egui::PointerButton> {
         MouseButton::Left => Some(egui::PointerButton::Primary),
         MouseButton::Right => Some(egui::PointerButton::Secondary),
         MouseButton::Middle => Some(egui::PointerButton::Middle),
-        _ => None,
+        MouseButton::Back => Some(egui::PointerButton::Extra1),
+        MouseButton::Forward => Some(egui::PointerButton::Extra2),
+        MouseButton::Other(_) => None,
     }
 }
 

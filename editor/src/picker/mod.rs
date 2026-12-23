@@ -25,8 +25,7 @@ use ui::menu;
 use ui::theme;
 use ui::words;
 
-use engine::core::content::{AssetKind, ContentFile, ContentId, STARTER_DIR, name_of, table_of};
-use engine::systems::area::prop::PropDef;
+use engine::core::content::{AssetKind, ContentFile, ContentId, STARTER_DIR, name_of};
 use ui::egui::{Align, Color32, Layout, Rect, Sense, Stroke, Ui, Vec2};
 use ui::glyph::{self, Mark};
 
@@ -864,9 +863,7 @@ fn face(
     rect: Rect,
     budget: &mut u32,
 ) {
-    if table_of(&pick.key) == Some(PropDef::TABLE)
-        && let Some(texture) = cx.state.prop_thumbnails.thumbnail(&pick.key)
-    {
+    if let Some(texture) = cx.state.renders.of(ui.ctx(), &pick.key) {
         let side = rect.width().min(rect.height());
         let square = Rect::from_center_size(rect.center(), Vec2::splat(side));
         ui.painter()

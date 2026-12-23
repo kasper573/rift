@@ -8,7 +8,10 @@ use std::sync::Arc;
 use serde_json::{Map, Value};
 
 use super::based::{Laid, Layer, Sources};
-use super::files::{Listing, default_file, fields_file, name_of};
+use super::files::{
+    FileShape, Listing, default_file, fields_file, fields_text, may_be_left_out, name_of, shape_of,
+    without_extension,
+};
 use super::id::ContentScope;
 use super::identity::{BASED_ON, Header, Heads, apart};
 use super::load::{ContentFolder, Laying, TableLoader, parse_json, shape_error};
@@ -42,7 +45,12 @@ impl LayerFile {
                 read.unreadable("not UTF-8", "a UTF-8 JSON file");
                 return read;
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return read,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if states_nothing(folder, file) {
+                    read.own = Some(Value::Object(Map::new()));
+                }
+                return read;
+            }
             Err(error) => {
                 read.unreadable(error, "a readable file");
                 return read;
@@ -66,7 +74,23 @@ impl LayerFile {
     }
 
     fn parse(&mut self, text: &str, heads: Heads) {
+        let fields = fields_text(&self.file, text);
+        let text = fields.as_ref();
         let index = Arc::new(JsonIndex::of(text));
+        // Looked for only where a name is also the order something is laid out in: a JSON file's
+        // later value stands for both, as every reader of JSON has it.
+        if !self.file.ends_with(".json") {
+            let twice = index.repeated().into_iter().map(|key| LoadError {
+                file: self.file.clone(),
+                at: key.place(),
+                problem: ContentProblem::new(
+                    "stated twice",
+                    key.string.as_deref().unwrap_or_default(),
+                    "each name once",
+                ),
+            });
+            self.errors.extend(twice);
+        }
         match parse_json(text).and_then(|value| apart(value, heads)) {
             Ok(filed) => {
                 self.header = filed.header();
@@ -103,6 +127,17 @@ impl LayerFile {
             pointer: pointer.to_owned(),
         })
     }
+}
+
+/// Whether `file` isn't there because the media it would state something of states nothing.
+fn states_nothing(folder: &dyn ContentFolder, file: &str) -> bool {
+    let there = |path: &str, shape: FileShape| {
+        let mut files = shape.extensions().iter();
+        files.any(|ext| folder.version(&format!("{path}.{ext}")).is_some())
+    };
+    may_be_left_out(file)
+        && without_extension(file)
+            .is_some_and(|path| shape_of(path).is_some_and(|shape| there(path, shape)))
 }
 
 /// The files things are laid over.
@@ -226,7 +261,7 @@ impl Layers {
             (Some(fields), true) => {
                 let mut layers = lower(default.as_deref(), base.as_deref());
                 layers.push((Layer::Own, fields));
-                let Laid { value, from } = loader.lays().lay(layers);
+                let Laid { value, from } = loader.lay(layers);
                 (Value::Object(value), from)
             }
             _ => (own.own.clone().unwrap_or_default(), Sources::default()),
@@ -299,7 +334,7 @@ impl Layers {
         let mut lacks = lays.lacks(laid, default);
         let lacking = !lacks.is_empty();
         if self.base.is_some() {
-            let under = lays.lay(lower(self.default.as_deref(), self.base.as_deref()));
+            let under = loader.lay(lower(self.default.as_deref(), self.base.as_deref()));
             let of_base: HashSet<String> = lays
                 .lacks(&under.value, default)
                 .into_iter()
@@ -338,11 +373,19 @@ impl Layers {
         })
     }
 
+    /// `own`, what the thing's file is about to state, without what its type lays from the default
+    /// file by itself.
+    pub fn unlaid(&self, laying: &dyn Laying, mut own: Map<String, Value>) -> Map<String, Value> {
+        let nothing = Map::new();
+        if let Some(default) = self.default.as_ref().and_then(|default| default.fields()) {
+            laying.unlay(default, self.own.fields().unwrap_or(&nothing), &mut own);
+        }
+        own
+    }
+
     /// What is laid under the thing's own file.
     pub fn lower(&self, loader: &dyn Laying) -> Laid {
-        loader
-            .lays()
-            .lay(lower(self.default.as_deref(), self.base.as_deref()))
+        loader.lay(lower(self.default.as_deref(), self.base.as_deref()))
     }
 }
 

@@ -10,8 +10,9 @@ use serde_json::{Map, Value};
 use super::MODULES;
 use super::based::{Laid, Layer, Sources};
 use super::files::{
-    FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file, list_files,
-    parent_of, relist_bundles, table_of,
+    FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
+    files_beside, list_files, may_be_left_out, parent_of, part_file, relist_bundles, shape_of,
+    table_of, with_fields, without_extension,
 };
 use super::id::{ContentId, ContentScope, with_content};
 use super::identity::{Filed, Header, Heads, apart, read_header};
@@ -195,7 +196,7 @@ impl FolderReader {
             .collect::<Option<BTreeSet<&str>>>()?;
         if bundles
             .iter()
-            .any(|bundle| folder.entries(bundle).is_empty())
+            .any(|bundle| !holds_any_of(folder.as_ref(), bundle))
         {
             return None;
         }
@@ -458,7 +459,7 @@ impl FolderReader {
     fn repointed(&self, path: &str, renames: &BTreeMap<String, String>) -> WrittenFiles {
         let parts = self.listed.listing.parts.get(path);
         let files = match parts {
-            Some(parts) => parts.iter().map(|part| format!("{path}/{part}")).collect(),
+            Some(parts) => parts.iter().map(|part| part_file(path, part)).collect(),
             None => vec![path.to_owned()],
         };
         let written = files.into_iter().filter_map(|file| {
@@ -501,7 +502,11 @@ impl FolderReader {
             return json_bytes(&Value::Object(lays.in_order(default.fields()?.clone())));
         }
         let whole = table_of(file).is_some_and(|table| self.registry.loader_named(table).is_some());
-        let path = if whole { file } else { parent_of(file) };
+        let path = match without_extension(file) {
+            _ if whole => file,
+            Some(path) => path,
+            None => parent_of(file),
+        };
         if fields_file(path) != file {
             return None;
         }
@@ -674,29 +679,30 @@ impl FolderReader {
 
     /// What the file of the thing at `path`, or of the game's settings, states once the thing is
     /// laid as `after`, its type's own fields: what it stated, and what changed.
-    pub fn stating(&self, path: &str, after: &Value) -> Option<Vec<u8>> {
+    pub fn stating(&self, path: &str, after: &Value) -> Option<FieldsFile> {
         let (laying, layers) = self.layers_at(path)?;
         let own = match (&layers.value, after) {
             (Value::Object(before), Value::Object(after)) if laying.laid() => {
                 let own = layers.own.fields()?;
                 let lower = layers.lower(laying);
                 let lays = laying.lays();
-                Value::Object(lays.own_after(own, &lower.value, Some(before), after))
+                let stated = lays.own_after(own, &lower.value, Some(before), after);
+                Value::Object(layers.unlaid(laying, stated))
             }
             _ => after.clone(),
         };
-        self.headed(path, layers.own.header.based_on.clone(), own)
+        self.fields_file(path, layers.own.header.based_on.clone(), own)
     }
 
     /// What the file of the thing at `path`, or of the game's settings, states once it no longer
     /// states the value at `pointer`: what is laid under it shows there again.
-    pub fn without(&self, path: &str, pointer: &str) -> Option<Vec<u8>> {
+    pub fn without(&self, path: &str, pointer: &str) -> Option<FieldsFile> {
         let (laying, layers) = self.layers_at(path)?;
         let lower = layers.lower(laying);
         let own = laying
             .lays()
             .without(layers.own.fields()?, &lower.value, pointer);
-        self.headed(path, layers.own.header.based_on.clone(), Value::Object(own))
+        self.fields_file(path, layers.own.header.based_on.clone(), Value::Object(own))
     }
 
     /// The file of the thing at `path` once it is based on the thing at `base`, laid as it is now:
@@ -707,6 +713,7 @@ impl FolderReader {
         let base_layers = Layers::of(laying, layers.default.clone(), None, Arc::new(under));
         let laid = laid_of(&layers)?;
         let own = laying.lays().based_on(&laid, &laid_of(&base_layers)?)?;
+        let own = layers.unlaid(laying, own);
         self.headed(path, Some(base.to_owned()), Value::Object(own))
     }
 
@@ -717,6 +724,7 @@ impl FolderReader {
         let default = layers.default.as_ref().and_then(|file| file.fields());
         let laid = laid_of(&layers)?;
         let own = laying.lays().alone(&laid, default.unwrap_or(&nothing));
+        let own = layers.unlaid(laying, own);
         self.headed(path, None, Value::Object(own))
     }
 
@@ -852,11 +860,39 @@ impl FolderReader {
             header: layers.own.header.clone(),
             own: layers.own.fields().unwrap_or(&nothing).clone(),
             lower: layers.lower(laying),
+            default: layers.default.clone(),
             before: before.and_then(|before| match before {
                 Value::Object(before) => Some(before),
                 _ => None,
             }),
             unchanged: false,
+        })
+    }
+
+    /// The file `own`, the type's own fields of the thing at `path`, is kept in, once it states
+    /// them.
+    fn fields_file(&self, path: &str, base: Option<String>, own: Value) -> Option<FieldsFile> {
+        let fields = self.headed(path, base, own)?;
+        let file = fields_file(path);
+        let text = self.folder.read(&file).ok().map(String::from_utf8);
+        let text = text.and_then(Result::ok).unwrap_or_default();
+        Some(match with_fields(&file, &text, &fields) {
+            Some(bytes) => FieldsFile::Holds(bytes),
+            // A thing whose media isn't there yet has nothing but this file to be there by.
+            None if !self.has_media(path) => FieldsFile::Holds(fields),
+            None => FieldsFile::Gone,
+        })
+    }
+
+    fn has_media(&self, path: &str) -> bool {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        let entries = self.folder.entries(parent_of(path));
+        entries.iter().any(|entry| {
+            entry
+                .name
+                .strip_prefix(name)
+                .is_some_and(|rest| rest.starts_with('.'))
+                && !may_be_left_out(&entry.name)
         })
     }
 
@@ -927,10 +963,31 @@ impl FolderReader {
             .get(path)
             .into_iter()
             .flatten()
-            .filter(|part| written.iter().any(|spec| spec.matches(part)))
-            .map(|part| format!("{path}/{part}"))
+            .filter(|part| {
+                written.iter().any(|spec| spec.matches(part))
+                    || may_be_left_out(&part_file(path, part))
+            })
+            .map(|part| part_file(path, part))
             .filter(|file| !files.contains_key(file))
             .collect()
+    }
+}
+
+/// What becomes of the file that holds a thing's fields once they change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FieldsFile {
+    Holds(Vec<u8>),
+    /// It states nothing any more, so it isn't there.
+    Gone,
+}
+
+/// Whether `folder` holds a file of the thing at `path`, kept in more than one.
+fn holds_any_of(folder: &dyn ContentFolder, path: &str) -> bool {
+    match shape_of(path) {
+        Some(shape) if shape.leaves_extension_out() => {
+            !files_beside(folder, path, shape).is_empty()
+        }
+        _ => !folder.entries(path).is_empty(),
     }
 }
 

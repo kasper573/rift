@@ -11,7 +11,7 @@ use ui::egui::{Align, Color32, Layout, Sense, Shape, Stroke, StrokeKind, UiBuild
 use super::rows::{self, Clock};
 use super::{Notification, NotificationKind, NotificationSent, window_visible};
 use crate::core::audio::playback::SfxPlace;
-use crate::core::babble::{BabbleId, BabbleRank, Babbler, Babbling};
+use crate::core::babble::{BabbleRank, Babbling};
 use crate::core::content::Content;
 use crate::core::gui::{self, Band};
 use crate::core::math::{self, Pos, RectSchema};
@@ -469,10 +469,11 @@ fn place(world: &mut World) {
         });
         draws.push((draw.key, draw));
         let babbling = is_full
-            .then(|| babble_of(world, speaking))
+            .then(|| speaking.speaker.get(world.resource::<Content>()).voice())
             .flatten()
-            .map(|babble| Babbling {
-                babble,
+            .cloned()
+            .map(|voice| Babbling {
+                voice,
                 place: match speaking.body.and_then(|body| body_at(world, body)) {
                     Some(at) => SfxPlace::World(at),
                     None => SfxPlace::Interface,
@@ -480,9 +481,9 @@ fn place(world: &mut World) {
                 rank: BabbleRank::Ranked((FULL - seat.min(FULL)) as u32),
             });
         for typing in speaking.typing().collect::<Vec<_>>() {
-            match babbling {
+            match &babbling {
                 Some(babbling) => {
-                    world.entity_mut(typing).insert(babbling);
+                    world.entity_mut(typing).insert(babbling.clone());
                 }
                 None => {
                     world.entity_mut(typing).remove::<Babbling>();
@@ -741,15 +742,6 @@ fn despawn_all(world: &mut World, entities: impl IntoIterator<Item = Entity>) {
             typing.despawn();
         }
     }
-}
-
-fn babble_of(world: &World, speaking: &Speaking) -> Option<BabbleId> {
-    let content = world.resource::<Content>();
-    speaking
-        .body
-        .and_then(|body| world.get::<Babbler>(body))
-        .map(|babbler| babbler.0)
-        .or(speaking.speaker.get(content).voice())
 }
 
 fn spot(world: &mut World, speaking: &Speaking, window: Vec2) -> Spot {

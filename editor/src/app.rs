@@ -1053,12 +1053,13 @@ impl Editor {
         let Some(project) = &mut self.project else {
             return;
         };
-        let undoable = project.history.applied();
+        let first = |project: &Project| project.history.steps().first().map(|step| step.version);
+        let before = first(project);
         let taken = project.take_outside(read);
         if taken.is_empty() {
             return;
         }
-        let forgot = project.history.applied() < undoable;
+        let forgot = before.is_some() && first(project) != before;
         self.when_settled("Loading the changed files", move |editor| {
             editor.reloaded_outside(&taken, forgot);
         });

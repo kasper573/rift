@@ -33,8 +33,7 @@ use engine::systems::item::ItemDef;
 use engine::systems::item::effects::{Gives, PaysItems, Takes};
 use engine::systems::memory::MemoryDef;
 use engine::systems::memory::Remembers;
-use engine::systems::notification::NotificationDef;
-use engine::systems::notification::Notifies;
+use engine::systems::notification::notice::Notifies;
 use engine::systems::npc::NpcModule;
 use engine::systems::quest::QuestDef;
 use engine::systems::quest::{Completes, Decides};
@@ -42,7 +41,7 @@ use engine::systems::shop::OpensShop;
 use engine::systems::shop::ShopDef;
 use serde_json::{Value, json};
 
-use crate::game::{content, game, module, parse, parse_in};
+use crate::game::{content, game, gulls, module, parse, parse_in, sails};
 use testkit::{Declared, path};
 
 const OWNERS: [RunnerKind; 8] = [
@@ -158,8 +157,9 @@ fn may_do_lists_exactly_what_a_script_reaches_deciding_a_path_and_both_arrows_of
         let procedures = compile(AREA_RUNNER, &[&module("compile_if_taken")]).expect("compiles");
 
         let reaches = &procedures[0].may_do.reaches;
-        for notification in ["gulls", "intro"] {
-            let notifies = Notifies(id::<NotificationDef>(notification));
+        for notice in [gulls(), sails()] {
+            let words = notice["text"].as_str().expect("words");
+            let notifies = Notifies(words.to_owned());
             assert!(reaches_in(reaches, notifies), "{reaches:?}");
         }
     }
@@ -335,8 +335,8 @@ fn every_capability() -> Vec<Value> {
         json!({ "type": "complete_task", "quest": "x_marks.quest.json", "task": "find_stone" }),
         json!({ "type": "decide", "quest": "plea.quest.json", "path": "Keep them" }),
         json!({ "type": "open_shop", "shop": "box.shop.json" }),
-        json!({ "type": "notify", "notification": "gulls.notification.json" }),
-        json!({ "type": "say", "text": ["Hm."] }),
+        json!({ "type": "notify", "notice": gulls() }),
+        json!({ "type": "say", "text": "Hm." }),
         json!({ "type": "wander", "priority": 1 }),
         json!({ "type": "walk_to", "to": { "type": "subject" }, "within": 1, "priority": 3 }),
         json!({ "type": "attack", "target": { "type": "subject" }, "within": 10.0, "priority": 5 }),
@@ -346,13 +346,13 @@ fn every_capability() -> Vec<Value> {
         json!({ "type": "use_skill", "skill": "strike.skill.json", "at": { "type": "subject" } }),
         json!({ "type": "ask_skill_reset" }),
         json!({ "type": "reset_skills" }),
-        json!({ "type": "vfx", "vfx": "fixtures/vfx/healed.vfx.json" }),
+        json!({ "type": "vfx", "effect": "healed.effect.json" }),
         json!({ "type": "set_attitude", "attitude": "hostile" }),
         json!({ "type": "spawn_npcs", "npc": "fighter.npc.json", "count": 1, "spread": 1.5, "near": "subject", "shown": "everyone" }),
         json!({ "type": "despawn" }),
         json!({ "type": "leave_instance" }),
         json!({ "type": "complete_goal", "task": "open_the_gate" }),
-        json!({ "type": "play_sound", "sfx": "fixtures/interface/ui_pick.sfx", "for": "subject" }),
+        json!({ "type": "play_sound", "sfx": "ui_pick.sound", "for": "subject" }),
     ]
 }
 
@@ -366,10 +366,10 @@ pub fn scripts() -> Vec<(&'static str, Value)> {
                     "on": entry(NPC_RUNNER, "hello"),
                     "hello": {
                         "type": "dialogue",
-                        "lines": [{ "by": { "type": "narrator" }, "text": ["Pay or go."] }],
+                        "lines": [{ "by": { "type": "narrator" }, "text": "Pay or go." }],
                         "choices": [
-                            { "label": ["Pay."], "to": "pay" },
-                            { "label": ["Go."], "to": "go" }
+                            { "label": "Pay.", "to": "pay" },
+                            { "label": "Go.", "to": "go" }
                         ]
                     },
                     "pay": {
@@ -452,8 +452,8 @@ pub fn scripts() -> Vec<(&'static str, Value)> {
                 "nodes": {
                     "on": entry(AREA_RUNNER, "check"),
                     "check": { "type": "if", "test": { "type": "not", "of": true }, "yes": "yes", "no": "no" },
-                    "yes": { "type": "notify", "notification": "gulls.notification.json" },
-                    "no": { "type": "notify", "notification": "intro.notification.json" },
+                    "yes": { "type": "notify", "notice": gulls() },
+                    "no": { "type": "notify", "notice": sails() },
                 },
             }),
         ),

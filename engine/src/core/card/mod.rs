@@ -1,4 +1,5 @@
-//! Card styles: the content that says how a card looks, apart from its picture and its words.
+//! How a card looks, apart from its picture and its words: what content states of it, and what that
+//! comes to on the card of whatever wears it.
 
 use bevy::prelude::Resource;
 use schemars::JsonSchema;
@@ -7,73 +8,296 @@ use strum::{IntoStaticStr, VariantArray};
 use ui::{card, sheet};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, Fixture, ImageRef, RowCheck, SchemaMark, serial,
+    Content, ContentFile, ContentId, FileShape, ImageRef, NamedContent, RowCheck, SchemaMark,
+    laid_as_group, laid_as_value, serial,
 };
 use crate::core::math::{ColorGradient, Rgb};
 use crate::core::units::{Degrees, Seconds};
 
 pub mod dress;
 
-pub type CardStyleId = ContentId<CardStyleDef>;
+pub type CardStyleId = ContentId<CardStyleRow>;
 
-/// The whole appearance of a card, apart from its picture and what it says: its colours, and
-/// fields that each pick one of a few looks, with that look's own measures. A card whose file
-/// names no style is drawn in the game's default.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// How a card is dressed, as content states it: what it leaves out is as the style it is based on
+/// has it, else as every card has it. It paints in the colours, the icon and the name of whatever
+/// wears it, unless it says its own.
+#[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CardStyleDef {
-    /// The colour behind the picture, where the card brings none of its own.
-    pub ground: ColorGradient,
-    /// The two colours the looks paint with. Needed only by a look that paints in them.
+#[schemars(transform = laid_as_group)]
+pub struct CardFinish {
+    /// The shared style it is drawn in but for what it states itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub gradient: Option<ColorGradient>,
-    /// The icon the looks draw. Needed only by a look that draws it.
+    #[schemars(transform = SchemaMark::Blank.with("a card of its own"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub based_on: Option<CardStyleId>,
+    /// The two colours the looks below paint in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("no icon"))]
+    #[schemars(transform = SchemaMark::Blank.with("those of whatever wears it"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub colours: Option<ColorGradient>,
+    /// The icon the looks below draw.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("that of whatever wears it"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub icon: Option<ImageRef>,
-    /// The word the looks write. Needed only by a look that writes it.
+    /// The word a banner, a strip or a seal writes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Words.with(true))]
-    #[schemars(transform = SchemaMark::Blank.with("no word"))]
+    #[schemars(transform = SchemaMark::Blank.with("the name of whatever wears it"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(title = "Word")]
     pub label: Option<String>,
-    #[schemars(extend("default" = CardBorder::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
+    /// The two colours behind the picture. The card of an item always has those of its kind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("those of its kind of card"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(title = "Behind the picture")]
+    pub ground: Option<ColorGradient>,
+    /// The shape of its corners.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("rounded, as every panel's"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub corners: Option<CardCorners>,
+    /// Whether the icon stands before the name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("where it has an icon that isn't its crest"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(title = "Icon beside the name")]
+    pub name_icon: Option<bool>,
+    /// The stroke round it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("a thin line of ink"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub border: Option<CardBorder>,
+    /// What rises over its top edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub crest: Option<CardCrest>,
+    /// The band the name stands on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("bare paper"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub name_band: Option<CardNameBand>,
+    /// Where its label is written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nowhere"))]
+    #[schemars(title = "Label")]
+    pub label_line: Option<CardLabelLine>,
+    /// How far the picture is set in from the frame, with a thin border of its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("from edge to edge"))]
+    #[schemars(title = "Picture set in by")]
+    pub art_margin: Option<CardPoints>,
+    /// What the card is made of, and so how it shines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("matte"))]
+    pub material: Option<CardMaterial>,
+    /// What lies under its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("plain cream"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub paper: Option<CardPaper>,
+    /// What lies between the parts of its text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("a plain line"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub dividers: Option<CardDividers>,
+    /// How far a glow in its colours spreads round it, in place of its soft shadow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("a soft shadow"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub glow: Option<CardPoints>,
+}
+
+/// A look several cards share.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CardStyleRow {
+    /// What the style is called.
+    pub name: String,
+    /// How a card in it is dressed.
+    pub card: CardFinish,
+}
+
+/// The kinds of card, each with two colours of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
+#[strum(serialize_all = "snake_case")]
+pub enum CardKind {
+    Equipment,
+    Usable,
+    Resource,
+    ActiveSkill,
+    PassiveSkill,
+    Quest,
+}
+
+/// What a card has of whatever wears it, which its finish paints with where it says nothing else.
+#[derive(Clone, Copy, Debug)]
+pub struct CardWearer<'a> {
+    /// Behind the picture.
+    pub ground: ColorGradient,
+    /// Whether the ground is the kind's whatever the finish says.
+    pub keeps_ground: bool,
+    pub colours: ColorGradient,
+    pub icon: Option<&'a ImageRef>,
+    pub label: Option<&'a str>,
+}
+
+/// How a card is drawn: every look its finish picks, in the colours, the icon and the word it
+/// paints them with.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct CardStyleDef {
+    /// The colours behind the picture.
+    pub ground: ColorGradient,
+    /// The two colours the looks paint with.
+    pub gradient: ColorGradient,
+    /// The icon the looks draw.
+    pub icon: Option<ImageRef>,
+    /// The word the looks write.
+    pub label: Option<String>,
     pub border: CardBorder,
-    #[schemars(extend("default" = CardCorners::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub corners: CardCorners,
-    #[schemars(extend("default" = CardCrest::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub crest: CardCrest,
-    #[schemars(extend("default" = CardNameBand::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub name_band: CardNameBand,
-    #[schemars(extend("default" = CardLabelLine::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
+    /// Whether the icon stands before the name.
+    pub name_icon: bool,
     pub label_line: CardLabelLine,
-    #[schemars(extend("default" = CardArt::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
-    pub art: CardArt,
-    #[schemars(extend("default" = CardMaterial::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
+    /// How far the picture is set in from the frame.
+    pub art_margin: Option<CardPoints>,
     pub material: CardMaterial,
-    #[schemars(extend("default" = CardPaper::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub paper: CardPaper,
-    #[schemars(extend("default" = CardDividers::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub dividers: CardDividers,
-    #[schemars(extend("default" = CardHalo::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
-    pub halo: CardHalo,
+    /// How far it glows, where it does.
+    pub glow: Option<CardPoints>,
+}
+
+impl<'a> CardWearer<'a> {
+    /// Something whose card has the two `colours` of its kind, and no icon or word of its own.
+    pub fn plain(colours: ColorGradient) -> CardWearer<'a> {
+        CardWearer {
+            ground: colours,
+            keeps_ground: false,
+            colours,
+            icon: None,
+            label: None,
+        }
+    }
+}
+
+impl CardFinish {
+    /// The finish with what it leaves out as the style it is based on has it.
+    fn whole(&self, content: &Content) -> CardFinish {
+        let Some(style) = self.based_on else {
+            return self.clone();
+        };
+        let under = &style.get(content).card;
+        macro_rules! laid {
+            ($($field:ident),+) => {
+                CardFinish {
+                    based_on: None,
+                    $($field: self.$field.clone().or_else(|| under.$field.clone()),)+
+                }
+            };
+        }
+        laid!(
+            colours, icon, label, ground, corners, name_icon, border, crest, name_band, label_line,
+            art_margin, material, paper, dividers, glow
+        )
+    }
+
+    /// Refuses, under `pointer`, looks beyond their measures, and with `worn` those that paint with
+    /// what neither the finish nor whatever wears it has.
+    pub fn check(&self, content: &Content, pointer: &str, worn: CardWearer, check: &mut RowCheck) {
+        let style = CardStyleDef::of(content, Some(self), worn);
+        style.check_measures(pointer, check);
+        let written = style.needs().contains(&("label_line", StyleNeed::Label))
+            || style.crest == CardCrest::Banner;
+        if let Some(label) = style.label.as_ref().filter(|_| written) {
+            check.text(format!("{pointer}/label"), label, 1, MOST_LABEL);
+        }
+        for (field, need) in style.needs() {
+            let (has, found, expected) = match need {
+                StyleNeed::Icon => (
+                    style.icon.is_some(),
+                    "no icon",
+                    "an icon, which this look draws",
+                ),
+                StyleNeed::Label => (
+                    style.label.is_some(),
+                    "no label",
+                    "a label, which this look writes",
+                ),
+            };
+            if !has {
+                check.error(
+                    format!("{pointer}/{field}"),
+                    "look without what it paints with",
+                    found,
+                    expected,
+                );
+            }
+        }
+    }
 }
 
 impl CardStyleDef {
-    /// The style a card is drawn in: the one its file names, or the game's default.
-    pub fn of(content: &Content, named: Option<CardStyleId>) -> &CardStyleDef {
-        named
-            .unwrap_or_else(|| CardStyleFixture::Default.id(content))
-            .get(content)
+    /// How the card of `worn` is drawn, finished as `finish` says, or plainly.
+    pub fn of(content: &Content, finish: Option<&CardFinish>, worn: CardWearer) -> CardStyleDef {
+        CardStyleDef::dressed(
+            finish.map_or_else(CardFinish::default, |finish| finish.whole(content)),
+            worn,
+        )
+    }
+
+    fn dressed(finish: CardFinish, worn: CardWearer) -> CardStyleDef {
+        let icon = finish.icon.or_else(|| worn.icon.cloned());
+        let crest = finish.crest.unwrap_or_default();
+        let name_icon = icon.is_some() && !matches!(crest, CardCrest::Icon { .. });
+        CardStyleDef {
+            ground: finish
+                .ground
+                .filter(|_| !worn.keeps_ground)
+                .unwrap_or(worn.ground),
+            gradient: finish.colours.unwrap_or(worn.colours),
+            label: finish.label.or_else(|| worn.label.map(str::to_owned)),
+            border: finish.border.unwrap_or_default(),
+            corners: finish.corners.unwrap_or_default(),
+            name_band: finish.name_band.unwrap_or_default(),
+            name_icon: finish.name_icon.unwrap_or(name_icon),
+            label_line: finish.label_line.unwrap_or_default(),
+            art_margin: finish.art_margin.filter(|margin| margin.0 > 0.0),
+            material: finish.material.unwrap_or_default(),
+            paper: finish.paper.unwrap_or_default(),
+            dividers: finish.dividers.unwrap_or_default(),
+            glow: finish.glow,
+            icon,
+            crest,
+        }
+    }
+}
+
+impl ContentFile for CardStyleRow {
+    const TABLE: &'static str = "card_styles";
+    const SHAPE: FileShape = FileShape::Row;
+
+    fn check(&self, check: &mut RowCheck) {
+        check.text("/name", &self.name, 1, 40);
+        if self.card.based_on.is_some() {
+            check.error(
+                "/card/based_on",
+                "style based on another",
+                "a card style is based on nothing",
+                "every look stated here",
+            );
+        }
+        self.card.check_stated("/card", check);
+    }
+}
+
+impl NamedContent for CardStyleRow {
+    fn shown_name(&self) -> &str {
+        &self.name
     }
 }
 
@@ -84,18 +308,28 @@ pub struct CardPoints(pub f32);
 /// The stroke round a card.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(transform = laid_as_value)]
 pub enum CardBorder {
     /// A thin line of ink.
     #[default]
     Ink,
     /// A stroke in the gradient along the card's edge.
-    Gradient { width: CardPoints },
+    Gradient {
+        /// How wide the stroke is.
+        width: CardPoints,
+    },
     /// A stroke in the gradient along the card's edge, and one of ink a gap inside it.
-    Double { width: CardPoints, gap: CardPoints },
+    Double {
+        /// How wide each stroke is.
+        width: CardPoints,
+        /// How far apart the two are.
+        gap: CardPoints,
+    },
     /// An image tiled along the edge and tinted by the gradient.
     Patterned {
         /// The picture tiled along the edge.
         image: ImageRef,
+        /// How wide the pattern is.
         width: CardPoints,
     },
 }
@@ -103,82 +337,81 @@ pub enum CardBorder {
 /// The shape of a card's corners.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(transform = laid_as_value)]
 pub enum CardCorners {
     /// Rounded.
-    Round { radius: CardPoints },
+    Round {
+        /// How far in from its corner it curves.
+        #[schemars(extend("default" = ui::card::CORNER))]
+        #[serde(default = "every_corner")]
+        radius: CardPoints,
+    },
     /// Cut off at an angle.
-    Cut { size: CardPoints },
+    Cut {
+        /// How far along each edge the corner is taken off.
+        size: CardPoints,
+    },
     /// Stepped inward.
-    Notched { size: CardPoints },
+    Notched {
+        /// How far along each edge the step goes.
+        size: CardPoints,
+    },
 }
 
 impl Default for CardCorners {
     fn default() -> CardCorners {
         CardCorners::Round {
-            radius: CardPoints(ui::card::CORNER),
+            radius: every_corner(),
         }
     }
+}
+
+fn every_corner() -> CardPoints {
+    CardPoints(ui::card::CORNER)
 }
 
 /// What rises over a card's top edge.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(transform = laid_as_value)]
 pub enum CardCrest {
     /// Nothing at its head.
     #[default]
     None,
-    /// A tab holding the style's icon.
-    Icon { size: CardPoints },
-    /// A banner carrying the style's label.
+    /// A tab holding the icon.
+    Icon {
+        /// How large the icon is.
+        size: CardPoints,
+    },
+    /// A banner carrying the label.
     Banner,
 }
 
-/// How the band under the picture is filled, and whether the style's icon stands before the name.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// How the band the name stands on is filled.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(transform = laid_as_value)]
 pub enum CardNameBand {
     /// Bare paper.
-    Plain {
-        /// Whether the icon stands before the name.
-        #[schemars(extend("default" = false))]
-        #[serde(default, skip_serializing_if = "serial::is_false")]
-        icon: bool,
-    },
-    /// Washed in the gradient at both ends, as strongly as `strength` of one says.
+    #[default]
+    Plain,
+    /// Washed in the two colours at both ends.
     Washed {
         /// How strongly the ends are washed, up to 1.
         strength: f32,
-        /// Whether the icon stands before the name.
-        #[schemars(extend("default" = false))]
-        #[serde(default, skip_serializing_if = "serial::is_false")]
-        icon: bool,
     },
-    /// Filled with the gradient, under a light name.
-    Filled {
-        /// Whether the icon stands before the name.
-        #[schemars(extend("default" = false))]
-        #[serde(default, skip_serializing_if = "serial::is_false")]
-        icon: bool,
-    },
+    /// Filled with the two colours, under a light name.
+    Filled,
     /// A ribbon that reaches past the card's edge on both sides.
     Ribbon {
+        /// How far past the edge it reaches.
         overhang: CardPoints,
-        /// Whether the icon stands before the name.
-        #[schemars(extend("default" = false))]
-        #[serde(default, skip_serializing_if = "serial::is_false")]
-        icon: bool,
     },
 }
 
-impl Default for CardNameBand {
-    fn default() -> CardNameBand {
-        CardNameBand::Plain { icon: false }
-    }
-}
-
-/// Where a card writes the style's label.
+/// Where a card writes its label.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum CardLabelLine {
     /// The label isn't written.
     #[default]
@@ -189,21 +422,11 @@ pub enum CardLabelLine {
     Seal,
 }
 
-/// How the picture is framed within its part of the card, which is as large on every card.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CardArt {
-    /// From edge to edge.
-    #[default]
-    Flush,
-    /// Set in from the frame by a margin, with a thin border of its own.
-    Inset { margin: CardPoints },
-}
-
 /// What a card is made of, and so what it does with the lamp's light. Each measure is a share
 /// of one.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(transform = laid_as_value)]
 pub enum CardMaterial {
     /// Takes no shine, and only shades a little as it turns.
     #[default]
@@ -223,8 +446,8 @@ pub enum CardMaterial {
         /// How like a mirror it is, up to 1.
         polish: f32,
     },
-    /// Splits the lamp's light into colours over `strength` of the print. The image shapes how
-    /// the colours break up.
+    /// Splits the lamp's light into colours over a part of the print, or all of it. The image
+    /// shapes how the colours break up.
     Foil {
         /// The picture that shapes how the colours break up.
         pattern: ImageRef,
@@ -244,16 +467,17 @@ pub enum CardMaterial {
 /// What lies under a card's text.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(transform = laid_as_value)]
 pub enum CardPaper {
     /// Plain cream.
     #[default]
     Cream,
-    /// Cream tinted with the gradient, as strongly as `strength` of one says.
+    /// Cream tinted with the two colours.
     Tinted {
         /// How strongly it shows, up to 1.
         strength: f32,
     },
-    /// Cream with the style's icon on it, large and as faint as `strength` of one says.
+    /// Cream with the icon on it, large and faint.
     Watermarked {
         /// How strongly it shows, up to 1.
         strength: f32,
@@ -262,59 +486,15 @@ pub enum CardPaper {
 
 /// The rule between the sections of a card's text.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case")]
 pub enum CardDividers {
     /// A plain line.
     #[default]
     Line,
     /// A line in the gradient that fades at both ends.
     Gradient,
-    /// A line broken by the style's icon.
+    /// A line broken by the icon.
     Ornament,
-}
-
-/// What surrounds a card as it lies on the screen.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum CardHalo {
-    /// A soft shadow.
-    #[default]
-    Shadow,
-    /// A glow in the gradient that spreads so far.
-    Glow { spread: CardPoints },
-}
-
-impl ContentFile for CardStyleDef {
-    const TABLE: &'static str = "card_style";
-
-    fn check(&self, check: &mut RowCheck) {
-        if let Some(label) = &self.label {
-            check.text("/label", label, 1, MOST_LABEL);
-        }
-        self.check_measures(check);
-        for (pointer, need) in self.needs() {
-            let (has, found, expected) = match need {
-                StyleNeed::Gradient => (
-                    self.gradient.is_some(),
-                    "no gradient",
-                    "a gradient, which this look paints in",
-                ),
-                StyleNeed::Icon => (
-                    self.icon.is_some(),
-                    "no icon",
-                    "an icon, which this look draws",
-                ),
-                StyleNeed::Label => (
-                    self.label.is_some(),
-                    "no label",
-                    "a label, which this look writes",
-                ),
-            };
-            if !has {
-                check.error(pointer, "look without what it paints with", found, expected);
-            }
-        }
-    }
 }
 
 /// How every card answers the pointer, and the lamp that lights it.
@@ -416,18 +596,6 @@ impl CardHandling {
     }
 }
 
-/// The style of every card whose file names none: `fixtures/default.card_style.json`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, IntoStaticStr, VariantArray)]
-#[strum(serialize_all = "snake_case")]
-pub enum CardStyleFixture {
-    Default,
-}
-
-impl Fixture for CardStyleFixture {
-    type Row = CardStyleDef;
-    const FOLDER: Option<&'static str> = None;
-}
-
 const MOST_LABEL: usize = 24;
 const CREST_ICON: (f32, f32) = (8.0, 48.0);
 const MOST_OVERHANG: f32 = 24.0;
@@ -449,124 +617,104 @@ impl CardHandling {
 const MOST_TILT: f32 = 12.0;
 const FARTHEST_EYE: f32 = 10.0;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum StyleNeed {
-    Gradient,
     Icon,
     Label,
 }
 
+impl CardFinish {
+    /// Refuses, under `pointer`, what the finish states beyond what a card has room for, whoever
+    /// wears it.
+    fn check_stated(&self, pointer: &str, check: &mut RowCheck) {
+        let worn = CardWearer::plain(ColorGradient::BLANK);
+        CardStyleDef::dressed(self.clone(), worn).check_measures(pointer, check);
+        if let Some(label) = &self.label {
+            check.text(format!("{pointer}/label"), label, 1, MOST_LABEL);
+        }
+    }
+}
+
 impl CardStyleDef {
-    fn check_measures(&self, check: &mut RowCheck) {
+    fn check_measures(&self, pointer: &str, check: &mut RowCheck) {
+        let at = |field: &str| format!("{pointer}/{field}");
         let room = ui::card::BORDER_ROOM;
         match &self.border {
             CardBorder::Ink => {}
             CardBorder::Gradient { width } | CardBorder::Patterned { width, .. } => {
-                check.above_up_to("/border/width", width.0, 0.0, room, "points");
+                check.above_up_to(at("border/width"), width.0, 0.0, room, "points");
             }
             CardBorder::Double { width, gap } => {
-                check.above_up_to("/border/width", width.0, 0.0, room / 2.0, "points");
+                check.above_up_to(at("border/width"), width.0, 0.0, room / 2.0, "points");
                 let left = (room - 2.0 * width.0).max(0.0);
-                check.range("/border/gap", gap.0, 0.0, left, "points");
+                check.range(at("border/gap"), gap.0, 0.0, left, "points");
             }
         }
         match self.corners {
             CardCorners::Round { radius } => {
-                check.range(
-                    "/corners/radius",
-                    radius.0,
-                    0.0,
-                    ui::card::ROUND_ROOM,
-                    "points",
-                );
+                let room = ui::card::ROUND_ROOM;
+                check.range(at("corners/radius"), radius.0, 0.0, room, "points");
             }
             CardCorners::Cut { size } | CardCorners::Notched { size } => {
-                check.above_up_to(
-                    "/corners/size",
-                    size.0,
-                    0.0,
-                    ui::card::CORNER_ROOM,
-                    "points",
-                );
+                let room = ui::card::CORNER_ROOM;
+                check.above_up_to(at("corners/size"), size.0, 0.0, room, "points");
             }
         }
         if let CardCrest::Icon { size } = self.crest {
-            check.range("/crest/size", size.0, CREST_ICON.0, CREST_ICON.1, "points");
+            let (least, most) = CREST_ICON;
+            check.range(at("crest/size"), size.0, least, most, "points");
         }
-        match self.name_band {
-            CardNameBand::Washed { strength, .. } => share(check, "/name_band/strength", strength),
-            CardNameBand::Ribbon { overhang, .. } => {
-                check.above_up_to(
-                    "/name_band/overhang",
-                    overhang.0,
-                    0.0,
-                    MOST_OVERHANG,
-                    "points",
-                );
-            }
-            CardNameBand::Plain { .. } | CardNameBand::Filled { .. } => {}
-        }
-        if let CardArt::Inset { margin } = self.art {
-            check.above_up_to("/art/margin", margin.0, 0.0, MOST_ART_MARGIN, "points");
-        }
+        let mut share = |field: &str, strength: f32| {
+            check.above_up_to(at(field), strength, 0.0, 1.0, "a share of one,");
+        };
         match &self.material {
             CardMaterial::Matte => {}
             CardMaterial::Satin { gloss }
             | CardMaterial::Lacquer { gloss }
-            | CardMaterial::Embossed { gloss, .. } => share(check, "/material/gloss", *gloss),
-            CardMaterial::Metal { polish } => share(check, "/material/polish", *polish),
-            CardMaterial::Foil { strength, .. } => share(check, "/material/strength", *strength),
+            | CardMaterial::Embossed { gloss, .. } => share("material/gloss", *gloss),
+            CardMaterial::Metal { polish } => share("material/polish", *polish),
+            CardMaterial::Foil { strength, .. } => share("material/strength", *strength),
         }
         if let CardPaper::Tinted { strength } | CardPaper::Watermarked { strength } = self.paper {
-            share(check, "/paper/strength", strength);
+            share("paper/strength", strength);
         }
-        if let CardHalo::Glow { spread } = self.halo {
-            check.above_up_to("/halo/spread", spread.0, 0.0, MOST_GLOW, "points");
+        match self.name_band {
+            CardNameBand::Washed { strength } => share("name_band/strength", strength),
+            CardNameBand::Ribbon { overhang } => {
+                let most = MOST_OVERHANG;
+                check.above_up_to(at("name_band/overhang"), overhang.0, 0.0, most, "points");
+            }
+            CardNameBand::Plain | CardNameBand::Filled => {}
+        }
+        if let Some(margin) = self.art_margin {
+            let most = MOST_ART_MARGIN;
+            check.above_up_to(at("art_margin"), margin.0, 0.0, most, "points");
+        }
+        if let Some(glow) = self.glow {
+            check.above_up_to(at("glow"), glow.0, 0.0, MOST_GLOW, "points");
         }
     }
 
-    /// What each look the style picks paints with, by where the look is written.
+    /// What each look it is drawn in needs beside colours, by the field that picks it.
     fn needs(&self) -> Vec<(&'static str, StyleNeed)> {
         let mut needs = Vec::new();
-        if self.border != CardBorder::Ink {
-            needs.push(("/border", StyleNeed::Gradient));
-        }
         match self.crest {
             CardCrest::None => {}
-            CardCrest::Icon { .. } => needs.push(("/crest", StyleNeed::Icon)),
-            CardCrest::Banner => needs.push(("/crest", StyleNeed::Label)),
+            CardCrest::Icon { .. } => needs.push(("crest", StyleNeed::Icon)),
+            CardCrest::Banner => needs.push(("crest", StyleNeed::Label)),
         }
-        let with_icon = match self.name_band {
-            CardNameBand::Plain { icon } => icon,
-            CardNameBand::Washed { icon, .. }
-            | CardNameBand::Filled { icon }
-            | CardNameBand::Ribbon { icon, .. } => {
-                needs.push(("/name_band", StyleNeed::Gradient));
-                icon
-            }
-        };
-        if with_icon {
-            needs.push(("/name_band/icon", StyleNeed::Icon));
+        if self.name_icon {
+            needs.push(("name_icon", StyleNeed::Icon));
         }
         if self.label_line != CardLabelLine::None {
-            needs.push(("/label_line", StyleNeed::Label));
+            needs.push(("label_line", StyleNeed::Label));
         }
-        match self.paper {
-            CardPaper::Cream => {}
-            CardPaper::Tinted { .. } => needs.push(("/paper", StyleNeed::Gradient)),
-            CardPaper::Watermarked { .. } => needs.push(("/paper", StyleNeed::Icon)),
+        if let CardPaper::Watermarked { .. } = self.paper {
+            needs.push(("paper", StyleNeed::Icon));
         }
-        match self.dividers {
-            CardDividers::Line => {}
-            CardDividers::Gradient => needs.push(("/dividers", StyleNeed::Gradient)),
-            CardDividers::Ornament => needs.push(("/dividers", StyleNeed::Icon)),
-        }
-        if self.halo != CardHalo::Shadow {
-            needs.push(("/halo", StyleNeed::Gradient));
+        if self.dividers == CardDividers::Ornament {
+            needs.push(("dividers", StyleNeed::Icon));
         }
         needs
     }
-}
-
-fn share(check: &mut RowCheck, pointer: &'static str, strength: f32) {
-    check.above_up_to(pointer, strength, 0.0, 1.0, "a share of one,");
 }

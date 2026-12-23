@@ -1,5 +1,6 @@
 pub mod board;
 pub mod compile;
+mod default;
 pub mod field;
 pub mod layer;
 pub mod play;
@@ -11,31 +12,31 @@ pub mod standing;
 pub mod uniform;
 
 pub use layer::{
-    CoatLayer, ColorFill, GroundLayer, LayerMotion, LayerPlace, LayerRun, LightLayer, MeshFit,
-    MeshLayer, MeshShape, ModelLayer, ParticleEmit, ParticleLayer, ParticleLook, ParticleSource,
-    ParticleVelocity, ShakeLayer, SurfaceLayer, Travel, VfxAnchor, VfxBlend, VfxColor, VfxEase,
-    VfxLayer, VfxTrack,
+    ColorFill, LayerMotion, LayerPlace, LayerRun, LayerScale, LayerSpan, LightLayer, ModelLayer,
+    ParticleEmit, ParticleLayer, ParticleLook, ParticleSource, ParticleVelocity, ShaderFit,
+    ShaderLayer, ShaderShape, ShakeLayer, SurfaceLayer, Travel, VfxAnchor, VfxBlend, VfxColor,
+    VfxEase, VfxLayer, VfxTrack,
 };
 pub use play::LayerTime;
 pub use shader::{
     BodyShape, CompiledVfxShader, CompiledVfxShaders, ParamKind, ShaderError, ShaderParam,
-    ShaderUse, SiteKind, VfxShaderDef, VfxShaderId, prelude_names, shader_file,
+    ShaderUse, SiteKind, VfxShaderDef, VfxShaderId, names_read, prelude_names,
 };
 pub use stage::{ShaderPass, Stage, StageKind, StageSpec, Stages};
 
 use std::collections::BTreeMap;
 
 use crate::core::content::SchemaMark;
-use crate::core::content::fixture::FixtureLock;
 use crate::core::math::PosSchema;
 use bevy_ecs::entity::MapEntities;
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentRegistry, Fixture, LoadStep, Loading, NamedContent,
-    RowCheck, serial,
+    Content, ContentFile, ContentId, ContentProblem, ContentRegistry, InOrder, Laid, LoadStep,
+    Loading, RowCheck, serial,
 };
 use crate::core::geometry::PlacedShape;
 use crate::core::math::{Pos, Rgba};
@@ -61,57 +62,49 @@ const NARROWEST_AURA: f64 = 0.1;
 pub fn content(registry: &mut ContentRegistry) {
     registry
         .file::<VfxDef>()
-        .named::<VfxDef>()
         .bundle::<VfxShaderDef>()
-        .named::<VfxShaderDef>()
         .hook(LoadStep::Files, shader::compile_all)
         .hook(LoadStep::Across, check_all);
 }
 
-/// A visual effect: a stack of layers played together on one site. The row declares the
-/// parameters whoever plays it may fill, each with the value it holds otherwise: what makes one
-/// row a fire, a frost or a venom.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+/// A visual effect: a stack of layers played together on one site, and what whoever plays it may
+/// set.
+#[derive(JsonSchema, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxDef {
-    /// What the effect is called.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub name: String,
-    /// What whoever plays the effect may change, such as a colour.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub params: Vec<VfxParam>,
+    /// How long the effect is. Played over and over, it starts again this often; what was flung
+    /// lives on past it.
+    #[schemars(extend("minimum" = SHORTEST_RUN))]
+    pub lasts: Seconds,
+    /// What whoever plays the effect may set, each with the value it has otherwise.
+    #[serde(default, skip_serializing_if = "InOrder::is_empty")]
+    #[schemars(transform = crate::core::content::laid_as_group)]
+    pub params: InOrder<ParamValue>,
     /// The parts the effect is made of, all played together.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub layers: Vec<VfxLayer>,
-    /// The point of the thing the vfx plays on, by the name its model gives one of its nodes,
-    /// where layers anchored at the socket stand: the head of a torch in a hand, the wick of a
-    /// candle. What the thing holds counts as part of it.
+    /// The joint it sits on: the point of whatever model it plays on, by the name the model gives
+    /// it, where layers that stand on a socket stand.
+    // The head of a torch in a hand, the wick of a candle. What the thing holds counts as part of
+    // it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("the thing's middle"))]
+    #[schemars(transform = SchemaMark::Blank.with("no layer sits on a joint"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub socket: Option<String>,
-    /// Played, with the same parameters, on each actor this vfx's area reaches when it plays on
-    /// an area: the targets a cast struck in it, else everyone standing in it. It plays on each
-    /// headed the area's way, so a blow lands from where it came: what a blast does to whoever
-    /// it catches.
+    /// Played on everyone inside the area this one plays on, with the same settings.
+    // Those a cast struck in the area, else everyone standing in it. It plays on each headed the
+    // area's way, so a blow lands from where it came: what a blast does to whoever it catches.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("nothing more"))]
+    #[schemars(transform = SchemaMark::Blank.with("nothing more plays"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub on_actors_inside: Option<VfxId>,
 }
 
-/// A parameter a vfx row leaves to whoever plays it, and the value it holds when they don't.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VfxParam {
-    /// What the setting is called.
-    pub name: String,
-    /// The value used when whoever plays the effect gives none.
-    pub default: ParamValue,
-}
-
-/// Which of a thing's surfaces a vfx plays on: chosen by whoever plays it, so one row plays on a
+/// Which of a thing's surfaces an effect plays on: chosen by whoever plays it, so one plays on a
 /// blade, a hand, a whole body or a prop alike.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum VfxPart {
     /// Everything the thing is drawn with, what it holds included.
     #[default]
@@ -121,51 +114,80 @@ pub enum VfxPart {
     /// Its own body, not what it holds.
     Body,
     /// The part of its body round one point, such as a hand or the head.
-    Node {
-        /// The named point of the model it plays around.
-        node: String,
-        /// How far around that point the body is covered.
-        radius: Meters,
-    },
+    #[schemars(title = "Round one point")]
+    Node(PartNode),
 }
 
-/// A vfx as a carrier plays it: on which part of the thing it carries, and with which of the
-/// row's parameters filled.
+/// A point of a body, and how far round it is covered.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PartNode {
+    /// The joint or the named point of the model it plays around.
+    pub name: String,
+    /// How far around that point the body is covered.
+    pub radius: Meters,
+}
+
+/// An effect as something plays it: on which part of the thing it plays on, and with what set.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 #[serde(deny_unknown_fields)]
 pub struct VfxPlay {
-    /// The effect to play.
-    pub vfx: VfxId,
+    /// The effect that plays.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub effect: VfxId,
+    /// The part of the thing it covers.
     #[schemars(extend("default" = VfxPart::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub part: VfxPart,
-    /// Values for the effect's parameters.
+    /// What is set of what the effect lets whoever plays it set.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = SchemaMark::ParamsOf.with("vfx"))]
-    pub fill: BTreeMap<String, ParamValue>,
+    #[schemars(transform = SchemaMark::ParamsOf.with("effect"))]
+    pub params: BTreeMap<String, ParamValue>,
 }
 
-/// What a layer hands one of its shader's parameters: one of the row's declared parameters,
-/// filled by whoever plays the vfx; a colour made brighter or seen through; or a value of its own.
+/// What a layer hands one of its shader's params: one of the effect's own by its name, filled by
+/// whoever plays it; a colour, made brighter or seen through; or a number or a flag of its own.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 #[schemars(transform = SchemaMark::ParamFill.with(true))]
 pub enum ParamFill {
-    Param {
-        /// The name of the effect's own setting it takes its value from.
-        param: String,
-    },
+    #[schemars(title = "A yes or no")]
+    Flag(bool),
+    #[schemars(title = "A number")]
+    Number(f32),
+    #[schemars(title = "Set by whoever plays it")]
+    Param(String),
+    #[schemars(title = "A colour")]
     Color(VfxColor),
-    Value(ParamValue),
 }
 
+impl ParamFill {
+    /// What kind of param it fills, where it isn't one of the effect's own.
+    pub fn kind(&self) -> Option<ParamKind> {
+        match self {
+            ParamFill::Flag(_) => Some(ParamKind::Bool),
+            ParamFill::Number(_) => Some(ParamKind::Number),
+            ParamFill::Color(_) => Some(ParamKind::Color),
+            ParamFill::Param(_) => None,
+        }
+    }
+}
+
+/// A value of a param: its form says what kind of param it is.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ParamValue {
+    #[schemars(title = "A yes or no")]
     Bool(bool),
+    #[schemars(title = "A number")]
     Number(f32),
-    Color(Rgba),
+    #[schemars(title = "A colour")]
+    Color(
+        #[serde(with = "serial::color")]
+        #[schemars(schema_with = "serial::color::schema")]
+        Rgba,
+    ),
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -179,7 +201,6 @@ pub struct VfxInstance {
     #[entities]
     pub site: VfxSite,
     /// The part of the thing the site is that the vfx plays on.
-    #[serde(with = "wire_part")]
     pub part: VfxPart,
     pub params: VfxParams,
     /// Whoever dealt it: where a layer anchored at the hand leaves from.
@@ -253,19 +274,19 @@ impl VfxParams {
 }
 
 impl VfxPlay {
-    /// `vfx` played on the whole of what carries it, with nothing filled.
-    pub fn of(vfx: VfxId) -> VfxPlay {
+    /// `effect` played on the whole of what it plays on, with nothing set.
+    pub fn of(effect: VfxId) -> VfxPlay {
         VfxPlay {
-            vfx,
+            effect,
             part: VfxPart::Whole,
-            fill: BTreeMap::new(),
+            params: BTreeMap::new(),
         }
     }
 
-    /// The parameters it fills, as an instance carries them.
-    pub fn params(&self) -> VfxParams {
+    /// What it sets, as an instance carries it.
+    pub fn set(&self) -> VfxParams {
         VfxParams(
-            self.fill
+            self.params
                 .iter()
                 .map(|(name, value)| (name.clone(), *value))
                 .collect(),
@@ -274,33 +295,36 @@ impl VfxPlay {
 }
 
 impl VfxDef {
-    /// How long the whole stack plays: until its last layer ends and the last particle any
-    /// layer flung has died.
-    pub fn lasts(&self) -> Seconds {
-        Seconds(
-            self.layers
-                .iter()
-                .map(|layer| (layer.run().ends() + layer.lingers()).0)
-                .fold(0.0, f32::max),
-        )
+    /// When `layer`, one of its own, runs.
+    pub fn run(&self, layer: &VfxLayer) -> LayerRun {
+        let LayerSpan { delay, lasts } = layer.time();
+        LayerRun {
+            delay,
+            duration: lasts.unwrap_or(self.lasts - delay),
+        }
     }
 
-    /// How long one run of the stack is, when its last layer ends: a vfx played over and over
-    /// starts again this often, the particles of one run still flying as the next begins.
-    pub fn cycle(&self) -> Seconds {
+    /// When all of it is over: its last layer ended and the last particle any layer flung died.
+    pub fn ends(&self) -> Seconds {
         Seconds(
             self.layers
                 .iter()
-                .map(|layer| layer.run().ends().0)
-                .fold(0.0, f32::max),
+                .map(|layer| (self.run(layer).ends() + layer.lingers()).0)
+                .fold(self.lasts.0, f32::max),
         )
     }
 
     /// Whether a layer of it coats the surfaces of the thing it plays on.
     pub fn coats(&self) -> bool {
-        self.layers
-            .iter()
-            .any(|layer| matches!(layer, VfxLayer::Coat(_)))
+        self.layers.iter().any(|layer| {
+            matches!(
+                layer,
+                VfxLayer::Shader(ShaderLayer {
+                    on: ShaderShape::Body { .. },
+                    ..
+                })
+            )
+        })
     }
 
     /// When the vfx lands: when the last of its layers that travel its path arrives, or, with none
@@ -310,58 +334,42 @@ impl VfxDef {
             .layers
             .iter()
             .filter(|layer| layer.place().is_some_and(|place| place.travel.is_some()))
-            .map(|layer| layer.run().ends().0)
+            .map(|layer| self.run(layer).ends().0)
             .reduce(f32::max);
-        travelling.map_or(self.lasts(), Seconds)
+        travelling.map_or(self.ends(), Seconds)
     }
 
     pub fn declares(&self, name: &str) -> Option<ParamKind> {
-        self.params
-            .iter()
-            .find(|param| param.name == name)
-            .map(|param| param.default.kind())
+        self.params.get(name).map(|default| default.kind())
     }
 
-    /// The value of the row's parameter `name` as `given` fills it, else its default.
+    pub fn param_names(&self) -> Vec<&str> {
+        self.params.names().collect()
+    }
+
+    /// The value of the effect's param `name` as `given` sets it, else its own.
     pub fn param(&self, name: &str, given: &VfxParams) -> Option<ParamValue> {
-        let declared = self.params.iter().find(|param| param.name == name)?;
+        let default = *self.params.get(name)?;
         Some(
             given
                 .get(name)
-                .filter(|value| value.kind() == declared.default.kind())
-                .unwrap_or(declared.default),
+                .filter(|value| value.kind() == default.kind())
+                .unwrap_or(default),
         )
     }
 }
 
-impl NamedContent for VfxDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
 impl ContentFile for VfxDef {
-    const TABLE: &'static str = "vfx";
+    const TABLE: &'static str = "effect";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {
-        check.text("/name", &self.name, 1, 40);
-        check.count("/layers", self.layers.len(), 1, MAX_LAYERS, "layers");
+        check.at_least("/lasts", f64::from(self.lasts.0), SHORTEST_RUN, "seconds");
+        check.count("/layers", self.layers.len(), 0, MAX_LAYERS, "layers");
         check.count("/params", self.params.len(), 0, MAX_PARAMS, "parameters");
-        for (index, param) in self.params.iter().enumerate() {
-            shader::check_param_name(check, &format!("/params/{index}/name"), &param.name);
-            if self.params[..index]
-                .iter()
-                .any(|other| other.name == param.name)
-            {
-                check.error(
-                    format!("/params/{index}/name"),
-                    "parameter listed twice",
-                    &param.name,
-                    "each parameter once",
-                );
-            }
+        for name in self.params.names() {
+            shader::check_param_name(check, &format!("/params/{name}"), name);
         }
         if let Some(socket) = &self.socket {
             check.text("/socket", socket, 1, 40);
@@ -370,25 +378,17 @@ impl ContentFile for VfxDef {
             layer.check(self, &format!("/layers/{index}"), check);
         }
     }
-}
 
-impl VfxDef {
-    /// What the engine reads of the file of a fixture vfx it fills `params` of: content tunes the
-    /// rest, but never takes these away.
-    pub fn fixture_locks(params: &[VfxParam]) -> Vec<FixtureLock> {
-        params
-            .iter()
-            .map(|param| {
-                FixtureLock::entry(
-                    crate::field!(VfxDef, params),
-                    param,
-                    &[
-                        crate::field!(VfxParam, name),
-                        crate::field!(VfxParam, default),
-                    ],
-                )
-            })
-            .collect()
+    fn lay_lines(default: &Map<String, Value>, laid: &mut Laid) {
+        default::lay(default, laid);
+    }
+
+    fn unlay_lines(
+        default: &Map<String, Value>,
+        stated: &Map<String, Value>,
+        own: &mut Map<String, Value>,
+    ) {
+        default::unlay(default, stated, own);
     }
 }
 
@@ -414,6 +414,18 @@ impl VfxDef {
     }
 }
 
+/// Refuses, at `pointer` of whatever plays it, an effect with a layer that `site` cannot carry.
+pub fn check_site_layers(def: &VfxDef, site: SiteKind, pointer: &str, check: &mut RowCheck) {
+    if let Some(layer) = def.layers.iter().find(|layer| !layer.plays_on(site)) {
+        check.error(
+            pointer,
+            "layer off its site",
+            format!("its {} layer can't play on {}", layer.label(), site.label()),
+            format!("an effect made of layers {} carries", site.label()),
+        );
+    }
+}
+
 /// Refuses, on the vfx row, a layer that a site of `sites` the vfx is played on, `by` whom,
 /// cannot carry.
 pub fn check_played(loading: &mut Loading, vfx: VfxId, sites: &[SiteKind], by: &str) {
@@ -423,43 +435,32 @@ pub fn check_played(loading: &mut Loading, vfx: VfxId, sites: &[SiteKind], by: &
     loading.row_errors(vfx, check);
 }
 
-/// Refuses, on the vfx row of each fixture of `F` that the game provides, a layer that a site the
-/// engine plays it on, as `sites` says for each, cannot carry.
-pub fn check_fixtures_played<F: Fixture<Row = VfxDef>>(
-    loading: &mut Loading,
-    sites: fn(F) -> &'static [SiteKind],
-) {
-    let content = loading.content();
-    for fixture in F::VARIANTS {
-        if let Some(vfx) = content.by_path::<VfxDef>(&fixture.path())
-            && content.table::<VfxDef>().get(vfx).is_some()
-        {
-            let by = format!("the engine, as the {} fixture", fixture.name());
-            check_played(loading, vfx, sites(*fixture), &by);
-        }
-    }
-}
-
-/// Refuses, at `pointer` of a carrier's row, a play whose fills the vfx doesn't declare or fills
-/// with a value of another kind.
+/// Refuses, at `pointer` of whatever plays it, a play that sets what the effect has no param for,
+/// or sets one in another form.
 pub fn check_play(content: &Content, play: &VfxPlay, pointer: &str, check: &mut RowCheck) {
-    let def = play.vfx.get(content);
-    for (name, value) in &play.fill {
+    let def = play.effect.get(content);
+    for (name, value) in &play.params {
+        let at = format!("{pointer}/params/{name}");
         match def.declares(name) {
-            None => check.error(
-                format!("{pointer}/fill/{name}"),
-                "undeclared parameter",
-                name,
-                "a name the vfx row declares under params",
-            ),
+            None => check.error(at, "undeclared parameter", name, taken(def)),
             Some(kind) if kind != value.kind() => check.error(
-                format!("{pointer}/fill/{name}"),
+                at,
                 "wrong parameter kind",
                 value.kind().label(),
                 format!("a {}", kind.label()),
             ),
             Some(_) => {}
         }
+    }
+}
+
+/// What may be set of `def`, as whoever sets another is told.
+pub fn taken(def: &VfxDef) -> String {
+    let names = def.param_names();
+    if names.is_empty() {
+        "nothing: this effect takes no params".to_owned()
+    } else {
+        format!("a param this effect takes: {}", names.join(", "))
     }
 }
 
@@ -473,6 +474,17 @@ fn check_all(loading: &mut Loading) {
                 .get(&content)
                 .check_sites(&[SiteKind::Actor], &by, &mut check);
             loading.row_errors(inside, check);
+        }
+        if def.layers.is_empty() {
+            loading.row_warning(
+                id,
+                "",
+                ContentProblem::new(
+                    "nothing drawn",
+                    "has no layers, so it draws nothing",
+                    "a layer",
+                ),
+            );
         }
         let mut check = RowCheck::default();
         for (index, layer) in def.layers.iter().enumerate() {
@@ -490,49 +502,16 @@ fn check_all(loading: &mut Loading) {
                 );
             }
             for (name, fill) in params {
-                let Some(declared) = shader.param(name) else {
-                    check.error(
-                        at(&format!("params/{name}")),
-                        "unknown shader parameter",
-                        name,
-                        format!(
-                            "one of {}",
-                            shader
-                                .params
-                                .iter()
-                                .map(|param| param.name.as_str())
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        ),
-                    );
-                    continue;
-                };
+                let at = at(&format!("params/{name}"));
                 let given = match fill {
-                    ParamFill::Param { param } => def.declares(param),
-                    ParamFill::Color(_) => Some(ParamKind::Color),
-                    ParamFill::Value(value) => Some(value.kind()),
+                    ParamFill::Param(param) => def.declares(param),
+                    fill => fill.kind(),
                 };
-                if let Some(given) = given
-                    && given != declared.kind
-                {
-                    check.error(
-                        at(&format!("params/{name}")),
-                        "wrong parameter kind",
-                        given.label(),
-                        format!("a {}", declared.kind.label()),
-                    );
-                }
-                if let (ParamFill::Value(ParamValue::Number(number)), Some((min, max))) =
-                    (fill, declared.range())
-                    && (*number < min || *number > max)
-                {
-                    check.error(
-                        at(&format!("params/{name}")),
-                        "parameter out of range",
-                        number,
-                        format!("{min}..{max}"),
-                    );
-                }
+                let number = match fill {
+                    ParamFill::Number(number) => Some(*number),
+                    _ => None,
+                };
+                shader.check_filled(&mut check, &at, name, (given, number));
             }
         }
         loading.row_errors(id, check);
@@ -584,41 +563,5 @@ impl From<WireParams> for VfxParams {
                 })
                 .collect(),
         )
-    }
-}
-
-/// The part an instance plays on crosses the wire as an externally tagged twin of `VfxPart`,
-/// which postcard can read where it cannot read the internally tagged content form.
-mod wire_part {
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    use super::VfxPart;
-    use crate::core::units::Meters;
-
-    #[derive(Serialize, Deserialize)]
-    enum WirePart {
-        Whole,
-        Held,
-        Body,
-        Node(String, Meters),
-    }
-
-    pub fn serialize<S: Serializer>(part: &VfxPart, serializer: S) -> Result<S::Ok, S::Error> {
-        let wire = match part {
-            VfxPart::Whole => WirePart::Whole,
-            VfxPart::Held => WirePart::Held,
-            VfxPart::Body => WirePart::Body,
-            VfxPart::Node { node, radius } => WirePart::Node(node.clone(), *radius),
-        };
-        wire.serialize(serializer)
-    }
-
-    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<VfxPart, D::Error> {
-        Ok(match WirePart::deserialize(deserializer)? {
-            WirePart::Whole => VfxPart::Whole,
-            WirePart::Held => VfxPart::Held,
-            WirePart::Body => VfxPart::Body,
-            WirePart::Node(node, radius) => VfxPart::Node { node, radius },
-        })
     }
 }

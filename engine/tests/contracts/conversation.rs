@@ -1,7 +1,6 @@
 use bevy::prelude::{App, MinimalPlugins};
 use bevy_ecs::prelude::*;
 use engine::core::content::Content;
-use engine::core::content::Fixture;
 use engine::core::math::{Offset, Pos};
 use engine::core::script::DialogueCamera;
 use engine::core::script::EventKind;
@@ -18,6 +17,7 @@ use engine::systems::held_ground;
 use engine::systems::identity::Names;
 use engine::systems::interact::Interacted;
 use engine::systems::interact::{self, InteractRequest};
+use engine::systems::interface::InterfaceIcon;
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, MoveRequest, MoveSeq, Position, moving, position};
 use engine::systems::player::commands_locked;
@@ -418,7 +418,7 @@ fn an_npc_shows_news_only_to_those_who_have_not_heard_him_out() {
             .of(crier)
             .to_vec()
     };
-    let news = AttentionMark::News.id(sim.world.resource());
+    let news = AttentionMark::News.id();
     assert!(!marks(&sim, regular).contains(&news));
     assert!(marks(&sim, stranger).contains(&news));
 
@@ -431,6 +431,48 @@ fn an_npc_shows_news_only_to_those_who_have_not_heard_him_out() {
             .contains(&news),
         "a tale behind a random pick is news until it is heard"
     );
+}
+
+#[test]
+fn marks_over_one_head_come_the_engines_first_then_the_games_by_picture_each_once() {
+    let shop = |mark: &str| json!({ "name": "Wares", "mark": testkit::mark(mark), "buys_back": 0, "sells": [] });
+    let opening = |shop: &str| json!({ "type": "open_shop", "shop": testkit::path("shop", shop) });
+    let mut sim = inn_where(|game| {
+        game.mark("anvil")
+            .mark("bed")
+            .mark("sack")
+            .row("shop", "wares", shop("sack"))
+            .row("shop", "leftovers", shop("sack"))
+            .row("shop", "smithy", shop("anvil"))
+            .edit_settings(|settings| {
+                settings["interface"]["own_marks"] = json!({ "innkeeper": testkit::mark("bed") });
+            })
+            .edit("script", "keeper_talk", |script| {
+                let nodes = &mut script["nodes"];
+                nodes["interacted"]["news"] = json!(true);
+                nodes["interacted"]["marks"] = json!(["innkeeper"]);
+                nodes["wares"] = opening("wares");
+                nodes["leftovers"] = opening("leftovers");
+                nodes["smithy"] = opening("smithy");
+                let choices = nodes["hello"]["choices"].as_array_mut();
+                choices.expect("the keeper's choices").extend([
+                    json!({ "label": "Wares.", "to": "wares" }),
+                    json!({ "label": "Leftovers.", "to": "leftovers" }),
+                    json!({ "label": "Smithy.", "to": "smithy" }),
+                ]);
+            })
+    });
+    let player = sim.join(1);
+    let keeper = sim.npc("keeper");
+
+    sim.run(0.5);
+
+    let content = sim.world.resource::<Content>();
+    let marks: Vec<&str> = attention::plate_marks(&sim.world, Some(player), keeper)
+        .into_iter()
+        .map(|mark| mark.told(content))
+        .collect();
+    assert_eq!(marks, ["news", "anvil", "innkeeper", "sack"]);
 }
 
 fn inn() -> Sim {
@@ -492,8 +534,8 @@ fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
                 "roll": { "type": "random", "weights": [1, 1], "outputs": ["tale", "shrug"] },
                 "tale": {
                     "type": "dialogue",
-                    "lines": [{ "by": { "type": "narrator" }, "text": ["Once upon a time."] }],
-                    "choices": [{ "label": ["Thanks."] }],
+                    "lines": [{ "by": { "type": "narrator" }, "text": "Once upon a time." }],
+                    "choices": [{ "label": "Thanks." }],
                 },
                 "shrug": { "type": "wait", "seconds": 1, "at_most": 5.0 },
             }),
@@ -507,7 +549,7 @@ fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
         .memory("news_today", "daily")
         .mark("news")
         .mark("talking")
-        .interface_icon("map")
+        .interface_icon(InterfaceIcon::Map)
         .sfx("ui_refuse")
         .sfx("ui_close")
         .shader("damage_pop")
@@ -556,16 +598,16 @@ fn keeping() -> Value {
                 "lines": [{
                     "by": { "type": "npc", "npc": "keeper.npc.json", "gesture": "nod" },
                     "camera": "gameplay",
-                    "text": ["Welcome in."],
+                    "text": "Welcome in.",
                 }],
                 "choices": [
-                    { "label": ["Buy a round for the room."], "reveal": ["costs"], "to": "pay_round" },
+                    { "label": "Buy a round for the room.", "reveal": ["costs"], "to": "pay_round" },
                     {
-                        "label": ["Show me the cellar."],
+                        "label": "Show me the cellar.",
                         "requires": { "type": "in_area", "area": testkit::path("area", "inn") },
                         "reveal": ["needs"],
                     },
-                    { "label": ["Goodbye."] },
+                    { "label": "Goodbye." },
                 ],
             },
             "pay_round": {
@@ -582,10 +624,10 @@ fn keeping() -> Value {
             "round": {
                 "type": "dialogue",
                 "lines": [
-                    { "by": { "type": "npc", "npc": "keeper.npc.json" }, "text": ["Cheers!"] },
-                    { "by": { "type": "npc", "npc": "crier.npc.json" }, "text": ["Hear, hear!"] },
+                    { "by": { "type": "npc", "npc": "keeper.npc.json" }, "text": "Cheers!" },
+                    { "by": { "type": "npc", "npc": "crier.npc.json" }, "text": "Hear, hear!" },
                 ],
-                "choices": [{ "label": ["Goodbye."] }],
+                "choices": [{ "label": "Goodbye." }],
             },
     })
 }
@@ -603,8 +645,8 @@ fn crying() -> Value {
             "meet": { "type": "remember", "memory": "met", "next": "hello" },
             "hello": {
                 "type": "dialogue",
-                "lines": [{ "by": { "type": "narrator" }, "text": ["The crier tips his hat."] }],
-                "choices": [{ "label": ["Goodbye."] }],
+                "lines": [{ "by": { "type": "narrator" }, "text": "The crier tips his hat." }],
+                "choices": [{ "label": "Goodbye." }],
             },
             "came_near": {
                 "type": "on",
@@ -628,8 +670,8 @@ fn crying() -> Value {
             "remember_news": { "type": "remember", "memory": "news_today", "next": "news" },
             "news": {
                 "type": "dialogue",
-                "lines": [{ "by": { "type": "narrator" }, "text": ["Hear ye!"] }],
-                "choices": [{ "label": ["Thanks."] }],
+                "lines": [{ "by": { "type": "narrator" }, "text": "Hear ye!" }],
+                "choices": [{ "label": "Thanks." }],
             },
     })
 }

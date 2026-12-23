@@ -51,7 +51,7 @@ use crate::systems::worlds::WorldName;
 use crate::systems::{GameSettings, SETTINGS_FILE, identity};
 use roster::{CallAnswer, InstanceCallShown, RosterRowShown};
 
-use crate::systems::messages::{self, ArgumentKindOf, Line, Phrase, messages};
+use crate::systems::messages::{self, ArgumentKindOf, Drawn, Line, Phrase, messages};
 pub use effect::EntersInstance;
 pub use roster::{CallReply, CallRequest, InstanceAsk};
 
@@ -294,13 +294,16 @@ pub struct EntranceWords {
 
 impl EntranceWords {
     fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        self.empty.check(&format!("{pointer}/empty"), &[], cx);
+        self.empty
+            .check(&format!("{pointer}/empty"), &[], Drawn::Plain, cx);
         self.wrong.check(
             &format!("{pointer}/wrong"),
             &[("items", <Line as ArgumentKindOf>::USES)],
+            Drawn::Line,
             cx,
         );
-        self.right.check(&format!("{pointer}/right"), &[], cx);
+        self.right
+            .check(&format!("{pointer}/right"), &[], Drawn::Plain, cx);
     }
 }
 

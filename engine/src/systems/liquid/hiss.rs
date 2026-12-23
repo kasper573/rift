@@ -116,7 +116,7 @@ fn struck(world: &World, rng: &mut Rng) -> Option<Vec<Struck>> {
                 struck.push(Struck {
                     vfx: effect,
                     point,
-                    lasts: effect.get(content).lasts(),
+                    lasts: effect.get(content).ends(),
                 });
             }
         }

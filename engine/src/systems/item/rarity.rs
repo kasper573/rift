@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::audio::playback::SfxId;
-use crate::core::card::CardStyleId;
+use crate::core::card::{CardFinish, CardWearer};
 use crate::core::content::media::ImageSizes;
 use crate::core::content::serial;
 use crate::core::content::{
@@ -31,10 +31,10 @@ pub struct ItemRarityDef {
     #[schemars(transform = SchemaMark::Blank.with("no icon"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<ImageRef>,
-    /// What the cards of its items are drawn in. Left out, the game's default card style.
-    #[schemars(transform = SchemaMark::Blank.with("the game's default"))]
+    /// How the cards of its items are dressed. They paint in the rarity's colours, icon and name.
+    #[schemars(transform = SchemaMark::Blank.with("a plain card"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card: Option<CardStyleId>,
+    pub card: Option<CardFinish>,
     /// When the name of a dropped item shows.
     #[schemars(extend("default" = DropNaming::default()))]
     #[serde(default, skip_serializing_if = "DropNaming::is_on_key")]
@@ -55,6 +55,19 @@ pub struct ItemRarityDef {
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub on_minimap: bool,
+}
+
+impl ItemRarityDef {
+    /// What the card of an item of the rarity paints with, on `ground` behind its picture.
+    pub fn wearing(&self, ground: ColorGradient) -> CardWearer<'_> {
+        CardWearer {
+            ground,
+            keeps_ground: true,
+            colours: self.colours,
+            icon: self.icon.as_ref(),
+            label: Some(&self.name),
+        }
+    }
 }
 
 impl ItemRarityId {
@@ -162,6 +175,10 @@ pub fn check_all(loading: &mut Loading) {
                 format!("{} × {} pixels", RARITY_ICON_SIZE.0, RARITY_ICON_SIZE.1),
             );
         }
+        if let Some(card) = &rarity.card {
+            let worn = rarity.wearing(ColorGradient::BLANK);
+            card.check(&content, "/card", worn, &mut check);
+        }
         let played = [
             ("lies_with", &rarity.lies_with),
             ("lands_with", &rarity.lands_with),
@@ -170,7 +187,7 @@ pub fn check_all(loading: &mut Loading) {
             let Some(play) = play else {
                 continue;
             };
-            check_played(loading, play.vfx, &[SiteKind::Object], id.path(&content));
+            check_played(loading, play.effect, &[SiteKind::Object], id.path(&content));
             check_play(&content, play, &format!("/{field}"), &mut check);
         }
         loading.row_errors(id, check);

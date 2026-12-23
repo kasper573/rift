@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use engine::core::content::{FolderReader, LoadPurpose, LoadReport, load, version};
 use engine::systems::area::AreaDef;
+use engine::systems::npc::NpcDef;
 use serde_json::{Value, json};
 use testkit::{Game, Map, path, png};
 
@@ -317,5 +318,43 @@ fn a_default_file_takes_what_it_lacks_from_another_and_keeps_what_it_says() {
         json!({
             "leash": 3.0, "stats": { "health": 5.0, "damage": 2.0 }, "attitude": "hostile",
         })
+    );
+}
+
+#[test]
+fn an_npc_speaks_once_it_has_letters_and_needs_a_clip_for_each() {
+    let wolf = |change: fn(&mut Value)| {
+        game()
+            .npc("wolf", 5.0, json!([]))
+            .letters("low")
+            .edit("npc", "wolf", change)
+    };
+    let spoken = |game: Game| {
+        let content = game.load();
+        let wolves = content.table::<NpcDef>();
+        let wolf = wolves.rows().next().expect("a wolf");
+        wolf.voice().map(|voice| voice.pace.0)
+    };
+
+    assert_eq!(
+        spoken(wolf(|_| ())),
+        None,
+        "the default's way of speaking is no voice"
+    );
+    let voiced: fn(&mut Value) =
+        |wolf| wolf["voice"] = json!({ "letters": testkit::letters("low") });
+    assert_eq!(spoken(wolf(voiced)), Some(11.0));
+
+    let short = wolf(voiced)
+        .remove(&format!("{}/q.wav", testkit::letters("low")))
+        .remove(&format!("{}/x.wav", testkit::letters("low")));
+    let told = told(&refused(short));
+    assert!(
+        told.iter().any(|(file, at, problem)| {
+            *file == path("npc", "wolf")
+                && at == "/voice/letters"
+                && problem.contains("no clip for q and x")
+        }),
+        "{told:?}"
     );
 }

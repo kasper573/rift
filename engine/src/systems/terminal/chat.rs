@@ -28,7 +28,7 @@ use ui::{dusk, input};
 use super::TerminalMessages;
 use super::draft::ChatDraft;
 use super::history::{InField, SentLines};
-use crate::core::content::{Content, Fixture};
+use crate::core::content::Content;
 use crate::core::gui::{self, Band, Tier};
 use crate::core::math::Rgb;
 use crate::core::text::SpanDef;
@@ -292,7 +292,7 @@ pub fn shown(world: &World) -> ShownChat {
             .iter()
             .map(|&channel| ShownChatTab {
                 channel,
-                name: channel.id(content).get(content).name.clone(),
+                name: channel.name(&messages::of(content).chat).to_owned(),
             })
             .collect(),
     }
@@ -523,11 +523,10 @@ struct ChannelLook {
 impl ChannelLook {
     fn of(world: &World, channel: ChatChannel) -> ChannelLook {
         let content = world.resource::<Content>();
-        let def = channel.id(content).get(content);
-        let [r, g, b] = def.color.0;
+        let [r, g, b] = channel.color(content).0;
         ChannelLook {
             channel,
-            name: def.name.clone(),
+            name: channel.name(&messages::of(content).chat).to_owned(),
             color: ink::legible(Color32::from_rgb(r, g, b), dusk::FILL),
         }
     }

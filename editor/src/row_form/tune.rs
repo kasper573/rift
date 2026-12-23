@@ -1,11 +1,11 @@
 use std::ops::RangeInclusive;
-use ui::chip;
-use ui::form;
+use ui::egui::{Align, Layout, Ui, Vec2};
 use ui::input::SliderField;
-use ui::theme;
+use ui::{chip, controls, theme};
 
 use engine::core::audio::playback::{SfxDef, SfxScalar};
-use ui::egui::Ui;
+
+const END_WORDS: f32 = 60.0;
 
 /// A field that tunes how a sound plays, and as far as the editor lets it go: twice the clip's
 /// level, or an octave either way, is as far as a mix needs.
@@ -16,7 +16,7 @@ pub struct SfxTuneField {
     pub of: fn(&mut SfxDef) -> &mut SfxScalar,
 }
 
-const SFX_TUNE_FIELDS: [SfxTuneField; 2] = [
+pub(crate) const SFX_TUNE_FIELDS: [SfxTuneField; 2] = [
     SfxTuneField {
         name: "volume",
         range: RangeInclusive::new(0.0, 2.0),
@@ -33,50 +33,49 @@ pub(crate) fn sfx_tune_field(name: &str) -> Option<&'static SfxTuneField> {
     SFX_TUNE_FIELDS.iter().find(|field| field.name == name)
 }
 
-/// The sound's tune as sliders. Gives the name of the field changed.
-pub fn show(ui: &mut Ui, sound: &mut SfxDef) -> Option<&'static str> {
-    let mut changed = None;
-    for field in &SFX_TUNE_FIELDS {
-        form::kv(ui, field.name, |ui| {
-            if scalar(ui, (field.of)(sound), &field.range) {
-                changed = Some(field.name);
-            }
-        });
-    }
-    changed
-}
-
 /// A value fixed or drawn at random from a span, each end on a slider within `range`. Values
 /// outside it that the file already holds stay as they are until moved.
 pub(crate) fn scalar(ui: &mut Ui, scalar: &mut SfxScalar, range: &RangeInclusive<f32>) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
-        let random = matches!(scalar, SfxScalar::Random { .. });
+        let random = matches!(scalar, SfxScalar::Random(_));
         if chip::mode(ui, "fixed", !random).clicked() && random {
             *scalar = SfxScalar::Fixed(middle(scalar));
             changed = true;
         }
         if chip::mode(ui, "at random", random).clicked() && !random {
             let at = middle(scalar);
-            *scalar = SfxScalar::Random { min: at, max: at };
+            *scalar = SfxScalar::Random([at, at]);
             changed = true;
         }
-        match scalar {
-            SfxScalar::Fixed(value) => changed |= slider(ui, value, range),
-            SfxScalar::Random { min, max } => {
-                if slider(ui, min, range) {
-                    *max = max.max(*min);
-                    changed = true;
-                }
-                ui.label(theme::muted("to"));
-                if slider(ui, max, range) {
-                    *min = min.min(*max);
-                    changed = true;
-                }
-            }
+        if let SfxScalar::Fixed(value) = scalar {
+            changed |= slider(ui, value, range);
         }
     });
+    if let SfxScalar::Random([least, most]) = scalar {
+        if end(ui, "Lowest", least, range) {
+            *most = most.max(*least);
+            changed = true;
+        }
+        if end(ui, "Highest", most, range) {
+            *least = least.min(*most);
+            changed = true;
+        }
+    }
     changed
+}
+
+/// One end of a span, on a line of its own.
+fn end(ui: &mut Ui, word: &str, value: &mut f32, range: &RangeInclusive<f32>) -> bool {
+    ui.horizontal(|ui| {
+        let size = Vec2::new(END_WORDS, controls::CONTROL_HEIGHT);
+        ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(END_WORDS);
+            ui.label(theme::muted(word));
+        });
+        slider(ui, value, range)
+    })
+    .inner
 }
 
 fn slider(ui: &mut Ui, value: &mut f32, range: &RangeInclusive<f32>) -> bool {
@@ -86,6 +85,6 @@ fn slider(ui: &mut Ui, value: &mut f32, range: &RangeInclusive<f32>) -> bool {
 fn middle(scalar: &SfxScalar) -> f32 {
     match *scalar {
         SfxScalar::Fixed(value) => value,
-        SfxScalar::Random { min, max } => (min + max) / 2.0,
+        SfxScalar::Random([min, max]) => (min + max) / 2.0,
     }
 }

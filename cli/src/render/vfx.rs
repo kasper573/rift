@@ -262,7 +262,7 @@ impl Staged {
         }
         Staged {
             label: tile.label,
-            lasts: play.vfx.get(content).lasts(),
+            lasts: play.effect.get(content).ends(),
             play,
             on: tile.on,
         }
@@ -612,10 +612,10 @@ fn stand(world: &mut World, content: &Content, slot: usize, tile: &Staged) -> Sh
     let placed = Transform::from_translation(feet);
     let now = server_now(world).expect("the stage's clock set");
     let instance = |site: VfxSite| VfxInstance {
-        vfx: tile.play.vfx,
+        vfx: tile.play.effect,
         site,
         part: tile.play.part.clone(),
-        params: tile.play.params(),
+        params: tile.play.set(),
         dealer: None,
         heading: None,
         started: now,

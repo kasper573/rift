@@ -12,7 +12,7 @@ use super::{
     ActiveQuest, ObjectiveProgress, Parties, QuestDef, QuestId, QuestLog, QuestMessages,
     QuestResult, resets_label, words,
 };
-use crate::core::card::CardStyleDef;
+use crate::core::card::{self as finish, CardStyleDef, CardWearer};
 use crate::core::content::Content;
 use crate::core::gui::{self, Band, ImageSource, WidgetRects};
 use crate::core::script::ChoiceReveal;
@@ -118,7 +118,8 @@ pub fn show<I: ImageSource + ?Sized>(
     };
     let icon = images.image(def.icon(content)).map(|image| image.texture);
     let mut shown = Card::new(CardKind::Quest, &band, &def.title);
-    shown.dress = CardStyleDef::of(content, def.card_style).dress(images, None);
+    let style = style_of(content, quest);
+    shown.dress = style.dress(images);
     shown.picture = icon;
     shown.actions = action.into_iter().collect();
     shown.close = look
@@ -336,21 +337,22 @@ fn show_offer(ui: &mut Ui, world: &mut World, quest: QuestId, moment: QuestMomen
         flat: shown.rect,
         pose: None,
         turns: world.resource::<UserSettings>().cards_tilt(),
-        material: CardStyleDef::of(&content, quest.get(&content).card_style)
-            .material
-            .clone(),
+        material: style_of(&content, quest).material,
     };
     card_stage::stage(world, ui.ctx(), staged, painted);
     shown.band
 }
 
+/// How the card of `quest` is drawn, on the two colours of a quest.
+pub fn style_of(content: &Content, quest: QuestId) -> CardStyleDef {
+    let finish = quest.get(content).finish.as_ref();
+    let colours = finish::CardKind::Quest.colours(content);
+    CardStyleDef::of(content, finish, CardWearer::plain(colours))
+}
+
 fn draw_card(world: &mut World) {
-    let material = |world: &World, quest: &QuestId| {
-        let content = world.resource::<Content>();
-        CardStyleDef::of(content, quest.get(content).card_style)
-            .material
-            .clone()
-    };
+    let material =
+        |world: &World, quest: &QuestId| style_of(world.resource::<Content>(), *quest).material;
     hud::draw_pinned::<QuestId>(
         world,
         WindowKey::QuestCard,

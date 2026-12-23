@@ -3,6 +3,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use engine::core::content::files::fields_file;
 use engine::core::content::{
     Content, FileHash, FileVersion, LoadPurpose, LoadWarnings, version, write,
 };
@@ -122,7 +123,7 @@ fn check_shaders(content: &Content, out: &mut Vec<String>) {
     for failed in vfx::compile::uncompiled(content, content.built::<GameSettings>().look) {
         out.push(format!(
             "{}: does not compile in its {} pass: {}",
-            vfx::shader::shader_file(failed.shader.path(content)),
+            fields_file(failed.shader.path(content)),
             failed.pass,
             failed.message
         ));

@@ -8,7 +8,9 @@ use bevy_platform::hash::NoOpHash;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde_json::{Map, Value};
 
+use super::based::Laid;
 use super::check::RowCheck;
 use super::files::{FileShape, GameFiles};
 use super::id::{ContentId, ScopeTable, ScopeTables};
@@ -36,6 +38,19 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
     const DEFAULTED: bool = false;
 
     fn check(&self, _cx: &mut RowCheck) {}
+
+    /// Lays what its type lays its own way: `laid` as the general laying leaves it, over
+    /// `default`, the fields of the type's default file.
+    fn lay_lines(_default: &Map<String, Value>, _laid: &mut Laid) {}
+
+    /// Takes out of `own`, what a file that states `stated` now is about to state, what
+    /// [`ContentFile::lay_lines`] lays there from `default` by itself.
+    fn unlay_lines(
+        _default: &Map<String, Value>,
+        _stated: &Map<String, Value>,
+        _own: &mut Map<String, Value>,
+    ) {
+    }
 
     /// Reads, in the scope the file was just parsed in, what it holds as plain JSON for another
     /// file to read later, so the files named there count as this file's references.

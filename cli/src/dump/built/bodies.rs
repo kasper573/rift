@@ -460,10 +460,10 @@ impl Body {
                 .iter()
                 .map(|play| {
                     Ok(Plays {
-                        effect: play.vfx.path(content).to_owned(),
+                        effect: play.effect.path(content).to_owned(),
                         on: json_of(&play.part)?,
                         fill: play
-                            .fill
+                            .params
                             .iter()
                             .map(|(name, value)| Ok((name.clone(), json_of(value)?)))
                             .collect::<io::Result<_>>()?,

@@ -616,9 +616,9 @@ fn game(fields: Value) -> Game {
     let work = |makes: &str| {
         json!({
             "move": makes,
-            "cursor": path("cursor", "dig"),
-            "lands_sound": path("sfx", "crack"),
-            "ran_out_sound": path("sfx", "crumble"),
+            "cursor": { "picture": "dig.png" },
+            "lands_sound": path("sound", "crack"),
+            "ran_out_sound": path("sound", "crumble"),
         })
     };
     let held = |stance: &str| json!({ "stance": path("stance", stance) });
@@ -647,7 +647,7 @@ fn game(fields: Value) -> Game {
         .row("work", "mine", work("mine"))
         .row("work", "hew", work("hew"))
         .row("work", "pluck", work("pluck"))
-        .cursor("dig")
+        .asset("dig.png", testkit::png(1, 1))
         .tool("pickaxe", tool("mine"))
         .tool("hatchet", tool("hew"))
         .stance("guard", 1, "off")

@@ -31,7 +31,7 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
         );
     }
     {
-        let step = path("sfx", "step");
+        let step = path("sound", "step");
         let game = sand(game(), &step);
         let reader = reader(&game);
         let sand: TerrainDef = reader.read(&path("terrain", "sand")).expect("reads");
@@ -40,7 +40,7 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
         assert_eq!(reader.id_of::<SfxDef>(&step), Some(sand.footstep));
     }
     {
-        let game = sand(game(), "nowhere/gone.sfx");
+        let game = sand(game(), "nowhere/gone.sound");
         let errors = reader(&game)
             .read::<TerrainDef>(&path("terrain", "sand"))
             .expect_err("refused");
@@ -53,7 +53,11 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
     }
     {
         let game = game().sfx("hit");
-        assert!(reader(&game).read::<ModelDef>(&path("sfx", "hit")).is_err());
+        assert!(
+            reader(&game)
+                .read::<ModelDef>(&path("sound", "hit"))
+                .is_err()
+        );
     }
 }
 
@@ -68,7 +72,7 @@ fn sand(game: Game, footstep: &str) -> Game {
 
 #[test]
 fn a_file_read_in_another_scope_names_the_ids_of_its_paths() {
-    let step = path("sfx", "step");
+    let step = path("sound", "step");
     let held = sand(game(), &step);
     let other = reader(&sand(game().sfx("alarm"), &step));
     let sand: TerrainDef = reader(&held)
@@ -88,7 +92,12 @@ fn a_file_read_in_another_scope_names_the_ids_of_its_paths() {
 
 #[test]
 fn a_file_writes_back_exactly_as_writing_the_whole_game_does() {
-    let game = || game().sfx("hit").model("hero", 1.0, json!([]));
+    let game = || {
+        game()
+            .sfx("hit")
+            .edit("sound", "hit", |hit| hit["volume"] = json!(0.5))
+            .model("hero", 1.0, json!([]))
+    };
     let whole = tempfile::tempdir().expect("a folder");
     write(game().registry(), game().load(), whole.path()).expect("written");
     let game = game();
@@ -109,7 +118,7 @@ fn a_file_writes_back_exactly_as_writing_the_whole_game_does() {
     let hero = path("model", "hero");
     let model: ModelDef = reader.read(&hero).expect("reads");
     same_as_whole(reader.write(&hero, &model).expect("writes").files);
-    let hit = path("sfx", "hit");
+    let hit = path("sound", "hit");
     let sfx: SfxDef = reader.read(&hit).expect("reads");
     same_as_whole(reader.write(&hit, &sfx).expect("writes").files);
     let settings: GameSettings = reader.settings().expect("reads");
@@ -149,7 +158,7 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
     }
     {
         let game = game().sfx("hit");
-        let hit = path("sfx", "hit");
+        let hit = path("sound", "hit");
 
         let reader = reader(&game);
         let sfx: SfxDef = reader.read(&hit).expect("reads");
@@ -164,8 +173,8 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         );
     }
     {
-        let gone = "lost/step.sfx";
-        let step = path("sfx", "step");
+        let gone = "lost/step.sound";
+        let step = path("sound", "step");
         let game = sand(game(), gone);
         let sand = path("terrain", "sand");
         assert!(reader(&game).read::<TerrainDef>(&sand).is_err());
@@ -306,7 +315,7 @@ fn a_reader_relisted_after_a_bundle_gains_or_loses_parts_reads_the_folder_as_one
     let outside = game.folder();
     assert!(
         before
-            .relisting(Arc::new(outside), &[path("sfx", "new")])
+            .relisting(Arc::new(outside), &[path("sound", "new")])
             .is_none(),
         "a path outside every bundle lists the folder anew"
     );

@@ -92,7 +92,7 @@ pub fn check_vfx(loading: &mut Loading) {
     for (id, model) in loading.rows::<ModelDef>(&content) {
         let mut check = RowCheck::default();
         for (index, play) in model.effects.iter().enumerate() {
-            check_played(loading, play.vfx, &[SiteKind::Object], id.path(&content));
+            check_played(loading, play.effect, &[SiteKind::Object], id.path(&content));
             check_play(&content, play, &format!("/effects/{index}"), &mut check);
         }
         loading.row_errors(id, check);

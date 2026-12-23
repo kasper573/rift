@@ -79,7 +79,7 @@ const LOWER: UVec2 = UVec2::new(CELL_PIXELS / 2, 5 * CELL_PIXELS / 8);
 /// cell and nothing where it doesn't, the way up it stands, as the model's own shaders draw it,
 /// in white light: the block's glTF is one blue, but the game's shader paints its upper half red
 /// and its lower half blue, so that is what the atlas shows, red over blue; and the shader
-/// stretches the block sideways past its mesh, as far as its material's `overhang` says, so the
+/// stretches the block sideways past its mesh, as far as its shader's `reach` says, so the
 /// atlas frames the stretched block and shows red beyond the mesh. The camera, far enough off
 /// for the blocks to draw as their impostors, sees the painted one the way up it stands, and
 /// each impostor, the painted block's and a plain magenta block's drawn by no shader of the
@@ -550,9 +550,13 @@ fn field() -> Game {
     let rows: Vec<String> = (0..32).map(|_| ".".repeat(32)).collect();
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
     Game::new()
-        .shader_of(
+        .shader_with(
             "red",
-            PROP,
+            json!({
+                "stage": PROP,
+                "reach": "spread",
+                "params": { "spread": { "default": OVERHANG, "min": 0.0, "max": 10.0 } },
+            }),
             &format!(
                 "fn vfx(uv: vec2<f32>) -> vec4<f32> {{\n    let paint = select(vec4<f32>(0.0, 0.0, 1.0, 1.0), vec4<f32>(1.0, 0.0, 0.0, 1.0), local().y > {:?});\n    return paint * vec4<f32>(light(), 1.0);\n}}\nfn sway(world: vec3<f32>, uv: vec2<f32>) -> vec3<f32> {{\n    return world + screen_right() * local().x / {:?} * {OVERHANG:?};\n}}\n",
                 BLOCK_SIZE.y / 2.0,
@@ -562,7 +566,7 @@ fn field() -> Game {
         .row(
             "prop_material",
             "red",
-            json!({ "shader": path("vfx_shader", "red"), "overhang": OVERHANG }),
+            json!({ "shader": path("shader", "red") }),
         )
         .prop_of(
             "block",

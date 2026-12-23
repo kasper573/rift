@@ -267,7 +267,7 @@ fn campfire_plays(sim: &Sim) -> &'static str {
     let playing = PropEffect::playing(&campfire.effects, &now);
     match playing.as_slice() {
         [] => "neither",
-        [play] if play.vfx.path(content) == path("vfx", "flames") => "flames",
+        [play] if play.effect.path(content) == path("effect", "flames") => "flames",
         [_] => "butterflies",
         _ => "both",
     }
@@ -306,7 +306,7 @@ fn hills(times: Value) -> Sim {
                     { "type": "absence", "spans": [
                         { "time": "Dawn" },
                         { "time": "Night", "notice": {
-                            "text": ["Closed. Back in the morning."],
+                            "text": "Closed. Back in the morning.",
                             "sign": path("prop", "signboard"),
                         } },
                     ] },
@@ -320,7 +320,7 @@ fn hills(times: Value) -> Sim {
             "npc",
             json!({
                 "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 3.0, "next": "greet" },
-                "greet": says("Fresh bread.", json!([{ "label": ["Good day."] }])),
+                "greet": says("Fresh bread.", json!([{ "label": "Good day." }])),
                 "started": { "type": "on", "event": "started", "next": "rest" },
                 "rest": { "type": "wait", "seconds": 0.1, "at_most": 0.1, "next": "still" },
                 "still": { "type": "stop", "priority": 1, "next": "rest" },
@@ -336,8 +336,8 @@ fn hills(times: Value) -> Sim {
                 "footprint": { "type": "none" },
                 "effects": if night {
                     json!([
-                        { "play": { "vfx": path("vfx", "flames") }, "when": { "type": "time_share", "time": "Night" } },
-                        { "play": { "vfx": path("vfx", "butterflies") }, "when": { "type": "time_share", "time": "Day" } },
+                        { "play": { "effect": path("effect", "flames") }, "when": { "type": "time_share", "time": "Night" } },
+                        { "play": { "effect": path("effect", "butterflies") }, "when": { "type": "time_share", "time": "Day" } },
                     ])
                 } else {
                     json!([])

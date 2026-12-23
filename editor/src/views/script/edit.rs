@@ -12,7 +12,7 @@ use engine::core::content::ContentFile;
 use engine::core::script::Node;
 use engine::core::script::ScriptDef;
 use engine::core::script::{Arrow, Choice, ChoiceLabel, Exit};
-use engine::systems::dialogue::span::ScriptSpan;
+use engine::systems::dialogue::text::ScriptText;
 use std::collections::HashSet;
 use std::time::Instant;
 use ui::egui::Pos2;
@@ -111,7 +111,7 @@ pub fn add_choice(node: &mut Node) {
     };
     dialogue.next.point(None);
     dialogue.choices.push(Choice {
-        label: ChoiceLabel::new(vec![ScriptSpan::plain("…")]),
+        label: ChoiceLabel::new(ScriptText::plain("…")),
         requires: None,
         reveal: Vec::new(),
         warn: None,

@@ -1,7 +1,7 @@
 use bevy_ecs::message::MessageCursor;
 use bevy_ecs::prelude::*;
 use bevy_replication::ToClient;
-use engine::core::content::{Content, ContentScope, Fixture, ImageRef};
+use engine::core::content::{Content, ContentScope, ImageRef};
 use engine::core::store::{RecordRow, push};
 use engine::core::time::UnixMillis;
 use engine::systems::account::AccountId;
@@ -566,7 +566,7 @@ fn arrival(server: &mut Server, client: u32) -> Option<(FeedLayout, ImageRef)> {
 }
 
 fn mail_icon(content: &Content) -> ImageRef {
-    InterfaceIcon::Mail.get(content).image.clone()
+    InterfaceIcon::Mail.picture(content).clone()
 }
 
 /// What the player of `client` sees of their inbox.
@@ -616,7 +616,7 @@ fn game() -> Game {
         .area("forest", &Map::open(9, 9), json!([]))
         .hero("village", 4.0, 4.0)
         .sfx("ui_refuse")
-        .interface_icon("mail")
+        .interface_icon(InterfaceIcon::Mail)
         .item("lure", stacked(50))
         .item("plank", stacked(50))
         .item("rod", json!({ "category": "material" }))

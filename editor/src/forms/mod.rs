@@ -14,7 +14,6 @@ use std::collections::{HashMap, HashSet};
 use std::ops::BitOrAssign;
 use std::sync::Arc;
 
-use engine::core::content::fixture::FixtureLock;
 use engine::core::content::serial::json_of;
 use engine::core::content::{
     AssetKind, Content, ContentFile, LoadReport, SchemaMark, fields_file, locate, parent_of,
@@ -33,15 +32,14 @@ use ui::{controls, face, form, input, menu, sheet, theme};
 
 pub use self::holes::{FieldHole, FormHoles, HoleRequest};
 pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at, shared_rows};
-use self::standing::standing;
-pub(crate) use self::standing::worded;
 pub(crate) use self::standing::{FieldOf, LaidFields, Standing, name_in, name_of_thing};
+pub(crate) use self::standing::{standing, worded};
 pub(crate) use self::starts::StartsFrom;
 pub use self::values::metres;
 pub(crate) use self::values::text_of;
 use crate::landing::{PageLanding, PagePlace};
 use crate::picker::LastUsed;
-use crate::project::{Project, ProjectFiles};
+use crate::project::{FileBytes, Project, ProjectFiles};
 use crate::schema::{self, KeptValues, SchemaKind, SchemaShapes};
 use crate::shown::{self, ShownField};
 use crate::tabs::file_title;
@@ -51,9 +49,6 @@ use crate::views::script::nodes::NodeCatalogue;
 
 /// What a hole a blueprint's owners fill is drawn in.
 pub(crate) const VARIABLE: egui::Color32 = ui::ink::TYRIAN;
-
-pub(crate) const KEPT_TIP: &str =
-    "Kept: the engine reads this from every game, so it stays as it is";
 
 pub struct FormCx<'a> {
     pub project: &'a Project,
@@ -75,8 +70,6 @@ pub struct FormCx<'a> {
     /// What the script being edited keeps by name, when the form edits a script.
     pub kept: Option<KeptValues>,
     pub autofocus: bool,
-    /// What the row being edited keeps as the engine reads it, when it is a fixture.
-    pub locks: Vec<FixtureLock>,
     /// Which of its files states each value of the thing the form is of, when it is a whole one.
     pub laid: Option<Arc<LaidFields>>,
     /// What several things edited as one hold, when the form is of more than one.
@@ -128,6 +121,24 @@ impl<'a> FormCx<'a> {
         made
     }
 
+    /// Tells the page's legend of a heading a view draws itself, at `top` of the page.
+    pub(crate) fn heading(&mut self, title: &str, top: egui::Pos2) {
+        heading(self, title, egui::Rect::from_min_size(top, HEADING));
+    }
+
+    /// The place within what the row's file holds at `path` that the page was opened at.
+    pub(crate) fn landed_under(&self, path: &str) -> Option<String> {
+        let (place, _) = self.state.landing.marked()?;
+        let ours = self.row_key.as_deref().map(fields_file)?;
+        let within = place.pointer.strip_prefix(path)?;
+        (place.file == ours).then(|| within.to_owned())
+    }
+
+    /// Says what the next field drawn says while it is empty.
+    pub(crate) fn says_while_empty(&mut self, words: Option<String>) {
+        self.empty = words;
+    }
+
     /// A context for fields edited outside any schema, such as a tool's pickers.
     pub fn schemaless(
         project: &'a Project,
@@ -162,7 +173,6 @@ impl<'a> FormCx<'a> {
             holes: None,
             kept: None,
             autofocus: false,
-            locks: Vec::new(),
             laid: None,
             several: None,
             edits: SeveralEdits::default(),
@@ -181,7 +191,6 @@ impl<'a> FormCx<'a> {
     pub(crate) fn editing(mut self, table: &str, key: Option<&str>) -> FormCx<'a> {
         self.row_table = Some(table.to_owned());
         self.row_key = key.map(str::to_owned);
-        self.locks = key.map_or_else(Vec::new, |key| self.shapes.locks(table, key).to_vec());
         self.load_errors = match (self.report, key) {
             (Some(report), Some(key)) => crate::project::errors_in(report, &fields_file(key))
                 .into_iter()
@@ -250,7 +259,7 @@ impl<'a> FormCx<'a> {
     }
 
     /// What is wrong with the value at `path`.
-    fn wrong_at(&self, path: &str) -> Option<&str> {
+    pub(crate) fn wrong_at(&self, path: &str) -> Option<&str> {
         let wrong = self.state.errors.get(path);
         wrong
             .or_else(|| self.load_errors.get(path))
@@ -295,12 +304,14 @@ pub struct FormState {
     pub folded: HashSet<String>,
     pub unfolded: HashSet<String>,
     pub status: Vec<String>,
+    /// The files the change a form of the settings makes brings into the game.
+    pub(crate) brings: Vec<(String, FileBytes)>,
     pub thumbnails: thumbs::Thumbnails,
     /// The cards the previews painted this pass, each with the layer it belongs on: a preview
     /// has no world to put its card on the game's card stage in, so they wait here for the pass
     /// to be drawn.
     pub staged: Vec<(StagedCard, LayerId)>,
-    pub prop_thumbnails: thumbs::props::PropThumbnails,
+    pub renders: thumbs::Renders,
     /// The headings and cards of the page drawn last, in their order.
     pub headings: Vec<PageHeading>,
     /// The place the page in front was opened at, which its forms bring in sight and mark.
@@ -450,6 +461,16 @@ pub enum FormAction {
     /// Has the thing's file no longer state the value at `pointer`, so what lies under shows.
     BackToInherited {
         pointer: String,
+    },
+    /// Has whoever plays the effect set what it holds at `pointer`, which stays what it is where
+    /// they don't.
+    LetChoose {
+        pointer: String,
+    },
+    /// Renames a value the effect or the shader lets others set, wherever it is set or taken.
+    RenameValue {
+        from: String,
+        to: String,
     },
 }
 
@@ -670,9 +691,6 @@ impl Holding {
             SchemaKind::Array(_) if schema::cells(root, held).is_some() => Holding::Row,
             SchemaKind::Array(items) => match schema::kind(root, items) {
                 SchemaKind::Enum(_) => Holding::Row,
-                _ if schema::marker(schema::resolve(root, items)) == Some(SchemaMark::Span) => {
-                    Holding::Row
-                }
                 _ => Holding::List,
             },
             _ => Holding::Row,
@@ -722,7 +740,7 @@ fn absent_part(cx: &FormCx, field: FieldOf, holding: Holding, path: String) -> A
     };
     AbsentPart {
         name: field.name.to_owned(),
-        title: schema::title(field.name),
+        title: field.label(),
         about: about(cx.root, field.schema).map(str::to_owned),
         fresh,
         path,
@@ -869,8 +887,7 @@ fn row(
     path: &str,
 ) -> FormChange {
     let mut held = held_of(object, field, stands);
-    let fixed = cx.locks.iter().any(|lock| lock.fixed(path).is_some());
-    let label = schema::title(field.name);
+    let label = field.label();
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
     let said = said_under(cx, field, stands, path);
@@ -879,7 +896,6 @@ fn row(
         label: &label,
         about: said.as_deref(),
         state: match stands {
-            _ if fixed => field::FieldState::Set { off: false },
             Standing::Mixed { said } if sides => field::FieldState::Mixed { said: Some(said) },
             _ => stands.state(),
         },
@@ -892,12 +908,7 @@ fn row(
         room: values::room_of(cx, field.schema),
     }
     .show(ui, |ui| {
-        let control = ui.add_enabled_ui(!fixed, |ui| {
-            changed = value(ui, cx, field.schema, &mut held, path);
-        });
-        control
-            .response
-            .on_disabled_hover_text("Read by the engine as it is");
+        changed = value(ui, cx, field.schema, &mut held, path);
     });
     cx.empty = None;
     if changed.is_some() {
@@ -942,7 +953,7 @@ fn said_under(cx: &FormCx, field: FieldOf, stands: &Standing, path: &str) -> Opt
 }
 
 /// Why the value at `path` can't stay as it is.
-fn refused_at(cx: &FormCx, stands: &Standing, path: &str) -> Option<String> {
+pub(crate) fn refused_at(cx: &FormCx, stands: &Standing, path: &str) -> Option<String> {
     let lacking = matches!(stands, Standing::Lacking { .. });
     cx.wrong_at(path)
         .filter(|_| !lacking || cx.state.typed.contains_key(path))
@@ -966,7 +977,7 @@ fn choice(
     if matches!(stands, Standing::HeldBySome { .. }) {
         cx.only_in_some(path);
     }
-    let label = schema::title(field.name);
+    let label = field.label();
     cx.empty = Some(empty_words(cx, field, stands));
     let mut changed = FormChange::default();
     let said = said_under(cx, field, stands, path);
@@ -1009,7 +1020,7 @@ fn choice(
 }
 
 /// What the box of `field` shows, for a probe.
-fn shown_value(
+pub(crate) fn shown_value(
     ui: &Ui,
     cx: &FormCx,
     field: FieldOf,
@@ -1041,7 +1052,7 @@ fn group(
     object: &mut Map<String, Value>,
     path: &str,
 ) -> FormChange {
-    let title = schema::title(field.name);
+    let title = field.label();
     let top = ui.cursor().min;
     sheet::section(ui, &title);
     heading(cx, &title, egui::Rect::from_min_size(top, HEADING));
@@ -1071,7 +1082,7 @@ fn gone(
     object: &mut Map<String, Value>,
     path: &str,
 ) -> FormChange {
-    let label = schema::title(field.name);
+    let label = field.label();
     let shown = FieldRow {
         label: &label,
         about: about(cx.root, field.schema),
@@ -1095,7 +1106,7 @@ fn card(
     object: &mut Map<String, Value>,
     path: &str,
 ) -> FormChange {
-    let title = schema::title(field.name);
+    let title = field.label();
     let held_schema = schema::non_null(cx.root, field.schema);
     let mut held = object.get(field.name).cloned().unwrap_or(Value::Null);
     let folds = cx.folds_at(path);
@@ -1183,7 +1194,7 @@ fn put(object: &mut Map<String, Value>, name: &str, value: Value) {
 }
 
 /// Does what a mark beside the field at `path` was pressed for.
-fn settled(
+pub(crate) fn settled(
     cx: &mut FormCx,
     name: &str,
     object: &mut Map<String, Value>,
@@ -1244,7 +1255,7 @@ pub(crate) fn tell_field(
     report(ui, cx, told, value, &FieldShown { rect, beside });
 }
 
-fn report(
+pub(crate) fn report(
     ui: &Ui,
     cx: &mut FormCx,
     (label, stands, path): (&str, &Standing, &str),

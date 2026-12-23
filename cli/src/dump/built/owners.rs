@@ -22,9 +22,10 @@ use engine::systems::area::{self, AreaDef, AreaId, LaidModule, ObjectShape};
 use engine::systems::combat;
 use engine::systems::command::TerminalCommandDef;
 use engine::systems::crafting::RecipeBookDef;
-use engine::systems::dialogue::span::ScriptSpan;
+use engine::systems::dialogue::text::ScriptText;
 use engine::systems::dialogue::{ScriptLine, Speaker};
 use engine::systems::item::ItemDef;
+use engine::systems::messages::tags::TextRun;
 use engine::systems::mount::MountDef;
 use engine::systems::npc::{NpcDef, absence};
 use engine::systems::quest::QuestDef;
@@ -885,7 +886,7 @@ impl Reading<'_, '_> {
     fn offer(&self, choice: &Choice) -> io::Result<Offer> {
         let label = choice
             .label
-            .downcast_ref::<Vec<ScriptSpan>>()
+            .downcast_ref::<ScriptText>()
             .ok_or_else(|| io::Error::other("a choice's label of a type unknown to the dump"))?;
         Ok(Offer {
             label: self.spans(label)?,
@@ -899,31 +900,28 @@ impl Reading<'_, '_> {
         })
     }
 
-    /// `spans` as they read, those that look alike side by side being one.
-    fn spans(&self, spans: &[ScriptSpan]) -> io::Result<Vec<Span>> {
+    /// `text` as it reads, words that look alike side by side being one.
+    fn spans(&self, text: &ScriptText) -> io::Result<Vec<Span>> {
         let mut said: Vec<Span> = Vec::new();
-        for span in spans {
-            let next = match span {
-                ScriptSpan::Text { text, fx } => {
-                    let fx = looks(fx)?;
+        for run in text.runs() {
+            let next = match run {
+                TextRun::Words { text, fx } => {
+                    let fx = looks(&fx)?;
                     if let Some(Span::Text {
                         text: before,
                         fx: worn,
                     }) = said.last_mut()
                         && *worn == fx
                     {
-                        before.push_str(text);
+                        before.push_str(&text);
                         continue;
                     }
-                    Span::Text {
-                        text: text.clone(),
-                        fx,
-                    }
+                    Span::Text { text, fx }
                 }
-                ScriptSpan::Input(action) => Span::Input(json_of(action)?),
-                ScriptSpan::Value { value, fx } => Span::Value {
-                    value: self.said(value)?,
-                    fx: looks(fx)?,
+                TextRun::Key(action) => Span::Input(json_of(&action)?),
+                TextRun::Filled { source, fx } => Span::Value {
+                    value: self.said(&text.named()[source.trim_matches(['{', '}'])])?,
+                    fx: looks(&fx)?,
                 },
             };
             said.push(next);

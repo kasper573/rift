@@ -19,7 +19,8 @@ use crate::core::audio::output::AudioOutput;
 use crate::core::budget::{Held, Pool};
 use crate::core::content::{AssetKind, AudioRef};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, FileShape, FileWriter, PartSpec, Parts,
+    Bundle, Content, ContentFile, ContentId, ContentProblem, FileShape, FileWriter, Loading,
+    PartSpec, Parts, RowCheck,
 };
 use crate::core::geometry::TurnedBox;
 use crate::core::math::{Pos, Rect, Rng, Size};
@@ -79,24 +80,24 @@ pub struct SfxDef {
     pub pitch: SfxScalar,
 }
 
-pub const SFX_CLIP: PartSpec = PartSpec::File {
-    name: "clip",
-    exts: AssetKind::Audio.extensions(),
-};
-
 impl ContentFile for SfxDef {
-    const TABLE: &'static str = "sfx";
-    const SHAPE: FileShape = FileShape::Bundle;
+    const TABLE: &'static str = "sound";
+    const SHAPE: FileShape = FileShape::Media(AssetKind::Audio);
     const DEFAULTED: bool = true;
+
+    fn check(&self, check: &mut RowCheck) {
+        self.volume.check("/volume", check);
+        self.pitch.check("/pitch", check);
+    }
 }
 
 impl Bundle for SfxDef {
-    const PARTS: &'static [PartSpec] = &[SFX_CLIP];
+    const PARTS: &'static [PartSpec] = &[];
 
     fn read_parts(&mut self, parts: &mut Parts) {
-        if let Some(clip) = parts.required(SFX_CLIP) {
-            self.file = AudioRef::new(parts.path(clip));
-            self.lasts = parts.sound_length(clip).unwrap_or_default();
+        if let Some(clip) = parts.media(Self::SHAPE) {
+            self.file = AudioRef::new(parts.path(&clip));
+            self.lasts = parts.sound_length(&clip).unwrap_or_default();
         }
     }
 
@@ -105,18 +106,37 @@ impl Bundle for SfxDef {
     }
 }
 
+/// Tells of every clip almost named as a sound, such as a copy a file manager made: no sound
+/// plays it.
+pub fn check_copies(loading: &mut Loading) {
+    let copies: Vec<(String, String)> = loading
+        .listing()
+        .media
+        .iter()
+        .filter_map(|file| {
+            let name = file.rsplit('/').next()?;
+            let (sound, rest) = name.split_once('.')?;
+            let almost =
+                rest.starts_with(SfxDef::TABLE) && AssetKind::of(name)? == AssetKind::Audio;
+            almost.then(|| (file.clone(), format!("{sound}.{}", SfxDef::TABLE)))
+        })
+        .collect();
+    for (file, sound) in copies {
+        let found = format!("looks like a copy of {sound}; the game doesn't read it");
+        let expected = "a name of its own, or gone";
+        loading.file_warning(file, ContentProblem::new("almost a sound", found, expected));
+    }
+}
+
+/// How many times as loud or as high a sound plays.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(untagged)]
 pub enum SfxScalar {
     #[schemars(title = "Always the same")]
     Fixed(f32),
+    /// The least and the most, drawn between each time it plays.
     #[schemars(title = "Drawn between two")]
-    Random {
-        /// The least it is drawn at each time it plays.
-        min: f32,
-        /// The most it is drawn at each time it plays.
-        max: f32,
-    },
+    Random([f32; 2]),
 }
 
 #[derive(Resource, Default)]
@@ -210,7 +230,24 @@ impl SfxScalar {
     pub fn resolve(self, rng: &mut Rng) -> f32 {
         match self {
             SfxScalar::Fixed(value) => value,
-            SfxScalar::Random { min, max } => min + rng.rand_float() * (max - min),
+            SfxScalar::Random([least, most]) => least + rng.rand_float() * (most - least),
+        }
+    }
+
+    fn check(self, pointer: &str, check: &mut RowCheck) {
+        match self {
+            SfxScalar::Fixed(times) => check.at_least(pointer, times, 0.0, "times"),
+            SfxScalar::Random([least, most]) => {
+                check.at_least(format!("{pointer}/0"), least, 0.0, "times");
+                if least > most {
+                    check.error(
+                        pointer,
+                        "least above most",
+                        format!("{least} to {most}"),
+                        "the least first, then the most",
+                    );
+                }
+            }
         }
     }
 }
@@ -377,6 +414,13 @@ impl SoundClips {
         });
         held.asked = asked;
         held.handle.clone()
+    }
+
+    /// Has `file` be the clip `handle`, whose sound no file holds.
+    pub fn hold(&mut self, file: AudioRef, handle: Handle<SoundClip>) {
+        self.asks += 1;
+        let asked = self.asks;
+        self.held.insert(file, HeldClip { handle, asked });
     }
 }
 

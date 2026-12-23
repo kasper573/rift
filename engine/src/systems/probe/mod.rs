@@ -7,14 +7,15 @@ mod sight;
 pub mod socket;
 
 pub use editor::{
-    EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDrawing, EditorField,
-    EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion, EditorHotbarSlot,
-    EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton, EditorLinePlace,
-    EditorListChip, EditorListShown, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming,
-    EditorPicker, EditorPickerRow, EditorPlace, EditorPlay, EditorProblem, EditorRegion,
-    EditorRegionShown, EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer,
+    EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDragged, EditorDrawing,
+    EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion,
+    EditorHotbarSlot, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
+    EditorLinePlace, EditorListChip, EditorListShown, EditorMarkedPlace, EditorMenu, EditorMenuRow,
+    EditorNaming, EditorPicker, EditorPickerRow, EditorPlace, EditorPlay, EditorProblem,
+    EditorRegion, EditorRegionShown, EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer,
     EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf,
-    EditorSnapshot, EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorThing,
+    EditorSnapshot, EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorTab,
+    EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow,
     EditorTopBar, EditorTree, EditorTreeRow, EditorTrees,
 };
 
@@ -61,7 +62,7 @@ use crate::core::audio::Hearing;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, Listener};
 use crate::core::audio::soundscape::{self, SoundLayer, SoundSource, SoundscapeMixer};
-use crate::core::card::{CardMaterial, CardStyleDef, CardStyleId};
+use crate::core::card::CardMaterial;
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::geometry::Capsule;
 use crate::core::gui::{self, GuiContext, WorldLayers};
@@ -110,7 +111,6 @@ use crate::systems::hud;
 use crate::systems::hud::menu::MenuTabName;
 use crate::systems::input::claims::{self, ClickClaim};
 use crate::systems::input::scope::InputScope;
-use crate::systems::interface::CursorId;
 use crate::systems::item::bag_view;
 use crate::systems::item::{self, ItemCategory, ItemId};
 use crate::systems::mail::{self, page::ShownMailPage};
@@ -480,14 +480,15 @@ pub struct ProbeGlance {
     pub view: Option<ProbeView>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, Debug)]
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeInput {
     #[schemars(with = "Option<PosSchema>")]
     pub cursor: Option<Pos<WindowPx>>,
     /// Whether the system draws the cursor, rather than the frame or nothing.
     pub system_cursor: bool,
-    /// The cursor of the game's the pointer shows in the area, none while it shows the system's.
-    pub game_cursor: Option<CursorId>,
+    /// The cursor of the game's the pointer shows in the area, none while it shows the system's: the
+    /// slot it fills, or the picture of one a labour brings.
+    pub game_cursor: Option<String>,
     /// Whether a click now would still count on from the latest one, as a double or triple click.
     pub click_run_open: bool,
     #[serde(flatten)]
@@ -748,7 +749,8 @@ pub struct ProbeMapMark {
     pub actor: Entity,
     #[schemars(with = "PosSchema")]
     pub at: Pos<WindowPx>,
-    pub marks: Vec<AttentionId>,
+    /// Each by its slot or its word, or by the name of one only its owner holds.
+    pub marks: Vec<String>,
 }
 
 /// The marks of a townsperson laid round their spot on a map, and how far the ring is open,
@@ -760,7 +762,8 @@ pub struct ProbeMapRing {
     #[entities]
     #[schemars(with = "u64")]
     pub actor: Entity,
-    pub marks: Vec<AttentionId>,
+    /// Each by its slot or its word, or by the name of one only its owner holds.
+    pub marks: Vec<String>,
     pub open: f32,
 }
 
@@ -1293,7 +1296,7 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
             rect: gui::window_rect(rect),
             tilt: item::card::tilt(world).into(),
             lamp: item::card::lamp(world).map(Into::into),
-            material: card_material(&content, item.get(&content).rarity.get(&content).card),
+            material: item::card::style_of(&content, item).material,
         }),
         skill_card: skill::card::shown(world)
             .zip(hud::pinned_rect::<SkillId>(world))
@@ -1302,14 +1305,14 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
                 rect: gui::window_rect(rect),
                 tilt: skill::card::tilt(world).into(),
                 lamp: skill::card::lamp(world).map(Into::into),
-                material: card_material(&content, skill.get(&content).finish),
+                material: skill::card::style_of(&content, skill).material,
             }),
         quest_card: quest::card::shown(world).map(|(quest, rect)| ProbeQuestCard {
             quest,
             rect: gui::window_rect(rect),
             tilt: quest::card::tilt(world).into(),
             lamp: quest::card::lamp(world).map(Into::into),
-            material: card_material(&content, quest.get(&content).card_style),
+            material: quest::card::style_of(&content, quest).material,
         }),
         prompt_tray: prompt::view(world).map(|_| ProbePromptTray {
             placed: prompt::tray::placed(world)
@@ -1523,7 +1526,8 @@ fn input(world: &mut World) -> ProbeInput {
     ProbeInput {
         cursor,
         system_cursor,
-        game_cursor: claims::game_cursor(world),
+        game_cursor: claims::game_cursor(world)
+            .map(|cursor| cursor.told(world.resource::<Content>()).to_owned()),
         click_run_open: click_run_open(world),
         seen: *world.resource::<ProbeInputSeen>(),
     }
@@ -1649,10 +1653,6 @@ fn drawn_items(world: &World, items: &[ProbeGroundItem]) -> Vec<ProbeDrawnItem> 
             outlined: world.get::<Outline>(item.id).is_some(),
         })
         .collect()
-}
-
-fn card_material(content: &Content, style: Option<CardStyleId>) -> CardMaterial {
-    CardStyleDef::of(content, style).material.clone()
 }
 
 /// The pixel to rest the pointer on to take `thing`: an object by its shape, what has a body by
@@ -2046,6 +2046,15 @@ fn vfx_seen(world: &mut World) -> Vec<ProbeVfx> {
         .collect()
 }
 
+/// `marks` by what tells each from the game's others.
+fn told(world: &World, marks: &[AttentionId]) -> Vec<String> {
+    let content = world.resource::<Content>();
+    marks
+        .iter()
+        .map(|mark| mark.told(content).to_owned())
+        .collect()
+}
+
 fn map_marks(world: &World) -> Vec<ProbeMapMark> {
     let Some(shown) = world.get_resource::<area_map::MarksShown>() else {
         return Vec::new();
@@ -2058,7 +2067,7 @@ fn map_marks(world: &World) -> Vec<ProbeMapMark> {
                 view: (*view).to_owned(),
                 actor: mark.who,
                 at: Pos::new(mark.at.x, mark.at.y),
-                marks: mark.marks.clone(),
+                marks: told(world, &mark.marks),
             })
         })
         .collect();
@@ -2076,7 +2085,7 @@ fn map_rings(world: &World) -> Vec<ProbeMapRing> {
         .map(|(view, ring)| ProbeMapRing {
             view: (*view).to_owned(),
             actor: ring.who,
-            marks: ring.marks.clone(),
+            marks: told(world, &ring.marks),
             open: ring.open,
         })
         .collect();

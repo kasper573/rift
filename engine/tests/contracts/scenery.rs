@@ -45,7 +45,7 @@ fn strewn_field([pebbles, blades]: [f32; 2], map: &Map, scene: serde_json::Value
         .hero("field", 1.0, 1.0)
         .edit("terrain", testkit::TURF, |row| {
             row["litter"] = json!({
-                "drawn_by": { "shader": path("vfx_shader", "meadow") },
+                "drawn_by": { "shader": path("shader", "meadow") },
                 "seed": 7,
                 "layers": [{
                     "props": [{ "prop": path("prop", "pebble") }],
@@ -70,7 +70,7 @@ fn housed(scene: serde_json::Value) -> Game {
         .row(
             "prop_material",
             "stone",
-            json!({ "shader": path("vfx_shader", "stone") }),
+            json!({ "shader": path("shader", "stone") }),
         )
         .row(
             "wall",
@@ -89,7 +89,7 @@ fn housed(scene: serde_json::Value) -> Game {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sfx", testkit::STEP),
+                    "footstep": path("sound", testkit::STEP),
                 },
             }),
         )

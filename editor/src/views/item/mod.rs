@@ -191,7 +191,8 @@ fn shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 ..CardLook::PINNED
             };
             let band = item.category(&content).named(&messages::of(&content).item);
-            let face = item::card::face_of(&content, &mut images, item, look, &band);
+            let style = item::card::style_of(&content, item);
+            let face = item::card::face_of(&content, &mut images, item, look, &band, &style);
             face.show(ui, |ui, plate| {
                 item::card::summary(ui, &content, item, plate);
                 item::card::details(ui, &content, item, |_| None);
@@ -242,6 +243,8 @@ fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: 
         camera,
         picture,
         cast: Vec::new(),
+        effect: None,
+        prop: None,
         lit: stage::StageLight::default(),
     };
     stage::request(editor, ui, &view_key, rect, shot);
@@ -295,7 +298,7 @@ fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
         Some(look) => {
             ui.horizontal(|ui| {
                 let side = Vec2::splat(64.0);
-                match editor.form.prop_thumbnails.thumbnail(&look) {
+                match editor.form.renders.props.thumbnail(&look) {
                     Some(texture) => {
                         ui.image(egui::load::SizedTexture::new(texture, side));
                     }

@@ -4,6 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+use engine::core::content::FieldsFile;
 use serde_json::Value;
 use ui::egui::{self, Rect, Ui, Vec2};
 use ui::field::BACK_TO_INHERITED;
@@ -18,7 +19,7 @@ use crate::forms::{
 };
 use crate::icons::{self, IconTone};
 use crate::messages::MessagePlace;
-use crate::project::{ContentEdit, FileBytes};
+use crate::project::ContentEdit;
 use crate::rows::{duplicate_all, new_thing_into};
 use crate::schema::SchemaKind;
 use crate::shown::{self, ShownSeveral};
@@ -335,6 +336,8 @@ fn settle(editor: &mut Editor, table: &str, several: &SeveralThings, done: Done)
             FormAction::PickPlace { .. }
             | FormAction::NewBase { .. }
             | FormAction::NewScriptModule
+            | FormAction::LetChoose { .. }
+            | FormAction::RenameValue { .. }
             | FormAction::NewObjectScript { .. } => {}
             open @ FormAction::OpenRow { .. } => act(editor, open, table, ""),
         }
@@ -471,9 +474,13 @@ fn back_to_inherited(editor: &mut Editor, title: &str, several: &SeveralThings, 
         let Some(without) = reader.without(&path, &own) else {
             continue;
         };
-        let without = FileBytes::from(without);
-        if project.files.get(&file).as_ref() != Some(&without) {
-            edit.write(file, without);
+        let held = project.files.get(&file).map(|bytes| bytes.to_vec());
+        let left = match &without {
+            FieldsFile::Holds(bytes) => Some(bytes),
+            FieldsFile::Gone => None,
+        };
+        if held.as_ref() != left {
+            edit.hold(&path, without);
             changed.insert(path);
         }
     }

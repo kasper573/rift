@@ -1,14 +1,15 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+use engine::systems::messages::MESSAGES_FILE;
 use engine::systems::registry;
 
 use crate::project::ProjectFiles;
 use crate::project::files::content_holding;
 use crate::usages::ContentUsages;
 
-/// What nothing the game uses reaches. The game uses its fixtures, which code names, the content
-/// its settings name, every file of a type picked from as a whole, and whatever those name, at any
-/// depth. Every other content file and media file is unused.
+/// What nothing the game uses reaches. The game uses the content its settings and its rules name,
+/// its messages, every file of a type picked from as a whole, and whatever those name, at any depth.
+/// Every other content file and media file is unused.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct UnusedContent {
     rows: BTreeMap<String, UnusedRow>,
@@ -64,9 +65,7 @@ impl UnusedContent {
         roots.extend(
             every_row
                 .iter()
-                .filter(|(table, path)| {
-                    registry.is_fixture(path) || registry.picked_from_table(table)
-                })
+                .filter(|(table, path)| registry.picked_from_table(table) || *path == MESSAGES_FILE)
                 .map(|(_, path)| *path),
         );
         let mut used: BTreeSet<&str> = BTreeSet::new();

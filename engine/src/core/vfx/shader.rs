@@ -12,55 +12,65 @@ use strum::{IntoStaticStr, VariantArray};
 
 use super::uniform::{MAX_PATH_POINTS, ParamsUniform, ShaderValue};
 use super::{ParamValue, Stage, Stages};
-use crate::core::content::fixture::FixtureLock;
 use crate::core::content::{
     Bundle, Content, ContentFile, ContentId, ContentProblem, ErrorPlace, FileShape, FileWriter,
-    Loading, NamedContent, PartSpec, Parts, RowCheck, SchemaMark,
+    InOrder, Loading, PartSpec, Parts, RowCheck, SchemaMark, fields_file,
 };
-use crate::core::math::Rgba;
 use crate::core::render::origin::ORIGIN_REACH;
+use crate::core::units::Meters;
 
 pub type VfxShaderId = ContentId<VfxShaderDef>;
 
 /// The bytes the parameter uniform spans, however few parameters a shader declares.
 pub const PARAMS_BYTES: usize = 256;
 
-/// A shader a game ships: the WGSL part of its bundle, `shader.wgsl`, defining
-/// `fn vfx(uv: vec2<f32>) -> vec4<f32>`, the stage it runs on, and the parameters it reads from
-/// `params`, each with the default it gets when a layer leaves it unfilled and, for a number, the
-/// range the designer means it to be set within. A flag is `true` or `false` in the data and 0.0 or
-/// 1.0 in the shader.
+/// Code that draws a surface: plain WGSL that defines the function its stage calls, under a comment
+/// that says as JSON what it is for and what whoever uses it may set.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct VfxShaderDef {
-    /// What the shader is called.
-    pub name: String,
-    /// What the shader is for drawing.
+    /// What the shader draws, and so which names its code may use.
+    #[schemars(title = "Draws")]
+    #[serde(default = "effect_stage", skip_serializing_if = "is_effect_stage")]
+    #[schemars(extend("default" = Stage::EFFECT))]
     pub stage: Stage,
-    /// The settings the shader reads.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub params: Vec<ShaderParam>,
+    /// The one of its own numbers that says how far it moves a shape, such as leaves in the wind.
+    /// The bounds and the shadow of a prop it draws are widened by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("it moves nothing"))]
+    #[schemars(transform = SchemaMark::Part.with(true), title = "Moves the shape by")]
+    pub reach: Option<String>,
+    /// What whoever uses the shader may set, read in its code as params.name.
+    // Their order lays them out in memory.
+    #[serde(default, skip_serializing_if = "InOrder::is_empty")]
+    pub params: InOrder<ShaderParam>,
+    /// The file as it is, its opening comment with it, so every line of the code keeps its number.
+    #[serde(skip)]
+    pub code: String,
 }
 
-pub const SHADER_SOURCE: PartSpec = PartSpec::File {
-    name: "shader",
-    exts: &["wgsl"],
-};
+fn effect_stage() -> Stage {
+    Stage::EFFECT
+}
 
-/// Where the WGSL of the shader bundle at `path` lives.
-pub fn shader_file(path: &str) -> String {
-    format!("{path}/{}", SHADER_SOURCE.named("", "wgsl"))
+fn is_effect_stage(stage: &Stage) -> bool {
+    *stage == Stage::EFFECT
 }
 
 impl Bundle for VfxShaderDef {
-    const PARTS: &'static [PartSpec] = &[SHADER_SOURCE];
+    const PARTS: &'static [PartSpec] = &[];
 
     fn read_parts(&mut self, parts: &mut Parts) {
-        parts.required(SHADER_SOURCE);
+        let code = parts.text(&format!(".{EXTENSION}"));
+        self.code = code.unwrap_or_default();
     }
 
     fn write_parts(&self, _: &str, _: &mut FileWriter) -> std::io::Result<()> {
         Ok(())
+    }
+
+    fn code(&self) -> Option<&str> {
+        Some(&self.code)
     }
 }
 
@@ -92,12 +102,7 @@ impl ShaderUse {
             );
         }
         for (name, value) in &self.params {
-            shader.check_fill(
-                check,
-                &format!("{pointer}/params/{name}"),
-                name,
-                Some(value),
-            );
+            shader.check_fill(check, &format!("{pointer}/params/{name}"), name, *value);
         }
     }
 
@@ -109,22 +114,23 @@ impl ShaderUse {
     }
 }
 
+/// The extension of a file of the language shaders are written in.
+const EXTENSION: &str = "wgsl";
+
+/// One thing whoever uses a shader may set. The form of its default says what it is: a yes or no,
+/// a number or a colour.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShaderParam {
-    /// What the setting is called in the shader.
-    pub name: String,
-    /// Whether it is a number, a flag or a colour.
-    pub kind: ParamKind,
-    /// The value used when nothing fills it.
+    /// What it is when nothing sets it.
     pub default: ParamValue,
-    /// The lowest a number may be set to.
+    /// The least a number may be set to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("no range"))]
+    #[schemars(transform = SchemaMark::Blank.with("not a number"))]
     pub min: Option<f32>,
-    /// The highest a number may be set to.
+    /// The most a number may be set to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("no range"))]
+    #[schemars(transform = SchemaMark::Blank.with("not a number"))]
     pub max: Option<f32>,
 }
 
@@ -146,17 +152,6 @@ pub enum ParamKind {
     Number,
     Bool,
     Color,
-}
-
-impl ParamKind {
-    /// The value a parameter of the kind holds before anything fills it.
-    pub fn blank(self) -> ParamValue {
-        match self {
-            ParamKind::Number => ParamValue::Number(1.0),
-            ParamKind::Bool => ParamValue::Bool(false),
-            ParamKind::Color => ParamValue::Color(Rgba::WHITE),
-        }
-    }
 }
 
 /// What a shader is drawn on, as the prelude's `site.kind` and `SITE_*` constants name it.
@@ -236,7 +231,7 @@ impl CompiledVfxShader {
         source.hash(&mut text);
         CompiledVfxShader {
             name: format!(
-                "vfx_shader/{path}-{:016x}.{}",
+                "shader/{path}-{:016x}.{}",
                 text.finish(),
                 if wesl { "wesl" } else { "wgsl" }
             ),
@@ -280,6 +275,15 @@ impl ParamKind {
         }
     }
 
+    /// The kind as a designer reads it.
+    pub fn said(self) -> &'static str {
+        match self {
+            ParamKind::Bool => "yes or no",
+            ParamKind::Number => "number",
+            ParamKind::Color => "colour",
+        }
+    }
+
     // A flag reaches the shader as 0.0 or 1.0, which mixes and selects without a cast.
     fn wgsl(self) -> &'static str {
         match self {
@@ -297,84 +301,62 @@ impl ParamKind {
 }
 
 impl ShaderParam {
-    /// A parameter of `kind` that holds its kind's blank value until something fills it.
-    pub fn of(name: &str, kind: ParamKind) -> ShaderParam {
-        ShaderParam {
-            name: name.to_owned(),
-            kind,
-            default: kind.blank(),
-            min: None,
-            max: None,
-        }
+    pub fn kind(&self) -> ParamKind {
+        self.default.kind()
     }
 
-    /// The range a number parameter is set within; a flag or a color has none.
+    /// The range a number is set within; a flag or a colour has none.
     pub fn range(&self) -> Option<(f32, f32)> {
         Some((self.min?, self.max?))
     }
 }
 
 impl VfxShaderDef {
-    /// What the engine reads of the file of a fixture shader that runs on `stage` and reads
-    /// `params`: content tunes the rest, but never takes these away.
-    pub fn fixture_locks(stage: Stage, params: &[ShaderParam]) -> Vec<FixtureLock> {
-        let stage = FixtureLock::field(crate::field!(VfxShaderDef, stage), &stage);
-        std::iter::once(stage)
-            .chain(params.iter().map(|param| {
-                FixtureLock::entry(
-                    crate::field!(VfxShaderDef, params),
-                    param,
-                    &[
-                        crate::field!(ShaderParam, name),
-                        crate::field!(ShaderParam, kind),
-                    ],
-                )
-            }))
-            .collect()
-    }
-
     pub fn param(&self, name: &str) -> Option<&ShaderParam> {
-        self.params.iter().find(|param| param.name == name)
+        self.params.get(name)
     }
 
-    /// Checks a value filled in for the parameter `name` at `at`: one the shader declares, of its
-    /// kind and within its range; a value left to whoever plays the shader is `None`.
-    pub fn check_fill(
+    /// Checks a value set of the param `name` at `at`: one the shader has, of its kind and within
+    /// its range.
+    pub fn check_fill(&self, check: &mut RowCheck, at: &str, name: &str, value: ParamValue) {
+        let number = match value {
+            ParamValue::Number(number) => Some(number),
+            ParamValue::Bool(_) | ParamValue::Color(_) => None,
+        };
+        self.check_filled(check, at, name, (Some(value.kind()), number));
+    }
+
+    /// As [`check_fill`](Self::check_fill), of a value of which the kind and the number are known, or
+    /// neither where whoever plays the shader sets it.
+    pub(super) fn check_filled(
         &self,
         check: &mut RowCheck,
         at: &str,
         name: &str,
-        value: Option<&ParamValue>,
+        (kind, number): (Option<ParamKind>, Option<f32>),
     ) {
         let Some(declared) = self.param(name) else {
-            check.error(
-                at,
-                "unknown shader parameter",
-                name,
-                format!(
-                    "one of {}",
-                    self.params
-                        .iter()
-                        .map(|param| param.name.as_str())
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-            );
+            let known: Vec<&str> = self.params.names().collect();
+            let expected = if known.is_empty() {
+                "nothing: this shader takes no params".to_owned()
+            } else {
+                format!("one of {}", known.join(", "))
+            };
+            check.error(at, "unknown shader parameter", name, expected);
             return;
         };
-        let Some(value) = value else {
-            return;
-        };
-        if value.kind() != declared.kind {
+        if let Some(kind) = kind
+            && kind != declared.kind()
+        {
             check.error(
                 at,
                 "wrong parameter kind",
-                value.kind().label(),
-                format!("a {}", declared.kind.label()),
+                kind.label(),
+                format!("a {}", declared.kind().label()),
             );
         }
-        if let (ParamValue::Number(number), Some((min, max))) = (value, declared.range())
-            && (*number < min || *number > max)
+        if let (Some(number), Some((min, max))) = (number, declared.range())
+            && !(min..=max).contains(&number)
         {
             check.error(
                 at,
@@ -382,6 +364,18 @@ impl VfxShaderDef {
                 number,
                 format!("{min}..{max}"),
             );
+        }
+    }
+
+    /// How far a use of the shader that sets its params as `set` says moves the shape it draws.
+    pub fn reach(&self, set: impl Fn(&str) -> Option<ParamValue>) -> Meters {
+        let reach = self.reach.as_deref().and_then(|name| {
+            let own = self.param(name)?.default;
+            set(name).or(Some(own))
+        });
+        match reach {
+            Some(ParamValue::Number(reach)) => Meters(f64::from(reach)),
+            _ => Meters(0.0),
         }
     }
 
@@ -416,8 +410,8 @@ impl VfxShaderDef {
         }
         composed.push_str(&prelude);
         composed.push_str("\nstruct Params {\n");
-        for param in &self.params {
-            composed.push_str(&format!("    {}: {},\n", param.name, param.kind.wgsl()));
+        for (name, param) in self.params.iter() {
+            composed.push_str(&format!("    {name}: {},\n", param.kind().wgsl()));
         }
         // WGSL has no empty struct.
         if self.params.is_empty() {
@@ -454,39 +448,33 @@ impl VfxShaderDef {
 pub fn prelude_names() -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for stage in Stages::get().all() {
-        let spec = stage.spec();
-        names.extend(
-            spec.required
-                .iter()
-                .chain(spec.names)
-                .map(|name| (*name).to_owned()),
-        );
-        for line in (spec.prelude)().lines() {
-            let declared = line
-                .strip_prefix("fn ")
-                .and_then(|rest| rest.split_once('('))
-                .or_else(|| line.strip_prefix("const ")?.split_once(':'))
-                .map(|(name, _)| name.trim().to_owned());
-            names.extend(declared);
-        }
+        names.extend(stage.spec().required.iter().map(|name| (*name).to_owned()));
+        names.extend(names_read(*stage));
     }
     names.sort();
     names.dedup();
     names
 }
 
-impl NamedContent for VfxShaderDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
+/// Every name a shader of `stage` is given to read or to call.
+pub fn names_read(stage: Stage) -> Vec<String> {
+    let spec = stage.spec();
+    let given = spec.names.iter().map(|name| (*name).to_owned());
+    let prelude = (spec.prelude)();
+    let declared = prelude.lines().filter_map(|line| {
+        line.strip_prefix("fn ")
+            .and_then(|rest| rest.split_once('('))
+            .or_else(|| line.strip_prefix("const ")?.split_once(':'))
+            .map(|(name, _)| name.trim().to_owned())
+    });
+    given.chain(declared).collect()
 }
 
 impl ContentFile for VfxShaderDef {
-    const TABLE: &'static str = "vfx_shader";
-    const SHAPE: FileShape = FileShape::Bundle;
+    const TABLE: &'static str = "shader";
+    const SHAPE: FileShape = FileShape::Source(&[EXTENSION]);
 
     fn check(&self, check: &mut RowCheck) {
-        check.text("/name", &self.name, 1, 40);
         check.count(
             "/params",
             self.params.len(),
@@ -494,74 +482,19 @@ impl ContentFile for VfxShaderDef {
             super::MAX_PARAMS,
             "parameters",
         );
-        for (index, param) in self.params.iter().enumerate() {
-            let at = format!("/params/{index}/name");
-            check_param_name(check, &at, &param.name);
-            if self.params[..index]
-                .iter()
-                .any(|other| other.name == param.name)
-            {
+        for (name, param) in self.params.iter() {
+            check_param_name(check, &format!("/params/{name}"), name);
+            param.check(&format!("/params/{name}"), check);
+        }
+        if let Some(reach) = &self.reach {
+            let number = self.param(reach).map(ShaderParam::kind) == Some(ParamKind::Number);
+            if !number {
                 check.error(
-                    at,
-                    "parameter listed twice",
-                    &param.name,
-                    "each parameter once",
+                    "/reach",
+                    "no such number",
+                    format!("reach names {reach}, which is no number of this shader"),
+                    "one of the numbers whoever uses it may set",
                 );
-            }
-            if param.default.kind() != param.kind {
-                check.error(
-                    format!("/params/{index}/default"),
-                    "wrong parameter kind",
-                    param.default.kind().label(),
-                    format!("a {}", param.kind.label()),
-                );
-            }
-            match (param.kind, param.min, param.max, param.default) {
-                (ParamKind::Number, Some(min), Some(max), ParamValue::Number(default)) => {
-                    if min >= max {
-                        check.error(
-                            format!("/params/{index}/max"),
-                            "empty range",
-                            format!("{min}..{max}"),
-                            "a max above the min",
-                        );
-                    } else if default < min || default > max {
-                        check.error(
-                            format!("/params/{index}/default"),
-                            "default out of range",
-                            default,
-                            format!("{min}..{max}"),
-                        );
-                    }
-                }
-                (ParamKind::Number, min, max, _) => {
-                    if min.is_none() {
-                        check.error(
-                            format!("/params/{index}/min"),
-                            "range missing",
-                            "nothing",
-                            "the least a number may be set to",
-                        );
-                    }
-                    if max.is_none() {
-                        check.error(
-                            format!("/params/{index}/max"),
-                            "range missing",
-                            "nothing",
-                            "the most a number may be set to",
-                        );
-                    }
-                }
-                (ParamKind::Color | ParamKind::Bool, min, max, _) => {
-                    if min.is_some() || max.is_some() {
-                        check.error(
-                            format!("/params/{index}/min"),
-                            "range on a flag or color",
-                            "a min or max",
-                            "no range",
-                        );
-                    }
-                }
             }
         }
         let size = layout(&self.params)
@@ -573,6 +506,53 @@ impl ContentFile for VfxShaderDef {
                 "parameters too large",
                 format!("{size} bytes"),
                 format!("at most {PARAMS_BYTES} bytes of parameters"),
+            );
+        }
+    }
+}
+
+impl ShaderParam {
+    fn check(&self, pointer: &str, check: &mut RowCheck) {
+        let ParamValue::Number(default) = self.default else {
+            if self.min.is_some() || self.max.is_some() {
+                check.error(
+                    format!("{pointer}/min"),
+                    "range on a flag or color",
+                    "a min or max",
+                    "no range",
+                );
+            }
+            return;
+        };
+        for (field, end, expected) in [
+            ("min", self.min, "the least a number may be set to"),
+            ("max", self.max, "the most a number may be set to"),
+        ] {
+            if end.is_none() {
+                check.error(
+                    format!("{pointer}/{field}"),
+                    "range missing",
+                    "nothing",
+                    expected,
+                );
+            }
+        }
+        let Some((min, max)) = self.range() else {
+            return;
+        };
+        if min >= max {
+            check.error(
+                format!("{pointer}/max"),
+                "empty range",
+                format!("{min}..{max}"),
+                "a max above the min",
+            );
+        } else if !(min..=max).contains(&default) {
+            check.error(
+                format!("{pointer}/default"),
+                "default out of range",
+                default,
+                format!("{min}..{max}"),
             );
         }
     }
@@ -598,40 +578,32 @@ pub fn compile_all(loading: &mut Loading) {
     let content = loading.content();
     let mut compiled = HashMap::new();
     for (id, def) in loading.rows::<VfxShaderDef>(&content) {
-        let file = shader_file(id.path(&content));
-        let source = match loading.read_text(&file) {
-            Ok(source) => source,
-            Err(_) => {
-                loading.row_error(
-                    id,
-                    "",
-                    ContentProblem::new("shader file missing", "nothing", &file),
-                );
-                continue;
-            }
-        };
-        let checked = if loading.rechecks(VfxShaderDef::TABLE, id.path(&content)) {
-            def.check_source(&source)
+        let path = id.path(&content);
+        let checked = if loading.rechecks(VfxShaderDef::TABLE, path) {
+            def.check_source(&def.code)
         } else {
-            Ok(def.compose(&source))
+            Ok(def.compose(&def.code))
         };
         match checked {
             Ok(composed) => {
-                let shader =
-                    CompiledVfxShader::of(id.path(&content), composed, def.stage.composes_wesl());
+                let shader = CompiledVfxShader::of(path, composed, def.stage.composes_wesl());
                 compiled.insert(id, shader);
             }
             Err(error) => {
                 let defining = def.stage.spec().required.join(", ");
+                let undeclared = error
+                    .undeclared(&def.code)
+                    .map(|name| format!("; declare {name} in the comment that opens the file"));
                 loading.file_error(
-                    file,
+                    fields_file(path),
                     error.place,
                     ContentProblem::new(
                         "shader does not compile",
                         error.message,
                         format!(
-                            "WGSL defining {defining} as the {} stage asks",
-                            def.stage.label()
+                            "WGSL defining {defining} as the {} stage asks{}",
+                            def.stage.label(),
+                            undeclared.unwrap_or_default()
                         ),
                     ),
                 )
@@ -650,6 +622,21 @@ impl SiteKind {
 impl BodyShape {
     fn name(self) -> &'static str {
         self.into()
+    }
+}
+
+impl ShaderError {
+    /// The param `code` reads that the shader doesn't have, where that is the error.
+    fn undeclared<'c>(&self, code: &'c str) -> Option<&'c str> {
+        let ErrorPlace::Text { line, column } = self.place else {
+            return None;
+        };
+        let line = code.lines().nth(line.checked_sub(1)?)?;
+        let (before, here) = line.split_at_checked(column.checked_sub(1)?)?;
+        let name = here
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+            .next()?;
+        (before.ends_with("params.") && !name.is_empty()).then_some(name)
     }
 }
 
@@ -719,17 +706,18 @@ pub(super) fn effect_prelude() -> String {
     EFFECT_PRELUDE.to_owned()
 }
 
-fn layout(params: &[ShaderParam]) -> Vec<ParamSlot> {
+fn layout(params: &InOrder<ShaderParam>) -> Vec<ParamSlot> {
     let mut cursor: usize = 0;
     params
         .iter()
-        .map(|param| {
-            let align = param.kind.size();
+        .map(|(name, param)| {
+            let kind = param.kind();
+            let align = kind.size();
             let offset = cursor.div_ceil(align) * align;
-            cursor = offset + param.kind.size();
+            cursor = offset + kind.size();
             ParamSlot {
-                name: param.name.clone(),
-                kind: param.kind,
+                name: name.to_owned(),
+                kind,
                 offset,
                 default: param.default,
             }

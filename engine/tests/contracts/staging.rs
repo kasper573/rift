@@ -1,5 +1,6 @@
 use engine::core::content::Content;
 use engine::core::math::Pos;
+use engine::core::script::ScriptDef;
 use engine::core::time::{DayClock, TimeCourse, WallClock, WeatherClock};
 use engine::core::units::{HourOfDay, MeterPos, Meters, Storey};
 use engine::systems::area::AreaDef;
@@ -7,12 +8,11 @@ use engine::systems::area::Place;
 use engine::systems::combat::{self, AttackRequest};
 use engine::systems::held_ground;
 use engine::systems::movement::{self, MoveRequest, position};
-use engine::systems::notification::NotificationDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::{self, AreaDrawn};
 use engine::systems::staging::{Staging, stage};
 use engine::systems::{GameSettings, ServerClocks, actor, npc, reach, skill, start_clocks, stat};
-use serde_json::json;
+use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, hunting, path};
 
 const SPAWN: Pos<Meters> = Pos::new(10.0, 4.0);
@@ -59,16 +59,17 @@ fn a_bench_stages_what_a_test_character_does_through_its_own_requests_or_is_told
     assert!(sim.run_until(10.0, |world| reach::attacking(world, player)
         == Some(raider)));
 
-    let notice = sim.id::<NotificationDef>("notice");
+    let script = sim.id::<ScriptDef>("told");
     stage(
         &mut sim.world,
         conn,
         Staging::Notify {
-            notification: notice,
+            script,
+            step: "tell".to_owned(),
         },
     )
-    .expect("a notification");
-    let notice = sim.spoken("notice");
+    .expect("a notice");
+    let notice = sim.spoken(notice());
     assert!(sim.told(1).contains(&notice));
 
     let off_the_ground = Pos::new(100.0, 100.0);
@@ -269,6 +270,13 @@ fn a_bench_sets_the_servers_day_to_an_hour_held_or_turning_on_from_it_until_rest
     );
 }
 
+fn notice() -> Value {
+    json!({
+        "text": "Something happened.",
+        "as": { "narration": { "heading": "A notice" } },
+    })
+}
+
 fn sim() -> Sim {
     let content = Game::new()
         .area("yard", &Map::open(20, 9), json!([]))
@@ -280,12 +288,12 @@ fn sim() -> Sim {
             json!([{ "type": "script", "script": path("script", "raider_hunt") }]),
         )
         .row("script", "raider_hunt", hunting(1.0))
-        .row(
-            "notification",
-            "notice",
+        .script(
+            "told",
+            "area",
             json!({
-                "kind": { "type": "narration", "label": "A notice" },
-                "text": ["Something happened."],
+                "begin": { "type": "on", "event": "started", "next": "tell" },
+                "tell": { "type": "notify", "notice": notice() },
             }),
         )
         .sfx("ui_refuse")

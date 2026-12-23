@@ -22,7 +22,7 @@ use crate::lists;
 use crate::make;
 use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_among};
 use crate::names;
-use crate::project::files::{FolderIndex, folder_entry};
+use crate::project::files::{FolderIndex, folder_entry, holds_fields};
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles};
 use crate::row_form::DoingList;
 use crate::rules;
@@ -560,12 +560,6 @@ fn write_copy(
     } else {
         project.files.files_of(path)
     };
-    if let Some(reason) = held.iter().find_map(|file| moves::uncopyable(file)) {
-        return Err(format!(
-            "{} can't be copied: {reason}",
-            names::title_of_file(path)
-        ));
-    }
     let step = PathMove::new(path, copy);
     for file in held {
         if let (Some(to), Some(bytes)) = (step.moved(&file), project.files.get(&file)) {
@@ -672,24 +666,6 @@ pub fn put_parts(
     }
     editor.try_apply(edit)?;
     Ok(sources.len())
-}
-
-/// Writes the default content of the fixture at `path`, which the engine looks for there.
-pub fn make_fixture(editor: &mut Editor, path: &str) -> Result<(), String> {
-    let table = table_of(path).ok_or("no type in its name")?;
-    let project = editor.project.as_ref().ok_or("no folder is open")?;
-    let mut edit = ContentEdit::new(format!("Make {}", names::title_of_file(path)));
-    make::content_file(
-        &mut edit,
-        project,
-        table,
-        path,
-        &names::in_words(name_of(path)),
-    )?;
-    editor.try_apply(edit)?;
-    let table = table.to_owned();
-    editor.open_row(&table, path);
-    Ok(())
 }
 
 /// The files picked in the system's dialog, when any were.
@@ -930,9 +906,9 @@ pub(crate) fn is_scene(file: &str) -> bool {
     moves::file_name(file) == SCENE_FILE
 }
 
-/// Whether `file` is a part of a bundle that names content in a format of its own, not JSON.
+/// Whether `file` is a part of a thing that names content in a format of its own, not JSON.
 pub(crate) fn is_beside(file: &str) -> bool {
-    !file.ends_with(".json")
+    !file.ends_with(".json") && !holds_fields(file)
 }
 
 /// What runs the scripts of the thing at `path`, for a kind that runs any.

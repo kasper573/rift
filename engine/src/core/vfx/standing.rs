@@ -62,10 +62,10 @@ pub(super) fn play(world: &mut World) {
         for play in &standing.plays {
             let mut instance = world.spawn((
                 VfxInstance {
-                    vfx: play.vfx,
+                    vfx: play.effect,
                     site: VfxSite::Object(thing),
                     part: play.part.clone(),
-                    params: play.params(),
+                    params: play.set(),
                     dealer: None,
                     heading: None,
                     started: now,

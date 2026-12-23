@@ -47,14 +47,11 @@ fn writing_a_written_folder_back_changes_no_bytes() {
 fn rich_game() -> Game {
     game()
         .sword()
-        .babble("brute")
-        .npc(
-            "brute",
-            30.0,
-            json!([{ "type": "voice", "babble": testkit::path("babble", "brute") }]),
-        )
+        .letters("low")
+        .npc("brute", 30.0, json!([]))
         .edit("npc", "brute", |brute| {
-            brute["held"] = json!([testkit::path("item", "sword")])
+            brute["held"] = json!([testkit::path("item", "sword")]);
+            brute["voice"] = json!({ "letters": testkit::letters("low"), "pitch": 0.8 });
         })
         .row(
             "npc",

@@ -171,7 +171,7 @@ fn a_reader_and_a_load_follow_an_identity_edited_in_place() {
                 "blurb": "Bring a medal.",
                 "modules": [
                     { "type": "hold", "item": path("item", "medal"), "count": 1 },
-                    { "type": "hand_over", "text": ["Done."] },
+                    { "type": "hand_over", "text": "Done." },
                 ],
             }),
         )

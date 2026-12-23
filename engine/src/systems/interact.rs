@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::IntoStaticStr;
 
-use crate::core::content::{Content, Fixture};
-use crate::core::content::{ContentProblem, Loading, serial};
+use crate::core::content::id::nearest;
+use crate::core::content::{Content, ContentProblem, Loading, SchemaMark, serial};
 use crate::core::render::Pointed;
 use crate::core::script::{
     EventDef, EventKind, Instances, Procedure, RunnerKind, ScriptEvent, Vocabulary,
@@ -19,7 +19,7 @@ use crate::systems::area::OBJECT_RUNNER;
 use crate::systems::area::script::owner_of;
 use crate::systems::area::spawnable::SPAWNABLE_RUNNER;
 use crate::systems::area::{self, AreaId};
-use crate::systems::attention::{AttentionId, AttentionMark};
+use crate::systems::attention::{AttentionId, AttentionMark, Marks};
 use crate::systems::combat::Attitude;
 use crate::systems::interface::CursorShape;
 use crate::systems::npc::NPC_RUNNER;
@@ -185,14 +185,15 @@ pub(crate) fn marks(
     if !shown && !news {
         return;
     }
-    let news_mark = AttentionMark::News.id(world.resource::<Content>());
+    let marks = world.resource::<Content>().built::<Marks>();
+    let news_mark = AttentionMark::News.id();
     for &player in viewers {
         for event in instances
             .entries(owner, EventKind::of::<Interacted>())
             .filter_map(|event| event.downcast_ref::<Interacted>())
         {
-            for mark in &event.marks {
-                out(player, *mark);
+            for mark in event.marks.iter().filter_map(|word| marks.named(&word.0)) {
+                out(player, mark);
             }
         }
         let unheard = news
@@ -206,13 +207,20 @@ pub(crate) fn marks(
     }
 }
 
+/// The word of one of the marks the game's settings hold.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(transparent)]
+pub struct MarkWord(pub String);
+
 /// A player used the owner: talked to it, opened it, read it.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
 pub struct Interacted {
     pub verb: Verb,
     pub reach: Meters,
+    /// The marks shown over the owner's head: a word of the engine's marks, or of the game's own.
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub marks: Vec<AttentionId>,
+    pub marks: Vec<MarkWord>,
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub news: bool,
@@ -249,6 +257,32 @@ pub fn check_titled(loading: &mut Loading) {
                     heard.label.to_owned(),
                     "a title on every object a script of which answers interacted",
                 ),
+            );
+        }
+    }
+}
+
+/// Refuses a mark shown over whoever may be interacted with that the settings don't hold.
+pub fn check_marked(loading: &mut Loading) {
+    let content = loading.content();
+    let Some(marks) = content.try_built::<Marks>() else {
+        return;
+    };
+    for heard in content.built::<Scripts>().hearing::<Interacted>() {
+        for word in &heard.event.marks {
+            if marks.named(&word.0).is_some() {
+                continue;
+            }
+            let site = owner_site(&content, heard.row);
+            loading.json_error(
+                &site.file,
+                &site.pointer,
+                ContentProblem::new(
+                    "unknown mark",
+                    format!("{} in {}", word.0, heard.label),
+                    "a mark of the settings, the engine's or the game's own",
+                )
+                .near(nearest(marks.words(), &word.0)),
             );
         }
     }

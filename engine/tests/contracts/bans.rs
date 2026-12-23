@@ -588,8 +588,7 @@ fn yard() -> (Sim, Entity, Entity) {
                 "rest": { "type": "wait", "seconds": 0, "at_most": 0.5, "next": "roam" },
             }),
         )
-        .sfx("ui_refuse")
-        .default_card_style();
+        .sfx("ui_refuse");
     let spell = json!({ "skills": { "of": [path("skill_types", "spell")] } });
     let but_reflex = json!({ "skills": { "but": [path("skill_types", "reflex")] } });
     let held = [

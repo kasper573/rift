@@ -10,6 +10,7 @@ use crate::systems::liquid::ripples::{RIPPLE_CELL, RIPPLE_SIDE};
 /// A shader painting the surface of a body of liquid.
 pub const LIQUID: Stage = Stage::registered(&StageSpec {
     name: "liquid",
+    title: "A liquid",
     kind: StageKind::Pass,
     header,
     check_header,

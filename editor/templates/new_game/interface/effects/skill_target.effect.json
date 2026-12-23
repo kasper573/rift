@@ -1,0 +1,19 @@
+{
+  "lasts": 5.9,
+  "params": {
+    "hostile": false
+  },
+  "layers": [
+    {
+      "type": "shader",
+      "shader": "vfx/shaders/target.shader",
+      "on": {
+        "type": "body",
+        "off": 0.015
+      },
+      "params": {
+        "hostile": "hostile"
+      }
+    }
+  ]
+}

@@ -272,9 +272,16 @@ fn the_warden_gives_a_pass_for_a_fish_or_to_friends_of_the_clan_and_the_ferryman
 
         assert_eq!(sim.count(player, "gold"), 5);
         assert!(sim.world.get::<Crossing>(player).is_some());
-        let sails = sim.spoken("sails");
+        let sails = sim.spoken(sails());
         assert!(sim.told(1).contains(&sails));
     }
+}
+
+fn sails() -> Value {
+    json!({
+        "text": "The ferry scrapes onto the forest shore.",
+        "as": { "narration": { "heading": "The ferry", "sound": "hull.sound" } },
+    })
 }
 
 fn harbour() -> Sim {
@@ -327,14 +334,6 @@ fn harbour() -> Sim {
         )
         .script("ferryman_talk", "npc", ferryman())
         .memory("sided", "never")
-        .row(
-            "notification",
-            "sails",
-            json!({
-                "kind": { "type": "narration", "label": "The ferry", "sfx": "hull.sfx" },
-                "text": ["The ferry scrapes onto the forest shore."],
-            }),
-        )
         .sfx("hull")
         .sfx("ui_refuse")
         .sfx("ui_close")
@@ -379,19 +378,19 @@ fn warden() -> Value {
             },
             "no_pass": { "type": "if", "test": { "type": "not", "of": holding_pass() }, "yes": "halt" },
             "halt": dialogue("Halt! Nobody takes the road without a pass.", json!([
-                { "label": ["I have a pass."], "requires": holding_pass(), "reveal": ["needs"], "to": "lets_you_pass" },
-                { "label": ["I'm ready for the road."], "requires": seasoned, "reveal": ["locked", "needs"], "to": "earn_pass" },
-                { "label": ["I'll turn back."] },
+                { "label": "I have a pass.", "requires": holding_pass(), "reveal": ["needs"], "to": "lets_you_pass" },
+                { "label": "I'm ready for the road.", "requires": seasoned, "reveal": ["locked", "needs"], "to": "earn_pass" },
+                { "label": "I'll turn back." },
             ])),
             "hello": dialogue("The road is closed.", json!([
-                { "label": ["I'm ready for the road."], "requires": seasoned, "reveal": ["locked", "needs"], "to": "earn_pass" },
-                { "label": ["Would a fish change your mind?"], "reveal": ["costs"], "to": "fish_for_pass" },
+                { "label": "I'm ready for the road.", "requires": seasoned, "reveal": ["locked", "needs"], "to": "earn_pass" },
+                { "label": "Would a fish change your mind?", "reveal": ["costs"], "to": "fish_for_pass" },
                 {
-                    "label": ["The clan walks with me."],
+                    "label": "The clan walks with me.",
                     "requires": { "type": "memory", "memory": "sided" },
                     "to": "clan_pass",
                 },
-                { "label": ["Goodbye."] },
+                { "label": "Goodbye." },
             ])),
             "earn_pass": { "type": "items", "give": [{ "item": "pass.item.json" }], "done": "lets_you_pass" },
             "fish_for_pass": {
@@ -401,9 +400,9 @@ fn warden() -> Value {
                 "done": "fish",
             },
             "clan_pass": { "type": "items", "give": [{ "item": "pass.item.json" }], "done": "uneasy" },
-            "lets_you_pass": dialogue("Fine. Keep that pass on you.", json!([{ "label": ["Thank you."] }])),
-            "fish": dialogue("Fine. Take the pass.", json!([{ "label": ["Enjoy it."] }])),
-            "uneasy": dialogue("Then go.", json!([{ "label": ["Thank you."] }])),
+            "lets_you_pass": dialogue("Fine. Keep that pass on you.", json!([{ "label": "Thank you." }])),
+            "fish": dialogue("Fine. Take the pass.", json!([{ "label": "Enjoy it." }])),
+            "uneasy": dialogue("Then go.", json!([{ "label": "Thank you." }])),
     })
 }
 
@@ -412,20 +411,20 @@ fn ferryman() -> Value {
             "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "hello" },
             "hello": {
                 "type": "dialogue",
-                "lines": [{ "by": { "type": "narrator" }, "text": ["Twenty gold, or show me a pass."] }],
+                "lines": [{ "by": { "type": "narrator" }, "text": "Twenty gold, or show me a pass." }],
                 "choices": [
-                    { "label": ["Sail to the forest."], "reveal": ["costs"], "to": "fare" },
+                    { "label": "Sail to the forest.", "reveal": ["costs"], "to": "fare" },
                     {
-                        "label": ["The warden gave me this pass."],
+                        "label": "The warden gave me this pass.",
                         "requires": holding_pass(),
                         "reveal": ["needs"],
                         "to": "sail",
                     },
-                    { "label": ["Goodbye."] },
+                    { "label": "Goodbye." },
                 ],
             },
             "fare": { "type": "items", "take": [{ "item": "gold.item.json", "count": 20 }], "done": "sail" },
-            "sail": { "type": "notify", "notification": "sails.notification.json", "next": "cross" },
+            "sail": { "type": "notify", "notice": sails(), "next": "cross" },
             "cross": { "type": "warp", "to": { "area": "forest.area", "x": 3.0, "y": 3.0 } },
     })
 }

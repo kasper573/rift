@@ -25,7 +25,7 @@ use engine::systems::class::query::Level;
 use engine::systems::crafting::ItemCrafted;
 use engine::systems::dialogue::ScriptLine;
 use engine::systems::dialogue::Speaker;
-use engine::systems::dialogue::span::ScriptSpan;
+use engine::systems::dialogue::text::ScriptText;
 use engine::systems::equipment::query::Equipped;
 use engine::systems::interact::Interacted;
 use engine::systems::interact::Verb;
@@ -62,7 +62,7 @@ pub(crate) fn line_of_mut(line: &mut DialogueLine) -> &mut ScriptLine {
 }
 
 /// The spans a dialogue choice is labelled with.
-pub(crate) fn label_of(label: &ChoiceLabel) -> &Vec<ScriptSpan> {
+pub(crate) fn label_of(label: &ChoiceLabel) -> &ScriptText {
     label
         .downcast_ref()
         .expect("a choice is labelled with spans")
@@ -165,7 +165,7 @@ pub(crate) fn blank_line(by: Speaker) -> DialogueLine {
         by,
         gesture: None,
         camera: None,
-        text: vec![ScriptSpan::plain("")],
+        text: ScriptText::plain(""),
     })
 }
 

@@ -8,9 +8,9 @@ use std::path::Path;
 use engine::core::content::Content;
 use engine::core::units::{Degrees, DegreesPerSec, Meters, MetersPerSec, Seconds};
 use engine::core::vfx::{
-    ColorFill, LayerMotion, LayerPlace, LayerRun, MeshFit, MeshShape, ParamFill, ParamKind,
-    ParamValue, ParticleEmit, ParticleLook, ParticleSource, ParticleVelocity, VfxAnchor, VfxBlend,
-    VfxColor, VfxDef, VfxEase, VfxLayer, VfxShaderId, VfxTrack,
+    ColorFill, LayerMotion, LayerPlace, LayerRun, ParamFill, ParamValue, ParticleEmit,
+    ParticleLook, ParticleSource, ParticleVelocity, ShaderFit, ShaderLayer, ShaderShape, VfxAnchor,
+    VfxBlend, VfxColor, VfxDef, VfxEase, VfxLayer, VfxShaderId, VfxTrack,
 };
 use serde::Serialize;
 
@@ -250,7 +250,6 @@ enum Look {
     Streak { stretch: f32 },
     Puff,
     Shard,
-    Spike,
     Model(String),
     Rune,
     Flame,
@@ -322,9 +321,9 @@ impl Effect {
             params: def
                 .params
                 .iter()
-                .map(|param| Param {
-                    name: param.name.clone(),
-                    value: param.default.into(),
+                .map(|(name, default)| Param {
+                    name: name.to_owned(),
+                    value: (*default).into(),
                 })
                 .collect(),
             layers: def
@@ -332,7 +331,7 @@ impl Effect {
                 .iter()
                 .map(|layer| Layer::of(content, def, layer))
                 .collect(),
-            lasts: def.cycle(),
+            lasts: def.lasts,
             socket: def.socket.clone(),
             on_actors_inside: def
                 .on_actors_inside
@@ -343,49 +342,14 @@ impl Effect {
 
 impl Layer {
     fn of(content: &Content, def: &VfxDef, layer: &VfxLayer) -> Layer {
-        let LayerRun { delay, duration } = layer.run();
-        let shaded = |on, shader: VfxShaderId, fills, blend: VfxBlend| Drawn::Shader {
-            on,
-            shader: shader.path(content).to_owned(),
-            params: shader_params(content, def, shader, fills),
-            blend: blend.into(),
-        };
+        let LayerRun { delay, duration } = def.run(layer);
         let draws = match layer {
-            VfxLayer::Mesh(mesh) => shaded(
-                Surface::Shape {
-                    shape: (&mesh.shape).into(),
-                    fit: match mesh.fit {
-                        MeshFit::None => Fit::None,
-                        MeshFit::Area => Fit::Area,
-                        MeshFit::Cone => Fit::Cone,
-                        MeshFit::Wrap => Fit::Wrap,
-                    },
-                    motion: (&mesh.motion).into(),
-                    faces_viewer: mesh.faces_viewer,
-                },
-                mesh.shader,
-                &mesh.params,
-                mesh.blend,
-            ),
-            VfxLayer::Coat(coat) => shaded(
-                Surface::Coat {
-                    inflate: coat.inflate,
-                },
-                coat.shader,
-                &coat.params,
-                coat.blend,
-            ),
-            VfxLayer::Ground(ground) => shaded(
-                Surface::Ground {
-                    size: ground.size,
-                    fit: ground.fit,
-                    offset: ground.offset,
-                    stays: ground.stays,
-                },
-                ground.shader,
-                &ground.params,
-                ground.blend,
-            ),
+            VfxLayer::Shader(shaded) => Drawn::Shader {
+                on: Surface::of(shaded),
+                shader: shaded.shader.path(content).to_owned(),
+                params: shader_params(content, def, shaded.shader, &shaded.params),
+                blend: shaded.blend.into(),
+            },
             VfxLayer::Model(model) => Drawn::Model {
                 model: model.model.path(),
                 motion: (&model.motion).into(),
@@ -434,9 +398,93 @@ impl Layer {
         };
         Layer {
             draws,
-            place: layer.place().map(Place::from),
+            place: placed(layer).map(Place::from),
             delay,
             duration,
+        }
+    }
+}
+
+/// Where `layer` stands, but for one drawn on the thing or its ground, whose surface says it.
+fn placed(layer: &VfxLayer) -> Option<&LayerPlace> {
+    match layer {
+        VfxLayer::Shader(ShaderLayer {
+            on: ShaderShape::Body { .. } | ShaderShape::Ground { .. },
+            ..
+        }) => None,
+        layer => layer.place(),
+    }
+}
+
+impl Surface {
+    fn of(layer: &ShaderLayer) -> Surface {
+        let shape = match layer.on {
+            ShaderShape::Body { off } => return Surface::Coat { inflate: off },
+            ShaderShape::Ground { size } => {
+                return Surface::Ground {
+                    size,
+                    fit: layer.fit == Some(ShaderFit::Area),
+                    offset: layer.place.offset,
+                    stays: layer.place.stays,
+                };
+            }
+            ShaderShape::Ring {
+                angle,
+                inner,
+                outer,
+            } => Shape::Band {
+                angle,
+                inner,
+                outer,
+            },
+            ShaderShape::Tube {
+                angle,
+                bottom,
+                top,
+                height,
+                twist,
+                sides,
+            } => Shape::Tube {
+                angle,
+                bottom,
+                top,
+                height,
+                twist,
+                sides,
+            },
+            ShaderShape::Sphere { angle, from, to } => Shape::Sphere { angle, from, to },
+            ShaderShape::Bolt {
+                radius,
+                jitter,
+                rate,
+                branches,
+            } => Shape::PathTube {
+                radius,
+                jitter,
+                hertz: rate.0,
+                branches,
+            },
+            ShaderShape::Jaw { angle, teeth } => Shape::Jaw {
+                radius: Meters(1.0),
+                angle,
+                teeth,
+            },
+            ShaderShape::Burst { spikes, inner } => Shape::Burst {
+                spikes,
+                inner,
+                outer: Meters(0.5),
+            },
+        };
+        Surface::Shape {
+            shape,
+            fit: match layer.fit {
+                None => Fit::None,
+                Some(ShaderFit::Area) => Fit::Area,
+                Some(ShaderFit::Cone) => Fit::Cone,
+                Some(ShaderFit::Wrap) => Fit::Wrap,
+            },
+            motion: (&layer.motion).into(),
+            faces_viewer: layer.faces_viewer,
         }
     }
 }
@@ -453,22 +501,22 @@ fn shader_params(
         .get(content)
         .params
         .iter()
-        .map(|param| {
-            let filled = fills.get(&param.name).filter(|fill| {
+        .map(|(name, param)| {
+            let filled = fills.get(name).filter(|fill| {
                 let kind = match fill {
-                    ParamFill::Param { param } => def.declares(param),
-                    ParamFill::Color(_) => Some(ParamKind::Color),
-                    ParamFill::Value(value) => Some(value.kind()),
+                    ParamFill::Param(given) => def.declares(given),
+                    own => own.kind(),
                 };
-                kind == Some(param.kind)
+                kind == Some(param.default.kind())
             });
             Param {
-                name: param.name.clone(),
+                name: name.to_owned(),
                 value: match filled {
                     None => param.default.into(),
-                    Some(ParamFill::Param { param }) => Filled::Given(param.clone()),
+                    Some(ParamFill::Param(given)) => Filled::Given(given.clone()),
                     Some(ParamFill::Color(color)) => Filled::Light(color.into()),
-                    Some(ParamFill::Value(value)) => (*value).into(),
+                    Some(ParamFill::Number(number)) => Filled::Number(*number),
+                    Some(ParamFill::Flag(flag)) => Filled::Bool(*flag),
                 },
             }
         })
@@ -507,8 +555,8 @@ impl From<&VfxColor> for Light {
     fn from(color: &VfxColor) -> Light {
         Light {
             color: match &color.color {
-                ColorFill::Value(value) => Color::Value((*value).into()),
-                ColorFill::Param { param } => Color::Given(param.clone()),
+                ColorFill::Value(value) => Color::Value(value.solid().into()),
+                ColorFill::Param(param) => Color::Given(param.clone()),
             },
             brightness: color.brightness,
             alpha: color.alpha,
@@ -544,7 +592,10 @@ impl From<&LayerPlace> for Place {
 impl From<&LayerMotion> for Motion {
     fn from(motion: &LayerMotion) -> Motion {
         Motion {
-            size: motion.size.as_ref().map(|size| Track::of(size, |at| *at)),
+            size: motion
+                .size
+                .as_ref()
+                .map(|size| Track::of(size, |scale| scale.0)),
             drift: motion
                 .drift
                 .as_ref()
@@ -575,67 +626,6 @@ impl From<VfxBlend> for Blend {
         match blend {
             VfxBlend::Add => Blend::Add,
             VfxBlend::Alpha => Blend::Alpha,
-        }
-    }
-}
-
-impl From<&MeshShape> for Shape {
-    fn from(shape: &MeshShape) -> Shape {
-        match *shape {
-            MeshShape::Band {
-                angle,
-                inner,
-                outer,
-            } => Shape::Band {
-                angle,
-                inner,
-                outer,
-            },
-            MeshShape::Tube {
-                angle,
-                bottom,
-                top,
-                height,
-                twist,
-                sides,
-            } => Shape::Tube {
-                angle,
-                bottom,
-                top,
-                height,
-                twist,
-                sides,
-            },
-            MeshShape::Sphere { angle, from, to } => Shape::Sphere { angle, from, to },
-            MeshShape::PathTube {
-                radius,
-                jitter,
-                rate,
-                branches,
-            } => Shape::PathTube {
-                radius,
-                jitter,
-                hertz: rate.0,
-                branches,
-            },
-            MeshShape::Jaw {
-                radius,
-                angle,
-                teeth,
-            } => Shape::Jaw {
-                radius,
-                angle,
-                teeth,
-            },
-            MeshShape::Burst {
-                spikes,
-                inner,
-                outer,
-            } => Shape::Burst {
-                spikes,
-                inner,
-                outer,
-            },
         }
     }
 }
@@ -672,7 +662,6 @@ impl From<&ParticleLook> for Look {
             ParticleLook::Streak { stretch } => Look::Streak { stretch: *stretch },
             ParticleLook::Puff => Look::Puff,
             ParticleLook::Shard => Look::Shard,
-            ParticleLook::Spike => Look::Spike,
             ParticleLook::Model { model } => Look::Model(model.path()),
             ParticleLook::Rune => Look::Rune,
             ParticleLook::Flame => Look::Flame,

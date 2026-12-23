@@ -207,7 +207,6 @@ fn what_is_said_aloud_reaches_a_terminal_with_who_said_it_and_a_scripts_words_on
     let content = Game::new()
         .area("camp", &Map::open(6, 6), crier)
         .hero("camp", 2.0, 2.0)
-        .inputs()
         .npc(
             "crier",
             40.0,
@@ -218,7 +217,7 @@ fn what_is_said_aloud_reaches_a_terminal_with_who_said_it_and_a_scripts_words_on
             "npc",
             json!({
                 "heard": { "type": "on", "event": "heard", "words": ["ahoy"], "within": 4.0, "next": "answer" },
-                "answer": { "type": "say", "text": ["Ahoy yourself."], "within": 2.0 },
+                "answer": { "type": "say", "text": "Ahoy yourself.", "within": 2.0 },
             }),
         )
         .load();
@@ -524,7 +523,7 @@ fn game() -> Game {
         .row(
             "prop_material",
             "stone",
-            json!({ "shader": path("vfx_shader", "stone") }),
+            json!({ "shader": path("shader", "stone") }),
         )
         .sfx("creak")
         .row(
@@ -534,7 +533,7 @@ fn game() -> Game {
                 "name": "Loft",
                 "look": {
                     "type": "slab", "material": path("prop_material", "stone"), "tile": 2.0,
-                    "thick": 0.2, "footstep": path("sfx", "creak"),
+                    "thick": 0.2, "footstep": path("sound", "creak"),
                 },
             }),
         )

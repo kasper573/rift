@@ -6,7 +6,7 @@ use crate::core::script::Reach;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Scripts;
-use crate::core::script::Vocabulary;
+use crate::core::script::{Vocabulary, WordsDef};
 use crate::systems::area;
 use std::borrow::Cow;
 use std::collections::BTreeSet;
@@ -35,9 +35,9 @@ use crate::systems::actor::playing::{self, Motion};
 use crate::systems::actor::skeleton::MoveName;
 use crate::systems::aim as effects;
 use crate::systems::aim::Reaching;
-use crate::systems::attention::AttentionId;
+use crate::systems::attention::{AttentionId, MarkPicture, Marks};
 use crate::systems::dialogue;
-use crate::systems::dialogue::span::ScriptSpan;
+use crate::systems::dialogue::text::ScriptText;
 use crate::systems::item::{self, Inventory, ItemId, ItemStack};
 use crate::systems::messages::{self, messages};
 use crate::systems::notification;
@@ -123,7 +123,7 @@ pub fn register(app: &mut App) {
 #[serde(deny_unknown_fields)]
 pub struct RecipeBookDef {
     /// The marker shown over whoever or whatever offers these recipes.
-    pub mark: AttentionId,
+    pub mark: MarkPicture,
     /// The labour a crafter is seen doing, unless its recipe names one of its own.
     pub work: WorkId,
     /// In the order the crafting window lists them.
@@ -601,8 +601,8 @@ pub struct OpenCrafting {
     pub who: Option<Expr>,
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub title: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub text: Vec<ScriptSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ScriptText>,
     pub from: Vec<CraftSource>,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub closed: Arrow,
@@ -647,11 +647,13 @@ impl EffectDef for OpenCrafting {
             .ok_or_else(|| ScriptFault::new("no recipes", "a book with a recipe to make"))?;
         let made: Vec<RecipeKey> = known.into_iter().map(|craftable| craftable.key).collect();
         let who = effects::aim(cx, &self.who)?;
-        let values = ScriptSpan::values(&self.text)
-            .into_iter()
+        let values = self
+            .text
+            .iter()
+            .flat_map(WordsDef::values)
             .map(|value| cx.expr(value, ValueType::Text))
             .collect::<Result<Vec<_>, _>>()?;
-        let (title, spans, camera) = (self.title.clone(), self.text.clone(), cx.camera());
+        let (title, text, camera) = (self.title.clone(), self.text.clone(), cx.camera());
         Ok(Box::new(move |world, flow, cx| {
             let Some(player) = effects::aimed_character(world, cx, &who) else {
                 return EffectStep::Done;
@@ -659,7 +661,7 @@ impl EffectDef for OpenCrafting {
             let spoken: Vec<_> = values.iter().map(|value| value(world, cx)).collect();
             let asked = Asked {
                 title: title.clone(),
-                text: (!spans.is_empty()).then(|| ScriptSpan::said(&spans, &spoken)),
+                text: text.as_ref().map(|text| text.said(&spoken)),
                 slots,
                 camera,
                 on_leave: CLOSED,
@@ -873,8 +875,11 @@ pub(crate) fn marks(
         return;
     };
     let content = world.resource::<Content>();
+    let marks = content.built::<Marks>();
     for Crafts(book) in may_do.reaching::<Crafts>() {
-        let mark = book.get(content).mark;
+        let Some(mark) = marks.of(&book.get(content).mark) else {
+            continue;
+        };
         for &player in viewers {
             out(player, mark);
         }

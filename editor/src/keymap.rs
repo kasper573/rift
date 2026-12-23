@@ -93,6 +93,7 @@ pub enum EditorKey {
     AxisY,
     AxisZ,
     RunScript,
+    PlayPreview,
     Palette,
     Outline,
     AddChoice,
@@ -242,7 +243,7 @@ impl EditorKey {
             | Larger | Smaller | PlayFromStart | PlayHere | StopPlay | Rename | New | Duplicate
             | Delete | Confirm | NewLine | OpenInNewTab | Cancel | Move | Pick | Copy | Paste
             | SelectAll | ToggleSelection | ExtendSelection | Reorder | MoveUnmarked | MarkOne
-            | FineStep | Unsnapped | Pan | Zoom | ContextMenu => KeyScope::Everywhere,
+            | FineStep | Unsnapped | PlayPreview | Pan | Zoom | ContextMenu => KeyScope::Everywhere,
             SelectTool | ArmUnderPointer | SearchCatalogue | TakeBack | StoreyUp | StoreyDown
             | TurnClockwise | TurnCounter | WalkOverlay | ContoursOverlay | FootprintsOverlay
             | AutomaticOverlay | FlowOverlay | BrushSmaller | BrushLarger | FrameSelection
@@ -346,6 +347,7 @@ impl EditorKey {
             AxisY => "keep the grip's move or turn to its y axis",
             AxisZ => "keep the grip's move or turn to its z axis",
             RunScript => "run the script",
+            PlayPreview => "play or stop the preview",
             Palette => "the palette: a node after the selection",
             Outline => "canvas · outline",
             AddChoice => "add a choice",
@@ -447,7 +449,7 @@ impl EditorKey {
             AxisX => press(plain, Key::X),
             AxisY => press(plain, Key::Y),
             AxisZ => press(plain, Key::Z),
-            RunScript => press(plain, Key::F8),
+            RunScript | PlayPreview => press(plain, Key::F8),
             Palette | NextCell => press(plain, Key::Tab),
             Outline => press(plain, Key::O),
             Link => press(command, Key::L),

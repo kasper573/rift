@@ -16,3 +16,9 @@ pub fn length(encoded: impl AsRef<[u8]> + Send + Sync + 'static) -> Result<Secon
     let sound = StreamingSoundData::from_cursor(Cursor::new(encoded))?;
     Ok(Seconds(sound.duration().as_secs_f32()))
 }
+
+/// How loud `sound` is at its loudest: 1 is full.
+pub fn peak(sound: &StaticSoundData) -> f32 {
+    let loudest = |frame: &kira::Frame| frame.left.abs().max(frame.right.abs());
+    sound.frames.iter().map(loudest).fold(0.0, f32::max)
+}

@@ -1,8 +1,9 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use engine::core::content::files::without_extension;
 use engine::core::content::{
-    ContentScope, FIXTURES_DIR, RULES_FILE, SETTINGS_FILE, STARTER_DIR, fields_file, identified,
-    name_of, parent_of, table_of,
+    ContentScope, RULES_FILE, SETTINGS_FILE, STARTER_DIR, fields_file, identified, name_of,
+    parent_of, table_of,
 };
 use engine::systems::registry;
 use serde::{Deserialize, Serialize};
@@ -37,8 +38,9 @@ impl PathMove {
         if path == self.from {
             return Some(self.to.clone());
         }
-        let rest = path.strip_prefix(&self.from)?.strip_prefix('/')?;
-        Some(format!("{}/{rest}", self.to))
+        let rest = path.strip_prefix(&self.from)?;
+        let inside = rest.starts_with('/') || without_extension(path) == Some(&self.from);
+        inside.then(|| format!("{}{rest}", self.to))
     }
 }
 
@@ -48,13 +50,8 @@ pub struct PlannedMove {
     pub rewritten: usize,
 }
 
-/// Why `path` stays where it is, if the engine finds it there: the fixtures folder, a fixture, or a
-/// folder that holds one.
+/// Why `path` stays where it is, if the engine finds it there.
 pub(crate) fn fixed_place(path: &str) -> Option<&'static str> {
-    let registry = registry();
-    if path == FIXTURES_DIR {
-        return Some("the engine reads its fixtures from this folder");
-    }
     if path == STARTER_DIR {
         return Some("the engine reads the game's default files from this folder");
     }
@@ -64,25 +61,10 @@ pub(crate) fn fixed_place(path: &str) -> Option<&'static str> {
     if path == RULES_FILE {
         return Some("it is the game's rules, which the engine reads at this path");
     }
-    if registry.default_of(path).is_some() {
+    if registry().default_of(path).is_some() {
         return Some("it is a default file, which the engine reads at this path");
     }
-    if registry.is_fixture(path) {
-        return Some("it is a fixture, a file the engine itself reads at this path");
-    }
-    let inside = format!("{path}/");
-    registry
-        .fixture_paths()
-        .any(|fixture| fixture.starts_with(&inside))
-        .then_some("it holds fixtures, files the engine itself reads at their paths")
-}
-
-/// Why a copy of `file` could never load, when its type's files are the engine's fixtures and no
-/// others.
-pub(crate) fn uncopyable(file: &str) -> Option<&'static str> {
-    content_of(file)
-        .filter(|(table, _)| registry().closed(table))
-        .map(|_| "the engine reads only its own fixtures of this type, and a game adds none")
+    None
 }
 
 /// The path a file or folder named `file` gets in `folder`: `file` itself when no neighbour has
@@ -495,7 +477,7 @@ fn names_in(files: &ProjectFiles, folder: &str, leaving: &[String]) -> HashSet<S
         .filter(|entry| {
             !leaving
                 .iter()
-                .any(|gone| *entry == gone || entry.starts_with(&format!("{gone}/")))
+                .any(|gone| PathMove::new(gone, "").moved(entry).is_some())
         })
         .filter_map(|entry| entry[prefix.len()..].split('/').next())
         .filter(|name| !name.is_empty())

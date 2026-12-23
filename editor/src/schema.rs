@@ -2,7 +2,6 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use engine::core::content::fixture::FixtureLock;
 use engine::core::content::load::TableShape;
 use engine::core::content::{self, SchemaMark};
 use engine::core::content::{AssetKind, AudioRef};
@@ -91,23 +90,6 @@ impl SchemaShapes {
     pub fn shape_of(&self, name: &str) -> &Value {
         static NULL: Value = Value::Null;
         self.tables.get(name).map_or(&NULL, |table| &table.shape)
-    }
-
-    pub fn is_fixture(&self, table: &str, key: &str) -> bool {
-        self.tables
-            .get(table)
-            .is_some_and(|shape| shape.fixtures.iter().any(|fixture| fixture == key))
-    }
-
-    pub fn is_closed(&self, table: &str) -> bool {
-        self.tables.get(table).is_some_and(|shape| shape.closed)
-    }
-
-    pub fn locks(&self, table: &str, key: &str) -> &[FixtureLock] {
-        self.tables
-            .get(table)
-            .and_then(|shape| shape.locks.get(key))
-            .map_or(&[], Vec::as_slice)
     }
 
     fn modules_of(&self, table: &str) -> Option<&Value> {
@@ -397,9 +379,24 @@ pub fn words_of<'a>(root: &'a Value, schema: &'a Value) -> Vec<(String, Option<&
         .collect()
 }
 
-/// How many numbers a list that `schema` describes holds at most.
-pub(crate) fn channels(schema: &Value) -> Option<u64> {
-    schema.get("maxItems").and_then(Value::as_u64)
+/// What the word `word` of those `schema` lists is called: by the title it is given, else by itself.
+pub fn word_title(root: &Value, schema: &Value, word: &str) -> String {
+    let schema = resolve(root, schema);
+    let alternatives = schema.get("oneOf").or_else(|| schema.get("anyOf"));
+    let alternatives = alternatives.and_then(Value::as_array).into_iter().flatten();
+    let mut titled = alternatives
+        .map(|alternative| resolve(root, alternative))
+        .filter(|alternative| alternative.get("const").and_then(Value::as_str) == Some(word))
+        .filter_map(|alternative| alternative.get("title")?.as_str());
+    titled.next().map_or_else(|| title(word), str::to_owned)
+}
+
+/// How few and how many numbers a colour that `schema` describes is written with.
+pub(crate) fn channels(schema: &Value) -> (usize, usize) {
+    let bound = |key: &str| schema.get(key).and_then(Value::as_u64);
+    let most = bound("maxItems").map_or(4, |most| most.clamp(3, 4) as usize);
+    let least = bound("minItems").map_or(most, |least| least.clamp(3, 4) as usize);
+    (least, most)
 }
 
 /// Between which numbers one may be.
@@ -774,12 +771,6 @@ pub fn required(schema: &Value) -> Vec<&str> {
         .unwrap_or_default()
 }
 
-/// Whether `schema`, a map, keys rows the engine fixes: a sheet lists them, and none is added,
-/// removed or renamed.
-pub(crate) fn fixed_rows(schema: &Value) -> bool {
-    SchemaMark::FixedRows.on(schema).and_then(Value::as_bool) == Some(true)
-}
-
 pub fn description(schema: &Value) -> Option<&str> {
     schema.get("description")?.as_str()
 }
@@ -1074,9 +1065,15 @@ pub fn template(root: &Value, schema: &Value, nearby: Nearby) -> Value {
             let required = required(schema);
             let mut object = Map::new();
             for (name, field) in properties(schema) {
-                if required.contains(&name.as_str()) {
-                    object.insert(name.clone(), template(root, field, nearby));
+                if !required.contains(&name.as_str()) {
+                    continue;
                 }
+                let value = template(root, field, nearby);
+                // The game has none to name yet, so it is left as a gap for whoever fills it.
+                if value == "" && names_a_file(resolve(root, field)) {
+                    continue;
+                }
+                object.insert(name.clone(), value);
             }
             Value::Object(object)
         }
@@ -1103,6 +1100,10 @@ pub fn variant_template(root: &Value, variant: &SchemaVariant, nearby: Nearby) -
         object.insert(variant.field.clone(), Value::String(variant.tag.clone()));
     }
     value
+}
+
+fn names_a_file(schema: &Value) -> bool {
+    table_of(schema).is_some() || SchemaMark::Asset.text_on(schema).is_some()
 }
 
 /// The content or media file nearest where a text of `schema` is written, when it names one.
@@ -1151,6 +1152,11 @@ pub(crate) fn variable_schema(ty: VariableType, table: Option<&str>) -> Value {
 fn marked(mut schema: Value, mark: SchemaMark, value: impl Into<Value>) -> Value {
     mark.put(&mut schema, value);
     schema
+}
+
+pub fn label(name: &str, schema: &Value) -> String {
+    let given = schema.get("title").and_then(Value::as_str);
+    given.map_or_else(|| title(name), str::to_owned)
 }
 
 pub fn title(name: &str) -> String {

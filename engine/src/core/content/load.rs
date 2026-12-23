@@ -19,10 +19,9 @@ use super::based::{Laid, Layer, Lays};
 use super::bundle::{Bundle, PartSpec, Parts};
 use super::check::RowCheck;
 use super::files::{
-    CONFIG_FILE, FileShape, FileType, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, bundle_of,
-    default_file, default_of, fields_file, fixture_dir, name_of, table_of,
+    FileShape, FileType, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, bundle_of, default_file,
+    default_of, fields_file, fields_text, keeps, name_of, part_file, table_of, with_fields,
 };
-use super::fixture::{Fixture, FixtureIds, FixtureLock};
 use super::id::{
     ContentId, ContentScope, Leaf, LeafKind, ScopeTable, in_scope, nearest, with_content,
 };
@@ -76,21 +75,12 @@ const NOTED_HOOK: Duration = Duration::from_millis(1);
 
 /// A step of a load.
 type Hook = Box<dyn Fn(&mut Loading) + Send + Sync>;
-type FixtureCheck = Box<dyn Fn(&mut Loading, bool) + Send + Sync>;
-struct FixtureEntry {
-    table: &'static str,
-    whole_table: bool,
-    paths: Vec<(String, Vec<FixtureLock>)>,
-    check: FixtureCheck,
-}
 
 pub type FolderWriter = Box<dyn Fn(&Content, &mut FileWriter) -> io::Result<()> + Send + Sync>;
 
 #[derive(Default)]
 pub struct ContentRegistry {
     rows: Vec<Box<dyn TableLoader>>,
-    fixtures: Vec<FixtureEntry>,
-    fixtures_required: bool,
     /// Each hook with the step it runs at and the name of its type, which tells whose it is.
     hooks: Vec<(LoadStep, &'static str, Hook)>,
     settings: Option<Box<dyn SettingsLoader>>,
@@ -126,12 +116,6 @@ pub struct TableShape {
     pub shape: serde_json::Value,
     /// The shape of each part a bundle holds as JSON, by its name in the bundle.
     pub part_shapes: BTreeMap<String, serde_json::Value>,
-    /// The path of every fixture of the type.
-    pub fixtures: Vec<String>,
-    /// What each fixture's file keeps as the engine reads it, by path.
-    pub locks: BTreeMap<String, Vec<FixtureLock>>,
-    /// Whether the type holds its fixtures and nothing else.
-    pub closed: bool,
     /// Whether a file of the type may be based on another.
     pub based: bool,
     /// The path of the type's default file, where it has one.
@@ -243,6 +227,7 @@ impl ContentRegistry {
             Row::TABLE
         );
         self.version.take();
+        keeps(Row::TABLE, Row::SHAPE);
         self.rows.push(Box::new(RowLoader::<Row> {
             parts: None,
             lays: OnceLock::new(),
@@ -260,6 +245,7 @@ impl ContentRegistry {
             Row::TABLE
         );
         self.version.take();
+        keeps(Row::TABLE, Row::SHAPE);
         self.rows.push(Box::new(RowLoader::<Row> {
             parts: None,
             lays: OnceLock::new(),
@@ -268,14 +254,15 @@ impl ContentRegistry {
         self
     }
 
+    /// A type whose things are more than their fields: a folder of parts, a media file or code.
     pub fn bundle<Row: Bundle>(&mut self) -> &mut ContentRegistry {
-        assert_eq!(
-            Row::SHAPE,
-            FileShape::Bundle,
+        assert!(
+            Row::SHAPE == FileShape::Bundle || Row::SHAPE.leaves_extension_out(),
             "{} isn't a bundle type",
             Row::TABLE
         );
         self.version.take();
+        keeps(Row::TABLE, Row::SHAPE);
         self.rows.push(Box::new(RowLoader::<Row> {
             parts: Some(BundleParts {
                 specs: Row::PARTS,
@@ -284,6 +271,7 @@ impl ContentRegistry {
                 read: Row::read_parts,
                 write: Row::write_parts,
                 shapes: Row::part_shapes,
+                code: Row::code,
             }),
             lays: OnceLock::new(),
             marker: PhantomData,
@@ -403,27 +391,6 @@ impl ContentRegistry {
         self
     }
 
-    pub fn fixture<F: Fixture>(&mut self) -> &mut ContentRegistry {
-        self.version.take();
-        self.fixtures.push(FixtureEntry {
-            table: F::Row::TABLE,
-            whole_table: F::WHOLE_TABLE,
-            paths: F::VARIANTS
-                .iter()
-                .map(|fixture| (fixture.path(), fixture.locks()))
-                .collect(),
-            check: Box::new(check_fixture::<F>),
-        });
-        self
-    }
-
-    /// Holds a game to every fixture: without this, a game's fixtures are found wherever it has
-    /// them, and the ones it lacks are no error.
-    pub fn require_fixtures(&mut self) -> &mut ContentRegistry {
-        self.fixtures_required = true;
-        self
-    }
-
     pub fn settings<G: SettingsFile>(&mut self) -> &mut ContentRegistry {
         self.version.take();
         self.settings = Some(Box::new(SettingsOf::<G> {
@@ -501,6 +468,9 @@ impl ContentRegistry {
         let Some((bundle, part)) = self.bundle_of(file) else {
             return false;
         };
+        if fields_file(bundle) == file {
+            return true;
+        }
         let Some(table) = table_of(bundle) else {
             return false;
         };
@@ -593,28 +563,6 @@ impl ContentRegistry {
         self.loader_named(table).map(|loader| loader as &dyn Laying)
     }
 
-    /// Whether code names the content file at `path` through a fixture, which keeps it where the
-    /// engine looks.
-    pub fn is_fixture(&self, path: &str) -> bool {
-        self.fixtures
-            .iter()
-            .any(|fixture| fixture.paths.iter().any(|(fixed, _)| fixed == path))
-    }
-
-    /// The path of every fixture, so the editor knows what stays where it is.
-    pub fn fixture_paths(&self) -> impl Iterator<Item = &str> {
-        self.fixtures
-            .iter()
-            .flat_map(|fixture| fixture.paths.iter().map(|(path, _)| path.as_str()))
-    }
-
-    /// Whether the type's files are its fixtures and nothing else, so the game adds none.
-    pub fn closed(&self, table: &str) -> bool {
-        self.fixtures
-            .iter()
-            .any(|fixture| fixture.table == table && fixture.whole_table)
-    }
-
     pub fn version(&self) -> ContentVersion {
         self.version
             .get_or_init(|| super::version::compute(self))
@@ -632,32 +580,15 @@ impl ContentRegistry {
         let tables = self
             .rows
             .iter()
-            .map(|row| {
-                let fixtures = || {
-                    self.fixtures
-                        .iter()
-                        .filter(|fixture| fixture.table == row.name())
-                        .flat_map(|fixture| fixture.paths.iter())
-                };
-                TableShape {
-                    table: row.name().to_owned(),
-                    bundle: row.shape() == FileShape::Bundle,
-                    listed: row.shape() == FileShape::Row,
-                    parts: row.parts().iter().map(PartSpec::describe).collect(),
-                    shape: row.schema(settings),
-                    part_shapes: row.part_shapes(settings),
-                    fixtures: fixtures().map(|(path, _)| path.clone()).collect(),
-                    locks: fixtures()
-                        .filter(|(_, locks)| !locks.is_empty())
-                        .map(|(path, locks)| (path.clone(), locks.clone()))
-                        .collect(),
-                    closed: self
-                        .fixtures
-                        .iter()
-                        .any(|fixture| fixture.table == row.name() && fixture.whole_table),
-                    based: row.heads().based_on,
-                    default: row.defaulted().then(|| default_file(row.name())),
-                }
+            .map(|row| TableShape {
+                table: row.name().to_owned(),
+                bundle: row.shape() == FileShape::Bundle,
+                listed: row.shape() == FileShape::Row,
+                parts: row.parts().iter().map(PartSpec::describe).collect(),
+                shape: row.schema(settings),
+                part_shapes: row.part_shapes(settings),
+                based: row.heads().based_on,
+                default: row.defaulted().then(|| default_file(row.name())),
             })
             .collect();
         ContentShapes {
@@ -690,8 +621,7 @@ impl ContentRegistry {
     /// config of.
     pub fn row_of_fields<'f>(&self, file: &'f str) -> Option<&'f str> {
         match self.bundle_of(file) {
-            Some((bundle, CONFIG_FILE)) => Some(bundle),
-            Some(_) => None,
+            Some((bundle, _)) => (fields_file(bundle) == file).then_some(bundle),
             None => file.ends_with(".json").then_some(file),
         }
     }
@@ -785,7 +715,7 @@ impl ContentRegistry {
             let laying = self.laying(table)?;
             let own = LayerFile::of_text(file, text, Heads::default());
             let layers = Layers::of(laying, None, None, Arc::new(own));
-            let pieces = pieces(&layers.value, laying, &[]);
+            let pieces = pieces(&layers.value, laying, &default_lines(laying, &layers.value));
             return Some((layers, pieces, laying));
         }
         let (layers, laying) = if file == SETTINGS_FILE {
@@ -1282,7 +1212,6 @@ pub(super) fn load_folder(
     loading.run_step(registry, LoadStep::Expand);
     loading.run_step(registry, LoadStep::Assemble);
     loading.run_step(registry, LoadStep::Across);
-    loading.check_fixtures(registry);
     if loading.has_settings(registry) {
         loading.run_step(registry, LoadStep::Settings);
     }
@@ -1690,7 +1619,7 @@ impl Loading {
         pointer: &str,
         problem: ContentProblem,
     ) {
-        let file = format!("{}/{part}", id.path(&self.content()));
+        let file = part_file(id.path(&self.content()), part);
         self.json_error(file, pointer, problem);
     }
 
@@ -1744,6 +1673,20 @@ impl Loading {
         &self.media
     }
 
+    /// Every file of the game folder, sorted by what its name says it is.
+    pub fn listing(&self) -> &Listing {
+        &self.listing
+    }
+
+    /// Something to look at in `file`, which the game loads with.
+    pub fn file_warning(&mut self, file: impl Into<String>, problem: ContentProblem) {
+        self.warnings.push(LoadError {
+            file: file.into(),
+            at: ErrorPlace::WholeFile,
+            problem,
+        });
+    }
+
     /// Every media file kept as a part of a bundle, by its path from the game folder.
     pub fn media_parts(&self) -> Vec<String> {
         let mut parts: Vec<String> = self
@@ -1754,7 +1697,7 @@ impl Loading {
                 parts
                     .iter()
                     .filter(|part| AssetKind::of(part).is_some())
-                    .map(move |part| format!("{bundle}/{part}"))
+                    .map(move |part| part_file(bundle, part))
             })
             .collect();
         parts.sort_unstable();
@@ -1787,7 +1730,7 @@ impl Loading {
             return Some(index.clone());
         }
         let text = self.read_text(file).ok()?;
-        let index = Arc::new(JsonIndex::of(&text));
+        let index = Arc::new(JsonIndex::of(&fields_text(file, &text)));
         self.indexes.insert(file.to_owned(), index.clone());
         Some(index)
     }
@@ -2183,12 +2126,6 @@ impl Loading {
         }
     }
 
-    fn check_fixtures(&mut self, registry: &ContentRegistry) {
-        for fixture in &registry.fixtures {
-            (fixture.check)(self, registry.fixtures_required);
-        }
-    }
-
     fn check_version(&mut self, registry: &ContentRegistry, version: &ContentVersion) {
         let Some(loader) = registry.settings_loader() else {
             return;
@@ -2372,7 +2309,7 @@ fn content_files(listing: &Listing) -> Vec<String> {
     for paths in listing.content.values() {
         for path in paths {
             match listing.parts.get(path) {
-                Some(parts) => files.extend(parts.iter().map(|part| format!("{path}/{part}"))),
+                Some(parts) => files.extend(parts.iter().map(|part| part_file(path, part))),
                 None => files.push(path.clone()),
             }
         }
@@ -2520,7 +2457,7 @@ pub(super) fn listing_scope(
             shape: loader.shape(),
             files: match loader.shape() {
                 FileShape::Row => named.of(loader.name()),
-                FileShape::Json | FileShape::Bundle => Arc::new(FileNames::new(files)),
+                _ => Arc::new(FileNames::new(files)),
             },
         };
         scope.insert_table(loader.row_type(), table);
@@ -3022,12 +2959,23 @@ fn check_default(
     );
     if there {
         let layers = Layers::of(laying, None, None, Arc::new(read));
-        let pieces = pieces(&layers.value, laying, &[]);
+        let pieces = pieces(&layers.value, laying, &default_lines(laying, &layers.value));
         let parse = |value: &serde_json::Value| laying.parse_own(value);
         let incomplete = read_incomplete(&layers, &pieces, scope, &registry.list_kinds, &parse);
         errors.extend(incomplete.errors);
     }
     DefaultRead { index, errors }
+}
+
+/// The lines of a default file's lists that lack what only a thing's own line can state, which one
+/// that others are laid over may.
+fn default_lines(laying: &dyn Laying, fields: &serde_json::Value) -> Vec<Lack> {
+    let Some(fields) = fields.as_object() else {
+        return Vec::new();
+    };
+    let mut lines = laying.lays().lacks_in_lines(fields);
+    lines.retain(|lack| lack.essential);
+    lines
 }
 
 struct DefaultRead {
@@ -3399,6 +3347,22 @@ pub(super) trait Laying: Send + Sync {
     /// `value`, the type's own fields of a file, read as the type.
     fn parse_own(&self, value: &serde_json::Value) -> ParseResult;
 
+    /// The files of a thing laid over one another, the lowest first, with what its type lays its
+    /// own way.
+    fn lay(&self, layers: Vec<(Layer, &serde_json::Map<String, serde_json::Value>)>) -> Laid {
+        self.lays().lay(layers)
+    }
+
+    /// Takes out of `own`, what a file that states `stated` now is about to state, what
+    /// [`Laying::lay`] lays there from the fields of the type's default file by itself.
+    fn unlay(
+        &self,
+        _default: &serde_json::Map<String, serde_json::Value>,
+        _stated: &serde_json::Map<String, serde_json::Value>,
+        _own: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+    }
+
     /// Whether anything can lie under a file.
     fn laid(&self) -> bool {
         self.heads().based_on || self.defaulted()
@@ -3474,6 +3438,8 @@ pub(super) struct Stated {
     pub header: Header,
     pub own: serde_json::Map<String, serde_json::Value>,
     pub lower: Laid,
+    /// The default file it is laid over.
+    pub default: Option<Arc<LayerFile>>,
     /// How it was laid, as its type writes it, where what is written may differ from that.
     pub before: Option<serde_json::Map<String, serde_json::Value>>,
     /// Whether what is written is what the file was read as.
@@ -3487,6 +3453,7 @@ impl Stated {
             header: layers.own.header.clone(),
             own: layers.own.fields()?.clone(),
             lower: layers.lower(laying),
+            default: layers.default.clone(),
             before: None,
             unchanged: true,
         })
@@ -3504,7 +3471,11 @@ impl Stated {
             self.before.as_ref()
         };
         let lays = laying.lays();
-        serde_json::Value::Object(lays.own_after(&self.own, &self.lower.value, before, &after))
+        let mut own = lays.own_after(&self.own, &self.lower.value, before, &after);
+        if let Some(default) = self.default.as_ref().and_then(|default| default.fields()) {
+            laying.unlay(default, &self.own, &mut own);
+        }
+        serde_json::Value::Object(own)
     }
 }
 
@@ -3529,7 +3500,7 @@ fn settings_schema<T: JsonSchema>(settings: &SchemaSettings) -> Schema {
 /// the identity it goes by in the scope written in, where that is not the path it is written for.
 fn write_fields<Row: ContentFile>(
     laying: &dyn Laying,
-    row: &Row,
+    (row, code): (&Row, Option<&str>),
     path: &str,
     states: &States,
     writer: &mut FileWriter,
@@ -3551,12 +3522,18 @@ fn write_fields<Row: ContentFile>(
         .flatten()
         .unwrap_or(Filed::unstated(()))
     };
-    match stated {
+    let filed = match stated {
         Some(stated) => {
             let own = stated.own_of(laying, super::serial::json_of(row)?);
-            writer.json(&file, &headed(stated.header.based_on).with_own(own))
+            headed(stated.header.based_on).with_own(own)
         }
-        None => writer.json(&file, &headed(None).with_own(row)),
+        None => headed(None).with_own(super::serial::json_of(row)?),
+    };
+    let mut fields = serde_json::to_vec_pretty(&filed)?;
+    fields.push(b'\n');
+    match with_fields(&file, code.unwrap_or_default(), &fields) {
+        Some(bytes) => writer.file(&file, &bytes),
+        None => Ok(()),
     }
 }
 
@@ -3573,11 +3550,31 @@ struct BundleParts<Row> {
     read: fn(&mut Row, &mut Parts),
     write: fn(&Row, &str, &mut FileWriter) -> io::Result<()>,
     shapes: fn(&SchemaSettings) -> BTreeMap<&'static str, serde_json::Value>,
+    code: fn(&Row) -> Option<&str>,
 }
 
 impl<Row: ContentFile> Laying for RowLoader<Row> {
     fn name(&self) -> &'static str {
         Row::TABLE
+    }
+
+    fn lay(&self, layers: Vec<(Layer, &serde_json::Map<String, serde_json::Value>)>) -> Laid {
+        let default = layers.iter().find(|(layer, _)| *layer == Layer::Default);
+        let default = default.map(|(_, fields)| *fields);
+        let mut laid = self.lays().lay(layers);
+        if let Some(default) = default {
+            Row::lay_lines(default, &mut laid);
+        }
+        laid
+    }
+
+    fn unlay(
+        &self,
+        default: &serde_json::Map<String, serde_json::Value>,
+        stated: &serde_json::Map<String, serde_json::Value>,
+        own: &mut serde_json::Map<String, serde_json::Value>,
+    ) {
+        Row::unlay_lines(default, stated, own);
     }
 
     fn heads(&self) -> Heads {
@@ -3774,7 +3771,9 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
         states: &States,
         writer: &mut FileWriter,
     ) -> io::Result<()> {
-        write_fields::<Row>(self, own_row(row), path, states, writer)
+        let row: &Row = own_row(row);
+        let code = self.parts.as_ref().and_then(|parts| (parts.code)(row));
+        write_fields(self, (row, code), path, states, writer)
     }
 
     fn to_json(&self, row: &dyn Any) -> serde_json::Result<serde_json::Value> {
@@ -4157,64 +4156,4 @@ fn write_states(
         Ok(())
     })
     .0
-}
-
-/// Every fixture of `F` is at its path, keeping what the engine reads from it, and a type whose
-/// files are all fixtures holds no other file.
-fn check_fixture<F: Fixture>(loading: &mut Loading, required: bool) {
-    let content = loading.content();
-    let table = F::Row::TABLE;
-    let mut ids = HashMap::new();
-    for fixture in F::VARIANTS {
-        let path = fixture.path();
-        let Some(id) = content.table::<F::Row>().id_of(&path) else {
-            if !required {
-                continue;
-            }
-            loading.file_error(
-                path.clone(),
-                ErrorPlace::WholeFile,
-                ContentProblem::new(
-                    "missing fixture",
-                    format!("no {table} {} at {path}", fixture.name()),
-                    format!("the {table} the engine requires at {path}"),
-                ),
-            );
-            continue;
-        };
-        ids.insert(fixture.name(), id);
-        if !required {
-            continue;
-        }
-        let Some(Ok(row)) = content.table::<F::Row>().get(id).map(serde_json::to_value) else {
-            continue;
-        };
-        let mut check = RowCheck::default();
-        for lock in fixture.locks() {
-            lock.check(&row, &mut check);
-        }
-        loading.row_errors(id, check);
-    }
-    loading.built(FixtureIds::<F>(ids));
-    if !required || !F::WHOLE_TABLE {
-        return;
-    }
-    let fixed: Vec<String> = F::VARIANTS.iter().map(|fixture| fixture.path()).collect();
-    for (id, _) in content.table::<F::Row>().iter() {
-        let path = id.path(&content);
-        if !fixed.iter().any(|fixed| fixed == path) {
-            loading.file_error(
-                path,
-                ErrorPlace::WholeFile,
-                ContentProblem::new(
-                    "file the engine never reads",
-                    path,
-                    format!(
-                        "only the {table} fixtures the engine requires, under {}/",
-                        fixture_dir(F::FOLDER)
-                    ),
-                ),
-            );
-        }
-    }
 }

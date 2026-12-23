@@ -405,6 +405,15 @@ impl Drawn {
             .unwrap_or_else(|| panic!("{title} is offered: {self:?}"))
     }
 
+    /// The middle of the place `text` is drawn at after `before` others.
+    pub fn nth(&self, text: &str, before: usize) -> egui::Pos2 {
+        let drawn = self.0.iter().filter(|(drawn, _)| drawn == text);
+        drawn
+            .map(|(_, rect)| rect.center())
+            .nth(before)
+            .unwrap_or_else(|| panic!("{text} is drawn {before} times before: {self:?}"))
+    }
+
     /// The middle of the leftmost place `text` is drawn in view.
     pub fn leftmost(&self, text: &str) -> egui::Pos2 {
         self.0
@@ -434,6 +443,14 @@ pub fn click(at: egui::Pos2) -> [Vec<egui::Event>; 3] {
         vec![button(true)],
         vec![button(false)],
     ]
+}
+
+/// The frames of the pointer dragging what is at `from` to `to`.
+pub fn drag(from: egui::Pos2, to: egui::Pos2) -> [Vec<egui::Event>; 5] {
+    let [over, press, _] = click(from);
+    let [there, _, release] = click(to);
+    let halfway = vec![egui::Event::PointerMoved(from + (to - from) / 2.0)];
+    [over, press, halfway, there, release]
 }
 
 /// A press and release of `key` held with `modifiers`, in one frame.

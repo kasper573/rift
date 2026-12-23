@@ -211,8 +211,8 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
                 "turns": 30.0,
                 "patches": 256.0,
                 "spells": [{ "name": "snowing", "clouds": 1.0, "water": 1.0, "rain": 1.0, "lasts": [60.0, 60.0] }],
-                "rain": { "drawn_by": { "shader": path("vfx_shader", "falling") }, "shells": [4.0], "slant": 0.0, "wets": 10.0, "dries": 10.0 },
-                "snow": { "drawn_by": { "shader": path("vfx_shader", "falling") }, "shells": [4.0], "below": 0.0, "mixes": 2.0, "settles": 60.0, "melts": 60.0, "cover": [240, 240, 250] },
+                "rain": { "drawn_by": { "shader": path("shader", "falling") }, "shells": [4.0], "slant": 0.0, "wets": 10.0, "dries": 10.0 },
+                "snow": { "drawn_by": { "shader": path("shader", "falling") }, "shells": [4.0], "below": 0.0, "mixes": 2.0, "settles": 60.0, "melts": 60.0, "cover": [240, 240, 250] },
             }))
         .shader_on("falling", stages::RAIN)
         .air("fells", 20.0, 6.0)

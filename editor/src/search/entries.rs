@@ -13,7 +13,7 @@ use engine::core::content::{
 use engine::core::script::{Node, ScriptDef};
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::scene::{SceneNode, read_nodes, scene_file, walk};
-use engine::systems::dialogue::span::ScriptSpan;
+use engine::systems::dialogue::text::ScriptText;
 use engine::systems::registry;
 use serde_json::{Map, Value};
 use ui::words;
@@ -407,9 +407,6 @@ impl<'a> Reading<'a> {
                     SchemaKind::Array(items) => schema::resolve(self.root, items),
                     _ => &Value::Null,
                 };
-                if schema::marker(of_each) == Some(SchemaMark::Span) {
-                    self.line(&at, value, under);
-                }
                 for (index, item) in items.iter().enumerate() {
                     let entry = At {
                         schema: of_each,
@@ -417,11 +414,7 @@ impl<'a> Reading<'a> {
                         label: one.clone(),
                         read: at.read || self.is_read(of_each),
                     };
-                    let says =
-                        schema::marker(of_each) == Some(SchemaMark::Span) && item.is_string();
-                    if !says {
-                        self.row(entry, item, under, true);
-                    }
+                    self.row(entry, item, under, true);
                 }
             }
             (Value::Object(entries), SchemaKind::Map(values)) => {
@@ -472,6 +465,12 @@ impl<'a> Reading<'a> {
     }
 
     fn value(&mut self, at: At<'a>, value: &Value, row: &mut Row) {
+        let line = schema::non_null(self.root, at.schema);
+        if schema::marker(line) == Some(SchemaMark::Line) {
+            let under = row.held.under.clone();
+            self.line(&at, value, under.as_deref());
+            return;
+        }
         match value {
             Value::Null | Value::Bool(_) => {}
             Value::Number(number) => {
@@ -548,9 +547,9 @@ impl<'a> Reading<'a> {
         row.held.holds.push(Held::named(&schema::title(text)));
     }
 
-    /// A line of styled words, read as the one text it is.
+    /// Words with styles, read without them.
     fn line(&mut self, at: &At, value: &Value, under: Option<&str>) {
-        if let Ok(line) = self.reader.from_json::<Vec<ScriptSpan>>(value) {
+        if let Ok(line) = self.reader.from_json::<ScriptText>(value) {
             self.words(at, spans::plain(&line), under.map(str::to_owned));
         }
     }
@@ -577,7 +576,7 @@ impl<'a> Reading<'a> {
                     Held::Thing(rules::path_of(table, &reference.value))
                 }
                 LeafKind::Row(_) => Held::Thing(reference.value.clone()),
-                LeafKind::Asset => Held::Media(reference.value.clone()),
+                LeafKind::Asset | LeafKind::Folder => Held::Media(reference.value.clone()),
             })
             .collect()
     }

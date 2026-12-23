@@ -24,6 +24,8 @@ pub enum SchemaMark {
     Arrow,
     /// A media file of the kind it holds.
     Asset,
+    /// A folder of media files of the kind it holds.
+    AssetFolder,
     /// A script's assignment to a variable.
     Assignment,
     /// The file of its own type a file holds only what differs from, kept beside its type's own
@@ -52,8 +54,6 @@ pub enum SchemaMark {
     Essential,
     /// The arrow a flow takes when its step fails.
     Fails,
-    /// A map whose keys are fixed: none is added, removed or renamed.
-    FixedRows,
     /// The name of one of a skeleton's gestures.
     Gesture,
     /// The name of one of a skeleton's groups.
@@ -62,6 +62,8 @@ pub enum SchemaMark {
     Identity,
     /// The name of one of a skeleton's joints.
     Joint,
+    /// Words said as a line, which may stand between tags and name values.
+    Line,
     /// How an object is laid over the one below it, as [`super::How`] words it.
     Lays,
     /// A field a file may say otherwise than what it is laid over and never take away, as whatever
@@ -94,8 +96,6 @@ pub enum SchemaMark {
     SkyCondition,
     /// The name of one of a skeleton's slots.
     Slot,
-    /// A run of styled text.
-    Span,
     /// What a value nothing states yet starts as when a thing is given it, where the least its type
     /// allows would be refused or show nothing.
     Start,

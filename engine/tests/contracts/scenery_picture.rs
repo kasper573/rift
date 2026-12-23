@@ -1522,8 +1522,8 @@ fn field() -> Game {
                 "materials": { "print": path("prop_material", "print") },
             }),
         )
-        .row("prop_material", "glow", json!({ "shader": path("vfx_shader", "lamp") }))
-        .row("prop_material", "drift", json!({ "shader": path("vfx_shader", "aside") }))
+        .row("prop_material", "glow", json!({ "shader": path("shader", "lamp") }))
+        .row("prop_material", "drift", json!({ "shader": path("shader", "aside") }))
         .prop_of(
             "pebble",
             box_glb(Vec3::splat(1.0), "stone", white),
@@ -1573,7 +1573,7 @@ fn field() -> Game {
         .hero("field", 2.0, 2.0)
         .edit("terrain", testkit::TURF, |row| {
             row["litter"] = json!({
-                "drawn_by": { "shader": path("vfx_shader", "meadow") },
+                "drawn_by": { "shader": path("shader", "meadow") },
                 "seed": 7,
                 "layers": [{
                     "props": [{ "prop": path("prop", "pebble") }],
@@ -1719,7 +1719,7 @@ fn doored() -> Game {
     .row(
         "prop_material",
         "stone",
-        json!({ "shader": path("vfx_shader", "stone") }),
+        json!({ "shader": path("shader", "stone") }),
     )
     .row(
         "wall",
@@ -1738,7 +1738,7 @@ fn doored() -> Game {
             "name": "Slab",
             "look": {
                 "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                "footstep": path("sfx", testkit::STEP),
+                "footstep": path("sound", testkit::STEP),
             },
         }),
     )

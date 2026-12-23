@@ -436,7 +436,7 @@ fn harbour() -> Sim {
                 "found": { "type": "complete_task", "quest": "x_marks.quest.json", "task": "find_stone", "next": "matches" },
                 "matches": said("The stone matches the drawing.", "turn_in"),
                 "turn_in": { "type": "turn_in", "quest": "x_marks.quest.json" },
-                "look": dialogue("Moss covers the runes.", json!([{ "label": ["Step away."] }])),
+                "look": dialogue("Moss covers the runes.", json!([{ "label": "Step away." }])),
             }),
         )
         .prop("stone", json!({ "type": "none" }))
@@ -472,7 +472,7 @@ fn harbour() -> Sim {
                 "used": { "type": "on", "event": "used", "next": "read" },
                 "read": { "type": "if", "test": on_quest("x_marks"), "yes": "waiting", "no": "card" },
                 "card": { "type": "offer_quest", "quest": "x_marks.quest.json" },
-                "waiting": dialogue("The cross sits beside a standing stone.", json!([{ "label": ["Fold it away."] }])),
+                "waiting": dialogue("The cross sits beside a standing stone.", json!([{ "label": "Fold it away." }])),
             }),
         )
         .npc("bat", 10.0, json!([]))
@@ -482,9 +482,9 @@ fn harbour() -> Sim {
             "npc",
             talker(
                 json!([
-                    { "label": ["A Letter"], "requires": not(quest_done("letter")), "to": "letter" },
-                    { "label": ["Low Tide"], "requires": not(quest_done("low_tide")), "to": "low_tide" },
-                    { "label": ["Goodbye."] },
+                    { "label": "A Letter", "requires": not(quest_done("letter")), "to": "letter" },
+                    { "label": "Low Tide", "requires": not(quest_done("low_tide")), "to": "low_tide" },
+                    { "label": "Goodbye." },
                 ]),
                 [offered("letter", "I'll take it."), offered("low_tide", "I'll hurry.")],
             ),
@@ -495,21 +495,21 @@ fn harbour() -> Sim {
             "npc",
             talker(
                 json!([
-                    { "label": ["A Letter"], "requires": on_quest("letter"), "to": "letter_turn_in" },
+                    { "label": "A Letter", "requires": on_quest("letter"), "to": "letter_turn_in" },
                     {
-                        "label": ["Bats"],
+                        "label": "Bats",
                         "requires": json!({ "type": "all", "of": [
                             not(quest_done("bats")),
                             { "type": "any", "of": [on_quest("bats"), bats_open()] },
                         ] }),
                         "to": "bats",
                     },
-                    { "label": ["Goodbye."] },
+                    { "label": "Goodbye." },
                 ]),
                 [
                     json!({
                         "letter_turn_in": { "type": "turn_in", "quest": "letter.quest.json", "done": "letter_thanks" },
-                        "letter_thanks": dialogue("A letter? For me?", json!([{ "label": ["Never mind."] }])),
+                        "letter_thanks": dialogue("A letter? For me?", json!([{ "label": "Never mind." }])),
                     }),
                     offered("bats", "I'll clear them."),
                 ],
@@ -521,8 +521,8 @@ fn harbour() -> Sim {
             "npc",
             talker(
                 json!([
-                    { "label": ["Tithe"], "requires": not(json!({ "type": "quest_cooling", "quest": "tithe.quest.json" })), "to": "tithe" },
-                    { "label": ["Goodbye."] },
+                    { "label": "Tithe", "requires": not(json!({ "type": "quest_cooling", "quest": "tithe.quest.json" })), "to": "tithe" },
+                    { "label": "Goodbye." },
                 ]),
                 [offered("tithe", "I'll bring today's bones.")],
             ),
@@ -533,9 +533,9 @@ fn harbour() -> Sim {
             "npc",
             talker(
                 json!([
-                    { "label": ["Show me your wares."], "to": "wares" },
-                    { "label": ["Tusks"], "requires": not(quest_done("tusks")), "to": "tusks" },
-                    { "label": ["Goodbye."] },
+                    { "label": "Show me your wares.", "to": "wares" },
+                    { "label": "Tusks", "requires": not(quest_done("tusks")), "to": "tusks" },
+                    { "label": "Goodbye." },
                 ]),
                 [
                     json!({
@@ -553,7 +553,7 @@ fn harbour() -> Sim {
             "shop",
             "wares",
             json!({
-                "mark": "merchant.attention.json",
+                "mark": testkit::mark("merchant"),
                 "name": "Wares",
                 "buys": [{ "sort": "material", "pays": [{ "item": "gold.item.json" }] }],
             }),
@@ -572,7 +572,7 @@ fn harbour() -> Sim {
                     { "type": "grants", "items": [{ "item": "letter.item.json" }] },
                     { "type": "deliver", "item": "letter.item.json" },
                     { "type": "hand_in", "items": [{ "item": "letter.item.json" }] },
-                    { "type": "hand_over", "text": ["The giver asked me to bring you this."] },
+                    { "type": "hand_over", "text": "The giver asked me to bring you this." },
                     { "type": "reward", "items": [{ "item": "gold.item.json", "count": 10 }] },
                 ]),
             ),
@@ -585,7 +585,7 @@ fn harbour() -> Sim {
                     { "type": "defeat", "npc": "bat.npc.json", "count": 4 },
                     { "type": "hold", "item": "key.item.json" },
                     { "type": "hand_in", "items": [{ "item": "key.item.json" }] },
-                    { "type": "hand_over", "text": ["Here's your key."] },
+                    { "type": "hand_over", "text": "Here's your key." },
                     { "type": "reward", "items": [{ "item": "gold.item.json", "count": 25 }] },
                     { "type": "drop", "from": "bat.npc.json", "item": "key.item.json", "chance": 10.0, "grows": 15.0 },
                 ]),
@@ -609,7 +609,7 @@ fn harbour() -> Sim {
                 json!([
                     { "type": "hold", "item": "bone.item.json", "count": 10 },
                     { "type": "hand_in", "items": [{ "item": "bone.item.json", "count": 10 }] },
-                    { "type": "hand_over", "text": ["Here are today's bones."] },
+                    { "type": "hand_over", "text": "Here are today's bones." },
                     { "type": "reward", "items": [{ "item": "token.item.json", "count": 6 }] },
                     { "type": "daily" },
                 ]),
@@ -622,7 +622,7 @@ fn harbour() -> Sim {
                     { "type": "grants", "items": [{ "item": "cap.item.json" }] },
                     { "type": "hold", "item": "steak.item.json", "count": 3 },
                     { "type": "hand_in", "items": [{ "item": "steak.item.json", "count": 3 }, { "item": "cap.item.json" }] },
-                    { "type": "hand_over", "text": ["Here are the steaks."] },
+                    { "type": "hand_over", "text": "Here are the steaks." },
                     { "type": "reward", "items": [{ "item": "gold.item.json", "count": 15 }] },
                     { "type": "time_limit", "seconds": 600.0 },
                 ]),
@@ -634,7 +634,7 @@ fn harbour() -> Sim {
                 json!([
                     { "type": "task", "task": "find_stone", "label": "Find the standing stone" },
                     { "type": "hand_in", "items": [{ "item": "map.item.json" }] },
-                    { "type": "hand_over", "text": ["Dig where the cross says."] },
+                    { "type": "hand_over", "text": "Dig where the cross says." },
                     { "type": "reward", "items": [{ "item": "cutlass.item.json" }] },
                 ]),
             ),
@@ -740,7 +740,7 @@ fn offered(quest: &str, accept: &str) -> Value {
         node("offer"),
         dialogue(
             "Would you help?",
-            json!([{ "label": [accept], "to": node("accept") }, { "label": ["Not now."] }]),
+            json!([{ "label": accept, "to": node("accept") }, { "label": "Not now." }]),
         ),
     );
     nodes.insert(
@@ -753,11 +753,11 @@ fn offered(quest: &str, accept: &str) -> Value {
     );
     nodes.insert(
         node("thanks"),
-        dialogue("Thank you.", json!([{ "label": ["Goodbye."] }])),
+        dialogue("Thank you.", json!([{ "label": "Goodbye." }])),
     );
     nodes.insert(
         node("waiting"),
-        dialogue("Not yet, then.", json!([{ "label": ["Right."] }])),
+        dialogue("Not yet, then.", json!([{ "label": "Right." }])),
     );
     Value::Object(nodes)
 }
@@ -768,36 +768,36 @@ fn shaman() -> Value {
             "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "befriended" },
             "befriended": { "type": "if", "test": { "type": "memory", "memory": "sided" }, "yes": "friend", "no": "spurned_before" },
             "spurned_before": { "type": "if", "test": { "type": "memory", "memory": "spurned" }, "yes": "silent", "no": "hello" },
-            "silent": dialogue("She turns away.", json!([{ "label": ["Leave."] }])),
+            "silent": dialogue("She turns away.", json!([{ "label": "Leave." }])),
             "hello": dialogue("Speak, outlander.", json!([
                 {
-                    "label": ["The Plea"],
+                    "label": "The Plea",
                     "requires": { "type": "all", "of": [on_quest("tusks"), not(quest_done("plea"))] },
                     "to": "plea",
                 },
-                { "label": ["I'll leave you be."] },
+                { "label": "I'll leave you be." },
             ])),
             "plea": { "type": "if", "test": on_quest("plea"), "yes": "plea_answer", "no": "plea_offer" },
             "plea_offer": dialogue("Those tusks were cut from our dead.", json!([
-                { "label": ["I'm listening."], "to": "plea_accept" },
-                { "label": ["Not now."] },
+                { "label": "I'm listening.", "to": "plea_accept" },
+                { "label": "Not now." },
             ])),
             "plea_accept": { "type": "accept_quest", "quest": "plea.quest.json", "done": "plea_answer" },
             "plea_answer": dialogue("Give me the tusks of my kin.", json!([
-                { "label": ["Give her the tusks."], "requires": on_quest("tusks"), "to": "give_tusks" },
-                { "label": ["Keep them."], "to": "keep_tusks" },
-                { "label": ["Let me think on it."] },
+                { "label": "Give her the tusks.", "requires": on_quest("tusks"), "to": "give_tusks" },
+                { "label": "Keep them.", "to": "keep_tusks" },
+                { "label": "Let me think on it." },
             ])),
             "give_tusks": { "type": "items", "take": [{ "item": "tusk.item.json", "count": 5 }], "done": "side_with_clan" },
             "side_with_clan": { "type": "decide", "quest": "plea.quest.json", "path": "Give the tusks", "next": "plea_given" },
             "plea_given": { "type": "turn_in", "quest": "plea.quest.json", "done": "fail_tusks" },
             "fail_tusks": { "type": "fail_quest", "quest": "tusks.quest.json", "next": "remember_sided" },
             "remember_sided": { "type": "remember", "memory": "sided", "next": "grateful" },
-            "grateful": dialogue("Then the clan owes you.", json!([{ "label": ["Rest easy."] }])),
+            "grateful": dialogue("Then the clan owes you.", json!([{ "label": "Rest easy." }])),
             "keep_tusks": { "type": "decide", "quest": "plea.quest.json", "path": "Keep them", "next": "plea_kept" },
             "plea_kept": { "type": "turn_in", "quest": "plea.quest.json", "done": "remember_spurned" },
             "remember_spurned": { "type": "remember", "memory": "spurned", "next": "silent" },
-            "friend": dialogue("Friend of the clan.", json!([{ "label": ["Farewell."] }])),
+            "friend": dialogue("Friend of the clan.", json!([{ "label": "Farewell." }])),
     })
 }
 

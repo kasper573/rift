@@ -18,8 +18,8 @@ use super::{
     HotbarEntry, HotbarSlot, Rank, SkillId, SkillMessages, Targeting, UseSkillRequest, card,
     casting,
 };
+use crate::core::content::Content;
 use crate::core::content::ImageRef;
-use crate::core::content::{Content, Fixture};
 use crate::core::geometry::Shape;
 use crate::core::gui::{self, Tier};
 use crate::core::script::{OwnerRow, Scripts};
@@ -33,7 +33,7 @@ use crate::systems::equipment::{self, EquipmentPlace, UnequipRequest};
 use crate::systems::hud::{self, Carried, Confirm};
 use crate::systems::input::InputMessages;
 use crate::systems::input::map::{
-    self, InputAction, InputBinding, InputFixture, InputMap, KeyGesture, KeyModifiers,
+    self, InputAction, InputBinding, InputMap, KeyGesture, KeyModifiers,
 };
 use crate::systems::input::scope;
 use crate::systems::interface::InterfaceSound;
@@ -1391,11 +1391,11 @@ fn capture(world: &mut World, slot: HotbarSlot) {
         .filter(|action| !SLOT_KEYS.contains(action))
         .find(|action| map.bindings(*action).contains(&InputBinding::Key(gesture)));
     if let Some(action) = taken {
-        let input = InputFixture::Game.get(&content);
-        let label = input.actions.get(&action).map_or("", |bound| &bound.label);
-        let said = messages::of(&content)
-            .skill
-            .key_taken(label, SpanText::from(InputBinding::Key(gesture)));
+        let words = messages::of(&content);
+        let said = words.skill.key_taken(
+            words.controls.of(action),
+            SpanText::from(InputBinding::Key(gesture)),
+        );
         notification::local_error(world, said);
         return;
     }

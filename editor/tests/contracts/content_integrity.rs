@@ -2,14 +2,17 @@ use editor::app::Editor;
 use editor::project::{ContentEdit, FileBytes, ProjectFiles};
 use editor::rows;
 use editor::schema::{self, SchemaKind};
-use engine::core::audio::playback::SFX_CLIP;
-use engine::core::babble::BABBLE_LETTERS;
-use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, fields_file, write};
-use engine::core::vfx::VfxDef;
+use editor::templates;
+use editor::views::{sound, vfx::fresh_layer};
+use engine::core::content::{
+    ContentFile, RULES_FILE, SETTINGS_FILE, default_file, fields_file, write,
+};
+use engine::core::vfx::{Stage, VfxDef, VfxShaderDef};
 use engine::field;
 use engine::systems::area::stages::PROP;
 use engine::systems::area::weather::WeatherDef;
 use engine::systems::liquid::stage::LIQUID;
+use engine::systems::messages::Messages;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use engine::systems::skill::SkillDef;
@@ -107,25 +110,21 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
     let scratch = tempfile::tempdir().expect("scratch");
     let game = camp().row(WeatherDef::TABLE, "still", json!({}));
     let mut editor = support::open(game, &scratch);
-    let tables: Vec<String> = editor
-        .shapes
-        .order
-        .iter()
-        .filter(|table| !registry().closed(table))
-        .cloned()
-        .collect();
+    // A game's words are one file of a set name, so no more of them are made.
+    let made = |table: &&String| *table != Messages::TABLE;
+    let tables: Vec<String> = editor.shapes.order.iter().filter(made).cloned().collect();
 
     let mut wrong = Vec::new();
     for table in &tables {
         let made = rows::new_file(&mut editor, table, "Wild", None)
             .unwrap_or_else(|refused| panic!("{table}: {refused}"));
-
-        let held = files(&mut editor)
-            .json(&fields_file(&made))
-            .expect("the new file");
+        assert!(files(&mut editor).index().is_content(&made), "{table}");
+        let held = files(&mut editor).json(&fields_file(&made));
+        let held = held.expect("what the new file states");
         let held: Vec<&String> = held.as_object().expect("fields").keys().collect();
         let named: Vec<&str> = registry().name_field(table).into_iter().collect();
-        if held != named && table != SkillDef::TABLE {
+        let starts_whole = [SkillDef::TABLE, VfxShaderDef::TABLE].contains(&table.as_str());
+        if held != named && !starts_whole {
             wrong.push(format!("{table} says {held:?}"));
         }
         let project = editor.project.as_mut().expect("a project");
@@ -156,8 +155,11 @@ fn a_new_file_of_any_type_says_its_name_alone_and_is_listed_until_it_says_the_re
 #[test]
 fn a_vfx_layer_switched_to_any_of_its_kinds_holds_as_it_is() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(camp().vfx("spark"), &scratch);
-    let vfx = path("vfx", "spark");
+    let effect = templates::starters_default(VfxDef::TABLE).expect("the starter's");
+    let game = camp().vfx("spark").shader_on("blade", Stage::EFFECT);
+    let game = game.file(&default_file(VfxDef::TABLE), effect.to_vec());
+    let mut editor = support::open(game, &scratch);
+    let vfx = path("effect", "spark");
     let project = editor.project.as_ref().expect("a project");
     let root = editor.shapes.shape_of(VfxDef::TABLE);
     let layers = schema::properties(root)
@@ -172,12 +174,12 @@ fn a_vfx_layer_switched_to_any_of_its_kinds_holds_as_it_is() {
     let kinds: Vec<(String, Value)> = schema::tagged_variants(root, layer)
         .iter()
         .map(|kind| {
-            let template = schema::variant_template(root, kind, nearby);
+            let template = fresh_layer(&project.files, root, kind, nearby);
             (kind.tag.clone(), template)
         })
         .collect();
     let files = project.files.clone();
-    assert_eq!(kinds.len(), 8);
+    assert_eq!(kinds.len(), 6);
 
     for (kind, template) in kinds {
         let mut edit = ContentEdit::new(format!("Switch to a {kind} layer"));
@@ -191,53 +193,45 @@ fn a_vfx_layer_switched_to_any_of_its_kinds_holds_as_it_is() {
 }
 
 #[test]
-fn a_sound_and_a_voice_take_their_clips_from_files_under_the_names_their_types_give_them() {
+fn a_clip_put_in_place_of_a_sounds_leaves_one_under_the_name_everything_calls_it_by() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(support::game().sfx("hit").babble("low"), &scratch);
+    let mut editor = support::open(support::game().sfx("hit"), &scratch);
     let mut louder = testkit::wav();
     *louder.last_mut().expect("samples") ^= 0x10;
-    let delivered = |name: &str| {
+    let hit = path("sound", "hit");
+    let before = files(&mut editor);
+    let delivered = |name: &str, bytes: &[u8]| {
         let file = scratch.path().join(name);
-        std::fs::write(&file, &louder).expect("a delivered file");
+        std::fs::write(&file, bytes).expect("a delivered file");
         file
     };
-    let (hit, low) = (path("sfx", "hit"), path("babble_bank", "low"));
 
-    rows::put_parts(&mut editor, &hit, SFX_CLIP, &[delivered("Coin Clink.WAV")]).expect("a clip");
-    rows::put_parts(
-        &mut editor,
-        &low,
-        BABBLE_LETTERS,
-        &[delivered("A.wav"), delivered("b.wav")],
-    )
-    .expect("two letters");
-    let refused = [
-        rows::put_parts(&mut editor, &hit, SFX_CLIP, &[delivered("hit.ogg")]),
-        rows::put_parts(&mut editor, &low, BABBLE_LETTERS, &[delivered("a b?.wav")]),
-    ];
+    let clip = delivered("Coin Clink.WAV", &louder);
+    sound::replace_clip(&mut editor, &hit, &clip).expect("a clip");
+    let held = |editor: &mut Editor, ext: &str| {
+        let file = format!("{hit}.{ext}");
+        files(editor).get(&file).map(|bytes| bytes.to_vec())
+    };
+    assert_eq!(held(&mut editor, "wav"), Some(louder));
+    support::settled(&mut editor);
 
-    let files = files(&mut editor);
-    for part in [
-        format!("{hit}/{}", SFX_CLIP.named("", "wav")),
-        format!("{low}/{}", BABBLE_LETTERS.named("a", "wav")),
-        format!("{low}/{}", BABBLE_LETTERS.named("b", "wav")),
-    ] {
-        assert_eq!(
-            files.get(&part).map(|bytes| bytes.to_vec()),
-            Some(louder.clone()),
-            "{part}"
-        );
-    }
-    assert_ne!(
-        files
-            .get(&format!("{low}/{}", BABBLE_LETTERS.named("c", "wav")))
-            .map(|bytes| bytes.to_vec()),
-        Some(louder.clone())
+    let clip = delivered("other.flac", &testkit::wav());
+    sound::replace_clip(&mut editor, &hit, &clip).expect("a clip");
+    assert_eq!(held(&mut editor, "flac"), Some(testkit::wav()));
+    assert_eq!(held(&mut editor, "wav"), None, "a sound has one clip");
+    support::settled(&mut editor);
+
+    editor.undo();
+    editor.undo();
+    assert_eq!(
+        held(&mut editor, "wav"),
+        before.get(&format!("{hit}.wav")).map(|b| b.to_vec())
     );
-    assert!(refused.iter().all(Result::is_err), "{refused:?}");
-    let project = support::settled(&mut editor);
-    let errors = project.reader().check(&[hit, low]).errors;
-    assert!(errors.is_empty(), "{errors:?}");
+    assert_eq!(held(&mut editor, "flac"), None);
+
+    let refused = delivered("hit.ogg", b"OggS");
+    let refused = sound::replace_clip(&mut editor, &hit, &refused).expect_err("refused");
+    assert!(refused.contains("a WAV or a FLAC"), "{refused}");
 }
 
 /// The orc's npc made to wear `model`, applied but not yet loaded.

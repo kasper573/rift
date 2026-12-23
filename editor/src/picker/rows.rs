@@ -111,7 +111,7 @@ impl PickSource for RowSource {
                 _ => of(at),
             }
         };
-        if cx.shapes.is_closed(table) || !named_in_a_file(cx, &self.path, takes) {
+        if !named_in_a_file(cx, &self.path, takes) {
             return None;
         }
         let one = lists::one_of_kind(table);

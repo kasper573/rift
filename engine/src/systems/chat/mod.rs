@@ -20,14 +20,16 @@ use bevy_terminal::{
     LineKind, LineSpeaker, TerminalCompletionRequest, TerminalCompletions, TerminalEmbed,
     TerminalInput, TerminalLine, TerminalSaid,
 };
-pub use channel::{ChatChannel, ChatChannelDef, ChatChannelSource, ChatChannels, Sources, source};
+pub use channel::{ChatChannel, ChatChannelSource, ChatChannels, Sources, source};
 pub use embed::{ChatEmbed, ChatEmbedKind, ChatLocation, ChatSaid, EMBED_ASK};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, SchemaMark};
+use crate::core::content::{Content, RowCheck, SchemaMark};
 use crate::core::math::Rgb;
-use crate::core::script::{Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault, ValueType};
+use crate::core::script::{
+    Arrow, Compiler, EffectDef, EffectStep, NEXT, ScriptFault, ValueType, WordsDef,
+};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances, Owner, RunnerKind};
 use crate::core::text::LineText;
 use crate::core::time;
@@ -36,7 +38,7 @@ use crate::systems::GameSettings;
 use crate::systems::account::AccountId;
 use crate::systems::actor::{Appearance, Name as ActorName};
 use crate::systems::area::AreaTag;
-use crate::systems::dialogue::span::ScriptSpan;
+use crate::systems::dialogue::text::ScriptText;
 use crate::systems::input::map::InputMap;
 use crate::systems::messages::{self, messages};
 use crate::systems::movement::position;
@@ -50,6 +52,10 @@ use crate::systems::visibility;
 messages! {
     /// What the game says of chat.
     pub struct ChatMessages {
+        /// What the channel that reaches everyone in the world a player is in is called, on its tab and before every line said on it.
+        area,
+        /// What the channel of a party's members is called, on its tab and before every line said on it.
+        party,
         /// What a player is told saying more lines than the game lets them in a while.
         too_fast,
         /// What the items a chat line may hold are called together.
@@ -74,6 +80,17 @@ messages! {
         player,
         /// What a location set in a chat line is called: the place `{place}` it is in, by its location label, and where, `{x}` and `{y}`.
         location_spot(place: Text, x: Number, y: Number),
+    }
+}
+
+/// A tab's name fits its tab however narrow chat is drawn.
+const MOST_CHANNEL_NAME: usize = 16;
+
+impl ChatMessages {
+    /// Refuses a channel's name too long for its tab.
+    pub fn check_length(&self, cx: &mut RowCheck) {
+        cx.text("/chat/area", self.area(), 1, MOST_CHANNEL_NAME);
+        cx.text("/chat/party", self.party(), 1, MOST_CHANNEL_NAME);
     }
 }
 
@@ -251,8 +268,8 @@ pub fn notice(channel: ChatChannel, text: &str) -> TerminalLine {
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[schemars(transform = SchemaMark::System.with("chat"))]
 pub struct Say {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub text: Vec<ScriptSpan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<ScriptText>,
     /// Without one, as far as the speaker is seen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Value.with("number"))]
@@ -270,12 +287,14 @@ impl EffectDef for Say {
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
-        let values = ScriptSpan::values(&self.text)
-            .into_iter()
+        let values = self
+            .text
+            .iter()
+            .flat_map(WordsDef::values)
             .map(|value| cx.expr(value, ValueType::Text))
             .collect::<Result<Vec<_>, _>>()?;
         let within = cx.opt_expr(self.within.as_ref(), ValueType::Number)?;
-        let spans = self.text.clone();
+        let text = self.text.clone();
         Ok(Box::new(move |world, _, cx| {
             let Some(speaker) = cx.owner else {
                 return EffectStep::Done;
@@ -284,7 +303,8 @@ impl EffectDef for Say {
             let within = within.as_ref().map_or(visibility::sight(world), |within| {
                 Meters(within(world, cx).as_num())
             });
-            say(world, speaker, ScriptSpan::said(&spans, &spoken), within);
+            let said = text.as_ref().map(|text| text.said(&spoken));
+            say(world, speaker, said.unwrap_or_default(), within);
             EffectStep::Done
         }))
     }

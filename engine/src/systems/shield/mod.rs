@@ -5,18 +5,17 @@ use bevy_app::App;
 use bevy_ecs::prelude::*;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::audio::playback::SfxDef;
-use crate::core::content::{Content, Fixture, Loading, RowCheck};
+use crate::core::content::{Content, Loading, RowCheck};
 use crate::core::par;
 use crate::core::script::{OwnerRow, Scripts};
 use crate::core::tick::{Cached, Planner};
 use crate::core::time::UnixMillis;
-use crate::core::vfx::{SiteKind, VfxDef, VfxPlay, VfxSite, check_fixtures_played};
+use crate::core::vfx::VfxSite;
 use crate::systems::actor::Actor;
 use crate::systems::area::vfx::{self, Delivery};
 use crate::systems::combat::Dead;
+use crate::systems::interface::{InterfaceEffect, InterfaceSound};
 use crate::systems::notification::{self, Audience};
 use crate::systems::stat::{BoostBy, StatBoost, StatKind};
 use crate::systems::status::aspect::Stirred;
@@ -37,39 +36,6 @@ pub struct Shielded(pub f32);
 /// The look a shielded actor wears for as long as it is shielded.
 #[derive(Component, Clone, Copy, Debug)]
 struct ShieldSheen(Entity);
-
-/// The vfx every game provides for a shielded actor: the look it wears while shielded, and the
-/// moments it becomes shielded, its shields take part of a blow, and it stops being shielded.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum ShieldVfx {
-    Shielded,
-    ShieldGained,
-    ShieldAbsorbed,
-    ShieldLost,
-}
-
-impl Fixture for ShieldVfx {
-    type Row = VfxDef;
-    const FOLDER: Option<&'static str> = Some("vfx");
-}
-
-/// The sounds every game provides for an actor becoming shielded and stopping being it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum ShieldSound {
-    ShieldGained,
-    ShieldLost,
-}
-
-impl Fixture for ShieldSound {
-    type Row = SfxDef;
-    const FOLDER: Option<&'static str> = Some("sfx");
-}
-
-pub fn check_vfx(loading: &mut Loading) {
-    check_fixtures_played::<ShieldVfx>(loading, |_| &[SiteKind::Actor]);
-}
 
 /// Refuses a status whose scripts hold more than one shield: a status is one shield.
 pub fn check_all(loading: &mut Loading) {
@@ -254,12 +220,12 @@ pub fn source(world: &World, entity: Entity, into: &mut dyn FnMut(StatBoost)) {
 /// Plays the ripple of a blow its shields took part of on `target`, from where `attacker`
 /// stands.
 pub fn ripple(world: &mut World, target: Entity, attacker: Option<Entity>) {
-    let id = ShieldVfx::ShieldAbsorbed.id(world.resource::<Content>());
+    let play = InterfaceEffect::ShieldAbsorbed.play(world.resource::<Content>());
     let delivery = Delivery {
         dealer: attacker,
         ..Delivery::default()
     };
-    vfx::spawn(world, &VfxPlay::of(id), VfxSite::Actor(target), delivery);
+    vfx::spawn(world, &play, VfxSite::Actor(target), delivery);
 }
 
 /// The one place an actor becomes shielded or stops being it, and where its total is kept for its
@@ -380,13 +346,13 @@ fn settle(world: &mut World, judged: Judged) {
     match (total > 0.0, shielded) {
         (true, false) => {
             let content = world.resource::<Content>().clone();
-            let lasting = VfxPlay::of(ShieldVfx::Shielded.id(&content));
+            let lasting = InterfaceEffect::Shielded.play(&content);
             if let Some(sheen) = vfx::show_lasting(world, &lasting, VfxSite::Actor(actor)) {
                 world.entity_mut(actor).insert(ShieldSheen(sheen));
             }
             if !quietly {
-                vfx::play_fixture(world, ShieldVfx::ShieldGained, VfxSite::Actor(actor));
-                sound(world, actor, ShieldSound::ShieldGained);
+                vfx::play_interface(world, InterfaceEffect::ShieldGained, VfxSite::Actor(actor));
+                sound(world, actor, InterfaceSound::ShieldGained);
             }
         }
         (false, true) => {
@@ -397,15 +363,15 @@ fn settle(world: &mut World, judged: Judged) {
                 world.despawn(sheen);
             }
             if !quietly {
-                vfx::play_fixture(world, ShieldVfx::ShieldLost, VfxSite::Actor(actor));
-                sound(world, actor, ShieldSound::ShieldLost);
+                vfx::play_interface(world, InterfaceEffect::ShieldLost, VfxSite::Actor(actor));
+                sound(world, actor, InterfaceSound::ShieldLost);
             }
         }
         _ => {}
     }
 }
 
-fn sound(world: &mut World, actor: Entity, sound: ShieldSound) {
+fn sound(world: &mut World, actor: Entity, sound: InterfaceSound) {
     let sfx = sound.id(world.resource::<Content>());
     notification::play_sound(world, Some(actor), Some(actor), sfx, Audience::Everyone);
 }

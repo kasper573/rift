@@ -16,7 +16,7 @@ use crate::core::content::Content;
 use crate::core::content::ImageRef;
 use crate::core::gui;
 use crate::core::math::Rgba;
-use crate::core::text::{self, TextMotion};
+use crate::core::text::{self, LineText, SpanText, TextFx, TextMotion};
 use crate::systems::GameSettings;
 use crate::systems::screen::{ClientScreen, area};
 use ui::motion::{Transit, TransitMove, Transits};
@@ -24,7 +24,7 @@ use ui::paint;
 
 const TITLE_SIZE: f32 = 44.0;
 const LINE_SIZE: f32 = 19.0;
-const EMBLEM: f32 = 48.0;
+const PICTURE: f32 = 48.0;
 const RULE: f32 = 64.0;
 const RULE_GAP: f32 = 16.0;
 const WIDEST: f32 = 560.0;
@@ -38,8 +38,7 @@ const TRANSIT: Transit = Transit {
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct IntroAppearance {
     pub tint: Option<Rgba>,
-    pub motion: Option<TextMotion>,
-    pub emblem: Option<ImageRef>,
+    pub picture: Option<ImageRef>,
 }
 
 pub struct IntroPlugin;
@@ -76,7 +75,7 @@ pub fn shown(world: &World) -> Option<ShownIntro> {
         return None;
     };
     Some(ShownIntro {
-        title: title.to_string(),
+        title: title.plain_words(world.resource::<Content>()),
         text: notification.text.plain_words(world.resource::<Content>()),
     })
 }
@@ -98,10 +97,12 @@ pub(super) fn draw(world: &mut World, gui: &egui::Context, top: f32) {
         else {
             continue;
         };
+        let motion = motion_of(title);
+        let title = title.plain_words(world.resource::<Content>());
         let line = notification.text.styled(world.resource::<Content>());
         let tint = appearance.tint.map_or(Color32::WHITE, Color32::from);
         let title_font = Face::BookBold.id(TITLE_SIZE);
-        let title_size = paint::text_size(gui, title, title_font.clone());
+        let title_size = paint::text_size(gui, &title, title_font.clone());
         let room = WIDEST - 2.0 * PADDING.x;
         let line_size = text::measure(
             gui,
@@ -111,12 +112,12 @@ pub(super) fn draw(world: &mut World, gui: &egui::Context, top: f32) {
             room,
         );
         let title_row = Vec2::new(title_size.x + 2.0 * (RULE + RULE_GAP), title_size.y);
-        let inner = title_row.x.max(line_size.x).max(EMBLEM).min(room);
-        let emblem = appearance
-            .emblem
+        let inner = title_row.x.max(line_size.x).max(PICTURE).min(room);
+        let picture = appearance
+            .picture
             .as_ref()
-            .map(|emblem| gui::image(world, emblem));
-        let shift = title_motion(appearance.motion, now);
+            .map(|picture| gui::image(world, picture));
+        let shift = title_motion(motion, now);
         let shown = rows::column_area(
             gui,
             &format!("intro-{key}"),
@@ -134,12 +135,12 @@ pub(super) fn draw(world: &mut World, gui: &egui::Context, top: f32) {
                     .show(ui, |ui| {
                         ui.set_width(inner);
                         ui.spacing_mut().item_spacing.y = ROW_GAP;
-                        match emblem {
+                        match picture {
                             Some(Some(image)) => {
-                                ui.add(image.widget(Vec2::splat(EMBLEM)));
+                                ui.add(image.widget(Vec2::splat(PICTURE)));
                             }
                             Some(None) => {
-                                ui.allocate_exact_size(Vec2::splat(EMBLEM), Sense::hover());
+                                ui.allocate_exact_size(Vec2::splat(PICTURE), Sense::hover());
                             }
                             None => {}
                         }
@@ -157,7 +158,7 @@ pub(super) fn draw(world: &mut World, gui: &egui::Context, top: f32) {
                         );
                         dusk::label(
                             &mut title_ui,
-                            title,
+                            &title,
                             title_font.clone(),
                             tint,
                             dusk::TEXT_SHADOW,
@@ -259,6 +260,17 @@ impl NoticePlace for IntroShowing {
             self.showing = None;
         }
     }
+}
+
+/// How a title moves: it is drawn as one, so all of it moves alike.
+fn motion_of(title: &LineText) -> Option<TextMotion> {
+    title.0.iter().find_map(|span| match span {
+        SpanText::Text { fx, .. } => fx.iter().find_map(|fx| match fx {
+            TextFx::Motion(motion) => Some(*motion),
+            _ => None,
+        }),
+        _ => None,
+    })
 }
 
 fn title_motion(motion: Option<TextMotion>, now: f64) -> TSTransform {

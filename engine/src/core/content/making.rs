@@ -10,7 +10,8 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use super::files::{
-    FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file, list_files,
+    FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
+    fields_text, list_files, with_fields, without_extension,
 };
 use super::id::{ContentScope, with_content};
 use super::identity::{Filed, read_header};
@@ -248,8 +249,8 @@ impl StandingIn {
         let identity = read_header(self.folder.under.as_ref(), path).id;
         let identity = identity.unwrap_or_else(|| path.clone());
         let filed = Filed::of(path, &identity, None, own);
-        let bytes = serde_json::to_vec(&filed).unwrap_or_default();
-        self.folder.patched.insert(fields_file(path), bytes.into());
+        let own = serde_json::to_value(&filed).unwrap_or_default();
+        self.patch(&fields_file(path), &own);
     }
 
     /// Has each thing based on one of `files` read as it is laid now, whatever stands in for that.
@@ -477,11 +478,15 @@ impl StandingIn {
     }
 
     fn json(&self, file: &str) -> Option<Value> {
-        serde_json::from_slice(&self.folder.read(file).ok()?).ok()
+        let text = String::from_utf8(self.folder.read(file).ok()?).ok()?;
+        serde_json::from_str(&fields_text(file, &text)).ok()
     }
 
     fn patch(&mut self, file: &str, value: &Value) {
-        let bytes = serde_json::to_vec(value).unwrap_or_default();
+        let fields = serde_json::to_vec(value).unwrap_or_default();
+        let held = self.folder.read(file).unwrap_or_default();
+        let held = String::from_utf8_lossy(&held);
+        let bytes = with_fields(file, &held, &fields).unwrap_or(fields);
         self.folder.patched.insert(file.to_owned(), bytes.into());
     }
 }
@@ -539,7 +544,9 @@ impl ContentFolder for PatchedFolder {
                 "" => entry.name.clone(),
                 dir => format!("{dir}/{}", entry.name),
             };
-            !self.left_out.contains(&path)
+            !self
+                .left_out
+                .contains(without_extension(&path).unwrap_or(&path))
         });
         entries
     }

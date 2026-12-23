@@ -1474,7 +1474,7 @@ fn reach_of(content: &Content, prop: PropId) -> f32 {
     let overhang = def
         .materials
         .values()
-        .map(|material| material.get(content).overhang.0 as f32)
+        .map(|material| material.get(content).reach(content).0 as f32)
         .fold(0.0, f32::max);
     let model = content
         .built::<GltfInfos>()

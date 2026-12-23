@@ -5,6 +5,7 @@ use engine::core::content::locate::unescape;
 use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, fields_file, table_of};
 use engine::core::script::ScriptDef;
 use engine::field;
+use engine::systems::GameSettings;
 use engine::systems::area::scene::scene_file;
 use engine::systems::class::ClassDef;
 use engine::systems::registry;
@@ -199,7 +200,15 @@ impl Editor {
 
 fn page_of(place: &PagePlace) -> Option<EditorPage> {
     if place.file == SETTINGS_FILE {
-        return Some(EditorPage::Game);
+        return Some(
+            if leads_to(field!(GameSettings, interface), &place.pointer) {
+                EditorPage::Interface
+            } else if leads_to(field!(GameSettings, controls), &place.pointer) {
+                EditorPage::Controls
+            } else {
+                EditorPage::Game
+            },
+        );
     }
     if place.file == RULES_FILE {
         return Some(EditorPage::Rules);

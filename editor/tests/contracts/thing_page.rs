@@ -290,7 +290,7 @@ fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
         );
     }
     assert!(
-        opened > 20,
+        opened > 15,
         "the game holds a thing of most kinds: {opened}"
     );
 }

@@ -279,10 +279,10 @@ fn what_a_terrain_says_wrong_is_told_where_it_says_it() {
         ),
     ];
     for (group, layer, field, sentence) in cases {
-        let game = yard(json!([])).shader("grass").edit("vfx_shader", "grass", |shader| shader["stage"] = json!("cover")).row("terrain", "moss", {
+        let game = yard(json!([])).shader("grass").edit("shader", "grass", |shader| shader["stage"] = json!("cover")).row("terrain", "moss", {
             let mut moss = ground();
             moss[group] = match group {
-                "litter" => json!({ "drawn_by": { "shader": path("vfx_shader", "grass") }, "layers": [layer] }),
+                "litter" => json!({ "drawn_by": { "shader": path("shader", "grass") }, "layers": [layer] }),
                 _ => json!([layer]),
             };
             moss
@@ -367,7 +367,7 @@ fn area_with(field: &str, value: Value) -> Game {
 }
 
 fn ground() -> Value {
-    json!({ "color": [70, 110, 60, 255], "footstep": path("sfx", testkit::STEP) })
+    json!({ "color": [70, 110, 60, 255], "footstep": path("sound", testkit::STEP) })
 }
 
 fn assert_node_told(kind: &str, mut node: Value, field: &str, sentence: &str) {

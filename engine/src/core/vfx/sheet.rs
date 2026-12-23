@@ -38,11 +38,11 @@ pub struct TileSize {
 pub struct VfxTile {
     /// What the tile's bar reads, and what a name given to pick tiles by matches.
     pub label: String,
-    /// The vfx, by its path in the game folder.
-    pub vfx: String,
-    /// Its parameters as its carrier fills them, keyed by those the vfx declares.
+    /// The effect, by its path in the game folder.
+    pub effect: String,
+    /// What its carrier sets of what the effect lets whoever plays it set.
     #[serde(default)]
-    pub fill: BTreeMap<String, ParamValue>,
+    pub params: BTreeMap<String, ParamValue>,
     pub on: VfxCarrier,
 }
 
@@ -129,7 +129,7 @@ impl VfxSheet {
             .table::<VfxDef>()
             .paths()
             .iter()
-            .filter(|path| self.tiles.iter().all(|tile| tile.vfx != **path))
+            .filter(|path| self.tiles.iter().all(|tile| tile.effect != **path))
             .cloned()
             .collect()
     }
@@ -139,11 +139,11 @@ impl VfxTile {
     /// The tile's vfx as its carrier plays it, or why it cannot: the game has no such vfx, or a
     /// layer of it cannot play on what the tile stands it on.
     pub fn play(&self, content: &Content) -> Result<VfxPlay, String> {
-        let vfx = content
-            .by_path::<VfxDef>(&self.vfx)
-            .ok_or_else(|| format!("{}: no vfx {}", self.label, self.vfx))?;
+        let effect = content
+            .by_path::<VfxDef>(&self.effect)
+            .ok_or_else(|| format!("{}: no effect {}", self.label, self.effect))?;
         let site = self.on.site();
-        let layers: Vec<String> = vfx
+        let layers: Vec<String> = effect
             .get(content)
             .layers
             .iter()
@@ -155,7 +155,7 @@ impl VfxTile {
             return Err(format!(
                 "{}: {} cannot play on {}: {} can't",
                 self.label,
-                self.vfx,
+                self.effect,
                 site.label(),
                 layers.join(", ")
             ));
@@ -167,9 +167,9 @@ impl VfxTile {
             }
         };
         Ok(VfxPlay {
-            vfx,
+            effect,
             part,
-            fill: self.fill.clone(),
+            params: self.params.clone(),
         })
     }
 }

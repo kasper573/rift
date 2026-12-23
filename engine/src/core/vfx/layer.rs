@@ -1,105 +1,137 @@
-//! What a vfx row's layers are: shapes drawn with an effect shader, particles, coats over a thing's
-//! surfaces, shaders on the ground, tints of a thing's own surface, lights and camera shake. Every
-//! one stands in the world in three dimensions, and only a shape told to face its viewer turns
-//! with the camera.
+//! What an effect's layers are: shapes, coats and patches of ground drawn by a shader, models,
+//! particles, tints of a thing's own surface, lights and camera shake. Every one stands in the
+//! world in three dimensions, and only a shape told to face its viewer turns with the camera.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{ParamFill, ParamKind, SiteKind, VfxDef, VfxShaderId};
 use crate::core::content::{ModelRef, RowCheck, SchemaMark, serial};
-use crate::core::math::Rgba;
+use crate::core::math::Rgb;
 use crate::core::units::{Degrees, DegreesPerSec, Hertz, Meters, MetersPerSec, Seconds};
+
+/// The most letters a layer's name has.
+const LONGEST_NAME: usize = 40;
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum VfxLayer {
-    /// A shape drawn in the world with an effect shader.
-    Mesh(MeshLayer),
-    /// A model drawn as the world draws it: an arrow in flight, a thrown knife.
-    Model(ModelLayer),
-    /// Particles flung from an emitter, each drawn in a look of its own.
+    /// A shape, a coat over the thing or a patch of ground, drawn by a shader.
+    Shader(ShaderLayer),
+    /// Many small things flung from somewhere: sparks, dust, smoke.
     Particles(ParticleLayer),
-    /// An effect shader drawn over the surfaces of the part of the thing the vfx plays on, a hull
-    /// standing just off them that moves with them; on an area, over its ground.
-    Coat(CoatLayer),
-    /// An effect shader laid on the ground under the site.
-    Ground(GroundLayer),
-    /// A tint, a rim of light and a glow laid over the thing's own lit surface.
+    /// A tint, a glow round the outline and light laid over the thing's own surface.
     Surface(SurfaceLayer),
     /// A light cast on everything round it.
     Light(LightLayer),
     /// Shakes the camera of whoever sees it, less the farther they stand.
     Shake(ShakeLayer),
+    /// A model drawn as the world draws it: an arrow in flight, a thrown knife.
+    Model(ModelLayer),
 }
 
-/// When a layer runs within its vfx: `delay` seconds after the vfx starts, for `duration`.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// When a layer runs within its effect.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct LayerRun {
-    /// How long after the effect starts this part begins.
-    #[schemars(extend("default" = 0.0))]
+pub struct LayerSpan {
+    /// How long after the effect starts the layer begins.
+    #[schemars(extend("default" = 0.0, "minimum" = 0.0))]
     #[serde(default, skip_serializing_if = "Seconds::is_zero")]
     pub delay: Seconds,
-    /// How long this part runs.
+    /// How long the layer runs.
     #[schemars(extend("minimum" = super::SHORTEST_RUN))]
+    #[schemars(transform = SchemaMark::Blank.with("to the end of the effect"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lasts: Option<Seconds>,
+}
+
+/// When a layer runs, as its effect's length works it out: `delay` seconds after the effect
+/// starts, for `duration`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerRun {
+    pub delay: Seconds,
     pub duration: Seconds,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MeshLayer {
-    /// The shape that is drawn.
-    pub shape: MeshShape,
-    #[schemars(extend("default" = MeshFit::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
-    pub fit: MeshFit,
-    /// Draws the shape's surface.
+pub struct ShaderLayer {
+    /// What the layer is called here. No player sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("named after its shader"))]
+    pub name: Option<String>,
+    /// The code that draws it.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub shader: VfxShaderId,
-    /// Keyed by the shader's declared parameters, each filled or left to its default.
+    /// What it is drawn on.
+    pub on: ShaderShape,
+    /// What its shape takes from where the effect plays.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("drawn at the size written"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub fit: Option<ShaderFit>,
+    /// What this layer sets of what the shader reads.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
     pub params: BTreeMap<String, ParamFill>,
+    /// How it is laid over what is behind it.
     pub blend: VfxBlend,
+    /// Whether it is turned to whoever looks at it, however the thing it plays on stands.
+    // Its own y axis turns toward their eye and its x axis to their right, so a flat shape laid in
+    // its x and z reads upright from anywhere, as a sign over a head must. Its spin still turns it.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub faces_viewer: bool,
+    /// Where it stands.
     #[schemars(extend("default" = LayerPlace::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub place: LayerPlace,
+    /// How it grows, moves and turns.
     #[schemars(extend("default" = LayerMotion::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub motion: LayerMotion,
-    /// Turned toward whoever looks at it, however the thing it plays on stands: its own y axis
-    /// toward their eye and its x axis to their right, so a flat shape laid in its x and z reads
-    /// upright from anywhere, as a sign over a head must. Its spin still turns it.
-    #[schemars(extend("default" = false))]
+    /// When it runs.
+    #[schemars(extend("default" = LayerSpan::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
-    pub faces_viewer: bool,
-    pub run: LayerRun,
+    pub time: LayerSpan,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLayer {
+    /// What the layer is called here. No player sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("named after its model"))]
+    pub name: Option<String>,
     /// The model that is drawn.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub model: ModelRef,
+    /// Where it stands.
     #[schemars(extend("default" = LayerPlace::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub place: LayerPlace,
+    /// How it grows, moves and turns.
     #[schemars(extend("default" = LayerMotion::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub motion: LayerMotion,
-    pub run: LayerRun,
+    /// When it runs.
+    #[schemars(extend("default" = LayerSpan::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub time: LayerSpan,
 }
 
 /// How a shape or a model grows, moves and turns over its run, from where it is placed.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayerMotion {
-    /// How many times its own measures it is drawn over the run, across its own x, y and z.
+    /// How many times its own measures it is drawn over the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("its own size"))]
-    pub size: Option<VfxTrack<[f32; 3]>>,
+    pub size: Option<VfxTrack<LayerScale>>,
     /// How far it moves from where it stands over the run, in its own frame.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("stays in place"))]
@@ -108,28 +140,87 @@ pub struct LayerMotion {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no swing"))]
     pub swing: Option<VfxTrack<[Degrees; 3]>>,
-    /// How fast it turns round its own x, y and z, before its turn.
+    /// Spin while it plays: how fast it turns round its own x, y and z.
     #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub spin: [DegreesPerSec; 3],
 }
 
-/// A shape a mesh layer draws, at a size of one metre unless its measures say otherwise.
+/// How many times its own measures something is drawn across its own x, y and z.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LayerScale(pub [f32; 3]);
+
+impl LayerScale {
+    pub const fn even(times: f32) -> LayerScale {
+        LayerScale([times; 3])
+    }
+}
+
+/// A scale as its file states it: one number where it is even.
+#[derive(JsonSchema, Serialize, Deserialize)]
+#[serde(untagged)]
+enum LayerScaleRow {
+    #[schemars(title = "The same each way")]
+    Even(f32),
+    #[schemars(title = "Its own each way")]
+    Each([f32; 3]),
+}
+
+impl Serialize for LayerScale {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let [x, y, z] = self.0;
+        let row = if x == y && y == z {
+            LayerScaleRow::Even(x)
+        } else {
+            LayerScaleRow::Each(self.0)
+        };
+        row.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for LayerScale {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<LayerScale, D::Error> {
+        Ok(match LayerScaleRow::deserialize(deserializer)? {
+            LayerScaleRow::Even(times) => LayerScale::even(times),
+            LayerScaleRow::Each(each) => LayerScale(each),
+        })
+    }
+}
+
+impl JsonSchema for LayerScale {
+    fn schema_name() -> Cow<'static, str> {
+        "LayerScale".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        LayerScaleRow::json_schema(generator)
+    }
+}
+
+/// What a shader layer is drawn on: a shape, at a size of one metre unless its measures say
+/// otherwise, or the thing or the ground itself.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum MeshShape {
-    /// A flat band round the y axis, centred ahead: a ring, a disc, an arc.
-    Band {
-        /// How much of a full circle the band covers.
+pub enum ShaderShape {
+    /// A flat band round the up axis, centred ahead: a ring, a disc, an arc.
+    #[schemars(title = "A ring")]
+    Ring {
+        /// How much of a full circle the ring covers.
+        #[schemars(extend("default" = FULL_TURN))]
+        #[serde(default = "full_turn", skip_serializing_if = "is_full_turn")]
         angle: Degrees,
         /// How far from the middle its inner edge is.
         inner: Meters,
         /// How far from the middle its outer edge is.
         outer: Meters,
     },
-    /// An open tube up the y axis: a cylinder, a cone, a twister, a curved wall.
+    /// An open tube up the up axis: a cylinder, a cone, a twister, a curved wall.
+    #[schemars(title = "A tube")]
     Tube {
         /// How much of a full circle the tube wraps.
+        #[schemars(extend("default" = FULL_TURN))]
+        #[serde(default = "full_turn", skip_serializing_if = "is_full_turn")]
         angle: Degrees,
         /// How wide its foot is, from the middle out.
         bottom: Meters,
@@ -142,21 +233,29 @@ pub enum MeshShape {
         #[serde(default, skip_serializing_if = "serial::is_default")]
         twist: Degrees,
         /// Flat sides round it, as a prism; round when none.
-        #[schemars(extend("default" = 0))]
+        #[schemars(extend("default" = 0), transform = SchemaMark::Count.with(true))]
         #[serde(default, skip_serializing_if = "serial::is_default")]
         sides: u32,
     },
     /// A sphere, or the part of one between two latitudes and across an angle round it.
+    #[schemars(title = "A sphere")]
     Sphere {
         /// How far round the sphere it reaches.
+        #[schemars(extend("default" = FULL_TURN))]
+        #[serde(default = "full_turn", skip_serializing_if = "is_full_turn")]
         angle: Degrees,
         /// The latitude it starts at.
+        #[schemars(extend("default" = LOWEST))]
+        #[serde(default = "lowest", skip_serializing_if = "is_lowest")]
         from: Degrees,
         /// The latitude it ends at.
+        #[schemars(extend("default" = HIGHEST))]
+        #[serde(default = "highest", skip_serializing_if = "is_highest")]
         to: Degrees,
     },
-    /// A jagged tube along the effect's path: lightning, a beam.
-    PathTube {
+    /// A jagged tube along the path the effect plays on: lightning, a beam.
+    #[schemars(title = "A bolt")]
+    Bolt {
         /// How thick the tube is, from its middle out.
         radius: Meters,
         /// How far it jags from a straight run.
@@ -168,48 +267,102 @@ pub enum MeshShape {
         #[serde(default, skip_serializing_if = "serial::is_default")]
         branches: f32,
     },
-    /// An upper jaw bent in a U and set with teeth, opening toward its hinge.
+    /// An upper jaw a metre round, bent in a U and set with teeth, opening toward its hinge.
+    #[schemars(title = "A jaw")]
     Jaw {
-        /// How far round the U bends.
-        radius: Meters,
         /// How much of a circle the U covers.
         angle: Degrees,
         /// How many teeth point down from it.
+        #[schemars(transform = SchemaMark::Count.with(true))]
         teeth: u32,
     },
-    /// A starburst of points flung out every way.
+    /// A starburst whose points reach half a metre every way.
+    #[schemars(title = "A burst")]
     Burst {
         /// How many points it has.
+        #[schemars(transform = SchemaMark::Count.with(true))]
         spikes: u32,
-        /// How big the core is.
+        /// How round its core is, from the middle out.
         inner: Meters,
-        /// How far the longest points reach.
-        outer: Meters,
+    },
+    /// Over the surfaces of the thing the effect plays on, a hull that moves with them; on an area,
+    /// over its ground.
+    #[schemars(title = "The body")]
+    Body {
+        /// How far off the surfaces the hull stands.
+        #[schemars(extend("default" = 0.0, "minimum" = 0.0))]
+        #[serde(default, skip_serializing_if = "serial::is_default")]
+        off: Meters,
+    },
+    /// On the ground under the thing, a square.
+    #[schemars(title = "The ground")]
+    Ground {
+        /// The side of the square; laid over an area, a share of the area's bounds.
+        #[schemars(extend("default" = A_METRE))]
+        #[serde(default = "a_metre", skip_serializing_if = "is_a_metre")]
+        size: Meters,
     },
 }
 
-/// What a mesh layer's shape takes from its site.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What a layer's shape takes from where the effect plays.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum MeshFit {
-    /// Drawn at its own measures.
-    #[default]
-    None,
-    /// Scaled across to an area and laid over it: a circle's radius, a cone's length, a line's
-    /// width and length.
+pub enum ShaderFit {
+    /// Scaled over the area it plays on.
     Area,
-    /// A band takes an area cone's angle and length.
+    /// A ring takes an area cone's angle and length.
     Cone,
-    /// Wrapped round the part of the thing it plays on: the shape's unit extent spans the part's
-    /// bounds, standing on their floor.
+    /// Wrapped round the part of the thing it plays on.
     Wrap,
+}
+
+const FULL_TURN: Degrees = Degrees(360.0);
+const LOWEST: Degrees = Degrees(-90.0);
+const HIGHEST: Degrees = Degrees(90.0);
+const A_METRE: Meters = Meters(1.0);
+
+fn full_turn() -> Degrees {
+    FULL_TURN
+}
+
+fn is_full_turn(angle: &Degrees) -> bool {
+    *angle == FULL_TURN
+}
+
+fn lowest() -> Degrees {
+    LOWEST
+}
+
+fn is_lowest(latitude: &Degrees) -> bool {
+    *latitude == LOWEST
+}
+
+fn highest() -> Degrees {
+    HIGHEST
+}
+
+fn is_highest(latitude: &Degrees) -> bool {
+    *latitude == HIGHEST
+}
+
+fn a_metre() -> Meters {
+    A_METRE
+}
+
+fn is_a_metre(size: &Meters) -> bool {
+    *size == A_METRE
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParticleLayer {
+    /// What the layer is called here. No player sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("named after how its particles look"))]
+    pub name: Option<String>,
     /// How many particles are born, and when.
     pub emit: ParticleEmit,
+    /// Where they are born.
     pub from: ParticleSource,
     /// Which way the particles fly, and how fast.
     pub velocity: ParticleVelocity,
@@ -232,30 +385,26 @@ pub struct ParticleLayer {
     #[schemars(extend("minimum" = 0.0, "maximum" = 1.0))]
     pub carried: f32,
     /// How long each particle lives, least and most.
-    #[schemars(extend("default" = [0.4, 0.8]))]
     pub life: [Seconds; 2],
     /// How big each particle is across over its life, from 0 at its birth to 1 at its end.
-    #[schemars(extend("default" = [[0.0, 0.1], [1.0, 0.0]]))]
     pub size: Vec<(f32, Meters)>,
     /// How much bigger or smaller one particle is drawn than another, least and most.
-    #[schemars(extend("default" = ParticleLayer::even()))]
-    #[serde(
-        default = "ParticleLayer::even",
-        skip_serializing_if = "ParticleLayer::is_even"
-    )]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub size_spread: [f32; 2],
     /// Its colour over its life.
-    #[schemars(extend("default" = [
-        [0.0, { "color": [255, 255, 255, 255] }],
-        [1.0, { "color": [255, 255, 255, 255], "alpha": 0.0 }],
-    ]))]
     pub color: Vec<(f32, VfxColor)>,
+    /// How each is drawn.
     pub look: ParticleLook,
+    /// How they are laid over what is behind them.
     pub blend: VfxBlend,
+    /// Where it stands.
     #[schemars(extend("default" = LayerPlace::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub place: LayerPlace,
-    pub run: LayerRun,
+    /// When it runs.
+    #[schemars(extend("default" = LayerSpan::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub time: LayerSpan,
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -264,13 +413,15 @@ pub enum ParticleEmit {
     /// All at once as the layer starts.
     Burst {
         /// How many particles burst out.
-        #[schemars(extend("default" = 24))]
+        #[schemars(extend("default" = burst_of()), transform = SchemaMark::Count.with(true))]
+        #[serde(default = "burst_of")]
         count: u32,
     },
     /// Steadily for the layer's run.
     Rate {
         /// How many particles are born each second.
-        #[schemars(extend("default" = 30.0))]
+        #[schemars(extend("default" = rate_of()))]
+        #[serde(default = "rate_of")]
         per_second: f32,
     },
 }
@@ -372,8 +523,6 @@ pub enum ParticleLook {
     Puff,
     /// A sharp shard that tumbles: stone, glass, ice.
     Shard,
-    /// A thorn laid along its flight.
-    Spike,
     /// A model's mesh, laid along its flight.
     Model {
         /// The model each particle is drawn as.
@@ -389,74 +538,44 @@ pub enum ParticleLook {
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CoatLayer {
-    /// Draws the coat.
-    pub shader: VfxShaderId,
-    /// The values the shader is filled with.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
-    pub params: BTreeMap<String, ParamFill>,
-    pub blend: VfxBlend,
-    /// How far off the surface the coat stands.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
-    #[schemars(extend("minimum" = 0.0))]
-    pub inflate: Meters,
-    pub run: LayerRun,
-}
-
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GroundLayer {
-    /// Draws the patch on the ground.
-    pub shader: VfxShaderId,
-    /// The values the shader is filled with.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
-    pub params: BTreeMap<String, ParamFill>,
-    pub blend: VfxBlend,
-    /// The side of the square patch it is drawn on; an area's own bounds, this many times over,
-    /// when it is fitted to the area.
-    pub size: Meters,
-    /// Drawn over the area it plays on, its size a share of the area's bounds.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub fit: bool,
-    /// How far ahead, up and to the right of the site the patch is centred.
-    #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
-    pub offset: [Meters; 3],
-    /// Left where it was laid rather than following the thing it plays on.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub stays: bool,
-    pub run: LayerRun,
-}
-
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct SurfaceLayer {
+    /// What the layer is called here. No player sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("called a surface"))]
+    pub name: Option<String>,
     /// The colour laid over the surface, and how much of it, over the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no tint"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub tint: Option<VfxTrack<VfxColor>>,
     /// A glow round the silhouette, brightest where the surface turns away from the eye.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no glow round it"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(fading()))]
     pub rim: Option<VfxTrack<VfxColor>>,
     /// Light added evenly over the whole surface.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no light"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(fading()))]
     pub glow: Option<VfxTrack<VfxColor>>,
-    pub run: LayerRun,
+    /// When it runs.
+    #[schemars(extend("default" = LayerSpan::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub time: LayerSpan,
 }
 
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LightLayer {
+    /// What the layer is called here. No player sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("called a light"))]
+    pub name: Option<String>,
+    /// The colour it shines in.
     pub color: VfxColor,
     /// How bright it shines over the run.
-    #[schemars(extend("default" = { "keys": [[0.0, 1.0], [1.0, 0.0]] }))]
     pub intensity: VfxTrack<f32>,
     /// How far the light reaches.
     #[schemars(extend("minimum" = super::SHORTEST_REACH, "maximum" = super::LONGEST_REACH))]
@@ -465,6 +584,7 @@ pub struct LightLayer {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     #[schemars(extend("minimum" = 0.0, "maximum" = 1.0))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub flicker: f32,
     /// How far from the light whatever stands in it starts casting a shadow away from it; left
     /// out, nothing casts one. What carries the light stands nearer and is spared, as the head of
@@ -472,6 +592,7 @@ pub struct LightLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("minimum" = super::NEAREST_SHADOW))]
     #[schemars(transform = SchemaMark::Blank.with("casts no shadows"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub shadows_from: Option<Meters>,
     /// How far out the light shines in from on every side, and from twice as far above, rather
     /// than from one point: an aura, lighting whatever stands in its midst. Left out, it shines
@@ -479,29 +600,42 @@ pub struct LightLayer {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(extend("minimum" = super::NARROWEST_AURA))]
     #[schemars(transform = SchemaMark::Blank.with("shines from one point"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub aura: Option<Meters>,
+    /// Where it stands.
     #[schemars(extend("default" = LayerPlace::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub place: LayerPlace,
-    pub run: LayerRun,
+    /// When it runs.
+    #[schemars(extend("default" = LayerSpan::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub time: LayerSpan,
 }
 
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShakeLayer {
+    /// What the layer is called here. No player sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("called a shake"))]
+    pub name: Option<String>,
     /// How far the camera is thrown at the start, easing to rest over the run.
-    #[schemars(extend("minimum" = 0.0, "default" = 0.05))]
+    #[schemars(extend("minimum" = 0.0))]
     pub strength: Meters,
     /// How far from the site it is felt, less and less until nothing at this distance.
-    #[schemars(extend("exclusiveMinimum" = 0.0, "default" = 8.0))]
+    #[schemars(extend("exclusiveMinimum" = 0.0))]
     pub reach: Meters,
-    pub run: LayerRun,
+    /// When it runs.
+    #[schemars(extend("default" = LayerSpan::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub time: LayerSpan,
 }
 
 /// Where a layer stands, in the frame of the vfx's heading: x to the right, y up, z ahead.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LayerPlace {
+    /// Which point of what the effect plays on it stands at.
     #[schemars(extend("default" = VfxAnchor::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub anchor: VfxAnchor,
@@ -512,21 +646,28 @@ pub struct LayerPlace {
     /// Pitch, yaw and roll, after facing the heading.
     #[schemars(extend("default" = [0.0, 0.0, 0.0]))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub turn: [Degrees; 3],
     /// How far it is tipped about the way it faces: which way across a slash cuts.
     #[schemars(extend("default" = 0.0))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub roll: Degrees,
     /// A number setting of the effect, in degrees, added to the roll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("nothing added"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub roll_by: Option<String>,
     /// Left where it started rather than following the thing it plays on.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub stays: bool,
-    /// Flies along the site's path from its first point to its last over the layer's run.
+    /// Flies along the path the effect plays on, from its first point to its last over the
+    /// layer's run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("stays where it is"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub travel: Option<Travel>,
 }
 
@@ -555,8 +696,9 @@ pub struct Travel {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub arc: Meters,
-    #[schemars(extend("default" = VfxEase::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
+    /// How it speeds up and slows down on the way.
+    #[schemars(extend("default" = VfxEase::Linear))]
+    #[serde(default = "evenly", skip_serializing_if = "is_even")]
     pub ease: VfxEase,
 }
 
@@ -564,15 +706,25 @@ pub struct Travel {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum VfxEase {
-    #[default]
+    /// At an even pace.
     Linear,
-    /// Slow to start.
+    /// Starts slowly.
     In,
-    /// Slow to stop.
+    /// Ends slowly.
     Out,
+    /// Slow, fast, slow.
+    #[default]
     InOut,
-    /// Overshoots and settles back.
+    /// Overshoots and settles.
     Back,
+}
+
+fn evenly() -> VfxEase {
+    VfxEase::Linear
+}
+
+fn is_even(ease: &VfxEase) -> bool {
+    *ease == VfxEase::Linear
 }
 
 /// A value over a layer's run: keys from 0 at its start to 1 at its end, eased between.
@@ -581,6 +733,7 @@ pub enum VfxEase {
 pub struct VfxTrack<T> {
     /// The value at moments of the run, from 0 at its start to 1 at its end.
     pub keys: Vec<(f32, T)>,
+    /// How it goes from one moment's value to the next.
     #[schemars(extend("default" = VfxEase::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
     pub ease: VfxEase,
@@ -596,69 +749,185 @@ pub enum VfxBlend {
     Alpha,
 }
 
-/// A colour a layer draws in: a colour of its own or one of the row's colours as whoever plays the
-/// row fills it, made `brightness` times as bright, above 1 glowing, and seen through `alpha`.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+/// A colour a layer draws in: one of its own, or one of the effect's by the name it goes by there,
+/// as whoever plays the effect fills it.
+#[derive(Clone, Debug, PartialEq)]
 pub struct VfxColor {
     pub color: ColorFill,
+    pub brightness: f32,
+    pub alpha: f32,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ColorFill {
+    Value(Rgb),
+    /// The name the effect gives the colour.
+    Param(String),
+}
+
+impl VfxColor {
+    /// `color` as it is, seen whole.
+    pub fn plain(color: Rgb) -> VfxColor {
+        VfxColor {
+            color: ColorFill::Value(color),
+            brightness: 1.0,
+            alpha: 1.0,
+        }
+    }
+
+    /// The name of the effect's colour it takes, where it takes one.
+    pub fn named(&self) -> Option<&str> {
+        match &self.color {
+            ColorFill::Param(name) => Some(name),
+            ColorFill::Value(_) => None,
+        }
+    }
+}
+
+/// A colour as its file states it: bare where that is all there is to say.
+#[derive(JsonSchema, Serialize, Deserialize)]
+#[serde(untagged)]
+enum VfxColorRow {
+    #[schemars(title = "A colour")]
+    Plain(Rgb),
+    #[schemars(title = "How bright and how solid")]
+    Shown(ShownColor),
+}
+
+/// A colour, how bright it shines and how solid it is.
+#[derive(JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ShownColor {
+    /// The colour, or the name of one the effect lets whoever plays it choose.
+    color: ColorRow,
     /// How many times brighter the colour is drawn; above 1 it glows.
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     #[schemars(extend("minimum" = 0.0, "default" = serial::one_f32()))]
-    pub brightness: f32,
+    brightness: f32,
     /// How solid it is, from 0 unseen to 1 opaque.
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     #[schemars(extend("minimum" = 0.0, "maximum" = 1.0, "default" = serial::one_f32()))]
-    pub alpha: f32,
+    alpha: f32,
 }
 
-/// A colour of its own, or one of the row's colours by name.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(JsonSchema, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum ColorFill {
-    Value(Rgba),
-    Param {
-        /// The name the vfx gives the colour.
-        param: String,
-    },
+enum ColorRow {
+    #[schemars(title = "A colour")]
+    Value(Rgb),
+    #[schemars(title = "One whoever plays it chooses")]
+    Param(String),
 }
 
-impl ParticleLayer {
-    fn even() -> [f32; 2] {
-        [1.0, 1.0]
+impl Serialize for VfxColor {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let row = match &self.color {
+            ColorFill::Value(color) if self.brightness == 1.0 && self.alpha == 1.0 => {
+                VfxColorRow::Plain(*color)
+            }
+            color => VfxColorRow::Shown(ShownColor {
+                color: match color {
+                    ColorFill::Value(color) => ColorRow::Value(*color),
+                    ColorFill::Param(name) => ColorRow::Param(name.clone()),
+                },
+                brightness: self.brightness,
+                alpha: self.alpha,
+            }),
+        };
+        row.serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for VfxColor {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<VfxColor, D::Error> {
+        Ok(match VfxColorRow::deserialize(deserializer)? {
+            VfxColorRow::Plain(color) => VfxColor::plain(color),
+            VfxColorRow::Shown(ShownColor {
+                color,
+                brightness,
+                alpha,
+            }) => VfxColor {
+                color: match color {
+                    ColorRow::Value(color) => ColorFill::Value(color),
+                    ColorRow::Param(name) => ColorFill::Param(name),
+                },
+                brightness,
+                alpha,
+            },
+        })
+    }
+}
+
+impl JsonSchema for VfxColor {
+    fn schema_name() -> Cow<'static, str> {
+        "VfxColor".into()
     }
 
-    fn is_even(spread: &[f32; 2]) -> bool {
-        *spread == ParticleLayer::even()
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        VfxColorRow::json_schema(generator)
     }
+}
+
+/// How many particles come at once, and how many a second, where a layer names none.
+const BURST: u32 = 24;
+const RATE: f32 = 30.0;
+
+fn burst_of() -> u32 {
+    BURST
+}
+
+fn rate_of() -> f32 {
+    RATE
+}
+
+/// What a glow starts as when a layer is given one: white, gone by the end.
+fn fading() -> serde_json::Value {
+    let gone = VfxColor {
+        alpha: 0.0,
+        ..VfxColor::plain(Rgb::WHITE)
+    };
+    let track = VfxTrack {
+        keys: vec![(0.0, VfxColor::plain(Rgb::WHITE)), (1.0, gone)],
+        ease: VfxEase::default(),
+    };
+    serde_json::to_value(track).unwrap_or_default()
 }
 
 impl VfxLayer {
-    pub fn run(&self) -> LayerRun {
+    pub fn time(&self) -> LayerSpan {
         match self {
-            VfxLayer::Mesh(layer) => layer.run,
-            VfxLayer::Model(layer) => layer.run,
-            VfxLayer::Particles(layer) => layer.run,
-            VfxLayer::Coat(layer) => layer.run,
-            VfxLayer::Ground(layer) => layer.run,
-            VfxLayer::Surface(layer) => layer.run,
-            VfxLayer::Light(layer) => layer.run,
-            VfxLayer::Shake(layer) => layer.run,
+            VfxLayer::Shader(layer) => layer.time,
+            VfxLayer::Model(layer) => layer.time,
+            VfxLayer::Particles(layer) => layer.time,
+            VfxLayer::Surface(layer) => layer.time,
+            VfxLayer::Light(layer) => layer.time,
+            VfxLayer::Shake(layer) => layer.time,
         }
     }
 
-    /// The effect shader the layer draws with, and the fills of its parameters.
+    /// What the layer is called, where it is called anything.
+    pub fn name(&self) -> Option<&str> {
+        let name = match self {
+            VfxLayer::Shader(layer) => &layer.name,
+            VfxLayer::Model(layer) => &layer.name,
+            VfxLayer::Particles(layer) => &layer.name,
+            VfxLayer::Surface(layer) => &layer.name,
+            VfxLayer::Light(layer) => &layer.name,
+            VfxLayer::Shake(layer) => &layer.name,
+        };
+        name.as_deref()
+    }
+
+    /// The shader the layer draws with, and what it sets of it.
     pub fn shader(&self) -> Option<(VfxShaderId, &BTreeMap<String, ParamFill>)> {
         match self {
-            VfxLayer::Mesh(MeshLayer { shader, params, .. })
-            | VfxLayer::Coat(CoatLayer { shader, params, .. })
-            | VfxLayer::Ground(GroundLayer { shader, params, .. }) => Some((*shader, params)),
+            VfxLayer::Shader(ShaderLayer { shader, params, .. }) => Some((*shader, params)),
             VfxLayer::Model(_)
             | VfxLayer::Particles(_)
             | VfxLayer::Surface(_)
@@ -669,36 +938,105 @@ impl VfxLayer {
 
     pub fn place(&self) -> Option<&LayerPlace> {
         match self {
-            VfxLayer::Mesh(layer) => Some(&layer.place),
+            VfxLayer::Shader(layer) => Some(&layer.place),
             VfxLayer::Model(layer) => Some(&layer.place),
             VfxLayer::Particles(layer) => Some(&layer.place),
             VfxLayer::Light(layer) => Some(&layer.place),
-            VfxLayer::Coat(_) | VfxLayer::Ground(_) | VfxLayer::Surface(_) | VfxLayer::Shake(_) => {
-                None
+            VfxLayer::Surface(_) | VfxLayer::Shake(_) => None,
+        }
+    }
+
+    pub fn time_mut(&mut self) -> &mut LayerSpan {
+        match self {
+            VfxLayer::Shader(layer) => &mut layer.time,
+            VfxLayer::Model(layer) => &mut layer.time,
+            VfxLayer::Particles(layer) => &mut layer.time,
+            VfxLayer::Surface(layer) => &mut layer.time,
+            VfxLayer::Light(layer) => &mut layer.time,
+            VfxLayer::Shake(layer) => &mut layer.time,
+        }
+    }
+
+    pub fn place_mut(&mut self) -> Option<&mut LayerPlace> {
+        match self {
+            VfxLayer::Shader(layer) => Some(&mut layer.place),
+            VfxLayer::Model(layer) => Some(&mut layer.place),
+            VfxLayer::Particles(layer) => Some(&mut layer.place),
+            VfxLayer::Light(layer) => Some(&mut layer.place),
+            VfxLayer::Surface(_) | VfxLayer::Shake(_) => None,
+        }
+    }
+
+    /// Every colour the layer draws in, in the order [`VfxLayer::colors_at`] gives them.
+    pub fn colors_mut(&mut self) -> Vec<&mut VfxColor> {
+        match self {
+            VfxLayer::Particles(layer) => {
+                let keys = layer.color.iter_mut();
+                keys.map(|(_, color)| color).collect()
             }
+            VfxLayer::Surface(layer) => [&mut layer.tint, &mut layer.rim, &mut layer.glow]
+                .into_iter()
+                .flatten()
+                .flat_map(|track| &mut track.keys)
+                .map(|(_, color)| color)
+                .collect(),
+            VfxLayer::Light(layer) => vec![&mut layer.color],
+            VfxLayer::Shader(layer) => layer
+                .params
+                .values_mut()
+                .filter_map(|fill| match fill {
+                    ParamFill::Color(color) => Some(color),
+                    _ => None,
+                })
+                .collect(),
+            VfxLayer::Model(_) | VfxLayer::Shake(_) => Vec::new(),
         }
     }
 
     /// Every colour the layer draws in.
     pub fn colors(&self) -> Vec<&VfxColor> {
-        fn track(track: &Option<VfxTrack<VfxColor>>) -> Vec<&VfxColor> {
-            track
-                .iter()
-                .flat_map(|track| track.keys.iter().map(|(_, color)| color))
+        self.colors_at()
+            .into_iter()
+            .map(|(_, color)| color)
+            .collect()
+    }
+
+    /// Every colour the layer draws in, by where in the layer it is.
+    pub fn colors_at(&self) -> Vec<(String, &VfxColor)> {
+        fn keyed<'c>(
+            at: &str,
+            track: &'c Option<VfxTrack<VfxColor>>,
+        ) -> Vec<(String, &'c VfxColor)> {
+            let keys = track.iter().flat_map(|track| &track.keys);
+            keys.enumerate()
+                .map(|(index, (_, color))| (format!("{at}/keys/{index}/1"), color))
                 .collect()
         }
         match self {
-            VfxLayer::Particles(layer) => layer.color.iter().map(|(_, color)| color).collect(),
-            VfxLayer::Surface(layer) => [&layer.tint, &layer.rim, &layer.glow]
-                .into_iter()
-                .flat_map(track)
+            VfxLayer::Particles(layer) => layer
+                .color
+                .iter()
+                .enumerate()
+                .map(|(index, (_, color))| (format!("color/{index}/1"), color))
                 .collect(),
-            VfxLayer::Light(layer) => vec![&layer.color],
-            VfxLayer::Mesh(_)
-            | VfxLayer::Model(_)
-            | VfxLayer::Coat(_)
-            | VfxLayer::Ground(_)
-            | VfxLayer::Shake(_) => Vec::new(),
+            VfxLayer::Surface(layer) => [
+                ("tint", &layer.tint),
+                ("rim", &layer.rim),
+                ("glow", &layer.glow),
+            ]
+            .into_iter()
+            .flat_map(|(at, track)| keyed(at, track))
+            .collect(),
+            VfxLayer::Light(layer) => vec![("color".to_owned(), &layer.color)],
+            VfxLayer::Shader(layer) => layer
+                .params
+                .iter()
+                .filter_map(|(name, fill)| match fill {
+                    ParamFill::Color(color) => Some((format!("params/{name}"), color)),
+                    _ => None,
+                })
+                .collect(),
+            VfxLayer::Model(_) | VfxLayer::Shake(_) => Vec::new(),
         }
     }
 }
@@ -723,11 +1061,13 @@ impl VfxLayer {
     /// What the layer is, as a sentence names it.
     pub fn label(&self) -> &'static str {
         match self {
-            VfxLayer::Mesh(_) => "mesh",
+            VfxLayer::Shader(layer) => match layer.on {
+                ShaderShape::Body { .. } => "coat",
+                ShaderShape::Ground { .. } => "ground",
+                _ => "shader",
+            },
             VfxLayer::Model(_) => "model",
             VfxLayer::Particles(_) => "particles",
-            VfxLayer::Coat(_) => "coat",
-            VfxLayer::Ground(_) => "ground",
             VfxLayer::Surface(_) => "surface",
             VfxLayer::Light(_) => "light",
             VfxLayer::Shake(_) => "shake",
@@ -735,21 +1075,26 @@ impl VfxLayer {
     }
 
     /// Whether the layer can play on a site of `kind`: a coat needs surfaces or ground, a surface
-    /// a thing's own, a fitted shape or an area emitter an area, a travel or a path tube a path.
+    /// a thing's own, a fitted shape or an area emitter an area, a travel or a bolt a path, a socket
+    /// a thing that may have one.
     pub fn plays_on(&self, kind: SiteKind) -> bool {
         let thing = matches!(kind, SiteKind::Actor | SiteKind::Object);
         let world = thing || matches!(kind, SiteKind::Area | SiteKind::Path);
-        let placed = |place: &LayerPlace| place.travel.is_none() || kind == SiteKind::Path;
+        let placed = |place: &LayerPlace| {
+            (place.travel.is_none() || kind == SiteKind::Path)
+                && (place.anchor != VfxAnchor::Socket || thing)
+        };
         match self {
-            VfxLayer::Mesh(layer) => {
-                let shape = match layer.shape {
-                    MeshShape::PathTube { .. } => kind == SiteKind::Path,
+            VfxLayer::Shader(layer) => {
+                let shape = match layer.on {
+                    ShaderShape::Bolt { .. } => kind == SiteKind::Path,
+                    ShaderShape::Body { .. } => thing || kind == SiteKind::Area,
                     _ => true,
                 };
                 let fit = match layer.fit {
-                    MeshFit::None => true,
-                    MeshFit::Area | MeshFit::Cone => kind == SiteKind::Area,
-                    MeshFit::Wrap => thing,
+                    None => true,
+                    Some(ShaderFit::Area | ShaderFit::Cone) => kind == SiteKind::Area,
+                    Some(ShaderFit::Wrap) => thing,
                 };
                 world && shape && fit && placed(&layer.place)
             }
@@ -763,61 +1108,50 @@ impl VfxLayer {
                 };
                 world && source && placed(&layer.place)
             }
-            VfxLayer::Coat(_) => thing || kind == SiteKind::Area,
-            VfxLayer::Ground(layer) => world && (!layer.fit || kind == SiteKind::Area),
             VfxLayer::Surface(_) => thing,
             VfxLayer::Light(layer) => world && placed(&layer.place),
             VfxLayer::Shake(_) => world,
         }
     }
 
-    /// Refuses, under `pointer`, what the layer holds that no site would mend: a run too short,
-    /// tracks out of order, measures out of range, and parameters of the row it names that the
-    /// row doesn't declare or declares as another kind.
+    /// Refuses, under `pointer`, what the layer holds that no site would mend: a run too short or
+    /// past the effect's own, tracks out of order, measures out of range, what its shape doesn't
+    /// take, and params of the effect it names that the effect doesn't have or has as another kind.
     pub(super) fn check(&self, def: &VfxDef, pointer: &str, check: &mut RowCheck) {
         let at = |field: &str| format!("{pointer}/{field}");
-        let run = self.run();
-        check.at_least(at("run/delay"), run.delay.0, 0.0, "seconds");
-        check.at_least(
-            at("run/duration"),
-            f64::from(run.duration.0),
-            super::SHORTEST_RUN,
-            "seconds",
-        );
-        for (index, color) in self.colors().into_iter().enumerate() {
-            if let ColorFill::Param { param } = &color.color {
-                check_param(
-                    def,
-                    check,
-                    at(&format!("color/{index}")),
-                    param,
-                    ParamKind::Color,
-                );
+        if let Some(name) = self.name() {
+            check.text(at("name"), name, 1, LONGEST_NAME);
+        }
+        let time = self.time();
+        check.at_least(at("time/delay"), time.delay.0, 0.0, "seconds");
+        if let Some(lasts) = time.lasts {
+            check.at_least(
+                at("time/lasts"),
+                f64::from(lasts.0),
+                super::SHORTEST_RUN,
+                "seconds",
+            );
+        }
+        let ends = def.run(self).ends();
+        if ends.0 > def.lasts.0 + SAME_MOMENT || time.delay.0 >= def.lasts.0 {
+            check.error(
+                at("time"),
+                "layer past the end",
+                format!("ends at {} s, the effect lasts {} s", ends.0, def.lasts.0),
+                "a layer that ends with the effect at the latest: make the effect longer",
+            );
+        }
+        for (pointer, color) in self.colors_at() {
+            if let Some(name) = color.named() {
+                check_param(def, check, at(&pointer), name, ParamKind::Color);
             }
         }
         if let Some((_, params)) = self.shader() {
             for (name, fill) in params {
-                if let ParamFill::Param { param } = fill {
-                    if def.declares(param).is_none() {
-                        check.error(
-                            at(&format!("params/{name}")),
-                            "undeclared parameter",
-                            param,
-                            "a name the row declares under params",
-                        );
-                    }
-                } else if let ParamFill::Color(VfxColor {
-                    color: ColorFill::Param { param },
-                    ..
-                }) = fill
+                if let ParamFill::Param(param) = fill
+                    && def.declares(param).is_none()
                 {
-                    check_param(
-                        def,
-                        check,
-                        at(&format!("params/{name}")),
-                        param,
-                        ParamKind::Color,
-                    );
+                    check_declared(def, check, at(&format!("params/{name}")), param);
                 }
             }
         }
@@ -826,8 +1160,23 @@ impl VfxLayer {
         {
             check_param(def, check, at("place/roll_by"), by, ParamKind::Number);
         }
+        if self
+            .place()
+            .is_some_and(|place| place.anchor == VfxAnchor::Socket)
+            && def.socket.is_none()
+        {
+            check.error(
+                at("place/anchor"),
+                "no socket",
+                "stands on a socket, and the effect names none",
+                "the effect's socket named, or another point",
+            );
+        }
+        if let VfxLayer::Shader(layer) = self {
+            layer.check_shape(&at, check);
+        }
         match self {
-            VfxLayer::Mesh(MeshLayer { motion, .. })
+            VfxLayer::Shader(ShaderLayer { motion, .. })
             | VfxLayer::Model(ModelLayer { motion, .. }) => {
                 for (field, keys) in [
                     ("motion/size", motion.size.as_ref().map(VfxTrack::times)),
@@ -854,9 +1203,9 @@ impl VfxLayer {
                 let [low, high] = layer.size_spread;
                 check.range(at("size_spread/0"), low, 0.01, high.max(0.01), "times");
                 let sizes: Vec<f32> = layer.size.iter().map(|(t, _)| *t).collect();
-                check_keys(check, at("size"), &sizes);
+                check_listed(check, at("size"), &sizes);
                 let colors: Vec<f32> = layer.color.iter().map(|(t, _)| *t).collect();
-                check_keys(check, at("color"), &colors);
+                check_listed(check, at("color"), &colors);
             }
             VfxLayer::Surface(layer) => {
                 for (field, track) in [
@@ -886,7 +1235,6 @@ impl VfxLayer {
             VfxLayer::Shake(layer) => {
                 check.range(at("reach"), layer.reach.0, 0.1, super::LONGEST_REACH, "m");
             }
-            VfxLayer::Coat(_) | VfxLayer::Ground(_) => {}
         }
     }
 }
@@ -901,8 +1249,77 @@ impl<T> VfxTrack<T> {
 const MAX_BURST: u32 = 4096;
 const MAX_RATE: f32 = 4096.0;
 
+/// How far apart two times written in decimals may come out and still be the same moment.
+const SAME_MOMENT: f32 = 1e-4;
+
+impl ShaderLayer {
+    /// Refuses what the layer states that the shape it is drawn on doesn't take.
+    fn check_shape(&self, at: &impl Fn(&str) -> String, check: &mut RowCheck) {
+        let mut refuse = |field: &str, found: &str, expected: &str| {
+            check.error(at(field), "nothing its shape takes", found, expected);
+        };
+        let ringed = matches!(self.on, ShaderShape::Ring { .. });
+        match self.on {
+            ShaderShape::Body { .. } => {
+                for (field, stated) in [
+                    ("fit", self.fit.is_some()),
+                    ("faces_viewer", self.faces_viewer),
+                    ("place", self.place != LayerPlace::default()),
+                    ("motion", self.motion != LayerMotion::default()),
+                ] {
+                    if stated {
+                        let found = match field {
+                            "place" => "a coat has no place of its own",
+                            "motion" => "a coat has no motion of its own",
+                            "fit" => "a coat fits the thing it covers",
+                            _ => "a coat faces as the thing it covers",
+                        };
+                        refuse(field, found, "nothing here on the body");
+                    }
+                }
+            }
+            ShaderShape::Ground { .. } => {
+                if self.faces_viewer {
+                    let found = "a patch of ground faces up";
+                    refuse("faces_viewer", found, "nothing here on the ground");
+                }
+                if self.motion != LayerMotion::default() {
+                    let found = "a patch of ground has no motion of its own";
+                    refuse("motion", found, "nothing here on the ground");
+                }
+                if !matches!(self.fit, None | Some(ShaderFit::Area)) {
+                    let found = "a patch of ground fits an area alone";
+                    refuse("fit", found, "area, or nothing");
+                }
+                let kept = LayerPlace {
+                    offset: self.place.offset,
+                    stays: self.place.stays,
+                    ..LayerPlace::default()
+                };
+                if self.place != kept {
+                    let found = "a patch of ground lies under the thing, turned as it is";
+                    refuse("place", found, "an offset and whether it stays, alone");
+                }
+            }
+            _ => {}
+        }
+        if self.fit == Some(ShaderFit::Cone) && !ringed {
+            refuse("fit", "only a ring takes a cone", "a ring, or another fit");
+        }
+    }
+}
+
+/// As [`check_keys`], of a list of keys rather than of a track that holds one.
+fn check_listed(check: &mut RowCheck, pointer: String, keys: &[f32]) {
+    check_moments(check, &pointer, &pointer, keys);
+}
+
 /// Refuses keys that are none, or that leave the run or go back in it.
 fn check_keys(check: &mut RowCheck, pointer: String, keys: &[f32]) {
+    check_moments(check, &pointer, &format!("{pointer}/keys"), keys);
+}
+
+fn check_moments(check: &mut RowCheck, pointer: &str, listed: &str, keys: &[f32]) {
     if keys.is_empty() {
         check.error(pointer, "no keys", "none", "at least one key");
         return;
@@ -910,7 +1327,7 @@ fn check_keys(check: &mut RowCheck, pointer: String, keys: &[f32]) {
     for (index, pair) in keys.windows(2).enumerate() {
         if pair[1] < pair[0] {
             check.error(
-                format!("{pointer}/keys/{}", index + 1),
+                format!("{listed}/{}/0", index + 1),
                 "keys out of order",
                 pair[1],
                 format!("at least {}", pair[0]),
@@ -920,7 +1337,7 @@ fn check_keys(check: &mut RowCheck, pointer: String, keys: &[f32]) {
     for (index, key) in keys.iter().enumerate() {
         if !(0.0..=1.0).contains(key) {
             check.error(
-                format!("{pointer}/keys/{index}"),
+                format!("{listed}/{index}/0"),
                 "key out of the run",
                 key,
                 "0..1",
@@ -931,12 +1348,7 @@ fn check_keys(check: &mut RowCheck, pointer: String, keys: &[f32]) {
 
 fn check_param(def: &VfxDef, check: &mut RowCheck, pointer: String, name: &str, kind: ParamKind) {
     match def.declares(name) {
-        None => check.error(
-            pointer,
-            "undeclared parameter",
-            name,
-            "a name the row declares under params",
-        ),
+        None => check_declared(def, check, pointer, name),
         Some(declared) if declared != kind => check.error(
             pointer,
             "wrong parameter kind",
@@ -945,4 +1357,15 @@ fn check_param(def: &VfxDef, check: &mut RowCheck, pointer: String, name: &str, 
         ),
         Some(_) => {}
     }
+}
+
+/// Refuses, at `pointer`, `name` as a name the effect gives no param.
+fn check_declared(def: &VfxDef, check: &mut RowCheck, pointer: String, name: &str) {
+    let known = def.param_names();
+    let expected = if known.is_empty() {
+        "a value of its own: this effect lets whoever plays it set nothing".to_owned()
+    } else {
+        format!("one of {}", known.join(", "))
+    };
+    check.error(pointer, "undeclared parameter", name, expected);
 }

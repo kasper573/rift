@@ -24,7 +24,7 @@ use engine::systems::player::{AreaDrawn, commands_locked};
 use engine::systems::quest::{self, QuestDef};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, belongings, chat, class, stat};
-use serde_json::json;
+use serde_json::{Value, json};
 use testkit::{Game, Map, Sim, path};
 
 const BESIDE_PIER: Pos<Meters> = Pos::new(8.0, 6.0);
@@ -42,7 +42,7 @@ fn stepping_onto_the_pier_narrates_the_gulls_once_even_during_a_conversation() {
 
     movement::relocate(&mut sim.world, player, ON_PIER);
     sim.run(0.5);
-    assert_eq!(sim.told(1), vec![sim.spoken("gulls")]);
+    assert_eq!(sim.told(1), vec![sim.spoken(gulls())]);
 
     sim.later(30.0);
     sim.forget_notified();
@@ -80,7 +80,7 @@ fn a_character_speaks_to_players_on_its_errand_from_its_own_body() {
         said.iter()
             .map(|sent| sent.notification.clone())
             .collect::<Vec<_>>(),
-        vec![sim.spoken("challenge"), sim.spoken("threat")]
+        vec![sim.spoken(challenge(CHIEF)), sim.spoken(threat(CHIEF))]
     );
     assert!(said.iter().all(|sent| sent.actor == Some(chief)));
     assert!(sim.world.get::<Conversation>(player).is_none());
@@ -93,7 +93,7 @@ fn a_character_speaks_to_players_on_its_errand_from_its_own_body() {
 
     sim.forget_notified();
     let talker = sim.npc("talker");
-    let challenge = sim.spoken("challenge");
+    let challenge = sim.spoken(challenge(CHIEF));
     notification::notify(&mut sim.world, player, Some(talker), challenge);
     assert_eq!(
         sim.notified(1)
@@ -112,7 +112,7 @@ fn a_character_answers_the_words_it_listens_for_when_a_player_says_them_in_earsh
     let talker = sim.npc("talker");
     let at = position(&sim.world, talker).expect("position");
     sim.run(0.5);
-    let greeting = sim.spoken("greeting");
+    let greeting = sim.spoken(greeting());
 
     for (stands, said, answered) in [
         (Offset::new(0.0, 8.0), "Well met!", false),
@@ -144,7 +144,7 @@ fn an_area_intro_plays_on_the_first_arrival_only_and_never_for_the_start_zone() 
         .into_iter()
         .filter(|notification| matches!(notification.kind, NotificationKind::Intro { .. }))
         .collect();
-    assert_eq!(intros_told, vec![forest.spoken("forest_intro")]);
+    assert_eq!(intros_told, vec![forest.spoken(arrival("The forest"))]);
 
     let mut island = area(&game, "island");
     let player = travel(&mut forest, player, &mut island);
@@ -196,7 +196,7 @@ fn what_a_player_is_told_is_throttled_by_line_and_rate_but_every_refusal_and_his
 
     let mut sim = island(&game);
     let player = sim.join(1);
-    let gulls = sim.spoken("gulls");
+    let gulls = sim.spoken(gulls());
     for _ in 0..25 {
         notification::notify(&mut sim.world, player, None, gulls.clone());
     }
@@ -384,10 +384,10 @@ fn an_item_gained_reaches_the_client_as_its_inline_item_and_is_kept_so_in_histor
 /// An island with a pier the gulls haunt, a forest across the liquid that greets newcomers, and a
 /// chief who taunts whoever is after his tusks.
 fn game() -> Content {
-    let intro = |notice: &str| {
+    let intro = |title: &str| {
         json!({
             "discovered": { "type": "on", "event": "discovered", "next": "intro" },
-            "intro": { "type": "notify", "notification": path("notification", notice) },
+            "intro": { "type": "notify", "notice": arrival(title) },
         })
     };
     let island_modules = json!([
@@ -402,7 +402,7 @@ fn game() -> Content {
     ]);
     Game::new()
         .area("island", &Map::open(12, 12), island_modules)
-        .script("island_intro", "area", intro("island_intro"))
+        .script("island_intro", "area", intro("The island"))
         .script(
             "pier_gulls",
             "object",
@@ -410,11 +410,11 @@ fn game() -> Content {
                 "entered": { "type": "on", "event": "entered", "by": "characters", "next": "heard" },
                 "heard": { "type": "if", "test": { "type": "set_within", "memory": "heard_gulls", "seconds": 600 }, "no": "remember" },
                 "remember": { "type": "remember", "memory": "heard_gulls", "next": "gulls" },
-                "gulls": { "type": "notify", "notification": "gulls.notification.json" },
+                "gulls": { "type": "notify", "notice": gulls() },
             }),
         )
         .area("forest", &Map::open(8, 8), json!([{ "type": "script", "script": "forest_intro.script.json" }]))
-        .script("forest_intro", "area", intro("forest_intro"))
+        .script("forest_intro", "area", intro("The forest"))
         .hero("island", 3.0, 8.0)
         .edit("class", "hero", |hero| {
             hero["xp"] = json!([0, 20]);
@@ -431,20 +431,23 @@ fn game() -> Content {
             json!({
                 "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 3.0, "next": "hello" },
                 "heard": { "type": "on", "event": "heard", "words": ["well met"], "within": 4.0, "next": "greet" },
-                "greet": { "type": "notify", "notification": "greeting.notification.json" },
+                "greet": { "type": "notify", "notice": greeting() },
                 "hello": {
                     "type": "dialogue",
-                    "lines": [{ "by": { "type": "narrator" }, "text": ["Fine weather."] }],
-                    "choices": [{ "label": ["Goodbye."] }],
+                    "lines": [{ "by": { "type": "narrator" }, "text": "Fine weather." }],
+                    "choices": [{ "label": "Goodbye." }],
                 },
             }),
         )
-        .babble("chief")
+        .letters("low")
         .npc(
             "chief",
             40.0,
-            json!([{ "type": "voice", "babble": "chief.babble.json" }, { "type": "script", "script": "chief_taunt.script.json" }]),
+            json!([{ "type": "script", "script": "chief_taunt.script.json" }]),
         )
+        .edit("npc", "chief", |chief| {
+            chief["voice"] = json!({ "letters": testkit::letters("low") });
+        })
         .script(
             "chief_taunt",
             "npc",
@@ -459,8 +462,8 @@ fn game() -> Content {
                     "yes": "taunted",
                 },
                 "taunted": { "type": "remember", "memory": "taunted", "next": "challenge" },
-                "challenge": { "type": "notify", "notification": "challenge.notification.json", "next": "threat" },
-                "threat": { "type": "notify", "notification": "threat.notification.json" },
+                "challenge": { "type": "notify", "notice": challenge(None), "next": "threat" },
+                "threat": { "type": "notify", "notice": threat(None) },
             }),
         )
         .npc("dummy", 40.0, json!([]))
@@ -488,7 +491,7 @@ fn game() -> Content {
                 "modules": [
                     { "type": "hold", "item": "tusk.item.json", "count": 5 },
                     { "type": "hand_in", "items": [{ "item": "tusk.item.json", "count": 5 }] },
-                    { "type": "hand_over", "text": ["Here are your tusks."] },
+                    { "type": "hand_over", "text": "Here are your tusks." },
                 ],
             }),
         )
@@ -505,31 +508,6 @@ fn game() -> Content {
             json!({ "name": "Kindled", "icon": "icons/status.png", "kind": "buff" }),
         )
         .asset("icons/status.png", testkit::png(1, 1))
-        .row(
-            "notification",
-            "gulls",
-            json!({
-                "kind": { "type": "narration", "label": "Gulls", "sfx": "gull_cries.sfx" },
-                "text": ["Gulls squabble over a fish head."],
-            }),
-        )
-        .row(
-            "notification",
-            "challenge",
-            json!({ "kind": { "type": "speech", "speaker": "chief.npc.json" }, "text": ["WHO DARES?!"] }),
-        )
-        .row(
-            "notification",
-            "threat",
-            json!({ "kind": { "type": "speech", "speaker": "chief.npc.json" }, "text": ["I'll grind your bones!"] }),
-        )
-        .row(
-            "notification",
-            "greeting",
-            json!({ "kind": { "type": "narration", "label": "Talker" }, "text": ["Well met yourself."] }),
-        )
-        .row("notification", "island_intro", intro_row("The island"))
-        .row("notification", "forest_intro", intro_row("The forest"))
         .memory("heard_gulls", "never")
         .memory("taunted", "never")
         .sfx("gull_cries")
@@ -555,14 +533,45 @@ fn game() -> Content {
         .mark("repeatable_offered")
         .mark("quest_in_progress")
         .mark("quest_locked")
-        .default_card_style()
         .load()
 }
 
-fn intro_row(title: &str) -> serde_json::Value {
+const CHIEF: Option<&str> = Some("chief.npc.json");
+
+fn gulls() -> Value {
     json!({
-        "kind": { "type": "intro", "title": title, "tint": [143, 209, 139, 255], "motion": "pulse", "sfx": "drums.sfx" },
-        "text": ["Pines close in around you."],
+        "text": "Gulls squabble over a fish head.",
+        "as": { "narration": { "heading": "Gulls", "sound": "gull_cries.sound" } },
+    })
+}
+
+fn greeting() -> Value {
+    json!({ "text": "Well met yourself.", "as": { "narration": { "heading": "Talker" } } })
+}
+
+/// What the chief says, `by` whom where the notice names its speaker.
+fn challenge(by: Option<&str>) -> Value {
+    said(by, "WHO DARES?!")
+}
+
+fn threat(by: Option<&str>) -> Value {
+    said(by, "I'll grind your bones!")
+}
+
+fn said(by: Option<&str>, text: &str) -> Value {
+    json!({ "text": text, "as": { "speech": { "by": by } } })
+}
+
+fn arrival(title: &str) -> Value {
+    json!({
+        "text": "Pines close in around you.",
+        "as": {
+            "intro": {
+                "heading": format!("<pulse>{title}</pulse>"),
+                "tint": [143, 209, 139],
+                "sound": "drums.sound",
+            },
+        },
         "lasts": 5.0,
     })
 }

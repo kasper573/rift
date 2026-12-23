@@ -556,7 +556,7 @@ fn returning_to(area: &str) -> Sim {
                 "modules": [
                     { "type": "hold", "item": "tusk.item.json", "count": 5 },
                     { "type": "defeat", "npc": "chief.npc.json", "count": 1 },
-                    { "type": "hand_over", "text": ["Done."] },
+                    { "type": "hand_over", "text": "Done." },
                 ],
             }),
         )
@@ -567,7 +567,7 @@ fn returning_to(area: &str) -> Sim {
                 "blurb": "Hold on to this.",
                 "modules": [
                     { "type": "hold", "item": "bone.item.json", "count": 1 },
-                    { "type": "hand_over", "text": ["Here."] },
+                    { "type": "hand_over", "text": "Here." },
                 ],
             }),
         )
@@ -575,7 +575,7 @@ fn returning_to(area: &str) -> Sim {
             "shop",
             "wares",
             json!({
-                "mark": "merchant.attention.json",
+                "mark": testkit::mark("merchant"),
                 "buys_back": 3,
                 "name": "Wares",
                 "sells": [

@@ -268,17 +268,27 @@ fn what_named_a_deleted_thing_can_name_another_instead_where_the_game_takes_it()
     let scratch = tempfile::tempdir().expect("scratch");
     let (crier, orc) = (path("npc", "crier"), path("npc", "orc"));
     let game = camp()
-        .babble("crier")
-        .npc(
-            "crier",
-            8.0,
-            json!([{ "type": "voice", "babble": path("babble", "crier") }]),
-        )
-        .row(
-            "notification",
+        .letters("low")
+        .npc("crier", 8.0, json!([]))
+        .edit("npc", "crier", |npc| {
+            npc["voice"] = json!({ "letters": testkit::letters("low") });
+        })
+        .script(
             "call",
-            json!({ "kind": { "type": "speech", "speaker": crier }, "text": ["Hear ye!"] }),
-        );
+            "area",
+            json!({
+                "begin": { "type": "on", "event": "discovered", "next": "call" },
+                "call": {
+                    "type": "notify",
+                    "notice": { "text": "Hear ye!", "as": { "speech": { "by": crier } } },
+                },
+            }),
+        )
+        .edit_scene("area", support::AREA, |scene| {
+            let calls =
+                json!({ "type": "script", "label": "Call", "script": path("script", "call") });
+            scene.as_array_mut().expect("a scene").push(calls);
+        });
     let mut editor = support::open(game, &scratch);
     let before = bytes_of(&mut editor);
 
@@ -352,7 +362,7 @@ fn deleting_leaves_a_file_changed_on_disk_since_it_was_read_alone() {
 fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
     let scratch = tempfile::tempdir().expect("scratch");
     let goal = |name: &str, count: u32| json!({ "type": "defeat", "npc": path("npc", name), "count": count });
-    let over = json!({ "type": "hand_over", "text": ["Well done."] });
+    let over = json!({ "type": "hand_over", "text": "Well done." });
     let game = camp().quest(
         "hunt",
         json!({ "title": "Hunt", "blurb": "Thin them out.", "modules": [goal("wilds/wolf", 2), goal("wilds/boar", 1), over] }),

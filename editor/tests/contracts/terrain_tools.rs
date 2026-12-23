@@ -265,7 +265,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
             name,
             json!({
                 "color": [120, 120, 120, 255],
-                "footstep": path("sfx", testkit::STEP),
+                "footstep": path("sound", testkit::STEP),
             }),
         )
         .row(

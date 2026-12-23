@@ -6,7 +6,7 @@ use schemars::generate::SchemaSettings;
 use serde::de::DeserializeOwned;
 
 use super::check::RowCheck;
-use super::files::{CONFIG_FILE, valid_name};
+use super::files::{CONFIG_FILE, FileShape, fields_file, part_file, valid_name};
 use super::gltf::GltfInfo;
 use super::id::{ContentScope, with_content};
 use super::load::{
@@ -39,6 +39,11 @@ pub trait Bundle: ContentFile {
     fn read_parts(&mut self, parts: &mut Parts);
 
     fn write_parts(&self, bundle: &str, writer: &mut FileWriter) -> std::io::Result<()>;
+
+    /// The code under the comment its fields are written in, for a type kept as code.
+    fn code(&self) -> Option<&str> {
+        None
+    }
 }
 
 /// A part a bundle type keeps beside its config.
@@ -192,7 +197,7 @@ impl<'a> Parts<'a> {
 
     /// The path from the game folder of the part at `part` in the bundle.
     pub fn path(&self, part: &str) -> String {
-        format!("{}/{part}", self.bundle)
+        part_file(self.bundle, part)
     }
 
     /// Whether the folder vouches for the part at `part` as it stands
@@ -248,6 +253,36 @@ impl<'a> Parts<'a> {
         for error in check.into_errors() {
             self.json_error(CONFIG_FILE, &error.pointer, error.problem);
         }
+    }
+
+    /// The media file a thing kept as one is, telling that it has none where only what it states
+    /// is there.
+    pub fn media(&mut self, shape: FileShape) -> Option<String> {
+        let found = shape
+            .extensions()
+            .iter()
+            .map(|ext| format!(".{ext}"))
+            .find(|part| self.has(part));
+        if found.is_none() {
+            let known: Vec<String> = shape
+                .extensions()
+                .iter()
+                .map(|ext| format!(".{ext}"))
+                .collect();
+            let data = fields_file(self.bundle);
+            let name = data.rsplit('/').next().unwrap_or(&data);
+            self.errors.push(LoadError {
+                file: data.clone(),
+                at: ErrorPlace::WholeFile,
+                problem: ContentProblem::new(
+                    "missing file",
+                    format!("{name} has nothing beside it that plays"),
+                    format!("a {} file of its name beside it", known.join(" or a ")),
+                )
+                .gap(),
+            });
+        }
+        found
     }
 
     pub fn has(&self, part: &str) -> bool {

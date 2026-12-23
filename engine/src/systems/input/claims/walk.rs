@@ -60,7 +60,7 @@ impl Claimant for WalkClaimant {
         } else {
             CursorShape::Walk
         };
-        Some(Cursor::fixed(world, shape))
+        Some(Cursor::fixed(shape))
     }
 
     fn mark(&self, _world: &mut World, claim: ClickClaim) -> Option<GroundDecal> {

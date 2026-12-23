@@ -37,6 +37,7 @@ pub mod slip;
 pub mod suggest;
 pub mod tab_strip;
 pub mod theme;
+pub mod timeline;
 pub mod timespans;
 pub mod tracker;
 pub mod tree;

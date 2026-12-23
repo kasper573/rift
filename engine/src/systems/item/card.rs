@@ -1,8 +1,6 @@
 use bevy::ecs::message::Messages;
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
-use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
 use ui::card::{self, Card, CardAction, CardResponse, CardTilt, Plate};
 use ui::controls::{self, Pill};
 use ui::drag;
@@ -13,10 +11,9 @@ use ui::glyph::{self, CardKind, Mark};
 use ui::ink;
 use ui::sheet::Depth;
 
-use crate::core::card::CardStyleDef;
+use crate::core::card::{self as finish, CardStyleDef};
 use crate::core::content::Content;
 use crate::core::gui::{self, Band, ImageSource};
-use crate::core::math::ColorGradient;
 use crate::core::script::{Expr, OwnerRow, condition};
 use crate::core::stage::card::HungCardLamp;
 use crate::core::text::LineText;
@@ -30,6 +27,7 @@ use crate::systems::item::bag_view;
 use crate::systems::item::inline;
 use crate::systems::item::{Bound, ItemDef, ItemId, ItemKind, ItemShown, Wear};
 use crate::systems::mention::Mention;
+use crate::systems::messages;
 use crate::systems::messages::Direction;
 use crate::systems::player::session;
 use crate::systems::requirement;
@@ -40,7 +38,6 @@ use crate::systems::status;
 use crate::systems::status::effects::BoostsStat;
 use crate::systems::status::traits;
 use crate::systems::terminal::chat;
-use crate::systems::{GameSettings, messages};
 
 pub struct ItemCardPlugin;
 
@@ -264,7 +261,8 @@ fn show_lifting(
     let messages = messages::of(&content);
     let tally = (def.stack_max() > 1 && held > 0).then(|| messages.item.held(held));
     let band = item.category(&content).named(&messages.item);
-    let mut card = face_of(&content, world, item, look, &band);
+    let style = style_of(&content, item);
+    let mut card = face_of(&content, world, item, look, &band, &style);
     card.tally = tally.as_deref();
     card.actions = vec![chat::card_action(&messages.terminal)];
     if lifts.is_some() {
@@ -295,46 +293,35 @@ fn show_lifting(
     shown
 }
 
-/// The colour behind the picture on an item's card, by the type of item: it stands in place of
-/// the ground of the card style the item's rarity names.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_group)]
-pub struct ItemTypeArtColors {
-    pub equipment: ColorGradient,
-    pub usable: ColorGradient,
-    pub resource: ColorGradient,
+/// How the card of `item` is drawn: finished as its rarity says, on the two colours of its kind.
+pub fn style_of(content: &Content, item: ItemId) -> CardStyleDef {
+    let kind = match item.kind(content) {
+        ItemKind::Equipment { .. } => finish::CardKind::Equipment,
+        ItemKind::Usable { .. } => finish::CardKind::Usable,
+        ItemKind::Resource => finish::CardKind::Resource,
+    };
+    let rarity = item.get(content).rarity.get(content);
+    CardStyleDef::of(
+        content,
+        rarity.card.as_ref(),
+        rarity.wearing(kind.colours(content)),
+    )
 }
 
-impl ItemTypeArtColors {
-    pub fn of(&self, kind: ItemKind) -> ColorGradient {
-        match kind {
-            ItemKind::Equipment { .. } => self.equipment,
-            ItemKind::Usable { .. } => self.usable,
-            ItemKind::Resource => self.resource,
-        }
-    }
-}
-
-/// The face of an item's card: drawn in the style its rarity names, on its item type's colour
-/// behind the picture.
+/// The face of an item's card, drawn in its `style`.
 pub fn face_of<'a>(
     content: &'a Content,
     images: &mut (impl ImageSource + ?Sized),
     item: ItemId,
     look: CardLook,
     band: &'a str,
+    style: &'a CardStyleDef,
 ) -> Card<'a> {
     let def = item.get(content);
     let icon = images.image(&def.icon).map(|image| image.texture);
-    let ground = content
-        .built::<GameSettings>()
-        .item_type_art_colors
-        .of(item.kind(content));
-    let style = CardStyleDef::of(content, def.rarity.get(content).card);
     let messages = messages::of(content);
     let mut card = Card::new(kind(content, item), band, &def.name);
-    card.dress = style.dress(images, Some(ground));
+    card.dress = style.dress(images);
     card.picture = icon;
     card.close = look.closable.then_some(messages.interface.close());
     card.depth = look.depth;
@@ -469,11 +456,8 @@ pub fn foot(ui: &mut Ui, world: &World, hint: &StyledLine) {
 }
 
 fn draw_card(world: &mut World) {
-    let material = |world: &World, item: &ItemId| {
-        let content = world.resource::<Content>();
-        let rarity = item.get(content).rarity.get(content);
-        CardStyleDef::of(content, rarity.card).material.clone()
-    };
+    let material =
+        |world: &World, item: &ItemId| style_of(world.resource::<Content>(), *item).material;
     hud::draw_pinned::<ItemId>(
         world,
         WindowKey::ItemCard,

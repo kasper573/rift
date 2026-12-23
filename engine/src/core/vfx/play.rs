@@ -3,7 +3,8 @@
 
 use bevy::color::{ColorToComponents, LinearRgba};
 
-use super::{ColorFill, ParamValue, VfxColor, VfxDef, VfxEase, VfxLayer, VfxParams, VfxTrack};
+use super::{ColorFill, LayerRun, ParamValue, VfxColor, VfxDef, VfxEase, VfxParams, VfxTrack};
+use crate::core::math::Rgba;
 use crate::core::units::Seconds;
 
 /// A layer caught mid-run: the seconds since it began and how far through its duration it is.
@@ -13,15 +14,14 @@ pub struct LayerTime {
     pub progress: f32,
 }
 
-impl VfxLayer {
+impl LayerRun {
     /// Where the layer is at `elapsed` seconds into its instance, or nothing while it waits for its
     /// delay or once it is over.
-    pub fn at(&self, elapsed: Seconds) -> Option<LayerTime> {
-        let run = self.run();
-        let local = elapsed - run.delay;
-        (local.0 >= 0.0 && local <= run.duration).then(|| LayerTime {
+    pub fn at(self, elapsed: Seconds) -> Option<LayerTime> {
+        let local = elapsed - self.delay;
+        (local.0 >= 0.0 && local <= self.duration).then(|| LayerTime {
             local,
-            progress: (local.0 / run.duration.0.max(0.001)).clamp(0.0, 1.0),
+            progress: (local.0 / self.duration.0.max(0.001)).clamp(0.0, 1.0),
         })
     }
 }
@@ -89,10 +89,10 @@ impl VfxColor {
     /// The colour in linear light, above 1 glowing, as the row's parameters `given` fill it.
     pub fn linear(&self, def: &VfxDef, given: &VfxParams) -> LinearRgba {
         let hue = match &self.color {
-            ColorFill::Value(color) => *color,
-            ColorFill::Param { param } => match def.param(param, given) {
+            ColorFill::Value(color) => color.solid(),
+            ColorFill::Param(name) => match def.param(name, given) {
                 Some(ParamValue::Color(color)) => color,
-                _ => crate::core::math::Rgba::WHITE,
+                _ => Rgba::WHITE,
             },
         };
         let linear = hue.color().to_linear();

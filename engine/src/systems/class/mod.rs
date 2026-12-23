@@ -17,22 +17,20 @@ use bevy_app::App;
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
-use strum::{IntoStaticStr, VariantArray};
 use ui::egui;
 
 use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
-use crate::core::content::{
-    Content, ContentFile, ContentId, Fixture, Loading, NamedContent, RowCheck,
-};
+use crate::core::content::{Content, ContentFile, ContentId, Loading, NamedContent, RowCheck};
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, ValueType};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances};
-use crate::core::vfx::{SiteKind, VfxDef, VfxSite, check_fixtures_played};
+use crate::core::vfx::VfxSite;
 use crate::systems::actor::model::{self, ActorModel, ModelId};
 use crate::systems::actor::preset::LookSource;
 use crate::systems::actor::{appearance, look};
 use crate::systems::aim::{self as effects, Reaching};
-use crate::systems::area::vfx::play_fixture;
+use crate::systems::area::vfx::play_interface;
+use crate::systems::interface::InterfaceEffect;
 use crate::systems::item::{ItemId, Wear};
 use crate::systems::messages::{self, messages};
 use crate::systems::notification;
@@ -250,7 +248,7 @@ pub fn grant_xp(world: &mut World, entity: Entity, amount: u32) {
     }
     let reached = level(world, entity);
     if reached > before {
-        play_fixture(world, LevelVfx::LevelUp, VfxSite::Actor(entity));
+        play_interface(world, InterfaceEffect::LevelUp, VfxSite::Actor(entity));
         let shown = messages::of(world.resource::<Content>())
             .class
             .level_reached(reached);
@@ -266,20 +264,7 @@ pub fn grant_xp(world: &mut World, entity: Entity, amount: u32) {
     }
 }
 
-/// The vfx every game provides, played on an actor where it reaches a level.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, VariantArray, IntoStaticStr)]
-#[strum(serialize_all = "snake_case")]
-pub enum LevelVfx {
-    LevelUp,
-}
-
-impl Fixture for LevelVfx {
-    type Row = VfxDef;
-    const FOLDER: Option<&'static str> = Some("vfx");
-}
-
 pub fn check_all(loading: &mut Loading) {
-    check_fixtures_played::<LevelVfx>(loading, |_| &[SiteKind::Actor]);
     let content = loading.content();
     for (id, def) in loading.rows::<ClassDef>(&content) {
         let mut check = RowCheck::default();

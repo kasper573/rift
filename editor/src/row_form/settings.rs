@@ -1,20 +1,49 @@
 use std::sync::Arc;
 
 use engine::core::content::{RULES_FILE, SETTINGS_FILE};
+use engine::field;
 use engine::systems::GameSettings;
 use serde_json::{Map, Value};
 use ui::egui::Ui;
 
 use crate::app::Editor;
 use crate::day;
-use crate::forms::{self, FormCx};
+use crate::forms::{self, FormChange, FormCx};
 use crate::project::{ContentEdit, Project};
 
 pub(crate) fn show_game(editor: &mut Editor, ui: &mut Ui) {
-    super::with_legend(editor, ui, (SETTINGS_FILE, "The game"), fields);
+    page(editor, ui, "The game", |ui, cx, value| {
+        let schema = cx.root;
+        forms::object_without(ui, cx, schema, value, "", &APART)
+    });
 }
 
-fn fields(editor: &mut Editor, ui: &mut Ui) {
+/// What of the settings has pages of its own, or is the engine's to write.
+const APART: [&str; 3] = [
+    "content_version",
+    field!(GameSettings, interface).split_at(1).1,
+    field!(GameSettings, controls).split_at(1).1,
+];
+
+/// Draws a page about the game's settings, or a part of them, with `draw` and writes what it
+/// changes.
+pub(crate) fn page(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    called: &str,
+    draw: impl FnOnce(&mut Ui, &mut FormCx, &mut Value) -> FormChange,
+) {
+    super::with_legend(editor, ui, (SETTINGS_FILE, called), |editor, ui| {
+        fields(editor, ui, called, draw);
+    });
+}
+
+fn fields(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    called: &str,
+    draw: impl FnOnce(&mut Ui, &mut FormCx, &mut Value) -> FormChange,
+) {
     let Some(mut value) = editor
         .project
         .as_ref()
@@ -36,24 +65,18 @@ fn fields(editor: &mut Editor, ui: &mut Ui) {
         let mut cx = FormCx::new(project, &shapes.settings, known, form, &mut actions)
             .editing("", Some(SETTINGS_FILE))
             .page_of(SETTINGS_FILE, ui.available_width());
-        ui.push_id("game", |ui| {
-            forms::object_without(
-                ui,
-                &mut cx,
-                &shapes.settings,
-                &mut value,
-                "",
-                &["content_version"],
-            )
-        })
-        .inner
+        ui.push_id("game", |ui| draw(ui, &mut cx, &mut value)).inner
     };
     if changed.is_some() {
-        let mut edit = ContentEdit::new("Edit the game");
+        let label = changed.label(called).unwrap_or_default();
+        let mut edit = ContentEdit::new(label);
         let Some(project) = editor.project.as_ref() else {
             return;
         };
         edit.write_laid(project, SETTINGS_FILE, &value);
+        for (file, bytes) in std::mem::take(&mut editor.form.brings) {
+            edit.write(file, bytes);
+        }
         if let Ok(before) = project.settings()
             && let Ok(after) = project.reader().from_json::<GameSettings>(&value)
         {

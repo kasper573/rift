@@ -8,7 +8,7 @@ use engine::core::script::Node;
 use engine::core::script::{DialogueLine, Exit, NodeKind};
 use engine::systems::dialogue::ScriptLine;
 use engine::systems::dialogue::Speaker;
-use engine::systems::dialogue::span::ScriptSpan;
+use engine::systems::dialogue::text::ScriptText;
 use ui::egui::emath::TSTransform;
 use ui::egui::text::{LayoutJob, TextFormat};
 use ui::egui::{Align2, Color32, CornerRadius, FontId, Pos2, Rect, Stroke, Ui, Vec2};
@@ -195,7 +195,7 @@ pub enum ScriptGraphAction {
     EditLine {
         name: String,
         index: usize,
-        text: Vec<ScriptSpan>,
+        text: ScriptText,
     },
 }
 
@@ -282,7 +282,7 @@ impl ScriptGraphViewer<'_> {
                                 FontId::proportional(big(12.5)),
                                 "…",
                             );
-                            if let Some(text) = edit.spans {
+                            if let Some(text) = edit.text {
                                 self.actions.push(ScriptGraphAction::EditLine {
                                     name: name.to_owned(),
                                     index,
@@ -296,7 +296,7 @@ impl ScriptGraphViewer<'_> {
                         } else {
                             let text = words::clip(&spans::plain(&line.text), 64);
                             let job = spans::layout_job(
-                                &[ScriptSpan::plain(text)],
+                                &ScriptText::plain(text),
                                 FontId::proportional(big(12.5)),
                                 theme::TEXT,
                                 width,

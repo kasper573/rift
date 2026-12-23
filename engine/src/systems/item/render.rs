@@ -461,15 +461,15 @@ fn play_effects(world: &mut World) {
             .and_then(|_| rarity?.lands_with.clone())
             .zip(now);
         if let Some((play, now)) = burst {
-            let until = now.after(play.vfx.get(&content).lasts());
+            let until = now.after(play.effect.get(&content).ends());
             let storey = world
                 .get::<Position>(entity)
                 .map_or(Storey::GROUND, |at| at.stands().storey);
             world.spawn((
                 VfxInstance {
-                    vfx: play.vfx,
+                    vfx: play.effect,
                     site: VfxSite::Object(entity),
-                    params: play.params(),
+                    params: play.set(),
                     part: play.part,
                     dealer: None,
                     heading: None,

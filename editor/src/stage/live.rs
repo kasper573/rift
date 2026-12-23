@@ -461,6 +461,7 @@ fn spawn_sturdy(
         basic_attack: None,
         skills: Vec::new(),
         held: Vec::new(),
+        voice: None,
         modules: Vec::new(),
         leash: Meters(0.0),
         climbs: false,

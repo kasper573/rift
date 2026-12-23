@@ -420,11 +420,18 @@ impl ProjectFiles {
         String::from_utf8(self.get(path)?.to_vec()).ok()
     }
 
+    /// The fields the file at `path` states as JSON: none stated for a clip's own file while the
+    /// clip goes without one.
     pub fn json(&self, path: &str) -> Option<Arc<serde_json::Value>> {
-        match self.entries.get(path)? {
+        let Some(entry) = self.entries.get(path) else {
+            let states_nothing = files::may_be_left_out(path)
+                && content_holding(path).is_some_and(|thing| self.index.is_content(thing));
+            return states_nothing.then(|| Arc::new(serde_json::Value::Object(Default::default())));
+        };
+        match entry {
             Entry::Edited(edited) => edited
                 .json
-                .get_or_init(|| parse_json(edited.bytes()))
+                .get_or_init(|| parse_json(path, edited.bytes()))
                 .clone(),
             Entry::Folder => None,
             Entry::OnDisk { .. } => {
@@ -432,7 +439,7 @@ impl ProjectFiles {
                     .json
                     .get_or_insert_with(&self.stamp_of(path)?, || {
                         let bytes = self.read_disk(path).ok_or(())?;
-                        Ok::<_, ()>(ParsedJson(bytes.len(), parse_json(&bytes)))
+                        Ok::<_, ()>(ParsedJson(bytes.len(), parse_json(path, &bytes)))
                     })
                     .ok()?
                     .1
@@ -796,8 +803,8 @@ impl Weighter<FileStamp, ParsedJson> for ByteWeight {
     }
 }
 
-fn parse_json(bytes: &[u8]) -> Option<Arc<serde_json::Value>> {
-    serde_json::from_slice(bytes).ok().map(Arc::new)
+fn parse_json(file: &str, bytes: &[u8]) -> Option<Arc<serde_json::Value>> {
+    fields_in(file, bytes).map(Arc::new)
 }
 
 /// A revision no files or hashes have had before, so no two different states share one.
@@ -810,6 +817,22 @@ fn next_revision() -> u64 {
 pub fn bundle_of(file: &str) -> Option<(&str, &str)> {
     static BUNDLES: LazyLock<Vec<&'static str>> = LazyLock::new(|| registry().bundle_tables());
     files::bundle_of(file, &BUNDLES)
+}
+
+/// The fields `bytes`, what `file` holds, states as JSON.
+pub(crate) fn fields_in(file: &str, bytes: &[u8]) -> Option<serde_json::Value> {
+    if file.ends_with(".json") {
+        return serde_json::from_slice(bytes).ok();
+    }
+    let text = std::str::from_utf8(bytes)
+        .ok()
+        .filter(|_| holds_fields(file))?;
+    serde_json::from_str(&files::fields_text(file, text)).ok()
+}
+
+/// Whether `file` is the one a content file's own fields are in.
+pub(crate) fn holds_fields(file: &str) -> bool {
+    content_holding(file).is_some_and(|thing| files::fields_file(thing) == file)
 }
 
 /// The path of the content file that `file` is, or is a part of; `None` for the settings, and for

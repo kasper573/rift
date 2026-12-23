@@ -23,7 +23,7 @@ use crate::systems::actor::{
 use crate::systems::area::{self, AreaId, AreaObject, AreaTag, TimeOfDayName};
 use crate::systems::area_instance::entrance::ShownInstanceEntrance;
 use crate::systems::area_instance::{self, ShownAreaInstance, ShownInstanceCall};
-use crate::systems::attention::{self, Attention, AttentionId, StatusBadges};
+use crate::systems::attention::{self, Attention, StatusBadges};
 use crate::systems::chat::ChatChannel;
 use crate::systems::chat::log::ChatLog;
 use crate::systems::combat::Attitude;
@@ -186,11 +186,12 @@ pub struct ProbeBody {
     pub npc: Option<NpcId>,
     pub friendly: bool,
     pub locked: bool,
-    pub marks: Vec<AttentionId>,
-    pub badges: Vec<AttentionId>,
+    /// Each by its slot or its word, or by the name of one only its owner holds.
+    pub marks: Vec<String>,
+    pub badges: Vec<String>,
     /// The marks its plate shows, most pressing first: the first drawn large over its name, the
     /// rest as pips after it.
-    pub plate_marks: Vec<AttentionId>,
+    pub plate_marks: Vec<String>,
     pub skeleton: SkeletonId,
     /// The stance its hands or a script put it in.
     pub stance: Option<StanceId>,
@@ -236,7 +237,8 @@ pub struct ProbeObject {
     pub at: Pos<Meters>,
     #[schemars(with = "RectSchema")]
     pub hitbox: Rect<Meters>,
-    pub marks: Vec<AttentionId>,
+    /// Each by its slot or its word, or by the name of one only its owner holds.
+    pub marks: Vec<String>,
     /// The statuses it carries.
     pub statuses: Vec<StatusEffectId>,
 }
@@ -562,9 +564,9 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
     let viewer = session::me(world);
     let marks = viewer
         .and_then(|viewer| world.get::<Attention>(viewer))
-        .map(|attention| attention.of(entity).to_vec())
+        .map(|attention| super::told(world, attention.of(entity)))
         .unwrap_or_default();
-    let plate_marks = attention::plate_marks(world, viewer, entity);
+    let plate_marks = super::told(world, &attention::plate_marks(world, viewer, entity));
     let locked = commands_locked(world, entity);
     let entity = world.get_entity(entity).ok()?;
     let actor = entity.get::<Actor>()?;
@@ -612,7 +614,7 @@ fn body(world: &World, entity: Entity) -> Option<ProbeBody> {
         plate_marks,
         badges: entity
             .get::<StatusBadges>()
-            .map(|badges| badges.0.clone())
+            .map(|badges| super::told(world, &badges.0))
             .unwrap_or_default(),
         skeleton: built.skeleton_id(),
         stance: held::stance_of(world, entity.id()),
@@ -669,12 +671,11 @@ fn actors(world: &mut World, me: Option<Entity>, area: Option<AreaId>) -> Vec<Pr
 }
 
 fn objects(world: &mut World, area: Option<AreaId>) -> Vec<ProbeObject> {
+    let mut placed = world.query::<(Entity, &AreaObject, &Position, &AreaTag)>();
+    let world = &*world;
     let viewer = session::me(world);
-    let attention = viewer
-        .and_then(|viewer| world.get::<Attention>(viewer))
-        .cloned();
-    world
-        .query::<(Entity, &AreaObject, &Position, &AreaTag)>()
+    let attention = viewer.and_then(|viewer| world.get::<Attention>(viewer));
+    placed
         .iter(world)
         .filter(|(.., tag)| area.is_none_or(|area| tag.area == area))
         .filter(|(_, object, ..)| object.look.is_some())
@@ -685,8 +686,7 @@ fn objects(world: &mut World, area: Option<AreaId>) -> Vec<ProbeObject> {
             at: at.pos,
             hitbox: object.shape.bounds(),
             marks: attention
-                .as_ref()
-                .map(|attention| attention.of(entity).to_vec())
+                .map(|attention| super::told(world, attention.of(entity)))
                 .unwrap_or_default(),
             statuses: carried(world, entity),
         })

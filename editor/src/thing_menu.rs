@@ -1,6 +1,6 @@
 //! What can be done to one thing of the game, on its row in a list and on its page alike.
 
-use engine::core::content::{fields_file, parent_of, table_of};
+use engine::core::content::{parent_of, table_of};
 use engine::systems::registry;
 use ui::egui::{self, Ui};
 use ui::menu;
@@ -9,7 +9,7 @@ use crate::app::Editor;
 use crate::deletion;
 use crate::keymap::EditorKey;
 use crate::lists;
-use crate::moves::{fixed_place, uncopyable};
+use crate::moves::fixed_place;
 use crate::naming;
 use crate::project::files::FolderIndex;
 use crate::rows;
@@ -43,13 +43,12 @@ pub enum MenuOn {
 }
 
 /// What the menu of the file at a path offers: everything its kind of file can do, saying of what
-/// a fixture can't rather than leaving it out.
+/// one the engine finds at its place can't rather than leaving it out.
 pub struct ThingMenu {
     content: bool,
     media: bool,
     based: bool,
     fixed: Option<&'static str>,
-    uncopyable: Option<&'static str>,
 }
 
 impl ThingMenu {
@@ -60,7 +59,6 @@ impl ThingMenu {
             based: index.is_content(path)
                 && table_of(path).is_some_and(|table| registry().based(table)),
             fixed: fixed_place(path),
-            uncopyable: uncopyable(&fields_file(path)),
         }
     }
 
@@ -100,10 +98,7 @@ impl ThingMenu {
     }
 
     fn entry(&self, ui: &mut Ui, action: ThingAction, on: MenuOn) -> bool {
-        let refusal = match action {
-            ThingAction::Duplicate => self.uncopyable,
-            _ => self.fixed.filter(|_| action.moves_the_file()),
-        };
+        let refusal = self.fixed.filter(|_| action.moves_the_file());
         let works = match on {
             MenuOn::List => true,
             MenuOn::Page { keyed } => keyed && ThingAction::ON_PAGE.contains(&action),
@@ -152,7 +147,8 @@ impl ThingAction {
         }
     }
 
-    /// Whether the action moves, renames or removes the file, which a fixture refuses.
+    /// Whether the action moves, renames or removes the file, which one the engine finds at its
+    /// place refuses.
     fn moves_the_file(self) -> bool {
         matches!(
             self,
@@ -227,11 +223,6 @@ pub fn act(editor: &mut Editor, path: &str, action: ThingAction) {
 }
 
 fn duplicate(editor: &mut Editor, path: &str) -> Result<(), String> {
-    if table_of(path).is_some_and(|table| registry().closed(table)) {
-        return Err(uncopyable(&fields_file(path))
-            .unwrap_or_default()
-            .to_owned());
-    }
     let copy = rows::duplicate(editor, path)?;
     lists::show_moved(editor, std::slice::from_ref(&copy));
     if of_a_thing(editor, &copy) {

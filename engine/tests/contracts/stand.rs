@@ -444,7 +444,7 @@ fn woodland() -> Game {
             "woodland",
             json!({
                 "color": [60, 90, 40, 255],
-                "footstep": path("sfx", testkit::STEP),
+                "footstep": path("sound", testkit::STEP),
                 "stands": [{
                     "props": [{ "prop": path("prop", "tree") }],
                     "per_square_meter": PER_SQUARE_METER,

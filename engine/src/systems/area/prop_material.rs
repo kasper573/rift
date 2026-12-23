@@ -10,7 +10,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{ContentFile, ContentId, ImageRef, Loading, RowCheck, serial};
+use crate::core::content::{Content, ContentFile, ContentId, ImageRef, Loading, RowCheck, serial};
 use crate::core::math::ColorGradient;
 use crate::core::units::Meters;
 use crate::core::vfx::{ParamValue, VfxShaderId};
@@ -24,9 +24,7 @@ pub type PropMaterialId = ContentId<PropMaterialDef>;
 /// place of the world's own look, and `params` the values it fills the shader's parameters with; a
 /// parameter left out keeps the shader's default. A thin material, a leaf or a petal, is
 /// `translucency` translucent: that share of the light falling on either side of a face shines
-/// through to the other, so a crown seen from beneath glows where the sun stands over it. A shader
-/// that draws past the mesh, spreading its leaves into cards facing the eye, says how far at most
-/// in `overhang`, in the model's metres: the prop's bounds and its impostor's frame grow by it.
+/// through to the other, so a crown seen from beneath glows where the sun stands over it.
 /// `wear` lies over the colours by the model's second texture coordinates.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -52,10 +50,6 @@ pub struct PropMaterialDef {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub translucency: f32,
-    /// How far the shader draws beyond the model's surface at most.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_zero_meters")]
-    pub overhang: Meters,
     /// Weathering laid over the colours: moss on eaves, grime at a wall's foot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wear: Option<PropWear>,
@@ -83,6 +77,18 @@ pub struct PropWear {
     pub colors: ColorGradient,
 }
 
+impl PropMaterialDef {
+    /// How far past the mesh its shader draws, spreading leaves into cards that face the eye, in
+    /// the model's metres: the prop's bounds and its impostor's frame grow by it.
+    pub fn reach(&self, content: &Content) -> Meters {
+        self.shader.map_or(Meters(0.0), |shader| {
+            shader
+                .get(content)
+                .reach(|name| self.params.get(name).copied())
+        })
+    }
+}
+
 impl ContentFile for PropMaterialDef {
     const TABLE: &'static str = "prop_material";
     const BASED: bool = true;
@@ -104,7 +110,6 @@ impl ContentFile for PropMaterialDef {
             1.0,
             "of the light shining through",
         );
-        cx.at_least("/overhang", self.overhang.0, 0.0, "metres past the mesh");
     }
 }
 
@@ -127,7 +132,7 @@ pub fn check_all(loading: &mut Loading) {
                     );
                 }
                 for (name, value) in &material.params {
-                    shader.check_fill(&mut check, &format!("/params/{name}"), name, Some(value));
+                    shader.check_fill(&mut check, &format!("/params/{name}"), name, *value);
                 }
             }
             None => {

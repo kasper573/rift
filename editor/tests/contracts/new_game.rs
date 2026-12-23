@@ -87,7 +87,7 @@ fn a_new_game_loads_whole_under_its_name_with_the_starters_own_things_and_opens_
         ("class", "Hero"),
         ("skill", "Strike"),
         ("item", "Practice sword"),
-        ("sfx", "Footstep"),
+        ("sound", "Footstep"),
     ] {
         lists::show_list(&mut editor, lists::list_of_kind(list).expect("a list"));
         let shown = lists::listed(&mut editor, "");

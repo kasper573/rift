@@ -550,7 +550,7 @@ fn a_variant_picked_or_a_field_added_in_a_nodes_inspector_starts_filled_in_as_th
             "npc",
             json!({
                 "start": { "type": "on", "event": "started", "next": "shout" },
-                "shout": { "type": "say", "text": ["Hear ye"], "next": "roam" },
+                "shout": { "type": "say", "text": "Hear ye", "next": "roam" },
                 "roam": { "type": "wander", "priority": 1 },
             }),
         );
@@ -787,14 +787,14 @@ fn select(editor: &mut Editor, at: &ScriptRow, nodes: &[&str]) {
 
 /// `game` with the `talk` script, open in the editor.
 fn open(game: testkit::Game, scratch: &tempfile::TempDir) -> Editor {
-    let line = |text: &str| json!({ "by": { "type": "narrator" }, "text": [text] });
+    let line = |text: &str| json!({ "by": { "type": "narrator" }, "text": text });
     let game = game.script(
         "talk",
         "npc",
         json!({
             "start": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "ask" },
-            "ask": { "type": "dialogue", "lines": [line("Well?")], "choices": [{ "label": ["Go on."], "to": "answer" }] },
-            "answer": { "type": "dialogue", "lines": [line("Fine.")], "choices": [{ "label": ["Bye."] }] },
+            "ask": { "type": "dialogue", "lines": [line("Well?")], "choices": [{ "label": "Go on.", "to": "answer" }] },
+            "answer": { "type": "dialogue", "lines": [line("Fine.")], "choices": [{ "label": "Bye." }] },
         }),
     );
     support::open(game, scratch)

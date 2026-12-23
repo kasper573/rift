@@ -3,14 +3,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, FileShape, Loading, SchemaMark,
+    Content, ContentFile, ContentId, ContentProblem, FileShape, Loading, RowCheck, SchemaMark,
 };
 use crate::core::text::LineText;
 use crate::systems::actor::held::ToolInHand;
 use crate::systems::actor::skeleton::{Declared, MoveName};
 use crate::systems::area::PropId;
 use crate::systems::equipment::category::EquipmentCategoryDef;
-use crate::systems::interface::CursorId;
+use crate::systems::interface::CursorPicture;
 use crate::systems::item::Grip;
 use crate::systems::messages;
 
@@ -35,7 +35,7 @@ pub struct WorkDef {
     /// The cursor over what is harvested by it.
     #[schemars(transform = SchemaMark::Blank.with("the hand"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cursor: Option<CursorId>,
+    pub cursor: Option<CursorPicture>,
     /// Heard as each move of the work lands, in place of the sounds of the move's clip.
     #[schemars(transform = SchemaMark::Blank.with("the clip's own"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -87,7 +87,7 @@ impl WorkId {
     }
 }
 
-/// Every labour's move is one some skeleton declares.
+/// Every labour's move is one some skeleton declares, and its cursor points with its own picture.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let declared = content.built::<Declared>();
@@ -99,6 +99,11 @@ pub fn check_all(loading: &mut Loading) {
                 "a move some skeleton's set declares",
             );
             loading.row_error(id, "/move", problem);
+        }
+        if let Some(cursor) = &work.cursor {
+            let mut check = RowCheck::default();
+            cursor.check(&content, "/cursor", &mut check);
+            loading.row_errors(id, check);
         }
     }
 }

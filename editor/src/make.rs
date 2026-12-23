@@ -1,8 +1,9 @@
 use engine::systems::skill::SKILL_RUNNER;
 use std::collections::BTreeMap;
 
-use engine::core::content::files::name_of;
-use engine::core::content::{ContentFile, FolderReader, fields_file};
+use engine::core::content::files::{name_of, with_fields};
+use engine::core::content::{ContentFile, FolderReader, InOrder, fields_file};
+use engine::core::math::Rgba;
 use engine::core::script::Arrow;
 use engine::core::script::ListedScriptModule;
 use engine::core::script::Node;
@@ -10,8 +11,7 @@ use engine::core::script::RunnerKind;
 use engine::core::script::ScriptEvent;
 use engine::core::script::ScriptId;
 use engine::core::script::ScriptModule;
-use engine::core::vfx::shader::SHADER_SOURCE;
-use engine::core::vfx::{Stage, VfxShaderDef};
+use engine::core::vfx::{ParamValue, ShaderParam, Stage, VfxShaderDef};
 use engine::systems::area::AreaDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::scene::SCENE_FILE;
@@ -41,12 +41,6 @@ pub fn content_file(
                 json_bytes(&Value::Array(Vec::new())),
             );
         }
-        VfxShaderDef::TABLE => {
-            edit.write(
-                format!("{path}/{}", SHADER_SOURCE.named("", "wgsl")),
-                FileBytes::from(Stage::EFFECT.spec().blank.as_bytes()),
-            );
-        }
         _ => {}
     }
     let named = project
@@ -56,8 +50,41 @@ pub fn content_file(
     if table == SkillDef::TABLE {
         return used_script(edit, project, path, &named);
     }
-    edit.write(fields_file(path), FileBytes::from(named));
+    let file = fields_file(path);
+    // A sound without a clip is its file of fields alone, whatever little that states.
+    let bytes = match table {
+        VfxShaderDef::TABLE => {
+            let fields = json_bytes(&project.reader().to_json(&soft_disc())?);
+            with_fields(&file, SOFT_DISC, &fields)
+        }
+        _ => with_fields(&file, "", &named),
+    };
+    let bytes = bytes.unwrap_or(named);
+    edit.write(file, FileBytes::from(bytes));
     Ok(())
+}
+
+/// What a new shader draws, so that something shows before a line of it is written.
+const SOFT_DISC: &str = "\
+fn fx(i: FxIn) -> vec4<f32> {
+    let from_middle = 2.0 * length(i.uv - vec2<f32>(0.5));
+    let seen = params.tint.a * (1.0 - smoothstep(0.3, 1.0, from_middle));
+    return vec4<f32>(params.tint.rgb, seen);
+}
+";
+
+fn soft_disc() -> VfxShaderDef {
+    let tint = ShaderParam {
+        default: ParamValue::Color(Rgba::WHITE),
+        min: None,
+        max: None,
+    };
+    VfxShaderDef {
+        stage: Stage::EFFECT,
+        reach: None,
+        params: InOrder(vec![("tint".to_owned(), tint)]),
+        code: SOFT_DISC.to_owned(),
+    }
 }
 
 /// Writes into `edit` the skill at `path`, its fields `named`, run by a new script answering used.

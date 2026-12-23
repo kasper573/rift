@@ -239,6 +239,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         camera,
         picture,
         cast: Vec::new(),
+        effect: None,
+        prop: None,
         lit: stage::StageLight::default(),
     };
     stage::request(editor, ui, &view_key, rect, shot);

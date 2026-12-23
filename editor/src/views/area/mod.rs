@@ -1115,6 +1115,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         bare_bed,
         ghost,
         cast,
+        effect: None,
         stood,
         lifted,
         outlines,

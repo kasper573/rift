@@ -6,8 +6,8 @@ use ui::tracker::{self, INDENT, TrackerHeading, TrackerLine, TrackerTone, WIDTH}
 
 use super::card::Countdown;
 use super::{Parties, QuestId, QuestLog, QuestResult, ready_mark};
+use crate::core::content::Content;
 use crate::core::content::ImageRef;
-use crate::core::content::{Content, Fixture};
 use crate::core::gui;
 use crate::core::text::LineText;
 use crate::core::text::{self, TextLook};
@@ -186,7 +186,7 @@ fn entries(world: &World) -> Vec<Entry> {
                 if active.ready(content, parties, belongings) && def.decision().is_none() {
                     return Some(Entry {
                         quest,
-                        mark: Some(ready_mark(def).get(content).icon.clone()),
+                        mark: Some(ready_mark(def).picture(content).clone()),
                         timed,
                         rows: vec![(
                             def.hand_in_hint(content, parties, quest),

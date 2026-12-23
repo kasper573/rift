@@ -10,16 +10,18 @@ use engine::core::vfx::{ShaderError, VfxShaderDef, prelude_names};
 use ui::egui::{Stroke, Ui};
 use ui::egui_code_editor::{CodeEditor, ColorTheme, Syntax};
 
-/// The code of a shader as the designer types it: WGSL highlighted, each line numbered, and the
-/// first thing naga refuses marked on its line. Returns the draft shown and its verdict.
+/// The code of a shader as the designer types it: WGSL highlighted, each line numbered as it is in
+/// the file, `above` standing over it there, and the first thing naga refuses marked on its line.
+/// Returns the draft shown and its verdict.
 pub fn show(
     ui: &mut Ui,
     id: egui::Id,
-    draft: &mut String,
+    (above, draft): (&str, &mut String),
     def: &VfxShaderDef,
     height: f32,
 ) -> (egui::Response, Result<(), ShaderError>) {
-    let verdict = verdict(ui, id, def, draft);
+    let verdict = verdict(ui, id, def, &format!("{above}{draft}"));
+    let over = above.matches('\n').count();
     let pane = ui.available_rect_before_wrap();
     let pane = egui::Rect::from_min_size(pane.min, egui::vec2(pane.width(), height.max(0.0)));
     let (output, _) = ui
@@ -30,6 +32,7 @@ pub fn show(
                 .with_fontsize(FONT_SIZE)
                 .with_theme(THEME)
                 .with_numlines(true)
+                .with_numlines_shift(over as isize)
                 .with_clickable_links(false)
                 .vscroll(true)
                 .show(ui, draft, &WGSL)
@@ -39,7 +42,9 @@ pub fn show(
         place: ErrorPlace::Text { line, .. },
         message,
     }) = &verdict
-        && let Some(row) = output.galley.rows.get(line.saturating_sub(1))
+        && let Some(row) = line
+            .checked_sub(over + 1)
+            .and_then(|row| output.galley.rows.get(row))
     {
         let text = row.rect().translate(output.galley_pos.to_vec2());
         let marked = egui::Rect::from_min_max(
@@ -72,9 +77,9 @@ pub fn show(
 fn verdict(ui: &Ui, id: egui::Id, def: &VfxShaderDef, draft: &str) -> Result<(), ShaderError> {
     let mut hasher = DefaultHasher::new();
     draft.hash(&mut hasher);
-    for param in &def.params {
-        param.name.hash(&mut hasher);
-        param.kind.label().hash(&mut hasher);
+    for (name, param) in def.params.iter() {
+        name.hash(&mut hasher);
+        param.kind().label().hash(&mut hasher);
     }
     let key = hasher.finish();
     let slot = id.with("verdict");

@@ -6,14 +6,14 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::content::{ContentFile, Fixture, NamedContent, RowCheck, SchemaMark};
+use crate::core::content::Content;
 use crate::core::math::Rgb;
-use crate::systems::chat::ChatSaid;
+use crate::systems::chat::{ChatMessages, ChatSaid};
+use crate::systems::interface::slots::{self, Slots};
 use crate::systems::player::PlayedBy;
 use crate::systems::society::SocietyView;
 
-/// The channels the engine knows, in the order a player's are listed. Each is a file every game
-/// provides.
+/// The channels the engine knows, in the order a player's are listed.
 #[derive(
     JsonSchema,
     Serialize,
@@ -38,12 +38,6 @@ pub enum ChatChannel {
     Party,
 }
 
-impl Fixture for ChatChannel {
-    type Row = ChatChannelDef;
-    const FOLDER: Option<&'static str> = Some("interface");
-    const WHOLE_TABLE: bool = true;
-}
-
 impl ChatChannel {
     pub fn terminal(self) -> TerminalChannel {
         let place = ChatChannel::VARIANTS
@@ -53,39 +47,23 @@ impl ChatChannel {
         TerminalChannel(place.expect("a channel is one of the few the engine lists"))
     }
 
+    /// What players read the channel as.
+    pub fn name(self, words: &ChatMessages) -> &str {
+        match self {
+            ChatChannel::Area => words.area(),
+            ChatChannel::Party => words.party(),
+        }
+    }
+
+    /// The colour its name is told from the others' by.
+    pub fn color(self, content: &Content) -> Rgb {
+        *slots::of(content).chat_colours.filled("chat_colours", self)
+    }
+
     pub fn of(channel: TerminalChannel) -> Option<ChatChannel> {
         ChatChannel::VARIANTS.get(usize::from(channel.0)).copied()
     }
 }
-
-/// How a channel is told from the others: by its name on its tab, and by its name in its colour
-/// before every line said on it where chat shows every channel together, so never by its colour
-/// alone.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ChatChannelDef {
-    /// What players read the channel as.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
-    pub color: Rgb,
-}
-
-impl ContentFile for ChatChannelDef {
-    const TABLE: &'static str = "chat_channel";
-
-    fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, MOST_NAME);
-    }
-}
-
-impl NamedContent for ChatChannelDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-/// A tab's name fits its tab however narrow chat is drawn.
-const MOST_NAME: usize = 16;
 
 /// What a system brings for its channel.
 #[derive(Clone, Copy)]

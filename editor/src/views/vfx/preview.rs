@@ -2,196 +2,342 @@
 //! a crowd in an area, or the screen), on the stage every preview shares.
 
 use std::collections::{BTreeMap, HashMap};
-use std::mem;
-use ui::chip;
-use ui::face;
-use ui::theme;
+use std::sync::Arc;
 
+use engine::core::content::Content;
 use engine::core::geometry::{PlacedShape, Shape};
-use engine::core::math::Pos;
+use engine::core::math::Offset;
 use engine::core::units::{Degrees, Meters, Seconds};
-use engine::core::vfx::{ParamValue, VfxLayer, VfxParams};
-use engine::systems::actor::ModelDef;
-use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
-use ui::controls;
-use ui::egui::{Pos2, Stroke, Ui};
+use engine::core::vfx::render::VfxPreview;
+use engine::core::vfx::{ParamValue, SiteKind, VfxDef, VfxId, VfxParams};
+use engine::systems::actor::{ModelDef, ModelId};
+use engine::systems::area::PropDef;
+use strum::VariantArray;
+use ui::egui::{self, Pos2, Stroke, Ui};
+use ui::field::{self, Choice};
+use ui::input::NumberField;
+use ui::{controls, face, sheet, theme};
 
+use super::page::EffectView;
 use super::params::{ParamSpec, param_control};
 use crate::app::Editor;
-use crate::stage::{self, PosedActor, PosedScene, PosedSite, PosedVfx, Scene};
-use ui::input::NumberField;
+use crate::keymap::EditorKey;
+use crate::row_form::preview::starting_model;
+use crate::stage::{self, PosedActor, PosedScene, PosedVfx, Scene};
+use crate::tabs::file_title;
+use crate::views::area::viewport::PlayedOn;
 
-const REST_BETWEEN_PLAYS: f32 = 0.5;
 const SLIDER_SURROUND: f32 = 130.0;
 const MOST_ACTORS: u32 = 100;
-const FIRST_CROWD: u32 = 3;
+const ON: f32 = 150.0;
+/// How far apart the two a path runs between stand.
+const APART: Meters = Meters(3.0);
 const FIELD_WIDTH: f32 = 72.0;
 
 /// The vfx previews: what the open row asked to see, and the values tried for its parameters in
 /// place of their defaults, which the rest follow as they change.
-#[derive(Default)]
 pub struct VfxViews {
-    target: VfxTarget,
-    started: Option<(String, f64)>,
+    on: PlayedOnKind,
+    model: String,
+    shape: Shape,
+    facing: Degrees,
+    crowd: u32,
     pub tried: HashMap<String, BTreeMap<String, ParamValue>>,
+    /// How the page of each effect stands, by its file.
+    pub pages: HashMap<String, EffectView>,
 }
 
-/// What the vfx plays on: one actor, an area, actors standing in an area, or the whole screen.
-#[derive(Clone, Debug, PartialEq, EnumDiscriminants)]
-#[strum_discriminants(name(VfxTargetKind), derive(VariantArray, IntoStaticStr))]
-enum VfxTarget {
-    #[strum_discriminants(strum(serialize = "actor"))]
-    Actor { model: String },
-    #[strum_discriminants(strum(serialize = "area"))]
-    Area { shape: Shape, facing: Degrees },
-    #[strum_discriminants(strum(serialize = "area + actors"))]
-    Crowd {
-        shape: Shape,
-        facing: Degrees,
-        count: u32,
-    },
-}
-
-impl Default for VfxTarget {
-    fn default() -> VfxTarget {
-        VfxTarget::Actor {
+impl Default for VfxViews {
+    fn default() -> VfxViews {
+        VfxViews {
+            on: PlayedOnKind::default(),
             model: String::new(),
+            shape: Shape::Circle {
+                radius: Meters(2.5),
+            },
+            facing: Degrees(0.0),
+            crowd: 0,
+            tried: HashMap::new(),
+            pages: HashMap::new(),
         }
     }
 }
 
-pub fn preview(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    key: &str,
-    layers: Vec<VfxLayer>,
-    inside: Option<Vec<VfxLayer>>,
-    specs: &[ParamSpec],
-) {
+/// What the vfx plays on, as whoever picks it is told it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, VariantArray)]
+pub(crate) enum PlayedOnKind {
+    #[default]
+    Person,
+    Thing,
+    Ground,
+    Path,
+}
+
+impl PlayedOnKind {
+    fn title(self) -> &'static str {
+        match self {
+            PlayedOnKind::Person => "A person",
+            PlayedOnKind::Thing => "A thing",
+            PlayedOnKind::Ground => "The ground",
+            PlayedOnKind::Path => "A path",
+        }
+    }
+
+    fn site(self) -> SiteKind {
+        match self {
+            PlayedOnKind::Person => SiteKind::Actor,
+            PlayedOnKind::Thing => SiteKind::Object,
+            PlayedOnKind::Ground => SiteKind::Area,
+            PlayedOnKind::Path => SiteKind::Path,
+        }
+    }
+
+    /// The kinds of thing that take every layer of `def`, the likeliest first.
+    pub(crate) fn fitting(def: &VfxDef) -> Vec<PlayedOnKind> {
+        let fits = |kind: &PlayedOnKind| def.layers.iter().all(|layer| layer.plays_on(kind.site()));
+        PlayedOnKind::VARIANTS
+            .iter()
+            .copied()
+            .filter(fits)
+            .collect()
+    }
+
+    /// The scene an effect plays on such a thing in, bodies of `model` in it, what of the scene it
+    /// plays on, and the patch of ground when that is what it does.
+    pub(crate) fn pose(
+        self,
+        content: &Content,
+        model: Option<ModelId>,
+        ground: Ground,
+    ) -> (PosedScene, PlayedOn, Option<PlacedShape>) {
+        let center = stage::center(content);
+        let model = model.or_else(|| content.table::<ModelDef>().ids().next());
+        let mut posed = PosedScene::default();
+        let mut footprint = None;
+        let played = match self {
+            PlayedOnKind::Person => {
+                posed
+                    .actors
+                    .extend(model.map(|model| PosedActor::standing(model, center)));
+                PlayedOn::Cast(0)
+            }
+            PlayedOnKind::Path => {
+                let far = center + Offset::new(APART.0, 0.0);
+                let ends = [center, far].map(|at| Some(PosedActor::standing(model?, at)));
+                posed.actors.extend(ends.into_iter().flatten());
+                PlayedOn::Between(0, 1)
+            }
+            PlayedOnKind::Thing => {
+                posed.prop = content.table::<PropDef>().ids().next();
+                PlayedOn::Ghost
+            }
+            PlayedOnKind::Ground => {
+                let placed = PlacedShape {
+                    at: center,
+                    facing: ground.facing.radians(),
+                    shape: ground.shape,
+                };
+                let stands: Vec<_> = content.table::<ModelDef>().ids().collect();
+                if !stands.is_empty() {
+                    for (index, at) in placed.spread(ground.crowd).into_iter().enumerate() {
+                        let model = stands[index % stands.len()];
+                        posed.actors.push(PosedActor::standing(model, at));
+                    }
+                }
+                footprint = Some(placed);
+                PlayedOn::Area(placed)
+            }
+        };
+        (posed, played, footprint)
+    }
+}
+
+/// The patch of ground an effect plays on, and how many stand on it.
+pub(crate) struct Ground {
+    shape: Shape,
+    facing: Degrees,
+    crowd: u32,
+}
+
+impl Default for Ground {
+    fn default() -> Ground {
+        let views = VfxViews::default();
+        Ground {
+            shape: views.shape,
+            facing: views.facing,
+            crowd: views.crowd,
+        }
+    }
+}
+
+/// The effect a preview plays: a file's, or one made to show a shader.
+pub(super) struct Previewed<'a> {
+    /// The file whose page it is on.
+    pub key: &'a str,
+    pub effect: VfxId,
+    pub def: VfxDef,
+    /// Whether no file holds `def`.
+    pub made_up: bool,
+    pub inside: Option<VfxId>,
+    pub specs: &'a [ParamSpec],
+}
+
+pub(super) fn preview(editor: &mut Editor, ui: &mut Ui, shown: Previewed) {
     let Some(content) = editor.loaded() else {
         ui.label(theme::muted("the preview plays once the content loads"));
         return;
     };
+    let Previewed {
+        key,
+        effect,
+        def,
+        made_up,
+        inside,
+        specs,
+    } = shown;
     let models: Vec<String> = content.table::<ModelDef>().paths().to_vec();
-    let total = layers
-        .iter()
-        .map(|layer| (layer.run().ends() + layer.lingers()).0)
-        .fold(0.5_f32, f32::max);
-    let now = ui.input(|input| input.time);
     let views = &mut editor.views.vfx;
-    if let VfxTarget::Actor { model, .. } = &mut views.target
-        && model.is_empty()
-        && let Some(first) = models.first()
-    {
-        *model = first.clone();
-    }
-    ui.horizontal_wrapped(|ui| {
-        for &kind in VfxTargetKind::VARIANTS {
-            let on = VfxTargetKind::from(&views.target) == kind;
-            if chip::mode(ui, <&str>::from(kind), on).clicked() && !on {
-                views.target = VfxTarget::fresh(kind, &models);
-            }
+    let fits = PlayedOnKind::fitting(&def);
+    let Some(on) = fits
+        .iter()
+        .copied()
+        .find(|kind| *kind == views.on)
+        .or(fits.first().copied())
+    else {
+        field::refusal(ui, "No one thing takes all of its layers");
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(face::small("Played on"));
+        let choices: Vec<Choice> = fits
+            .iter()
+            .map(|kind| Choice {
+                title: kind.title(),
+                about: None,
+            })
+            .collect();
+        let picked = fits.iter().position(|kind| *kind == on);
+        let shown = egui::RichText::new(on.title());
+        let (_, pressed) = field::dropdown(ui, "played on", shown, ON, &choices, picked);
+        if let Some(pressed) = pressed {
+            views.on = fits[pressed];
         }
     });
-    ui.horizontal_wrapped(|ui| match &mut views.target {
-        VfxTarget::Actor { model } => {
+    if views.model.is_empty() {
+        views.model = starting_model(&content);
+    }
+    ui.horizontal_wrapped(|ui| match on {
+        PlayedOnKind::Person | PlayedOnKind::Path => {
             controls::combo("preview-model")
                 .width(160.0)
-                .selected_text(face::mono(model.as_str()).size(13.0))
+                .truncate()
+                .selected_text(file_title(&views.model))
                 .show_ui(ui, |ui| {
                     for candidate in &models {
-                        ui.selectable_value(model, candidate.clone(), candidate);
+                        let title = file_title(candidate);
+                        ui.selectable_value(&mut views.model, candidate.clone(), title);
                     }
                 });
         }
-        VfxTarget::Area { shape, facing } => {
-            shape_fields(ui, shape);
-            facing_field(ui, facing);
-        }
-        VfxTarget::Crowd {
-            shape,
-            facing,
-            count,
-        } => {
-            shape_fields(ui, shape);
-            facing_field(ui, facing);
-            ui.end_row();
-            ui.label(theme::faint("actors").size(12.0));
-            ui.spacing_mut().slider_width = (ui.available_width() - SLIDER_SURROUND).max(60.0);
-            let mut crowd = *count as f32;
-            if controls::slider(ui, &mut crowd, 1.0..=MOST_ACTORS as f32).changed() {
-                *count = crowd.round() as u32;
+        PlayedOnKind::Thing => {}
+        PlayedOnKind::Ground => {
+            shape_fields(ui, &mut views.shape);
+            facing_field(ui, &mut views.facing);
+            ui.label(face::small("People on it"));
+            let mut crowd = views.crowd as f32;
+            if NumberField::new(&mut crowd)
+                .range(0.0..=MOST_ACTORS as f32)
+                .width(FIELD_WIDTH)
+                .show(ui)
+            {
+                views.crowd = crowd.round() as u32;
             }
-            ui.label(theme::faint(count.to_string()).size(12.0));
         }
     });
-    let started = match &views.started {
-        Some((playing, started)) if playing == key => *started,
-        _ => {
-            views.started = Some((key.to_owned(), now));
-            now
-        }
+    let view = views.pages.entry(key.to_owned()).or_default();
+    if ui.input_mut(|input| EditorKey::PlayPreview.consume(input)) {
+        view.turn();
+    }
+    if !view.held {
+        view.elapsed.0 += ui.input(|input| input.stable_dt);
+        view.playhead = Seconds(view.elapsed.0.rem_euclid(def.lasts.0.max(f32::EPSILON)));
+        ui.ctx().request_repaint();
+    }
+    let at = if view.held {
+        view.playhead
+    } else {
+        view.elapsed
     };
-    let elapsed = ((now - started) as f32)
-        .rem_euclid(total + REST_BETWEEN_PLAYS)
-        .min(total);
-    ui.label(theme::faint(format!("{elapsed:.2} s of {total:.2}")).size(12.0));
+    let hidden = view.hidden.clone();
     let tried = views.tried.entry(key.to_owned()).or_default();
-    if !specs.is_empty() && controls::button(ui, "reset to defaults").clicked() {
-        tried.clear();
-    }
-    ui.spacing_mut().slider_width = (ui.available_width() - SLIDER_SURROUND).max(60.0);
-    let mut params = Vec::new();
-    for spec in specs {
-        let mut value = tried
-            .get(&spec.name)
-            .copied()
-            .filter(|value| mem::discriminant(value) == mem::discriminant(&spec.default))
-            .unwrap_or(spec.default);
-        ui.horizontal(|ui| {
-            ui.label(theme::muted(&spec.name).monospace().size(12.5));
-            if param_control(ui, spec, &mut value) {
-                tried.insert(spec.name.clone(), value);
-            }
-        });
-        params.push((spec.name.clone(), value));
-    }
+    let params = specs
+        .iter()
+        .map(|spec| {
+            let tried = tried.get(&spec.name).copied();
+            let tried = tried.filter(|value| value.kind() == spec.kind);
+            (spec.name.clone(), tried.unwrap_or(spec.default))
+        })
+        .collect();
     let params = VfxParams(params);
-    let target = views.target.clone();
-    let center = stage::center(&content);
-    let footprint = target.footprint(center);
-    let mut posed = PosedScene::default();
-    let on = match &target {
-        VfxTarget::Actor { model } => {
-            let Some(model) = content.by_path::<ModelDef>(model) else {
-                ui.label(theme::warn("pick a model to play the vfx on"));
-                return;
-            };
-            posed.actors.push(PosedActor::standing(model, center));
-            PosedSite::Actor(0)
-        }
-        VfxTarget::Area { .. } => PosedSite::Area(footprint.expect("an area has a footprint")),
-        VfxTarget::Crowd { count, .. } => {
-            let footprint = footprint.expect("a crowd has a footprint");
-            let models: Vec<_> = content.table::<ModelDef>().ids().collect();
-            if !models.is_empty() {
-                for (index, at) in footprint.spread(*count).into_iter().enumerate() {
-                    posed
-                        .actors
-                        .push(PosedActor::standing(models[index % models.len()], at));
-                }
-            }
-            PosedSite::Area(footprint)
-        }
+    let model = content.by_path::<ModelDef>(&views.model);
+    let ground = Ground {
+        shape: views.shape,
+        facing: views.facing,
+        crowd: views.crowd,
     };
+    let (mut posed, played, footprint) = on.pose(&content, model, ground);
+    let lasts = def.lasts;
     posed.vfx = Some(PosedVfx {
-        layers,
-        on,
+        effect,
+        preview: VfxPreview {
+            def: made_up.then(|| Arc::new(def)),
+            hidden,
+        },
+        on: played,
         inside,
         params,
-        elapsed: Seconds(elapsed),
+        at,
     });
-    let Some(shown) = stage::show(editor, ui, &format!("vfx/{key}"), Scene::Posed(posed)) else {
+    let drawn = stage::show(editor, ui, &format!("vfx/{key}"), Scene::Posed(posed));
+    let views = &mut editor.views.vfx;
+    let view = views.pages.entry(key.to_owned()).or_default();
+    ui.horizontal(|ui| {
+        let word = if view.held { "Play" } else { "Stop" };
+        if controls::keyed(ui, word, Some(&EditorKey::PlayPreview.cap()), true).clicked() {
+            view.turn();
+        }
+        ui.label(face::small_faint(if view.held {
+            "held"
+        } else {
+            "looping"
+        }));
+        let mut moment = (view.playhead.0 * 100.0).round() / 100.0;
+        let field = NumberField::new(&mut moment).range(0.0..=lasts.0).unit("s");
+        if field.width(FIELD_WIDTH).show(ui) {
+            view.seek(Seconds(moment));
+        }
+    });
+    let tried = views.tried.entry(key.to_owned()).or_default();
+    if !specs.is_empty() {
+        ui.add_space(6.0);
+        sheet::section(ui, "Tried here with");
+        ui.spacing_mut().slider_width = (ui.available_width() - SLIDER_SURROUND).max(60.0);
+        for spec in specs {
+            let held = tried.get(&spec.name).copied();
+            let held = held.filter(|value| value.kind() == spec.kind);
+            let mut value = held.unwrap_or(spec.default);
+            ui.horizontal(|ui| {
+                ui.label(theme::muted(&spec.name).monospace().size(12.5));
+                if param_control(ui, spec, &mut value) {
+                    tried.insert(spec.name.clone(), value);
+                }
+            });
+        }
+        if !tried.is_empty() && controls::button(ui, "Back to what it has otherwise").clicked() {
+            tried.clear();
+        }
+    }
+    let Some(shown) = drawn else {
         return;
     };
     if let Some(footprint) = footprint {
@@ -210,42 +356,6 @@ pub fn preview(
                 4.0,
                 3.0,
             );
-        }
-    }
-}
-
-impl VfxTarget {
-    fn fresh(kind: VfxTargetKind, models: &[String]) -> VfxTarget {
-        match kind {
-            VfxTargetKind::Actor => VfxTarget::Actor {
-                model: models.first().cloned().unwrap_or_default(),
-            },
-            VfxTargetKind::Area => VfxTarget::Area {
-                shape: Shape::Circle {
-                    radius: Meters(1.5),
-                },
-                facing: Degrees(0.0),
-            },
-            VfxTargetKind::Crowd => VfxTarget::Crowd {
-                shape: Shape::Circle {
-                    radius: Meters(2.5),
-                },
-                facing: Degrees(0.0),
-                count: FIRST_CROWD,
-            },
-        }
-    }
-
-    fn footprint(&self, at: Pos<Meters>) -> Option<PlacedShape> {
-        match self {
-            VfxTarget::Area { shape, facing } | VfxTarget::Crowd { shape, facing, .. } => {
-                Some(PlacedShape {
-                    at,
-                    facing: facing.radians(),
-                    shape: *shape,
-                })
-            }
-            VfxTarget::Actor { .. } => None,
         }
     }
 }

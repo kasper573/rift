@@ -18,7 +18,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub use reads::InboxReads;
 
-use crate::core::content::{Content, Fixture, SavedList};
+use crate::core::content::{Content, SavedList};
 use crate::core::store::{Record, RecordId, RecordOwner};
 use crate::core::time::UnixMillis;
 use crate::core::units::Seconds;
@@ -749,7 +749,7 @@ fn send(
         messages.arrived(&sender, title)
     };
     let notice = Notification::feed(HistoryTopic::Notification, arrived)
-        .icon(InterfaceIcon::Mail.get(content).image.clone())
+        .icon(InterfaceIcon::Mail.picture(content).clone())
         .layout(FeedLayout::Corner);
     settling.tell(&to, notice);
     true

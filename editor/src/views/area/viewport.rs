@@ -12,11 +12,12 @@ use bevy::camera::{ClearColorConfig, RenderTarget};
 use bevy::image::ImageSampler;
 use bevy::math::DVec3;
 use bevy::prelude::*;
-use bevy::render::render_resource::TextureFormat;
+use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::tasks::Task;
 use bevy_egui::{EguiTextureHandle, EguiUserTextures};
 use engine::core::audio::playback::{self, PlaySfx, SfxPlace};
 use engine::core::content::Content;
+use engine::core::geometry::PlacedShape;
 use engine::core::ground::LiquidSurface;
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::render::origin::{self, OriginFrame};
@@ -30,8 +31,10 @@ use engine::core::render::world::plumb::Plumb;
 use engine::core::render::world::rig_clip;
 use engine::core::render::world::sky::Daylight;
 use engine::core::render::{CameraFocus, Look, RenderOrigin, WorldPlace, camera};
-use engine::core::units::StoreyPos;
-use engine::core::units::{HourOfDay, Meters, Seconds};
+use engine::core::time::{ServerClock, UnixMillis, server_now};
+use engine::core::units::{HourOfDay, Meters, Seconds, Storey, StoreyPos};
+use engine::core::vfx::render::{SiteExtent, VfxPreview};
+use engine::core::vfx::{PathStop, VfxId, VfxInstance, VfxParams, VfxPart, VfxSite};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::layering::{self, HandHold, Layering};
 use engine::systems::actor::model::{ActorModel, ModelId};
@@ -62,6 +65,9 @@ use engine::core::render::world::gpu::arena::Housed;
 use engine::core::render::world::gpu::clearing::{Clearing, ClearingAim};
 
 const FIRST_LAYER: usize = 400;
+/// The moment the clock effects are played by starts from: far enough on for any of them to have
+/// started before it.
+const LONG_AGO: UnixMillis = UnixMillis(1_000_000_000);
 
 static READING_TOPS: WorkKind = WorkKind::new("Reading the stroked ground", WorkStep::Loading);
 
@@ -85,6 +91,8 @@ pub struct Request {
     pub bare_bed: bool,
     pub ghost: Option<Ghost>,
     pub cast: Arc<[StandingActor]>,
+    /// The effect played on the cast or the ground, of a view that shows one.
+    pub effect: Option<PlayedEffect>,
     /// The models standing beside the scenery: the resources of a spawner's preview.
     pub stood: Arc<[Ghost]>,
     /// The sets of outlines drawn, each laid apart from the other.
@@ -94,6 +102,33 @@ pub struct Request {
     /// The storey of a building the view is inside of: what lies over it is lifted off the
     /// picture.
     pub lifted: Option<Housed>,
+}
+
+/// An effect a stage plays over and over: what it is drawn as, on what, and where in its run.
+#[derive(Clone, PartialEq)]
+pub struct PlayedEffect {
+    pub on: PlayedOn,
+    pub vfx: VfxId,
+    pub params: VfxParams,
+    pub preview: VfxPreview,
+    /// The effect played on each of the cast besides, as an area's plays on everyone inside it.
+    pub inside: Option<VfxId>,
+    /// How big each of the cast is, and the model beside it.
+    pub sizes: Vec<SiteExtent>,
+    pub ghost: Option<SiteExtent>,
+    pub at: Seconds,
+}
+
+/// What an effect plays on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlayedOn {
+    /// One of the cast, by its place.
+    Cast(usize),
+    /// The model standing beside the cast.
+    Ghost,
+    Area(PlacedShape),
+    /// From one of the cast to another.
+    Between(usize, usize),
 }
 
 /// The ground a stroke shapes as it is played, numbered so it is laid again only when the stroke
@@ -240,6 +275,7 @@ struct RenderedView {
     ghost: Option<(PropId, Entity)>,
     stood: Option<(Arc<[Ghost]>, Vec<Entity>)>,
     cast: Option<(Arc<[StandingActor]>, Vec<Entity>)>,
+    effect: Option<(PlayedEffect, Vec<Entity>)>,
     picked: Option<StagePick>,
     /// The ground its scenery was last drawn over.
     drawn_over: Option<Rect<Meters>>,
@@ -271,6 +307,18 @@ impl Viewports {
     /// What the world last found under the pointer in the view `key`'s picture.
     pub fn picked(&self, key: &str) -> Option<&StagePick> {
         self.shown.get(key)?.picked.as_ref()
+    }
+
+    /// Whether every view asked for this frame tells positions from where `camera` does.
+    pub(crate) fn asked_beside(&self, camera: &OrbitCamera) -> bool {
+        let origins = self.requests.iter().map(|request| request.camera.origin());
+        origins.into_iter().all(|origin| origin == camera.origin())
+    }
+
+    /// The image the view `key` is drawn into, once all it shows stands there.
+    pub(crate) fn drawn_whole(&self, world: &World, key: &str) -> Option<Handle<Image>> {
+        let view = self.shown.get(key)?;
+        view.scene.shows(world).then(|| view.image.clone())
     }
 
     /// The picture last drawn for the view `key`.
@@ -408,6 +456,7 @@ impl RenderedView {
             ghost: None,
             stood: None,
             cast: None,
+            effect: None,
             picked: None,
             drawn_over: None,
         }
@@ -511,6 +560,7 @@ impl RenderedView {
         self.stand(world, request.stood);
         sound(world, &area, &request.cast);
         self.people(world, request.cast);
+        self.effect(world, request.effect);
         for (set, outlines) in request.outlines.iter().enumerate() {
             self.scene.outline(world, set, outlines);
         }
@@ -687,6 +737,102 @@ impl RenderedView {
         self.stood = Some((stood, entities));
     }
 
+    /// Plays `effect` at the moment of its run it asks for, begun anew when anything else of it
+    /// changes.
+    fn effect(&mut self, world: &mut World, effect: Option<PlayedEffect>) {
+        let Some(effect) = effect else {
+            self.stop(world);
+            return;
+        };
+        if !world.contains_resource::<ServerClock>() {
+            let mut clock = ServerClock::default();
+            clock.record(LONG_AGO, Seconds(0.0));
+            world.insert_resource(clock);
+        }
+        let Some(now) = server_now(world) else {
+            return;
+        };
+        let started = now.before(effect.at);
+        let as_before = self.effect.as_ref().is_some_and(|(playing, instances)| {
+            let same = PlayedEffect {
+                at: playing.at,
+                ..effect.clone()
+            };
+            same == *playing
+                && instances
+                    .iter()
+                    .all(|entity| world.entities().contains(*entity))
+        });
+        if !as_before {
+            self.stop(world);
+            let cast = self.cast.as_ref().map_or(&[][..], |(_, stood)| stood);
+            for (rig, size) in cast.iter().zip(&effect.sizes) {
+                world.entity_mut(*rig).insert(*size);
+            }
+            if let Some(((_, entity), size)) = self.ghost.as_ref().zip(effect.ghost) {
+                world.entity_mut(*entity).insert(size);
+            }
+            let mut played = Vec::new();
+            let site = match &effect.on {
+                PlayedOn::Cast(index) => cast.get(*index).copied().map(VfxSite::Actor),
+                PlayedOn::Ghost => {
+                    let ghost = self.ghost.as_ref();
+                    ghost.map(|(_, entity)| VfxSite::Object(*entity))
+                }
+                PlayedOn::Area(shape) => Some(VfxSite::Area(*shape)),
+                PlayedOn::Between(from, to) => {
+                    cast.get(*from).zip(cast.get(*to)).map(|(from, to)| {
+                        VfxSite::Path(vec![PathStop::Actor(*from), PathStop::Actor(*to)])
+                    })
+                }
+            };
+            played.extend(site.map(|site| (effect.vfx, site, effect.preview.clone())));
+            if let Some(inside) = effect.inside {
+                let each = cast
+                    .iter()
+                    .map(|rig| (inside, VfxSite::Actor(*rig), VfxPreview::default()));
+                played.extend(each);
+            }
+            let layers = RenderLayers::from_layers(&[self.layer]);
+            let instances = played.into_iter().map(|(vfx, site, preview)| {
+                let instance = VfxInstance {
+                    vfx,
+                    site,
+                    part: VfxPart::Whole,
+                    params: effect.params.clone(),
+                    dealer: None,
+                    heading: None,
+                    started,
+                    until: None,
+                    storey: Storey::GROUND,
+                };
+                world.spawn((instance, preview, layers.clone())).id()
+            });
+            let instances = instances.collect();
+            self.effect = Some((effect, instances));
+            return;
+        }
+        if let Some((playing, instances)) = &mut self.effect {
+            playing.at = effect.at;
+            for entity in instances {
+                if let Some(mut instance) = world.get_mut::<VfxInstance>(*entity) {
+                    instance.started = started;
+                }
+            }
+        }
+    }
+
+    fn stop(&mut self, world: &mut World) {
+        for entity in self
+            .effect
+            .take()
+            .into_iter()
+            .flat_map(|(_, played)| played)
+        {
+            world.despawn(entity);
+        }
+    }
+
     /// Stands the cast: a rig already standing in its clip is moved and held where it is asked
     /// to, the rest are spawned anew.
     fn people(&mut self, world: &mut World, cast: Arc<[StandingActor]>) {
@@ -761,6 +907,7 @@ impl RenderedView {
     }
 
     fn despawn(mut self, world: &mut World) {
+        self.stop(world);
         self.scene.despawn(world);
         world.despawn(self.root);
         world.despawn(self.camera);
@@ -970,6 +1117,7 @@ fn render_target(
         None,
     );
     image.sampler = sampler;
+    image.texture_descriptor.usage |= TextureUsages::COPY_SRC;
     let image = world.resource_mut::<Assets<Image>>().add(image);
     let texture = world
         .resource_mut::<EguiUserTextures>()

@@ -7,7 +7,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
 use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
 use ui::egui::{self, Ui, Vec2};
 use ui::menu;
@@ -24,7 +23,7 @@ use crate::project::Project;
 use crate::project::files::{FolderIndex, content_holding};
 use crate::tabs::file_title;
 use crate::thing_menu::{MenuOn, ThingAction, ThingMenu};
-use crate::thumbs::{self, Thumbnails, props::PropThumbnails};
+use crate::thumbs::{self, Renders, Thumbnails};
 use crate::tree::{self, TreeDrop, TreeLook, TreeRow, TreeSource};
 use crate::widgets;
 
@@ -43,7 +42,6 @@ pub(super) enum ListAction {
     Copy(Vec<String>),
     Paste { folder: String },
     FoldAll(bool),
-    MakeFixture(String),
 }
 
 /// Where the groups themselves stand, as every tree's outermost rows do.
@@ -72,8 +70,6 @@ pub(super) struct ListRows<'a> {
     needle: String,
     only_unused: bool,
     made_groups: BTreeSet<String>,
-    /// Fixtures of the list's kind that aren't there.
-    missing: BTreeSet<String>,
     problems: HashMap<String, String>,
     copied: usize,
     pub(super) look: TreeLook,
@@ -84,7 +80,7 @@ pub(super) struct ListRows<'a> {
 struct Pictures<'a> {
     ctx: egui::Context,
     thumbnails: &'a mut Thumbnails,
-    props: &'a mut PropThumbnails,
+    renders: &'a mut Renders,
     budget: u32,
 }
 
@@ -96,14 +92,6 @@ impl<'a> ListRows<'a> {
         names: Arc<HashMap<String, String>>,
     ) -> ListRows<'a> {
         let index = project.files.index();
-        let missing = match list.holds {
-            ListedThings::Kind(table) => registry()
-                .fixture_paths()
-                .filter(|path| table_of(path) == Some(table) && !index.is_content(path))
-                .map(str::to_owned)
-                .collect(),
-            _ => BTreeSet::new(),
-        };
         let mut problems: HashMap<String, String> = HashMap::new();
         let refused = project.report.iter().flat_map(|report| &report.errors);
         for error in refused.chain(project.gaps.iter()) {
@@ -134,7 +122,6 @@ impl<'a> ListRows<'a> {
                 })
                 .unwrap_or_default(),
             index,
-            missing,
             problems,
             copied: panel.copied.len(),
             look: TreeLook::List { columns: None },
@@ -149,12 +136,12 @@ impl<'a> ListRows<'a> {
         mut self,
         ctx: &egui::Context,
         thumbnails: &'a mut Thumbnails,
-        props: &'a mut PropThumbnails,
+        renders: &'a mut Renders,
     ) -> Self {
         self.pictures = Some(RefCell::new(Pictures {
             ctx: ctx.clone(),
             thumbnails,
-            props,
+            renders,
             budget: icons::DECODES_PER_FRAME,
         }));
         self
@@ -175,7 +162,7 @@ impl<'a> ListRows<'a> {
     }
 
     pub(super) fn holds_none(&self) -> bool {
-        self.list.count(&self.index) == 0 && self.missing.is_empty() && self.made_groups.is_empty()
+        self.list.count(&self.index) == 0 && self.made_groups.is_empty()
     }
 
     pub(super) fn finds_none(&self) -> bool {
@@ -224,8 +211,7 @@ impl<'a> ListRows<'a> {
     /// Sorts everything the list holds into its groups, one a folder, or into none when all of it
     /// lies in one folder.
     fn find(&self) -> Listing {
-        let mut paths = self.list.rows(&self.index);
-        paths.extend(self.missing.iter().cloned());
+        let paths = self.list.rows(&self.index);
         let mut held: HashMap<String, usize> = HashMap::new();
         for path in &paths {
             *held.entry(parent_of(path).to_owned()).or_default() += 1;
@@ -320,11 +306,11 @@ impl<'a> ListRows<'a> {
         let Pictures {
             ctx,
             thumbnails,
-            props,
+            renders,
             budget,
         } = &mut *pictures;
-        if table_of(id) == Some(PropDef::TABLE) {
-            return props.thumbnail(id).map(|texture| PictureTexture {
+        if table_of(id).is_some_and(Renders::picture) {
+            return renders.of(ctx, id).map(|texture| PictureTexture {
                 texture,
                 uv: thumbs::FULL_UV,
                 size: Vec2::splat(1.0),
@@ -572,13 +558,7 @@ impl TreeSource for ListRows<'_> {
             name,
             ..TreeRow::default()
         };
-        if self.missing.contains(id) {
-            row.dim = true;
-            row.problem = Some(format!(
-                "the engine looks for this {} here: Make it writes its default",
-                self.list.one
-            ));
-        } else if self.index.other.contains(id) {
+        if self.index.other.contains(id) {
             row.dim = true;
             row.icon = Some(icons::FILE);
             row.tip = Some("a file the game never reads".to_owned());
@@ -603,9 +583,6 @@ impl TreeSource for ListRows<'_> {
     fn menu(&self, ui: &mut Ui, ids: &[String]) -> Option<ListAction> {
         let picked = match ids {
             [] => self.list_menu(ui),
-            [one] if self.missing.contains(one) => menu::entry(ui, "Make it")
-                .clicked()
-                .then(|| ListAction::MakeFixture(one.clone())),
             [one] if self.is_folder(one) => self.group_menu(ui, one),
             [one] if self.list.is_fixed() => [
                 ("Open", EditorKey::Confirm, ThingAction::Open),
@@ -801,7 +778,7 @@ fn file_shown(file: &str) -> String {
 /// Whether the things of `list` have pictures worth showing larger, side by side.
 pub(super) fn pictured(list: &EditorList) -> bool {
     match list.holds {
-        ListedThings::Kind(table) => table == PropDef::TABLE || icons::has_pictures(table),
+        ListedThings::Kind(table) => Renders::picture(table) || icons::has_pictures(table),
         ListedThings::Media(kind) => kind == AssetKind::Image,
         _ => false,
     }

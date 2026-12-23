@@ -198,7 +198,7 @@ fn moor() -> Sim {
                     },
                 ],
                 "rain": {
-                    "drawn_by": { "shader": path("vfx_shader", "falling") },
+                    "drawn_by": { "shader": path("shader", "falling") },
                     "shells": [4.0],
                     "slant": 0.0,
                     "wets": 10.0,
@@ -265,9 +265,9 @@ fn moor() -> Sim {
                     "next": "tend",
                 },
                 "tend": dialogue("A ring of logs.", json!([
-                    { "label": ["Light it."], "to": "light" },
-                    { "label": ["Put it out."], "to": "douse" },
-                    { "label": ["Kick it apart."], "to": "apart" },
+                    { "label": "Light it.", "to": "light" },
+                    { "label": "Put it out.", "to": "douse" },
+                    { "label": "Kick it apart.", "to": "apart" },
                 ])),
                 "light": {
                     "type": "apply_status",
@@ -306,7 +306,6 @@ fn moor() -> Sim {
             }),
         )
         .sfx("ui_refuse")
-        .default_card_style()
         .load();
     let mut sim = Sim::new(content);
     sim.serve("moor")

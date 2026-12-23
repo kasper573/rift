@@ -1,5 +1,4 @@
 use bevy_ecs::prelude::*;
-use engine::core::content::Fixture;
 use engine::core::math::{Offset, Pos, Rng};
 use engine::core::units::{Meters, Millis, Seconds};
 use engine::systems::area::AreaDef;
@@ -161,7 +160,7 @@ fn a_crowds_fight_on_one_seed_plays_out_alike_from_run_to_run() {
     .hero("field", 5.0, 5.0)
     .sword()
     .npc("brute", 500.0, json!([]))
-    .mark(AttentionMark::Talking.name())
+    .mark(AttentionMark::Talking.into())
     .shader("damage_pop")
     .vfx("defeated")
     .load();

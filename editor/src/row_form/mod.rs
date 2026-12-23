@@ -18,7 +18,7 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{AssetKind, ContentFile, ModuleRule, fields_file, name_of};
 use engine::core::script::{RunnerKind, ScriptDef, ScriptId};
-use engine::core::vfx::VfxShaderDef;
+use engine::core::vfx::{VfxDef, VfxShaderDef};
 use engine::systems::actor::ModelDef;
 use engine::systems::class::ClassDef;
 use engine::systems::npc::NpcDef;
@@ -32,7 +32,6 @@ use ui::{panel, theme, words};
 
 pub(crate) use self::modules::DoingList;
 use self::modules::ModuleOp;
-use self::preview::PreviewPlace;
 pub use self::rows::show_rows_tab;
 use self::scripts::{module_lines, speaker_of};
 use crate::app::{Editor, PlacePick};
@@ -40,12 +39,14 @@ use crate::clipboard::{Clipboard, ModuleClip};
 use crate::forms::{self, Added, FormAction, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use crate::modal::{ConfirmAction, ConfirmDialog, ModalDialog, TextComparison};
-use crate::project::{ContentEdit, FileBytes, Project};
+use crate::project::{ContentEdit, Project};
 use crate::rows::new_thing_into;
 use crate::schema;
 use crate::shown;
-use crate::tabs::{file_title, shown_path};
-use crate::views::vfx;
+use crate::tabs::shown_path;
+use crate::views::EditorViews;
+use crate::views::sound;
+use crate::views::vfx::{self, page::EFFECT_FIELDS};
 
 /// The widest a page's fields are laid out: any wider, and what stands beside a box strays from it.
 const FIELDS: f32 = 680.0;
@@ -55,19 +56,16 @@ const LEAST_FIELDS: f32 = 480.0;
 
 /// The page of the thing at `key`, beside what shows it, where its kind has such a view.
 pub(crate) fn show_row_tab(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
-    match preview::preview_place(table) {
-        Some(place) => {
-            page_beside(editor, ui, table, key);
-            panel::scrolled(ui, |ui| {
-                if place == PreviewPlace::Beside {
-                    ui.set_min_height(ui.available_height());
-                }
-                crate::shell::preview_heading(ui);
-                preview::show(editor, ui, table, key);
-            });
-        }
-        None => padded(ui, |ui| show_row(editor, ui, table, key)),
+    if !preview::is_shown(table) {
+        padded(ui, |ui| show_row(editor, ui, table, key));
+        return;
     }
+    page_beside(editor, ui, table, key);
+    panel::scrolled(ui, |ui| {
+        ui.set_min_height(ui.available_height());
+        crate::shell::preview_heading(ui);
+        preview::show(editor, ui, table, key);
+    });
 }
 
 /// The page of the thing at `key` down the left of the room there is, the rest left for what
@@ -97,7 +95,7 @@ pub(crate) fn page_of_its_own(
     });
 }
 
-fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+pub(crate) fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .inner_margin(egui::Margin::symmetric(14, 10))
         .show(ui, |ui| {
@@ -138,7 +136,7 @@ fn with_legend(
     let known: Option<PageLength> = ui.data(|data| data.get_temp(id));
     let long = known
         .as_ref()
-        .is_some_and(|known| known.content > room.height() + 1.0);
+        .is_some_and(|known| known.content > room.height() + 1.0 && !known.headings.is_empty());
     let width = if beside {
         (room.width() - LEGEND).min(FIELDS)
     } else {
@@ -305,6 +303,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             project,
             form,
             shapes,
+            views,
             ..
         } = editor;
         let project = project.as_ref().expect("a project");
@@ -317,7 +316,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             let mut hidden = drawn_apart(project, table, key);
             hidden.extend(does.map(DoingList::key));
             let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
-            changed |= apart(ui, &mut cx, table, key, &mut value, &mut typed);
+            changed |= apart(ui, &mut cx, (table, key), views, &mut value, &mut typed);
             if let Some((does, held)) = &mut held {
                 let raw = value.get(does.key()).cloned().unwrap_or(Value::Null);
                 let shown = (*does, table, key);
@@ -385,7 +384,13 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     if let Some(write) = typed {
         write(editor);
     } else if let Some(label) = changed.label(key) {
-        write_changed(editor, (table, key), label, &changed, value);
+        write_changed(
+            editor,
+            (table, key),
+            ContentEdit::new(label),
+            &changed,
+            value,
+        );
     }
     for action in actions {
         act(editor, action, table, key);
@@ -396,11 +401,11 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 fn write_changed(
     editor: &mut Editor,
     (table, key): (&str, &str),
-    label: String,
+    mut edit: ContentEdit,
     changed: &FormChange,
     value: Value,
 ) {
-    let mut edit = ContentEdit::new(label.clone());
+    let label = edit.label.clone();
     let Some(project) = editor.project.as_ref() else {
         return;
     };
@@ -461,7 +466,7 @@ fn in_a_box(value: &Value) -> Option<String> {
 
 /// A change a kind's own part of a page made to the file as its type, written once the page is
 /// drawn.
-type TypedWrite = Box<dyn FnOnce(&mut Editor) -> bool>;
+type TypedWrite = Box<dyn FnOnce(&mut Editor)>;
 
 /// The fields of a thing of `table` a part of its page or of the view beside it edits, which the
 /// form of its type leaves out: none while the thing lacks what it can't be without, as those parts
@@ -469,6 +474,7 @@ type TypedWrite = Box<dyn FnOnce(&mut Editor) -> bool>;
 fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
     let reads = match table {
         ClassDef::TABLE => project.read::<ClassDef>(key).is_ok(),
+        VfxDef::TABLE => project.read::<VfxDef>(key).is_ok(),
         VfxShaderDef::TABLE => project.read::<VfxShaderDef>(key).is_ok(),
         SfxDef::TABLE => project.read::<SfxDef>(key).is_ok(),
         ModelDef::TABLE => project.read::<ModelDef>(key).is_ok(),
@@ -478,6 +484,7 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
     let apart: &[&str] = match table {
         _ if !reads || registry().default_of(key).is_some() => &[],
         ClassDef::TABLE => &["tree", "backdrop", "backdrop_frame"],
+        VfxDef::TABLE => &EFFECT_FIELDS,
         VfxShaderDef::TABLE => &["params"],
         SfxDef::TABLE => &["volume", "pitch"],
         ModelDef::TABLE => &["hitbox"],
@@ -490,8 +497,8 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
 fn apart(
     ui: &mut Ui,
     cx: &mut FormCx,
-    table: &str,
-    key: &str,
+    (table, key): (&str, &str),
+    views: &mut EditorViews,
     value: &mut Value,
     typed: &mut Option<TypedWrite>,
 ) -> FormChange {
@@ -500,17 +507,22 @@ fn apart(
     }
     match table {
         SfxDef::TABLE => {
-            if let Ok(sound) = cx.project.read::<SfxDef>(key) {
-                let mut sound = (*sound).clone();
-                if let Some(field) = tune::show(ui, &mut sound) {
-                    let label = format!("Edit {field} of {}", file_title(key));
-                    let key = key.to_owned();
-                    *typed = Some(Box::new(move |editor| {
-                        editor.write_content_as(ContentEdit::new(label).merging(), &key, &sound)
-                    }));
-                }
+            let (changed, asked) = sound::fields(ui, cx, key, &mut views.sound, value);
+            let key = key.to_owned();
+            if let Some(asked) = asked {
+                *typed = Some(Box::new(move |editor| sound::act(editor, &key, asked)));
+            } else if let Some(label) = changed.label(&key) {
+                let value = value.clone();
+                *typed = Some(Box::new(move |editor| {
+                    let edit = ContentEdit::new(label).merging();
+                    write_changed(editor, (SfxDef::TABLE, &key), edit, &changed, value);
+                }));
             }
             FormChange::default()
+        }
+        VfxDef::TABLE => {
+            let view = views.vfx.pages.entry(key.to_owned()).or_default();
+            vfx::page::effect_fields(ui, cx, value, view)
         }
         VfxShaderDef::TABLE => vfx::shader_params(ui, cx, value),
         _ => FormChange::default(),
@@ -591,8 +603,18 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
                 .and_then(|reader| reader.without(key, &pointer));
             if let Some(without) = without {
                 let mut edit = ContentEdit::new(label);
-                edit.write(fields_file(key), FileBytes::from(without));
+                edit.hold(key, without);
                 editor.apply(edit);
+            }
+        }
+        FormAction::LetChoose { pointer } => {
+            if let Err(error) = vfx::let_choose(editor, key, &pointer) {
+                editor.warn(error);
+            }
+        }
+        FormAction::RenameValue { from, to } => {
+            if let Err(error) = vfx::rename_value(editor, key, &from, &to) {
+                editor.warn(error);
             }
         }
         FormAction::NewScriptModule => {

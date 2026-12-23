@@ -41,11 +41,7 @@ enum Named {
 
 /// Opens the page of a new thing of `table`, with the caret in its empty name.
 pub fn begin_new(editor: &mut Editor, table: &str) {
-    let Some(project) = editor
-        .project
-        .as_ref()
-        .filter(|_| !registry().closed(table))
-    else {
+    let Some(project) = &editor.project else {
         return;
     };
     let needs = needs_of(project, table);

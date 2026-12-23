@@ -11,7 +11,7 @@
       ]
     },
     "dome": {
-      "shader": "starter/sky.vfx_shader"
+      "shader": "starter/sky.shader"
     },
     "ambient": [
       80,

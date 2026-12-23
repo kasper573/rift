@@ -1,8 +1,8 @@
 {
   "drawn_by": {
-    "shader": "starter/water.vfx_shader"
+    "shader": "starter/water.shader"
   },
-  "footstep": "starter/splash.sfx",
+  "footstep": "starter/splash.sound",
   "wading": {
     "slowest": 0.45,
     "deepest": 1.0,

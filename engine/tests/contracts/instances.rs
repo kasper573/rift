@@ -16,6 +16,7 @@ use engine::systems::area_instance::{
 use engine::systems::combat::Blow;
 use engine::systems::dialogue::{self, ConversationRequest};
 use engine::systems::interact::{self, InteractRequest};
+use engine::systems::interface::InterfaceIcon;
 use engine::systems::item::{self, Inventory, ItemDef, ItemStack, UseItemRequest};
 use engine::systems::launch::TestCharacterRequest;
 use engine::systems::mail::{InboxSender, InboxView};
@@ -1645,7 +1646,7 @@ fn game(most: u32) -> Game {
         .hero("village", 4.0, 4.0)
         .sfx("ui_refuse")
         .sfx("ui_close")
-        .interface_icon("map")
+        .interface_icon(InterfaceIcon::Map)
         .npc("warden", 25.0, json!([]))
         .npc(
             "door",
@@ -1736,8 +1737,8 @@ fn game(most: u32) -> Game {
             "interacted": { "type": "on", "event": "interacted", "verb": "use", "reach": 2.0, "next": "seam" },
             "seam": {
                 "type": "dialogue",
-                "lines": [{ "by": { "type": "narrator" }, "text": ["Cold air breathes through the seam."] }],
-                "choices": [{ "label": ["Go down."], "to": "enter" }],
+                "lines": [{ "by": { "type": "narrator" }, "text": "Cold air breathes through the seam." }],
+                "choices": [{ "label": "Go down.", "to": "enter" }],
             },
             "enter": at_gate,
             "sorry": pebble,

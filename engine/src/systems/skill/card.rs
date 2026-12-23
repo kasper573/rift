@@ -11,7 +11,7 @@ use ui::glyph::CardKind;
 use ui::ink;
 
 use super::{Rank, SkillDef, SkillId, SkillMessages, SkillStat};
-use crate::core::card::CardStyleDef;
+use crate::core::card::{self as finish, CardStyleDef, CardWearer};
 use crate::core::content::Content;
 use crate::core::geometry::Shape;
 use crate::core::gui::{self, Band};
@@ -227,7 +227,8 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
         .first()
         .and_then(|kind| gui::image(world, &kind.get(&content).icon))
         .map(|image| image.texture);
-    shown.dress = CardStyleDef::of(&content, def.finish).dress(world, None);
+    let style = style_of(&content, card.skill);
+    shown.dress = style.dress(world);
     shown.tally = Some(&tally);
     shown.picture = icon;
     shown.close = look.closable.then_some(all.interface.close());
@@ -360,13 +361,20 @@ fn lent_line(content: &Content, item: ItemId) -> LineText {
         .lent_line(Mention::Item(item).span(content))
 }
 
-fn draw_card(world: &mut World) {
-    let material = |world: &World, skill: &SkillId| {
-        let content = world.resource::<Content>();
-        CardStyleDef::of(content, skill.get(content).finish)
-            .material
-            .clone()
+/// How the card of `skill` is drawn, on the two colours of its kind.
+pub fn style_of(content: &Content, skill: SkillId) -> CardStyleDef {
+    let finish = skill.get(content).finish.as_ref();
+    let kind = if skill.is_passive(content) {
+        finish::CardKind::PassiveSkill
+    } else {
+        finish::CardKind::ActiveSkill
     };
+    CardStyleDef::of(content, finish, CardWearer::plain(kind.colours(content)))
+}
+
+fn draw_card(world: &mut World) {
+    let material =
+        |world: &World, skill: &SkillId| style_of(world.resource::<Content>(), *skill).material;
     hud::draw_pinned::<SkillId>(
         world,
         WindowKey::SkillCard,

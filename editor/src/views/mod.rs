@@ -1,14 +1,18 @@
 pub mod area;
 pub mod character;
 pub mod class;
+pub mod controls;
 pub mod cues;
+pub mod interface;
 pub mod item;
+pub mod letters;
 pub mod look;
 pub mod model;
 pub mod model_part;
 pub mod model_preset;
 pub mod navigation;
 pub mod npc;
+pub(crate) mod own_row;
 pub mod prop;
 pub mod recipe_book;
 pub mod script;
@@ -17,6 +21,7 @@ pub mod sound;
 pub mod spreadsheet;
 pub mod stage;
 pub mod stance;
+pub mod text;
 mod view_map;
 pub use view_map::ViewMap;
 pub mod vfx;
@@ -71,12 +76,16 @@ pub struct EditorViews {
     pub prop: prop::PropViews,
     pub spreadsheet: ViewMap<spreadsheet::SpreadsheetState>,
     pub sound: sound::SoundViews,
+    pub letters: letters::LettersView,
+    pub interface: interface::InterfaceView,
+    pub text: text::TextView,
     pub character: character::CharacterView,
     pub look: look::LookViews,
     pub class: class::ClassViews,
     pub item: ViewMap<item::ItemView>,
     pub recipe_book: ViewMap<recipe_book::RecipeBookView>,
     pub vfx: vfx::VfxViews,
+    pub controls: controls::ControlsView,
     pub preview: RowPreviewState,
     pub stage: Stages,
     pub toggles: stage::StageToggles,
@@ -163,6 +172,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     take_settings(editor, world);
     sound::sync(editor, world);
     crate::stage::sync(editor);
+    crate::thumbs::effects::sync(editor, world);
     area::viewport::sync(editor, world);
     crate::thumbs::props::sync(editor, world);
     crate::thumbs::areas::sync(editor, world);

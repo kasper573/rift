@@ -159,7 +159,7 @@ pub(super) fn stand_acting(
     if def
         .effects
         .iter()
-        .any(|effect| effect.play.vfx.get(content).coats())
+        .any(|effect| effect.play.effect.get(content).coats())
     {
         world.entity_mut(stood).insert((
             ShowsProp(placed.prop),
@@ -170,7 +170,7 @@ pub(super) fn stand_acting(
     let sockets = def
         .effects
         .iter()
-        .filter_map(|effect| effect.play.vfx.get(content).socket.as_deref());
+        .filter_map(|effect| effect.play.effect.get(content).socket.as_deref());
     for socket in sockets {
         let rests = info.and_then(|info| {
             let node = info.tree.named(socket)?;
@@ -193,7 +193,7 @@ pub(super) fn stand_acting(
 pub(super) fn overhang(content: &Content, def: &PropDef) -> Meters {
     def.materials
         .values()
-        .map(|material| material.get(content).overhang)
+        .map(|material| material.get(content).reach(content))
         .fold(
             Meters(0.0),
             |most, overhang| {

@@ -1,11 +1,10 @@
 use bevy_ecs::message::{MessageCursor, Messages};
 use bevy_ecs::prelude::*;
 use bevy_replication::ToClient;
-use engine::core::content::Content;
-use engine::systems::dialogue;
-use engine::systems::notification::{
-    Notification, NotificationDef, NotificationKind, NotificationSent,
-};
+use engine::core::content::{Content, ContentScope, with_content};
+use engine::systems::notification::notice::Notice;
+use engine::systems::notification::{Notification, NotificationKind, NotificationSent};
+use serde_json::Value;
 
 use crate::Sim;
 
@@ -39,15 +38,15 @@ impl Sim {
             .collect()
     }
 
-    /// The notification row under `key`, as it reaches a player.
-    pub fn spoken(&self, key: &str) -> Notification {
+    /// The notice `notice`, which reads no values, as it reaches a player.
+    pub fn spoken(&self, notice: Value) -> Notification {
         let content = self.world.resource::<Content>();
-        let def = self.id::<NotificationDef>(key).get(content);
-        def.notification(dialogue::spoken(
-            &World::new(),
-            Entity::PLACEHOLDER,
-            &def.text,
-        ))
+        let scope = ContentScope::of(content);
+        let (read, _) = with_content(scope, || serde_json::from_value::<Notice>(notice));
+        let notice = read.expect("a notice");
+        notice
+            .notification(content, None, &[])
+            .expect("somebody to say it")
     }
 
     pub fn forget_notified(&mut self) {

@@ -1373,16 +1373,16 @@ fn boat_game() -> Game {
         .hero("field", 2.0, 2.0)
         .sword()
         .prop("rod", json!({ "type": "none" }))
-        .cursor("cast")
+        .asset("cast.png", testkit::png(1, 1))
         .sfx("reel")
         .row(
             "work",
             "line",
             json!({
                 "move": "sit",
-                "cursor": path("cursor", "cast"),
-                "lands_sound": path("sfx", "reel"),
-                "ran_out_sound": path("sfx", "reel"),
+                "cursor": { "picture": "cast.png" },
+                "lands_sound": path("sound", "reel"),
+                "ran_out_sound": path("sound", "reel"),
             }),
         )
         .tool(
@@ -1450,11 +1450,11 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liq
                 { "clip": testkit::clip("walk"), "cues": [{ "at": 100.0, "step": true }] },
                 {
                     "clip": testkit::clip("attack"),
-                    "cues": [{ "at": APEX.0, "apex": true, "sound": path("sfx", "whoosh") }],
+                    "cues": [{ "at": APEX.0, "apex": true, "sound": path("sound", "whoosh") }],
                 },
                 {
                     "clip": testkit::clip("death"),
-                    "cues": [{ "at": 0.0, "sound": path("sfx", "crash") }],
+                    "cues": [{ "at": 0.0, "sound": path("sound", "crash") }],
                 },
             ] }),
         )
@@ -1479,7 +1479,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liq
     let fallen = Pos::new(2.5, 2.5);
     let sneaker = Pos::new(2.5, 3.5);
     let thud = content
-        .by_path::<SfxDef>(&path("sfx", "thud"))
+        .by_path::<SfxDef>(&path("sound", "thud"))
         .expect("the thud sound");
     for (at, action, speed) in [
         (walker, Action::Walk, WALK_PACE),
@@ -1558,7 +1558,7 @@ fn a_body_sounds_the_cues_its_clip_crosses_and_steps_on_the_ground_or_in_the_liq
     listen(&mut app);
     let sfx = |name: &str| {
         content
-            .by_path::<SfxDef>(&path("sfx", name))
+            .by_path::<SfxDef>(&path("sound", name))
             .unwrap_or_else(|| panic!("the {name} sound"))
     };
     let footstep = area::load(&content, field)
@@ -1626,7 +1626,7 @@ fn idler(idle: serde_json::Value, cued: bool, mut fields: serde_json::Value) -> 
             })
             .collect();
     base.insert("idle".to_owned(), idle);
-    let cue = |sound: &str| json!({ "clip": testkit::clip(sound), "cues": [{ "at": 100.0, "sound": path("sfx", sound) }] });
+    let cue = |sound: &str| json!({ "clip": testkit::clip(sound), "cues": [{ "at": 100.0, "sound": path("sound", sound) }] });
     let cues: Vec<serde_json::Value> = iter::once(attacked())
         .chain(SOUNDS.iter().filter(|_| cued).map(|sound| cue(sound)))
         .collect();
@@ -1713,7 +1713,7 @@ fn a_looping_cells_clips_take_turns_each_for_its_plays_by_way_of_the_transition_
         }
         let sfx = |name: &str| {
             content
-                .by_path::<SfxDef>(&path("sfx", name))
+                .by_path::<SfxDef>(&path("sound", name))
                 .unwrap_or_else(|| panic!("the {name} sound"))
         };
         let expected: Vec<SfxId> = turns
@@ -1811,7 +1811,7 @@ fn a_standing_body_flinches_once_at_each_new_blow() {
                     attacked(),
                     {
                         "clip": testkit::clip("flinch"),
-                        "cues": [{ "at": 50.0, "sound": path("sfx", "ow") }],
+                        "cues": [{ "at": 50.0, "sound": path("sound", "ow") }],
                     },
                 ],
             }),
@@ -1926,11 +1926,11 @@ fn a_body_talks_only_while_its_line_types_and_makes_the_gesture_it_is_said_with(
                     attacked(),
                     {
                         "clip": testkit::clip("talk"),
-                        "cues": [{ "at": 50.0, "sound": path("sfx", "chatter") }],
+                        "cues": [{ "at": 50.0, "sound": path("sound", "chatter") }],
                     },
                     {
                         "clip": testkit::clip("cheer"),
-                        "cues": [{ "at": 50.0, "sound": path("sfx", "yay") }],
+                        "cues": [{ "at": 50.0, "sound": path("sound", "yay") }],
                     },
                 ],
             }),

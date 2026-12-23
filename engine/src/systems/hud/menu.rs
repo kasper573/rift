@@ -8,7 +8,7 @@ use ui::sheet::{self, Tab, TabSize};
 
 use super::HudMessages;
 use super::panel::{self, Sizing, WindowFrame, WindowKey};
-use crate::core::content::{Content, Fixture};
+use crate::core::content::Content;
 use crate::core::gui;
 use crate::systems::GameSettings;
 use crate::systems::dialogue::stage;
@@ -364,7 +364,7 @@ fn strip(world: &mut World) -> Vec<Tab<MenuTabName>> {
     shown
         .into_iter()
         .map(|tab| {
-            let image = tab.icon().get(world.resource::<Content>()).image.clone();
+            let image = tab.icon().picture(world.resource::<Content>()).clone();
             Tab {
                 icon: gui::image(world, &image).map(|image| image.texture),
                 keys: scope::reads(world, tab.opens())

@@ -234,44 +234,6 @@
     "names_shown": 24,
     "effects_shown": 8
   },
-  "item_type_art_colors": {
-    "equipment": {
-      "from": [
-        58,
-        94,
-        163
-      ],
-      "to": [
-        45,
-        78,
-        140
-      ]
-    },
-    "usable": {
-      "from": [
-        200,
-        48,
-        42
-      ],
-      "to": [
-        168,
-        38,
-        31
-      ]
-    },
-    "resource": {
-      "from": [
-        227,
-        179,
-        53
-      ],
-      "to": [
-        196,
-        146,
-        30
-      ]
-    }
-  },
   "cards": {
     "tilt": 2.0,
     "settles_in": 0.25,
@@ -574,5 +536,666 @@
     "deposit": 0,
     "max_listings": 20,
     "page_rows": 20
+  },
+  "interface": {
+    "cursors": {
+      "attack": {
+        "picture": "blank.png"
+      },
+      "default": {
+        "picture": "blank.png"
+      },
+      "enter": {
+        "picture": "blank.png"
+      },
+      "grab": {
+        "picture": "blank.png"
+      },
+      "grabbing": {
+        "picture": "blank.png"
+      },
+      "open": {
+        "picture": "blank.png"
+      },
+      "pick_up": {
+        "picture": "blank.png"
+      },
+      "pointer": {
+        "picture": "blank.png"
+      },
+      "read": {
+        "picture": "blank.png"
+      },
+      "resize": {
+        "picture": "blank.png"
+      },
+      "talk": {
+        "picture": "blank.png"
+      },
+      "target": {
+        "picture": "blank.png"
+      },
+      "use": {
+        "picture": "blank.png"
+      },
+      "walk": {
+        "picture": "blank.png"
+      },
+      "walk_held": {
+        "picture": "blank.png"
+      }
+    },
+    "icons": {
+      "character": "blank.png",
+      "history": "blank.png",
+      "mail": "blank.png",
+      "map": "blank.png",
+      "quests": "blank.png",
+      "settings": "blank.png",
+      "skills": "blank.png",
+      "social": "blank.png"
+    },
+    "marks": {
+      "quest_ready": "interface/marks/quest_ready.png",
+      "quest_offered": "interface/marks/quest_offered.png",
+      "repeatable_ready": "interface/marks/repeatable_ready.png",
+      "repeatable_offered": "interface/marks/repeatable_offered.png",
+      "quest_in_progress": "interface/marks/quest_in_progress.png",
+      "quest_locked": "interface/marks/quest_locked.png",
+      "news": "interface/marks/news.png",
+      "talking": "interface/marks/talking.png"
+    },
+    "sounds": {
+      "coins": "interface/sounds/coins.sound",
+      "level_up": "interface/sounds/level_up.sound",
+      "quest_abandoned": "interface/sounds/quest_abandoned.sound",
+      "quest_accepted": "interface/sounds/quest_accepted.sound",
+      "quest_completed": "interface/sounds/quest_completed.sound",
+      "tally_tick": "interface/sounds/tally_tick.sound",
+      "ui_chime": "interface/sounds/ui_chime.sound",
+      "ui_close": "interface/sounds/ui_close.sound",
+      "ui_move": "interface/sounds/ui_move.sound",
+      "ui_open": "interface/sounds/ui_open.sound",
+      "ui_page": "interface/sounds/ui_page.sound",
+      "ui_pick": "interface/sounds/ui_pick.sound",
+      "ui_refuse": "interface/sounds/ui_refuse.sound",
+      "shield_gained": "interface/sounds/shield_gained.sound",
+      "shield_lost": "interface/sounds/shield_lost.sound"
+    },
+    "effects": {
+      "defeated": "interface/effects/defeated.effect.json",
+      "healed": "interface/effects/healed.effect.json",
+      "level_up": "interface/effects/level_up.effect.json",
+      "shield_absorbed": "interface/effects/shield_absorbed.effect.json",
+      "shield_gained": "interface/effects/shield_gained.effect.json",
+      "shield_lost": "interface/effects/shield_lost.effect.json",
+      "shielded": "interface/effects/shielded.effect.json",
+      "skill_area": "interface/effects/skill_area.effect.json",
+      "skill_reach": "interface/effects/skill_reach.effect.json",
+      "skill_target": "interface/effects/skill_target.effect.json",
+      "struck_immune": "interface/effects/struck_immune.effect.json",
+      "struck_resisted": "interface/effects/struck_resisted.effect.json",
+      "struck_weak": "interface/effects/struck_weak.effect.json"
+    },
+    "pops": {
+      "damage_pop": "interface/pops/damage_pop.shader",
+      "failure_pop": "interface/pops/failure_pop.shader",
+      "heal_pop": "interface/pops/heal_pop.shader",
+      "immune_pop": "interface/pops/immune_pop.shader",
+      "level_pop": "interface/pops/level_pop.shader",
+      "pop": "interface/pops/pop.shader",
+      "status_pop": "interface/pops/status_pop.shader"
+    },
+    "chat_colours": {
+      "area": [
+        91,
+        166,
+        230
+      ],
+      "party": [
+        230,
+        194,
+        91
+      ]
+    },
+    "card_colours": {
+      "equipment": {
+        "from": [
+          58,
+          94,
+          163
+        ],
+        "to": [
+          45,
+          78,
+          140
+        ]
+      },
+      "usable": {
+        "from": [
+          200,
+          48,
+          42
+        ],
+        "to": [
+          168,
+          38,
+          31
+        ]
+      },
+      "resource": {
+        "from": [
+          227,
+          179,
+          53
+        ],
+        "to": [
+          196,
+          146,
+          30
+        ]
+      },
+      "active_skill": {
+        "from": [
+          125,
+          132,
+          141
+        ],
+        "to": [
+          92,
+          98,
+          106
+        ]
+      },
+      "passive_skill": {
+        "from": [
+          125,
+          132,
+          141
+        ],
+        "to": [
+          92,
+          98,
+          106
+        ]
+      },
+      "quest": {
+        "from": [
+          125,
+          132,
+          141
+        ],
+        "to": [
+          92,
+          98,
+          106
+        ]
+      }
+    },
+    "character_select_area": "interface/character_select.area",
+    "character_circle": {
+      "size": 1.5,
+      "breath": 3.3,
+      "ease": 0.3,
+      "grow": 0.55,
+      "unchosen_size": 0.86,
+      "layers": [
+        {
+          "picture": "interface/character_circle/pool.png",
+          "color": [
+            255,
+            188,
+            107
+          ],
+          "glow": 1.5,
+          "pulse": 0.28,
+          "free": 0.18,
+          "pointed": 0.5
+        },
+        {
+          "picture": "interface/character_circle/runes.png",
+          "color": [
+            255,
+            197,
+            120
+          ],
+          "glow": 3.2,
+          "spin": 6.3,
+          "pulse": 0.14,
+          "phase": 0.1,
+          "free": 0.12,
+          "pointed": 0.55
+        },
+        {
+          "picture": "interface/character_circle/inner.png",
+          "color": [
+            255,
+            196,
+            119
+          ],
+          "glow": 2.6,
+          "spin": -10.9,
+          "pulse": 0.14,
+          "phase": 0.1,
+          "free": 0.5,
+          "pointed": 0.8
+        },
+        {
+          "picture": "interface/character_circle/gleam.png",
+          "color": [
+            255,
+            203,
+            126
+          ],
+          "glow": 5.0,
+          "spin": 71.6,
+          "pulse": 0.5,
+          "phase": 0.2,
+          "free": 0.0,
+          "pointed": 0.35
+        }
+      ],
+      "motes": {
+        "color": [
+          255,
+          203,
+          126
+        ],
+        "count": 14,
+        "furthest": 0.86,
+        "glow": 8.0,
+        "lasts": 4.1,
+        "nearest": 0.62,
+        "picture": "interface/character_circle/mote.png",
+        "rise": 1.1,
+        "size": 0.045
+      }
+    }
+  },
+  "controls": {
+    "accept_request": [
+      {
+        "input": "KeyY"
+      }
+    ],
+    "actor_options": [
+      {
+        "input": "mouse_right"
+      }
+    ],
+    "add_to_chat": [
+      {
+        "input": "mouse_right",
+        "ctrl": true
+      }
+    ],
+    "advance": [
+      {
+        "input": "Space"
+      },
+      {
+        "input": "Enter"
+      },
+      {
+        "input": "mouse_left"
+      }
+    ],
+    "bar_slot1": [
+      {
+        "input": "Digit1"
+      }
+    ],
+    "bar_slot2": [
+      {
+        "input": "Digit2"
+      }
+    ],
+    "bar_slot3": [
+      {
+        "input": "Digit3"
+      }
+    ],
+    "bar_slot4": [
+      {
+        "input": "Digit4"
+      }
+    ],
+    "bar_slot5": [
+      {
+        "input": "Digit5"
+      }
+    ],
+    "bar_slot6": [
+      {
+        "input": "Digit6"
+      }
+    ],
+    "bar_slot7": [
+      {
+        "input": "Digit7"
+      }
+    ],
+    "bar_slot8": [
+      {
+        "input": "Digit8"
+      }
+    ],
+    "bar_slot9": [
+      {
+        "input": "Digit9"
+      }
+    ],
+    "camera_home": [
+      {
+        "input": "Home"
+      }
+    ],
+    "carry_item": [
+      {
+        "input": "mouse_left"
+      }
+    ],
+    "choice1": [
+      {
+        "input": "Digit1"
+      }
+    ],
+    "choice2": [
+      {
+        "input": "Digit2"
+      }
+    ],
+    "choice3": [
+      {
+        "input": "Digit3"
+      }
+    ],
+    "choice4": [
+      {
+        "input": "Digit4"
+      }
+    ],
+    "choice5": [
+      {
+        "input": "Digit5"
+      }
+    ],
+    "choice6": [
+      {
+        "input": "Digit6"
+      }
+    ],
+    "choice7": [
+      {
+        "input": "Digit7"
+      }
+    ],
+    "choice8": [
+      {
+        "input": "Digit8"
+      }
+    ],
+    "choice9": [
+      {
+        "input": "Digit9"
+      }
+    ],
+    "choose_next": [
+      {
+        "input": "ArrowDown"
+      }
+    ],
+    "choose_previous": [
+      {
+        "input": "ArrowUp"
+      }
+    ],
+    "complete_text": [
+      {
+        "input": "Tab"
+      }
+    ],
+    "deny_request": [
+      {
+        "input": "KeyN"
+      }
+    ],
+    "dismiss": [
+      {
+        "input": "Escape"
+      }
+    ],
+    "drop_item": [
+      {
+        "input": "mouse_left",
+        "ctrl": true
+      }
+    ],
+    "emotes": [
+      {
+        "input": "KeyZ"
+      }
+    ],
+    "focus_chat": [
+      {
+        "input": "Enter"
+      }
+    ],
+    "inspect_item": [
+      {
+        "input": "mouse_right"
+      }
+    ],
+    "inspect_skill": [
+      {
+        "input": "mouse_right"
+      }
+    ],
+    "interact": [
+      {
+        "input": "mouse_left"
+      }
+    ],
+    "lower_rank": [
+      {
+        "input": "mouse_left",
+        "ctrl": true
+      }
+    ],
+    "name_items": [
+      {
+        "input": "AltLeft"
+      }
+    ],
+    "next_chat_tab": [
+      {
+        "input": "Tab",
+        "ctrl": true
+      }
+    ],
+    "open_character": [
+      {
+        "input": "KeyI"
+      }
+    ],
+    "open_history": [
+      {
+        "input": "KeyH"
+      }
+    ],
+    "open_map": [
+      {
+        "input": "KeyM"
+      }
+    ],
+    "open_quests": [
+      {
+        "input": "KeyL"
+      }
+    ],
+    "open_settings": [
+      {
+        "input": "KeyO"
+      }
+    ],
+    "open_skills": [
+      {
+        "input": "KeyP"
+      }
+    ],
+    "open_social": [
+      {
+        "input": "KeyF"
+      }
+    ],
+    "page_back": [
+      {
+        "input": "PageUp"
+      }
+    ],
+    "page_forward": [
+      {
+        "input": "PageDown"
+      }
+    ],
+    "pick_choice": [
+      {
+        "input": "Enter"
+      },
+      {
+        "input": "mouse_left"
+      }
+    ],
+    "pin_to_bar": [
+      {
+        "input": "mouse_left",
+        "shift": true
+      }
+    ],
+    "place_item": [
+      {
+        "input": "mouse_right"
+      }
+    ],
+    "place_stack": [
+      {
+        "input": "mouse_left"
+      }
+    ],
+    "previous_chat_tab": [
+      {
+        "input": "Tab",
+        "ctrl": true,
+        "shift": true
+      }
+    ],
+    "raise_rank": [
+      {
+        "input": "mouse_left"
+      }
+    ],
+    "randomize": [
+      {
+        "input": "KeyR"
+      }
+    ],
+    "recall_earlier": [
+      {
+        "input": "ArrowUp"
+      }
+    ],
+    "recall_later": [
+      {
+        "input": "ArrowDown"
+      }
+    ],
+    "respawn": [
+      {
+        "input": "any_key"
+      }
+    ],
+    "select": [
+      {
+        "input": "mouse_left"
+      }
+    ],
+    "slot_options": [
+      {
+        "input": "mouse_right"
+      }
+    ],
+    "split_stack": [
+      {
+        "input": "mouse_left",
+        "alt": true
+      }
+    ],
+    "step_off": [
+      {
+        "input": "KeyX"
+      }
+    ],
+    "submit_text": [
+      {
+        "input": "Enter"
+      }
+    ],
+    "take_default": [
+      {
+        "input": "Enter"
+      }
+    ],
+    "tilt_camera": [
+      {
+        "input": "mouse_right",
+        "ctrl": true
+      }
+    ],
+    "tilt_down": [
+      {
+        "input": "PageDown"
+      }
+    ],
+    "tilt_up": [
+      {
+        "input": "PageUp"
+      }
+    ],
+    "turn_camera": [
+      {
+        "input": "mouse_right"
+      }
+    ],
+    "turn_left": [
+      {
+        "input": "ArrowLeft"
+      }
+    ],
+    "turn_right": [
+      {
+        "input": "ArrowRight"
+      }
+    ],
+    "use_item": [
+      {
+        "input": "mouse_left",
+        "times": 2
+      }
+    ],
+    "use_slot": [
+      {
+        "input": "mouse_left"
+      }
+    ],
+    "zoom_in": [
+      {
+        "input": "wheel_up"
+      }
+    ],
+    "zoom_out": [
+      {
+        "input": "wheel_down"
+      }
+    ]
   }
 }

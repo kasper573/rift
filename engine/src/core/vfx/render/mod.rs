@@ -12,6 +12,7 @@ mod site;
 mod surface;
 
 pub use effect::EffectMaterial;
+pub use play::VfxPreview;
 pub use scene::{DrawnElsewhere, SiteExtent, VfxHand};
 pub use site::{
     Run, SiteBody, SiteFrame, SitePlace, SiteTexture, TEXELS_PER_METER, TextMaterial, hide,
@@ -76,10 +77,26 @@ impl Default for FlashStrength {
     }
 }
 
-/// The client's vfx: every instance drawn on its site as the game plays it.
+/// The client's vfx: every instance drawn on its site as the game plays it, and what things carry
+/// for as long as they stand.
 pub struct VfxRenderPlugin;
 
 impl Plugin for VfxRenderPlugin {
+    fn build(&self, app: &mut App) {
+        app.add_plugins(VfxInstancesPlugin).add_systems(
+            PostUpdate,
+            standing::play
+                .in_set(WorldViewSystems)
+                .after(BodiesPosed)
+                .before(play::play),
+        );
+    }
+}
+
+/// Every vfx instance drawn on its site as the game plays it.
+pub struct VfxInstancesPlugin;
+
+impl Plugin for VfxInstancesPlugin {
     fn build(&self, app: &mut App) {
         crate::core::work::WorkPlugin::ensure(app);
         app.init_resource::<crate::core::render::RenderOrigin>();
@@ -95,8 +112,7 @@ impl Plugin for VfxRenderPlugin {
             )
             .add_systems(
                 PostUpdate,
-                (standing::play, play::play)
-                    .chain()
+                play::play
                     .in_set(WorldViewSystems)
                     .after(BodiesPosed)
                     .before(MeshesTagged)

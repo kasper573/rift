@@ -339,7 +339,7 @@ pub(crate) fn canvas(
 pub(crate) fn header_chip(editor: &Editor, ui: &Ui, doc: &ScriptDoc) {
     let text = match editor.views.script.run_of(&doc.at) {
         Some(_) => format!("{} · running with a pretend subject", doc.at.title()),
-        None => chip_title(editor, doc),
+        None => chip_title(doc),
     };
     let above_the_canvas = ui
         .ctx()
@@ -359,18 +359,14 @@ pub(crate) fn header_chip(editor: &Editor, ui: &Ui, doc: &ScriptDoc) {
     );
 }
 
-pub(crate) fn chip_title(editor: &Editor, doc: &ScriptDoc) -> String {
+pub(crate) fn chip_title(doc: &ScriptDoc) -> String {
     let count = doc.nodes().len();
-    let mut text = format!(
+    format!(
         "{} · runs on {} · {count} node{}",
         doc.at.title(),
         doc.kind.name(),
         words::plural(count)
-    );
-    if editor.shapes.is_fixture(ScriptDef::TABLE, &doc.at.key) {
-        text.push_str(" · from New Game");
-    }
-    text
+    )
 }
 
 pub(crate) fn status(editor: &mut Editor, doc: &ScriptDoc) {

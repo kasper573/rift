@@ -185,7 +185,7 @@ fn a_row_of_the_rules_lacking_a_value_is_told_by_its_name_and_the_rest_loads_wit
         "name": "Blade", "held": "hand", "stance": path("stance", "blade"),
         "damage_type": path("damage_types", "ember"), "sounds": "hushed",
     });
-    let hush = path("sfx", "hush");
+    let hush = path("sound", "hush");
     let game = camp()
         .sfx("hush")
         .stance("blade", 1, "main")

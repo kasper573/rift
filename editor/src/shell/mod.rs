@@ -4,7 +4,6 @@
 pub mod dialogs;
 mod help;
 pub mod history;
-mod interface;
 mod page;
 mod play_log;
 mod preferences;
@@ -82,7 +81,7 @@ pub fn show(editor: &mut Editor, ctx: &Context) {
     if editor.project.is_some() {
         workspace(editor, &mut root);
         if !editor.busy.is_busy() {
-            dropped_files(editor, ctx);
+            crate::drops::take(editor, ctx);
         }
         editor.keep_open_pages();
     } else if !editor.tabs.is_empty() {
@@ -554,26 +553,4 @@ fn empty_page(ui: &mut egui::Ui) {
         ui.add_space(4.0);
         ui.label(face::small_faint("search everything"));
     });
-}
-
-/// Files dropped onto the window go to the prop's page in front, as its model; anywhere else they
-/// are imported beside what the open list holds.
-fn dropped_files(editor: &mut Editor, ctx: &Context) {
-    let dropped: Vec<std::path::PathBuf> = ctx.input(|i| {
-        i.raw
-            .dropped_files
-            .iter()
-            .map(|file| file.path().to_path_buf())
-            .collect()
-    });
-    if dropped.is_empty() {
-        return;
-    }
-    match page_in_front(editor) {
-        Some(EditorPage::Prop { .. }) => editor.views.prop.drops = dropped,
-        _ => {
-            let folder = lists::current_folder(editor);
-            crate::import::begin(editor, folder, dropped);
-        }
-    }
 }

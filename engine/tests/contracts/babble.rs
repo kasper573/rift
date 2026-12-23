@@ -6,11 +6,13 @@ use bevy::time::TimeUpdateStrategy;
 use engine::core::assets::SyncedAssetReader;
 use engine::core::audio::loader::SoundClip;
 use engine::core::audio::playback::{HushVoice, PlayClip, SfxPlace};
-use engine::core::babble::{BabbleId, BabblePlugin, BabbleRank, Babbling};
+use engine::core::babble::{BabblePlugin, BabbleRank, Babbling, Voice};
 use engine::core::content::Content;
 use engine::core::text::{
     CharactersPerSecond, StyledLine, StyledTextPlugin, Typewriter, TypingPace,
 };
+use engine::systems::npc::NpcDef;
+use serde_json::json;
 use testkit::{Declared, Game};
 
 const FRAME: Duration = Duration::from_millis(50);
@@ -22,12 +24,12 @@ const TEN_PER_SECOND: TypingPace = TypingPace {
 #[test]
 fn a_babbling_line_speaks_a_clip_per_letter_as_it_types() {
     let mut app = voice_app();
-    let babble = bram(&app);
+    let voice = low(&app);
     app.world_mut().spawn((
         Typewriter::default(),
         StyledLine::plain_text("The quick brown fox"),
         Babbling {
-            babble,
+            voice: voice.clone(),
             place: SfxPlace::Interface,
             rank: BabbleRank::Foremost,
         },
@@ -63,14 +65,14 @@ fn a_line_babbles_the_same_letters_at_the_same_moments_whatever_the_frame_rate()
 #[test]
 fn a_line_cut_short_is_hushed_and_a_line_spoken_out_is_not() {
     let mut app = voice_app();
-    let babble = bram(&app);
+    let voice = low(&app);
     let line = app
         .world_mut()
         .spawn((
             Typewriter::default(),
             StyledLine::plain_text("The quick brown fox"),
             Babbling {
-                babble,
+                voice: voice.clone(),
                 place: SfxPlace::Interface,
                 rank: BabbleRank::Foremost,
             },
@@ -89,7 +91,7 @@ fn a_line_cut_short_is_hushed_and_a_line_spoken_out_is_not() {
             Typewriter::default(),
             StyledLine::plain_text("The quick brown fox"),
             Babbling {
-                babble,
+                voice: voice.clone(),
                 place: SfxPlace::Interface,
                 rank: BabbleRank::Foremost,
             },
@@ -114,12 +116,12 @@ fn spoken_at(frame: Duration, line: &str) -> Vec<(String, u32, u32)> {
         .insert_resource(testkit::typing().pace_for(None))
         .init_resource::<Spoken>()
         .add_systems(Last, note_clips);
-    let babble = bram(&app);
+    let voice = low(&app);
     app.world_mut().spawn((
         Typewriter::default(),
         StyledLine::plain_text(line.to_owned()),
         Babbling {
-            babble,
+            voice: voice.clone(),
             place: SfxPlace::Interface,
             rank: BabbleRank::Foremost,
         },
@@ -183,12 +185,17 @@ fn count_hushes(mut hushes: MessageReader<HushVoice>, mut hushed: ResMut<Hushed>
 }
 
 fn voices() -> Content {
-    Game::new().babble("bram").load()
+    Game::new()
+        .letters("low")
+        .npc("speaker", 1.0, json!([]))
+        .edit("npc", "speaker", |npc| {
+            npc["voice"] = json!({ "letters": testkit::letters("low") });
+        })
+        .load()
 }
 
-fn bram(app: &App) -> BabbleId {
-    app.world()
-        .resource::<Content>()
-        .declared("bram")
-        .expect("bram babbles")
+fn low(app: &App) -> Voice {
+    let content = app.world().resource::<Content>();
+    let speaker = content.declared::<NpcDef>("speaker").expect("declared");
+    speaker.get(content).voice().expect("a voice").clone()
 }

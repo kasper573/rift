@@ -1,0 +1,168 @@
+pub mod cursors;
+pub mod slots;
+
+pub use cursors::{CursorId, CursorPicture, CursorShape, Cursors};
+pub use slots::{InterfaceEffect, InterfaceSettings, Slots};
+
+use bevy_ecs::world::World;
+
+use crate::core::audio::playback::{PlaySfx, SfxPlace};
+use crate::core::content::Content;
+use crate::core::text::{LineText, SpanText};
+use crate::systems::messages::messages;
+
+/// A picture the interface draws beside words of its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::VariantArray)]
+#[strum(serialize_all = "snake_case")]
+pub enum InterfaceIcon {
+    Character,
+    Skills,
+    Quests,
+    Map,
+    History,
+    Social,
+    Settings,
+    Mail,
+}
+
+messages! {
+    /// What the game says on the parts of its interface every window shares.
+    pub struct InterfaceMessages {
+        /// The button that puts away what the player was told.
+        ok,
+        /// The button that backs out of what the player was asked.
+        cancel,
+        /// What closes a window, as a screen reader names its cross.
+        close,
+        /// What the corner that resizes a window is named by a screen reader.
+        resize,
+        /// The button that takes a row out of a list the player is making.
+        remove,
+        /// The button that turns to the page before.
+        back,
+        /// The button that turns to the page after.
+        next,
+        /// The heading over the player's inventory, where a window shows it.
+        inventory,
+        /// What a screen reader names a choice listed under a heading, `{group}` being the heading and `{choice}` the choice's name.
+        grouped_choice(group: Text, choice: Text),
+        /// What a dropdown's button shows of a choice listed under a heading, `{group}` being the heading and `{choice}` the choice.
+        grouped_choice_line[group: Text, choice: Line],
+        /// A list of two, `{first}` and `{second}`, as CLDR's list pattern for two words it.
+        list_pair[first: Line, second: Line],
+        /// The start of a longer list: its first item, `{first}`, before the rest, `{rest}`.
+        list_start[first: Line, rest: Line],
+        /// The middle of a longer list: an item, `{first}`, before the rest, `{rest}`.
+        list_middle[first: Line, rest: Line],
+        /// The end of a longer list: the item before the last, `{first}`, and the last, `{last}`.
+        list_end[first: Line, last: Line],
+        /// A choice of two, `{first}` or `{second}`, as CLDR's list pattern for two alternatives words it.
+        either_pair[first: Line, second: Line],
+        /// The start of a longer choice: its first alternative, `{first}`, before the rest, `{rest}`.
+        either_start[first: Line, rest: Line],
+        /// The middle of a longer choice: an alternative, `{first}`, before the rest, `{rest}`.
+        either_middle[first: Line, rest: Line],
+        /// The end of a longer choice: the alternative before the last, `{first}`, and the last, `{last}`.
+        either_end[first: Line, last: Line],
+    }
+}
+
+impl InterfaceMessages {
+    /// The `lines` as one, the way a sentence lists them in the catalog's language.
+    pub fn listed(&self, lines: Vec<LineText>) -> LineText {
+        self.joined(
+            lines,
+            [
+                Self::list_pair,
+                Self::list_start,
+                Self::list_middle,
+                Self::list_end,
+            ],
+        )
+    }
+
+    /// The `lines` as one choice between them, the way a sentence offers alternatives in the
+    /// catalog's language.
+    pub fn either(&self, lines: Vec<LineText>) -> LineText {
+        self.joined(
+            lines,
+            [
+                Self::either_pair,
+                Self::either_start,
+                Self::either_middle,
+                Self::either_end,
+            ],
+        )
+    }
+
+    /// The `words` as one, the way a sentence lists them in the catalog's language.
+    pub fn listed_words(&self, words: Vec<String>) -> String {
+        self.listed(words.into_iter().map(LineText::plain).collect())
+            .0
+            .into_iter()
+            .filter_map(|span| match span {
+                SpanText::Text { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+impl InterfaceMessages {
+    /// The `lines` joined by a pattern's pair, start, middle and end, in that order.
+    fn joined(
+        &self,
+        mut lines: Vec<LineText>,
+        [pair, start, middle, end]: [Joiner; 4],
+    ) -> LineText {
+        let Some(last) = lines.pop() else {
+            return LineText::default();
+        };
+        let Some(before) = lines.pop() else {
+            return last;
+        };
+        if lines.is_empty() {
+            return pair(self, before, last);
+        }
+        let mut rest = end(self, before, last);
+        while lines.len() > 1 {
+            let item = lines.pop().unwrap_or_default();
+            rest = middle(self, item, rest);
+        }
+        let first = lines.pop().unwrap_or_default();
+        start(self, first, rest)
+    }
+}
+
+type Joiner = fn(&InterfaceMessages, LineText, LineText) -> LineText;
+
+/// A sound of the interface's own, or of what the engine tells the player.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::VariantArray)]
+#[strum(serialize_all = "snake_case")]
+pub enum InterfaceSound {
+    UiOpen,
+    UiClose,
+    UiMove,
+    UiPick,
+    UiRefuse,
+    UiChime,
+    UiPage,
+    Coins,
+    QuestAccepted,
+    QuestCompleted,
+    QuestAbandoned,
+    LevelUp,
+    TallyTick,
+    ShieldGained,
+    ShieldLost,
+}
+
+impl InterfaceSound {
+    pub fn play(self, world: &mut World) {
+        let id = self.id(world.resource::<Content>());
+        world.write_message(PlaySfx {
+            id,
+            place: SfxPlace::Interface,
+        });
+    }
+}

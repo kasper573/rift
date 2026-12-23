@@ -1,6 +1,5 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use ui::chip;
-use ui::controls;
 use ui::egui;
 use ui::form;
 use ui::menu;
@@ -9,8 +8,8 @@ use ui::theme;
 use engine::core::script::Expr;
 use engine::core::text::{TextFx, TextInk, TextMotion, TextVoice};
 use engine::core::units::Millis;
-use engine::systems::dialogue::span::ScriptSpan;
-use engine::systems::input::map::InputAction;
+use engine::systems::dialogue::text::ScriptText;
+use engine::systems::messages::tags::TextRun;
 use strum::VariantArray;
 use ui::egui::text::{CCursor, CCursorRange, LayoutJob, TextFormat};
 use ui::egui::{Color32, FontId, RichText, Stroke, Ui};
@@ -19,46 +18,39 @@ use ui::ink::{self, Ground};
 use crate::forms::{self, FormChange, FormCx};
 use crate::keymap::EditorKey;
 use ui::input;
-use ui::input::NumberField;
 use ui::input::committed;
 
-const VALUE_TOKEN: &str = "⟨value⟩";
-const INPUT_TOKEN: &str = "⟨input⟩";
+/// The name a value goes by in a text it is put into, and what follows it where one has it.
+const VALUE: &str = "value";
 const PAUSE: Millis = Millis(400.0);
-const PAUSE_WIDTH: f32 = 96.0;
 
-pub struct SpanLineEdit {
-    pub spans: Option<Vec<ScriptSpan>>,
+/// What typing in a text did to it.
+pub struct LineEdit {
+    pub text: Option<ScriptText>,
     pub entered: bool,
     pub response: egui::Response,
 }
 
-pub fn line(
-    ui: &mut Ui,
-    stored: &[ScriptSpan],
-    id: egui::Id,
-    font: FontId,
-    hint: &str,
-) -> SpanLineEdit {
-    let draft: Option<Vec<ScriptSpan>> = ui.ctx().data(|d| d.get_temp(id));
+pub fn line(ui: &mut Ui, stored: &ScriptText, id: egui::Id, font: FontId, hint: &str) -> LineEdit {
+    let draft: Option<ScriptText> = ui.ctx().data(|d| d.get_temp(id));
     let mut dirty = draft.is_some();
-    let mut spans_now = draft.unwrap_or_else(|| stored.to_vec());
-    let plain_before = plain(&spans_now);
+    let mut now = draft.unwrap_or_else(|| stored.clone());
+    let plain_before = plain(&now);
     let mut text = plain_before.clone();
     let selection_id = id.with("selection");
     let selection: Option<(usize, usize)> = ui.ctx().data(|d| d.get_temp(selection_id));
     if let Some((start, end)) = selection.filter(|(a, b)| a != b)
-        && let Some(styled) = toolbar(ui, &spans_now, (start, end))
+        && let Some(styled) = toolbar(ui, &now, (start, end))
     {
-        spans_now = styled;
+        now = styled;
         dirty = true;
     }
-    let job_spans = spans_now.clone();
+    let laid_out = now.clone();
     let font_for_layout = font.clone();
     let mut layouter = move |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
         let typed = buffer.as_str();
-        let job = if typed == plain(&job_spans) {
-            layout_job(&job_spans, font_for_layout.clone(), theme::TEXT, wrap_width)
+        let job = if typed == plain(&laid_out) {
+            layout_job(&laid_out, font_for_layout.clone(), theme::TEXT, wrap_width)
         } else {
             let mut job = LayoutJob::simple(
                 typed.to_owned(),
@@ -105,8 +97,8 @@ pub fn line(
         if typed != text && enter {
             entered = true;
         }
-        if let Some(retyped) = retype(&spans_now, &plain_before, &typed) {
-            spans_now = retyped;
+        if let Some(retyped) = retype(&now, &plain_before, &typed) {
+            now = retyped;
             dirty = true;
         } else {
             ui.ctx().request_repaint();
@@ -117,19 +109,19 @@ pub fn line(
         state
             .cursor
             .set_char_range(Some(CCursorRange::one(CCursor::new(
-                plain(&spans_now).chars().count(),
+                plain(&now).chars().count(),
             ))));
         state.store(ui.ctx(), response.id);
     }
     if dirty {
-        ui.ctx().data_mut(|d| d.insert_temp(id, spans_now.clone()));
+        ui.ctx().data_mut(|d| d.insert_temp(id, now.clone()));
     }
-    let forget = |ui: &Ui| ui.ctx().data_mut(|d| d.remove_temp::<Vec<ScriptSpan>>(id));
+    let forget = |ui: &Ui| ui.ctx().data_mut(|d| d.remove::<ScriptText>(id));
     let escape = ui.input(|i| EditorKey::Cancel.pressed(i));
     if escape && focused {
         forget(ui);
-        return SpanLineEdit {
-            spans: None,
+        return LineEdit {
+            text: None,
             entered: false,
             response: response.response,
         };
@@ -137,56 +129,50 @@ pub fn line(
     if entered || committed(ui, &response) {
         forget(ui);
         if dirty {
-            return SpanLineEdit {
-                spans: Some(spans_now),
+            return LineEdit {
+                text: Some(now),
                 entered,
                 response: response.response,
             };
         }
     }
-    SpanLineEdit {
-        spans: None,
+    LineEdit {
+        text: None,
         entered,
         response: response.response,
     }
 }
 
-pub fn plain(spans: &[ScriptSpan]) -> String {
-    spans.iter().map(token).collect()
+/// `text` as it is typed: its words, with a token for each value and each cap of an input.
+pub fn plain(text: &ScriptText) -> String {
+    text.runs().iter().map(token).collect()
 }
 
-pub fn layout_job(spans: &[ScriptSpan], font: FontId, ink: Color32, wrap_width: f32) -> LayoutJob {
+pub fn layout_job(text: &ScriptText, font: FontId, ink: Color32, wrap_width: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = wrap_width;
-    for span in spans {
+    for run in text.runs() {
         let mut format = TextFormat::simple(font.clone(), ink);
-        match span {
-            ScriptSpan::Value { .. } | ScriptSpan::Input(_) => {
-                format.color = theme::CODE;
-                format.background = theme::INPUT;
-            }
-            ScriptSpan::Text { fx, .. } => {
-                for fx in fx {
-                    match fx {
-                        TextFx::Ink(ink) => format.color = ink.prose().on(Ground::Paper),
-                        TextFx::Voice(_) | TextFx::Motion(_) => {
-                            format.background = ink::gold_wash(0.2)
-                        }
-                        TextFx::Slow => format.underline = Stroke::new(1.0, format.color),
-                        TextFx::PauseAfter(_) => {
-                            format.strikethrough = Stroke::NONE;
-                            format.italics = true;
-                        }
-                    }
-                }
+        for fx in run.fx() {
+            match fx {
+                TextFx::Ink(ink) => format.color = ink.prose().on(Ground::Paper),
+                TextFx::Voice(_) | TextFx::Motion(_) => format.background = ink::gold_wash(0.2),
+                TextFx::Slow => format.underline = Stroke::new(1.0, format.color),
+                TextFx::PauseAfter(_) => format.italics = true,
             }
         }
-        job.append(&token(span), 0.0, format);
+        if !matches!(run, TextRun::Words { .. }) {
+            format.color = theme::CODE;
+            format.background = theme::INPUT;
+        }
+        job.append(&token(&run), 0.0, format);
     }
     job
 }
 
-pub fn retype(spans: &[ScriptSpan], before: &str, after: &str) -> Option<Vec<ScriptSpan>> {
+/// `text` as it reads once what is typed goes from `before` to `after`; none where that would leave
+/// part of a token.
+pub fn retype(text: &ScriptText, before: &str, after: &str) -> Option<ScriptText> {
     let old: Vec<char> = before.chars().collect();
     let new: Vec<char> = after.chars().collect();
     let prefix = old
@@ -200,7 +186,7 @@ pub fn retype(spans: &[ScriptSpan], before: &str, after: &str) -> Option<Vec<Scr
         .zip(new[prefix..].iter().rev())
         .take_while(|(a, b)| a == b)
         .count();
-    let mut cells = Cells::of(spans);
+    let mut cells = Cells::of(text);
     let removed = prefix..old.len() - suffix;
     if cells.cuts_atom(removed.start) || cells.cuts_atom(removed.end) {
         return None;
@@ -211,15 +197,15 @@ pub fn retype(spans: &[ScriptSpan], before: &str, after: &str) -> Option<Vec<Scr
         .map(|&c| GlyphCell::Char(c, run))
         .collect();
     cells.cells.splice(removed, inserted);
-    Some(cells.spans())
+    cells.text()
 }
 
-fn toolbar(ui: &mut Ui, spans: &[ScriptSpan], range: (usize, usize)) -> Option<Vec<ScriptSpan>> {
+fn toolbar(ui: &mut Ui, text: &ScriptText, range: (usize, usize)) -> Option<ScriptText> {
     let mut outcome = None;
     chip::holding(ui, theme::RAISED, theme::BORDER, |ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
         let mut styled = |kind: FxKind, to: Option<TextFx>| {
-            outcome = Some(restyle(spans, range, |fx| kind.set(fx, to)));
+            outcome = Some(restyle(text, range, |fx| kind.set(fx, to)));
         };
         fx_menu(ui, FxKind::Ink, TextInk::VARIANTS, TextFx::Ink, &mut styled);
         fx_menu(
@@ -240,25 +226,25 @@ fn toolbar(ui: &mut Ui, spans: &[ScriptSpan], range: (usize, usize)) -> Option<V
             .add(egui::Button::new(RichText::new("slow").size(12.0)))
             .clicked()
         {
-            outcome = Some(restyle(spans, range, |fx| {
+            outcome = Some(restyle(text, range, |fx| {
                 FxKind::Slow.toggle(fx, TextFx::Slow)
             }));
         }
         if ui
             .add(egui::Button::new(RichText::new("pause").size(12.0)))
-            .on_hover_text("A 400 ms pause after the span")
+            .on_hover_text("Wait 0.4 seconds after it")
             .clicked()
         {
-            outcome = Some(restyle(spans, range, |fx| {
+            outcome = Some(restyle(text, range, |fx| {
                 FxKind::PauseAfter.toggle(fx, TextFx::PauseAfter(PAUSE))
             }));
         }
         if ui
             .add(egui::Button::new(RichText::new("value").size(12.0)))
-            .on_hover_text("Replace the selection with a value span showing an expression")
+            .on_hover_text("Say a value in its place")
             .clicked()
         {
-            outcome = with_value(spans, range);
+            outcome = with_value(text, range);
         }
         ui.label(theme::faint(format!("{} chars", range.1 - range.0)).size(11.0));
     });
@@ -287,182 +273,75 @@ fn fx_menu<T: Copy + Into<&'static str>>(
     });
 }
 
-/// The line with the selection between `start` and `end` replaced by a value span.
-pub fn with_value(spans: &[ScriptSpan], (start, end): (usize, usize)) -> Option<Vec<ScriptSpan>> {
-    let mut cells = Cells::of(spans);
+/// `text` with the selection between `start` and `end` replaced by a new value.
+pub fn with_value(text: &ScriptText, (start, end): (usize, usize)) -> Option<ScriptText> {
+    let mut cells = Cells::of(text);
     if cells.cuts_atom(start) || cells.cuts_atom(end) {
         return None;
     }
+    let name = std::iter::once(VALUE.to_owned())
+        .chain((2..).map(|nth| format!("{VALUE}{nth}")))
+        .find(|name| !text.named().contains_key(name))?;
     cells.cells.drain(start..end);
-    cells.insert_atom(
-        start,
-        ScriptSpan::Value {
-            value: Box::new(Expr::Int(0)),
-            fx: Vec::new(),
-        },
-    );
-    Some(cells.spans())
+    let filled = TextRun::Filled {
+        source: format!("{{{name}}}"),
+        fx: Vec::new(),
+    };
+    cells.insert_atom(start, filled);
+    cells.values.insert(name, Expr::Int(0));
+    cells.text()
 }
 
+/// `text` with `apply` made to the styles of everything between `start` and `end`, a value said in
+/// them with the words round it.
 pub fn restyle(
-    spans: &[ScriptSpan],
+    text: &ScriptText,
     (start, end): (usize, usize),
     apply: impl Fn(&mut Vec<TextFx>),
-) -> Vec<ScriptSpan> {
-    let Cells {
-        mut runs,
-        mut cells,
-    } = Cells::of(spans);
+) -> ScriptText {
+    let mut cells = Cells::of(text);
     let mut restyled: HashMap<usize, usize> = HashMap::new();
-    let end = end.min(cells.len());
-    for cell in &mut cells[start.min(end)..end] {
-        if let GlyphCell::Char(_, run) = cell {
-            *run = *restyled.entry(*run).or_insert_with(|| {
-                let mut style = runs[*run].clone();
-                apply(&mut style);
-                runs.push(style);
-                runs.len() - 1
-            });
+    let end = end.min(cells.cells.len());
+    for cell in &mut cells.cells[start.min(end)..end] {
+        match cell {
+            GlyphCell::Char(_, run) => {
+                *run = *restyled.entry(*run).or_insert_with(|| {
+                    let mut style = cells.runs[*run].clone();
+                    apply(&mut style);
+                    cells.runs.push(style);
+                    cells.runs.len() - 1
+                });
+            }
+            GlyphCell::Atom(TextRun::Filled { fx, .. }) => apply(fx),
+            GlyphCell::Atom(_) | GlyphCell::WithinAtom => {}
         }
     }
-    Cells { runs, cells }.spans()
+    cells.text().unwrap_or_else(|| text.clone())
 }
 
-/// One span as a form edits it: its text or what it shows, and its effects.
-pub fn edit(ui: &mut Ui, cx: &mut FormCx, span: &mut ScriptSpan, path: &str) -> FormChange {
-    let mut changed = FormChange::default();
-    ui.vertical(|ui| match span {
-        ScriptSpan::Input(action) => {
-            ui.horizontal(|ui| {
-                ui.label("key of");
-                let mut picked = *action;
-                controls::combo(ui.id().with(path).with("input"))
-                    .selected_text(<&str>::from(*action))
-                    .show_ui(ui, |ui| {
-                        for &option in InputAction::VARIANTS {
-                            ui.selectable_value(&mut picked, option, <&str>::from(option));
-                        }
-                    });
-                if picked != *action {
-                    *action = picked;
-                    changed = FormChange::at(path);
-                }
-            });
-        }
-        ScriptSpan::Value { value, fx } => {
-            ui.label(RichText::new("value").weak());
-            changed |= forms::of_type(ui, cx, &mut **value, &format!("{path}/value"));
-            changed |= effects(ui, fx, path);
-        }
-        ScriptSpan::Text { text, fx } => {
-            changed |= forms::text_of(ui, cx, text, &format!("{path}/text"));
-            changed |= effects(ui, fx, path);
-        }
-    });
-    changed
-}
-
-/// A line of spans as a form edits it: typed in place, with the expression of each value span
-/// below it.
+/// A text as a form edits it: typed in place, with the expression of each value it names below it.
 pub(crate) fn line_field(
     ui: &mut Ui,
     cx: &mut FormCx,
-    spans: &mut Vec<ScriptSpan>,
+    text: &mut ScriptText,
     path: &str,
 ) -> FormChange {
     let id = ui.id().with(path).with("line");
     let mut changed = FormChange::default();
     input::boxed(ui, None, |ui| {
-        let edit = line(ui, spans, id, input::font(ui), "…");
-        if let Some(typed) = edit.spans {
-            *spans = typed;
+        let edit = line(ui, text, id, input::font(ui), "…");
+        if let Some(typed) = edit.text {
+            *text = typed;
             changed = FormChange::at(path);
         }
         edit.response
     });
-    for (index, span) in spans.iter_mut().enumerate() {
-        let ScriptSpan::Value { value, .. } = span else {
-            continue;
-        };
-        form::kv(ui, "value", |ui| {
-            changed |= forms::of_type(ui, cx, &mut **value, &format!("{path}/{index}/value"));
+    for (name, value) in text.named_mut() {
+        form::kv(ui, name, |ui| {
+            changed |= forms::of_type(ui, cx, value, &format!("{path}/values/{name}"));
         });
     }
     changed
-}
-
-fn effects(ui: &mut Ui, fx: &mut Vec<TextFx>, path: &str) -> FormChange {
-    let mut changed = FormChange::default();
-    ui.horizontal_wrapped(|ui| {
-        changed |= fx_combo(ui, fx, path, FxKind::Ink, TextInk::VARIANTS, TextFx::Ink);
-        changed |= fx_combo(
-            ui,
-            fx,
-            path,
-            FxKind::Voice,
-            TextVoice::VARIANTS,
-            TextFx::Voice,
-        );
-        changed |= fx_combo(
-            ui,
-            fx,
-            path,
-            FxKind::Motion,
-            TextMotion::VARIANTS,
-            TextFx::Motion,
-        );
-        let mut slow = FxKind::Slow.of(fx).is_some();
-        if controls::check(ui, &mut slow, "slow").changed() {
-            FxKind::Slow.set(fx, slow.then_some(TextFx::Slow));
-            changed = FormChange::at(path);
-        }
-        let mut pause = match FxKind::PauseAfter.of(fx) {
-            Some(TextFx::PauseAfter(pause)) => pause.0,
-            _ => 0.0,
-        };
-        ui.label("pause");
-        if NumberField::new(&mut pause)
-            .range(0.0..=10_000.0)
-            .unit("ms")
-            .width(PAUSE_WIDTH)
-            .show(ui)
-        {
-            let pause = (pause > 0.0).then_some(TextFx::PauseAfter(Millis(pause)));
-            FxKind::PauseAfter.set(fx, pause);
-            changed = FormChange::at(path);
-        }
-    });
-    changed
-}
-
-fn fx_combo<T: Copy + PartialEq + Into<&'static str>>(
-    ui: &mut Ui,
-    fx: &mut Vec<TextFx>,
-    path: &str,
-    kind: FxKind,
-    options: &[T],
-    wrap: fn(T) -> TextFx,
-) -> FormChange {
-    let field = kind.name();
-    let current = options
-        .iter()
-        .copied()
-        .find(|option| kind.of(fx) == Some(wrap(*option)));
-    let mut picked = current;
-    controls::combo(ui.id().with(path).with(field))
-        .selected_text(current.map_or(field, Into::into))
-        .width(90.0)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(&mut picked, None, format!("no {field}"));
-            for &option in options {
-                ui.selectable_value(&mut picked, Some(option), option.into());
-            }
-        });
-    if picked == current {
-        return FormChange::default();
-    }
-    kind.set(fx, picked.map(wrap));
-    FormChange::at(path)
 }
 
 /// Which of a span's effects an effect is, each held at most once.
@@ -511,63 +390,64 @@ impl FxKind {
     }
 }
 
-fn token(span: &ScriptSpan) -> String {
-    match span {
-        ScriptSpan::Text { text, .. } => text.clone(),
-        ScriptSpan::Value { .. } => VALUE_TOKEN.to_owned(),
-        ScriptSpan::Input(_) => INPUT_TOKEN.to_owned(),
+fn token(run: &TextRun) -> String {
+    match run {
+        TextRun::Words { text, .. } => text.clone(),
+        TextRun::Filled { source, .. } => source.clone(),
+        TextRun::Key(action) => format!("⟨{}⟩", <&str>::from(*action)),
     }
 }
 
-/// A line cut into the characters its plain text shows: a character keeps the run of effects it
-/// was written in, and a value or input span sits whole on the first cell of its token.
+/// A text cut into the characters it is typed as: a character keeps the run of styles it was written
+/// in, and a value or the cap of an input sits whole on the first cell of its token.
 struct Cells {
     runs: Vec<Vec<TextFx>>,
     cells: Vec<GlyphCell>,
+    values: BTreeMap<String, Expr>,
 }
 
 #[derive(Clone)]
 enum GlyphCell {
     Char(char, usize),
-    Atom(ScriptSpan),
+    Atom(TextRun),
     WithinAtom,
 }
 
 impl Cells {
-    fn of(spans: &[ScriptSpan]) -> Cells {
+    fn of(text: &ScriptText) -> Cells {
         let mut cells = Cells {
             runs: Vec::new(),
             cells: Vec::new(),
+            values: text.named().clone(),
         };
-        for span in spans {
-            let ScriptSpan::Text { text, fx } = span else {
-                cells.insert_atom(cells.cells.len(), span.clone());
+        for run in text.runs() {
+            let TextRun::Words { text, fx } = run else {
+                cells.insert_atom(cells.cells.len(), run);
                 continue;
             };
-            cells.runs.push(fx.clone());
+            cells.runs.push(fx);
             let run = cells.runs.len() - 1;
-            cells
-                .cells
-                .extend(text.chars().map(|c| GlyphCell::Char(c, run)));
+            let chars = text.chars().map(|c| GlyphCell::Char(c, run));
+            cells.cells.extend(chars);
         }
         cells
     }
 
-    fn insert_atom(&mut self, at: usize, span: ScriptSpan) {
-        let width = token(&span).chars().count();
-        let cells = std::iter::once(GlyphCell::Atom(span)).chain(std::iter::repeat_n(
+    fn insert_atom(&mut self, at: usize, run: TextRun) {
+        let width = token(&run).chars().count();
+        let cells = std::iter::once(GlyphCell::Atom(run)).chain(std::iter::repeat_n(
             GlyphCell::WithinAtom,
             width.saturating_sub(1),
         ));
         self.cells.splice(at..at, cells);
     }
 
-    /// Whether a cut at `at` would split a value or input span.
+    /// Whether a cut at `at` would split a token.
     fn cuts_atom(&self, at: usize) -> bool {
         matches!(self.cells.get(at), Some(GlyphCell::WithinAtom))
     }
 
-    /// The run text typed at `at` joins: the one before it, else the one after, else plain text.
+    /// The run what is typed at `at` joins: the one before it, else the one after, else plain words.
     fn run_at(&mut self, at: usize) -> usize {
         let neighbour = |index: Option<usize>| match index.and_then(|i| self.cells.get(i)) {
             Some(GlyphCell::Char(_, run)) => Some(*run),
@@ -581,49 +461,21 @@ impl Cells {
             })
     }
 
-    fn spans(&self) -> Vec<ScriptSpan> {
-        let mut spans: Vec<ScriptSpan> = Vec::new();
-        let mut run: Option<(usize, String)> = None;
+    fn text(self) -> Option<ScriptText> {
+        let mut runs: Vec<TextRun> = Vec::new();
         for cell in &self.cells {
             match cell {
-                GlyphCell::Char(c, of) => match &mut run {
-                    Some((current, text)) if current == of => text.push(*c),
-                    _ => {
-                        spans.extend(run.take().map(|run| self.span_of(run)));
-                        run = Some((*of, c.to_string()));
-                    }
+                GlyphCell::Char(c, of) => match runs.last_mut() {
+                    Some(TextRun::Words { text, fx }) if *fx == self.runs[*of] => text.push(*c),
+                    _ => runs.push(TextRun::Words {
+                        text: c.to_string(),
+                        fx: self.runs[*of].clone(),
+                    }),
                 },
-                GlyphCell::Atom(span) => {
-                    spans.extend(run.take().map(|run| self.span_of(run)));
-                    spans.push(span.clone());
-                }
+                GlyphCell::Atom(run) => runs.push(run.clone()),
                 GlyphCell::WithinAtom => {}
             }
         }
-        spans.extend(run.map(|run| self.span_of(run)));
-        let mut merged: Vec<ScriptSpan> = Vec::new();
-        for span in spans {
-            match (merged.last_mut(), span) {
-                (
-                    Some(ScriptSpan::Text {
-                        text: last,
-                        fx: before,
-                    }),
-                    ScriptSpan::Text { text: next, fx },
-                ) if *before == fx => last.push_str(&next),
-                (_, span) => merged.push(span),
-            }
-        }
-        if merged.is_empty() {
-            merged.push(ScriptSpan::plain(""));
-        }
-        merged
-    }
-
-    fn span_of(&self, (run, text): (usize, String)) -> ScriptSpan {
-        ScriptSpan::Text {
-            text,
-            fx: self.runs[run].clone(),
-        }
+        ScriptText::of_runs(&runs, self.values).ok()
     }
 }

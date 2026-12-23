@@ -1,6 +1,6 @@
 //! The glyph of light on the ground at each place of the character select area: pictures drawn
 //! added over the ground, each turning and breathing on its own, and motes rising off the chosen
-//! place's. How it looks is the game's, a fixture every game provides; the engine only eases it
+//! place's. How it looks is the game's, a group of its settings; the engine only eases it
 //! between how it shows at a free place, under the pointer and at the chosen place. It lies
 //! draped over the ground, whatever its shape: its layers turn and grow by moving their pictures
 //! over it, never by moving it, so it never lifts off a slope or sinks into a rise.
@@ -15,54 +15,49 @@ use bevy::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{Content, ContentFile, Fixture, ImageRef, RowCheck};
+use crate::core::content::{Content, ImageRef, RowCheck, SchemaMark, laid_as_group};
 use crate::core::math::{Pos, Rgb};
 use crate::core::render::{RenderOrigin, ground_height};
 use crate::core::units::{DegreesPerSec, Meters, Seconds};
+use crate::systems::interface::slots;
 
-/// The glyphs every game provides at their place under `fixtures/`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::VariantArray)]
-#[strum(serialize_all = "snake_case")]
-pub enum GlyphFixture {
-    /// The glyph on the ground at each place of the character select area.
-    Place,
-}
-
-impl Fixture for GlyphFixture {
-    type Row = GlyphDef;
-    const FOLDER: Option<&'static str> = None;
-}
-
-/// A glyph of light lying on the ground.
+/// The circle of light on the ground under a character on the character select screen.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GlyphDef {
+#[schemars(transform = laid_as_group)]
+pub struct CharacterCircle {
     /// How wide it lies, across its pictures.
     pub size: Meters,
-    /// Its pictures, each drawn added over the ground and those before it.
-    pub layers: Vec<GlyphLayer>,
-    /// The specks of light that rise off it while it shows whole.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub motes: Option<GlyphMotes>,
     /// How long one breath of its layers lasts.
     pub breath: Seconds,
     /// How long it takes to brighten or dim as it is pointed at, chosen or left.
     pub ease: Seconds,
     /// How long it takes to grow to its whole size once chosen, overshooting a little first.
     pub grow: Seconds,
-    /// How much of its whole size it lies at while it isn't chosen.
+    /// How much of its whole size it lies at while its character isn't chosen.
     pub unchosen_size: f32,
+    /// Its pictures, each drawn added over the ground and those before it.
+    pub layers: Vec<CircleLayer>,
+    /// The specks of light that rise off it while its character is chosen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with("Rising specks"))]
+    pub motes: Option<CircleMotes>,
 }
 
-/// One picture of a glyph, square and centred on it: white where it lights the ground, clear
+/// One picture of the circle, square and centred on it: white where it lights the ground, clear
 /// where it doesn't.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GlyphLayer {
+pub struct CircleLayer {
     /// The picture this layer draws.
     pub picture: ImageRef,
+    /// The colour it lights the ground in.
+    #[schemars(extend("default" = Rgb::WHITE))]
+    #[serde(default = "white", skip_serializing_if = "is_white")]
     pub color: Rgb,
     /// How many times as bright as its colour it shows at full strength: past one it glows.
+    #[schemars(extend("default" = 1.0))]
+    #[serde(default = "whole", skip_serializing_if = "is_whole")]
     pub glow: f32,
     /// How fast it turns, seen from above; a negative speed turns it the other way.
     #[schemars(extend("default" = 0.0))]
@@ -76,98 +71,109 @@ pub struct GlyphLayer {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "is_zero")]
     pub phase: f32,
-    /// How strongly it shows in each of the glyph's states, of its full strength.
-    pub shown: GlyphStrengths,
-}
-
-/// How strongly something of a glyph shows at a free place, at one the pointer is on, and at the
-/// chosen place.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GlyphStrengths {
-    /// How strongly it shows at a free place.
+    /// How strongly it shows while nobody points at its character.
+    #[schemars(title = "When free", extend("default" = 1.0))]
+    #[serde(default = "whole", skip_serializing_if = "is_whole")]
     pub free: f32,
-    /// How strongly it shows while the pointer is on its place.
+    /// How strongly it shows while the pointer is on its character.
+    #[schemars(title = "When pointed at", extend("default" = 1.0))]
+    #[serde(default = "whole", skip_serializing_if = "is_whole")]
     pub pointed: f32,
-    /// How strongly it shows at the chosen place.
+    /// How strongly it shows once its character is chosen.
+    #[schemars(title = "When chosen", extend("default" = 1.0))]
+    #[serde(default = "whole", skip_serializing_if = "is_whole")]
     pub chosen: f32,
 }
 
-/// The specks of light that rise off a glyph shown whole, each from a point round its middle,
+/// The specks of light that rise off the circle shown whole, each from a point round its middle,
 /// and fade as they rise.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct GlyphMotes {
-    /// The picture of one mote.
+#[schemars(transform = laid_as_group)]
+pub struct CircleMotes {
+    /// The picture of one speck.
     pub picture: ImageRef,
+    /// The colour a speck shines in.
+    #[schemars(extend("default" = Rgb::WHITE))]
+    #[serde(default = "white", skip_serializing_if = "is_white")]
     pub color: Rgb,
-    /// How many times as bright as its colour a mote shines: past 1 it glows.
+    /// How many times as bright as its colour a speck shines: past 1 it glows.
+    #[schemars(extend("default" = 1.0))]
+    #[serde(default = "whole", skip_serializing_if = "is_whole")]
     pub glow: f32,
     /// How many are in the air at once.
+    #[schemars(transform = SchemaMark::Count.with(true))]
     pub count: u32,
-    /// How wide a mote is at its fullest.
+    /// How wide a speck is at its fullest.
     pub size: Meters,
     /// How high one rises before it is gone.
     pub rise: Meters,
     /// How long one takes to rise.
     pub lasts: Seconds,
-    /// How near the middle they rise at the nearest, of half the glyph's width.
+    /// How near the middle they rise at the nearest, of half the circle's width.
+    #[schemars(extend("default" = 0.0))]
+    #[serde(default, skip_serializing_if = "is_zero")]
     pub nearest: f32,
-    /// How far from the middle they rise at the furthest, of half the glyph's width.
+    /// How far from the middle they rise at the furthest, of half the circle's width.
+    #[schemars(extend("default" = 1.0))]
+    #[serde(default = "whole", skip_serializing_if = "is_whole")]
     pub furthest: f32,
 }
 
-impl ContentFile for GlyphDef {
-    const TABLE: &'static str = "glyph";
+impl CharacterCircle {
+    /// The circle of the game `content` is.
+    pub fn of(content: &Content) -> &CharacterCircle {
+        slots::of(content)
+            .character_circle
+            .as_ref()
+            .expect("the settings of a whole game state interface.character_circle")
+    }
 
-    fn check(&self, cx: &mut RowCheck) {
-        cx.range("/size", self.size.0, 0.1, 20.0, "meters");
+    /// Refuses, at `pointer`, a circle that can't be drawn.
+    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.range(format!("{pointer}/size"), self.size.0, 0.1, 20.0, "meters");
         if self.layers.is_empty() {
             cx.error(
-                "/layers",
+                format!("{pointer}/layers"),
                 "no layer",
-                "a glyph with no picture",
+                "a circle with no picture",
                 "a layer at the least",
             );
         }
         for (index, layer) in self.layers.iter().enumerate() {
-            let at = format!("/layers/{index}");
+            let at = format!("{pointer}/layers/{index}");
             cx.at_least(format!("{at}/glow"), layer.glow, 0.0, "times its colour");
-            cx.range(
-                format!("{at}/pulse"),
-                layer.pulse,
-                0.0,
-                1.0,
-                "of its strength",
-            );
             cx.range(format!("{at}/phase"), layer.phase, 0.0, 1.0, "of a breath");
-            layer.shown.check(&format!("{at}/shown"), cx);
+            for (field, share) in [
+                ("pulse", layer.pulse),
+                ("free", layer.free),
+                ("pointed", layer.pointed),
+                ("chosen", layer.chosen),
+            ] {
+                cx.range(format!("{at}/{field}"), share, 0.0, 1.0, "of its strength");
+            }
         }
         if let Some(motes) = &self.motes {
-            cx.at_least("/motes/glow", motes.glow, 0.0, "times its colour");
-            cx.range("/motes/count", motes.count, 1, 200, "motes");
-            cx.at_least("/motes/size", motes.size.0, 0.001, "meters");
-            cx.at_least("/motes/lasts", motes.lasts.0, 0.1, "seconds");
+            let at = format!("{pointer}/motes");
+            cx.at_least(format!("{at}/glow"), motes.glow, 0.0, "times its colour");
+            cx.range(format!("{at}/count"), motes.count, 1, 200, "motes");
+            cx.at_least(format!("{at}/size"), motes.size.0, 0.001, "meters");
+            cx.at_least(format!("{at}/lasts"), motes.lasts.0, 0.1, "seconds");
+            let width = "of half its width";
+            cx.range(format!("{at}/nearest"), motes.nearest, 0.0, 1.0, width);
             cx.range(
-                "/motes/nearest",
-                motes.nearest,
-                0.0,
-                1.0,
-                "of half its width",
-            );
-            cx.range(
-                "/motes/furthest",
+                format!("{at}/furthest"),
                 motes.furthest,
                 motes.nearest,
                 1.0,
-                "of half its width",
+                width,
             );
         }
-        cx.at_least("/breath", self.breath.0, 0.1, "seconds");
-        cx.at_least("/ease", self.ease.0, 0.0, "seconds");
-        cx.at_least("/grow", self.grow.0, 0.0, "seconds");
+        cx.at_least(format!("{pointer}/breath"), self.breath.0, 0.1, "seconds");
+        cx.at_least(format!("{pointer}/ease"), self.ease.0, 0.0, "seconds");
+        cx.at_least(format!("{pointer}/grow"), self.grow.0, 0.0, "seconds");
         cx.range(
-            "/unchosen_size",
+            format!("{pointer}/unchosen_size"),
             self.unchosen_size,
             0.1,
             1.0,
@@ -176,23 +182,7 @@ impl ContentFile for GlyphDef {
     }
 }
 
-impl GlyphStrengths {
-    fn check(&self, at: &str, cx: &mut RowCheck) {
-        for (state, strength) in [
-            ("free", self.free),
-            ("pointed", self.pointed),
-            ("chosen", self.chosen),
-        ] {
-            cx.range(
-                format!("{at}/{state}"),
-                strength,
-                0.0,
-                1.0,
-                "of its strength",
-            );
-        }
-    }
-
+impl CircleLayer {
     fn at(&self, show: GlyphShow) -> f32 {
         match show {
             GlyphShow::Hidden => 0.0,
@@ -240,7 +230,7 @@ pub struct LaidGlyph {
 pub fn lay(world: &mut World, at: Pos<Meters>) -> LaidGlyph {
     let origin = *world.resource::<RenderOrigin>();
     let content = world.resource::<Content>().clone();
-    let def = GlyphFixture::Place.get(&content);
+    let def = CharacterCircle::of(&content);
     let base = ground_height(world, at);
     let disc = draped(world, def, at, base);
     let disc = world.resource_mut::<Assets<Mesh>>().add(disc);
@@ -316,14 +306,14 @@ impl LaidGlyph {
         let origin = *world.resource::<RenderOrigin>();
         self.shown = show;
         let content = world.resource::<Content>().clone();
-        let def = GlyphFixture::Place.get(&content);
+        let def = CharacterCircle::of(&content);
         let chosen = if show == GlyphShow::Chosen { 1.0 } else { 0.0 };
         self.grown = toward(self.grown, chosen, step(dt, def.grow));
         let size = def.unchosen_size + (1.0 - def.unchosen_size) * overshot(self.grown);
         let breath = TAU * time.0 / def.breath.0;
         let eased = step(dt, def.ease);
         for ((material, shown), layer) in self.layers.iter_mut().zip(&def.layers) {
-            *shown = toward(*shown, layer.shown.at(show), eased);
+            *shown = toward(*shown, layer.at(show), eased);
             let pulse = 1.0 - layer.pulse * (0.5 - 0.5 * (breath - TAU * layer.phase).cos());
             let turned = layer.spin.0.to_radians() * time.0;
             let mut materials = world.resource_mut::<Assets<StandardMaterial>>();
@@ -397,7 +387,7 @@ const GOLDEN_TURN: f32 = 2.399_963;
 
 /// A disc as wide as the glyph and a little more, lying over the ground round `at`, `LIFT` above
 /// it: its positions from `base` up, its picture spanning the glyph's size.
-fn draped(world: &World, def: &GlyphDef, at: Pos<Meters>, base: Meters) -> Mesh {
+fn draped(world: &World, def: &CharacterCircle, at: Pos<Meters>, base: Meters) -> Mesh {
     let size = def.size.0;
     let reach = size / 2.0 * REACH;
     let mut positions = Vec::new();
@@ -498,4 +488,20 @@ fn is_still(speed: &DegreesPerSec) -> bool {
 
 fn is_zero(value: &f32) -> bool {
     *value == 0.0
+}
+
+fn is_whole(value: &f32) -> bool {
+    *value == whole()
+}
+
+fn whole() -> f32 {
+    1.0
+}
+
+fn is_white(color: &Rgb) -> bool {
+    *color == white()
+}
+
+fn white() -> Rgb {
+    Rgb::WHITE
 }

@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bevy_ecs::prelude::*;
 
 use crate::core::audio::playback::SfxId;
-use crate::core::content::{Content, Fixture};
+use crate::core::content::Content;
 use crate::core::text::LineText;
 use crate::systems::class::{self, Class, SkillPoints};
 use crate::systems::equipment::{self, Equipment};

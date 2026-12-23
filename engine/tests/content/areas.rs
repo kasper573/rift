@@ -1870,7 +1870,7 @@ fn a_terrains_litter_names_a_cover_stage_shader_fills_only_what_it_declares_and_
     let pebble = |thick: f32| json!({ "props": [{ "prop": path("prop", "pebble") }], "per_square_meter": thick, "size": [0.2, 0.4], "tint": green });
     let litter = |shader: &str, params: Value, body: Value| {
         let mut litter =
-            json!({ "drawn_by": { "shader": path("vfx_shader", shader), "params": params } });
+            json!({ "drawn_by": { "shader": path("shader", shader), "params": params } });
         for (key, value) in body.as_object().expect("the litter's fields") {
             litter[key] = value.clone();
         }
@@ -1878,11 +1878,11 @@ fn a_terrains_litter_names_a_cover_stage_shader_fills_only_what_it_declares_and_
     };
     let game = || {
         game()
-            .shader_on("blades", COVER)
-            .edit("vfx_shader", "blades", |row| {
-                row["params"] =
-                    json!([{ "name": "tip", "kind": "color", "default": [255, 255, 255, 255] }]);
-            })
+            .shader_with(
+                "blades",
+                json!({ "stage": COVER, "params": { "tip": { "default": [255, 255, 255] } } }),
+                COVER.spec().blank,
+            )
             .shader("flash")
             .prop("pebble", json!({ "type": "none" }))
             .area("meadow", &Map::open(8, 8), json!([]))
@@ -2004,7 +2004,7 @@ fn a_props_material_draws_in_pictures_its_model_can_lay_or_by_a_prop_stage_shade
         ),
         (
             "a shader of another stage",
-            json!({ "shader": path("vfx_shader", "flash") }),
+            json!({ "shader": path("shader", "flash") }),
         ),
         (
             "nothing to turn a relief by",
@@ -2021,7 +2021,7 @@ fn a_props_material_draws_in_pictures_its_model_can_lay_or_by_a_prop_stage_shade
     );
     for material in [
         json!({ "color": "pictures/paint.png" }),
-        json!({ "color": "pictures/paint.png", "shader": path("vfx_shader", "bark") }),
+        json!({ "color": "pictures/paint.png", "shader": path("shader", "bark") }),
         json!({ "shadow": false }),
     ] {
         painted(material).load();
@@ -2053,7 +2053,7 @@ fn an_areas_scenery_stands_again_only_when_a_file_it_is_made_from_changes() {
                 testkit::TURF,
                 json!({
                     "color": [120, 150, 60, 255],
-                    "footstep": path("sfx", testkit::STEP),
+                    "footstep": path("sound", testkit::STEP),
                 }),
             ),
             true,

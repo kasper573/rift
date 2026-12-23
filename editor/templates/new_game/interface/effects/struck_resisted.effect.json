@@ -1,0 +1,143 @@
+{
+  "lasts": 0.8,
+  "layers": [
+    {
+      "type": "shader",
+      "shader": "vfx/shaders/aura.shader",
+      "on": {
+        "type": "ground",
+        "size": 1.5
+      },
+      "params": {
+        "color": {
+          "color": [
+            110,
+            255,
+            128
+          ],
+          "brightness": 0.8945
+        }
+      }
+    },
+    {
+      "type": "particles",
+      "emit": {
+        "type": "rate",
+        "per_second": 26.0
+      },
+      "from": {
+        "type": "body",
+        "radius": 0.45,
+        "height": 1.6
+      },
+      "velocity": {
+        "type": "swirl",
+        "speed": 0.4,
+        "up": 0.7
+      },
+      "life": [
+        0.7,
+        1.3
+      ],
+      "size": [
+        [
+          0.0,
+          0.0
+        ],
+        [
+          0.2,
+          0.09
+        ],
+        [
+          1.0,
+          0.0
+        ]
+      ],
+      "color": [
+        [
+          0.0,
+          {
+            "color": [
+              144,
+              255,
+              144
+            ],
+            "brightness": 4.0
+          }
+        ],
+        [
+          1.0,
+          {
+            "color": [
+              144,
+              255,
+              144
+            ],
+            "brightness": 2.0
+          }
+        ]
+      ],
+      "time": {
+        "lasts": 0.5
+      }
+    },
+    {
+      "type": "surface",
+      "rim": {
+        "keys": [
+          [
+            0.0,
+            {
+              "color": [
+                144,
+                255,
+                144
+              ],
+              "brightness": 2.0
+            }
+          ],
+          [
+            1.0,
+            {
+              "color": [
+                0,
+                0,
+                0
+              ],
+              "alpha": 0.0
+            }
+          ]
+        ]
+      },
+      "glow": {
+        "keys": [
+          [
+            0.0,
+            {
+              "color": [
+                144,
+                255,
+                144
+              ],
+              "brightness": 0.2
+            }
+          ],
+          [
+            1.0,
+            {
+              "color": [
+                0,
+                0,
+                0
+              ],
+              "alpha": 0.0
+            }
+          ]
+        ]
+      },
+      "time": {
+        "lasts": 0.6
+      }
+    }
+  ]
+}
