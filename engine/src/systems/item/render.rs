@@ -85,7 +85,7 @@ pub(super) struct DropAnim {
     to: StoreyPos,
     delay: Seconds,
     elapsed: Seconds,
-    drop_sfx: SfxId,
+    drop_sfx: Option<SfxId>,
     /// The sound of its rarity, for the one item of a drop that plays it.
     rarity_sfx: Option<SfxId>,
 }
@@ -110,7 +110,8 @@ fn use_sounds(
     mut play: MessageWriter<PlaySfx>,
 ) {
     for consumed in consumed.read() {
-        let Some(id) = consumed.item.get(&content).sfx.on_use else {
+        let sounds = consumed.item.get(&content).sounds(&content);
+        let Some(id) = sounds.and_then(|sounds| sounds.on_use) else {
             continue;
         };
         let Ok(position) = positions.get(consumed.actor) else {
@@ -132,7 +133,9 @@ fn dress_drop(
     let Ok(dropped) = drops.get(add.entity) else {
         return;
     };
-    let shown = dropped.item.get(&content).look;
+    let Some(shown) = dropped.item.get(&content).look(&content) else {
+        return;
+    };
     let look = shown.get(&content);
     let least = content.built::<GameSettings>().drops.least_size;
     let bounds = content
@@ -215,9 +218,9 @@ fn start_drops(
             .iter()
             .filter_map(|&entity| {
                 let (item, _, reservation) = drops.get(entity).ok()?;
-                let rarity = item.item.get(&content).rarity.get(&content);
-                let sfx = rarity.dropped.sfx?;
-                item::takeable(reservation, &taker).then_some((rarity.rank, entity, sfx))
+                let rarity = item.item.get(&content).rarity;
+                let sfx = rarity.get(&content).lands_sound?;
+                item::takeable(reservation, &taker).then_some((rarity.rank(), entity, sfx))
             })
             .max_by_key(|(rank, ..)| *rank);
         for (index, &entity) in dropped.items.iter().enumerate() {
@@ -229,7 +232,11 @@ fn start_drops(
                 to: position.stands(),
                 delay: DROP_STAGGER * index as f32,
                 elapsed: Seconds(0.0),
-                drop_sfx: item.item.get(&content).sfx.drop,
+                drop_sfx: item
+                    .item
+                    .get(&content)
+                    .sounds(&content)
+                    .map(|sounds| sounds.drop),
                 rarity_sfx: sounding
                     .filter(|(_, sounds, _)| *sounds == entity)
                     .map(|(.., sfx)| sfx),
@@ -272,7 +279,7 @@ fn animate_drops(world: &mut World) {
             .clamp(0.0, 1.0);
         let landed = anim.elapsed - anim.delay >= DROP_DURATION;
         let (from, to) = (anim.from, anim.to);
-        let sounds = [Some(anim.drop_sfx), anim.rarity_sfx];
+        let sounds = [anim.drop_sfx, anim.rarity_sfx];
         let along = f64::from(motion::ease_out(t));
         let at = from.pos.lerp(to.pos, along);
         let hop = DROP_HOP.0 * f64::from((std::f32::consts::PI * t).sin());
@@ -341,7 +348,7 @@ fn mark_drops(world: &mut World) {
         };
         let rarity = dropped.item.get(&content).rarity.get(&content);
         let look = DecalLook::Glow {
-            color: rarity.gradient.from.color().with_alpha(shown),
+            color: rarity.colours.from.color().with_alpha(shown),
         };
         if let Some(mut decal) = world.get_mut::<GroundDecal>(disc)
             && (decal.at != at.pos || decal.storey != at.storey || decal.look != look)
@@ -428,11 +435,11 @@ fn play_effects(world: &mut World) {
             (entity, dropped.clone(), away, landed)
         })
         .filter(|(_, dropped, _, landed)| {
-            let plays = &dropped.item.get(&content).rarity.get(&content).dropped;
-            plays.vfx.is_some() || (*landed && plays.landing_vfx.is_some())
+            let plays = dropped.item.get(&content).rarity.get(&content);
+            plays.lies_with.is_some() || (*landed && plays.lands_with.is_some())
         })
         .collect();
-    let rank = |dropped: &DroppedItem| dropped.item.get(&content).rarity.get(&content).rank;
+    let rank = |dropped: &DroppedItem| dropped.item.get(&content).rarity.rank();
     asking.sort_by(|a, b| rank(&b.1).cmp(&rank(&a.1)).then(a.2.total_cmp(&b.2)));
     asking.truncate(places);
     let lying: Vec<Entity> = world
@@ -445,13 +452,13 @@ fn play_effects(world: &mut World) {
         let rarity = placed.map(|(_, dropped, ..)| dropped.item.get(&content).rarity.get(&content));
         let standing = rarity.and_then(|rarity| {
             Some(StandingVfx {
-                plays: vec![rarity.dropped.vfx.clone()?],
+                plays: vec![rarity.lies_with.clone()?],
                 held: calm,
             })
         });
         let burst = placed
             .filter(|(.., landed)| *landed && !calm)
-            .and_then(|_| rarity?.dropped.landing_vfx.clone())
+            .and_then(|_| rarity?.lands_with.clone())
             .zip(now);
         if let Some((play, now)) = burst {
             let until = now.after(play.vfx.get(&content).lasts());

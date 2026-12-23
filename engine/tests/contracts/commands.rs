@@ -5,7 +5,7 @@ use engine::systems::item::{self, DropItemRequest, ItemDef, UseItemRequest};
 use engine::systems::player::{ArrivalHold, CommandLock};
 use engine::systems::stat;
 use serde_json::json;
-use testkit::{BODY, GEAR, Game, Map, Sim, path};
+use testkit::{BODY, Game, Map, Sim};
 
 #[test]
 fn a_command_lock_or_an_arrival_hold_refuses_use_drop_and_unequip_until_it_lifts() {
@@ -20,10 +20,7 @@ fn camp() -> (Sim, Entity) {
         .slots(BODY, &["head"])
         .item(
             "potion",
-            json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "script", "script": "potion_drink.script.json" }],
-            }),
+            json!({ "category": "material", "scripts": [{ "script": "potion_drink.script.json" }] }),
         )
         .script(
             "potion_drink",
@@ -34,10 +31,10 @@ fn camp() -> (Sim, Entity) {
                 "mend": { "type": "heal", "by": 25.0 },
             }),
         )
-        .item("tusk", json!({ "kind": { "type": "resource" } }))
-        .equipment(
+        .item("tusk", json!({ "category": "material" }))
+        .worn(
             "helmet",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" } }),
+            json!({ "category": "head" }),
         )
         .shader("damage_pop")
         .vfx("healed")

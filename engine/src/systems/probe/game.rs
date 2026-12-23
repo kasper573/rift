@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::core::content::ContentId;
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, Fixture, with_content};
+use crate::core::geometry::Shape;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
 use crate::core::units::{Degrees, MeterPos, MeterSize, Meters, Seconds, SquareKm, StoreyPos};
 use crate::systems::GameSettings;
@@ -31,7 +32,7 @@ use crate::systems::npc::{NpcDef, NpcId};
 use crate::systems::player::test_character::TestCharacterDef;
 use crate::systems::population::Spawns;
 use crate::systems::region::RegionId;
-use crate::systems::skill::{SkillDef, SkillId, Targeting};
+use crate::systems::skill::{Rank, SkillDef, SkillId, Targeting};
 
 /// A question for the probe that only a frame of a running client answers, one JSON line each,
 /// answered with one JSON line before the next is asked.
@@ -259,8 +260,12 @@ pub struct ProbeItem {
 pub struct ProbeSkill {
     pub skill: SkillId,
     pub name: String,
-    /// What it is aimed at, how far, and the shape it strikes.
     pub target: Targeting,
+    /// How far away what it is aimed at may be at its first rank, for a skill that says.
+    pub range: Option<Meters>,
+    /// The ground it covers at its first rank, for a skill that covers any.
+    pub area: Option<Shape>,
+    pub max_targets: Option<u32>,
 }
 
 /// A mount of the game: how it travels and so where it goes, how far off it its rider steps, and
@@ -552,7 +557,7 @@ fn json(value: &impl Serialize) -> Value {
 fn game(content: &Content) -> ProbeGame {
     let inputs = InputMap::new(content);
     ProbeGame {
-        initial_spawn: content.built::<GameSettings>().initial_spawn,
+        initial_spawn: content.built::<GameSettings>().start,
         test_characters: content.ids::<TestCharacterDef>().collect(),
         spacing: Bodies::of(content)
             .expect("a game that loaded knows its bodies")
@@ -597,7 +602,10 @@ fn game(content: &Content) -> ProbeGame {
                 ProbeSkill {
                     skill,
                     name: def.name.clone(),
-                    target: def.target,
+                    target: skill.targeting(content),
+                    range: def.range_at(Rank::FIRST),
+                    area: skill.shape_at(content, Rank::FIRST),
+                    max_targets: def.max_targets,
                 }
             })
             .collect(),

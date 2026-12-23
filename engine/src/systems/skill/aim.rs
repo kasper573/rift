@@ -111,8 +111,8 @@ impl Aimed {
 
     fn targeting(self, content: &Content) -> Targeting {
         match self {
-            Aimed::Skill { skill, .. } => skill.get(content).target,
-            Aimed::Landing => Targeting::Spot { range: None },
+            Aimed::Skill { skill, .. } => skill.targeting(content),
+            Aimed::Landing => Targeting::Spot,
         }
     }
 }
@@ -146,7 +146,7 @@ pub fn spot_aim(world: &mut World) -> Option<SpotAim> {
     let me = session::me(world)?;
     if !matches!(
         aimed.targeting(world.resource::<Content>()),
-        Targeting::Spot { .. }
+        Targeting::Spot
     ) {
         return None;
     }
@@ -170,11 +170,11 @@ pub fn spot_aim(world: &mut World) -> Option<SpotAim> {
 /// anything fitting was there to cast at.
 pub fn cast_at_pointer(world: &mut World, skill: SkillId) -> bool {
     let content = world.resource::<Content>().clone();
-    let def = skill.get(&content);
-    let aim = render::pointed(world).and_then(|pointed| aim_at(world, &pointed, def.target));
+    let targeting = skill.targeting(&content);
+    let aim = render::pointed(world).and_then(|pointed| aim_at(world, &pointed, targeting));
     let me = session::me(world);
     let aim = match (aim, me) {
-        (Some(CastAim::Point(spot)), Some(me)) if matches!(def.target, Targeting::Spot { .. }) => {
+        (Some(CastAim::Point(spot)), Some(me)) if targeting == Targeting::Spot => {
             let rank = super::rank_of(world, me, skill);
             let aimed = Aimed::Skill { skill, rank };
             Some(CastAim::Point(brought_in(world, me, aimed, spot)))
@@ -182,7 +182,7 @@ pub fn cast_at_pointer(world: &mut World, skill: SkillId) -> bool {
         (aim, _) => aim,
     };
     let refusal = match (aim, me) {
-        (Some(CastAim::Point(spot)), Some(me)) if matches!(def.target, Targeting::Spot { .. }) => {
+        (Some(CastAim::Point(spot)), Some(me)) if targeting == Targeting::Spot => {
             casting::spot_refused(world, me, skill, spot)
         }
         _ => None,
@@ -392,9 +392,7 @@ impl Claimant for AimClaimant {
         let targeting = aimed.targeting(world.resource::<Content>());
         let aim = match (claim, session::me(world)) {
             (Some(ClickClaim::Aim(target)), _) => CastAim::Actor(target),
-            (Some(ClickClaim::AimAt(point)), Some(me))
-                if matches!(targeting, Targeting::Spot { .. }) =>
-            {
+            (Some(ClickClaim::AimAt(point)), Some(me)) if matches!(targeting, Targeting::Spot) => {
                 CastAim::Point(brought_in(world, me, aimed, point))
             }
             (Some(ClickClaim::AimAt(point)), _) if targeting.aimed_at_point() => {
@@ -407,7 +405,7 @@ impl Claimant for AimClaimant {
         };
         // A click on a spot that will not do says why and leaves the aim armed for a better one.
         let refusal = match (targeting, aim, session::me(world)) {
-            (Targeting::Spot { .. }, CastAim::Point(spot), Some(me)) => {
+            (Targeting::Spot, CastAim::Point(spot), Some(me)) => {
                 spot_refusal(world, me, aimed, spot)
             }
             _ => None,
@@ -502,7 +500,7 @@ pub fn draw_aim(world: &mut World) {
     });
     if matches!(
         aimed.targeting(world.resource::<Content>()),
-        Targeting::Spot { .. }
+        Targeting::Spot
     ) {
         prompt(world, &gui, me, aimed);
     }
@@ -697,7 +695,7 @@ fn aim_at(world: &mut World, pointed: &Pointed, targeting: Targeting) -> Option<
         Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } => Some(CastAim::Point(
             StoreyPos::new(pointed.ground?, pointed.storey),
         )),
-        Targeting::Spot { .. } => Some(CastAim::Point(pointed.spot?)),
+        Targeting::Spot => Some(CastAim::Point(pointed.spot?)),
         Targeting::Caster => None,
     }
 }
@@ -716,14 +714,14 @@ fn aimed_area(world: &mut World, aimed: Aimed) -> Option<AimedArea> {
     let Aimed::Skill { skill, rank } = aimed else {
         return None;
     };
-    let def = skill.get(&content);
-    let shape = def.shape_at(rank)?;
+    let targeting = skill.targeting(&content);
+    let shape = skill.shape_at(&content, rank)?;
     let from = movement::position(world, me)?;
     let point = render::cursor_ground(world)?;
     Some(AimedArea {
-        footprint: def.target.place(shape, from, point),
-        hostile: def.target.hostile(),
-        melee: matches!(def.target, Targeting::MeleeArea { .. }),
+        footprint: targeting.place(shape, from, point),
+        hostile: targeting.hostile(),
+        melee: matches!(targeting, Targeting::MeleeArea { .. }),
     })
 }
 

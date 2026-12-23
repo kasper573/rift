@@ -39,7 +39,7 @@ use engine::systems::stat::{self, StatKind, Stats};
 use engine::systems::status::{self, StatusEffectDef, Statuses};
 use engine::systems::{GameSettings, dialogue};
 use serde_json::json;
-use testkit::{Declared, GEAR, Game, Map, Sim, path};
+use testkit::{Declared, Game, Map, Sim, path};
 
 #[test]
 fn a_character_joined_from_a_row_is_that_character_and_a_start_of_its_own_moves_it_and_nothing_else()
@@ -141,7 +141,7 @@ fn a_character_joined_from_a_row_is_that_character_and_a_start_of_its_own_moves_
     let mut sim = returning_to("village");
     let content = sim.world.resource::<Content>().clone();
     let village = sim.id::<AreaDef>("village");
-    let spawn = content.built::<GameSettings>().initial_spawn;
+    let spawn = content.built::<GameSettings>().start;
     let snapshot = CharacterSnapshot {
         start: CharacterStart::InitialSpawn(AtInitialSpawn::InitialSpawn),
         ..tess(&content, spawn)
@@ -176,7 +176,7 @@ fn a_character_keeps_everything_across_a_warp_and_across_being_saved() {
     let mut village = returning_to("village");
     let mut forest = returning_to("forest");
     let content = village.world.resource::<Content>().clone();
-    let start = content.built::<GameSettings>().initial_spawn;
+    let start = content.built::<GameSettings>().start;
     let player = village.join_as(
         1,
         JoinAs {
@@ -397,7 +397,7 @@ fn what_runs_on_the_clock_ran_while_a_saved_character_was_away_and_its_effects_w
 fn what_a_running_status_holds_is_saved_and_read_back_to_the_byte() {
     let mut village = returning_to("village");
     let content = village.world.resource::<Content>().clone();
-    let start = content.built::<GameSettings>().initial_spawn;
+    let start = content.built::<GameSettings>().start;
     let staged = |snapshot| JoinAs {
         snapshot,
         start,
@@ -453,17 +453,13 @@ fn what_a_running_status_holds_is_saved_and_read_back_to_the_byte() {
     assert_eq!(held_by(&again, back), written, "held on as it was saved");
 }
 
-/// Everything `character` is, as it would cross to another world.
 /// A game changes while a character is played in it: a server of what it has become takes the
 /// character as it stands, with what it holds by whatever name that goes now, and without what is
 /// gone.
 #[test]
 fn a_character_asked_for_as_it_stands_is_played_on_in_the_game_as_it_has_become() {
-    let gold = json!({
-        "kind": { "type": "resource" },
-        "modules": [{ "type": "stack", "max": 1000 }],
-    });
-    let resource = json!({ "kind": { "type": "resource" } });
+    let gold = json!({ "category": "material", "stack": 1000 });
+    let material = json!({ "category": "material" });
     let game = || {
         Game::new()
             .area("village", &Map::open(9, 9), json!([]))
@@ -472,12 +468,12 @@ fn a_character_asked_for_as_it_stands_is_played_on_in_the_game_as_it_has_become(
     };
     let was = game()
         .item("gold", gold.clone())
-        .item("bone", resource.clone())
-        .item("tusk", resource.clone())
+        .item("bone", material.clone())
+        .item("tusk", material.clone())
         .load();
     let mut renamed = gold;
     renamed["id"] = json!(path("item", "gold"));
-    let now = game().item("coin", renamed).item("tusk", resource).load();
+    let now = game().item("coin", renamed).item("tusk", material).load();
 
     let mut sim = serving(was.clone(), "forest");
     let start = Place::ground(id(&was, "forest"), Pos::new(6.0, 4.0));
@@ -520,12 +516,13 @@ fn a_character_asked_for_as_it_stands_is_played_on_in_the_game_as_it_has_become(
     assert_eq!(
         join_as.snapshot.bag.to_vec(),
         [
-            BagEntry::of(2, ItemStack::new(id(&now, "coin"), 20)),
-            BagEntry::of(3, ItemStack::new(id(&now, "tusk"), 1)),
+            BagEntry::of(0, ItemStack::new(id(&now, "coin"), 20)),
+            BagEntry::of(1, ItemStack::new(id(&now, "tusk"), 1)),
         ]
     );
 }
 
+/// Everything `character` is, as it would cross to another world.
 fn state(sim: &Sim, character: Entity) -> CharacterState {
     let rises = sim
         .world
@@ -541,15 +538,15 @@ fn returning_to(area: &str) -> Sim {
         .hero("village", 4.0, 4.0)
         .item(
             "gold",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 1000 }] }),
+            json!({ "category": "material", "stack": 1000 }),
         )
         .item(
             "tusk",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 50 }] }),
+            json!({ "category": "material", "stack": 50 }),
         )
-        .item("bone", json!({ "kind": { "type": "resource" } }))
+        .item("bone", json!({ "category": "material" }))
         .stance("shield", 1, "off")
-        .equipment("shield", json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": "shield.stance.json" } }))
+        .equipment("shield", json!({ "stance": "shield.stance.json" }))
         .npc("chief", 60.0, json!([]))
         .quest("errand",
             json!({
@@ -578,21 +575,19 @@ fn returning_to(area: &str) -> Sim {
             "shop",
             "wares",
             json!({
-                "title": "Wares",
                 "mark": "merchant.attention.json",
                 "buys_back": 3,
-                "modules": [
+                "name": "Wares",
+                "sells": [
                     {
-                        "type": "sells",
                         "item": "bone.item.json",
                         "price": [{ "item": "gold.item.json", "count": 2 }],
-                        "stock": { "type": "unlimited" },
                     },
                     {
-                        "type": "sells",
                         "item": "tusk.item.json",
                         "price": [{ "item": "gold.item.json", "count": 3 }],
-                        "stock": { "type": "limited", "count": 3, "restock": 600.0 },
+                        "stock": 3,
+                        "restock": 600.0,
                     },
                 ],
             }),
@@ -600,11 +595,12 @@ fn returning_to(area: &str) -> Sim {
         .mark("merchant")
         .memory("taunted", "never")
         .edit("class", "hero", |hero| {
-            hero["tree"] = json!({
-                "guard": { "skill": "guard.skill.json", "at": { "x": 0.0, "y": 0.0 } },
-                "punch": { "skill": "punch.skill.json", "at": { "x": 80.0, "y": 0.0 } },
-            });
-            hero["levels"] = json!([{ "xp": 0, "skill_points": 2 }]);
+            hero["tree"] = json!([
+                { "key": "guard", "skill": "guard.skill.json", "at": [0.0, -0.428571] },
+                { "key": "punch", "skill": "punch.skill.json", "at": [0.5, -0.428571] },
+            ]);
+            hero["xp"] = json!([0]);
+            hero["skill_points"] = json!([2]);
         })
         .row(
             "skill",
@@ -612,10 +608,10 @@ fn returning_to(area: &str) -> Sim {
             json!({
                 "name": "Guard",
                 "icon": "icons/hero.png",
-                "target": { "type": "caster" },
+                "target": "self",
+                "points": [1],
                 "cooldown": 600.0,
-                "levels": [{ "cost": 1 }],
-                "modules": [{ "type": "script", "script": "mends.script.json" }],
+                "scripts": [{ "script": "mends.script.json" }],
             }),
         )
         .script(
@@ -645,10 +641,10 @@ fn returning_to(area: &str) -> Sim {
             json!({
                 "name": "Punch",
                 "icon": "icons/hero.png",
-                "target": { "type": "single", "affects": "enemy" },
+                "target": "enemy",
+                "points": [1],
                 "basic_attack": true,
-                "levels": [{ "cost": 1 }],
-                "modules": [{ "type": "script", "script": "strikes.script.json" }],
+                "scripts": [{ "script": "strikes.script.json" }],
             }),
         )
         .script(
@@ -659,16 +655,14 @@ fn returning_to(area: &str) -> Sim {
                 "hit": { "type": "damage", "who": { "type": "skill_targets" }, "by": 1.0 },
             }),
         )
-        .item("mark", json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 50 }] }))
-        .item("beat", json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 50 }] }))
-        .row(
-            "status_effect",
-            "blessed",
+        .item("mark", json!({ "category": "material", "stack": 50 }))
+        .item("beat", json!({ "category": "material", "stack": 50 }))
+        .status("blessed",
             json!({
                 "name": "Blessed",
                 "icon": "icons/hero.png",
-                "category": "buff",
-                "modules": [{ "type": "script", "script": "blessed_holds.script.json" }],
+                "kind": "buff",
+                "scripts": [{ "script": "blessed_holds.script.json" }],
             }),
         )
         .script(
@@ -682,14 +676,13 @@ fn returning_to(area: &str) -> Sim {
                 "beat": { "type": "items", "give": [{ "item": "beat.item.json" }] },
             }),
         )
-        .row(
-            "status_effect",
+        .status(
             "armored",
             json!({
                 "name": "Armored",
                 "icon": "icons/hero.png",
-                "category": "buff",
-                "modules": [{ "type": "script", "script": "armored_holds.script.json" }],
+                "kind": "buff",
+                "scripts": [{ "script": "armored_holds.script.json" }],
             }),
         )
         .script(

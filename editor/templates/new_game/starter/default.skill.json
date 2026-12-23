@@ -1,6 +1,9 @@
 {
-  "target": {
-    "type": "single",
-    "affects": "enemy"
+  "target": "enemy",
+  "points": [
+    1
+  ],
+  "cast_time": {
+    "move": "raise"
   }
 }

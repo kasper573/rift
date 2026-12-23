@@ -1,10 +1,9 @@
 {
   "name": "New Game",
-  "content_version": "4d000347",
-  "initial_spawn": {
+  "content_version": "7b3cb546",
+  "start": {
     "area": "meadow.area",
     "x": 8.0,
     "y": 6.0
-  },
-  "character": "hero.character.json"
+  }
 }

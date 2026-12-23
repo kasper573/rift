@@ -216,10 +216,7 @@ fn moor() -> Sim {
         .asset("icons/fire.png", testkit::png(1, 1))
         .item(
             "kit",
-            json!({
-                "kind": { "type": "usable", "casts": path("skill", "pitch_fire") },
-                "modules": [{ "type": "stack", "max": 10 }],
-            }),
+            json!({ "category": "material", "casts": path("skill", "pitch_fire"), "stack": 10 }),
         )
         .row(
             "skill",
@@ -227,15 +224,12 @@ fn moor() -> Sim {
             json!({
                 "name": "Pitch a fire",
                 "icon": "icons/fire.png",
-                "target": {
-                    "type": "ranged_area",
-                    "affects": "ally",
-                    "range": 4.0,
-                    "shape": { "type": "circle", "radius": 0.5 },
-                },
-                "cost": [{ "item": path("item", "kit"), "count": 1 }],
-                "levels": [{ "cost": 1 }],
-                "modules": [{ "type": "script", "script": path("script", "pitch_fire_stand") }],
+                "target": "ally",
+                "range": 4.0,
+                "area": { "circle": { "radius": 0.5 } },
+                "points": [1],
+                "uses_up": [{ "item": path("item", "kit"), "count": 1 }],
+                "scripts": [{ "script": path("script", "pitch_fire_stand") }],
             }),
         )
         .script(
@@ -290,14 +284,12 @@ fn moor() -> Sim {
                 "apart": { "type": "despawn", "who": { "type": "owner" } },
             }),
         )
-        .row(
-            "status_effect",
-            "burning",
+        .status("burning",
             json!({
                 "name": "Burning",
                 "icon": "icons/fire.png",
-                "category": "buff",
-                "modules": [{ "type": "script", "script": path("script", "burning_doused") }],
+                "kind": "buff",
+                "scripts": [{ "script": path("script", "burning_doused") }],
             }),
         )
         .script(

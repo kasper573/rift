@@ -40,7 +40,9 @@ pub(super) const ID: &str = "id";
 pub const BASED_ON: &str = "based_on";
 
 /// The files of one type: the path of each, and its identity. A file's id is its place among the
-/// identities, sorted bytewise, so no id changes as a file moves and keeps its identity.
+/// identities, sorted bytewise, so no id changes as a file moves and keeps its identity. A type
+/// kept as a list of the rules has its rows for files: the path of each is its word, and its id its
+/// place in the list, whose order may mean something.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FileNames {
     /// Sorted bytewise.
@@ -51,6 +53,8 @@ pub struct FileNames {
     places: Vec<u32>,
     /// By id.
     identities: Arc<Vec<String>>,
+    /// Every id, by its identity sorted bytewise.
+    known: Vec<u32>,
     /// What each file based on another states it is based on, by its path.
     bases: Arc<BTreeMap<String, String>>,
 }
@@ -76,21 +80,36 @@ impl FileNames {
             .collect();
         files.sort_unstable();
         files.dedup_by(|later, first| later.0 == first.0);
-        let mut places: Vec<u32> = (0..files.len() as u32).collect();
-        places.sort_by(|&a, &b| files[a as usize].1.cmp(&files[b as usize].1));
-        let mut ids = vec![0; files.len()];
-        for (id, &place) in places.iter().enumerate() {
-            ids[place as usize] = id as u32;
+        files.sort_by(|a, b| a.1.cmp(&b.1));
+        FileNames::by_id(files, bases)
+    }
+
+    /// The rows of a list by the word of each, in the list's order, with the header each states.
+    pub(super) fn in_order(rows: impl IntoIterator<Item = (String, Header)>) -> FileNames {
+        let rows = rows.into_iter().map(|(word, header)| {
+            let identity = header.id.unwrap_or_else(|| word.clone());
+            (word, identity)
+        });
+        FileNames::by_id(rows.collect(), BTreeMap::new())
+    }
+
+    /// `files`, the path and the identity of each, by id.
+    fn by_id(files: Vec<(String, String)>, bases: BTreeMap<String, String>) -> FileNames {
+        let mut ids: Vec<u32> = (0..files.len() as u32).collect();
+        let mut known = ids.clone();
+        ids.sort_by(|&a, &b| files[a as usize].0.cmp(&files[b as usize].0));
+        known.sort_by(|&a, &b| files[a as usize].1.cmp(&files[b as usize].1));
+        let mut places = vec![0; files.len()];
+        for (place, &id) in ids.iter().enumerate() {
+            places[id as usize] = place as u32;
         }
-        let identities = places
-            .iter()
-            .map(|&place| files[place as usize].1.clone())
-            .collect();
+        let paths = ids.iter().map(|&id| files[id as usize].0.clone()).collect();
         FileNames {
-            paths: Arc::new(files.into_iter().map(|(path, _)| path).collect()),
+            paths: Arc::new(paths),
             ids,
             places,
-            identities: Arc::new(identities),
+            identities: Arc::new(files.into_iter().map(|(_, identity)| identity).collect()),
+            known,
             bases: Arc::new(bases),
         }
     }
@@ -126,7 +145,7 @@ impl FileNames {
         &self.paths
     }
 
-    /// Every identity, by id: sorted bytewise.
+    /// Every identity, by id.
     pub fn identities(&self) -> &Arc<Vec<String>> {
         &self.identities
     }
@@ -145,7 +164,9 @@ impl FileNames {
     }
 
     pub fn id_known_as(&self, identity: &str) -> Option<u32> {
-        found(&self.identities, identity).map(|id| id as u32)
+        let at = self.first_known_as(identity);
+        let id = *self.known.get(at)?;
+        (self.identity(id) == Some(identity)).then_some(id)
     }
 
     /// The identity of the file at `path`.
@@ -182,13 +203,7 @@ impl FileNames {
         self.paths
             .iter()
             .map(String::as_str)
-            .filter(|path| {
-                let id = self.id_at(path).expect("a path of its own");
-                let same = |other: Option<u32>| {
-                    other.is_some_and(|other| self.identity(other) == self.identity(id))
-                };
-                same(id.checked_sub(1)) || same(id.checked_add(1))
-            })
+            .filter(|path| !self.sharing(path).is_empty())
             .collect()
     }
 
@@ -197,14 +212,18 @@ impl FileNames {
         let Some(identity) = self.identity_at(path) else {
             return Vec::new();
         };
-        let first = self
-            .identities
-            .partition_point(|known| known.as_str() < identity);
-        (first as u32..)
-            .take_while(|&id| self.identity(id) == Some(identity))
-            .filter_map(|id| self.path(id))
+        self.known[self.first_known_as(identity)..]
+            .iter()
+            .take_while(|&&id| self.identity(id) == Some(identity))
+            .filter_map(|&id| self.path(id))
             .filter(|other| *other != path)
             .collect()
+    }
+
+    /// Where among `known` those that go by `identity` begin.
+    fn first_known_as(&self, identity: &str) -> usize {
+        self.known
+            .partition_point(|&id| self.identities[id as usize].as_str() < identity)
     }
 
     /// The identity of a file made anew at `path`: its path, or that numbered `#2`, `#3` and so
@@ -219,7 +238,7 @@ impl FileNames {
             .collect();
         std::iter::once(path.to_owned())
             .chain((2..).map(|n| format!("{path}#{n}")))
-            .find(|identity| others.binary_search(&identity.as_str()).is_err())
+            .find(|identity| !others.contains(&identity.as_str()))
             .expect("a free identity")
     }
 

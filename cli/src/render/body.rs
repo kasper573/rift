@@ -106,12 +106,12 @@ pub fn stand(world: &mut World, content: &Content, posed: &Posed, placed: Transf
     let props = hung
         .into_iter()
         .filter_map(|(hand, item)| {
-            let (_, grip) = item.get(content).wear().and_then(Wear::grasp)?;
+            let (_, grip) = item.get(content).wear(content).and_then(Wear::grasp)?;
             let at = model.hands().get(hand.index())?;
             Some(Prop {
                 hand,
                 joint: at.joint.0.clone(),
-                look: item.get(content).look,
+                look: item.get(content).look(content)?,
                 transform: render::held_at(model, at, grip),
                 plumb: render::plumb_from(model, at, grip),
                 hold: grip.hold,

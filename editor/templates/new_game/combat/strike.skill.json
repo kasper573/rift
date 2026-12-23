@@ -2,17 +2,11 @@
   "name": "Strike",
   "icon": "combat/strike.png",
   "types": [
-    "combat/attack.skill_type.json"
+    "attack"
   ],
   "basic_attack": true,
-  "levels": [
+  "scripts": [
     {
-      "cost": 1
-    }
-  ],
-  "modules": [
-    {
-      "type": "script",
       "script": "combat/strike_used.script.json"
     }
   ]

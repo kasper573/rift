@@ -81,7 +81,7 @@ impl ScenarioSlots {
     pub fn fill(&mut self, content: &Content) {
         let home = *self
             .home
-            .get_or_insert(content.built::<GameSettings>().initial_spawn);
+            .get_or_insert(content.built::<GameSettings>().start);
         if self.tabs.is_empty() {
             self.tabs = vec![
                 InputAction::OpenSkills,

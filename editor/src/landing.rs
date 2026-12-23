@@ -2,7 +2,7 @@
 //! step there, which stays marked until the designer goes on.
 
 use engine::core::content::locate::unescape;
-use engine::core::content::{ContentFile, SETTINGS_FILE, fields_file, table_of};
+use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, fields_file, table_of};
 use engine::core::script::ScriptDef;
 use engine::field;
 use engine::systems::area::scene::scene_file;
@@ -153,6 +153,7 @@ impl Editor {
             problems::select_node(self, thing, &scene_graph::node_pointer(&place.pointer));
             return;
         }
+        row_form::unfold_to(self, thing, &place.pointer);
         match &page {
             EditorPage::Script(at) => {
                 if let Some(step) = step_of(&place.pointer) {
@@ -163,17 +164,14 @@ impl Editor {
                 let column = place.pointer.trim_start_matches('/').replace('/', ".");
                 spreadsheet::select_cell(self, table, Some(thing), column);
             }
-            EditorPage::Row { table, key } => {
-                if table == ClassDef::TABLE {
-                    let of_tree = leads_to(field!(ClassDef, tree), &place.pointer);
-                    let shown = if of_tree {
-                        ClassPage::Tree
-                    } else {
-                        ClassPage::Levels
-                    };
-                    self.views.class.pages.insert(key, shown);
-                }
-                row_form::unfold_module_at(self, table, &place.pointer);
+            EditorPage::Row { table, key } if table == ClassDef::TABLE => {
+                let of_tree = leads_to(field!(ClassDef, tree), &place.pointer);
+                let shown = if of_tree {
+                    ClassPage::Tree
+                } else {
+                    ClassPage::Levels
+                };
+                self.views.class.pages.insert(key, shown);
             }
             _ => {}
         }
@@ -183,6 +181,9 @@ impl Editor {
 fn page_of(place: &PagePlace) -> Option<EditorPage> {
     if place.file == SETTINGS_FILE {
         return Some(EditorPage::Game);
+    }
+    if place.file == RULES_FILE {
+        return Some(EditorPage::Rules);
     }
     if let Some(table) = registry().default_of(&place.file) {
         return Some(EditorPage::Row {

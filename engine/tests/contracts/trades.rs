@@ -425,7 +425,7 @@ impl Host {
 /// A game whose players trade within 6 m, two different items each, and whose bags hold four
 /// stacks.
 fn game() -> Game {
-    let single = json!({ "kind": { "type": "resource" } });
+    let single = json!({ "category": "material" });
     let mut clips = rig_clips();
     clips.push(("sit", Seconds(0.4)));
     Game::new()
@@ -441,14 +441,14 @@ fn game() -> Game {
         .vfx("defeated")
         .item(
             "gold",
-            json!({ "name": "Gold", "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 1000 }] }),
+            json!({ "name": "Gold", "category": "material", "stack": 1000 }),
         )
         .item("sword", single.clone())
         .item("dagger", single.clone())
         .item("stone", single)
         .item(
             "map",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "bound" }] }),
+            json!({ "category": "material", "bound": "yes" }),
         )
         .edit("item", "sword", |sword| sword["name"] = json!("Iron Sword"))
         .edit("item", "dagger", |dagger| dagger["name"] = json!("Dagger"))

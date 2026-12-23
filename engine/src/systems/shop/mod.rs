@@ -15,11 +15,11 @@ use bevy_app::App;
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use strum::{IntoStaticStr, VariantArray};
 
 use crate::core::content::SchemaMark;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    serial,
+    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, serial,
 };
 use crate::core::script::DialogueCamera;
 use crate::core::script::{
@@ -27,7 +27,7 @@ use crate::core::script::{
 };
 use crate::core::script::{
     EffectCall, EventKind, Expr, FlowKey, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow,
-    condition,
+    condition, listed_scripts,
 };
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
@@ -37,7 +37,7 @@ use crate::systems::area::TimeOfDayName;
 use crate::systems::attention::AttentionId;
 use crate::systems::dialogue::ScriptLine;
 use crate::systems::item::{
-    self, ExchangeRefusal, Inventory, ItemCategory, ItemId, ItemModuleKind, ItemStack, SlotStack,
+    self, Bound, ExchangeRefusal, Inventory, ItemCategory, ItemId, ItemStack, SlotStack,
 };
 use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
@@ -55,30 +55,35 @@ pub fn register(app: &mut App) {
         .add_client_message::<ShopRequest>();
 }
 
+/// What a trader sells and buys.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ShopDef {
     /// The shop's name, at the top of its window.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
-    pub title: String,
+    pub name: String,
+    /// Its wares, in the order they are shown. Saves know each by its place here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sells: Vec<ShopWare>,
+    /// What it takes from players. The first row that fits an item decides.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub buys: Vec<ShopBuys>,
+    /// How many of the wares a player last sold here they may buy back.
+    pub buys_back: u32,
     /// The marker shown over whoever or whatever runs the shop.
     pub mark: AttentionId,
-    /// How many of the wares a player last sold here they may buy back; without any, nothing
-    /// sold here comes back.
-    #[schemars(extend("default" = 0))]
-    #[serde(default, skip_serializing_if = "serial::is_zero")]
-    pub buys_back: u32,
-    /// What the shop sells and buys, and how it reacts.
+    /// Lines said as players trade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reactions: Option<ShopReactions>,
+    /// Scripts that run on the shop.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<ShopModule>,
+    pub scripts: Vec<ScriptModule>,
 }
 
 impl NamedContent for ShopDef {
-    const NAME: &'static str = "title";
-
     fn shown_name(&self) -> &str {
-        &self.title
+        &self.name
     }
 }
 
@@ -87,74 +92,67 @@ impl ContentFile for ShopDef {
     const SAVED: bool = true;
     const BASED: bool = true;
     const DEFAULTED: bool = true;
+
+    fn check(&self, check: &mut RowCheck) {
+        for (index, ware) in self.sells.iter().enumerate() {
+            let at = format!("/sells/{index}");
+            check.at_least(format!("{at}/count"), ware.count, 1, "items");
+            check_counts(check, &format!("{at}/price"), &ware.price);
+            if let Some(stock) = ware.stock {
+                check.at_least(format!("{at}/stock"), stock, 1, "in stock");
+            }
+            match (ware.stock, ware.restock) {
+                (Some(_), None) => check.error(
+                    format!("{at}/restock"),
+                    "needed",
+                    "stock without restock",
+                    "how long until one is back, in seconds",
+                ),
+                (None, Some(restock)) => check.error(
+                    format!("{at}/restock"),
+                    "restock without stock",
+                    restock.0,
+                    "a stock beside it, as what has no limit never runs out",
+                ),
+                (_, Some(restock)) if restock.0 <= 0.0 => check.error(
+                    format!("{at}/restock"),
+                    "out of range",
+                    restock.0,
+                    "more than 0 s",
+                ),
+                _ => {}
+            }
+        }
+        for (index, rule) in self.buys.iter().enumerate() {
+            let at = format!("/buys/{index}");
+            check_counts(check, &format!("{at}/pays"), &rule.pays);
+            if rule.item.is_some() == rule.sort.is_some() {
+                let found = if rule.item.is_some() {
+                    "both an item and a sort"
+                } else {
+                    "neither an item nor a sort"
+                };
+                check.error(at, "one of two", found, "an item or a sort, not both");
+            }
+        }
+    }
 }
 
-impl ModuleSet for ShopDef {
-    type Module = ShopModule;
-
-    fn modules(&self) -> &[ShopModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<ShopModule> {
-        &mut self.modules
-    }
-
-    fn rule(module: &ShopModule) -> ModuleRule {
-        match module {
-            ShopModule::Sells(_) | ShopModule::Buys(_) | ShopModule::Script(_) => {
-                ModuleRule::AnyNumber
-            }
-            ShopModule::Reactions(_) => ModuleRule::AtMostOne,
-        }
+fn check_counts(check: &mut RowCheck, at: &str, stacks: &[ItemStack]) {
+    for (nth, stack) in stacks.iter().enumerate() {
+        check.at_least(format!("{at}/{nth}/count"), stack.count, 1, "items");
     }
 }
 
 impl ScriptedRow for ShopDef {
     const OWNER: RunnerKind = SHOP_RUNNER;
 
-    fn script(module: &ShopModule) -> Option<&ScriptModule> {
-        match module {
-            ShopModule::Script(script) => Some(script),
-            _ => None,
-        }
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        listed_scripts(&self.scripts)
     }
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ShopModule {
-    /// A ware the shop sells.
-    Sells(ShopWare),
-    /// Something the shop buys from players.
-    Buys(ShopBuys),
-    /// Lines said as players trade.
-    Reactions(ShopReactions),
-    Script(ScriptModule),
 }
 
 impl ShopDef {
-    pub fn sells(&self) -> impl Iterator<Item = &ShopWare> + Clone {
-        self.modules.iter().filter_map(|module| match module {
-            ShopModule::Sells(ware) => Some(ware),
-            _ => None,
-        })
-    }
-
-    pub fn buys(&self) -> impl Iterator<Item = &ShopBuys> + Clone {
-        self.modules.iter().filter_map(|module| match module {
-            ShopModule::Buys(buys) => Some(buys),
-            _ => None,
-        })
-    }
-
-    pub fn reactions(&self) -> Option<&ShopReactions> {
-        self.modules.iter().find_map(|module| match module {
-            ShopModule::Reactions(reactions) => Some(reactions),
-            _ => None,
-        })
-    }
-
     pub fn pays_for(
         &self,
         content: &Content,
@@ -162,18 +160,18 @@ impl ShopDef {
         declined: &[u32],
     ) -> Result<&[ItemStack], SaleRefusal> {
         let def = item.get(content);
-        if def.has(ItemModuleKind::QuestItem) {
-            return Err(SaleRefusal::QuestItem);
+        match def.bound {
+            Bound::QuestItem => return Err(SaleRefusal::QuestItem),
+            Bound::Yes => return Err(SaleRefusal::Bound),
+            Bound::No => {}
         }
-        if def.bound() {
-            return Err(SaleRefusal::Bound);
-        }
+        let sort = item.category(content);
         let (index, rule) = self
-            .buys()
+            .buys
+            .iter()
             .enumerate()
-            .find(|(_, rule)| match rule.what {
-                Buys::Item { item: wanted } => wanted == item,
-                Buys::Category { category } => def.category() == category,
+            .find(|(_, rule)| {
+                rule.item == Some(item) || rule.sort.is_some_and(|wanted| wanted.category() == sort)
             })
             .ok_or(SaleRefusal::NoBuyer)?;
         if declined.contains(&(index as u32)) {
@@ -184,8 +182,8 @@ impl ShopDef {
 
     pub fn currencies(&self) -> Vec<ItemId> {
         let mut currencies = Vec::new();
-        let prices = self.sells().flat_map(|ware| &ware.price);
-        let pays = self.buys().flat_map(|rule| &rule.pays);
+        let prices = self.sells.iter().flat_map(|ware| &ware.price);
+        let pays = self.buys.iter().flat_map(|rule| &rule.pays);
         for stack in prices.chain(pays) {
             if !currencies.contains(&stack.item) {
                 currencies.push(stack.item);
@@ -195,20 +193,21 @@ impl ShopDef {
     }
 
     pub fn wants(&self, content: &Content) -> Vec<LineText> {
-        self.buys()
-            .map(|rule| match rule.what {
-                Buys::Item { item } => LineText::from(Mention::Item(item).span(content)),
-                Buys::Category { category } => LineText::from(
-                    messages::of(content)
-                        .item
-                        .category_plural(<&str>::from(category)),
-                ),
-            })
+        let item = |rule: &ShopBuys| Some(Mention::Item(rule.item?).span(content).into());
+        let sort = |rule: &ShopBuys| {
+            let words = &messages::of(content).item;
+            let sort = <&str>::from(rule.sort?.category());
+            Some(LineText::from(words.category_plural(sort)))
+        };
+        self.buys
+            .iter()
+            .filter_map(|rule| item(rule).or_else(|| sort(rule)))
             .collect()
     }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShopWare {
     /// The item sold.
     pub item: ItemId,
@@ -218,36 +217,40 @@ pub struct ShopWare {
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
     pub count: u32,
     /// The items one purchase costs.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub price: Vec<ItemStack>,
-    /// Whether each player can run it out.
-    pub stock: ShopStock,
+    /// How many times each player may buy it before it is sold out.
+    #[schemars(transform = SchemaMark::Blank.with("no limit"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock: Option<u32>,
+    /// How long until one is back.
+    #[schemars(transform = SchemaMark::Blank.with("never sold out"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub restock: Option<Seconds>,
     /// Who may buy it.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub requires: Option<Expr>,
 }
 
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ShopStock {
-    /// Never runs out.
-    Unlimited,
-    /// Each player can buy only so many until it restocks.
-    Limited {
-        /// How many a player can buy before it runs out.
-        count: u32,
-        /// How long after the first purchase the stock is full again.
-        restock: Seconds,
-    },
+impl ShopWare {
+    /// How many of it there are and how long one takes to be back, where there are only so many.
+    fn limit(&self) -> Option<(u32, Seconds)> {
+        self.stock.zip(self.restock)
+    }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ShopBuys {
-    /// Which items the shop takes.
-    pub what: Buys,
+    /// The one item the shop takes.
+    #[schemars(transform = SchemaMark::Blank.with("any of a sort"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item: Option<ItemId>,
+    /// Everything of a sort, where it isn't one item.
+    #[schemars(transform = SchemaMark::Blank.with("one item alone"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sort: Option<BoughtSort>,
     /// What the shop pays for each one.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pays: Vec<ItemStack>,
     /// Who may sell it.
     #[schemars(transform = SchemaMark::Blank.with("anyone"))]
@@ -255,22 +258,39 @@ pub struct ShopBuys {
     pub requires: Option<Expr>,
 }
 
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum Buys {
-    /// One particular item.
-    Item {
-        /// The item the shop takes.
-        item: ItemId,
-    },
-    /// Every item of a category.
-    Category {
-        /// The category of items the shop takes.
-        category: ItemCategory,
-    },
+/// A sort of items a shop buys any of, as players see items sorted.
+#[derive(
+    JsonSchema,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    VariantArray,
+    IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum BoughtSort {
+    Consumable,
+    Equipment,
+    Material,
+}
+
+impl BoughtSort {
+    pub fn category(self) -> ItemCategory {
+        match self {
+            BoughtSort::Consumable => ItemCategory::Consumable,
+            BoughtSort::Equipment => ItemCategory::Equipment,
+            BoughtSort::Material => ItemCategory::Material,
+        }
+    }
 }
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct ShopReactions {
     /// Said when a player buys something, the lines taken in turn.
     pub bought: Vec<ScriptLine>,
@@ -358,8 +378,8 @@ impl SaleRefusal {
         match self {
             SaleRefusal::QuestItem => words.quest_items_never_sell().into(),
             SaleRefusal::Bound => ItemStack::bound_line(item, content),
-            SaleRefusal::NoBuyer => words.wont_buy(named, shop.title.as_str()),
-            SaleRefusal::Declined => words.wont_buy_from_you(named, shop.title.as_str()),
+            SaleRefusal::NoBuyer => words.wont_buy(named, shop.name.as_str()),
+            SaleRefusal::Declined => words.wont_buy_from_you(named, shop.name.as_str()),
         }
     }
 }
@@ -575,50 +595,60 @@ pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let shops = loading.rows::<ShopDef>(&content);
     for &(id, shop) in &shops {
-        for (index, module) in shop.modules.iter().enumerate() {
-            let requires = match module {
-                ShopModule::Sells(ware) => ware.requires.as_ref(),
-                ShopModule::Buys(rule) => rule.requires.as_ref(),
-                _ => None,
-            };
+        let conditions = shop
+            .sells
+            .iter()
+            .enumerate()
+            .map(|(index, ware)| (format!("/sells/{index}/requires"), &ware.requires))
+            .chain(
+                shop.buys
+                    .iter()
+                    .enumerate()
+                    .map(|(index, rule)| (format!("/buys/{index}/requires"), &rule.requires)),
+            );
+        for (at, requires) in conditions {
             if let Some(requires) = requires
                 && let Err(fault) = condition::check(&content, requires)
             {
-                loading.row_error(
-                    id,
-                    &format!("/modules/{index}/requires"),
-                    ContentProblem::new(fault.rule, "the condition", fault.expected),
-                );
+                let problem = ContentProblem::new(fault.rule, "the condition", fault.expected);
+                loading.row_error(id, &at, problem);
             }
-            if let ShopModule::Reactions(reactions) = module {
-                for (to, lines) in [
-                    ("bought", &reactions.bought),
-                    ("sold", &reactions.sold),
-                    ("cant_afford", &reactions.cant_afford),
-                ] {
-                    for (line, fault) in lines
-                        .iter()
-                        .enumerate()
-                        .filter_map(|(line, said)| Some((line, said.fault(&content)?)))
-                    {
+        }
+        for (index, rule) in shop.buys.iter().enumerate() {
+            if let Some(item) = rule.item.filter(|item| item.get(&content).bound()) {
+                let problem = ContentProblem::new(
+                    "not sold",
+                    item.path(&content),
+                    "an item that can change hands: a bound or quest item is never bought",
+                );
+                loading.row_error(id, &format!("/buys/{index}/item"), problem);
+            }
+        }
+        if let Some(reactions) = &shop.reactions {
+            for (to, lines) in [
+                ("bought", &reactions.bought),
+                ("sold", &reactions.sold),
+                ("cant_afford", &reactions.cant_afford),
+            ] {
+                for (line, said) in lines.iter().enumerate() {
+                    if let Some(fault) = said.fault(&content) {
                         loading.row_error(
                             id,
-                            &format!("/modules/{index}/{to}/{line}/by/gesture"),
+                            &format!("/reactions/{to}/{line}/by/gesture"),
                             ContentProblem::new(fault.rule, "the line", fault.expected),
                         );
                     }
                 }
             }
-            let ShopModule::Sells(ware) = module else {
-                continue;
-            };
+        }
+        for (index, ware) in shop.sells.iter().enumerate() {
             for &(buyer, def) in &shops {
                 if let Ok(pays) = def.pays_for(&content, ware.item, &[])
                     && profits(ware, pays)
                 {
                     loading.row_error(
                         id,
-                        &format!("/modules/{index}"),
+                        &format!("/sells/{index}"),
                         ContentProblem::new(
                             "shop loses money",
                             format!(
@@ -727,7 +757,7 @@ fn buy(world: &mut World, player: Entity, index: u32) {
     let Some(shop) = visiting(world, player) else {
         return;
     };
-    let Some(ware) = shop.get(&content).sells().nth(index as usize) else {
+    let Some(ware) = shop.get(&content).sells.get(index as usize) else {
         return;
     };
     let now = world.resource::<WallClock>().now;
@@ -745,7 +775,7 @@ fn buy(world: &mut World, player: Entity, index: u32) {
         react(world, player, |reactions| &reactions.cant_afford);
         return;
     }
-    if let ShopStock::Limited { count, restock } = ware.stock {
+    if let Some((count, restock)) = ware.limit() {
         let mut ledger = world.entity_mut(player);
         let mut ledger = ledger.entry::<ShopLedger>().or_default().into_mut();
         let entry = ledger.stock.entry((shop, index)).or_insert(Restock {
@@ -878,7 +908,7 @@ fn ware_refusal(
     now: UnixMillis,
 ) -> Option<WareRefusal> {
     let content = world.resource::<Content>();
-    let ware = shop.get(content).sells().nth(index as usize)?;
+    let ware = shop.get(content).sells.get(index as usize)?;
     if let Some(unmet) = requirement::first_unmet(world, player, &ware.requires) {
         return Some(WareRefusal::Unavailable(unmet));
     }
@@ -901,10 +931,7 @@ fn stock(
     now: UnixMillis,
 ) -> Option<(u32, Option<Seconds>)> {
     let content = world.resource::<Content>();
-    let ShopStock::Limited { count, .. } = shop.get(content).sells().nth(index as usize)?.stock
-    else {
-        return None;
-    };
+    let (count, _) = shop.get(content).sells.get(index as usize)?.limit()?;
     let restock = world
         .get::<ShopLedger>(player)
         .and_then(|ledger| ledger.stock.get(&(shop, index)).copied())
@@ -928,7 +955,8 @@ fn refresh_view(world: &mut World, player: Entity) {
     let inventory = Inventory::of(world, player);
     let wares = shop
         .get(&content)
-        .sells()
+        .sells
+        .iter()
         .enumerate()
         .map(|(index, ware)| {
             let index = index as u32;
@@ -1004,7 +1032,7 @@ fn sale_quotes(
 fn declined(world: &World, player: Entity, shop: ShopId) -> Vec<u32> {
     let content = world.resource::<Content>();
     (0..)
-        .zip(shop.get(content).buys())
+        .zip(&shop.get(content).buys)
         .filter(|(_, rule)| {
             rule.requires
                 .as_ref()
@@ -1023,7 +1051,7 @@ fn react(world: &mut World, player: Entity, pick: fn(&ShopReactions) -> &[Script
         return;
     };
     let (Some(lines), Some(keeper)) = (
-        shop.get(&content).reactions().map(pick),
+        shop.get(&content).reactions.as_ref().map(pick),
         dialogue::counterpart_of(world, player),
     ) else {
         return;

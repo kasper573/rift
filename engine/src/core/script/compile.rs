@@ -24,7 +24,7 @@ use super::{
 };
 use crate::core::audio::playback::{SfxDef, SfxId};
 use crate::core::content::id::nearest;
-use crate::core::content::{Content, ContentFile, ContentId, ContentScope};
+use crate::core::content::{Content, ContentFile, ContentId};
 use crate::core::units::Seconds;
 
 pub type Eval = Box<dyn Fn(&World, &FlowCx) -> Value + Send + Sync>;
@@ -574,7 +574,7 @@ pub fn compile_nodes<'c>(
                 locals: Vec::new(),
                 nodes,
                 label: label.to_owned(),
-                identity: saved_label(&ContentScope::of(content), label),
+                identity: saved_label(content, label),
                 camera: DialogueCamera::default(),
             },
             file: None,

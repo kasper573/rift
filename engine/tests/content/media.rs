@@ -78,8 +78,8 @@ fn an_image_a_model_or_a_sound_that_cannot_be_read_whole_is_refused() {
         let mut cut = png(32, 32);
         cut.truncate(cut.len() - 20);
         let game = Game::new()
-            .item("cap", json!({ "kind": { "type": "resource" } }))
-            .item("orc", json!({ "kind": { "type": "resource" } }))
+            .item("cap", json!({ "category": "material" }))
+            .item("orc", json!({ "category": "material" }))
             .file("icons/orc.png", damaged(png(32, 32), 30))
             .file("icons/cap.png", cut);
         assert_eq!(

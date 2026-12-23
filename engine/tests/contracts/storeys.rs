@@ -632,7 +632,8 @@ fn a_creature_struck_from_where_it_cannot_answer_gives_up_and_recovers() {
         "it gives the fight up and recovers"
     );
 
-    let (mut sim, archer) = play(tower().edit("character", "hero", |hero| {
+    let (mut sim, archer) = play(tower().edit_settings(|settings| {
+        let hero = &mut settings["player"];
         hero["stats"]["damage"] = json!(100.0);
     }));
     movement::relocate(&mut sim.world, archer, StoreyPos::new(TOP_EDGE, UP));
@@ -1277,7 +1278,8 @@ fn play(game: Game) -> (Sim, Entity) {
 
 /// `game` with its characters striking from as far as a bow shoots.
 fn bows(game: Game) -> Game {
-    game.edit("character", "hero", |hero| {
+    game.edit_settings(|settings| {
+        let hero = &mut settings["player"];
         hero["stats"]["range"] = json!(8.0)
     })
 }
@@ -1455,7 +1457,7 @@ fn town(house: Value) -> Game {
         .hero("town", LANE.x, LANE.y)
         .sword()
         .edit("item", "sword", |sword| {
-            sword["kind"]["grants"] = json!(
+            sword["skills"] = json!(
                 ["strike", "quake", "blink", "hop", "dash", "leap"].map(|skill| path("skill", skill))
             );
         })
@@ -1465,14 +1467,11 @@ fn town(house: Value) -> Game {
             json!({
                 "name": "Quake",
                 "icon": "icons/strike.png",
-                "target": {
-                    "type": "ranged_area",
-                    "affects": "enemy",
-                    "range": 3.0,
-                    "shape": { "type": "circle", "radius": 6.0 },
-                },
-                "levels": [{ "cost": 1, "stats": {} }],
-                "modules": [{ "type": "script", "script": path("script", "strike") }],
+                "target": "enemy",
+                "range": 3.0,
+                "area": { "circle": { "radius": 6.0 } },
+                "points": [1],
+                "scripts": [{ "script": path("script", "strike") }],
             }),
         )
         .npc("dummy", 100.0, json!([]))
@@ -1483,14 +1482,12 @@ fn town(house: Value) -> Game {
         .edit("npc", "slinger", |slinger| {
             slinger["stats"]["range"] = json!(10.0)
         })
-        .row(
-            "status_effect",
-            "rooted",
+        .status("rooted",
             json!({
                 "name": "Rooted",
                 "icon": "icons/strike.png",
-                "category": "debuff",
-                "modules": [{ "type": "script", "script": path("script", "rooted_held") }],
+                "kind": "debuff",
+                "scripts": [{ "script": path("script", "rooted_held") }],
             }),
         )
         .script(
@@ -1554,9 +1551,10 @@ fn town(house: Value) -> Game {
             json!({
                 "name": skill,
                 "icon": "icons/strike.png",
-                "target": { "type": "spot", "range": 20.0 },
-                "levels": [{ "cost": 1, "stats": {} }],
-                "modules": [{ "type": "script", "script": path("script", &script) }],
+                "target": "spot",
+                "range": 20.0,
+                "points": [1],
+                "scripts": [{ "script": path("script", &script) }],
             }),
         )
         .script(

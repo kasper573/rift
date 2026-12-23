@@ -19,8 +19,8 @@ use super::based::{Laid, Layer, Lays};
 use super::bundle::{Bundle, PartSpec, Parts};
 use super::check::RowCheck;
 use super::files::{
-    CONFIG_FILE, FileShape, FileType, Listing, SETTINGS, SETTINGS_FILE, bundle_of, default_file,
-    default_of, fields_file, fixture_dir, name_of, table_of,
+    CONFIG_FILE, FileShape, FileType, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, bundle_of,
+    default_file, default_of, fields_file, fixture_dir, name_of, table_of,
 };
 use super::fixture::{Fixture, FixtureIds, FixtureLock};
 use super::id::{
@@ -36,6 +36,7 @@ use super::report::{
     ContentProblem, ErrorPlace, INVALID_JSON, LoadError, LoadReport, SAME_IDENTITY, VERSION_RULE,
     Weight, article,
 };
+use super::rows::{ListedNames, Worded, read_references, read_rules, rules_json, rules_shape};
 use super::serial::TypeTag;
 use super::table::{
     Content, ContentBuilder, ContentFile, MODULES, ModuleRule, ModuleSet, NamedContent, ReadRow,
@@ -96,7 +97,7 @@ pub struct ContentRegistry {
     writers: Vec<FolderWriter>,
     module_sets: Vec<ModuleSetOf>,
     named: Vec<(&'static str, &'static str, ShownNamesOf)>,
-    list_kinds: Vec<ListKind>,
+    pub(super) list_kinds: Vec<ListKind>,
     json_parts: Vec<JsonPart>,
     // Working out every shape takes a while, and a registry is read far more often than it
     // changes.
@@ -109,6 +110,8 @@ pub struct ContentRegistry {
 pub struct ContentShapes {
     pub tables: Vec<TableShape>,
     pub settings: Option<serde_json::Value>,
+    /// The shape of the file listing every row of the types too small for files of their own.
+    pub rules: serde_json::Value,
 }
 
 #[derive(Clone, Serialize)]
@@ -116,6 +119,8 @@ pub struct TableShape {
     pub table: String,
     /// Whether each file is a bundle of its config and parts.
     pub bundle: bool,
+    /// Whether the type has no files: each is a row of its list in the game's rules.
+    pub listed: bool,
     /// The parts a bundle keeps beside its config, each as its name in the bundle.
     pub parts: Vec<String>,
     pub shape: serde_json::Value,
@@ -138,7 +143,10 @@ impl TableShape {
     /// reads in every file.
     pub fn own_shape(&self) -> serde_json::Value {
         match Schema::try_from(self.shape.clone()) {
-            Ok(shape) => without(shape, &[SchemaMark::Identity, SchemaMark::Base]).to_value(),
+            Ok(shape) => {
+                let heads = [SchemaMark::Identity, SchemaMark::Base, SchemaMark::Word];
+                without(shape, &heads).to_value()
+            }
             Err(_) => self.shape.clone(),
         }
     }
@@ -151,6 +159,14 @@ fn without(mut shape: Schema, marks: &[SchemaMark]) -> Schema {
         .and_then(serde_json::Value::as_object_mut);
     if let Some(properties) = properties {
         properties.retain(|_, property| !marks.iter().any(|mark| mark.is_on(property)));
+    }
+    shape
+}
+
+/// `shape` told of as `other` is.
+fn described_as(mut shape: Schema, other: &Schema) -> Schema {
+    if let Some(about) = other.get("description") {
+        shape.insert("description".to_owned(), about.clone());
     }
     shape
 }
@@ -256,6 +272,23 @@ impl ContentRegistry {
             Row::SHAPE,
             FileShape::Json,
             "{} is a bundle type",
+            Row::TABLE
+        );
+        self.version.take();
+        self.rows.push(Box::new(RowLoader::<Row> {
+            parts: None,
+            lays: OnceLock::new(),
+            marker: PhantomData,
+        }));
+        self
+    }
+
+    /// A type whose files are the rows of the list named as its table in the game's rules.
+    pub fn row<Row: ContentFile>(&mut self) -> &mut ContentRegistry {
+        assert_eq!(
+            Row::SHAPE,
+            FileShape::Row,
+            "{} isn't listed in the rules",
             Row::TABLE
         );
         self.version.take();
@@ -522,6 +555,14 @@ impl ContentRegistry {
             .any(|spec| spec.matches(part))
     }
 
+    /// What one thing of `table` is called, as `ContentFile::ONE` declares.
+    pub fn one_of<'t>(&self, table: &'t str) -> &'t str {
+        match self.loader_named(table) {
+            Some(loader) => loader.one(),
+            None => table,
+        }
+    }
+
     pub fn shape_of(&self, table: &str) -> Option<FileShape> {
         self.rows
             .iter()
@@ -645,6 +686,7 @@ impl ContentRegistry {
                 TableShape {
                     table: row.name().to_owned(),
                     bundle: row.shape() == FileShape::Bundle,
+                    listed: row.shape() == FileShape::Row,
                     parts: row.parts().iter().map(PartSpec::describe).collect(),
                     shape: row.schema(settings),
                     part_shapes: row.part_shapes(settings),
@@ -665,13 +707,15 @@ impl ContentRegistry {
         ContentShapes {
             tables,
             settings: self.settings.as_ref().map(|loader| loader.shape(settings)),
+            rules: rules_shape(self, settings).to_value(),
         }
     }
 
-    /// Whether `file` is one the registry reads references from: the game's settings, a default
-    /// file, a content file's fields, or a part of a bundle that names content.
+    /// Whether `file` is one the registry reads references from: the game's settings or its rules, a
+    /// default file, a content file's fields, or a part of a bundle that names content.
     pub fn names_content(&self, file: &str) -> bool {
         file == SETTINGS_FILE
+            || file == RULES_FILE
             || self.default_of(file).is_some()
             || self.loader_of_fields(file).is_some()
             || self.json_part_of(file).is_some()
@@ -708,10 +752,18 @@ impl ContentRegistry {
     /// Every reference `text`, the file at `file` among the files of `reader`, states, and where.
     pub fn references(&self, reader: &FolderReader, file: &str, text: &str) -> Vec<Reference> {
         let unread = reader.scope().paths_only();
-        if let Some((part, bundle)) = self.json_part_of(file) {
-            let parse = |value: &serde_json::Value| {
-                (part.read)(reader, bundle, value).map(|()| Box::new(()) as _)
-            };
+        let whole: Option<ReadsWhole<'_>> = if file == RULES_FILE {
+            Some(Box::new(|value| read_references(self, value)))
+        } else {
+            self.json_part_of(file).map(|(part, bundle)| {
+                let parse = move |value: &serde_json::Value| -> ParseResult {
+                    (part.read)(reader, bundle, value)?;
+                    Ok(Box::new(()))
+                };
+                Box::new(parse) as Box<dyn Fn(&serde_json::Value) -> ParseResult + '_>
+            })
+        };
+        if let Some(parse) = whole {
             let mut index = None;
             let parsed = rayon::in_place_scope(|scope| {
                 scope.spawn(|_| index = Some(JsonIndex::indexed(text)));
@@ -722,7 +774,8 @@ impl ContentRegistry {
             let (Some((value, scope)), Some(index)) = (parsed, index) else {
                 return Vec::new();
             };
-            let probe = |pointers: &[&str]| reads_references(&unread, &value, pointers, &parse);
+            let probe =
+                |pointers: &[&str]| reads_references(&unread, &value, pointers, parse.as_ref());
             let written = index.strings().iter().map(|string| ((), string)).collect();
             return placed(scope.leaves(), written, |_| true, probe)
                 .into_iter()
@@ -1263,6 +1316,10 @@ pub(super) fn load_folder(
     timeline::time("load: check rows", || loading.check_rows(registry));
     loading.check_version(registry, &version);
     loading.run_step(registry, LoadStep::Rows);
+    if !loading.gapped.is_empty() {
+        let errors = std::mem::take(&mut loading.errors);
+        return Err(kept_from(loading, distinct(errors)));
+    }
     loading.set_aside(registry);
     timeline::time("load: hash files", || loading.hash_files());
     loading.run_step(registry, LoadStep::Files);
@@ -1467,14 +1524,14 @@ pub struct CheckedFiles {
 }
 
 /// The content `file` is, or is a part of, when the listing holds it, and all that is laid over it:
-/// a content file, a bundle or the settings.
+/// a content file, a bundle, the settings or the rules.
 pub(super) fn contents_of(
     registry: &ContentRegistry,
     listing: &Listing,
     scope: &ContentScope,
     file: &str,
 ) -> Vec<String> {
-    if file == SETTINGS_FILE {
+    if file == SETTINGS_FILE || file == RULES_FILE {
         return vec![file.to_owned()];
     }
     if let Some(table) = registry.default_of(file) {
@@ -1566,6 +1623,13 @@ impl Loading {
             .is_some_and(|kept| kept.contains(id.path(content)))
     }
 
+    /// Whether the thing of `id` or the one it is based on states the value at `pointer`, rather
+    /// than its type's default file alone.
+    pub fn says<Row: ContentFile>(&self, content: &Content, id: ContentId<Row>, at: &str) -> bool {
+        let placed = self.layered.get(&fields_file(id.path(content)));
+        placed.is_none_or(|placed| !placed.by_default(at))
+    }
+
     /// Whether the load runs the checks that build what play builds only once it needs it, such
     /// as where every area walks.
     pub fn thorough(&self) -> bool {
@@ -1647,8 +1711,8 @@ impl Loading {
         pointer: &str,
         problem: ContentProblem,
     ) {
-        let file = self.row_file(id);
-        self.json_warning(file, pointer, problem);
+        let (file, at) = id.kept_at(&self.content());
+        self.json_warning(file, &format!("{at}{pointer}"), problem);
     }
 
     /// A problem at `pointer` in the file holding the fields of `id`.
@@ -1658,8 +1722,8 @@ impl Loading {
         pointer: &str,
         problem: ContentProblem,
     ) {
-        let file = self.row_file(id);
-        self.json_error(file, pointer, problem);
+        let (file, at) = id.kept_at(&self.content());
+        self.json_error(file, &format!("{at}{pointer}"), problem);
     }
 
     /// A problem at `pointer` in the JSON part `part` of the bundle `id`.
@@ -1676,13 +1740,12 @@ impl Loading {
 
     pub fn row_errors<Row: ContentFile>(&mut self, id: ContentId<Row>, check: RowCheck) {
         for error in check.into_errors() {
+            if error.problem.weight == Weight::Gap && self.making() {
+                let path = id.path(&self.content()).to_owned();
+                self.gapped.insert((Row::TABLE, path));
+            }
             self.row_error(id, &error.pointer, error.problem);
         }
-    }
-
-    /// The file holding the fields of `id`: the file itself, or its bundle's config.
-    fn row_file<Row: ContentFile>(&mut self, id: ContentId<Row>) -> String {
-        fields_file(id.path(&self.content()))
     }
 
     pub fn fail<Row: ContentFile>(&mut self, id: ContentId<Row>) {
@@ -1781,7 +1844,8 @@ impl Loading {
             let header = read_header(folder.as_ref(), &path);
             (path, header)
         });
-        let scope = listing_scope(registry, &self.listing, headers);
+        let named = ListedNames::read(registry, folder.as_ref());
+        let scope = listing_scope(registry, &self.listing, headers, &named);
         self.parse_in(registry, only, &scope);
     }
 
@@ -1899,6 +1963,35 @@ impl Loading {
                 }
             }
         }
+        if only.is_none_or(|only| only.contains(RULES_FILE)) {
+            let rules = read_rules(registry, root.as_ref(), scope);
+            for error in rules.errors {
+                self.error(error);
+            }
+            if let Some(index) = rules.index {
+                self.indexes.insert(RULES_FILE.to_owned(), index);
+            }
+            for listed in rules.rows {
+                if listed.faulty {
+                    self.failed.insert(listed.file.clone());
+                }
+                if listed.gapped && self.making() {
+                    self.gapped.insert(listed.file.clone());
+                }
+                if !listed.whole {
+                    self.broken.insert(listed.file.clone());
+                }
+                media.extend(listed.media);
+                let loader = registry
+                    .row_loaders()
+                    .iter()
+                    .position(|loader| loader.name() == listed.file.0);
+                if let (Some(loader), Some(row)) = (loader, listed.row) {
+                    rows[loader].push((listed.file.1.clone(), LoadedRow::Parsed(row)));
+                }
+                self.names.insert(listed.file, listed.names);
+            }
+        }
         for (loader, rows) in registry.row_loaders().iter().zip(rows) {
             let files = scope
                 .files_of_type(loader.row_type())
@@ -1963,7 +2056,8 @@ impl Loading {
         only: Option<&HashSet<String>>,
         scope: &ContentScope,
     ) {
-        for loader in registry.row_loaders() {
+        let loaders = registry.row_loaders().iter();
+        for loader in loaders.filter(|loader| loader.shape() != FileShape::Row) {
             let Some(files) = scope.files_of_type(loader.row_type()) else {
                 continue;
             };
@@ -2017,15 +2111,24 @@ impl Loading {
 
     fn check_rows(&mut self, registry: &ContentRegistry) {
         let content = self.content();
-        let mut errors: Vec<(&'static str, String, RowCheck)> = Vec::new();
+        let mut errors: Vec<RowErrors> = Vec::new();
         for loader in registry.row_loaders() {
             loader.check_rows(&content, &mut errors);
         }
-        for (table, path, check) in errors {
-            let file = fields_file(&path);
-            self.failed.insert((table, path));
+        for RowErrors {
+            row,
+            file,
+            at,
+            check,
+        } in errors
+        {
+            self.failed.insert(row.clone());
             for error in check.into_errors() {
-                self.json_error(file.clone(), &error.pointer, error.problem);
+                if error.problem.weight == Weight::Gap && self.making() {
+                    self.gapped.insert(row.clone());
+                }
+                let pointer = format!("{at}{}", error.pointer);
+                self.json_error(file.clone(), &pointer, error.problem);
             }
         }
     }
@@ -2300,11 +2403,14 @@ impl Unvouched {
     }
 }
 
-/// The settings and every file of every content file the listing holds.
+/// The settings, the rules and every file of every content file the listing holds.
 fn content_files(listing: &Listing) -> Vec<String> {
     let mut files: Vec<String> = Vec::new();
     if listing.settings {
         files.push(SETTINGS_FILE.to_owned());
+    }
+    if listing.rules {
+        files.push(RULES_FILE.to_owned());
     }
     files.extend(listing.defaults.iter().map(|table| default_file(table)));
     for paths in listing.content.values() {
@@ -2324,11 +2430,11 @@ pub(super) struct ParsedFile {
     parts: Vec<(String, Arc<JsonIndex>)>,
     pub(super) errors: Vec<LoadError>,
     /// Every media file the file names, as far as it names files there are.
-    media: Vec<String>,
+    pub(super) media: Vec<String>,
     /// Every content file the file names, as far as it names files there are.
-    names: Vec<FileKey>,
+    pub(super) names: Vec<FileKey>,
     /// Whether the file loaded whole, as `Loading::broken` says.
-    whole: bool,
+    pub(super) whole: bool,
     /// Whether it lacks a value, its own, its base's or its default file's to state.
     pub(super) gapped: bool,
     /// Which file states what of it, where it is laid over others.
@@ -2435,12 +2541,16 @@ impl From<serde_path_to_error::Error<serde_json::Error>> for ParseError {
 }
 type ParseResult = Result<Box<dyn Any + Send + Sync>, ParseError>;
 
+type ReadsWhole<'a> = Box<dyn Fn(&serde_json::Value) -> ParseResult + 'a>;
+
 /// The scope of every content and media path `listing` holds, which the files it lists are read
-/// in, each with the header `headers` gives for it.
+/// in, each with the header `headers` gives for it, and of the rows of the rules by the names
+/// `named` gives them.
 pub(super) fn listing_scope(
     registry: &ContentRegistry,
     listing: &Listing,
     headers: Vec<(String, Header)>,
+    named: &ListedNames,
 ) -> ContentScope {
     let mut stated: HashMap<String, Header> = headers.into_iter().collect();
     let mut scope = ContentScope::new();
@@ -2451,7 +2561,11 @@ pub(super) fn listing_scope(
         });
         let table = ScopeTable {
             name: loader.name(),
-            files: Arc::new(FileNames::new(files)),
+            shape: loader.shape(),
+            files: match loader.shape() {
+                FileShape::Row => named.of(loader.name()),
+                FileShape::Json | FileShape::Bundle => Arc::new(FileNames::new(files)),
+            },
         };
         scope.insert_table(loader.row_type(), table);
     }
@@ -2536,6 +2650,20 @@ impl ParsedFile {
             placed: None,
         }
     }
+}
+
+/// The fields `own` of a row of the rules, called `name`, read as their type: where each problem is
+/// told from the row on.
+pub(super) fn parse_listed(
+    loader: &dyn TableLoader,
+    name: &str,
+    own: &serde_json::Value,
+    scope: &ContentScope,
+    list_kinds: &[ListKind],
+) -> ParsedFile {
+    let own = LayerFile::of_text(RULES_FILE, &own.to_string(), Heads::default());
+    let layers = Layers::of(loader, None, None, Arc::new(own));
+    parse_laid(&layers, loader, name, scope, list_kinds)
 }
 
 /// The game's settings read, laid over the starter's and parsed by the registry's settings type.
@@ -2644,8 +2772,13 @@ fn laid_error(layers: &Layers, error: &ParseError, list_kinds: &[ListKind]) -> L
     LoadError {
         file: file.to_owned(),
         at,
-        problem: classify_shape(&message_of(&error.inner), &error.pointer, list_kinds),
+        problem: layered_problem(error, list_kinds),
     }
+}
+
+/// What keeps a value from being read as its type.
+pub(super) fn layered_problem(error: &ParseError, list_kinds: &[ListKind]) -> ContentProblem {
+    classify_shape(&message_of(&error.inner), &error.pointer, list_kinds)
 }
 
 /// `value`, fields that lack what `lacks` tells, in the pieces their type can be asked to read: all
@@ -3066,7 +3199,7 @@ fn placed<'a, 'i, In: Copy>(
 /// Which of `pointers` in `value` the parse reads as a reference: each place is given a marker of
 /// its own and the whole is parsed once, a place whose marker the parse refuses put back as it was
 /// and the rest parsed again.
-fn reads_references(
+pub(super) fn reads_references(
     scope: &ContentScope,
     value: &serde_json::Value,
     pointers: &[&str],
@@ -3318,6 +3451,7 @@ pub(super) trait Laying: Send + Sync {
 
 pub(super) trait TableLoader: Laying {
     fn row_type(&self) -> TypeId;
+    fn one(&self) -> &'static str;
     fn shape(&self) -> FileShape;
     fn parts(&self) -> &'static [PartSpec];
     fn written_parts(&self) -> &'static [PartSpec];
@@ -3333,7 +3467,9 @@ pub(super) trait TableLoader: Laying {
         rows: Vec<(String, LoadedRow)>,
         builder: &mut ContentBuilder,
     );
-    fn check_rows(&self, content: &Content, errors: &mut Vec<(&'static str, String, RowCheck)>);
+    fn check_rows(&self, content: &Content, errors: &mut Vec<RowErrors>);
+    /// Every row the rules list of the type, as their list keeps it: none for a type with files.
+    fn listed(&self, content: &Content) -> io::Result<Vec<serde_json::Value>>;
     fn write_rows(
         &self,
         content: &Content,
@@ -3357,6 +3493,15 @@ pub(super) trait TableLoader: Laying {
     ) -> io::Result<()>;
     /// The fields of `row` as JSON, written in the scope this is called in.
     fn to_json(&self, row: &dyn Any) -> serde_json::Result<serde_json::Value>;
+}
+
+/// What is wrong with one content file on its own.
+pub(super) struct RowErrors {
+    row: FileKey,
+    file: String,
+    /// Where in `file` its fields are.
+    at: String,
+    check: RowCheck,
 }
 
 /// What each content file written states of its own.
@@ -3508,6 +3653,10 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
         TypeId::of::<Row>()
     }
 
+    fn one(&self) -> &'static str {
+        Row::ONE
+    }
+
     fn shape(&self) -> FileShape {
         Row::SHAPE
     }
@@ -3535,6 +3684,16 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
 
     fn schema(&self, settings: &SchemaSettings) -> serde_json::Value {
         let heads = self.heads();
+        if Row::SHAPE == FileShape::Row {
+            let shape = settings_schema::<Worded<Row>>(settings);
+            let shape = described_as(shape, &settings_schema::<Row>(settings));
+            let unstated: &[SchemaMark] = if heads.id {
+                &[]
+            } else {
+                &[SchemaMark::Identity]
+            };
+            return without(shape, unstated).to_value();
+        }
         if !heads.any() {
             return shape_of::<Row>(settings);
         }
@@ -3589,12 +3748,36 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
         builder.insert_table(table);
     }
 
-    fn check_rows(&self, content: &Content, errors: &mut Vec<(&'static str, String, RowCheck)>) {
+    fn listed(&self, content: &Content) -> io::Result<Vec<serde_json::Value>> {
+        if Row::SHAPE != FileShape::Row {
+            return Ok(Vec::new());
+        }
+        let table = content.table::<Row>();
+        table
+            .iter()
+            .map(|(id, own)| {
+                let (word, identity) = (table.path(id), table.identity(id));
+                Ok(super::serial::json_of(&Worded {
+                    word: word.to_owned(),
+                    own,
+                    id: (identity != word).then(|| identity.to_owned()),
+                })?)
+            })
+            .collect()
+    }
+
+    fn check_rows(&self, content: &Content, errors: &mut Vec<RowErrors>) {
         for (id, row) in content.table::<Row>().iter() {
             let mut check = RowCheck::default();
             row.check(&mut check);
             if !check.is_empty() {
-                errors.push((Row::TABLE, id.path(content).to_owned(), check));
+                let (file, at) = id.kept_at(content);
+                errors.push(RowErrors {
+                    row: (Row::TABLE, id.path(content).to_owned()),
+                    file,
+                    at,
+                    check,
+                });
             }
         }
     }
@@ -3605,6 +3788,9 @@ impl<Row: ContentFile> TableLoader for RowLoader<Row> {
         states: &States,
         writer: &mut FileWriter,
     ) -> io::Result<()> {
+        if Row::SHAPE == FileShape::Row {
+            return Ok(());
+        }
         for (id, row) in content.table::<Row>().iter() {
             self.write_row(row, id.path(content), states, writer)?;
         }
@@ -4001,6 +4187,10 @@ fn write_states(
     with_content(ContentScope::of(content), || {
         if let Some(settings) = registry.settings_loader() {
             settings.write(content, states, writer)?;
+        }
+        let rules = rules_json(registry, content)?;
+        if !rules.is_empty() {
+            writer.json(RULES_FILE, &rules)?;
         }
         for loader in registry.row_loaders() {
             loader.write_rows(content, states, writer)?;

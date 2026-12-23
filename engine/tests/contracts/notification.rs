@@ -408,8 +408,8 @@ fn game() -> Content {
             "object",
             json!({
                 "entered": { "type": "on", "event": "entered", "by": "characters", "next": "heard" },
-                "heard": { "type": "if", "test": { "type": "set_within", "memory": "heard_gulls.memory.json", "seconds": 600 }, "no": "remember" },
-                "remember": { "type": "remember", "memory": "heard_gulls.memory.json", "next": "gulls" },
+                "heard": { "type": "if", "test": { "type": "set_within", "memory": "heard_gulls", "seconds": 600 }, "no": "remember" },
+                "remember": { "type": "remember", "memory": "heard_gulls", "next": "gulls" },
                 "gulls": { "type": "notify", "notification": "gulls.notification.json" },
             }),
         )
@@ -417,7 +417,8 @@ fn game() -> Content {
         .script("forest_intro", "area", intro("forest_intro"))
         .hero("island", 3.0, 8.0)
         .edit("class", "hero", |hero| {
-            hero["levels"] = json!([{ "xp": 0, "skill_points": 1 }, { "xp": 20 }])
+            hero["xp"] = json!([0, 20]);
+            hero["skill_points"] = json!([1, 0])
         })
         .npc(
             "talker",
@@ -453,32 +454,31 @@ fn game() -> Content {
                     "type": "if",
                     "test": { "type": "all", "of": [
                         { "type": "on_quest", "quest": "tusks.quest.json" },
-                        { "type": "not", "of": { "type": "set_within", "memory": "taunted.memory.json", "seconds": 120 } },
+                        { "type": "not", "of": { "type": "set_within", "memory": "taunted", "seconds": 120 } },
                     ] },
                     "yes": "taunted",
                 },
-                "taunted": { "type": "remember", "memory": "taunted.memory.json", "next": "challenge" },
+                "taunted": { "type": "remember", "memory": "taunted", "next": "challenge" },
                 "challenge": { "type": "notify", "notification": "challenge.notification.json", "next": "threat" },
                 "threat": { "type": "notify", "notification": "threat.notification.json" },
             }),
         )
         .npc("dummy", 40.0, json!([]))
-        .item("tusk", json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 50 }] }))
+        .item("tusk", json!({ "category": "material", "stack": 50 }))
         .asset(
             "rarities/fine.png",
             testkit::png(RARITY_ICON_SIZE.0, RARITY_ICON_SIZE.1),
         )
         .rarity(
             "fine",
-            2,
             json!({
                 "icon": "rarities/fine.png",
-                "gradient": { "from": [90, 60, 200], "to": [40, 20, 120] },
+                "colours": { "from": [90, 60, 200], "to": [40, 20, 120] },
             }),
         )
         .item(
             "ring",
-            json!({ "rarity": path("item_rarity", "fine"), "kind": { "type": "resource" } }),
+            json!({ "category": "material", "rarity": path("rarities", "fine") }),
         )
         .quest("tusks",
             json!({
@@ -492,27 +492,17 @@ fn game() -> Content {
                 ],
             }),
         )
-        .row(
-            "status_effect",
-            "guarded",
+        .status("guarded",
             json!({
                 "name": "Guarded",
                 "icon": "icons/status.png",
-                "category": "buff",
                 "description": "Guarded.",
-                "pop_color": [90, 160, 255],
-                "vfx": {},
-                "modules": [],
+                "kind": "buff",
+                "pop_colour": [90, 160, 255],
             }),
         )
-        .row(
-            "status_effect",
-            "kindled",
-            json!({
-                "name": "Kindled",
-                "icon": "icons/status.png",
-                "category": "buff",
-            }),
+        .status("kindled",
+            json!({ "name": "Kindled", "icon": "icons/status.png", "kind": "buff" }),
         )
         .asset("icons/status.png", testkit::png(1, 1))
         .row(

@@ -34,7 +34,7 @@ use crate::systems::movement;
 use crate::systems::notification;
 use crate::systems::notification::Audience;
 use crate::systems::npc::NpcId;
-use crate::systems::skill::{self, Learned, Rank, SkillId, SkillKind, SkillSet};
+use crate::systems::skill::{self, Learned, Rank, SkillId, SkillSet};
 
 /// Where the aspects of an actor or an object come from: a status it carries, an item it wears or
 /// carries as a resource, a passive skill it knows, a mount it drives, the npc it is, each a
@@ -361,15 +361,13 @@ fn desired(world: &World, actor: Entity) -> Vec<Wanted> {
     if let Some(bag) = world.get::<Inventory>(actor) {
         for (_, stack) in bag.stacks() {
             let carried = held(AspectSource::Item(stack.item));
-            if matches!(stack.item.get(content).kind, ItemKind::Resource)
-                && !wanted.contains(&carried)
-            {
+            if stack.item.kind(content) == ItemKind::Resource && !wanted.contains(&carried) {
                 wanted.push(carried);
             }
         }
     }
     for (skill, rank) in skill::known(world, actor) {
-        if rank > Rank::NONE && skill.get(content).kind == SkillKind::Passive {
+        if rank > Rank::NONE && skill.is_passive(content) {
             wanted.push(held(AspectSource::Skill(skill)));
         }
     }
@@ -472,13 +470,13 @@ fn start(world: &mut World, actor: Entity, source: AspectSource) {
 fn come(world: &mut World, actor: Entity, effect: StatusEffectId) {
     let content = world.resource::<Content>().clone();
     let def = effect.get(&content);
-    if let Some(shown) = &def.vfx.on_activate {
+    if let Some(shown) = &def.start_effect {
         vfx::show(world, shown, vfx::site_on(world, actor));
     }
-    if let Some(heard) = def.sfx.on_activate {
+    if let Some(heard) = def.start_sound {
         sound(world, actor, heard);
     }
-    if let Some(color) = def.pop_color {
+    if let Some(color) = def.pop_colour {
         notification::pop_status(world, actor, def.name.clone(), color);
     }
 }
@@ -539,8 +537,7 @@ fn stay(world: &mut World, actor: Entity, effect: StatusEffectId, now: UnixMilli
     let source = AspectSource::Status(effect);
     let during = effect
         .get(&content)
-        .vfx
-        .during
+        .effect
         .as_ref()
         .and_then(|shown| vfx::show_lasting(world, shown, vfx::site_on(world, actor)));
     if let Some(mut aspects) = world.get_mut::<ActiveAspects>(actor)
@@ -573,10 +570,10 @@ fn deactivate(world: &mut World, actor: Entity, source: AspectSource) {
     if let AspectSource::Status(effect) = source {
         let content = world.resource::<Content>().clone();
         let def = effect.get(&content);
-        if let Some(shown) = &def.vfx.on_expire {
+        if let Some(shown) = &def.end_effect {
             vfx::show(world, shown, vfx::site_on(world, actor));
         }
-        if let Some(heard) = def.sfx.on_expire {
+        if let Some(heard) = def.end_sound {
             sound(world, actor, heard);
         }
     }
@@ -597,7 +594,7 @@ fn sound_during(world: &mut World, actor: Entity, source: AspectSource, now: Uni
         return;
     };
     let content = world.resource::<Content>().clone();
-    let heard = effect.get(&content).sfx.during;
+    let heard = effect.get(&content).sound;
     if let Some(heard) = heard {
         sound(world, actor, heard);
     }

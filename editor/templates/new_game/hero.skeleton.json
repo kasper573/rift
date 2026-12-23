@@ -64,6 +64,16 @@
         "file": "hero/moves.glb",
         "take": "talk"
       }
+    },
+    "moves": {
+      "craft": {
+        "file": "hero/moves.glb",
+        "take": "attack"
+      },
+      "raise": {
+        "file": "hero/moves.glb",
+        "take": "attack"
+      }
     }
   },
   "stances": [

@@ -8,8 +8,8 @@ use engine::core::content::files::default_file;
 use engine::core::content::locate::unescape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    AssetKind, BASED_ON, ContentFile, MODULES, ModuleRule, SETTINGS_FILE, SchemaMark, fields_file,
-    table_of,
+    AssetKind, BASED_ON, ContentFile, MODULES, ModuleRule, RULES_FILE, SETTINGS_FILE, SchemaMark,
+    fields_file, table_of,
 };
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
@@ -29,6 +29,7 @@ use crate::names::title_of_file;
 use crate::project::files::{FolderIndex, content_holding, folder_entry};
 use crate::project::{ContentEdit, EditRefusal, FileBytes, Project};
 use crate::rows::{is_beside, is_scene};
+use crate::rules;
 use crate::scene_graph;
 use crate::schema;
 use crate::tabs::shown_path;
@@ -597,6 +598,8 @@ struct Shape<'p> {
     root: &'p Value,
     table: Option<&'p str>,
     scene: bool,
+    /// Whether it is the game's rules, each row of which is a thing.
+    rules: bool,
     /// What the file's thing takes from what is under it, by which a value it states can go.
     under: Option<Value>,
 }
@@ -608,6 +611,7 @@ impl<'p> Shape<'p> {
         let default = registry().default_of(file);
         let root = match table.or(default) {
             _ if scene => &project.shapes.scene_module,
+            _ if file == RULES_FILE => &project.shapes.rules,
             Some(table) if project.shapes.tables.contains_key(table) => {
                 project.shapes.shape_of(table)
             }
@@ -626,6 +630,7 @@ impl<'p> Shape<'p> {
             root,
             table,
             scene,
+            rules: file == RULES_FILE,
             under,
         }
     }
@@ -641,7 +646,15 @@ impl<'p> Shape<'p> {
         }
     }
 
+    /// Whether what is at `pointer` is a thing, whose own fields stay to be stated.
+    fn is_thing(&self, pointer: &str) -> bool {
+        pointer.is_empty() || self.rules && rules::is_row(pointer)
+    }
+
     fn is_line(&self, value: &Value, pointer: &str) -> bool {
+        if self.is_thing(pointer) {
+            return false;
+        }
         let Some((holder, key)) = pointer.rsplit_once('/') else {
             return false;
         };
@@ -700,7 +713,7 @@ impl<'p> Shape<'p> {
                         if holder.is_empty() && under.is_some_and(|under| holds(under, &at)) {
                             Some(PlaceLeft::WentBack)
                         } else {
-                            (holder.is_empty() || stays && self.is_line(value, holder))
+                            (self.is_thing(holder) || stays && self.is_line(value, holder))
                                 .then_some(PlaceLeft::Empty)
                         }
                     }
@@ -824,6 +837,9 @@ fn thing_name(project: &Project, names: &Names, path: &str) -> String {
 pub(crate) fn place_name(project: &Project, names: &Names, path: &str) -> String {
     if path == SETTINGS_FILE {
         return "The game's settings".to_owned();
+    }
+    if path == RULES_FILE {
+        return "The game's rules".to_owned();
     }
     let titled = |one: &str| {
         let mut letters = one.chars();

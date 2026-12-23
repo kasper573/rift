@@ -6,33 +6,29 @@ use testkit::{Map, path, png};
 
 use crate::support::game;
 
-fn resource() -> serde_json::Value {
-    json!({ "type": "resource" })
-}
-
 #[test]
 fn an_item_names_its_three_pictures_each_as_what_draws_it_takes_them() {
     let cases = [
         (
             "/look",
             "missing file",
-            json!({ "look": "icons/cap.png", "kind": resource() }),
+            json!({ "look": "icons/cap.png", "category": "material" }),
         ),
         (
             "/icon",
             "missing file",
-            json!({ "icon": "icons/gone.png", "kind": resource() }),
+            json!({ "icon": "icons/gone.png", "category": "material" }),
         ),
         (
             "/card",
             "wrong size",
-            json!({ "card": "icons/cap.png", "kind": resource() }),
+            json!({ "card": "icons/cap.png", "category": "material" }),
         ),
     ];
     for (field, rule, fields) in cases {
         let report = game()
             .asset("icons/cap.png", png(ICON_SIZE.0, ICON_SIZE.1))
-            .item("cap", json!({ "kind": resource() }))
+            .item("cap", json!({ "category": "material" }))
             .item("hat", fields)
             .try_load()
             .err()
@@ -61,7 +57,7 @@ fn an_item_names_its_three_pictures_each_as_what_draws_it_takes_them() {
         .asset("art/cap_card.png", png(CARD_SIZE.0, CARD_SIZE.1))
         .item(
             "cap",
-            json!({ "card": "art/cap_card.png", "kind": resource() }),
+            json!({ "card": "art/cap_card.png", "category": "material" }),
         );
     assert!(painted.try_load().is_ok());
 }

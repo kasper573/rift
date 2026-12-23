@@ -193,7 +193,7 @@ fn a_base_renamed_is_followed_and_a_base_deleted_leaves_what_it_said() {
 fn a_file_goes_by_where_it_was_made_as_it_moves_and_one_made_or_copied_there_goes_by_its_own() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
-        .item("sword", json!({ "kind": { "type": "resource" } }))
+        .item("sword", json!({ "category": "material" }))
         .model("orc", 1.8, json!([]))
         .prop("plank", json!({ "type": "none" }));
     let mut editor = support::open(game, &scratch);

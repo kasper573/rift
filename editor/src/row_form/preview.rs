@@ -21,12 +21,10 @@ use engine::systems::actor::{Action, Appearance, Motion, Pose as BodyPose, appea
 use engine::systems::class::{ClassDef, ClassId};
 use engine::systems::equipment::{self, Belongings, Equipment};
 use engine::systems::item::card::CardLook;
-use engine::systems::item::rarity::ItemRarityDef;
 use engine::systems::item::{ItemId, ItemStack};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::summon::{TurnsFriendly, TurnsHostile};
 use engine::systems::npc::{NpcDef, NpcModule};
-use engine::systems::player::CharacterDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::card::{QuestCardLook, QuestMoment};
 use engine::systems::quest::{self, Parties, QuestDef};
@@ -109,7 +107,6 @@ pub(crate) enum PreviewPlace {
 pub(crate) fn preview_place(table: &str) -> Option<PreviewPlace> {
     match table {
         NpcDef::TABLE
-        | CharacterDef::TABLE
         | ClassDef::TABLE
         | ModelDef::TABLE
         | QuestDef::TABLE
@@ -117,7 +114,6 @@ pub(crate) fn preview_place(table: &str) -> Option<PreviewPlace> {
         | StatusEffectDef::TABLE
         | SkillDef::TABLE
         | ResourceDef::TABLE
-        | ItemRarityDef::TABLE
         | CardStyleDef::TABLE
         | MaterialDef::TABLE
         | LiquidDef::TABLE
@@ -138,7 +134,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         BabbleDef::TABLE => return show_babble(editor, ui, key),
         MaterialDef::TABLE => return show_material(editor, ui, key),
         ResourceDef::TABLE => return show_resource(editor, ui, key),
-        ItemRarityDef::TABLE => return styles::show_rarity(editor, ui, key),
         CardStyleDef::TABLE => return styles::show_card_style(editor, ui, key),
         LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key),
         TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key),
@@ -159,11 +154,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     }
     if matches!(
         table,
-        NpcDef::TABLE
-            | CharacterDef::TABLE
-            | ClassDef::TABLE
-            | ModelDef::TABLE
-            | ModelPresetDef::TABLE
+        NpcDef::TABLE | ClassDef::TABLE | ModelDef::TABLE | ModelPresetDef::TABLE
     ) {
         ui.horizontal(|ui| {
             let state = &mut editor.views.preview;
@@ -270,7 +261,7 @@ fn resource_summary(content: &Content, def: &ResourceDef) -> Vec<String> {
         .iter()
         .map(|drop| {
             let name = &drop.item.get(content).name;
-            let all = def.quantity * drop.amount;
+            let all = def.quantity * drop.count;
             match drop.chance {
                 None => format!("Gives {all} {name}"),
                 Some(chance) => format!(
@@ -321,13 +312,11 @@ fn show_status(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let chosen = state.status_model.get_or_insert_with(|| {
         content
             .built::<GameSettings>()
-            .character
-            .get(&content)
+            .player
             .first_class()
             .get(&content)
-            .preset
-            .get(&content)
-            .0
+            .look
+            .resolve(&content)
             .model
             .path(&content)
             .to_owned()
@@ -623,9 +612,9 @@ struct Dressed {
     plate: Option<PlateLabel>,
 }
 
-/// A new character of `class` as it starts: in the class's preset, its starting items on.
+/// A new character of `class` as it starts: in the class's look, its starting items on.
 fn starting(content: &Content, class: ClassId) -> Option<Dressed> {
-    let appearance = class.get(content).preset.get(content).0.clone();
+    let appearance = class.get(content).look.resolve(content).clone();
     let model = ActorModel::loaded(content, appearance.model)?;
     let equipment = Equipment {
         slots: equipment::put_on(content, model, &class.get(content).starting_items).slots,
@@ -650,10 +639,6 @@ fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> O
     match table {
         ModelDef::TABLE => Some(bare(content.by_path::<ModelDef>(key)?)),
         ClassDef::TABLE => starting(content, content.by_path::<ClassDef>(key)?),
-        CharacterDef::TABLE => {
-            let player = content.by_path::<CharacterDef>(key)?.get(content);
-            starting(content, player.first_class())
-        }
         ModelPresetDef::TABLE => Some(Dressed {
             appearance: content
                 .by_path::<ModelPresetDef>(key)?
@@ -674,10 +659,11 @@ fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> O
             })
         }
         TestCharacterDef::TABLE => {
-            let snapshot = content.by_path::<TestCharacterDef>(key)?.get(content);
-            let model = ActorModel::loaded(content, snapshot.appearance.resolve(content).model)?;
+            let character = content.by_path::<TestCharacterDef>(key)?.get(content);
+            let look = character.look(content).resolve(content);
+            let model = ActorModel::loaded(content, look.model)?;
             let equipped: &[ItemId] = if show_equipment {
-                &snapshot.equipped
+                character.worn(content)
             } else {
                 &[]
             };
@@ -685,12 +671,12 @@ fn dressed(content: &Content, table: &str, key: &str, show_equipment: bool) -> O
                 slots: equipment::put_on(content, model, equipped).slots,
             };
             Some(Dressed {
-                appearance: snapshot.appearance.resolve(content).clone(),
+                appearance: look.clone(),
                 worn: equipment::worn_slots(&equipment)
                     .map(|(slot, item)| (slot.clone(), *item))
                     .collect(),
                 hands: equipment::hands(&equipment),
-                plate: Some(PlateLabel::character(&snapshot.name, None)),
+                plate: Some(PlateLabel::character(&character.name, None)),
             })
         }
         _ => None,

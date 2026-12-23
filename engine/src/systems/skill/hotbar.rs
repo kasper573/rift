@@ -3,7 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     BasicAttack, CastAim, CastWay, Hotbar, HotbarEntry, HotbarSlot, ItemId, Learned, SkillId,
-    SkillKind,
 };
 use crate::core::content::Content;
 use crate::core::text::LineText;
@@ -73,11 +72,10 @@ pub fn assign(
     match entry {
         HotbarEntry::Empty => {}
         HotbarEntry::Skill(skill) => {
-            let def = skill.get(&content);
             if !super::known(world, player).contains_key(&skill) {
                 return Err(super::unknown(skill, &content));
             }
-            if def.kind == SkillKind::Passive {
+            if skill.is_passive(&content) {
                 return Err(super::unslotted(skill, &content));
             }
         }
@@ -107,11 +105,10 @@ pub fn assign_basic_attack(
     let skill = match pick {
         BasicAttackPick::Empty => None,
         BasicAttackPick::Skill(skill) => {
-            let def = skill.get(&content);
             if !super::known(world, player).contains_key(&skill) {
                 return Err(super::unknown(skill, &content));
             }
-            if !def.basic_attack {
+            if !skill.get(&content).basic_attack {
                 return Err(messages::of(&content)
                     .skill
                     .not_basic_attack(Mention::Skill(skill).line(&content)));

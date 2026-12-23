@@ -30,7 +30,8 @@ use crate::core::script::{
 use crate::core::text::LineText;
 use crate::core::time::WallClock;
 use crate::core::units::Seconds;
-use crate::systems::account::{AccountIdentity, RoleId};
+use crate::systems::GameSettings;
+use crate::systems::account::{AccountIdentity, RoleWord};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::messages::{self, messages};
 use crate::systems::player::{self, Connected, PlayedBy};
@@ -76,10 +77,10 @@ messages! {
 pub struct TerminalCommandDef {
     /// The roles that may send the command, any one of them. Left out, everyone may, and with none
     /// in the list nobody.
-    #[schemars(with = "Vec<RoleId>", transform = SchemaMark::Kept.with(true))]
+    #[schemars(with = "Vec<RoleWord>", transform = SchemaMark::Kept.with(true))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
-    pub roles: Option<Vec<RoleId>>,
+    pub roles: Option<Vec<RoleWord>>,
     /// What must hold of whoever sends it. A command refused for it starts no cooldown.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("nothing"))]
@@ -344,11 +345,13 @@ impl EffectDef for ListCommands {
     }
 }
 
-/// What the loader refuses of the game's commands: two typed alike, an input no variable of the
-/// script takes or of a type no command line can fill, a variable left without a value, and a
-/// script that doesn't compile once its inputs are filled.
+/// What the loader refuses of the game's commands: two typed alike, one for a role the
+/// settings don't have, which would open it to nobody, an input no variable of the script takes
+/// or of a type no command line can fill, a variable left without a value, and a script that
+/// doesn't compile once its inputs are filled.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
+    let roles = &content.built::<GameSettings>().roles;
     let mut named: BTreeMap<&str, TerminalCommandId> = BTreeMap::new();
     for (command, def) in loading.rows::<TerminalCommandDef>(&content) {
         if let Some(first) = named.insert(command.name(&content), command) {
@@ -365,6 +368,15 @@ pub fn check_all(loading: &mut Loading) {
                     "one command for each name",
                 ),
             );
+        }
+        for (at, role) in def.roles.iter().flatten().enumerate() {
+            if !roles.iter().any(|known| known.word == *role) {
+                loading.row_error(
+                    command,
+                    &format!("/roles/{at}"),
+                    ContentProblem::new("unknown role", &role.0, "a role the game's settings have"),
+                );
+            }
         }
         let variables = &def.script.get(&content).variables;
         for (at, CommandInputDef { name, .. }) in def.inputs.iter().enumerate() {

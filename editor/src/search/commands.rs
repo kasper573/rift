@@ -48,6 +48,7 @@ impl SearchCommand {
             EditorPage::Help,
             EditorPage::PlayLog,
             EditorPage::Game,
+            EditorPage::Rules,
             EditorPage::Interface,
             EditorPage::for_row(InputDef::TABLE, ""),
         ];

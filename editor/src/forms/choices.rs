@@ -1,12 +1,13 @@
 //! A value that is one of several shapes: which of them, and that shape's own fields.
 
 use serde_json::Value;
-use ui::egui::Ui;
+use ui::controls;
+use ui::egui::{self, Ui};
 use ui::field::{Choice, FieldRow, FieldState};
 use ui::theme;
 
 use super::holes::variable_chip;
-use super::values::{geometry, geometry_of, one_of};
+use super::values::{geometry, geometry_of, one_of, width_of};
 use super::{FormChange, FormCx, Holding, object_without, value};
 use crate::schema::{self, SchemaKind, SchemaVariant};
 
@@ -54,7 +55,16 @@ pub(super) fn body(
             if schema::type_names(picked) == ["null"] || schema::is_one_value(picked) {
                 return FormChange::default();
             }
-            self::value(ui, cx, picked, value, &format!("{path}~{at}"))
+            let path = format!("{path}~{at}");
+            if Holding::of(cx.root, picked) != Holding::Row {
+                return self::value(ui, cx, picked, value, &path);
+            }
+            let room = ui.available_width();
+            let width = width_of(cx.root, picked).map_or(room, |width| width.min(room));
+            let size = egui::vec2(width, controls::CONTROL_HEIGHT);
+            let beside = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(size, beside, |ui| self::value(ui, cx, picked, value, &path))
+                .inner
         }
         _ => FormChange::default(),
     }

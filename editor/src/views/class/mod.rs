@@ -1,30 +1,22 @@
 pub mod inspect;
 pub mod tree;
 
-use std::collections::BTreeMap;
 use ui::chip;
 use ui::egui;
 use ui::form;
 use ui::theme;
 
 use engine::core::content::{ContentFile, fields_file};
-use engine::field;
-use engine::systems::class::{ClassDef, ClassLevel, SkillPoints};
-use engine::systems::stat::{StatKind, Stats};
-use serde_json::Value;
+use engine::systems::class::ClassDef;
 use ui::egui::Ui;
 
 use crate::app::Editor;
-use crate::forms::{FormChange, FormCx};
-use crate::levels::{self, Level};
 use crate::project::{ContentEdit, RowSelection};
 use crate::row_form;
 use crate::tabs::shown_path;
 use crate::views::ViewMap;
 
 pub const TREE_PART: &str = "/tree/";
-
-const FIRST_LEVEL_UP: u32 = 100;
 
 pub struct ClassViews {
     pub pages: ViewMap<ClassPage>,
@@ -131,51 +123,4 @@ pub(crate) fn select_node(editor: &mut Editor, key: &str, node: Option<&str>) {
 
 pub fn edit(key: &str, label: &str) -> ContentEdit {
     ContentEdit::new(format!("{label} · {}", shown_path(key)))
-}
-
-pub fn levels(ui: &mut Ui, cx: &mut FormCx, value: &mut Value) -> FormChange {
-    levels::row_cards(
-        ui,
-        cx,
-        value,
-        field!(ClassDef, levels),
-        class_levels,
-        |index, level| {
-            Some(if index == 0 && level.xp == 0 {
-                "the start".to_owned()
-            } else {
-                format!("from {} xp", level.xp)
-            })
-        },
-    )
-}
-
-fn class_levels(class: &mut ClassDef) -> &mut Vec<ClassLevel> {
-    &mut class.levels
-}
-
-impl Level for ClassLevel {
-    type Stat = StatKind;
-    const NAME: &'static str = "Level";
-    const STATS: &'static str = field!(ClassLevel, stats);
-
-    fn stats(&mut self) -> &mut BTreeMap<StatKind, f32> {
-        &mut self.stats.0
-    }
-
-    fn unit(stat: StatKind) -> Option<&'static str> {
-        stat.unit()
-    }
-
-    fn settable(stat: StatKind) -> bool {
-        stat.is_own()
-    }
-
-    fn next(last: Option<&ClassLevel>) -> ClassLevel {
-        ClassLevel {
-            xp: last.map_or(0, |level| level.xp + FIRST_LEVEL_UP),
-            stats: Stats::default(),
-            skill_points: SkillPoints(1),
-        }
-    }
 }

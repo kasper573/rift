@@ -113,78 +113,91 @@ pub struct PoppedBlow {
     pub verdict: Verdict,
 }
 
-/// How the game draws the number a blow pops, by whom it struck.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_group)]
-pub struct DamageNotificationStyles {
-    /// For a blow that struck someone the player's character is an enemy of.
-    pub damage_to_enemies: DamageStyles,
-    /// For a blow that struck the player's character, or anyone else it is no enemy of.
-    pub damage_to_allies: DamageStyles,
-}
-
-impl DamageNotificationStyles {
-    pub fn check(&self, pointer: &str, check: &mut RowCheck) {
-        self.damage_to_enemies
-            .check(&format!("{pointer}/damage_to_enemies"), check);
-        self.damage_to_allies
-            .check(&format!("{pointer}/damage_to_allies"), check);
-    }
-
-    fn toward(&self, enemy: bool) -> &DamageStyles {
-        if enemy {
-            &self.damage_to_enemies
-        } else {
-            &self.damage_to_allies
-        }
-    }
-}
-
-/// Styles for blows by how much they took, from the least to the most. Each holds from its own
-/// amount up to the next one's, so every amount has one style and no two share one.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(transparent)]
-#[schemars(transform = crate::core::content::laid_as_group)]
-pub struct DamageStyles(pub Vec<DamageStyle>);
-
-impl DamageStyles {
-    fn check(&self, pointer: &str, check: &mut RowCheck) {
-        let expected = "styles from the least damage to the most, the first from 0";
-        match self.0.first() {
-            Some(first) if first.from == 0.0 => {}
-            Some(first) => check.error(format!("{pointer}/0/from"), "out of range", first.from, 0),
-            None => check.error(pointer, "empty", "no style", expected),
-        }
-        for (index, pair) in self.0.windows(2).enumerate() {
-            if pair[1].from <= pair[0].from {
-                let at = format!("{pointer}/{}/from", index + 1);
-                let above = format!("more than the style before it, {}", pair[0].from);
-                check.error(at, "out of order", pair[1].from, above);
-            }
-        }
-        for (index, style) in self.0.iter().enumerate() {
-            if style.size <= 0.0 {
-                let at = format!("{pointer}/{index}/size");
-                check.error(at, "out of range", style.size, "more than 0 pixels");
-            }
-        }
-    }
-
-    /// The style of a blow that took `amount`.
-    fn of(&self, amount: f32) -> Option<&DamageStyle> {
-        self.0.iter().rev().find(|style| style.from <= amount)
-    }
-}
-
+/// The numbers bursting out of actors for blows by how much they took, from the least to the most.
+/// Each row holds from its own amount up to the next one's, so every amount has one style.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
-pub struct DamageStyle {
-    /// The least a blow takes to be drawn so. The style holds up to where the next one starts.
+pub struct DamageNumber {
+    /// The least a blow takes to be drawn so.
+    pub from: f32,
+    /// How tall the number is drawn, in pixels.
+    pub size: f32,
+    /// Its colour over someone the player's character is an enemy of.
+    pub dealt: Rgb,
+    /// Its colour over the player's character, and anyone else it is no enemy of.
+    pub taken: Rgb,
+}
+
+/// A row of the numbers of the damage taken, where it has steps and sizes of its own.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct DamageTakenNumber {
+    /// The least a blow takes to be drawn so.
     pub from: f32,
     /// How tall the number is drawn, in pixels.
     pub size: f32,
     pub color: Rgb,
+}
+
+/// How the number of one blow is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DamageStyle {
+    size: f32,
+    color: Rgb,
+}
+
+/// How a blow that took `amount` is drawn, over an enemy of the player's character or over anyone
+/// else.
+fn damage_style(settings: &GameSettings, over_enemy: bool, amount: f32) -> Option<DamageStyle> {
+    let taken = settings.damage_taken.as_ref().filter(|_| !over_enemy);
+    if let Some(taken) = taken {
+        let row = taken.iter().rev().find(|row| row.from <= amount)?;
+        return Some(DamageStyle {
+            size: row.size,
+            color: row.color,
+        });
+    }
+    let numbers = &settings.damage_numbers;
+    let row = numbers.iter().rev().find(|row| row.from <= amount)?;
+    Some(DamageStyle {
+        size: row.size,
+        color: if over_enemy { row.dealt } else { row.taken },
+    })
+}
+
+/// Refuses steps, each its `from` and its size, that don't rise from 0, and a size of nothing.
+pub fn check_damage_steps(
+    pointer: &str,
+    steps: impl Iterator<Item = (f32, f32)>,
+    check: &mut RowCheck,
+) {
+    let mut before: Option<f32> = None;
+    for (index, (from, size)) in steps.enumerate() {
+        let at = format!("{pointer}/{index}");
+        match before {
+            None if from != 0.0 => check.error(format!("{at}/from"), "out of range", from, 0),
+            Some(before) if from <= before => check.error(
+                format!("{at}/from"),
+                "out of order",
+                from,
+                format!("more than the row before it, {before}"),
+            ),
+            _ => {}
+        }
+        if size <= 0.0 {
+            check.error(
+                format!("{at}/size"),
+                "out of range",
+                size,
+                "more than 0 pixels",
+            );
+        }
+        before = Some(from);
+    }
+    if before.is_none() {
+        let expected = "rows from the least damage to the most, the first from 0";
+        check.error(pointer, "empty", "no row", expected);
+    }
 }
 
 /// The shaders every game provides for the pops that burst out of actors, one look for each kind of
@@ -401,8 +414,7 @@ impl PopDress {
                 let struck_foe = session::me(world).is_some_and(|me| {
                     combat::relation(world, me, actor) == combat::Relation::Enemy
                 });
-                let styles = &content.built::<GameSettings>().damage_notification_styles;
-                let style = styles.toward(struck_foe).of(amount);
+                let style = damage_style(content.built::<GameSettings>(), struck_foe, amount);
                 PopDress {
                     scale: style.map_or(1.0, |style| style.size / SIZE),
                     tint: style.map(|style| style.color),

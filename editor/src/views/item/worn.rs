@@ -39,7 +39,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         );
         return;
     };
-    let Some(Wear::Worn { slot, looks }) = item.get(&content).wear() else {
+    let Some(Wear::Worn { slot, looks }) = item.get(&content).wear(&content) else {
         return;
     };
     if looks.is_empty() {

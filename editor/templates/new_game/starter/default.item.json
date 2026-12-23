@@ -1,8 +1,4 @@
 {
-  "rarity": "starter/common.item_rarity.json",
-  "sfx": {
-    "pickup": "footstep.sfx",
-    "trade": "footstep.sfx",
-    "drop": "footstep.sfx"
-  }
+  "rarity": "common",
+  "sounds": "step"
 }

@@ -259,7 +259,7 @@ fn market() -> Sim {
         )
         .prop("box", json!({ "type": "none" }))
         .hero("market", 7.0, 7.0)
-        .item("gold", json!({ "name": "Gold", "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 100_000 }] }))
+        .item("gold", json!({ "name": "Gold", "category": "material", "stack": 100_000 }))
         .resource("potion", 1000)
         .resource("tonic", 1000)
         .resource("wing", 1000)
@@ -283,65 +283,65 @@ fn market() -> Sim {
             "shop",
             "wares",
             json!({
-                "title": "Wares",
                 "mark": "merchant.attention.json",
                 "buys_back": 12,
-                "modules": [
+                "name": "Wares",
+                "sells": [
                     {
-                        "type": "sells",
                         "item": "potion.item.json",
                         "price": [{ "item": "gold.item.json", "count": 6 }],
-                        "stock": { "type": "unlimited" },
                     },
                     {
-                        "type": "sells",
                         "item": "tonic.item.json",
-                        "price": [{ "item": "gold.item.json", "count": 10 }, { "item": "wing.item.json", "count": 2 }],
-                        "stock": { "type": "limited", "count": 3, "restock": 600.0 },
-                    },
-                    {
-                        "type": "reactions",
-                        "bought": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": ["A fine choice."] }],
-                        "sold": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": ["It'll do."] }],
-                        "cant_afford": [{
-                            "by": { "type": "npc", "npc": "merchant.npc.json" },
-                            "text": ["Come back when your purse is heavier."],
-                        }],
+                        "price": [
+                            { "item": "gold.item.json", "count": 10 },
+                            { "item": "wing.item.json", "count": 2 },
+                        ],
+                        "stock": 3,
+                        "restock": 600.0,
                     },
                 ],
+                "reactions": {
+                    "bought": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": ["A fine choice."] }],
+                    "sold": [{ "by": { "type": "npc", "npc": "merchant.npc.json" }, "text": ["It'll do."] }],
+                    "cant_afford": [{
+                        "by": { "type": "npc", "npc": "merchant.npc.json" },
+                        "text": ["Come back when your purse is heavier."],
+                    }],
+                },
             }),
         )
         .row(
             "shop",
             "exchange",
             json!({
-                "title": "Exchange",
                 "mark": "collector.attention.json",
                 "buys_back": 12,
-                "modules": [
+                "name": "Exchange",
+                "sells": [
                     {
-                        "type": "sells",
                         "item": "tonic.item.json",
                         "price": [{ "item": "token.item.json", "count": 3 }],
-                        "stock": { "type": "unlimited" },
                     },
-                    { "type": "buys", "what": { "type": "item", "item": "bone.item.json" }, "pays": [{ "item": "token.item.json" }] },
                 ],
+                "buys": [{ "item": "bone.item.json", "pays": [{ "item": "token.item.json" }] }],
             }),
         )
         .row(
             "shop",
             "box",
             json!({
-                "title": "Honesty box",
                 "mark": "merchant.attention.json",
                 "buys_back": 12,
-                "modules": [{
-                    "type": "sells",
-                    "item": "steak.item.json",
-                    "price": [{ "item": "gold.item.json", "count": 3 }],
-                    "stock": { "type": "limited", "count": 5, "restock": 1800.0 },
-                }],
+                "name": "Honesty box",
+                "sells": [
+                    {
+                        "item": "steak.item.json",
+                        "price": [{ "item": "gold.item.json", "count": 3 }],
+                        "stock": 5,
+                        "restock": 1800.0,
+                    },
+                ],
             }),
         )
         .mark("merchant")
@@ -420,7 +420,8 @@ fn ware_of(sim: &Sim, shop: &str, item: &str) -> u32 {
     let item = sim.id::<ItemDef>(item);
     sim.id::<ShopDef>(shop)
         .get(content)
-        .sells()
+        .sells
+        .iter()
         .position(|ware| ware.item == item)
         .expect("on sale") as u32
 }

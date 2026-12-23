@@ -21,7 +21,7 @@ fn items(names: &[&str]) -> Game {
 }
 
 fn plain() -> Value {
-    json!({ "kind": { "type": "resource" } })
+    json!({ "category": "material" })
 }
 
 fn known_as(game: Game, item: &str, identity: &str) -> Game {

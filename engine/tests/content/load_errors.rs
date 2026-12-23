@@ -1,5 +1,5 @@
 use bevy::math::Vec3;
-use engine::core::content::{Content, ErrorPlace, Fixture, LoadReport, SETTINGS_FILE};
+use engine::core::content::{Content, ErrorPlace, Fixture, LoadReport, RULES_FILE, SETTINGS_FILE};
 use engine::core::ground::{GroundSize, PaintMap, TileKey};
 use engine::systems::actor::model::MAX_CHARACTER_TRIANGLES;
 use engine::systems::area::prop::MAX_PROP_TRIANGLES;
@@ -13,7 +13,7 @@ use crate::support::game;
 #[test]
 fn every_rule_names_its_file_line_pointer_and_nearest_value() {
     let report = game()
-        .edit_settings(|settings| settings["character"] = json!("heroo.character.json"))
+        .edit_settings(|settings| settings["player"]["classes"] = json!(["heroo.class.json"]))
         .sfx("slash")
         .row("sfx", "splash", json!({ "volume": 1.0, "pitch": 1.0 }))
         .file("apprentice.class.json", "{ \"name\": 3 }")
@@ -22,17 +22,6 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
         })
         .area("cove", &Map::open(8, 8), json!([]))
         .part("area", "cove", "paint/0_0_0.png", png(8, 8))
-        .row(
-            "test_character",
-            "lost",
-            json!({
-                "name": "Lost",
-                "class": path("class", "hero"),
-                "appearance": { "model": path("model", "hero") },
-                "known_areas": [path("area", "cove")],
-                "start": { "area": path("area", "start"), "x": 40.0, "y": 40.0 },
-            }),
-        )
         .try_load()
         .err()
         .expect("refused");
@@ -47,17 +36,12 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
         [
             (
                 SETTINGS_FILE,
-                json(8, 16, "/character"),
+                json(10, 7, "/player/classes/0"),
                 "missing file",
-                Some("\"hero.character.json\""),
+                Some("\"hero.class.json\""),
             ),
             ("apprentice.class.json", json(1, 1, "/icon"), "needed", None),
-            (
-                "apprentice.class.json",
-                json(1, 1, "/preset"),
-                "needed",
-                None
-            ),
+            ("apprentice.class.json", json(1, 1, "/look"), "needed", None),
             (
                 "apprentice.class.json",
                 json(1, 11, "/name"),
@@ -76,19 +60,13 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
                 "missing file",
                 Some("\"icons/hero.png\""),
             ),
-            (
-                "lost.test_character.json",
-                json(7, 18, "/known_areas"),
-                "start not known",
-                None,
-            ),
             ("splash.sfx", ErrorPlace::WholeFile, "missing file", None),
         ],
         "{report}"
     );
     let text = report.to_string();
     for at in [
-        "game.settings.json:8:16  /character",
+        "game.settings.json:10:7  /player/classes/0",
         "cove.area/paint/0_0_0.png  whole file",
         "nearest   \"icons/hero.png\"",
     ] {
@@ -97,8 +75,8 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
 
     let unwalkable = game()
         .edit_settings(|settings| {
-            settings["initial_spawn"]["x"] = json!(40.0);
-            settings["initial_spawn"]["y"] = json!(40.0);
+            settings["start"]["x"] = json!(40.0);
+            settings["start"]["y"] = json!(40.0);
         })
         .try_load()
         .err()
@@ -107,7 +85,7 @@ fn every_rule_names_its_file_line_pointer_and_nearest_value() {
         named(&unwalkable),
         [(
             SETTINGS_FILE,
-            json(3, 20, "/initial_spawn"),
+            json(3, 12, "/start"),
             "not walkable",
             Some("9.00, 7.00"),
         )],
@@ -454,9 +432,9 @@ fn the_input_file_binds_every_action_only_as_the_game_reads_it() {
 fn a_basic_attack_that_costs_or_cools_down_is_refused() {
     let report = game()
         .sword()
-        .item("ore", json!({ "kind": { "type": "resource" } }))
+        .item("ore", json!({ "category": "material" }))
         .edit("skill", "strike", |strike| {
-            strike["cost"] = json!([{ "item": path("item", "ore"), "count": 1 }]);
+            strike["uses_up"] = json!([{ "item": path("item", "ore"), "count": 1 }]);
             strike["cooldown"] = json!(2.0);
         })
         .try_load()
@@ -467,12 +445,12 @@ fn a_basic_attack_that_costs_or_cools_down_is_refused() {
         rules_in(&report, "strike.skill.json"),
         vec![
             (
-                "basic attack with a cost",
-                "nothing: a click on an enemy must always answer"
+                "basic attack that uses items up",
+                "nothing: a basic attack is used again and again"
             ),
             (
                 "basic attack with a cooldown",
-                "nothing: a click on an enemy must always answer"
+                "nothing: a basic attack is used again and again"
             ),
         ]
     );
@@ -485,7 +463,7 @@ fn a_game_file_that_does_not_parse_is_refused_at_its_field() {
             "errand",
             json!({ "title": "Errand", "category": "Errands", "blurb": "Errand", "modules": [] }),
         )
-        .edit_settings(|settings| settings["initial_spawn"] = json!(path("area", "start")));
+        .edit_settings(|settings| settings["start"] = json!(path("area", "start")));
     let unread_character = game().row("test_character", "nameless", json!({ "xp": 10 }));
     for (said, game, file, rule) in [
         (
@@ -872,9 +850,13 @@ fn a_file_that_did_not_load_is_reported_alone() {
             game()
                 .row("skill", "broken", json!({ "name": "Broken", "icon": 3 }))
                 .edit("class", "hero", |hero| {
-                    hero["tree"] = json!({
-                        "broken": { "skill": path("skill", "broken"), "at": { "x": 0.0, "y": 0.0 } },
-                    });
+                    hero["tree"] = json!([
+                        {
+                            "key": "broken",
+                            "skill": path("skill", "broken"),
+                            "at": [0.0, -0.428571],
+                        },
+                    ]);
                 }),
             "broken.skill.json",
         ),
@@ -912,16 +894,14 @@ fn a_file_that_did_not_load_is_reported_alone() {
         (
             "a character starting where the settings name an area",
             game()
-                .edit_settings(|settings| settings["initial_spawn"]["area"] = json!("nowhere.area"))
+                .edit_settings(|settings| settings["start"]["area"] = json!("nowhere.area"))
                 .row(
                     "test_character",
                     "lost",
                     json!({
                         "name": "Lost",
                         "class": path("class", "hero"),
-                        "appearance": { "model": path("model", "hero") },
                         "known_areas": [path("area", "start")],
-                        "start": "initial_spawn",
                     }),
                 ),
             SETTINGS_FILE,
@@ -943,7 +923,7 @@ fn a_file_that_did_not_load_is_reported_alone() {
                 .row(
                     "shop",
                     "wares",
-                    json!({ "title": "Wares", "mark": path("attention", "merchant") }),
+                    json!({ "name": "Wares", "mark": path("attention", "merchant") }),
                 )
                 .script("keeping", "npc", keeping)
                 .file("broken.npc.json", "{ \"name\": 3 }"),
@@ -987,7 +967,7 @@ fn content_that_pays_out_items_needs_mail_for_what_a_bag_has_no_room_for() {
                     settings["mail"] = json!(null);
                 }
             })
-            .item("ore", json!({ "kind": { "type": "resource" } }))
+            .item("ore", json!({ "category": "material" }))
             .script("gift", "npc", gift)
             .script("taking", "npc", taking)
             .npc("giver", 10.0, script("gift"))
@@ -1043,24 +1023,20 @@ fn a_vfx_is_played_filling_only_the_parameters_its_row_declares_as_they_are_decl
     };
     let undeclared = shine().resource("ore", 5).rarity(
         "fine",
-        2,
-        json!({ "dropped": {
-            "named": { "type": "on_key" },
-            "vfx": { "vfx": path("vfx", "shine"), "fill": { "glow": 1.0 } },
-        } }),
+        json!({ "lies_with": { "vfx": path("vfx", "shine"), "fill": { "glow": 1.0 } } }),
     );
-    let of_another_kind = shine().asset("icons/status.png", testkit::png(1, 1)).row(
-        "status_effect",
-        "lit",
-        json!({
-            "name": "Lit",
-            "icon": "icons/status.png",
-            "category": "buff",
-            "description": "Lit.",
-            "vfx": { "during": { "vfx": path("vfx", "shine"), "fill": { "tint": 0.5 } } },
-            "modules": [],
-        }),
-    );
+    let of_another_kind = shine()
+        .asset("icons/status.png", testkit::png(1, 1))
+        .status(
+            "lit",
+            json!({
+                "name": "Lit",
+                "icon": "icons/status.png",
+                "description": "Lit.",
+                "kind": "buff",
+                "effect": { "vfx": path("vfx", "shine"), "fill": { "tint": 0.5 } },
+            }),
+        );
     let by_a_script = shine()
         .npc(
             "glinter",
@@ -1084,15 +1060,15 @@ fn a_vfx_is_played_filling_only_the_parameters_its_row_declares_as_they_are_decl
         ),
         (
             undeclared,
-            "fine.item_rarity.json",
+            RULES_FILE,
             "undeclared parameter",
-            "/dropped/vfx/fill/glow",
+            "/rarities/1/lies_with/fill/glow",
         ),
         (
             of_another_kind,
             "lit.status_effect.json",
             "wrong parameter kind",
-            "/vfx/during/fill/tint",
+            "/effect/fill/tint",
         ),
     ];
     for (game, file, rule, field) in cases {

@@ -441,7 +441,7 @@ impl Host {
 /// A game whose market starts a listing's price on Herb, takes listings of up to two items a
 /// side, keeps 20 Gold as a deposit, and lets a seller have two listings up.
 fn game() -> Game {
-    let single = json!({ "kind": { "type": "resource" } });
+    let single = json!({ "category": "material" });
     Game::new()
         .area("village", &Map::open(9, 9), json!([]))
         .area("forest", &Map::open(9, 9), json!([]))
@@ -449,21 +449,21 @@ fn game() -> Game {
         .sfx("ui_refuse")
         .item(
             "gold",
-            json!({ "name": "Gold", "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 10000 }] }),
+            json!({ "name": "Gold", "category": "material", "stack": 10000 }),
         )
         .item(
             "potion",
-            json!({ "name": "Potion", "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 20 }] }),
+            json!({ "name": "Potion", "category": "material", "stack": 20 }),
         )
         .item(
             "herb",
-            json!({ "name": "Herb", "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 20 }] }),
+            json!({ "name": "Herb", "category": "material", "stack": 20 }),
         )
         .item("sword", single.clone())
         .item("stone", single)
         .item(
             "map",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "bound" }] }),
+            json!({ "category": "material", "bound": "yes" }),
         )
         .edit("item", "sword", |sword| sword["name"] = json!("Iron Sword"))
         .edit("item", "map", |map| map["name"] = json!("Tattered Map"))
@@ -473,7 +473,7 @@ fn game() -> Game {
                 "inbox": 5, "attachments": 6, "title_length": 60, "notice_title_length": 25, "text_length": 1000, "a_minute": 2
             });
             settings["market"] = json!({
-                "default_currency": testkit::path("item", "herb"),
+                "currency": testkit::path("item", "herb"),
                 "deposit_currency": testkit::path("item", "gold"),
                 "max_goods_items": 2,
                 "max_price_items": 2,

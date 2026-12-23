@@ -223,7 +223,7 @@ impl Probe {
     /// Waits for the player to stand in the game's spawn area, which they do once its content is
     /// loaded and the area is drawn.
     fn arrive(&mut self, content: &Content) {
-        let area = content.built::<GameSettings>().initial_spawn.area;
+        let area = content.built::<GameSettings>().start.area;
         let deadline = Instant::now() + DRAWN_WITHIN;
         loop {
             let snapshot = self.snapshot(content);

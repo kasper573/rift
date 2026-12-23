@@ -75,7 +75,7 @@ pub fn run(
         println!("[editor-bench] no scenario to run");
         return Ok(());
     }
-    let spawn = content.built::<GameSettings>().initial_spawn;
+    let spawn = content.built::<GameSettings>().start;
     let area = spawn.area.path(content).to_owned();
     let worked = worked_round(spawn.at);
     let home = slots

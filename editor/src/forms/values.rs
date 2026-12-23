@@ -1,6 +1,5 @@
 //! The control of one value, by what its type says it is.
 
-use engine::core::content::serial::json_of;
 use engine::core::content::{AssetKind, ContentFile, SchemaMark};
 use engine::core::script::{Assignment, Target};
 use engine::field;
@@ -142,7 +141,9 @@ fn begins_with_a_press(root: &Value, schema: &Value) -> bool {
 
 fn plain_value(root: &Value, schema: &Value) -> bool {
     let unmarked = match schema::marker(schema) {
-        None | Some(SchemaMark::Unit | SchemaMark::Count | SchemaMark::Name) => true,
+        None | Some(SchemaMark::Unit | SchemaMark::Count | SchemaMark::Name | SchemaMark::Word) => {
+            true
+        }
         Some(_) => false,
     };
     unmarked
@@ -394,29 +395,6 @@ pub(super) fn number(
     }
     ui.ctx().request_repaint();
     FormChange::default()
-}
-
-/// An amount of `unit`, edited as `number` edits one.
-pub(crate) fn quantity(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    amount: &mut f32,
-    unit: Option<&str>,
-    path: &str,
-) -> FormChange {
-    let mut schema = schema::of_type::<f32>().clone();
-    if let Some(unit) = unit {
-        SchemaMark::Unit.put(&mut schema, unit);
-    }
-    let Ok(mut json) = json_of(amount) else {
-        return FormChange::default();
-    };
-    let changed = number(ui, cx, &schema, &mut json, path, false);
-    error_line(ui, cx, path);
-    if let Some(typed) = json.as_f64() {
-        *amount = typed as f32;
-    }
-    changed
 }
 
 pub fn metres(value: f64) -> String {

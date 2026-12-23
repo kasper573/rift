@@ -1,7 +1,41 @@
 {
+  "name": "New Game",
+  "start": {
+    "area": "meadow.area",
+    "x": 8.0,
+    "y": 6.0
+  },
+  "names": {
+    "min": 3,
+    "max": 16
+  },
+  "player": {
+    "classes": [
+      "hero.class.json"
+    ],
+    "stats": {
+      "max_health": 30.0,
+      "damage": 6.0,
+      "attack_speed": 1.2,
+      "attack_delay": 200.0,
+      "movement_speed": 4.0,
+      "range": 1.5,
+      "gathering_speed": 1.0,
+      "gathering_efficiency": 0.0,
+      "crafting_speed": 100.0
+    },
+    "regen": {
+      "seconds": 10.0,
+      "health": 1.0,
+      "mana": 0.0
+    }
+  },
   "daylight": {
     "day_length": 1200.0,
     "start": 10.0
+  },
+  "absence_sign": {
+    "reach": 3.0
   },
   "sight": 24.0,
   "walk_destination_radius": 100.0,
@@ -11,8 +45,8 @@
     32.0,
     64.0
   ],
-  "map_detail": 2.0,
   "corpses_linger": 5.0,
+  "respawn": 300.0,
   "claims_last": 60.0,
   "resistance": {
     "cap": 0.75,
@@ -22,69 +56,55 @@
   "armor": {
     "half_at": 50.0
   },
-  "damage_notification_styles": {
-    "damage_to_enemies": [
-      {
-        "from": 0.0,
-        "size": 30.0,
-        "color": [
-          255,
-          255,
-          255
-        ]
-      },
-      {
-        "from": 25.0,
-        "size": 38.0,
-        "color": [
-          255,
-          170,
-          60
-        ]
-      },
-      {
-        "from": 60.0,
-        "size": 46.0,
-        "color": [
-          255,
-          214,
-          64
-        ]
-      }
-    ],
-    "damage_to_allies": [
-      {
-        "from": 0.0,
-        "size": 30.0,
-        "color": [
-          226,
-          60,
-          52
-        ]
-      },
-      {
-        "from": 25.0,
-        "size": 38.0,
-        "color": [
-          226,
-          60,
-          52
-        ]
-      },
-      {
-        "from": 60.0,
-        "size": 46.0,
-        "color": [
-          226,
-          60,
-          52
-        ]
-      }
-    ]
-  },
+  "damage_numbers": [
+    {
+      "from": 0.0,
+      "size": 30.0,
+      "dealt": [
+        255,
+        255,
+        255
+      ],
+      "taken": [
+        226,
+        60,
+        52
+      ]
+    },
+    {
+      "from": 25.0,
+      "size": 38.0,
+      "dealt": [
+        255,
+        170,
+        60
+      ],
+      "taken": [
+        226,
+        60,
+        52
+      ]
+    },
+    {
+      "from": 60.0,
+      "size": 46.0,
+      "dealt": [
+        255,
+        214,
+        64
+      ],
+      "taken": [
+        226,
+        60,
+        52
+      ]
+    }
+  ],
   "vital_bars": {
-    "own": {
-      "health": {
+    "health_per_mark": 10.0,
+    "marks_per_bold": 5,
+    "health": {
+      "own": {
         "from": [
           109,
           187,
@@ -96,83 +116,7 @@
           68
         ]
       },
-      "mana": {
-        "from": [
-          109,
-          146,
-          228
-        ],
-        "to": [
-          35,
-          75,
-          162
-        ]
-      },
-      "lost": {
-        "from": [
-          239,
-          126,
-          117
-        ],
-        "to": [
-          232,
-          70,
-          58
-        ]
-      },
-      "shield": [
-        {
-          "at": 0.0,
-          "color": [
-            251,
-            252,
-            254
-          ]
-        },
-        {
-          "at": 0.22,
-          "color": [
-            220,
-            227,
-            234
-          ]
-        },
-        {
-          "at": 0.5,
-          "color": [
-            154,
-            165,
-            179
-          ]
-        },
-        {
-          "at": 0.62,
-          "color": [
-            120,
-            132,
-            147
-          ]
-        },
-        {
-          "at": 0.82,
-          "color": [
-            186,
-            195,
-            206
-          ]
-        },
-        {
-          "at": 1.0,
-          "color": [
-            221,
-            227,
-            234
-          ]
-        }
-      ]
-    },
-    "enemies": {
-      "health": {
+      "enemies": {
         "from": [
           212,
           98,
@@ -184,83 +128,7 @@
           44
         ]
       },
-      "mana": {
-        "from": [
-          109,
-          146,
-          228
-        ],
-        "to": [
-          35,
-          75,
-          162
-        ]
-      },
-      "lost": {
-        "from": [
-          239,
-          126,
-          117
-        ],
-        "to": [
-          232,
-          70,
-          58
-        ]
-      },
-      "shield": [
-        {
-          "at": 0.0,
-          "color": [
-            251,
-            252,
-            254
-          ]
-        },
-        {
-          "at": 0.22,
-          "color": [
-            220,
-            227,
-            234
-          ]
-        },
-        {
-          "at": 0.5,
-          "color": [
-            154,
-            165,
-            179
-          ]
-        },
-        {
-          "at": 0.62,
-          "color": [
-            120,
-            132,
-            147
-          ]
-        },
-        {
-          "at": 0.82,
-          "color": [
-            186,
-            195,
-            206
-          ]
-        },
-        {
-          "at": 1.0,
-          "color": [
-            221,
-            227,
-            234
-          ]
-        }
-      ]
-    },
-    "allies": {
-      "health": {
+      "allies": {
         "from": [
           107,
           154,
@@ -271,84 +139,82 @@
           83,
           160
         ]
-      },
-      "mana": {
-        "from": [
-          109,
-          146,
-          228
-        ],
-        "to": [
-          35,
-          75,
-          162
-        ]
-      },
-      "lost": {
-        "from": [
-          239,
-          126,
-          117
-        ],
-        "to": [
-          232,
-          70,
-          58
-        ]
-      },
-      "shield": [
-        {
-          "at": 0.0,
-          "color": [
-            251,
-            252,
-            254
-          ]
-        },
-        {
-          "at": 0.22,
-          "color": [
-            220,
-            227,
-            234
-          ]
-        },
-        {
-          "at": 0.5,
-          "color": [
-            154,
-            165,
-            179
-          ]
-        },
-        {
-          "at": 0.62,
-          "color": [
-            120,
-            132,
-            147
-          ]
-        },
-        {
-          "at": 0.82,
-          "color": [
-            186,
-            195,
-            206
-          ]
-        },
-        {
-          "at": 1.0,
-          "color": [
-            221,
-            227,
-            234
-          ]
-        }
+      }
+    },
+    "mana": {
+      "from": [
+        109,
+        146,
+        228
+      ],
+      "to": [
+        35,
+        75,
+        162
       ]
     },
-    "health_per_mark": 10.0,
-    "marks_per_bold": 5
+    "lost": {
+      "from": [
+        239,
+        126,
+        117
+      ],
+      "to": [
+        232,
+        70,
+        58
+      ]
+    },
+    "shield": [
+      {
+        "at": 0.0,
+        "color": [
+          251,
+          252,
+          254
+        ]
+      },
+      {
+        "at": 0.22,
+        "color": [
+          220,
+          227,
+          234
+        ]
+      },
+      {
+        "at": 0.5,
+        "color": [
+          154,
+          165,
+          179
+        ]
+      },
+      {
+        "at": 0.62,
+        "color": [
+          120,
+          132,
+          147
+        ]
+      },
+      {
+        "at": 0.82,
+        "color": [
+          186,
+          195,
+          206
+        ]
+      },
+      {
+        "at": 1.0,
+        "color": [
+          221,
+          227,
+          234
+        ]
+      }
+    ]
   },
   "slots": {
     "bag": 25,
@@ -539,7 +405,6 @@
         92
       ],
       "moisture_of_cloud": 0.3,
-      "sky_share": 0.25,
       "sky_light": 0.3,
       "sun_size": 0.53,
       "moon_size": 3.0,
@@ -605,16 +470,14 @@
     "merges_within": 10.0,
     "kept": 500
   },
+  "reach": {
+    "talk": 2.0,
+    "use": 1.5
+  },
   "suggestions": 10,
   "search_letters": 2,
   "unsaved_told_after": 3,
   "lingers_for": 30.0,
-  "characters": {
-    "name": {
-      "min": 3,
-      "max": 16
-    }
-  },
   "requests": {
     "card_shows": 20.0,
     "new_accounts_accept": "everyone"
@@ -699,5 +562,17 @@
     "reach": 6.0,
     "slots": 8,
     "accept_waits": 3.0
+  },
+  "market": {
+    "max_goods_items": 5,
+    "max_price_items": 3,
+    "durations": [
+      43200.0,
+      86400.0,
+      172800.0
+    ],
+    "deposit": 0,
+    "max_listings": 20,
+    "page_rows": 20
   }
 }

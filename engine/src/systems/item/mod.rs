@@ -8,20 +8,20 @@ pub mod plates;
 pub mod query;
 pub mod rarity;
 pub mod render;
+pub mod sounds;
 pub mod transfer;
 pub mod tray;
 pub mod widget;
 
 use crate::core::content::ContentProblem;
 use crate::core::script::EventDef;
-use crate::core::script::OwnerRow;
 use crate::core::script::RunnerSpec;
-use crate::core::script::Scripts;
 use crate::core::script::Value;
 use crate::core::script::ValueType;
 use crate::core::script::Vocabulary;
+use crate::core::script::any_answers;
 use crate::systems::combat::damage_type::DamageTypeId;
-use crate::systems::equipment::category::EquipmentCategoryId;
+use crate::systems::equipment::category::{EquipmentCategoryDef, EquipmentCategoryId, HeldAs};
 use crate::systems::skill::SKILL_RUNNER;
 use std::borrow::Cow;
 
@@ -34,33 +34,31 @@ use bevy_ecs::world::World;
 use bevy_replication::Replicated;
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
-use strum::{EnumDiscriminants, IntoStaticStr, VariantArray};
+use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::audio::playback::SfxId;
 use crate::core::content::ImageRef;
 use crate::core::content::SchemaMark;
 use crate::core::content::media::ImageSizes;
 use crate::core::content::{
-    Content, ContentFile, ContentId, Loading, ModuleRule, ModuleSet, NamedContent, RowCheck, serial,
+    Content, ContentFile, ContentId, DefaultFor, Loading, NamedContent, RowCheck, serial,
 };
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{
-    EventKind, Expr, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow,
+    EventKind, Expr, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow, listed_scripts,
 };
 use crate::core::text::LineText;
 use crate::core::time::{self, UnixMillis, WallClock};
 use crate::core::units::{Hertz, MeterPos, Meters, Percent, Seconds, StoreyPos};
 use crate::systems::GameSettings;
 use crate::systems::actor::part::ModelPartId;
-use crate::systems::actor::skeleton::{
-    Colours, EquipmentSlot, LocalOffset, LocalTurn, MoveName, SkeletonId,
-};
+use crate::systems::actor::skeleton::{Colours, EquipmentSlot, LocalOffset, LocalTurn, SkeletonId};
 use crate::systems::actor::stance::StanceId;
 use crate::systems::area::{self, AreaId, AreaTag, PropId};
 use crate::systems::equipment;
-use crate::systems::interface::{CursorId, InterfaceMessages};
+use crate::systems::interface::InterfaceMessages;
 use crate::systems::item::deliver::Delivered;
 use crate::systems::item::rarity::ItemRarityId;
+use crate::systems::item::sounds::{ItemSoundsDef, ItemSoundsId};
 use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
 use crate::systems::mount;
@@ -70,6 +68,7 @@ use crate::systems::party;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{ClientId, PlayedBy, player_requests};
 use crate::systems::reach::{self, Pursuit, ReachAct, ReachTarget};
+use crate::systems::resource::work::WorkId;
 use crate::systems::skill::{self, CastAim, SkillId};
 use crate::systems::status::Attempt;
 use crate::systems::visibility::{self, Presence, seen_by};
@@ -762,11 +761,8 @@ impl BagSort {
         b: ItemStack,
     ) -> std::cmp::Ordering {
         let (one, other) = (a.item.get(content), b.item.get(content));
-        let category = || one.category().cmp(&other.category());
-        let rarity = || {
-            let rank = |def: &ItemDef| def.rarity.get(content).rank;
-            rank(other).cmp(&rank(one))
-        };
+        let category = || a.item.category(content).cmp(&b.item.category(content));
+        let rarity = || other.rarity.rank().cmp(&one.rarity.rank());
         let name = || names.compare(&one.name, &other.name);
         let by = match self {
             BagSort::Kind => category().then_with(rarity).then_with(name),
@@ -922,8 +918,9 @@ pub const ICON_SIZE: (u32, u32) = (
 /// The pixels of an item's card art, painted for the item alone.
 pub const CARD_SIZE: (u32, u32) = (256, 180);
 
-/// A thing a character carries: its three pictures (the prop it is lying on the ground, the icon it
-/// is in a slot, the art on its card), its sounds, what kind of thing it is and what it does.
+/// A thing a character carries, wears or uses: its pictures, its sounds, what sort of thing it is
+/// and what it does. What it leaves out of how it is worn, looks and sounds is its category's to
+/// say.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemDef {
@@ -931,25 +928,176 @@ pub struct ItemDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
-    /// How rare it is. Colours its name and its card.
-    pub rarity: ItemRarityId,
-    /// The prop seen when it lies on the ground.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub look: PropId,
     /// The picture shown in a slot.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
-    /// The art on its card.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub card: ImageRef,
-    /// Sounds it makes as it is handled.
-    pub sfx: ItemSfx,
+    /// The large art on its card.
+    #[schemars(transform = SchemaMark::Blank.with("the icon"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<ImageRef>,
     /// What sort of item it is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub kind: ItemKind,
-    /// Extra things the item is or does.
+    pub category: ItemSort,
+    /// How rare it is. Colours its name and its card.
+    pub rarity: ItemRarityId,
+    /// The prop it is on the ground and in the hand.
+    #[schemars(transform = SchemaMark::Blank.with("its category's"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    look: Option<PropId>,
+    /// The sounds it makes as it is handled.
+    #[schemars(transform = SchemaMark::Blank.with("its category's"))]
+    #[schemars(transform = DefaultFor::new("category", MATERIAL).marked())]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    sounds: Option<ItemSoundsId>,
+    /// A line of story at the foot of its card.
+    #[schemars(transform = SchemaMark::Words.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("no story"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flavour: Option<String>,
+    /// How many lie in one slot.
+    #[schemars(transform = SchemaMark::Blank.with("1"))]
+    #[schemars(transform = SchemaMark::Count.with(true))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stack: Option<u32>,
+    /// Whether it is currency: a slot holds any number of it.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub money: bool,
+    /// Whether it stays with whoever has it.
+    #[schemars(extend("default" = Bound::default()))]
+    #[serde(default, skip_serializing_if = "Bound::is_no")]
+    pub bound: Bound,
+    /// What kind of harm a blow with it does.
+    #[schemars(transform = SchemaMark::NoneSaid.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("its category's"))]
+    #[serde(
+        default,
+        deserialize_with = "serial::said",
+        skip_serializing_if = "Option::is_none"
+    )]
+    damage_type: Option<Option<DamageTypeId>>,
+    /// How its wearer stands and moves while it is in hand.
+    #[schemars(transform = SchemaMark::Blank.with("its category's"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    stance: Option<StanceId>,
+    /// Skills its wearer knows while it is on.
+    #[schemars(transform = SchemaMark::Blank.with("its category's"))]
+    #[schemars(transform = SchemaMark::Usage.with("known while worn"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skills: Option<Vec<SkillId>>,
+    /// Who may wear it.
+    #[schemars(transform = SchemaMark::Blank.with("anyone"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub requires: Option<Expr>,
+    /// The skill a use of it casts, aimed as the skill is, by whoever carries the item, learned or
+    /// not. What the cast takes is the skill's to say: the item itself, when it is used up.
+    #[schemars(transform = SchemaMark::Blank.with("no skill"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub casts: Option<SkillId>,
+    /// What of it is seen on the body it is worn on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<ItemModule>,
+    looks: Vec<WornLook>,
+    /// How it sits in the hand.
+    #[schemars(extend("default" = Grip::default()))]
+    #[serde(default, skip_serializing_if = "Grip::is_identity")]
+    grip: Grip,
+    /// The scripts that say what the item does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<ScriptModule>,
+}
+
+/// The word for the sort of what is neither worn nor held, which no category may be named.
+pub const MATERIAL: &str = "material";
+
+/// What sort of thing an item is: in a file `material`, or the category of equipment it is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ItemSort {
+    Material,
+    Equipment(EquipmentCategoryId),
+}
+
+impl ItemSort {
+    /// The category of equipment, for what is worn or held.
+    pub fn equipment(self) -> Option<EquipmentCategoryId> {
+        match self {
+            ItemSort::Material => None,
+            ItemSort::Equipment(category) => Some(category),
+        }
+    }
+}
+
+impl Serialize for ItemSort {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            ItemSort::Material => serializer.serialize_str(MATERIAL),
+            ItemSort::Equipment(category) => category.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ItemSort {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<ItemSort, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        if word == MATERIAL {
+            return Ok(ItemSort::Material);
+        }
+        EquipmentCategoryId::deserialize(serde::de::IntoDeserializer::into_deserializer(word))
+            .map(ItemSort::Equipment)
+    }
+}
+
+impl JsonSchema for ItemSort {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("ItemSort")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        #[derive(JsonSchema)]
+        #[serde(rename_all = "snake_case")]
+        #[expect(dead_code, reason = "only its schema is read")]
+        enum Unworn {
+            Material,
+        }
+        #[derive(JsonSchema)]
+        #[serde(untagged)]
+        #[expect(dead_code, reason = "only its schema is read")]
+        enum Sort {
+            Unworn(Unworn),
+            #[schemars(title = "Equipment")]
+            Equipment(EquipmentCategoryId),
+        }
+        Sort::json_schema(generator)
+    }
+}
+
+/// Whether an item stays with whoever has it: it can't be dropped, traded, mailed or sold.
+#[derive(
+    JsonSchema,
+    Serialize,
+    Deserialize,
+    IntoStaticStr,
+    VariantArray,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum Bound {
+    #[default]
+    No,
+    Yes,
+    /// Bound, and shown as something a quest needs.
+    QuestItem,
+}
+
+impl Bound {
+    fn is_no(&self) -> bool {
+        *self == Bound::No
+    }
 }
 
 impl ContentFile for ItemDef {
@@ -959,12 +1107,8 @@ impl ContentFile for ItemDef {
     const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
-        let steady = self
-            .wear()
-            .and_then(Wear::grasp)
-            .and_then(|(_, grip)| grip.steady);
-        if let Some(Steady { sway, .. }) = steady {
-            let pointer = "/kind/grip/steady/sway";
+        if let Some(Steady { sway, .. }) = self.grip.steady {
+            let pointer = "/grip/steady/sway";
             cx.range(
                 format!("{pointer}/hz"),
                 sway.hz.0,
@@ -980,43 +1124,126 @@ impl ContentFile for ItemDef {
                 "a damping",
             );
         }
-    }
-}
-
-/// Every item's icon and card art are the size their slots and cards draw.
-/// Checks that every usable item that casts no skill has a script answering its use.
-pub fn check_used(loading: &mut Loading) {
-    let content = loading.content();
-    let scripts = content.built::<Scripts>();
-    for (id, def) in loading.rows::<ItemDef>(&content) {
-        let usable = matches!(def.kind, ItemKind::Usable { casts: None });
-        let answers = scripts
-            .may_do(OwnerRow::of_row(id))
-            .answers(EventKind::of::<Used>());
-        if usable && !answers {
-            loading.row_error(
-                id,
-                "/modules",
-                ContentProblem::new(
-                    "usable without used",
-                    format!("item/{}", id.path(&content)),
-                    "a script answering used on every usable item that casts no skill",
-                ),
+        if let Some(stack) = self.stack {
+            cx.at_least("/stack", stack, 1, "items");
+            if self.money {
+                cx.error(
+                    "/stack",
+                    "money that stacks",
+                    stack,
+                    "no stack beside money, a slot of which has no limit",
+                );
+            }
+        }
+        if let (Some(_), Some(_)) = (self.casts, self.category.equipment()) {
+            cx.error(
+                "/casts",
+                "casts while worn or held",
+                &self.name,
+                "a material: using something worn or held puts it on",
             );
         }
     }
 }
 
+/// Refuses what an item states that its category leaves without a meaning, and an item nothing
+/// says the look or the sounds of.
+pub fn check_all(loading: &mut Loading) {
+    let content = loading.content();
+    for (id, item) in loading.rows::<ItemDef>(&content) {
+        let mut check = RowCheck::default();
+        let category = item.category.equipment().map(|id| id.get(&content));
+        let held = category.and_then(|category| category.held);
+        let mut out_of_place =
+            |pointer: &str, stated: bool, fits: bool, rule: &'static str, of: &str| {
+                if stated && !fits {
+                    check.error(pointer, rule, id.path(&content), of);
+                }
+            };
+        out_of_place(
+            "/grip",
+            !item.grip.is_identity(),
+            held.is_some(),
+            "not held",
+            "a category that is held",
+        );
+        out_of_place(
+            "/stance",
+            item.stance.is_some(),
+            held.is_some(),
+            "not held",
+            "a category that is held",
+        );
+        out_of_place(
+            "/damage_type",
+            item.damage_type.is_some(),
+            held == Some(HeldAs::Hand),
+            "not held",
+            "a category held in the hand",
+        );
+        out_of_place(
+            "/skills",
+            item.skills.is_some(),
+            category.is_some(),
+            "not worn",
+            "a category that is worn or held",
+        );
+        out_of_place(
+            "/looks",
+            !item.looks.is_empty(),
+            category.is_some_and(|category| category.slot.is_some()),
+            "not worn",
+            "a category with a slot",
+        );
+        let used = any_answers(&content, &item.scripts, EventKind::of::<Used>());
+        out_of_place(
+            "/casts",
+            item.casts.is_some(),
+            !used,
+            "casts and used",
+            "one of the two: using it casts the skill, and its steps would never run",
+        );
+        for (pointer, field, wanted, lacks) in [
+            ("/look", "look", "a look", item.look(&content).is_none()),
+            (
+                "/sounds",
+                "sounds",
+                "sounds",
+                item.sounds(&content).is_none(),
+            ),
+        ] {
+            if lacks {
+                check.gap(
+                    pointer,
+                    format!("{} has no {field}", item.name),
+                    format!("{wanted}, from itself or its category"),
+                );
+            }
+        }
+        loading.row_errors(id, check);
+        if used && category.is_some() {
+            let problem = ContentProblem::new(
+                "never used",
+                id.path(&content),
+                "steps for its use on a material: using something worn or held puts it on",
+            );
+            loading.row_warning(id, "/scripts", problem);
+        }
+    }
+}
+
+/// Every item's icon and card art are the size their slots and cards draw.
 pub fn check_pictures(loading: &mut Loading) {
     let content = loading.content();
     let sizes = content.built::<ImageSizes>();
     for (id, item) in loading.rows::<ItemDef>(&content) {
         let mut check = RowCheck::default();
         for (field, picture, wanted) in [
-            ("/icon", &item.icon, ICON_SIZE),
-            ("/card", &item.card, CARD_SIZE),
+            ("/icon", Some(&item.icon), ICON_SIZE),
+            ("/card", item.card.as_ref(), CARD_SIZE),
         ] {
-            if let Some(&size) = sizes.0.get(picture.as_str())
+            if let Some(picture) = picture
+                && let Some(&size) = sizes.0.get(picture.as_str())
                 && size != wanted
             {
                 check.error(
@@ -1036,20 +1263,20 @@ pub fn check_pictures(loading: &mut Loading) {
 pub fn check_looks(loading: &mut Loading) {
     let content = loading.content();
     for (id, item) in loading.rows::<ItemDef>(&content) {
-        let Some(Wear::Worn { slot, looks }) = item.wear() else {
+        let Some(Wear::Worn { slot, looks }) = item.wear(&content) else {
             continue;
         };
         let mut check = RowCheck::default();
         let mut skeletons = std::collections::BTreeSet::new();
         for (index, look) in looks.iter().enumerate() {
-            let at = format!("/kind/looks/{index}");
+            let at = format!("/looks/{index}");
             let skeleton_path = look.skeleton.path(&content);
             if !skeletons.insert(look.skeleton) {
                 check.error(
                     format!("{at}/skeleton"),
-                    "skeleton twice",
+                    "body twice",
                     skeleton_path,
-                    "one look a skeleton",
+                    "one look for each body",
                 );
             }
             let slots = &look.skeleton.get(&content).slots;
@@ -1100,64 +1327,15 @@ impl NamedContent for ItemDef {
     }
 }
 
-impl ModuleSet for ItemDef {
-    type Module = ItemModule;
-
-    fn modules(&self) -> &[ItemModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<ItemModule> {
-        &mut self.modules
-    }
-
-    fn rule(_: &ItemModule) -> ModuleRule {
-        ModuleRule::AtMostOne
-    }
-}
-
 impl ScriptedRow for ItemDef {
     const OWNER: RunnerKind = ITEM_RUNNER;
 
-    fn script(module: &ItemModule) -> Option<&ScriptModule> {
-        match module {
-            ItemModule::Script(script) => Some(script),
-            _ => None,
-        }
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        listed_scripts(&self.scripts)
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize, EnumDiscriminants)]
-#[serde(tag = "type", rename_all = "snake_case")]
-#[strum_discriminants(name(ItemModuleKind))]
-pub enum ItemModule {
-    /// A line of text on the card.
-    Flavor(Flavor),
-    /// Several share one slot.
-    Stack(StackLimit),
-    /// Belongs to a quest.
-    QuestItem,
-    /// Cannot be passed to another player.
-    Bound,
-    /// Counts as money.
-    Currency,
-    /// A script gives it behaviour of its own.
-    Script(ScriptModule),
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct Flavor {
-    /// The line shown on the card.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub text: String,
-}
-
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
-pub struct StackLimit {
-    /// The most one slot holds.
-    pub max: u32,
-}
-
+/// What an item is to a player, as the bag groups items.
 #[derive(
     JsonSchema,
     Serialize,
@@ -1189,77 +1367,114 @@ impl ItemCategory {
 }
 
 impl ItemDef {
-    pub fn flavor(&self) -> Option<&str> {
-        self.modules.iter().find_map(|module| match module {
-            ItemModule::Flavor(flavor) => Some(flavor.text.as_str()),
-            _ => None,
-        })
-    }
-
     pub fn stack_max(&self) -> u32 {
-        self.modules
-            .iter()
-            .find_map(|module| match module {
-                ItemModule::Stack(stack) => Some(stack.max),
-                _ => None,
-            })
-            .unwrap_or(1)
-    }
-
-    pub fn has(&self, kind: ItemModuleKind) -> bool {
-        self.modules
-            .iter()
-            .any(|module| ItemModuleKind::from(module) == kind)
+        if self.money {
+            u32::MAX
+        } else {
+            self.stack.unwrap_or(1)
+        }
     }
 
     pub fn bound(&self) -> bool {
-        self.has(ItemModuleKind::Bound) || self.has(ItemModuleKind::QuestItem)
+        self.bound != Bound::No
     }
 
-    /// Where the item is worn, when it is equipment.
-    pub fn wear(&self) -> Option<&Wear> {
-        match &self.kind {
-            ItemKind::Equipment { wear, .. } => Some(wear),
-            _ => None,
+    /// The prop it is, its own or its category's.
+    pub fn look(&self, content: &Content) -> Option<PropId> {
+        self.look_as(self.of_category(content))
+    }
+
+    /// The prop it is where `category` is the category it is of.
+    pub fn look_as(&self, category: Option<&EquipmentCategoryDef>) -> Option<PropId> {
+        self.look.or(category.and_then(|category| category.look))
+    }
+
+    /// How it sounds as it is handled, by its own word or its category's.
+    pub fn sounds<'c>(&self, content: &'c Content) -> Option<&'c ItemSoundsDef> {
+        let sounds = self
+            .sounds
+            .or_else(|| Some(self.of_category(content)?.sounds))?;
+        Some(sounds.get(content))
+    }
+
+    /// The skills it teaches while it is worn or held.
+    pub fn grants<'a>(&'a self, content: &'a Content) -> &'a [SkillId] {
+        match (&self.skills, self.of_category(content)) {
+            (Some(own), Some(_)) => own,
+            (None, Some(category)) => &category.skills,
+            (_, None) => &[],
         }
     }
 
-    pub fn category(&self) -> ItemCategory {
-        if self.has(ItemModuleKind::Currency) {
+    /// How the item is worn, when it is equipment.
+    pub fn wear<'a>(&'a self, content: &'a Content) -> Option<Wear<'a>> {
+        self.wear_as(self.of_category(content)?)
+    }
+
+    /// How the item is worn as one of `category`.
+    pub fn wear_as<'a>(&'a self, category: &'a EquipmentCategoryDef) -> Option<Wear<'a>> {
+        let stance = || self.stance.or(category.stance);
+        Some(match (category.held, &category.slot) {
+            (Some(HeldAs::Hand), _) => Wear::Held {
+                stance: stance()?,
+                grip: &self.grip,
+                damage: self.damage_type.unwrap_or(category.damage_type),
+            },
+            (Some(HeldAs::Tool), _) => Wear::Tool {
+                work: category.work,
+                stance: stance()?,
+                grip: &self.grip,
+            },
+            (None, slot) => Wear::Worn {
+                slot: slot.as_ref()?,
+                looks: &self.looks,
+            },
+        })
+    }
+
+    /// Hangs the item by `grip`, in `stance` where that is one of its own.
+    pub fn hang(&mut self, stance: Option<StanceId>, grip: Grip) {
+        self.stance = stance.or(self.stance);
+        self.grip = grip;
+    }
+
+    fn of_category<'c>(&self, content: &'c Content) -> Option<&'c EquipmentCategoryDef> {
+        self.category
+            .equipment()
+            .map(|category| category.get(content))
+    }
+}
+
+impl ItemId {
+    /// What using the item comes to.
+    pub fn kind(self, content: &Content) -> ItemKind<'_> {
+        let def = self.get(content);
+        let used = || any_answers(content, &def.scripts, EventKind::of::<Used>());
+        match def.wear(content) {
+            Some(wear) => ItemKind::Equipment(wear),
+            None if def.casts.is_some() || used() => ItemKind::Usable { casts: def.casts },
+            None => ItemKind::Resource,
+        }
+    }
+
+    pub fn category(self, content: &Content) -> ItemCategory {
+        if self.get(content).money {
             return ItemCategory::Currency;
         }
-        match self.kind {
+        match self.kind(content) {
             ItemKind::Usable { .. } => ItemCategory::Consumable,
-            ItemKind::Equipment { .. } => ItemCategory::Equipment,
+            ItemKind::Equipment(_) => ItemCategory::Equipment,
             ItemKind::Resource => ItemCategory::Material,
         }
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ItemKind {
-    /// Something worn or held.
-    Equipment {
-        /// The kind of equipment it is.
-        category: EquipmentCategoryId,
-        #[serde(flatten)]
-        wear: Wear,
-        /// Who may equip it.
-        #[schemars(transform = SchemaMark::Blank.with("anyone"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        requires: Option<Expr>,
-        /// Skills its wearer knows while it is on.
-        #[schemars(transform = SchemaMark::Usage.with("known while worn"))]
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        grants: Vec<SkillId>,
-    },
-    /// Something used from the bag.
+/// What using an item comes to: it is put on, it does something, or it is only carried.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ItemKind<'a> {
+    Equipment(Wear<'a>),
     Usable {
-        /// The skill a use of it casts, aimed as that skill is, learned or not. The cast takes the
-        /// skill's cost, so list the item there to use it up.
-        #[schemars(transform = SchemaMark::Blank.with("runs its script"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// The skill a use casts. Without one, a use raises `used` on the item's own scripts.
         casts: Option<SkillId>,
     },
     /// A material, with no use of its own.
@@ -1270,39 +1485,27 @@ pub enum ItemKind {
 /// its grip, worn in one of the body's slots, laying the parts of its look on the wearer's
 /// skeleton over the body, or kept in the tool slot. A worn item with no look on the wearer's
 /// skeleton counts all the same, and is never drawn.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "wear", rename_all = "snake_case")]
-pub enum Wear {
-    /// Held in a hand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Wear<'a> {
     Held {
         /// How its wearer stands and moves while holding it.
         stance: StanceId,
-        #[schemars(extend("default" = Grip::default()))]
-        #[serde(default, skip_serializing_if = "Grip::is_identity")]
-        grip: Grip,
+        grip: &'a Grip,
         /// The damage type the blows of whoever holds it are made of, where a skill deals what
         /// the weapon held does.
-        #[schemars(transform = SchemaMark::Blank.with("no damage type"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
         damage: Option<DamageTypeId>,
     },
     /// Worn on the body.
     Worn {
-        /// Where on the body it is worn.
-        slot: EquipmentSlot,
-        /// How it looks on each skeleton.
-        #[serde(default, skip_serializing_if = "Vec::is_empty")]
-        looks: Vec<WornLook>,
+        slot: &'a EquipmentSlot,
+        looks: &'a [WornLook],
     },
     /// Kept in the tool slot, and in the hand its stance names only while its wearer works with it.
     Tool {
-        /// The tool type it counts as.
-        tool: ToolTypeId,
-        /// How its wearer stands and moves while working with it.
+        /// The work it does.
+        work: Option<WorkId>,
         stance: StanceId,
-        #[schemars(extend("default" = Grip::default()))]
-        #[serde(default, skip_serializing_if = "Grip::is_identity")]
-        grip: Grip,
+        grip: &'a Grip,
     },
 }
 
@@ -1325,6 +1528,7 @@ pub struct WornLook {
 /// whose handle is at its origin with its length along +Y, its face, where it has one, toward +Z, and
 /// the edge that leads a blow toward +X.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 #[serde(deny_unknown_fields)]
 pub struct Grip {
     #[schemars(extend("default" = LocalOffset::default()))]
@@ -1419,9 +1623,9 @@ pub enum PropAxis {
     Z,
 }
 
-impl Wear {
+impl<'a> Wear<'a> {
     /// What it is worn as: in a hand, as a tool, or on its slot by the slot's name.
-    pub fn named<'w>(&'w self, messages: &'w ItemMessages) -> &'w str {
+    pub fn named(self, messages: &'a ItemMessages) -> &'a str {
         match self {
             Wear::Held { .. } => messages.hand(),
             Wear::Worn { slot, .. } => slot.as_str(),
@@ -1431,19 +1635,19 @@ impl Wear {
 
     /// The stance a hand showing the item puts its wearer in and how the item sits in that hand,
     /// when a hand can show it.
-    pub fn grasp(&self) -> Option<(StanceId, &Grip)> {
+    pub fn grasp(self) -> Option<(StanceId, &'a Grip)> {
         match self {
             Wear::Held { stance, grip, .. } | Wear::Tool { stance, grip, .. } => {
-                Some((*stance, grip))
+                Some((stance, grip))
             }
             Wear::Worn { .. } => None,
         }
     }
 
-    /// The kind of tool the item is, when it is one.
-    pub fn tool_type(&self) -> Option<ToolTypeId> {
+    /// The work the item is a tool for, when it is one.
+    pub fn work(self) -> Option<WorkId> {
         match self {
-            Wear::Tool { tool, .. } => Some(*tool),
+            Wear::Tool { work, .. } => work,
             Wear::Held { .. } | Wear::Worn { .. } => None,
         }
     }
@@ -1471,7 +1675,7 @@ impl PropHold {
     }
 }
 
-/// One line of a drop table: `amount` of `item`, every time or `chance` of the times.
+/// One line of a drop table: `count` of `item`, every time or `chance` of the times.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DropRow {
@@ -1481,7 +1685,7 @@ pub struct DropRow {
     #[schemars(transform = SchemaMark::Count.with(true))]
     #[schemars(extend("default" = serial::one()))]
     #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
-    pub amount: u32,
+    pub count: u32,
     /// How often it drops.
     #[schemars(transform = SchemaMark::Blank.with("always"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1493,7 +1697,7 @@ impl DropRow {
     pub fn certain(stack: ItemStack) -> DropRow {
         DropRow {
             item: stack.item,
-            amount: stack.count,
+            count: stack.count,
             chance: None,
         }
     }
@@ -1501,12 +1705,12 @@ impl DropRow {
     pub fn of(item: ItemId) -> DropRow {
         DropRow {
             item,
-            amount: 1,
+            count: 1,
             chance: None,
         }
     }
 
-    /// What the row drops this time: its whole amount or nothing.
+    /// What the row drops this time: its whole count or nothing.
     pub fn rolled(&self, rng: &mut Rng) -> Option<ItemStack> {
         self.chance
             .is_none_or(|chance| chance.rolled(rng))
@@ -1515,72 +1719,8 @@ impl DropRow {
 
     /// What the row drops when it does.
     pub fn whole(&self) -> ItemStack {
-        ItemStack::new(self.item, self.amount)
+        ItemStack::new(self.item, self.count)
     }
-}
-
-pub type ToolTypeId = ContentId<ToolTypeDef>;
-
-/// A way of working resources, by the name players are told: what a resource asks for, what the
-/// items worn in the tool slot are a kind of, and how the work looks and sounds whatever is worked,
-/// so many resources share few kinds.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolTypeDef {
-    /// The tool type's name, as players see it.
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub name: String,
-    /// Done with bare hands: no item is of the kind, and a resource asking for it asks for nothing
-    /// worn.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub by_hand: bool,
-    /// The move its worker makes over and over at the work.
-    pub work: MoveName,
-    /// The cursor over a resource worked this way.
-    pub cursor: CursorId,
-    pub sfx: ToolTypeSfx,
-}
-
-/// The sounds of work of a kind. An extraction has none of its own: what it pays out sounds as any
-/// item gained does.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ToolTypeSfx {
-    /// Heard as each move of the work lands, in place of the sounds of the move's clip.
-    pub swing: SfxId,
-    /// Heard as the last extraction is taken.
-    pub ran_out: SfxId,
-}
-
-impl ContentFile for ToolTypeDef {
-    const TABLE: &'static str = "tool_type";
-
-    fn check(&self, check: &mut RowCheck) {
-        check.text("/name", &self.name, 1, 64);
-    }
-}
-
-impl NamedContent for ToolTypeDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = crate::core::content::laid_as_group)]
-#[serde(deny_unknown_fields)]
-pub struct ItemSfx {
-    /// Heard when it is picked up.
-    pub pickup: SfxId,
-    /// Heard when it is traded.
-    pub trade: SfxId,
-    /// Heard when it is dropped.
-    pub drop: SfxId,
-    /// Heard when it is used.
-    #[schemars(transform = SchemaMark::Blank.with("silent"))]
-    #[serde(rename = "use", default, skip_serializing_if = "Option::is_none")]
-    pub on_use: Option<SfxId>,
 }
 
 pub fn use_item(world: &mut World) {
@@ -1617,8 +1757,8 @@ fn use_slot(world: &mut World, actor: Entity, slot: usize) -> Result<(), LineTex
     if !leaves {
         mount::seat::act(world, actor, Attempt::Item)?;
     }
-    match item.get(&content).kind {
-        ItemKind::Equipment { .. } => equipment::equip(world, actor, slot, None),
+    match item.kind(&content) {
+        ItemKind::Equipment(_) => equipment::equip(world, actor, slot, None),
         ItemKind::Usable { casts: Some(skill) } => {
             skill::cast(world, actor, skill, CastAim::None, skill::CastWay::Once)
         }

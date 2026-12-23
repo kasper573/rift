@@ -4,7 +4,7 @@ use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use engine::systems::player::snapshot::CharacterSnapshot;
 use serde_json::{Value, json};
-use testkit::{BODY, Declared, GEAR, Game, path};
+use testkit::{BODY, Declared, Game, path};
 
 use crate::support::game;
 
@@ -73,14 +73,11 @@ fn dressing(game: Game) -> Game {
             Value::Null => json!([]),
             parts => json!([{ "skeleton": path("skeleton", BODY), "parts": parts }]),
         };
-        json!({ "kind": {
-            "type": "equipment", "category": path("equipment_category", GEAR),
-            "wear": "worn", "slot": slot, "looks": looks,
-        } })
+        json!({ "category": slot, "looks": looks })
     };
-    game.equipment("mail", worn("chest", json!([path("model_part", "mail")])))
-        .equipment("vest", worn("chest", json!([path("model_part", "mail")])))
-        .equipment("helm", worn("head", json!([path("model_part", "helm")])))
-        .equipment("ring", worn("chest", Value::Null))
-        .item("potion", json!({ "kind": { "type": "resource" } }))
+    game.worn("mail", worn("chest", json!([path("model_part", "mail")])))
+        .worn("vest", worn("chest", json!([path("model_part", "mail")])))
+        .worn("helm", worn("head", json!([path("model_part", "helm")])))
+        .worn("ring", worn("chest", Value::Null))
+        .item("potion", json!({ "category": "material" }))
 }

@@ -68,7 +68,7 @@ impl Playtest {
             Some(character) => {
                 let request = TestCharacterRequest {
                     test_character: character.get(content).clone(),
-                    start: Some(content.built::<GameSettings>().initial_spawn),
+                    start: Some(content.built::<GameSettings>().start),
                 };
                 post(&server, content, TEST_CHARACTER_ROUTE, &request).map_err(|problem| {
                     format!("the server refused the test character: {problem}")

@@ -250,7 +250,7 @@ fn wearing(editor: &mut Editor, ui: &mut Ui, key: &str, content: &Content, def: 
     let worn: Vec<(&EquipmentSlot, String, &str)> = content
         .table::<ItemDef>()
         .iter()
-        .filter_map(|(item, row)| match row.wear() {
+        .filter_map(|(item, row)| match row.wear(content) {
             Some(Wear::Worn { slot, looks }) if looks.iter().any(|look| look.skeleton == id) => {
                 Some((slot, item.path(content).to_owned(), row.shown_name()))
             }

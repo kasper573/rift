@@ -1,23 +1,19 @@
 use engine::systems::GameSettings;
 use engine::systems::player::names::{self, CharacterNameRefusal};
 use serde_json::json;
-use testkit::path;
 
 use crate::support::game;
 
 #[test]
 fn a_name_is_screened_as_it_reads_however_its_letters_disguise_it() {
     let content = game()
-        .row("word_list", "banned", json!({ "words": ["ogre"] }))
         .npc("pia", 10.0, json!([]))
         .edit("npc", "pia", |npc| npc["name"] = json!("Pia"))
         .edit_settings(|settings| {
-            settings["characters"] = json!({
-                "name": { "min": 3, "max": 16, "banned": path("word_list", "banned") },
-            })
+            settings["names"] = json!({ "min": 3, "max": 16, "banned": ["ogre"] })
         })
         .load();
-    let rules = &content.built::<GameSettings>().characters.name;
+    let rules = &content.built::<GameSettings>().names;
     let screened = |name: &str| names::screen(&content, rules, name).map(|_| ());
     let refused = [
         ("the word itself", "Ogre"),

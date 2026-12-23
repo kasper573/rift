@@ -15,7 +15,7 @@ use crate::systems::hud::{self, HudWidget};
 use crate::systems::player::PlayerMessages;
 use crate::systems::player::session;
 use crate::systems::skill::bar::{self, BarSlots};
-use crate::systems::stat::bars::{self, VitalBarColors};
+use crate::systems::stat::bars::{self, PlateRelation, VitalBarColors};
 use crate::systems::stat::{self, Vital};
 use crate::systems::{class, messages, status};
 
@@ -237,8 +237,14 @@ fn character_sheet(world: &World) -> Option<CharacterSheet> {
     let xp = class::xp_of(world, me);
     let experience = class::of(world, me).map(|class| {
         let def = class.get(content);
-        let from = def.reached(xp).map(|tier| tier.xp).max().unwrap_or(0);
-        let to = def.levels.iter().map(|tier| tier.xp).filter(|at| *at > xp);
+        let from = def
+            .xp
+            .iter()
+            .copied()
+            .filter(|at| *at <= xp)
+            .max()
+            .unwrap_or(0);
+        let to = def.xp.iter().copied().filter(|at| *at > xp);
         Experience {
             level: def.level_at(xp),
             next: to.min().map(|to| NextLevel {
@@ -261,7 +267,8 @@ fn character_sheet(world: &World) -> Option<CharacterSheet> {
 /// The character's vitals in a black outline: its health bar, and its mana bar under it.
 fn vitals(ui: &mut Ui, world: &World, well: Rect, sheet: &CharacterSheet) {
     let content = world.resource::<Content>();
-    let colors = &content.built::<GameSettings>().vital_bars.own;
+    let bars = &content.built::<GameSettings>().vital_bars;
+    let colors = &bars.toward(PlateRelation::Own);
     let words = &messages::of(content).player;
     let gilding = Gilding::at(ui.painter(), 1.0);
     let inner = vitals::outlined(ui.painter(), well, &gilding);
@@ -286,7 +293,7 @@ fn vital_bar(
     rect: Rect,
     vital: Vital,
     held: Held,
-    colors: &VitalBarColors,
+    colors: &VitalBarColors<'_>,
     words: &PlayerMessages,
 ) {
     let (name, size) = match vital {

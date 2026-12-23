@@ -184,9 +184,9 @@ fn check_bodies(content: &Content, out: &mut Vec<String>) {
             ));
         }
     }
-    let player = content.built::<GameSettings>().character.get(content);
-    let first = player.first_class().get(content).preset.get(content);
-    let body = ActorModel::get(content, first.0.model).skeleton();
+    let first = content.built::<GameSettings>().player.first_class();
+    let look = first.get(content).look.resolve(content);
+    let body = ActorModel::get(content, look.model).skeleton();
     for item in content.table::<ItemDef>().ids() {
         let Some(stance) = stance::of_item(content, item) else {
             continue;

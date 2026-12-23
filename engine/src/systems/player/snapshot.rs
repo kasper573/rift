@@ -26,7 +26,9 @@ use crate::systems::item::{Inventory, ItemId, ItemStack};
 use crate::systems::memory::{Memory, MemoryId};
 use crate::systems::movement::Position;
 use crate::systems::player::characters::{CharacterId, SavedAs};
-use crate::systems::player::{CharacterAccount, CharacterDef, CharacterState, SpawnPoint, Xp, def};
+use crate::systems::player::{
+    CharacterAccount, CharacterState, PlayerSettings, SpawnPoint, Xp, def,
+};
 use crate::systems::quest::{ActiveQuest, FinishedQuest, QuestId, QuestLog, QuestResult};
 use crate::systems::shop::{Sale, ShopId, ShopLedger};
 use crate::systems::skill::{
@@ -105,19 +107,19 @@ pub struct CharacterSnapshot {
 }
 
 impl CharacterSnapshot {
-    /// A character as the player row makes it: of the first class it offers, made as that class
+    /// A character as the settings make it: of the first class it offers, made as that class
     /// makes one.
-    pub fn of_def(content: &Content, name: &str, def: &CharacterDef) -> CharacterSnapshot {
+    pub fn of_def(content: &Content, name: &str, def: &PlayerSettings) -> CharacterSnapshot {
         CharacterSnapshot::of_class(content, name, def.first_class())
     }
 
-    /// A new character of `class`: in the class's preset, with its starting items on.
+    /// A new character of `class`: in the class's look, with its starting items on.
     pub fn of_class(content: &Content, name: &str, class: ClassId) -> CharacterSnapshot {
         let def = class.get(content);
         CharacterSnapshot {
             name: name.to_owned(),
             class,
-            appearance: LookSource::Own(def.preset.get(content).0.clone()),
+            appearance: LookSource::Own(def.look.resolve(content).clone()),
             xp: 0,
             skills: Vec::new(),
             recipe_masteries: SavedList::default(),
@@ -154,7 +156,7 @@ pub enum CharacterStart {
 impl CharacterStart {
     pub fn place(self, settings: &GameSettings) -> Place {
         match self {
-            CharacterStart::InitialSpawn(_) => settings.initial_spawn,
+            CharacterStart::InitialSpawn(_) => settings.start,
             CharacterStart::At(place) => place,
         }
     }
@@ -654,7 +656,7 @@ pub fn materialize(
         now: taken,
         reset: clock.reset,
     };
-    let mut stats = def(content).stats.clone();
+    let mut stats = def(content).stats.clone().filled();
     stats.0.extend(&snapshot.stats.0);
     let mut discovered = Discovered::starting_in(start.area);
     for &known in snapshot.known_areas.iter() {

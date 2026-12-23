@@ -9,8 +9,8 @@ use std::time::SystemTime;
 
 use engine::core::content::files;
 use engine::core::content::{
-    BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, SETTINGS_FILE,
-    entries_in, table_of,
+    BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, RULES_FILE,
+    SETTINGS_FILE, entries_in, table_of,
 };
 use engine::core::par;
 use engine::core::work::{Work, WorkKind, WorkStep};
@@ -817,10 +817,11 @@ pub fn bundle_of(file: &str) -> Option<(&str, &str)> {
 pub(crate) fn content_holding(file: &str) -> Option<&str> {
     match bundle_of(file) {
         Some((bundle, _)) => Some(bundle),
-        None => {
-            (file != SETTINGS_FILE && json_table(file) && registry().default_of(file).is_none())
-                .then_some(file)
-        }
+        None => (file != SETTINGS_FILE
+            && file != RULES_FILE
+            && json_table(file)
+            && registry().default_of(file).is_none())
+        .then_some(file),
     }
 }
 

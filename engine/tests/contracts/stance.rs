@@ -20,7 +20,7 @@ use engine::systems::skill::{self, SkillDef};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{GameSettings, reward, status};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, CLIP, GEAR, Game, Map, Sim, path, rig_clips};
+use testkit::{APEX, BODY, CLIP, Game, Map, Sim, path, rig_clips};
 
 /// How long each clip of a stance plays, and when it lands.
 const SLASH: (Millis, Millis) = (Millis(600.0), Millis(400.0));
@@ -342,14 +342,13 @@ fn a_players_body_shows_its_equipped_hands_and_never_its_head() {
 
     let content = sim.world.resource::<Content>().clone();
     let settings = content.built::<GameSettings>();
-    let mut snapshot =
-        CharacterSnapshot::of_def(&content, "Hero", settings.character.get(&content));
+    let mut snapshot = CharacterSnapshot::of_def(&content, "Hero", &settings.player);
     snapshot.equipped = vec![sword, sim.id::<ItemDef>("helm")].into();
     let joined = sim.join_as(
         2,
         JoinAs {
             snapshot,
-            start: settings.initial_spawn,
+            start: settings.start,
             origin: JoinOrigin::Staged,
         },
     );
@@ -430,10 +429,7 @@ fn armoury() -> Game {
         .stance("sword_and_shield", 1, "main")
         .stance("greatsword", 2, "main")
         .stance("shield", 1, "off")
-        .equipment(
-            "helm",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" } }),
-        )
+        .worn("helm", json!({ "category": "head" }))
         .slots(BODY, &["head"]);
     let game = skill(game, "strike", json!({ "action": "attack" }));
     let game = skill(game, "lunge", json!({ "move": "thrust" }));
@@ -453,13 +449,9 @@ fn armoury() -> Game {
         game.equipment(
             name,
             json!({
-                "kind": {
-                    "type": "equipment", "category": path("equipment_category", GEAR),
-                    "wear": "held",
-                    "stance": path("stance", stance),
-                    "grants": grants,
-                },
-                "modules": [{ "type": "script", "script": path("script", "keen_edge") }],
+                "stance": path("stance", stance),
+                "skills": grants,
+                "scripts": [{ "script": path("script", "keen_edge") }],
             }),
         )
     })
@@ -478,10 +470,11 @@ fn skill(game: Game, name: &str, motion: Value) -> Game {
             json!({
                 "name": name,
                 "icon": format!("icons/{name}.png"),
-                "target": { "type": "single", "affects": "enemy" },
+                "target": "enemy",
+                "points": [1],
+                "power": 1.0,
                 "basic_attack": true,
-                "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-                "modules": [{ "type": "script", "script": path("script", name) }],
+                "scripts": [{ "script": path("script", name) }],
             }),
         )
         .script(

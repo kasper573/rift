@@ -147,7 +147,7 @@ pub struct ShownAnswer {
     pub name: String,
     pub said: Option<String>,
     pub detail: String,
-    pub kind: Option<&'static str>,
+    pub kind: Option<String>,
     pub place: Option<PagePlace>,
     pub lit: bool,
     pub rect: Rect,

@@ -1,12 +1,7 @@
 {
   "name": "Practice sword",
-  "look": "practice_sword.prop",
   "icon": "practice_sword.png",
   "card": "practice_sword_card.png",
-  "kind": {
-    "type": "equipment",
-    "category": "combat/sword.equipment_category.json",
-    "wear": "held",
-    "stance": "combat/sword.stance.json"
-  }
+  "category": "sword",
+  "look": "practice_sword.prop"
 }

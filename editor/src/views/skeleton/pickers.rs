@@ -35,7 +35,7 @@ pub(crate) fn hand_items(content: &Content) -> Vec<(String, String)> {
     content
         .table::<ItemDef>()
         .iter()
-        .filter(|(_, item)| matches!(item.wear(), Some(Wear::Held { .. })))
+        .filter(|(_, item)| matches!(item.wear(content), Some(Wear::Held { .. })))
         .map(|(id, item)| (id.path(content).to_owned(), item.shown_name().to_owned()))
         .collect()
 }

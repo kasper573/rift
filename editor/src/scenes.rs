@@ -536,8 +536,15 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
 }
 
 fn fold(editor: &mut Editor, table: &str, modules: &[usize], folded: bool) {
+    let Some(EditorPage::Row { table: front, key }) = page_in_front(editor) else {
+        return;
+    };
+    if front != table {
+        return;
+    }
+    let key = key.clone();
     for index in modules {
-        let path = format!("{table}/modules/{index}");
+        let path = format!("{key}/modules/{index}");
         if folded {
             editor.form.unfolded.remove(&path);
             editor.form.folded.insert(path);

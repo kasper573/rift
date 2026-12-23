@@ -19,6 +19,8 @@ use crate::lists::{self, EditorList};
 use crate::names::title_of_file;
 use crate::project::Project;
 use crate::project::files::FolderIndex;
+use crate::rules;
+use crate::schema;
 use crate::tabs::{EditorPage, shown_path};
 
 /// The groups answers stand in, in their order.
@@ -62,7 +64,7 @@ pub struct SearchAnswer {
     /// What it is and where it stands.
     pub detail: String,
     /// The kind of the thing it is or is in, by the word for one.
-    pub kind: Option<&'static str>,
+    pub kind: Option<String>,
     pub icon: KindIcon,
     /// The file whose picture stands for it.
     pub pictured: Option<String>,
@@ -196,6 +198,22 @@ enum Names<'a> {
 }
 
 impl Names<'_> {
+    /// The rows of the rules, which are told apart only once their file is read.
+    fn listed(&self) -> impl Iterator<Item = &str> {
+        let index = match self {
+            Names::Read(index) => Some(index),
+            Names::Loaded(_) => None,
+        };
+        index.into_iter().flat_map(|index| index.listed())
+    }
+
+    fn place_in_rules(&self, path: &str) -> Option<PagePlace> {
+        match self {
+            Names::Read(index) => index.place_in_rules(path),
+            Names::Loaded(_) => None,
+        }
+    }
+
     fn shown(&self, path: &str) -> Option<Cow<'_, ShownName>> {
         match self {
             Names::Read(index) => index.names().get(path).map(Cow::Borrowed),
@@ -228,9 +246,43 @@ struct Asked<'a> {
 struct Told {
     name: String,
     folded: String,
-    list: Option<&'static EditorList>,
-    kind: String,
+    kind: Option<ThingKind>,
     icon: KindIcon,
+}
+
+/// What the things of a kind are called: one of them, and the words they narrow by.
+struct ThingKind {
+    one: String,
+    words: String,
+}
+
+impl ThingKind {
+    fn of(folder: &FolderIndex, path: &str) -> Option<ThingKind> {
+        if let Some((table, _)) = rules::row_of(path) {
+            return Some(ThingKind::listed(table));
+        }
+        let EditorList { one, title, .. } = lists::list_of(folder, path)?;
+        Some(ThingKind::new((*one).to_owned(), title))
+    }
+
+    /// The kind of the rows of `table` in the rules.
+    fn listed(table: &str) -> ThingKind {
+        ThingKind::new(rules::one(table), &schema::title(table))
+    }
+
+    fn new(one: String, title: &str) -> ThingKind {
+        ThingKind {
+            words: folded(&format!("{one} {title}")),
+            one,
+        }
+    }
+}
+
+fn icon_of(folder: &FolderIndex, path: &str) -> KindIcon {
+    match rules::row_of(path) {
+        Some((table, _)) => icons::of_table(table),
+        None => icons::of_file(folder, path),
+    }
 }
 
 impl Asked<'_> {
@@ -239,11 +291,12 @@ impl Asked<'_> {
         let content = self.folder.content.values().flatten();
         let media = self.folder.media.iter().chain(&self.folder.notes);
         let every = content
-            .map(|path| (path, false))
-            .chain(media.map(|path| (path, true)));
+            .map(|path| (path.as_str(), false))
+            .chain(self.names.listed().map(|path| (path, false)))
+            .chain(media.map(|path| (path.as_str(), true)));
         for (path, media) in every {
             let named = self.names.shown(path);
-            let Some(named) = named.filter(|_| !self.outrun.contains(path.as_str())) else {
+            let Some(named) = named.filter(|_| !self.outrun.contains(path)) else {
                 continue;
             };
             if let Some(tier) = self.thing_tier(path, &named) {
@@ -264,8 +317,8 @@ impl Asked<'_> {
         }
         let name = &named.folded;
         let kind = || {
-            let list = lists::list_of(self.folder, path);
-            list.map_or_else(String::new, kind_words)
+            let kind = ThingKind::of(self.folder, path);
+            kind.map_or_else(String::new, |kind| kind.words)
         };
         let mut kind_of = None;
         let mut worst = 0;
@@ -290,20 +343,26 @@ impl Asked<'_> {
     }
 
     fn thing(&self, path: &str) -> Option<SearchAnswer> {
-        let list = lists::list_of(self.folder, path);
-        let kind = list.map_or("file", |list| list.one);
+        let kind = ThingKind::of(self.folder, path).map(|kind| kind.one);
+        let said = capital(kind.as_deref().unwrap_or("file"));
+        let listed = self.names.place_in_rules(path);
         let detail = match name_of(parent_of(path)) {
-            "" => capital(kind),
-            group => format!("{} · {group}", capital(kind)),
+            "" => said,
+            _ if listed.is_some() => said,
+            group => format!("{said} · {group}"),
+        };
+        let leads = match listed {
+            Some(place) => SearchLead::At(place),
+            None => SearchLead::Page(EditorPage::of_file(&self.project.files, path)?),
         };
         Some(SearchAnswer {
             name: self.names.of(path),
             said: None,
             detail,
-            kind: list.map(|list| list.one),
-            icon: icons::of_file(self.folder, path),
+            kind,
+            icon: icon_of(self.folder, path),
             pictured: Some(path.to_owned()),
-            leads: SearchLead::Page(EditorPage::of_file(&self.project.files, path)?),
+            leads,
         })
     }
 
@@ -336,7 +395,7 @@ impl Asked<'_> {
                 name: entry.label.clone(),
                 said: Some(entry.within.clone()),
                 detail: "Opens at its field".to_owned(),
-                kind: table.and_then(lists::list_of_kind).map(|list| list.one),
+                kind: table.and_then(kind_of_table),
                 icon,
                 pictured: None,
                 leads: SearchLead::Field(entry.field.clone()),
@@ -347,13 +406,11 @@ impl Asked<'_> {
     fn told(&self, index: &GameIndex, entries: &FileEntries) -> Told {
         let thing = index.owner_of(&entries.thing);
         let name = page_name(thing).map_or_else(|| index.name_of(thing), str::to_owned);
-        let list = lists::list_of(self.folder, thing);
         Told {
             folded: folded(&name),
-            kind: list.map_or_else(String::new, kind_words),
-            icon: icons::of_file(self.folder, thing),
+            kind: ThingKind::of(self.folder, thing),
+            icon: icon_of(self.folder, thing),
             name,
-            list,
         }
     }
 
@@ -492,8 +549,10 @@ impl Asked<'_> {
                         .iter()
                         .flatten()
                         .any(|label| narrows(&folded(label), word));
-                    let stands =
-                        labelled || narrows(&told.kind, word) || find(&told.folded, word).is_some();
+                    let of_kind = told.kind.as_ref();
+                    let stands = labelled
+                        || of_kind.is_some_and(|kind| narrows(&kind.words, word))
+                        || find(&told.folded, word).is_some();
                     if !stands {
                         return None;
                     }
@@ -515,10 +574,10 @@ impl Asked<'_> {
         place: PagePlace,
     ) -> SearchAnswer {
         let thing = index.owner_of(&entries.thing).to_owned();
-        let kind = told.list.map(|list| list.one);
+        let kind = told.kind.map(|kind| kind.one);
         let of = match thing.as_str() {
             SETTINGS_FILE => "Game".to_owned(),
-            _ => capital(kind.unwrap_or("file")),
+            _ => capital(kind.as_deref().unwrap_or("file")),
         };
         SearchAnswer {
             name: told.name,
@@ -541,8 +600,9 @@ impl Asked<'_> {
         let slips = (typed.chars().count() / 3).clamp(1, 3);
         let mut ranked = Ranked::new(AnswerSort::Nearest);
         let mut names = HashSet::new();
-        let mut near: BTreeMap<(usize, String), &String> = BTreeMap::new();
-        for path in self.folder.content.values().flatten() {
+        let mut near: BTreeMap<(usize, String), &str> = BTreeMap::new();
+        let content = self.folder.content.values().flatten().map(String::as_str);
+        for path in content.chain(self.names.listed()) {
             let name = folded(&self.names.of(path));
             let far = std::iter::once(name.as_str())
                 .chain(name.split_whitespace())
@@ -610,9 +670,11 @@ fn page_name(file: &str) -> Option<&'static str> {
     (engine::core::content::table_of(file) == Some(Messages::TABLE)).then_some("Text")
 }
 
-/// The words a list's things narrow by: what one is, and what they are called together.
-fn kind_words(list: &EditorList) -> String {
-    folded(&format!("{} {}", list.one, list.title))
+fn kind_of_table(table: &str) -> Option<String> {
+    if rules::lists(table) {
+        return Some(rules::one(table));
+    }
+    lists::list_of_kind(table).map(|list| list.one.to_owned())
 }
 
 fn capital(word: &str) -> String {

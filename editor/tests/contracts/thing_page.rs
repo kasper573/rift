@@ -29,10 +29,9 @@ fn statuses(own: Value) -> Game {
             json!({
                 "name": "Burning",
                 "icon": "icons/flame.png",
-                "category": "debuff",
+                "kind": "fire",
                 "description": "It burns",
-                "types": [path("status_type", "fire")],
-                "pop_color": [255, 0, 0],
+                "pop_colour": [255, 0, 0],
             }),
         )
         .row("status_effect", BASED, based)
@@ -41,11 +40,37 @@ fn statuses(own: Value) -> Game {
 fn status_types(game: Game) -> Game {
     ["fire", "smoke"].into_iter().fold(game, |game, name| {
         game.row(
-            "status_type",
+            "status_types",
             name,
-            json!({ "name": name, "icon": "icons/flame.png" }),
+            json!({ "name": name, "icon": "icons/flame.png", "harmful": true }),
         )
     })
+}
+
+/// A game of a skill and another based on it, which states `own` besides its name.
+fn skills(own: Value) -> Game {
+    let game = ["fire", "smoke"]
+        .into_iter()
+        .fold(support::game(), |game, name| {
+            game.row(
+                "skill_types",
+                name,
+                json!({ "name": name, "icon": "icons/flame.png" }),
+            )
+        });
+    game.file("icons/flame.png", testkit::png(32, 32))
+        .row(
+            "skill",
+            BASE,
+            json!({ "name": "Strike", "icon": "icons/flame.png", "types": ["fire"] }),
+        )
+        .row("skill", BASED, based_skill(own))
+}
+
+fn based_skill(own: Value) -> Value {
+    let mut based = json!({ "based_on": path("skill", BASE), "name": "Scorched" });
+    merge(&mut based, own);
+    based
 }
 
 fn merge(into: &mut Value, more: Value) {
@@ -211,17 +236,17 @@ fn each_way_a_value_is_changed_on_a_page_leaves_exactly_that_in_the_file() {
 #[test]
 fn a_list_under_a_thing_is_written_whole_by_its_first_change_and_goes_back_whole() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(statuses(json!({})), &scratch);
-    let mut page = Page::of(&mut editor, "status_effect", BASED);
+    let mut editor = support::open(skills(json!({})), &scratch);
+    let mut page = Page::of(&mut editor, "skill", BASED);
     assert!(matches!(
         page.field("/types").stands.state(),
-        FieldState::Inherited { from, .. } if from.contains("Burning")
+        FieldState::Inherited { from, .. } if from.contains("Strike")
     ));
 
     page.click_on(&mut editor, "Type");
 
-    let own = json!({ "types": [path("status_type", "fire"), path("status_type", "smoke")] });
-    assert_eq!(page.file(&mut editor), based(own));
+    let own = json!({ "types": ["fire", "smoke"] });
+    assert_eq!(page.file(&mut editor), based_skill(own));
     assert!(
         page.drawn.rect("Its own list").is_some(),
         "{:?}",
@@ -229,7 +254,7 @@ fn a_list_under_a_thing_is_written_whole_by_its_first_change_and_goes_back_whole
     );
 
     page.mark(&mut editor, "/types");
-    assert_eq!(page.file(&mut editor), based(json!({})));
+    assert_eq!(page.file(&mut editor), based_skill(json!({})));
 }
 
 #[test]
@@ -269,13 +294,17 @@ fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_of
 fn a_value_that_cannot_be_stays_in_its_box_and_never_reaches_the_file() {
     let game = || {
         support::game()
-            .rarity("fine", 100, json!({}))
+            .row(
+                "shop",
+                "stall",
+                json!({ "name": "Stall", "buys_back": 100 }),
+            )
             .npc("wolf", 10.0, json!([]))
     };
     for (table, name, held, typed, why) in [
-        ("item_rarity", "fine", "100", "5.5", "a whole number"),
-        ("item_rarity", "fine", "100", "many", "a whole number"),
-        ("item_rarity", "fine", "100", "=-3", "0"),
+        ("shop", "stall", "100", "5.5", "a whole number"),
+        ("shop", "stall", "100", "many", "a whole number"),
+        ("shop", "stall", "100", "=-3", "0"),
         ("npc", "wolf", "8", "far", "a number"),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
@@ -322,7 +351,7 @@ fn a_number_typed_as_a_change_of_what_stood_there_is_worked_out() {
 fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = statuses(json!({}))
-        .item("ore", json!({ "kind": { "type": "resource" } }))
+        .item("ore", json!({ "category": "material" }))
         .prop("lamp", json!({ "type": "none" }))
         .quest("letter", json!({}))
         .vfx("spark")
@@ -364,9 +393,8 @@ fn basing_a_thing_on_another_and_making_it_stand_alone_change_no_value_it_has() 
         json!({
             "name": "Aflame",
             "icon": "icons/flame.png",
-            "category": "debuff",
+            "kind": "smoke",
             "description": "It burns",
-            "types": [path("status_type", "smoke")],
         }),
     );
     let mut editor = support::open(game, &scratch);
@@ -388,8 +416,8 @@ fn basing_a_thing_on_another_and_making_it_stand_alone_change_no_value_it_has() 
         json!({
             "based_on": path("status_effect", BASE),
             "name": "Aflame",
-            "types": [path("status_type", "smoke")],
-            "pop_color": null,
+            "kind": "smoke",
+            "pop_colour": null,
         })
     );
 
@@ -419,11 +447,11 @@ fn a_thing_that_lacks_what_it_needs_is_set_right_on_its_page() {
     let mut page = Page::of(&mut editor, "status_effect", "chilled");
     let needs = page.needs.clone().unwrap_or_default();
     assert!(
-        needs.contains("an icon") && needs.contains("a category"),
+        needs.contains("an icon") && needs.contains("a kind"),
         "{needs}"
     );
     assert!(matches!(
-        page.field("/category").stands.state(),
+        page.field("/kind").stands.state(),
         FieldState::Needed
     ));
 
@@ -433,24 +461,21 @@ fn a_thing_that_lacks_what_it_needs_is_set_right_on_its_page() {
 
 #[test]
 fn a_row_of_a_list_is_moved_copied_and_taken_away_by_the_keys() {
-    let list = |names: &[&str]| -> Value {
-        let paths: Vec<String> = names.iter().map(|name| path("status_type", name)).collect();
-        json!({ "types": paths })
-    };
+    let list = |names: &[&str]| json!({ "types": names });
     for (pressed, held, left) in [
         (Key::ArrowDown, Modifiers::ALT, list(&["smoke", "fire"])),
         (Key::Delete, Modifiers::NONE, list(&["smoke"])),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
-        let mut editor = support::open(statuses(list(&["fire", "smoke"])), &scratch);
-        let mut page = Page::of(&mut editor, "status_effect", BASED);
+        let mut editor = support::open(skills(list(&["fire", "smoke"])), &scratch);
+        let mut page = Page::of(&mut editor, "skill", BASED);
         let row = page.drawn.rect("fire").expect("the first row");
         let beside_the_box = egui::pos2(row.right() + 420.0, row.center().y);
 
         page.click(&mut editor, beside_the_box);
         page.press(&mut editor, pressed, held);
 
-        assert_eq!(page.file(&mut editor), based(left), "{pressed:?}");
+        assert_eq!(page.file(&mut editor), based_skill(left), "{pressed:?}");
     }
 }
 
@@ -462,6 +487,7 @@ fn every_value_of_every_kind_says_what_it_is_for_has_a_control_and_says_what_emp
         Walk::new(&shape.shape, &mut found).of(&shape.shape, table);
     }
     Walk::new(&shapes.settings, &mut found).of(&shapes.settings, "game.settings");
+    Walk::new(&shapes.rules, &mut found).of(&shapes.rules, "rules");
     found.sort();
     found.dedup();
     assert!(

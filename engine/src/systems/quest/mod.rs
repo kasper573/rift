@@ -8,6 +8,7 @@ use crate::core::script::EventDef;
 use crate::core::script::ReachDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
+use crate::core::script::module_scripts;
 use crate::systems::area::OBJECT_RUNNER;
 use crate::systems::area::spawnable::SPAWNABLE_RUNNER;
 use crate::systems::class;
@@ -55,9 +56,7 @@ use crate::systems::equipment::{self, Belongings, Equipment};
 use crate::systems::history::{HistoryTopic, RecordTally};
 use crate::systems::interface::InterfaceSound;
 use crate::systems::item::deliver::DeliveryReason;
-use crate::systems::item::{
-    self, DropRow, Inventory, ItemId, ItemModuleKind, ItemStack, scatter_at,
-};
+use crate::systems::item::{self, Bound, DropRow, Inventory, ItemId, ItemStack, scatter_at};
 use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
 use crate::systems::notification::{self, Notification, NotificationKind};
@@ -350,11 +349,11 @@ impl ModuleSet for QuestDef {
 impl ScriptedRow for QuestDef {
     const OWNER: RunnerKind = QUEST_RUNNER;
 
-    fn script(module: &QuestModule) -> Option<&ScriptModule> {
-        match module {
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        module_scripts(&self.modules, |module| match module {
             QuestModule::Script(script) => Some(script),
             _ => None,
-        }
+        })
     }
 }
 
@@ -1406,24 +1405,22 @@ pub fn check_all(loading: &mut Loading) {
                 }
                 QuestModule::Grants { items } => {
                     for (at, ItemStack { item, .. }) in items.iter().enumerate() {
-                        if !item.get(&content).has(ItemModuleKind::QuestItem) {
+                        if item.get(&content).bound != Bound::QuestItem {
                             check.error(
                                 format!("/modules/{index}/items/{at}/item"),
                                 "not a quest item",
                                 format!("grants {}", item.path(&content)),
-                                "an item with quest_item",
+                                "an item bound as a quest item",
                             );
                         }
                     }
                 }
-                QuestModule::Drop(drop)
-                    if !drop.item.get(&content).has(ItemModuleKind::QuestItem) =>
-                {
+                QuestModule::Drop(drop) if drop.item.get(&content).bound != Bound::QuestItem => {
                     check.error(
                         format!("/modules/{index}/item"),
                         "not a quest item",
                         format!("drops {}", drop.item.path(&content)),
-                        "an item with quest_item",
+                        "an item bound as a quest item",
                     );
                 }
                 _ => {}

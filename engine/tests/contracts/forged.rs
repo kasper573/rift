@@ -14,7 +14,7 @@ use testkit::{Game, path};
 #[test]
 fn a_client_naming_a_file_the_game_lacks_is_marked_and_its_message_never_reaches_the_game() {
     let content = Game::new()
-        .item("tusk", json!({ "kind": { "type": "resource" } }))
+        .item("tusk", json!({ "category": "material" }))
         .load();
     let tusk = content.by_path(&path("item", "tusk")).expect("the tusk");
     for (entry, forged) in [

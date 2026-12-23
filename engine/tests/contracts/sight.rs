@@ -279,8 +279,8 @@ fn hiding() -> Server {
             json!({
                 "name": name,
                 "icon": "icons/status.png",
-                "category": "buff",
-                "modules": [{ "type": "script", "script": path("script", &format!("{name}_held")) }],
+                "kind": "buff",
+                "scripts": [{ "script": path("script", &format!("{name}_held")) }],
             }),
             json!({
                 "activated": { "type": "on", "event": "activated", "next": "hold" },
@@ -301,9 +301,9 @@ fn hiding() -> Server {
         .hero("village", 4.0, 6.0)
         .shader("damage_pop")
         .edit("class", "hero", |hero| {
-            hero["tree"] = json!({
-                "bite": { "skill": "bite.skill.json", "at": { "x": 0.0, "y": 0.0 } },
-            });
+            hero["tree"] = json!([
+                { "key": "bite", "skill": "bite.skill.json", "at": [0.0, -0.428571] },
+            ]);
         })
         .asset("icons/status.png", testkit::png(1, 1))
         .npc(
@@ -332,9 +332,11 @@ fn hiding() -> Server {
             json!({
                 "name": "Bite",
                 "icon": "icons/status.png",
-                "target": { "type": "single", "affects": "enemy", "range": 1.5 },
-                "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-                "modules": [{ "type": "script", "script": path("script", "bite_used") }],
+                "target": "enemy",
+                "range": 1.5,
+                "points": [1],
+                "power": 1.0,
+                "scripts": [{ "script": path("script", "bite_used") }],
             }),
         )
         .script(
@@ -363,14 +365,12 @@ fn hiding() -> Server {
             json!({
                 "name": "Burst",
                 "icon": "icons/status.png",
-                "target": {
-                    "type": "ranged_area",
-                    "affects": "enemy",
-                    "range": 8.0,
-                    "shape": { "type": "circle", "radius": 2.0 },
-                },
-                "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-                "modules": [{ "type": "script", "script": path("script", "burst_used") }],
+                "target": "enemy",
+                "range": 8.0,
+                "area": { "circle": { "radius": 2.0 } },
+                "points": [1],
+                "power": 1.0,
+                "scripts": [{ "script": path("script", "burst_used") }],
             }),
         )
         .script(
@@ -415,11 +415,9 @@ fn hiding() -> Server {
     ];
     for (name, node) in statuses {
         let (row, script) = held(name, node);
-        game = game.row("status_effect", name, row).script(
-            &format!("{name}_held"),
-            "status_effect",
-            script,
-        );
+        game = game
+            .status(name, row)
+            .script(&format!("{name}_held"), "status_effect", script);
     }
     let mut server = Server::of(game, request_sources());
     let sim = &mut server.village;

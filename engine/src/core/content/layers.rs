@@ -371,6 +371,11 @@ impl Placed {
         self.based_on.as_deref()
     }
 
+    /// Whether only the default file states the value at `pointer`.
+    pub fn by_default(&self, pointer: &str) -> bool {
+        self.from.of(pointer) == Layer::Default
+    }
+
     /// The file that states the value at `pointer`, where it isn't the thing's own.
     pub fn file(&self, pointer: &str) -> Option<&str> {
         match self.from.of(pointer) {

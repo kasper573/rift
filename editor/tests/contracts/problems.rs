@@ -6,7 +6,7 @@ use editor::modal::ModalDialog;
 use editor::project::watch::FolderChange;
 use editor::tabs::{EditorPage, page_in_front};
 use editor::templates;
-use engine::core::content::default_file;
+use engine::core::content::{ContentScope, default_file};
 use serde_json::{Value, json};
 use testkit::{Game, path};
 use ui::egui::{Key, Modifiers};
@@ -175,6 +175,52 @@ fn a_default_takes_the_starters_value_for_what_it_lacks_and_keeps_all_it_says() 
         .expect("the default");
     assert_eq!(*taken, own);
     whole(&mut editor);
+}
+
+#[test]
+fn a_row_of_the_rules_lacking_a_value_is_told_by_its_name_and_the_rest_loads_without_it() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let kind = |name: &str| json!({ "name": name, "icon": "icons/ember.png" });
+    let blade = json!({
+        "name": "Blade", "held": "hand", "stance": path("stance", "blade"),
+        "damage_type": path("damage_types", "ember"), "sounds": "hushed",
+    });
+    let hush = path("sfx", "hush");
+    let game = camp()
+        .sfx("hush")
+        .stance("blade", 1, "main")
+        .asset("icons/ember.png", testkit::png(2, 2))
+        .row("damage_types", "frost", kind("Frost"))
+        .row("damage_types", "ember", json!({ "name": "Ember" }))
+        .row(
+            "sounds",
+            "hushed",
+            json!({ "pick_up": hush, "trade": hush, "drop": hush }),
+        )
+        .row("categories", "blade", blade);
+    let mut editor = support::open_as_is(game, &scratch);
+
+    let finding = only(&mut editor);
+    assert_eq!(finding.sentence(), "Ember needs an icon");
+    let project = editor.project.as_ref().expect("a project");
+    let loaded = project.content.as_ref().expect("the rest loads");
+    let words = |table: &str| {
+        let scope = ContentScope::of(loaded);
+        let names = scope.files_named(table).expect("the table");
+        names.paths().to_vec()
+    };
+    let kinds = words("damage_types");
+    assert!(
+        kinds.contains(&"frost".to_owned()) && !kinds.contains(&"ember".to_owned()),
+        "{kinds:?}"
+    );
+    assert!(
+        words("categories").contains(&"blade".to_owned()),
+        "what names it goes without it alone"
+    );
+
+    findings::go_to(&mut editor, &finding);
+    assert_eq!(page_in_front(&editor), Some(EditorPage::Rules));
 }
 
 #[test]

@@ -132,6 +132,7 @@ pub enum VfxPart {
 /// A vfx as a carrier plays it: on which part of the thing it carries, and with which of the
 /// row's parameters filled.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 #[serde(deny_unknown_fields)]
 pub struct VfxPlay {
     /// The effect to play.

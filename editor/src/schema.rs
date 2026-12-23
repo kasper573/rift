@@ -7,10 +7,11 @@ use engine::core::content::fixture::FixtureLock;
 use engine::core::content::load::TableShape;
 use engine::core::content::{AssetKind, AudioRef};
 use engine::core::content::{
-    Content, ContentFile, ContentScope, Fixture, fields_file, locate, with_content,
+    Content, ContentFile, ContentScope, FileShape, Fixture, fields_file, locate, with_content,
 };
 use engine::core::math::Pos;
 use engine::core::script::Expr;
+use engine::core::script::ListedScriptModule;
 use engine::core::script::RunnerKind;
 use engine::core::script::ScriptDef;
 use engine::core::script::ScriptQuery;
@@ -21,16 +22,22 @@ use engine::systems::actor::query::Subject;
 use engine::systems::area::{self, AreaDef, AreaModule};
 use engine::systems::area::{AreaFixture, Place};
 use engine::systems::registry;
+use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
 
 use crate::project::{Project, ProjectFiles};
 
 pub struct SchemaShapes {
     pub tables: BTreeMap<String, TableShape>,
+    /// The types with files of their own.
     pub order: Vec<String>,
     pub settings: Value,
+    /// The shape of the file listing every row of the types too small for files of their own.
+    pub rules: Value,
     /// The shape of one module of an area's or a blueprint's scene.
     pub scene_module: Value,
+    /// The shape of a script as a list of modules holds it.
+    pub script_module: Value,
 }
 
 impl SchemaShapes {
@@ -50,6 +57,7 @@ impl SchemaShapes {
             order: shapes
                 .tables
                 .iter()
+                .filter(|table| !table.listed)
                 .map(|table| table.table.clone())
                 .collect(),
             tables: shapes
@@ -61,12 +69,9 @@ impl SchemaShapes {
                 })
                 .collect(),
             settings: unwrapped(shapes.settings.unwrap_or_default()),
-            scene_module: unwrapped(
-                engine::core::content::load::shape_settings()
-                    .into_generator()
-                    .into_root_schema_for::<AreaModule>()
-                    .to_value(),
-            ),
+            rules: unwrapped(shapes.rules),
+            scene_module: shape_alone::<AreaModule>(),
+            script_module: shape_alone::<ListedScriptModule>(),
         }
     }
 
@@ -925,22 +930,24 @@ impl<'a> Nearby<'a> {
         with_content(scope(), || serde_json::to_value(place)).0.ok()
     }
 
-    /// The file of `table` nearest the file written into, by how far up their paths meet.
+    /// The file of `table` nearest the file written into, by how far up their paths meet, or the
+    /// first row the rules list of it.
     pub fn content(&self, table: &str) -> Option<String> {
         self.content_besides(table, &[])
     }
 
-    /// Whether the game holds a file of `table` besides the file written into.
+    /// Whether the game holds a file or a row of `table` besides the file written into.
     pub(crate) fn holds_content(&self, table: &str) -> bool {
-        let from = self.from.map(fields_file);
-        self.files
-            .index()
-            .paths_of(table)
-            .any(|path| Some(fields_file(path)) != from)
+        self.content(table).is_some()
     }
 
-    /// The file of `table` nearest the file written into but those `taken`.
+    /// The file or the row of `table` that `content` gives, but those `taken`.
     pub(crate) fn content_besides(&self, table: &str, taken: &[&str]) -> Option<String> {
+        if registry().shape_of(table) == Some(FileShape::Row) {
+            let rows = ContentScope::of(self.loaded?);
+            let mut words = rows.files_named(table)?.paths().iter();
+            return words.find(|word| !taken.contains(&word.as_str())).cloned();
+        }
         let from = self.from.map(fields_file);
         self.nearest(
             self.files
@@ -1157,6 +1164,13 @@ pub fn title(name: &str) -> String {
         }
     }
     out
+}
+
+fn shape_alone<T: JsonSchema>() -> Value {
+    let shape = engine::core::content::load::shape_settings()
+        .into_generator()
+        .into_root_schema_for::<T>();
+    unwrapped(shape.to_value())
 }
 
 /// `schema` with each paragraph of its descriptions on one line: they are wrapped where they

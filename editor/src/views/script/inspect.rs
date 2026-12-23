@@ -903,44 +903,27 @@ fn move_card(editor: &Editor, ui: &mut Ui, asked: &engine::systems::actor::skele
 }
 
 fn memory_row_card(editor: &mut Editor, ui: &mut Ui, doc: &ScriptDoc, memory: &str) {
-    let Some(Ok(read)) = editor.read::<MemoryDef>(memory) else {
+    let Some(Ok(row)) = editor.read::<MemoryDef>(memory) else {
         return;
     };
-    let mut row = (*read).clone();
-    let shapes = editor.shapes;
-    let schema = shapes.shape_of(MemoryDef::TABLE);
-    let mut actions = Vec::new();
-    let changed = {
-        let Editor {
-            project,
-            form,
-            shapes,
-            ..
-        } = editor;
-        let Some(project) = project.as_ref() else {
-            return;
+    let mut open = false;
+    panel::tile_across(ui, false, |ui| {
+        panel::header(ui, memory, "memory", |ui| {
+            if menu::entry(ui, "Open the rules").clicked() {
+                open = true;
+                ui.close();
+            }
+        });
+        form::kv_text(ui, "name", &row.name);
+        form::kv_text(ui, "holds", <&str>::from(row.holds));
+        form::kv_text(ui, "forgets", <&str>::from(row.forgets));
+    });
+    if open {
+        let action = FormAction::OpenRow {
+            table: MemoryDef::TABLE.to_owned(),
+            key: memory.to_owned(),
         };
-        let mut cx = FormCx::new(project, schema, shapes, form, &mut actions)
-            .editing(MemoryDef::TABLE, Some(memory));
-        panel::tile_across(ui, false, |ui| {
-            panel::header(ui, shown_path(memory), "row", |ui| {
-                if menu::entry(ui, "Open the row").clicked() {
-                    cx.actions.push(FormAction::OpenRow {
-                        table: MemoryDef::TABLE.to_owned(),
-                        key: memory.to_owned(),
-                    });
-                    ui.close();
-                }
-            });
-            forms::of_type(ui, &mut cx, &mut row, "")
-        })
-        .inner
-    };
-    for action in actions {
         act(editor, action, doc);
-    }
-    if changed.is_some() {
-        editor.write_content(&format!("Edit {}", shown_path(memory)), memory, &row);
     }
 }
 

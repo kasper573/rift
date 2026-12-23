@@ -8,5 +8,6 @@
     "grass.terrain.json"
   ],
   "lighting": "daylight.lighting.json",
-  "climate": "breezy.climate.json"
+  "climate": "breezy.climate.json",
+  "map_detail": 2.0
 }

@@ -563,7 +563,7 @@ fn yard() -> (Sim, Entity, Entity) {
     let resist = |damage: Option<&str>, by: Value| {
         let mut node = json!({ "type": "resist", "by": by });
         if let Some(damage) = damage {
-            node["damage"] = json!(path("damage_type", damage));
+            node["damage"] = json!(path("damage_types", damage));
         }
         node
     };
@@ -582,13 +582,13 @@ fn yard() -> (Sim, Entity, Entity) {
         ("enraged", json!({ "type": "empower", "by": 0.25 })),
         (
             "pyromancy",
-            json!({ "type": "empower", "damage": path("damage_type", "fire"), "by": 0.5 }),
+            json!({ "type": "empower", "damage": path("damage_types", "fire"), "by": 0.5 }),
         ),
         (
             "marked",
             json!({
                 "type": "resist",
-                "damage": path("damage_type", "fire"),
+                "damage": path("damage_types", "fire"),
                 "by": -0.5,
                 "when": {
                     "type": "equal",
@@ -638,8 +638,8 @@ fn yard() -> (Sim, Entity, Entity) {
         .area("yard", &Map::open(13, 9), json!([]))
         .hero("yard", 4.0, 4.0)
         .asset("icons/status.png", testkit::png(1, 1))
-        .row("damage_type", "fire", damage_type(false))
-        .row("damage_type", "slashing", damage_type(true))
+        .row("damage_types", "fire", damage_type(false))
+        .row("damage_types", "slashing", damage_type(true))
         .npc("dummy", 10_000.0, json!([]))
         .shader("damage_pop")
         .shader("immune_pop")
@@ -651,7 +651,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .sfx("ui_refuse");
     for (name, node) in held {
         let script = format!("{name}_held");
-        game = game.row("status_effect", name, effect(&script)).script(
+        game = game.status(name, effect(&script)).script(
             &script,
             "status_effect",
             json!({
@@ -661,16 +661,16 @@ fn yard() -> (Sim, Entity, Entity) {
         );
     }
     let content = game
-        .row("status_effect", "burning", effect("burning_ticks"))
+        .status("burning", effect("burning_ticks"))
         .script(
             "burning_ticks",
             "status_effect",
             json!({
                 "every": { "type": "on", "event": "interval", "seconds": 1.0, "next": "burn" },
-                "burn": { "type": "damage", "of": path("damage_type", "fire"), "by": 4.0 },
+                "burn": { "type": "damage", "of": path("damage_types", "fire"), "by": 4.0 },
             }),
         )
-        .row("status_effect", "searing", effect("searing_ticks"))
+        .status("searing", effect("searing_ticks"))
         .script(
             "searing_ticks",
             "status_effect",
@@ -678,14 +678,14 @@ fn yard() -> (Sim, Entity, Entity) {
                 "every": { "type": "on", "event": "interval", "seconds": 1.0, "next": "burn" },
                 "burn": {
                     "type": "damage",
-                    "of": path("damage_type", "fire"),
+                    "of": path("damage_types", "fire"),
                     "by": 3.0,
                     "next": "cut",
                 },
-                "cut": { "type": "damage", "of": path("damage_type", "slashing"), "by": 2.0 },
+                "cut": { "type": "damage", "of": path("damage_types", "slashing"), "by": 2.0 },
             }),
         )
-        .row("status_effect", "leeching", effect("leeching_feeds"))
+        .status("leeching", effect("leeching_feeds"))
         .script(
             "leeching_feeds",
             "status_effect",
@@ -693,17 +693,17 @@ fn yard() -> (Sim, Entity, Entity) {
                 "fed": {
                     "type": "on",
                     "event": "dealt",
-                    "damage": path("damage_type", "fire"),
+                    "damage": path("damage_types", "fire"),
                     "next": "feed",
                 },
                 "feed": { "type": "apply_status", "effect": path("status_effect", "fed") },
             }),
         )
-        .row("status_effect", "counting", effect("counting_back"))
+        .status("counting", effect("counting_back"))
         .script("counting_back", "status_effect", back_by("amount"))
-        .row("status_effect", "absorbing", effect("absorbing_back"))
+        .status("absorbing", effect("absorbing_back"))
         .script("absorbing_back", "status_effect", back_by("absorbed"))
-        .row("status_effect", "stormshell", effect("stormshell_back"))
+        .status("stormshell", effect("stormshell_back"))
         .script(
             "stormshell_back",
             "status_effect",
@@ -723,7 +723,7 @@ fn yard() -> (Sim, Entity, Entity) {
                 },
             }),
         )
-        .row("status_effect", "thorned", effect("thorned_back"))
+        .status("thorned", effect("thorned_back"))
         .script(
             "thorned_back",
             "status_effect",
@@ -783,7 +783,7 @@ fn effect(script: &str) -> Value {
     json!({
         "name": "Effect",
         "icon": "icons/status.png",
-        "category": "debuff",
-        "modules": [{ "type": "script", "script": path("script", script) }],
+        "kind": "debuff",
+        "scripts": [{ "script": path("script", script) }],
     })
 }

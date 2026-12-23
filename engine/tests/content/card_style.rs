@@ -89,11 +89,7 @@ fn a_card_style_picks_looks_it_can_paint_within_what_a_card_has_room_for() {
             }),
         )
         .resource("ore", 5)
-        .rarity(
-            "fine",
-            2,
-            json!({ "card_style": path("card_style", "gilded") }),
-        )
+        .rarity("fine", json!({ "card": path("card_style", "gilded") }))
         .load();
 }
 

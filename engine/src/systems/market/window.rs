@@ -275,7 +275,7 @@ fn notice(world: &mut World) {
             .resource::<GameSettings>()
             .market
             .as_ref()
-            .map(|settings| vec![PriceRow::of(settings.default_currency)])
+            .map(|settings| vec![PriceRow::of(settings.currency)])
             .unwrap_or_default();
         *world.resource_mut::<Browse>() = Browse {
             open,

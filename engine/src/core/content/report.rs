@@ -134,6 +134,14 @@ impl ContentProblem {
         }
     }
 
+    /// The problem as one that keeps the game from loading, whoever loads it.
+    pub fn refused(self) -> ContentProblem {
+        ContentProblem {
+            weight: Weight::Refused,
+            ..self
+        }
+    }
+
     /// The problem as a value still to be stated.
     pub fn gap(self) -> ContentProblem {
         ContentProblem {

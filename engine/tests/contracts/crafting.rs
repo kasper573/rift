@@ -114,7 +114,7 @@ fn a_crafting_prompt_makes_what_its_books_and_subsets_allow_and_nothing_else() {
 #[test]
 fn a_craft_spends_every_material_and_fits_or_does_not_happen() {
     let bundle = json!({
-        "id": "whittled",
+        "key": "whittled",
         "makes": [{ "item": path("item", "gem") }, { "item": path("item", "strap"), "count": 2 }],
         "from": [{ "item": path("item", "log"), "count": 2 }],
         "takes": 0.1,
@@ -326,10 +326,14 @@ fn a_craft_that_fails_spends_its_materials_makes_nothing_and_says_so() {
 fn a_crafter_makes_the_books_move_with_its_tool_or_the_recipes_own_for_as_long_as_the_craft_takes()
 {
     let slow = game(|book| {
-        book["tool"] = json!({ "prop": path("prop", "hammer") });
         book["recipes"][0]["takes"] = json!(2.0);
         book["recipes"][1]["takes"] = json!(2.0);
-        book["recipes"][1]["tool"] = json!({ "prop": path("prop", "knife") });
+    })
+    .edit("work", "forge", |work| {
+        work["holds"] = json!(path("prop", "hammer"))
+    })
+    .edit("work", "whittle", |work| {
+        work["holds"] = json!(path("prop", "knife"))
     })
     .prop("hammer", json!({ "type": "none" }))
     .prop("knife", json!({ "type": "none" }));
@@ -473,7 +477,7 @@ fn a_recipe_that_requires_mastery_is_listed_to_all_and_made_only_by_one_who_mast
                 recipe_masteries: vec![key(&sim, DAGGER)].into(),
                 ..CharacterSnapshot::of_def(&content, "Journeyman", player::def(&content))
             },
-            start: content.built::<GameSettings>().initial_spawn,
+            start: content.built::<GameSettings>().start,
             origin: JoinOrigin::Staged,
         },
     );
@@ -499,7 +503,7 @@ fn a_recipe_that_requires_mastery_is_listed_to_all_and_made_only_by_one_who_mast
 fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_and_masteries_no_recipe_asks()
  {
     let of = |item: &str, count: u32| json!({ "item": path("item", item), "count": count });
-    let recipe = |makes: &str, from: Value| json!({ "id": "added", "makes": [of(makes, 1)], "from": from, "takes": 0.1 });
+    let recipe = |makes: &str, from: Value| json!({ "key": "added", "makes": [of(makes, 1)], "from": from, "takes": 0.1 });
     let cases: [(&str, Value); 12] = [
         ("recipe loop", recipe("ore", json!([of("sword", 1)]))),
         (
@@ -509,20 +513,20 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
         ("nothing to make it from", recipe("strap", json!([]))),
         (
             "nothing made",
-            json!({ "id": "added", "makes": [], "from": [of("blade", 1)], "takes": 0.1 }),
+            json!({ "key": "added", "makes": [], "from": [of("blade", 1)], "takes": 0.1 }),
         ),
         (
             "made item listed twice",
-            json!({ "id": "added", "makes": [of("strap", 1), of("strap", 2)], "from": [of("blade", 1)], "takes": 0.1 }),
+            json!({ "key": "added", "makes": [of("strap", 1), of("strap", 2)], "from": [of("blade", 1)], "takes": 0.1 }),
         ),
         (
             "out of range",
-            json!({ "id": "added", "makes": [of("strap", 4)], "from": [of("blade", 1)], "takes": -1.0 }),
+            json!({ "key": "added", "makes": [of("strap", 4)], "from": [of("blade", 1)], "takes": -1.0 }),
         ),
         ("out of range", recipe("strap", json!([of("blade", 0)]))),
         (
             "out of range",
-            json!({ "id": "added", "makes": [of("strap", 4)], "from": [of("blade", 1)], "takes": 0.1, "chance": 101.0 }),
+            json!({ "key": "added", "makes": [of("strap", 4)], "from": [of("blade", 1)], "takes": 0.1, "chance": 101.0 }),
         ),
         (
             "material listed twice",
@@ -533,12 +537,12 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
             recipe("gem", json!([of("coal", 1)])),
         ),
         (
-            "undeclared move",
-            json!({ "id": "added", "makes": [of("strap", 1)], "from": [of("blade", 1)], "takes": 0.1, "work": "knit" }),
+            "missing file",
+            json!({ "key": "added", "makes": [of("strap", 1)], "from": [of("blade", 1)], "takes": 0.1, "work": "knit" }),
         ),
         (
-            "id listed twice",
-            json!({ "id": "ingot", "makes": [of("strap", 4)], "from": [of("blade", 1)], "takes": 0.1 }),
+            "key twice",
+            json!({ "key": "ingot", "makes": [of("strap", 4)], "from": [of("blade", 1)], "takes": 0.1 }),
         ),
     ];
     for (rule, added) in cases {
@@ -571,7 +575,7 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
     }));
     assert_eq!(rules(&elsewhere), ["not in the book"]);
 
-    let unmoved = refused(game(|book| book["work"] = json!("knit")));
+    let unmoved = refused(game(|_| {}).edit("work", "forge", |work| work["move"] = json!("knit")));
     assert_eq!(rules(&unmoved), ["undeclared move"]);
 
     for (rule, recipe) in [
@@ -579,7 +583,7 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
         ("not a mastery recipe", "sword"),
     ] {
         let by_skill = refused(game(|_| {}).edit("skill", "bladework", |skill| {
-            skill["masteries"][0]["recipe"] = json!(recipe);
+            skill["masters"][0]["recipe"] = json!(recipe);
         }));
         assert_eq!(rules(&by_skill), [rule], "a skill's mastery of {recipe}");
         let by_script = refused(game(|_| {}).edit("script", "scribe_talk", |script| {
@@ -592,9 +596,7 @@ fn the_loader_refuses_recipes_that_loop_repeat_or_profit_books_no_script_opens_a
             json!({
                 "name": "Journeyman",
                 "class": path("class", "hero"),
-                "appearance": { "model": path("model", "hero") },
-                "recipe_masteries": [{ "book": path("recipe_book", "smithing"), "recipe": recipe }],
-                "start": "initial_spawn",
+                "recipes": [{ "book": path("recipe_book", "smithing"), "recipe": recipe }],
             }),
         ));
         assert_eq!(
@@ -618,12 +620,34 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
         "mark": path("attention", "anvil"),
         "work": "forge",
         "recipes": [
-            { "id": "ingot", "makes": [stack("ingot", 1)], "from": [stack("ore", 2), stack("coal", 1)], "takes": 0.1 },
-            { "id": "plank", "makes": [stack("plank", 2)], "from": [stack("log", 1)], "takes": 0.1, "work": "whittle" },
-            { "id": "sword", "makes": [stack("sword", 1)], "from": [stack("ingot", 2), stack("plank", 1)], "takes": 0.1 },
-            { "id": "dagger", "makes": [stack("dagger", 1)], "from": [stack("ingot", 1)], "takes": 0.1, "mastery": true },
+            {
+                "key": "ingot",
+                "makes": [stack("ingot", 1)],
+                "from": [stack("ore", 2), stack("coal", 1)],
+                "takes": 0.1,
+            },
+            {
+                "key": "plank",
+                "makes": [stack("plank", 2)],
+                "from": [stack("log", 1)],
+                "takes": 0.1,
+                "work": "whittle",
+            },
+            {
+                "key": "sword",
+                "makes": [stack("sword", 1)],
+                "from": [stack("ingot", 2), stack("plank", 1)],
+                "takes": 0.1,
+            },
+            {
+                "key": "dagger",
+                "makes": [stack("dagger", 1)],
+                "from": [stack("ingot", 1)],
+                "takes": 0.1,
+                "mastery": true,
+            },
         ],
-        "modules": [{ "type": "script", "script": path("script", "smithing_crafted") }],
+        "scripts": [{ "script": path("script", "smithing_crafted") }],
     });
     change(&mut smithing);
     let crafter = |title: &str, from: Value| {
@@ -645,6 +669,8 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
     clips.extend(["forge", "whittle"].map(|work| (work, Seconds(0.4))));
     let lands = |clip: &str| json!({ "clip": testkit::clip(clip), "cues": [{ "at": APEX.0, "apex": true }] });
     let mut game = Game::new()
+        .row("work", "forge", json!({ "move": "forge" }))
+        .row("work", "whittle", json!({ "move": "whittle" }))
         .skeleton_of(
             BODY,
             &clips,
@@ -668,9 +694,9 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
         )
         .hero("forge", 8.0, 6.0)
         .edit("class", "hero", |hero| {
-            hero["tree"] = json!({
-                "bladework": { "skill": path("skill", "bladework"), "at": { "x": 0.0, "y": 0.0 } },
-            });
+            hero["tree"] = json!([
+                { "key": "bladework", "skill": path("skill", "bladework"), "at": [0.0, -0.428571] },
+            ]);
         })
         .row(
             "skill",
@@ -678,10 +704,9 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
             json!({
                 "name": "Bladework",
                 "icon": "icons/hero.png",
-                "kind": "passive",
-                "target": { "type": "caster" },
-                "levels": [{ "cost": 1 }],
-                "masteries": [dagger],
+                "target": "self",
+                "points": [1],
+                "masters": [dagger],
             }),
         )
         .npc("scribe", 40.0, talks("scribe"))
@@ -712,8 +737,18 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
                 "mark": path("attention", "anvil"),
                 "work": "forge",
                 "recipes": [
-                    { "id": "parts", "makes": [stack("ingot", 1), stack("strap", 2)], "from": [stack("blade", 1)], "takes": 0.1 },
-                    { "id": "straps", "makes": [stack("strap", 3)], "from": [stack("blade", 1)], "takes": 0.1 },
+                    {
+                        "key": "parts",
+                        "makes": [stack("ingot", 1), stack("strap", 2)],
+                        "from": [stack("blade", 1)],
+                        "takes": 0.1,
+                    },
+                    {
+                        "key": "straps",
+                        "makes": [stack("strap", 3)],
+                        "from": [stack("blade", 1)],
+                        "takes": 0.1,
+                    },
                 ],
             }),
         )
@@ -729,17 +764,10 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
             "shop",
             "stall",
             json!({
-                "title": "Stall",
                 "mark": path("attention", "anvil"),
-                "modules": [
-                    {
-                        "type": "sells",
-                        "item": path("item", "coal"),
-                        "price": [stack("gold", 2)],
-                        "stock": { "type": "unlimited" },
-                    },
-                    { "type": "buys", "what": { "type": "item", "item": path("item", "gem") }, "pays": [stack("gold", 5)] },
-                ],
+                "name": "Stall",
+                "sells": [{ "item": path("item", "coal"), "price": [stack("gold", 2)] }],
+                "buys": [{ "item": path("item", "gem"), "pays": [stack("gold", 5)] }],
             }),
         )
         .npc("smith", 40.0, talks("smith"))

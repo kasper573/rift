@@ -8,6 +8,7 @@ pub use summon::{Despawn, SetAttitude, ShownFor, SpawnNear, SpawnNpcs, Summoned,
 use crate::core::script::EventDef;
 use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
+use crate::core::script::module_scripts;
 use crate::systems::area::AREA_RUNNER;
 use crate::systems::area::Started;
 use crate::systems::area::object::Who;
@@ -109,7 +110,12 @@ fn check_held(
     check: &mut RowCheck,
 ) {
     for (index, &item) in def.held.iter().enumerate() {
-        if item.get(content).wear().and_then(Wear::grasp).is_none() {
+        if item
+            .get(content)
+            .wear(content)
+            .and_then(Wear::grasp)
+            .is_none()
+        {
             check.error(
                 format!("/held/{index}"),
                 "not held",
@@ -356,11 +362,11 @@ impl ModuleSet for NpcDef {
 impl ScriptedRow for NpcDef {
     const OWNER: RunnerKind = NPC_RUNNER;
 
-    fn script(module: &NpcModule) -> Option<&ScriptModule> {
-        match module {
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        module_scripts(&self.modules, |module| match module {
             NpcModule::Script(script) => Some(script),
             _ => None,
-        }
+        })
     }
 }
 

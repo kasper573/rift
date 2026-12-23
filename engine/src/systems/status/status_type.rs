@@ -1,30 +1,38 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, RowCheck, SchemaMark};
+use crate::core::content::{
+    ContentFile, ContentId, FileShape, ImageRef, NamedContent, RowCheck, SchemaMark,
+};
 
 pub type StatusTypeId = ContentId<StatusTypeDef>;
 
-/// A kind of status, by the name players are told: what a status's tooltip shows it as, and what
-/// a cure, a count or a ward can single out.
+/// A kind of status, by the name players are told: what a status's tooltip shows it as, what a cure,
+/// a count or a ward can single out, and whether it harms who carries it.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StatusTypeDef {
     /// The type's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
-    /// The picture that stands for it.
-    pub icon: ImageRef,
+    /// The picture a status's card marks the kind with.
+    #[schemars(transform = SchemaMark::Blank.with("no mark"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<ImageRef>,
     /// What players read about it.
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
     #[schemars(transform = SchemaMark::Blank.with("no description"))]
     pub description: String,
+    /// Whether a status of the kind is harmful, unless the status says otherwise.
+    pub harmful: bool,
 }
 
 impl ContentFile for StatusTypeDef {
-    const TABLE: &'static str = "status_type";
+    const TABLE: &'static str = "status_types";
+    const ONE: &'static str = "status_type";
+    const SHAPE: FileShape = FileShape::Row;
     const SAVED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {

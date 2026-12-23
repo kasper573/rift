@@ -8,7 +8,7 @@ use engine::systems::item::{self, Inventory, ItemDef, ItemId};
 use engine::systems::stat::{self, StatKind, Stats, Vital};
 use engine::systems::status;
 use serde_json::json;
-use testkit::{BODY, GEAR, Game, Map, Sim, path};
+use testkit::{BODY, Game, Map, Sim};
 
 #[test]
 fn a_lowered_maximum_pulls_health_and_mana_down_to_it() {
@@ -167,28 +167,24 @@ fn dressing_room() -> Sim {
         .area("room", &Map::open(5, 5), json!([]))
         .hero("room", 2.0, 2.0)
         .slots(BODY, &["head"])
+        .skeleton("biped")
+        .slots("biped", &["feet"])
         .sfx("ui_refuse")
-        .equipment(
+        .worn(
             "rock",
-            json!({
-                "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" },
-                "modules": [{ "type": "script", "script": "rock_lower.script.json" }],
-            }),
+            json!({ "category": "head", "scripts": [{ "script": "rock_lower.script.json" }] }),
         )
-        .equipment(
+        .worn(
             "hat",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" } }),
+            json!({ "category": "head" }),
         )
-        .equipment(
+        .worn(
             "boots",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "feet" } }),
+            json!({ "category": "feet" }),
         )
         .item(
             "potion",
-            json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "script", "script": "potion_drunk.script.json" }],
-            }),
+            json!({ "category": "material", "scripts": [{ "script": "potion_drunk.script.json" }] }),
         )
         .script(
             "potion_drunk",
@@ -204,12 +200,9 @@ fn dressing_room() -> Sim {
                 "drain": { "type": "boost", "stat": "max_mana", "by": -10.0 },
             }),
         )
-        .equipment(
+        .worn(
             "crown",
-            json!({
-                "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" },
-                "modules": [{ "type": "script", "script": "crown_raise.script.json" }],
-            }),
+            json!({ "category": "head", "scripts": [{ "script": "crown_raise.script.json" }] }),
         )
         .script(
             "crown_raise",

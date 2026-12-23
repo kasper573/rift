@@ -54,11 +54,9 @@ fn what_lasts_holds_from_the_moment_its_owner_starts_whatever_the_steps_before_i
                 .item(
                     "charm",
                     json!({
-                        "kind": { "type": "resource" },
-                        "modules": [
-                            { "type": "stack", "max": 5 },
-                            { "type": "script", "script": path("script", "charm_carried") },
-                        ],
+                        "category": "material",
+                        "stack": 5,
+                        "scripts": [{ "script": path("script", "charm_carried") }],
                     }),
                 )
                 .script("charm_carried", "item", nodes),
@@ -217,7 +215,7 @@ fn every_bearer_of_a_status_has_its_beat_in_the_tick_it_falls_due() {
                 "beat": { "type": "apply_status", "effect": path("status_effect", "beaten") },
             }),
         )
-        .row("status_effect", "beaten", effect(json!([]))),
+        .status("beaten", effect(json!([]))),
     );
     let herd = herd(&mut sim, BEARERS);
     let [pulsing, beaten] = ["pulsing", "beaten"].map(|status| sim.id::<StatusEffectDef>(status));
@@ -282,7 +280,7 @@ fn an_owner_answers_no_more_than_32_triggers() {
         let nodes: Value = (0..triggers)
             .map(|index| {
                 let event = ["struck", "dealt"][index % 2];
-                let damage = path("damage_type", &format!("kind_{}", index / 2));
+                let damage = path("damage_types", &format!("kind_{}", index / 2));
                 (
                     format!("on_{index}"),
                     json!({ "type": "on", "event": event, "damage": damage }),
@@ -292,7 +290,7 @@ fn an_owner_answers_no_more_than_32_triggers() {
             .into();
         let game = (0..triggers.div_ceil(2)).fold(status_game("thorny", nodes), |game, kind| {
             game.row(
-                "damage_type",
+                "damage_types",
                 &format!("kind_{kind}"),
                 json!({ "name": "Kind", "icon": "icons/status.png", "armor": false }),
             )
@@ -312,25 +310,22 @@ fn an_owner_answers_no_more_than_32_triggers() {
 /// A game in which the status `name` runs `nodes`, with what the steps of these tests hand over.
 fn status_game(name: &str, nodes: Value) -> Game {
     let script = format!("{name}_held");
-    let modules = json!([{ "type": "script", "script": path("script", &script) }]);
+    let scripts = json!([{ "script": path("script", &script) }]);
     ["token", "start", "beat", "end"]
         .into_iter()
         .fold(Game::new(), |game, item| {
-            game.item(
-                item,
-                json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 50 }] }),
-            )
+            game.item(item, json!({ "category": "material", "stack": 50 }))
         })
-        .row("status_effect", name, effect(modules))
+        .status(name, effect(scripts))
         .script(&script, "status_effect", nodes)
 }
 
-fn effect(modules: Value) -> Value {
+fn effect(scripts: Value) -> Value {
     json!({
         "name": "Effect",
         "icon": "icons/status.png",
-        "category": "buff",
-        "modules": modules,
+        "kind": "buff",
+        "scripts": scripts,
     })
 }
 

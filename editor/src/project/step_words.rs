@@ -1,7 +1,7 @@
 //! What a step of the history did, in words: what became of the things it touched, worked out from
 //! their files before it and after it.
 
-use engine::core::content::{FolderReader, SETTINGS_FILE, parent_of, table_of};
+use engine::core::content::{FolderReader, RULES_FILE, SETTINGS_FILE, parent_of, table_of};
 use engine::systems;
 use serde_json::Value;
 use ui::words;
@@ -199,6 +199,9 @@ fn shown(value: &Value) -> Option<String> {
 fn name_of(path: &str, fields: &Value) -> String {
     if path == SETTINGS_FILE {
         return "The game".to_owned();
+    }
+    if path == RULES_FILE {
+        return "The rules".to_owned();
     }
     table_of(path)
         .and_then(|table| systems::registry().shown_name(table, fields))

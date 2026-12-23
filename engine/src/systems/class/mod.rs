@@ -2,8 +2,8 @@ pub mod query;
 pub mod tree;
 
 pub use tree::{
-    AccessRequirement, BackdropFit, CanvasPoint, CanvasRect, NODE_EXTENT, NodeKey, SkillNode,
-    SkillTree, TreeBackdrop,
+    AccessRequirement, CanvasPoint, CanvasRect, LearnedFirst, NODE_EXTENT, NodeKey, SkillNode,
+    SkillTree, TreeCell,
 };
 
 use crate::core::script::EventDef;
@@ -28,8 +28,8 @@ use crate::core::content::{
 use crate::core::script::{Arrow, Compiler, EffectDef, NEXT, ScriptFault, ValueType};
 use crate::core::script::{EffectCall, EventKind, Expr, Instances};
 use crate::core::vfx::{SiteKind, VfxDef, VfxSite, check_fixtures_played};
-use crate::systems::actor::model::ActorModel;
-use crate::systems::actor::preset::ModelPresetId;
+use crate::systems::actor::model::{self, ActorModel, ModelId};
+use crate::systems::actor::preset::LookSource;
 use crate::systems::actor::{appearance, look};
 use crate::systems::aim::{self as effects, Reaching};
 use crate::systems::area::vfx::play_fixture;
@@ -39,7 +39,7 @@ use crate::systems::notification;
 use crate::systems::notification::pop::PopShader;
 use crate::systems::player::Xp;
 use crate::systems::skill::{self, Learned};
-use crate::systems::stat::{BoostBy, Stat, StatBoost, Stats};
+use crate::systems::stat::{BoostBy, LevelStats, Stat, StatBoost};
 
 pub fn register(app: &mut App) {
     use bevy_replication::AppReplicationExt;
@@ -66,20 +66,29 @@ pub struct ClassDef {
     pub flavour: String,
     /// The look a new character of the class starts in.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub preset: ModelPresetId,
+    pub look: LookSource,
     /// What a new character of the class has on when it is made: at most one item a slot or a
-    /// hand, each with a look on the preset's skeleton.
+    /// hand, each with a look on the class's own body.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub starting_items: Vec<ItemId>,
-    /// Its levels, from the one a character starts at.
-    pub levels: Vec<ClassLevel>,
+    /// The total experience at which each level is reached: as many as there are levels.
+    pub xp: Vec<u32>,
+    /// What a character of each level has over the base of every player.
+    #[schemars(extend("default" = LevelStats::default()))]
+    #[serde(default, skip_serializing_if = "LevelStats::is_empty")]
+    pub stats: LevelStats,
+    /// The points given on reaching each level.
+    pub skill_points: Vec<SkillPoints>,
     /// The skills the class can learn and what unlocks each.
     #[schemars(extend("default" = SkillTree::default()))]
     #[serde(default, skip_serializing_if = "SkillTree::is_empty")]
     pub tree: SkillTree,
-    /// The art drawn behind the skill tree.
+    /// The picture drawn behind the skill tree.
+    #[schemars(transform = SchemaMark::Blank.with("plain ground"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backdrop: Option<TreeBackdrop>,
+    pub backdrop: Option<ImageRef>,
+    /// Where the backdrop lies on the canvas the tree is drawn on.
+    pub backdrop_frame: CanvasRect,
 }
 
 impl ClassDef {
@@ -87,29 +96,26 @@ impl ClassDef {
     /// window never shows past it.
     pub fn canvas(&self) -> Option<egui::Rect> {
         let nodes = self.tree.bounds();
-        let frame = self.backdrop.as_ref().map(|backdrop| backdrop.frame.rect());
+        let frame = self.backdrop.as_ref().map(|_| self.backdrop_frame.rect());
         match (nodes, frame) {
             (Some(nodes), Some(frame)) => Some(nodes.union(frame)),
             (nodes, frame) => nodes.or(frame),
         }
     }
 
-    /// The levels reached at `xp`, in order: level one is the first listed.
-    pub fn reached(&self, xp: u32) -> impl Iterator<Item = &ClassLevel> {
-        self.levels.iter().filter(move |tier| tier.xp <= xp)
-    }
-
     pub fn level_at(&self, xp: u32) -> u32 {
-        self.reached(xp).count() as u32
+        self.xp.iter().take_while(|reached| **reached <= xp).count() as u32
     }
 
     pub fn granted_points(&self, xp: u32) -> SkillPoints {
-        self.reached(xp)
-            .fold(SkillPoints(0), |sum, tier| sum + tier.skill_points)
+        self.skill_points
+            .iter()
+            .take(self.level_at(xp) as usize)
+            .fold(SkillPoints(0), |sum, points| sum + *points)
     }
 
     pub fn stats_at(&self, xp: u32) -> impl Iterator<Item = Stat> + '_ {
-        self.reached(xp).flat_map(|tier| tier.stats.listed())
+        self.stats.at(self.level_at(xp))
     }
 }
 
@@ -121,31 +127,40 @@ impl ContentFile for ClassDef {
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);
-        check.count("/levels", self.levels.len(), 1, 200, "levels");
-        for (index, level) in self.levels.iter().enumerate() {
-            level
-                .stats
-                .check_base(&format!("/levels/{index}/stats"), check);
-            let before = index.checked_sub(1).map(|earlier| self.levels[earlier].xp);
-            match before {
-                None if level.xp != 0 => check.error(
-                    "/levels/0/xp",
-                    "first level",
-                    level.xp,
-                    "0: the first level is the one a character starts at",
-                ),
-                Some(earlier) if level.xp <= earlier => check.error(
-                    format!("/levels/{index}/xp"),
+        let levels = self.xp.len();
+        check.count("/xp", levels, 1, 200, "levels");
+        if let Some(first) = self.xp.first().filter(|first| **first != 0) {
+            check.error(
+                "/xp/0",
+                "first level",
+                first,
+                "0: the first level is the one a character starts at",
+            );
+        }
+        for (index, pair) in self.xp.windows(2).enumerate() {
+            if let [before, after] = pair
+                && after <= before
+            {
+                check.error(
+                    format!("/xp/{}", index + 1),
                     "levels out of order",
-                    level.xp,
-                    format!("more than {earlier}, the level before"),
-                ),
-                _ => {}
+                    after,
+                    format!("more than {before}, the level before"),
+                );
             }
         }
+        if self.skill_points.len() != levels {
+            check.error(
+                "/skill_points",
+                "levels don't match",
+                self.skill_points.len(),
+                format!("one a level: {levels}"),
+            );
+        }
+        self.stats.check("/stats", levels, check);
         self.tree.check(check);
-        if let Some(backdrop) = &self.backdrop {
-            backdrop.check(check);
+        if self.backdrop.is_some() {
+            self.backdrop_frame.check("/backdrop_frame", check);
         }
     }
 }
@@ -154,20 +169,6 @@ impl NamedContent for ClassDef {
     fn shown_name(&self) -> &str {
         &self.name
     }
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct ClassLevel {
-    /// Total experience needed to reach the level.
-    pub xp: u32,
-    /// Stats gained on reaching the level.
-    #[schemars(extend("default" = Stats::default()))]
-    #[serde(default, skip_serializing_if = "Stats::is_empty")]
-    pub stats: Stats,
-    /// Skill points gained on reaching the level.
-    #[schemars(extend("default" = 0))]
-    #[serde(default, skip_serializing_if = "SkillPoints::is_zero")]
-    pub skill_points: SkillPoints,
 }
 
 #[derive(
@@ -282,31 +283,26 @@ pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     for (id, def) in loading.rows::<ClassDef>(&content) {
         let mut check = RowCheck::default();
-        for (key, node) in &def.tree.0 {
-            for (index, requirement) in node.requires.iter().enumerate() {
-                if let AccessRequirement::Skill { node: other, rank } = requirement
-                    && let Some(named) = def.tree.node(other)
-                {
-                    skill::check_rank(
-                        &mut check,
-                        format!("/tree/{key}/requires/{index}/rank"),
-                        &content,
-                        named.skill,
-                        *rank,
-                    );
-                }
-            }
-            if node.skill.get(&content).rank_count() == 0 {
-                check.error(
-                    format!("/tree/{key}/skill"),
-                    "no ranks",
-                    node.skill.path(&content),
-                    "a skill with at least one rank",
+        for (place, node) in def.tree.0.iter().enumerate() {
+            for (index, first) in node.after.iter().enumerate() {
+                skill::check_rank(
+                    &mut check,
+                    format!("/tree/{place}/after/{index}/rank"),
+                    &content,
+                    first.skill,
+                    first.rank,
                 );
             }
         }
-        check_starting_items(&content, def, &mut check);
-        check_preset(&content, def, &mut check);
+        let model = def.look.resolve(&content).model;
+        check_worn(
+            &content,
+            "/starting_items",
+            &def.starting_items,
+            model,
+            &mut check,
+        );
+        check_look(&content, def, &mut check);
         loading.row_errors(id, check);
     }
 }
@@ -409,39 +405,51 @@ pub fn min_level(part: &Expr) -> Option<u32> {
     }
 }
 
-/// The preset is a look a player may hold, so a new character starts in a look they could have
-/// picked.
-fn check_preset(content: &Content, def: &ClassDef, check: &mut RowCheck) {
-    let preset = &def.preset.get(content).0;
-    if ActorModel::loaded(content, preset.model).is_none() {
+/// The look is one a player may hold, so a new character starts in a look they could have picked.
+fn check_look(content: &Content, def: &ClassDef, check: &mut RowCheck) {
+    let held = def.look.resolve(content);
+    if ActorModel::loaded(content, held.model).is_none() {
         return;
     }
-    if let Err(refusal) = look::check(content, preset) {
+    if let Some(own) = def.look.own() {
+        appearance::check(content, own, "/look", check);
+        model::check_meshed(content, &own.parts, "/look/parts", check);
+    }
+    if let Err(refusal) = look::check(content, held) {
         let option = refusal.option.map_or_else(
             || "a part or colour no option offers".to_owned(),
             |key| format!("its {key} option"),
         );
         check.error(
-            "/preset",
+            "/look",
             "not a player's look",
-            format!("{}: {option}", def.preset.path(content)),
+            option,
             "a look of choices its skeleton's look options offer",
         );
     }
 }
 
-/// Each starting item is worn or held where no other starting item is, and a worn one shows on
-/// the preset's body, so a new character is seen in everything it starts with.
-fn check_starting_items(content: &Content, def: &ClassDef, check: &mut RowCheck) {
-    let model = def.preset.get(content).0.model;
+/// Each of `items`, which `pointer` lists, is worn or held where no other is, and a worn one shows on
+/// the body of `model`, so whoever has them on is seen in all of it.
+pub fn check_worn(
+    content: &Content,
+    pointer: &str,
+    items: &[ItemId],
+    model: ModelId,
+    check: &mut RowCheck,
+) {
     let mut slots = Vec::new();
-    let mut held = 0;
-    for (index, &item) in def.starting_items.iter().enumerate() {
-        let at = format!("/starting_items/{index}");
+    let (mut held, mut tools) = (0, 0);
+    for (index, &item) in items.iter().enumerate() {
+        let at = format!("{pointer}/{index}");
         let path = item.path(content);
-        match item.get(content).wear() {
-            None | Some(Wear::Tool { .. }) => {
-                check.error(at, "not equipment", path, "an item worn or held")
+        match item.get(content).wear(content) {
+            None => check.error(at, "not equipment", path, "an item worn or held"),
+            Some(Wear::Tool { .. }) => {
+                tools += 1;
+                if tools > 1 {
+                    check.error(at, "slot twice", path, "one tool");
+                }
             }
             Some(Wear::Held { .. }) => {
                 held += 1;
@@ -450,7 +458,7 @@ fn check_starting_items(content: &Content, def: &ClassDef, check: &mut RowCheck)
                 }
             }
             Some(Wear::Worn { slot, .. }) => {
-                if slots.contains(slot) {
+                if slots.contains(&slot) {
                     check.error(
                         at.clone(),
                         "slot twice",
@@ -458,13 +466,13 @@ fn check_starting_items(content: &Content, def: &ClassDef, check: &mut RowCheck)
                         format!("one item in {slot}"),
                     );
                 }
-                slots.push(slot.clone());
+                slots.push(slot);
                 if appearance::worn_parts(content, item, model).is_empty() {
                     check.error(
                         at,
                         "no worn look",
                         path,
-                        "an item with a look on the preset's skeleton",
+                        "an item with a look on the body's skeleton",
                     );
                 }
             }

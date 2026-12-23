@@ -3,17 +3,16 @@
 
 use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use super::snapshot::{CharacterSnapshot, GameChange};
+use super::snapshot::CharacterSnapshot;
 use super::test_character::TestCharacterDef;
 use super::{ClientId, Players};
 use crate::core::content::{Content, ContentFile, ContentScope, name_of, with_content};
 use crate::systems::WorldArea;
-use crate::systems::actor::preset::LookSource;
-use crate::systems::area::{AreaDef, AreaId};
+use crate::systems::area::{self, AreaDef, AreaId};
 use crate::systems::area_instance::AreaInstanceWorld;
-use crate::systems::save::load;
 
 /// A test character as it stands in the world: as one is posted, so it can be posted again.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -29,11 +28,10 @@ impl StandingCharacter {
     /// The character `client` plays in `world`.
     pub fn of(world: &World, client: ClientId) -> Option<StandingCharacter> {
         let player = *world.resource::<Players>().0.get(&client)?;
-        let scope = ContentScope::of(world.resource::<Content>());
         Some(StandingCharacter {
             test_character: TestCharacterDef::of(
                 CharacterSnapshot::of_live(world, player)?,
-                &scope,
+                world.resource::<Content>(),
             ),
             inside: world
                 .get_resource::<AreaInstanceWorld>()
@@ -53,29 +51,49 @@ impl StandingCharacter {
             let areas = was.paths.files_named(AreaDef::TABLE)?;
             Some(name_of(areas.path(area.raw())?).to_owned())
         });
-        let snapshot = self.test_character.snapshot_in(&was.paths);
-        let written = with_content(was.identities.clone(), || serde_json::to_string(&snapshot)).0;
-        let scope = ContentScope::saves(now);
-        let read = written.and_then(|written| {
-            let scope = scope.clone().setting_aside();
-            with_content(scope, || {
-                serde_json::from_str::<CharacterSnapshot>(&written)
-            })
-            .0
-        });
-        let mut snapshot = read.map_err(|problem| problem.to_string())?;
-        if scope.holds(snapshot.class)
-            && with_content(scope, || serde_json::to_string(&snapshot.appearance))
-                .0
-                .is_err()
-        {
-            let preset = snapshot.class.get(now).preset;
-            snapshot.appearance = LookSource::Own(preset.get(now).0.clone());
-        }
-        let (_, changes) =
-            load::refit(now, &mut snapshot).map_err(|problem| problem.to_string())?;
-        let mut character = TestCharacterDef::of(snapshot, &ContentScope::of(now));
-        let mut left_out: Vec<String> = changes.iter().map(what_changed).collect();
+        let had = self.test_character;
+        let mut crossing = Crossing {
+            was: &was.identities,
+            now: ContentScope::saves(now),
+            left_out: Vec::new(),
+        };
+        let class = match had.class {
+            Some(class) => match crossing.over(&class)? {
+                Some(class) => Some(class),
+                None => return Err(format!("{} is gone", crossing.left_out.join(", "))),
+            },
+            None => None,
+        };
+        let start = match had.start {
+            Some(start) => crossing.over(&start)?,
+            None => None,
+        };
+        let look = match had.look {
+            Some(look) => crossing.over(&look)?,
+            None => None,
+        };
+        let wears = match had.wears {
+            Some(wears) => Some(crossing.each(wears)?),
+            None => None,
+        };
+        let mut character = TestCharacterDef {
+            name: had.name,
+            class,
+            xp: had.xp,
+            look,
+            wears,
+            bag: crossing.each(had.bag)?,
+            skills: crossing.each(had.skills)?,
+            bar: crossing.each(had.bar)?,
+            stats: had.stats,
+            quests: crossing.each(had.quests)?,
+            memories: crossing.each(had.memories)?,
+            statuses: crossing.each(had.statuses)?,
+            recipes: crossing.each(had.recipes)?,
+            known_areas: crossing.each(had.known_areas)?,
+            start: start.and_then(|start| area::standable(now, start)),
+        };
+        let mut left_out = crossing.left_out;
         left_out.extend(
             character
                 .leave_out_refused(now)
@@ -86,6 +104,47 @@ impl StandingCharacter {
             inside,
             left_out,
         })
+    }
+}
+
+/// What a character has, taken from the game one scope names to the one another does: each thing by
+/// the identity both know it by.
+struct Crossing<'a> {
+    was: &'a ContentScope,
+    now: ContentScope,
+    /// What names something the game it goes to is without, by the names of what is gone.
+    left_out: Vec<String>,
+}
+
+impl Crossing<'_> {
+    /// `thing` as the other game has it: nothing where that game is without what it names.
+    fn over<T: Serialize + DeserializeOwned>(&mut self, thing: &T) -> Result<Option<T>, String> {
+        let written = with_content(self.was.clone(), || serde_json::to_string(thing)).0;
+        let written = written.map_err(|problem| problem.to_string())?;
+        let (read, scope) = with_content(self.now.clone(), || serde_json::from_str(&written));
+        let gone = scope.leaves().iter().filter(|leaf| leaf.problem.is_some());
+        let mut kept = true;
+        for name in gone.map(|leaf| name_of(&leaf.value)) {
+            kept = false;
+            if !self.left_out.iter().any(|told| told == name) {
+                self.left_out.push(name.to_owned());
+            }
+        }
+        if !kept {
+            return Ok(None);
+        }
+        read.map(Some).map_err(|problem| problem.to_string())
+    }
+
+    fn each<T, All>(&mut self, things: All) -> Result<All, String>
+    where
+        T: Serialize + DeserializeOwned,
+        All: IntoIterator<Item = T> + FromIterator<T>,
+    {
+        things
+            .into_iter()
+            .filter_map(|thing| self.over(&thing).transpose())
+            .collect()
     }
 }
 
@@ -112,16 +171,5 @@ impl GameNames {
             paths: ContentScope::of(content),
             identities: ContentScope::saves(content),
         }
-    }
-}
-
-fn what_changed(change: &GameChange) -> String {
-    match change {
-        GameChange::Gone { name, .. } => name.clone(),
-        GameChange::DidNotFit { stacks: 1, .. } => "1 stack the bag has no room for".to_owned(),
-        GameChange::DidNotFit { stacks, .. } => {
-            format!("{stacks} stacks the bag has no room for")
-        }
-        GameChange::SkillsReset { .. } => "the skills learned".to_owned(),
     }
 }

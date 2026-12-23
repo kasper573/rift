@@ -698,9 +698,7 @@ fn character_card(
         .ids()
         .map(|id| (id, id.path(content).to_owned()))
         .collect();
-    let tiers = class
-        .map(|class| class.get(content).levels.len())
-        .unwrap_or(0);
+    let levels = class.map_or(0, |class| class.get(content).xp.len());
     let area_key = run.area.path(content).to_owned();
     panel::tile_across(ui, false, |ui| {
         panel::title(ui, &name);
@@ -710,14 +708,14 @@ fn character_card(
                 .width(ui.available_width() - 8.0)
                 .selected_text(face::mono(level.to_string()))
                 .show_ui(ui, |ui| {
-                    for tier in 1..=tiers.max(1) as u32 {
-                        ui.selectable_value(&mut picked, tier, tier.to_string());
+                    for level in 1..=levels.max(1) as u32 {
+                        ui.selectable_value(&mut picked, level, level.to_string());
                     }
                 });
             if picked != level {
                 let xp = class
-                    .and_then(|class| class.get(content).levels.get(picked as usize - 1))
-                    .map_or(0, |tier| tier.xp);
+                    .and_then(|class| class.get(content).xp.get(picked as usize - 1))
+                    .map_or(0, |xp| *xp);
                 if let Some(mut held) = run.world_mut().get_mut::<Xp>(subject) {
                     held.amount = xp;
                 }
@@ -785,7 +783,7 @@ fn memories_card(ui: &mut Ui, run: &mut ScriptRun, content: &Content, read: &[St
             let Some(id) = content.by_path::<MemoryDef>(key) else {
                 continue;
             };
-            let ty = id.get(content).ty;
+            let ty = id.get(content).holds.value_type();
             let is_set = set.contains(key);
             let value = memory::get(run.world(), subject, id);
             form::kv(ui, shown_path(key), |ui| {
@@ -1150,7 +1148,7 @@ fn start_run(
 }
 
 fn area_for(content: &Content, owner: &ScriptBinding) -> Option<(AreaId, Pos<Meters>)> {
-    let spawn = content.built::<GameSettings>().initial_spawn;
+    let spawn = content.built::<GameSettings>().start;
     match owner.row.kind {
         AREA_RUNNER | OBJECT_RUNNER | BLUEPRINT_RUNNER => {
             let area: AreaId = owner.row.id();
@@ -1226,7 +1224,7 @@ fn snapshot_for(
         return Ok(CharacterSnapshot::of_def(
             content,
             "Tester",
-            settings.character.get(content),
+            &settings.player,
         ));
     };
     reader

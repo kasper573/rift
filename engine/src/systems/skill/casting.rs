@@ -11,7 +11,7 @@ use rayon::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{Cooldowns, Rank, SkillId, SkillKind, SkillMessages, Targeting};
+use super::{Cooldowns, Rank, SkillId, SkillMessages, Targeting};
 use crate::core::content::Content;
 use crate::core::content::{SchemaMark, serial};
 use crate::core::par;
@@ -177,7 +177,6 @@ pub fn cast(
         return Err(refusal);
     }
     let content = world.resource::<Content>().clone();
-    let def = skill.get(&content);
     if let Some(mount) = mount::called_by(world, skill) {
         // The skill of the mount its caster rides is how they leave it, which is no cast:
         // nothing is spent, and no cooldown starts.
@@ -189,20 +188,21 @@ pub fn cast(
             return mount::step_off(world, caster, spot);
         }
         // A mount called at a spot is refused for the spot, where the spot is weighed.
-        if !matches!(def.target, Targeting::Spot { .. })
+        if skill.targeting(&content) != Targeting::Spot
             && let Some(refusal) = mount::uncallable(world, caster, mount, aim)
         {
             return Err(refusal);
         }
     }
     ready(world, caster, skill, world.resource::<WallClock>().now)?;
-    let target = match (def.target, aim) {
+    let targeting = skill.targeting(&content);
+    let target = match (targeting, aim) {
         (Targeting::Caster, _) => ReachTarget::Actor(caster),
         (Targeting::Single { .. }, CastAim::Actor(target)) => {
             if exempt(world, caster, target) {
                 return Err(messages::of(&content).control.untargetable().into());
             }
-            if !fits(world, caster, target, def.target) {
+            if !fits(world, caster, target, targeting) {
                 return Err(said(&content, SkillMessages::cant_target, skill));
             }
             ReachTarget::Actor(target)
@@ -223,13 +223,13 @@ pub fn cast(
         (Targeting::RangedArea { .. } | Targeting::MeleeArea { .. }, CastAim::None) => {
             return Err(said(&content, SkillMessages::needs_point, skill));
         }
-        (Targeting::Spot { .. }, CastAim::Point(spot)) => {
+        (Targeting::Spot, CastAim::Point(spot)) => {
             if let Some(refusal) = spot_refused(world, caster, skill, spot) {
                 return Err(refusal);
             }
             ReachTarget::Spot(spot)
         }
-        (Targeting::Spot { .. }, _) => {
+        (Targeting::Spot, _) => {
             return Err(said(&content, SkillMessages::needs_spot, skill));
         }
     };
@@ -254,7 +254,7 @@ pub fn cut_barred(world: &mut World, stirred: &mut QueryState<Entity, Changed<Tr
     let content = world.resource::<Content>().clone();
     for caster in casters {
         let barring = |world: &World, skill: SkillId| {
-            let active = skill.get(&content).kind == SkillKind::Active;
+            let active = !skill.is_passive(&content);
             let barred = active && !mount::left_by(world, caster, skill);
             barred
                 .then(|| super::attempt(world, caster, skill, &content))
@@ -376,14 +376,14 @@ pub fn ready(
     if let Some(unmet) = requirement::first_unmet(world, caster, def.requires.iter()) {
         return Err(needs(content, skill, unmet));
     }
-    if !category::equips_any(world, caster, &def.equipment_categories) {
+    if !category::equips_any(world, caster, &def.wielding) {
         return Err(needs(
             content,
             skill,
-            category::wanted(content, &def.equipment_categories),
+            category::wanted(content, &def.wielding),
         ));
     }
-    for stack in &def.cost {
+    for stack in &def.uses_up {
         let held = world
             .get::<Inventory>(caster)
             .map_or(0, |inventory| inventory.count(stack.item));
@@ -429,7 +429,7 @@ pub fn fits(world: &World, caster: Entity, target: Entity, targeting: Targeting)
     let relation = combat::relation(world, caster, target);
     match targeting {
         Targeting::Caster => relation == Relation::Own,
-        Targeting::Spot { .. } => false,
+        Targeting::Spot => false,
         Targeting::Single { affects, .. } => {
             relation.regarded_as(affects.into())
                 && !exempt(world, caster, target)
@@ -593,7 +593,7 @@ fn usable(
     skill: SkillId,
     rank: Rank,
 ) -> InReach {
-    let targeting = skill.get(world.resource::<Content>()).target;
+    let targeting = skill.targeting(world.resource::<Content>());
     if let ReachTarget::Actor(target) = target
         && !fits(world, caster, target, targeting)
     {
@@ -692,12 +692,16 @@ fn begin(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target: 
     if let Some(toward) = aimed {
         actor::face_toward(world, caster, toward);
     }
-    if let Some(sfx) = def.sfx {
+    if let Some(sfx) = def.sound {
         notification::play_sound(world, Some(caster), Some(caster), sfx, Audience::Everyone);
     }
-    let site = match (def.shape_at(rank), movement::position(world, caster)) {
+    let site = match (
+        skill.shape_at(&content, rank),
+        movement::position(world, caster),
+    ) {
         (Some(shape), Some(from)) => {
-            VfxSite::Area(def.target.place(shape, from, aimed.unwrap_or(from)))
+            let targeting = skill.targeting(&content);
+            VfxSite::Area(targeting.place(shape, from, aimed.unwrap_or(from)))
         }
         _ => VfxSite::Actor(caster),
     };
@@ -706,7 +710,7 @@ fn begin(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target: 
         ..Delivery::default()
     };
     let shown = cast
-        .vfx
+        .effect
         .and_then(|shown| vfx::spawn_lasting(world, &VfxPlay::of(shown), site, dealt));
     let mut entity = world.entity_mut(caster);
     entity.insert(Casting {
@@ -735,9 +739,9 @@ fn perform(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target
     if stat::current(world, caster, Vital::Mana) < mana {
         return;
     }
-    if !def.cost.is_empty()
+    if !def.uses_up.is_empty()
         && let Some(mut inventory) = world.get_mut::<Inventory>(caster)
-        && inventory.exchange(&content, &def.cost, &[]).is_err()
+        && inventory.exchange(&content, &def.uses_up, &[]).is_err()
     {
         return;
     }
@@ -752,7 +756,7 @@ fn perform(world: &mut World, caster: Entity, skill: SkillId, rank: Rank, target
     world
         .entity_mut(caster)
         .insert(playing::LastAction { at: now });
-    if let Some(sfx) = def.sfx.filter(|_| def.cast_time.is_none()) {
+    if let Some(sfx) = def.sound.filter(|_| def.cast_time.is_none()) {
         notification::play_sound(world, Some(caster), Some(caster), sfx, Audience::Everyone);
     }
     let concealed = traits::conceals(world, caster);

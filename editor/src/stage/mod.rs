@@ -115,7 +115,7 @@ pub struct DrawnStage {
 
 /// Where the stage stands: the game's initial spawn, which every scene is laid out around.
 pub fn center(content: &Content) -> Pos<Meters> {
-    content.built::<GameSettings>().initial_spawn.at
+    content.built::<GameSettings>().start.at
 }
 
 /// The width every view gives its preview out of `room`: the stage's own width, narrowing only as
@@ -162,7 +162,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, scene: Scene) -> Option
             )
         }
     };
-    let spawn = &content.built::<GameSettings>().initial_spawn;
+    let spawn = &content.built::<GameSettings>().start;
     let picture = stages
         .picture
         .of(&content, generation, Pictured::Area(spawn.area));

@@ -9,37 +9,8 @@ use unicode_security::MixedScript;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::test_character::TestCharacterDef;
-use crate::core::content::{Content, ContentFile, ContentId, RowCheck, SchemaMark};
+use crate::core::content::{Content, RowCheck, SchemaMark};
 use crate::systems::npc::NpcDef;
-
-pub type WordListId = ContentId<WordListDef>;
-
-/// Words a game refuses in a name, written plainly: the screening sees through how they are
-/// disguised, so "word" alone stands for "w0rd", "w-o-r-d" and "ẉọṛḍ".
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WordListDef {
-    /// The words in the list.
-    #[schemars(transform = SchemaMark::Unordered.with(true))]
-    pub words: Vec<String>,
-}
-
-impl ContentFile for WordListDef {
-    const TABLE: &'static str = "word_list";
-
-    fn check(&self, cx: &mut RowCheck) {
-        for (index, word) in self.words.iter().enumerate() {
-            if word.trim().is_empty() || word.trim() != word {
-                cx.error(
-                    format!("/words/{index}"),
-                    "not a word",
-                    format!("{word:?}"),
-                    "a word with no space before or after it",
-                );
-            }
-        }
-    }
-}
 
 /// What a game asks of a character's name.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,16 +21,27 @@ pub struct CharacterNameRules {
     pub min: u32,
     /// The most letters a name has.
     pub max: u32,
-    /// The words no name may hold, anywhere in it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("none"))]
-    pub banned: Option<WordListId>,
+    /// The words no name may hold, anywhere in it, written plainly: the screening sees through how
+    /// they are disguised, so "word" alone stands for "w0rd", "w-o-r-d" and "ẉọṛḍ".
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    pub banned: Vec<String>,
 }
 
 impl CharacterNameRules {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         cx.at_least(format!("{pointer}/min"), self.min, 1, "letters");
         cx.at_least(format!("{pointer}/max"), self.max, self.min, "letters");
+        for (index, word) in self.banned.iter().enumerate() {
+            if word.trim().is_empty() || word.trim() != word {
+                cx.error(
+                    format!("{pointer}/banned/{index}"),
+                    "not a word",
+                    format!("{word:?}"),
+                    "a word with no space before or after it",
+                );
+            }
+        }
     }
 }
 
@@ -132,9 +114,7 @@ pub fn screen(
     }
     let cured = decancer::cure(name, decancer::Options::default())
         .map_err(|_| CharacterNameRefusal::NotAllowed)?;
-    if let Some(banned) = rules.banned
-        && !cured.find_multiple(&banned.get(content).words).is_empty()
-    {
+    if !cured.find_multiple(&rules.banned).is_empty() {
         return Err(CharacterNameRefusal::NotAllowed);
     }
     if reserved(content).any(|taken| cured == taken) {

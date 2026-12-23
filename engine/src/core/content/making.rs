@@ -9,7 +9,9 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
-use super::files::{Listing, SETTINGS, default_file, fields_file, list_files};
+use super::files::{
+    FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file, list_files,
+};
 use super::id::{ContentScope, with_content};
 use super::identity::{Filed, read_header};
 use super::layers::Under;
@@ -19,7 +21,8 @@ use super::load::{
     load_folder, within,
 };
 use super::reader::FolderReader;
-use super::report::{LoadError, LoadReport, MISSING_FILE, Weight};
+use super::report::{ContentProblem, LoadError, LoadReport, MISSING_FILE, Weight};
+use super::rows::{ListedNames, read_rules, row_at, row_pointer, rules_with};
 use super::table::Content;
 
 /// Loads the game in `folder` for whoever makes it, as [`super::load_again`] does for whoever plays
@@ -54,14 +57,14 @@ pub fn load_making(
         };
         let mut faulty: Vec<FileKey> = kept.gapped.iter().cloned().collect();
         faulty.extend(kept.report.errors.iter().filter_map(|error| {
-            let file = standing.row_of(&error.file)?;
+            let file = standing.thing_of(error)?;
             standing.touched.contains(&file).then_some(file)
         }));
         standing.stand_in(faulty);
     }
     // A file nothing stands in for is there, and lacks only what is told of it.
     let stood_in = |error: &LoadError| {
-        let file = standing.row_of(&error.file);
+        let file = standing.thing_of(error);
         file.is_some_and(|file| standing.touched.contains(&file))
     };
     kept.report.errors.retain(|error| !stood_in(error));
@@ -80,6 +83,8 @@ fn held(kept: KeptFrom, gaps: &[LoadError]) -> LoadReport {
 struct StandingIn {
     registry: &'static ContentRegistry,
     folder: PatchedFolder,
+    /// The rows taken out of the rules.
+    rows_out: HashSet<FileKey>,
     earlier: Option<Content>,
     /// The files that name each file.
     named_by: HashMap<FileKey, Vec<FileKey>>,
@@ -118,6 +123,7 @@ impl StandingIn {
                 left_out: HashSet::new(),
                 patched: BTreeMap::new(),
             },
+            rows_out: HashSet::new(),
             earlier,
             named_by,
             kept: HashSet::new(),
@@ -128,8 +134,12 @@ impl StandingIn {
         }
     }
 
-    /// The content file that `file` is or is a part of.
-    fn row_of(&self, file: &str) -> Option<FileKey> {
+    /// The content file or the row of the rules that `error` is in.
+    fn thing_of(&self, error: &LoadError) -> Option<FileKey> {
+        if error.file == RULES_FILE {
+            return row_at(self.registry, &self.folder, error.at.pointer());
+        }
+        let file = error.file.as_str();
         let path = self.registry.bundle_of(file).map_or(file, |(path, _)| path);
         let table = super::files::table_of(path)?;
         let loader = self.registry.loader_named(table)?;
@@ -138,24 +148,33 @@ impl StandingIn {
 
     /// Has each of the things `files` read as it last was when whole, or the game read without it.
     fn stand_in(&mut self, mut files: Vec<FileKey>) {
-        files.retain(|file| !self.folder.left_out.contains(&file.1));
+        files.retain(|file| !self.is_out(file));
         self.pin_followers(&files);
         self.listed = None;
         for file in files {
+            let listed = self.is_listed(&file);
             let earlier = if self.kept.contains(&file) {
                 None
             } else {
                 self.earlier_fields(&file)
             };
             match earlier {
-                Some(bytes) => {
-                    let fields = fields_file(&file.1);
-                    self.folder.patched.insert(fields, bytes.into());
+                Some(own) => {
+                    if listed {
+                        self.relist(&file, Some(own));
+                    } else {
+                        self.restate(&file, own);
+                    }
                     self.kept.insert(file.clone());
                 }
                 None if file.0 == SETTINGS => continue,
                 None => {
-                    self.folder.left_out.insert(file.1.clone());
+                    if listed {
+                        self.relist(&file, None);
+                        self.rows_out.insert(file.clone());
+                    } else {
+                        self.folder.left_out.insert(file.1.clone());
+                    }
                     self.naming
                         .extend(self.named_by.get(&file).into_iter().flatten().cloned());
                 }
@@ -163,6 +182,34 @@ impl StandingIn {
             self.changed = true;
             self.touched.insert(file);
         }
+    }
+
+    fn is_listed(&self, file: &FileKey) -> bool {
+        self.registry.shape_of(file.0) == Some(FileShape::Row)
+    }
+
+    fn is_out(&self, file: &FileKey) -> bool {
+        self.rows_out.contains(file) || self.folder.left_out.contains(&file.1)
+    }
+
+    /// Has the rules read with `own` as the fields of the row `file`, or without the row.
+    fn relist(&mut self, file: &FileKey, own: Option<Value>) {
+        if let Some(rules) = rules_with(self.registry, &self.folder, file, own) {
+            self.patch(RULES_FILE, &rules);
+        }
+    }
+
+    /// Has the file `file` read with `own` as its fields.
+    fn restate(&mut self, (table, path): &FileKey, own: Value) {
+        if *table == SETTINGS {
+            self.patch(SETTINGS_FILE, &own);
+            return;
+        }
+        let identity = read_header(self.folder.under.as_ref(), path).id;
+        let identity = identity.unwrap_or_else(|| path.clone());
+        let filed = Filed::of(path, &identity, None, own);
+        let bytes = serde_json::to_vec(&filed).unwrap_or_default();
+        self.folder.patched.insert(fields_file(path), bytes.into());
     }
 
     /// Has each thing based on one of `files` read as it is laid now, whatever stands in for that.
@@ -183,7 +230,7 @@ impl StandingIn {
     }
 
     /// The fields of `file` as the game had it when it last loaded.
-    fn earlier_fields(&self, (table, path): &FileKey) -> Option<Vec<u8>> {
+    fn earlier_fields(&self, (table, path): &FileKey) -> Option<Value> {
         let earlier = self.earlier.as_ref()?;
         let (row, _) = with_content(ContentScope::of(earlier), || {
             if *table == SETTINGS {
@@ -197,19 +244,13 @@ impl StandingIn {
         // What the type leaves out of its row is a statement over a default file that has it.
         let default = self.folder.read(&default_file(table)).ok();
         let default = default.and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-        let own = match (row, default) {
+        Some(match (row, default) {
             (Value::Object(row), Some(Value::Object(default))) => {
                 let lays = self.registry.lays(table)?;
                 Value::Object(lays.own_after(&Default::default(), &default, None, &row))
             }
             (row, _) => row,
-        };
-        if *table == SETTINGS {
-            return serde_json::to_vec(&own).ok();
-        }
-        let identity = read_header(self.folder.under.as_ref(), path).id;
-        let identity = identity.unwrap_or_else(|| path.clone());
-        serde_json::to_vec(&Filed::of(path, &identity, None, own)).ok()
+        })
     }
 
     /// Reads every file that names one left out without what names it, or leaves it out too, and
@@ -217,7 +258,7 @@ impl StandingIn {
     fn settle(&mut self) -> bool {
         while !self.naming.is_empty() {
             let mut naming = std::mem::take(&mut self.naming);
-            naming.retain(|file| !self.folder.left_out.contains(&file.1) && !self.prune(file));
+            naming.retain(|file| !self.is_out(file) && !self.prune(file));
             self.stand_in(naming.into_iter().collect());
         }
         std::mem::take(&mut self.changed)
@@ -262,7 +303,8 @@ impl StandingIn {
             return false;
         };
         let before = self.folder.patched.get(part).cloned();
-        while !cuts.contains("") {
+        let whole_thing = self.place_of(file).map_or(0, |at| at.len());
+        while cuts.iter().all(|cut| cut.len() > whole_thing) {
             let without = WithoutLines::of(&whole, cuts.iter().map(String::as_str));
             self.patch(part, &without.value);
             let left = self.errors_of(loader, &file.1);
@@ -301,19 +343,28 @@ impl StandingIn {
         false
     }
 
+    /// Where the rules list the row `file`: nowhere for a file of its own.
+    fn place_of(&self, file: &FileKey) -> Option<String> {
+        let row = self.is_listed(file).then_some(file)?;
+        let names = ListedNames::read(self.registry, &self.folder).of(row.0);
+        Some(row_pointer(row.0, names.id_at(&row.1)? as usize))
+    }
+
     fn names_left_out(&self, error: &LoadError) -> bool {
+        let names_row = |(table, word): &FileKey| {
+            let unknown = ContentProblem::unknown_row(table, word, None);
+            (&unknown.found, &unknown.expected) == (&error.problem.found, &error.problem.expected)
+        };
+        let names_file = |path: &String| error.problem.found == format!("{path:?}");
         error.problem.rule == MISSING_FILE
-            && self
-                .folder
-                .left_out
-                .iter()
-                .any(|path| error.problem.found == format!("{path:?}"))
+            && (self.folder.left_out.iter().any(names_file) || self.rows_out.iter().any(names_row))
     }
 
     /// What is wrong with the thing at `path` by itself, among the files as they stand now.
     fn errors_of(&mut self, loader: &dyn TableLoader, path: &str) -> Vec<LoadError> {
         let root: Arc<dyn ContentFolder> = Arc::new(self.folder.clone());
         let registry = self.registry;
+        let place = self.place_of(&(loader.name(), path.to_owned()));
         let (listing, scope) = self.listed.get_or_insert_with(|| {
             let (listing, _) = list_files(root.as_ref(), &registry.file_types());
             let headers = headed_files(registry, &listing)
@@ -323,9 +374,18 @@ impl StandingIn {
                     (path, header)
                 })
                 .collect();
-            let scope = listing_scope(registry, &listing, headers);
+            let named = ListedNames::read(registry, root.as_ref());
+            let scope = listing_scope(registry, &listing, headers, &named);
             (listing, scope)
         });
+        if loader.shape() == FileShape::Row {
+            let mut errors = read_rules(registry, root.as_ref(), scope).errors;
+            errors.retain(|error| {
+                let at = error.at.pointer();
+                place.as_ref().is_some_and(|place| within(at, place))
+            });
+            return errors;
+        }
         let under = Under::of(root.as_ref(), listing, scope, [(loader, path)]);
         let reads = Reads {
             registry,

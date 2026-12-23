@@ -215,7 +215,7 @@ impl Creator {
         if typed.is_empty() {
             return None;
         }
-        let rules = &content.built::<GameSettings>().characters.name;
+        let rules = &content.built::<GameSettings>().names;
         if let Err(refused) = names::screen(content, rules, typed) {
             return Some(refused.into());
         }
@@ -440,18 +440,14 @@ impl Creator {
 
 /// The classes a new character may take, in the creator's order.
 pub(crate) fn classes(content: &Content) -> &[ClassId] {
-    &content
-        .built::<GameSettings>()
-        .character
-        .get(content)
-        .classes
+    &content.built::<GameSettings>().player.classes
 }
 
 /// How long typing must pause before the server is asked about the name.
 const TYPING_PAUSE: Seconds = Seconds(0.45);
 
 fn starting_look(content: &Content, class: ClassId) -> Appearance {
-    class.get(content).preset.get(content).0.clone()
+    class.get(content).look.resolve(content).clone()
 }
 
 /// Where the unfinished character of the account signed in is kept on the machine.

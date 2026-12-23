@@ -9,8 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{NpcDef, NpcId, NpcModule};
-use crate::core::content::SchemaMark;
-use crate::core::content::{Content, Loading, RowCheck, fields_file};
+use crate::core::content::{Content, Loading, RowCheck, SchemaMark, fields_file};
 use crate::core::script::condition::CompiledCondition;
 use crate::core::script::{
     Arrow, Bind, DialogueLine, DialogueNode, Node, ScriptEvent, ScriptSite, owner_label,
@@ -69,6 +68,7 @@ pub struct AbsenceNotice {
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct AbsenceSign {
     /// What stands where someone lives while they are away.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub prop: PropId,
     /// From how far the sign is read.
     pub reach: Meters,

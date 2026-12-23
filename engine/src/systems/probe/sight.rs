@@ -835,8 +835,8 @@ fn statuses(world: &World, me: Entity) -> Vec<ProbeStatus> {
                 .iter()
                 .map(|held| ProbeStatus {
                     effect: held.effect,
-                    category: held.effect.get(content).category,
-                    types: held.effect.get(content).types.clone(),
+                    category: held.effect.get(content).category(content),
+                    types: held.effect.get(content).kind.0.clone(),
                     left: held.until.zip(now).map(|(until, now)| until.since(now)),
                 })
                 .collect()
@@ -996,7 +996,8 @@ fn shop(world: &World) -> Option<ProbeShop> {
         wares: shown
             .shop
             .get(content)
-            .sells()
+            .sells
+            .iter()
             .zip(&shown.wares)
             .map(|(ware, view)| ProbeWare {
                 item: ware.item,
@@ -1038,7 +1039,7 @@ fn crafting(world: &World) -> Option<ProbeCrafting> {
         recipes: crafting::listed(world)
             .into_iter()
             .map(|listed| ProbeRecipe {
-                id: listed.recipe.id.clone(),
+                id: listed.recipe.key.clone(),
                 mastery: listed.recipe.mastery,
                 locked: listed.locked,
                 makes: stacks(&listed.recipe.makes),

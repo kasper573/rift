@@ -1,7 +1,7 @@
 //! The recipe book view: a book's recipes as a plain list, a row each, saying everything it makes,
 //! everything it takes and how long a craft of it takes. What joins the recipes to each other is
 //! followed in the inspector: the other ways to make a thing, and the recipes it goes into. The
-//! inspector also holds the move a crafter makes at a craft: the book's, and a recipe's own. Every
+//! inspector also holds the work a craft is done by: the book's, and a recipe's own. Every
 //! change is the whole file written again, so the loader's rules refuse a loop or an empty recipe
 //! as it is made.
 
@@ -10,10 +10,9 @@ use std::collections::HashSet;
 use engine::core::content::ContentFile;
 use engine::core::content::files::name_of as name_of_file;
 use engine::core::units::{Percent, Seconds};
-use engine::systems::actor::held::ToolInHand;
-use engine::systems::actor::skeleton::MoveName;
 use engine::systems::crafting::{Recipe, RecipeBookDef, RecipeId};
 use engine::systems::item::{ItemDef, ItemId, ItemStack};
+use engine::systems::resource::work::WorkId;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -102,15 +101,14 @@ pub fn add_recipe(editor: &mut Editor, key: &str, makes: &str, from: &str) -> bo
         let ids: HashSet<String> = book
             .recipes
             .iter()
-            .map(|recipe| recipe.id.0.clone())
+            .map(|recipe| recipe.key.0.clone())
             .collect();
         book.recipes.push(Recipe {
-            id: RecipeId(rows::free_name(name_of_file(makes), &ids)),
+            key: RecipeId(rows::free_name(name_of_file(makes), &ids)),
             makes: vec![ItemStack::new(made, 1)],
             from: vec![ItemStack::new(taken, 1)],
             takes: FRESH_TAKES,
             work: None,
-            tool: None,
             chance: Percent::WHOLE,
             mastery: false,
         });
@@ -210,7 +208,7 @@ pub fn set_chance(editor: &mut Editor, key: &str, recipe: usize, chance: Percent
 
 pub fn set_recipe_id(editor: &mut Editor, key: &str, recipe: usize, id: RecipeId) -> bool {
     let label = format!("Rename {}", called(editor, key, recipe));
-    change_recipe(editor, key, label, recipe, |recipe| recipe.id = id)
+    change_recipe(editor, key, label, recipe, |recipe| recipe.key = id)
 }
 
 pub fn set_mastery(editor: &mut Editor, key: &str, recipe: usize, mastery: bool) -> bool {
@@ -223,49 +221,24 @@ pub fn set_mastery(editor: &mut Editor, key: &str, recipe: usize, mastery: bool)
     })
 }
 
-/// Sets the move a crafter makes at every craft of the book whose recipe names none of its own.
-pub fn set_work(editor: &mut Editor, key: &str, work: MoveName) -> bool {
-    let label = format!("Change the move {} is crafted with", shown_path(key));
+/// Sets the work every craft of the book is done by whose recipe names none of its own.
+pub fn set_work(editor: &mut Editor, key: &str, work: WorkId) -> bool {
+    let label = format!("Change the work {} is crafted by", shown_path(key));
     editor.change(ContentEdit::new(label), key, |book: &mut RecipeBookDef| {
         book.work = work;
         Ok(())
     })
 }
 
-/// Sets the move a crafter makes at a craft of the recipe at `recipe`: none for the book's.
-/// Sets what a crafter holds at every craft of the book whose recipe names no tool of its own:
-/// with none, nothing.
-pub fn set_tool(editor: &mut Editor, key: &str, tool: Option<ToolInHand>) -> bool {
-    let label = format!("Change the tool {} is crafted with", shown_path(key));
-    editor.change(ContentEdit::new(label), key, |book: &mut RecipeBookDef| {
-        book.tool = tool;
-        Ok(())
-    })
-}
-
-/// Sets the tool the recipe at `recipe` is crafted with in place of the book's, or with none
-/// leaves it to the book.
-pub fn set_recipe_tool(
-    editor: &mut Editor,
-    key: &str,
-    recipe: usize,
-    tool: Option<ToolInHand>,
-) -> bool {
-    let label = format!(
-        "Change the tool {} is crafted with",
-        called(editor, key, recipe)
-    );
-    change_recipe(editor, key, label, recipe, |recipe| recipe.tool = tool)
-}
-
+/// Sets the work a craft of the recipe at `recipe` is done by: none for the book's.
 pub fn set_recipe_work(
     editor: &mut Editor,
     key: &str,
     recipe: usize,
-    work: Option<MoveName>,
+    work: Option<WorkId>,
 ) -> bool {
     let label = format!(
-        "Change the move {} is crafted with",
+        "Change the work {} is crafted by",
         called(editor, key, recipe)
     );
     change_recipe(editor, key, label, recipe, |recipe| recipe.work = work)
@@ -393,8 +366,7 @@ struct ShownRecipe {
     makes: Vec<(ShownItem, u32)>,
     from: Vec<(ShownItem, u32)>,
     takes: Seconds,
-    work: Option<MoveName>,
-    tool: Option<ToolInHand>,
+    work: Option<WorkId>,
     chance: Percent,
 }
 
@@ -442,13 +414,12 @@ fn shown_rows(editor: &Editor, book: &RecipeBookDef) -> Vec<ShownRecipe> {
     book.recipes
         .iter()
         .map(|recipe| ShownRecipe {
-            id: recipe.id.clone(),
+            id: recipe.key.clone(),
             mastery: recipe.mastery,
             makes: shown(&recipe.makes),
             from: shown(&recipe.from),
             takes: recipe.takes,
-            work: recipe.work.clone(),
-            tool: recipe.tool,
+            work: recipe.work,
             chance: recipe.chance,
         })
         .collect()
@@ -966,21 +937,13 @@ fn inspect(
 
 fn inspect_book(editor: &mut Editor, ui: &mut Ui, key: &str, book: &RecipeBookDef) {
     sheet::section(ui, "book");
-    let mut work = book.work.clone();
-    if typed_field(editor, ui, key, "crafting move", &mut work, "/work") {
+    let mut work = book.work;
+    if typed_field(editor, ui, key, "work", &mut work, "/work") {
         set_work(editor, key, work);
     }
     form::hint(
         ui,
-        "The move a crafter makes while a craft is under way. A recipe may name its own.",
-    );
-    let mut tool = book.tool;
-    if typed_field(editor, ui, key, "tool", &mut tool, "/tool") {
-        set_tool(editor, key, tool);
-    }
-    form::hint(
-        ui,
-        "What a crafter holds while a craft is under way: with none, nothing. A recipe may name its own.",
+        "What a crafter is seen doing while a craft is under way. A recipe may name its own.",
     );
 }
 
@@ -1027,8 +990,8 @@ fn inspect_recipe(
 ) {
     sheet::section(ui, "recipe");
     let mut id = row.id.clone();
-    let pointer = format!("/recipes/{index}/id");
-    if typed_field(editor, ui, key, "id", &mut id, &pointer) {
+    let pointer = format!("/recipes/{index}/key");
+    if typed_field(editor, ui, key, "key", &mut id, &pointer) {
         set_recipe_id(editor, key, index, id);
     }
     form::hint(ui, "Its name within the book, by which a mastery names it.");
@@ -1039,18 +1002,12 @@ fn inspect_recipe(
         });
         ui.add_space(8.0);
     }
-    let mut work = row.work.clone();
+    let mut work = row.work;
     let pointer = format!("/recipes/{index}/work");
-    if typed_field(editor, ui, key, "crafting move", &mut work, &pointer) {
+    if typed_field(editor, ui, key, "work", &mut work, &pointer) {
         set_recipe_work(editor, key, index, work);
     }
-    form::hint(ui, "Its own move, in place of the book's.");
-    let mut tool = row.tool;
-    let pointer = format!("/recipes/{index}/tool");
-    if typed_field(editor, ui, key, "tool", &mut tool, &pointer) {
-        set_recipe_tool(editor, key, index, tool);
-    }
-    form::hint(ui, "Its own tool, in place of the book's.");
+    form::hint(ui, "Its own work, in place of the book's.");
     let mut chance = row.chance;
     let pointer = format!("/recipes/{index}/chance");
     if typed_field(editor, ui, key, "chance", &mut chance, &pointer) {

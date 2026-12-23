@@ -2,6 +2,7 @@ use editor::views::{item, stance};
 use engine::core::units::{Degrees, Meters};
 use engine::systems::actor::skeleton::{LocalOffset, LocalTurn};
 use engine::systems::actor::stance::StanceDef;
+use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::{CARD_SIZE, Grip, ICON_SIZE, ItemDef, PropAxis, PropHold, Wear};
 use serde_json::json;
 use testkit::{GEAR, path};
@@ -15,8 +16,8 @@ const FLASK: &str = "flask";
 fn an_items_pictures_are_checked_against_the_sizes_the_game_draws() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
-        .item(POTION, json!({ "kind": { "type": "resource" } }))
-        .item(FLASK, json!({ "kind": { "type": "resource" } }))
+        .item(POTION, json!({ "category": "material" }))
+        .item(FLASK, json!({ "category": "material" }))
         .asset(&format!("icons/{FLASK}.png"), testkit::png(48, 48));
     let mut editor = support::open_as_is(game, &scratch);
     let checks = item::pictures(&mut editor, &path("item", POTION));
@@ -45,10 +46,7 @@ fn a_held_items_stance_and_grip_land_in_its_file_and_its_pairs_in_the_stances() 
         .stance(sword, 1, "main")
         .stance(dagger, 1, "either")
         .stance(dual, 2, "main")
-        .equipment(
-            "blade",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": path("stance", sword) } }),
-        );
+        .equipment("blade", json!({ "stance": path("stance", sword) }));
     let mut editor = support::open(game, &scratch);
     let key = path("item", "blade");
     let grip = Grip {
@@ -71,15 +69,15 @@ fn a_held_items_stance_and_grip_land_in_its_file_and_its_pairs_in_the_stances() 
         .expect("the item is in the project")
         .expect("the item reads");
     let reader = editor.reader().expect("a project");
-    let Some(Wear::Held {
-        stance: held,
-        grip: kept,
-        ..
-    }) = row.wear()
-    else {
-        panic!("the item is held");
-    };
-    assert_eq!(reader.path_of(*held), Some(path("stance", dagger).as_str()));
+    let category = editor
+        .read::<EquipmentCategoryDef>(GEAR)
+        .expect("the category is in the project")
+        .expect("the category reads");
+    let (held, kept) = row
+        .wear_as(&category)
+        .and_then(Wear::grasp)
+        .expect("the item is held");
+    assert_eq!(reader.path_of(held), Some(path("stance", dagger).as_str()));
     assert_eq!(*kept, grip);
 
     assert!(stance::add_pair(

@@ -480,14 +480,13 @@ fn holding(game: Game, name: &str, held: &[Value]) -> Game {
         }
         nodes.insert(format!("hold_{index}"), node);
     }
-    game.row(
-        "status_effect",
+    game.status(
         name,
         json!({
             "name": name,
             "icon": "icons/status.png",
-            "category": "buff",
-            "modules": [{ "type": "script", "script": path("script", &script) }],
+            "kind": "buff",
+            "scripts": [{ "script": path("script", &script) }],
         }),
     )
     .script(&script, "status_effect", Value::Object(nodes))

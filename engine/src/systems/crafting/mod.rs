@@ -8,16 +8,16 @@ use crate::core::script::RunnerSpec;
 use crate::core::script::Scripts;
 use crate::core::script::Vocabulary;
 use crate::systems::area;
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, RowCheck,
-    SchemaMark, id, serial,
+    Content, ContentFile, ContentId, ContentProblem, Loading, RowCheck, SchemaMark, id, serial,
 };
 use crate::core::math::Rng;
 use crate::core::script::{
@@ -25,14 +25,14 @@ use crate::core::script::{
 };
 use crate::core::script::{
     EffectCall, EventKind, Expr, FlowKey, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow,
+    listed_scripts,
 };
 use crate::core::text::LineText;
 use crate::core::time::{self, UnixMillis, WallClock};
 use crate::core::units::{Percent, PlaybackRate, Seconds};
 use crate::systems::actor::HandsAtWork;
-use crate::systems::actor::held::ToolInHand;
 use crate::systems::actor::playing::{self, Motion};
-use crate::systems::actor::skeleton::{Declared, MoveName};
+use crate::systems::actor::skeleton::MoveName;
 use crate::systems::aim as effects;
 use crate::systems::aim::Reaching;
 use crate::systems::attention::AttentionId;
@@ -45,6 +45,7 @@ use crate::systems::notification::pop::PopShader;
 use crate::systems::player::RequestNeeds;
 use crate::systems::player::{player_requests, session};
 use crate::systems::prompt::{self, Asked, PromptKind};
+use crate::systems::resource::work::{WorkDef, WorkId};
 use crate::systems::shop::ShopDef;
 use crate::systems::skill;
 use crate::systems::stat::{self, StatKind};
@@ -123,48 +124,108 @@ pub fn register(app: &mut App) {
 pub struct RecipeBookDef {
     /// The marker shown over whoever or whatever offers these recipes.
     pub mark: AttentionId,
-    /// The move a crafter makes over and over while a craft of the book is under way, unless its
-    /// recipe names one of its own.
-    pub work: MoveName,
-    /// What a crafter holds while a craft of the book is under way, unless its recipe names a tool
-    /// of its own: with none, nothing.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<ToolInHand>,
+    /// The labour a crafter is seen doing, unless its recipe names one of its own.
+    pub work: WorkId,
     /// In the order the crafting window lists them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub recipes: Vec<Recipe>,
     /// Scripts that run on the recipe book.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<RecipeBookModule>,
+    pub scripts: Vec<ScriptModule>,
 }
 
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Recipe {
-    /// Its name within the book, by which a mastery names it.
-    pub id: RecipeId,
+    /// Its name within the book, by which a mastery names it: the name the file of the first item it
+    /// makes was made by, unless the book says otherwise.
+    pub key: RecipeId,
     /// What one craft gives, all of it together.
     pub makes: Vec<ItemStack>,
     /// What one craft takes. Every one is spent.
     pub from: Vec<ItemStack>,
     /// How long one craft takes at a crafting speed of 100%.
     pub takes: Seconds,
-    /// The move its crafter makes while it is under way, in place of the book's.
-    #[schemars(transform = SchemaMark::Blank.with("the book's move"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub work: Option<MoveName>,
-    /// What its crafter holds while it is under way, in place of the book's tool.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tool: Option<ToolInHand>,
+    /// The work its crafter is seen doing while it is under way, in place of the book's.
+    pub work: Option<WorkId>,
     /// How often a craft of it comes off. One that fails spends its materials and makes
     /// nothing.
+    pub chance: Percent,
+    /// Whether only a crafter who masters it makes it. Every crafter is shown it all the same.
+    pub mastery: bool,
+}
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipeRow {
+    /// What one craft gives, all of it together.
+    makes: Vec<ItemStack>,
+    /// What one craft takes. Every one is spent.
+    from: Vec<ItemStack>,
+    /// How long one craft takes at a crafting speed of 100%.
+    takes: Seconds,
+    /// The work its crafter is seen doing while it is under way.
+    #[schemars(transform = SchemaMark::Blank.with("the book's"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    work: Option<WorkId>,
+    /// How often a craft of it comes off. One that fails spends its materials and makes nothing.
     #[schemars(extend("default" = 100))]
     #[serde(default = "Percent::whole", skip_serializing_if = "Percent::is_whole")]
-    pub chance: Percent,
+    chance: Percent,
     /// Whether only a crafter who masters it makes it. Every crafter is shown it all the same.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub mastery: bool,
+    mastery: bool,
+    /// What saves and masteries know it by.
+    #[schemars(transform = SchemaMark::Blank.with("the name the first item's file was made by"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<RecipeId>,
+}
+
+/// The key of a recipe that makes `makes` and names none.
+fn made_as(makes: &[ItemStack]) -> RecipeId {
+    let first = makes.first().and_then(|stack| stack.item.made_as());
+    RecipeId(first.unwrap_or_default())
+}
+
+impl Serialize for Recipe {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let made_as = made_as(&self.makes);
+        RecipeRow {
+            makes: self.makes.clone(),
+            from: self.from.clone(),
+            takes: self.takes,
+            work: self.work,
+            chance: self.chance,
+            mastery: self.mastery,
+            key: Some(self.key.clone()).filter(|key| *key != made_as),
+        }
+        .serialize(serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Recipe {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Recipe, D::Error> {
+        let row = RecipeRow::deserialize(deserializer)?;
+        Ok(Recipe {
+            key: row.key.unwrap_or_else(|| made_as(&row.makes)),
+            makes: row.makes,
+            from: row.from,
+            takes: row.takes,
+            work: row.work,
+            chance: row.chance,
+            mastery: row.mastery,
+        })
+    }
+}
+
+impl JsonSchema for Recipe {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("Recipe")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        RecipeRow::json_schema(generator)
+    }
 }
 
 /// The name of a recipe within its book.
@@ -192,14 +253,8 @@ impl RecipeKey {
             .get(content)
             .recipes
             .iter()
-            .find(|recipe| recipe.id == self.recipe)
+            .find(|recipe| recipe.key == self.recipe)
     }
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum RecipeBookModule {
-    Script(ScriptModule),
 }
 
 impl ContentFile for RecipeBookDef {
@@ -211,16 +266,15 @@ impl ContentFile for RecipeBookDef {
     fn check(&self, check: &mut RowCheck) {
         for (index, recipe) in self.recipes.iter().enumerate() {
             let at = format!("/recipes/{index}");
-            check.text(format!("{at}/id"), &recipe.id.0, 1, 40);
             if self.recipes[..index]
                 .iter()
-                .any(|earlier| earlier.id == recipe.id)
+                .any(|earlier| earlier.key == recipe.key)
             {
                 check.error(
-                    format!("{at}/id"),
-                    "id listed twice",
-                    &recipe.id.0,
-                    "an id no other recipe of the book has",
+                    format!("{at}/key"),
+                    "key twice",
+                    &recipe.key.0,
+                    "a name of its own for each recipe, as saves know it by",
                 );
             }
             check_stacks(
@@ -282,41 +336,18 @@ fn check_stacks(
     }
 }
 
-impl ModuleSet for RecipeBookDef {
-    type Module = RecipeBookModule;
-
-    fn modules(&self) -> &[RecipeBookModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<RecipeBookModule> {
-        &mut self.modules
-    }
-
-    fn rule(_: &RecipeBookModule) -> ModuleRule {
-        ModuleRule::AnyNumber
-    }
-}
-
 impl ScriptedRow for RecipeBookDef {
     const OWNER: RunnerKind = RECIPE_BOOK_RUNNER;
 
-    fn script(module: &RecipeBookModule) -> Option<&ScriptModule> {
-        match module {
-            RecipeBookModule::Script(script) => Some(script),
-        }
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        listed_scripts(&self.scripts)
     }
 }
 
 impl RecipeBookDef {
-    /// The move a crafter makes while a craft of `recipe` is under way.
-    pub fn work_of<'a>(&'a self, recipe: &'a Recipe) -> &'a MoveName {
-        recipe.work.as_ref().unwrap_or(&self.work)
-    }
-
-    /// What a crafter of `recipe` holds while it crafts: the recipe's tool, else the book's.
-    pub fn tool_of(&self, recipe: &Recipe) -> Option<ToolInHand> {
-        recipe.tool.or(self.tool)
+    /// The labour a crafter is seen doing while a craft of `recipe` is under way.
+    pub fn work_of<'c>(&self, recipe: &Recipe, content: &'c Content) -> &'c WorkDef {
+        recipe.work.unwrap_or(self.work).get(content)
     }
 }
 
@@ -427,7 +458,7 @@ pub fn recipes<'a>(content: &'a Content, from: &[CraftSource]) -> Vec<Craftable<
         for recipe in &book.get(content).recipes {
             let key = RecipeKey {
                 book,
-                recipe: recipe.id.clone(),
+                recipe: recipe.key.clone(),
             };
             if source.takes(recipe) && found.iter().all(|craftable| craftable.key != key) {
                 found.push(Craftable { key, recipe });
@@ -470,7 +501,7 @@ pub fn masters(world: &World, who: Entity, recipe: &RecipeKey) -> bool {
         .is_some_and(|held| held.0.contains(recipe))
         || skill::known(world, who)
             .keys()
-            .any(|skill| skill.get(content).masteries.contains(recipe))
+            .any(|skill| skill.get(content).masters.contains(recipe))
 }
 
 /// Whether `craftable` requires a mastery `who` lacks.
@@ -486,10 +517,10 @@ pub fn mastery_problem(content: &Content, key: &RecipeKey) -> Option<ContentProb
             ContentProblem::new(
                 "unknown recipe",
                 &key.recipe.0,
-                format!("the id of a recipe of {}", key.book.path(content)),
+                format!("the name of a recipe of {}", key.book.path(content)),
             )
             .near(id::nearest(
-                book.recipes.iter().map(|recipe| &recipe.id.0),
+                book.recipes.iter().map(|recipe| &recipe.key.0),
                 &key.recipe.0,
             )),
         ),
@@ -852,30 +883,13 @@ pub(crate) fn marks(
 
 /// What a book's recipes must hold between them, and what none may do at the shops: lead back to
 /// what it makes, make the same things twice from the same materials, or turn what the shops
-/// sell into what they pay more for. Every move a craft is made with is one some skeleton
-/// declares.
+/// sell into what they pay more for.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let shops: Vec<&ShopDef> = content.table::<ShopDef>().rows().collect();
-    let declared = content.built::<Declared>();
-    let undeclared = |work: &MoveName| {
-        (!declared.moves.contains(work)).then(|| {
-            ContentProblem::new(
-                "undeclared move",
-                work.as_str(),
-                "a move some skeleton's set declares",
-            )
-        })
-    };
     for (id, book) in loading.rows::<RecipeBookDef>(&content) {
-        if let Some(problem) = undeclared(&book.work) {
-            loading.row_error(id, "/work", problem);
-        }
         for (index, recipe) in book.recipes.iter().enumerate() {
             let at = format!("/recipes/{index}");
-            if let Some(problem) = recipe.work.as_ref().and_then(undeclared) {
-                loading.row_error(id, &format!("{at}/work"), problem);
-            }
             let twin = book.recipes[..index]
                 .iter()
                 .any(|earlier| same_recipe(earlier, recipe));
@@ -979,7 +993,7 @@ fn profit(content: &Content, shops: &[&ShopDef], recipe: &Recipe) -> Option<Stri
     for material in &recipe.from {
         let price = shops
             .iter()
-            .flat_map(|shop| shop.sells())
+            .flat_map(|shop| &shop.sells)
             .filter(|ware| ware.item == material.item && ware.count > 0)
             .map(|ware| {
                 let share = f64::from(material.count) / f64::from(ware.count);
@@ -1072,8 +1086,7 @@ fn begin(
     let since = world.resource::<WallClock>().now;
     let until = since.after(craftable.recipe.takes_at(times, speed));
     let book = recipe.book.get(&content);
-    let work = book.work_of(craftable.recipe).clone();
-    let tool = book.tool_of(craftable.recipe);
+    let work = book.work_of(craftable.recipe, &content);
     if let Some(mut view) = world.get_mut::<CraftingView>(player) {
         view.making = Some(CraftUnderWay {
             recipe,
@@ -1081,9 +1094,10 @@ fn begin(
             since,
             until,
         });
-        world
-            .entity_mut(player)
-            .insert((CraftingMove(work), HandsAtWork { tool }));
+        world.entity_mut(player).insert((
+            CraftingMove(work.makes.clone()),
+            HandsAtWork { tool: work.tool() },
+        ));
     }
     Ok(())
 }

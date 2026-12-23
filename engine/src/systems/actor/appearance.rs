@@ -236,7 +236,7 @@ pub fn worn_parts(content: &Content, item: ItemId, model: ModelId) -> Vec<ModelP
 
 fn worn_look(content: &Content, item: ItemId, model: ModelId) -> Option<&WornLook> {
     let skeleton = model.get(content).skeleton;
-    match item.get(content).wear() {
+    match item.get(content).wear(content) {
         Some(Wear::Worn { looks, .. }) => looks.iter().find(|look| look.skeleton == skeleton),
         _ => None,
     }

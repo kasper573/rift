@@ -182,7 +182,7 @@ fn a_player_is_found_by_the_start_of_their_name() {
     let content = server.village.world.resource::<Content>().clone();
     let staged = JoinAs {
         snapshot: CharacterSnapshot::of_def(&content, "Zofia", player::def(&content)),
-        start: content.built::<GameSettings>().initial_spawn,
+        start: content.built::<GameSettings>().start,
         origin: JoinOrigin::Staged,
     };
     server.sign_in_as(5, "Osric", "village", Some(staged));

@@ -48,7 +48,7 @@ fn the_character_select_scene_holds_its_places_and_overlook_alone_and_is_no_plac
         (
             "a game that starts its players in the scene",
             select(game(), json!([place(), overlook()])).edit_settings(|settings| {
-                settings["initial_spawn"] = json!({
+                settings["start"] = json!({
                     "area": path("area", "character_select"), "x": 2.0, "y": 2.0,
                 })
             }),

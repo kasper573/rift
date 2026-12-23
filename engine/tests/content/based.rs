@@ -23,15 +23,7 @@ fn wolves(follower: Value) -> Game {
     }
     game()
         .sword()
-        .equipment(
-            "club",
-            json!({ "kind": {
-                "type": "equipment",
-                "category": path("equipment_category", testkit::GEAR),
-                "wear": "held",
-                "stance": path("stance", "sword"),
-            } }),
-        )
+        .equipment("club", json!({ "stance": path("stance", "sword") }))
         .model("wolf", 1.0, json!([]))
         .row(
             "npc",
@@ -91,7 +83,7 @@ fn a_thing_starts_from_its_types_default_then_its_base_and_says_only_what_differ
 #[test]
 fn a_default_file_is_no_thing_of_the_game() {
     let game = wolves(json!({})).edit_default("item", |item| {
-        item["modules"] = json!([{ "type": "stack", "max": 7 }]);
+        item["stack"] = json!(7);
     });
     let default = "starter/default.item.json";
     let content = game.load();
@@ -169,9 +161,9 @@ fn a_base_is_another_thing_of_the_type_that_stands_alone() {
     );
 
     let unbased = refused(game().row(
-        "role",
-        "keeper",
-        json!({ "name": "Keeper", "claim": "/roles", "value": "keeper", "based_on": "a.role.json" }),
+        "memories",
+        "met",
+        json!({ "name": "Met", "based_on": "seen" }),
     ));
     assert_eq!(rules(&unbased), ["unknown field"], "{unbased}");
 }

@@ -1,7 +1,7 @@
 //! The modules of a thing on its page: what it does, each on a card that folds to a sentence.
 
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{ContentFile, MODULES, ModuleRule};
+use engine::core::content::{ContentFile, FolderReader, MODULES, ModuleRule};
 use engine::core::script::{ListedScriptModule, RunnerKind, ScriptModule};
 use engine::systems::quest::{ObjectiveKind, QuestDef};
 use engine::systems::registry;
@@ -13,10 +13,117 @@ use ui::glyph::Mark;
 use ui::{controls, form, menu, panel, sheet};
 
 use super::rows::fieldless_note;
+use super::runnable_script;
 use super::scripts::{self, script_module_body, script_summary, summary_of};
-use super::{modules_pointer, runnable_script};
 use crate::forms::{self, AddedKind, FormAction, FormChange, FormCx, PageHeading};
-use crate::schema;
+use crate::schema::{self, SchemaKind, SchemaShapes, SchemaVariant};
+
+/// The key a kind that takes nothing but scripts lists them under.
+const SCRIPTS: &str = "scripts";
+
+/// Where a thing lists what it does: among its modules, or for a kind that takes nothing but
+/// scripts, in a list of those.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum DoingList {
+    Modules,
+    Scripts,
+}
+
+impl DoingList {
+    pub fn of(shapes: &SchemaShapes, table: &str) -> Option<DoingList> {
+        if registry().holds_modules(table) {
+            return Some(DoingList::Modules);
+        }
+        let lists = RunnerKind::named(table).is_some()
+            && !schema::property(shapes.shape_of(table), SCRIPTS).is_null();
+        lists.then_some(DoingList::Scripts)
+    }
+
+    pub fn key(self) -> &'static str {
+        match self {
+            DoingList::Modules => MODULES,
+            DoingList::Scripts => SCRIPTS,
+        }
+    }
+
+    /// Where the list is, as a pointer into its file.
+    pub fn pointer(self) -> String {
+        format!("/{}", self.key())
+    }
+
+    /// What `row`, the fields of a thing of `table`, lists, each as a module.
+    pub fn held(
+        self,
+        reader: &FolderReader,
+        table: &str,
+        row: &Value,
+    ) -> Result<Vec<Value>, String> {
+        match self {
+            DoingList::Modules => reader.modules_in(table, row),
+            DoingList::Scripts => {
+                let scripts: Vec<ScriptModule> = match row.get(SCRIPTS) {
+                    Some(held) => reader.from_json(held)?,
+                    None => Vec::new(),
+                };
+                let listed = scripts.into_iter().map(ListedScriptModule::Script);
+                listed.map(|module| reader.to_json(&module)).collect()
+            }
+        }
+    }
+
+    /// `row` listing `held` in place of its own.
+    pub fn with(
+        self,
+        reader: &FolderReader,
+        table: &str,
+        row: &Value,
+        held: &[Value],
+    ) -> Result<Value, String> {
+        if self == DoingList::Modules {
+            return reader.with_modules_in(table, row, held);
+        }
+        let scripts = held.iter().map(|module| {
+            let ListedScriptModule::Script(script) = reader.from_json(module)?;
+            Ok(script)
+        });
+        let scripts: Vec<ScriptModule> = scripts.collect::<Result<_, String>>()?;
+        let mut row = row.clone();
+        let fields = row.as_object_mut().ok_or("its file holds no object")?;
+        if scripts.is_empty() {
+            fields.shift_remove(SCRIPTS);
+        } else {
+            fields.insert(SCRIPTS.to_owned(), reader.to_json(&scripts)?);
+        }
+        Ok(row)
+    }
+
+    /// Whether the list of a thing of `table` holding `held` may take `module` as well.
+    pub fn takes(self, table: &str, held: &[Value], module: &Value) -> bool {
+        self == DoingList::Scripts || registry().takes_module(table, held, module)
+    }
+
+    /// The kinds of module the list of a thing of `table` holds.
+    pub fn variants<'s>(self, shapes: &'s SchemaShapes, table: &str) -> Vec<SchemaVariant<'s>> {
+        if self == DoingList::Modules {
+            return shapes.module_variants(table);
+        }
+        match schema::kind(&shapes.script_module, &shapes.script_module) {
+            SchemaKind::Union(variants) => variants,
+            _ => Vec::new(),
+        }
+    }
+
+    /// How many of `module` the list of a thing of `table` may hold: none it knows no rule for.
+    pub fn rule(self, table: &str, module: &Value) -> Option<ModuleRule> {
+        match self {
+            DoingList::Modules => registry().module_rule(table, module),
+            DoingList::Scripts => {
+                let tag = TypeTag::of_json(module)?;
+                (tag == ScriptModule::TAG).then_some(ModuleRule::AnyNumber)
+            }
+        }
+    }
+}
 
 pub(super) enum ModuleOp {
     Copy(usize),
@@ -26,8 +133,8 @@ pub(super) enum ModuleOp {
 pub(super) fn show(
     ui: &mut Ui,
     cx: &mut FormCx,
-    (table, key): (&str, &str),
-    modules: &mut Result<Vec<Value>, String>,
+    (does, table, key): (DoingList, &str, &str),
+    (raw, modules): (&Value, &mut Result<Vec<Value>, String>),
     ops: &mut Vec<ModuleOp>,
     selected: Option<usize>,
 ) -> FormChange {
@@ -39,10 +146,10 @@ pub(super) fn show(
             return FormChange::default();
         }
     };
-    let variants = cx.shapes.module_variants(table);
+    let variants = does.variants(cx.shapes, table);
     let mut changed = FormChange::default();
-    let pointer = modules_pointer();
-    let stands = forms::standing_of(cx, MODULES, &Value::from(modules.clone()), &pointer);
+    let pointer = does.pointer();
+    let stands = forms::standing_of(cx, does.key(), raw, &pointer);
     let top = ui.cursor().min;
     let head = sheet::section_with(ui, HEADING, |ui| {
         if controls::button(ui, "Paste")
@@ -74,7 +181,7 @@ pub(super) fn show(
     let mut drawn = Vec::new();
     for (index, module) in modules.iter_mut().enumerate() {
         let path = format!("{pointer}/{index}");
-        let single = registry().module_rule(table, module) == Some(ModuleRule::AtMostOne);
+        let single = does.rule(table, module) == Some(ModuleRule::AtMostOne);
         let tag = TypeTag::of_json(module).unwrap_or_default();
         let is_script = tag == ScriptModule::TAG;
         let is_objective = table == QuestDef::TABLE && ObjectiveKind::of(&tag).is_some();
@@ -194,11 +301,11 @@ enum ModuleEdit {
 }
 
 /// The kinds of module a thing of `table` that has `held` can take.
-pub(super) fn kinds(cx: &FormCx, table: &str, held: &[Value]) -> Vec<AddedKind> {
-    let variants = cx.shapes.module_variants(table);
+pub(super) fn kinds(cx: &FormCx, does: DoingList, table: &str, held: &[Value]) -> Vec<AddedKind> {
+    let variants = does.variants(cx.shapes, table);
     let kinds = variants.iter().map(|variant| {
         let template = schema::variant_template(cx.root, variant, cx.nearby());
-        let there = !registry().takes_module(table, held, &template);
+        let there = !does.takes(table, held, &template);
         AddedKind {
             title: schema::title(&variant.tag),
             about: schema::description(variant.schema)
@@ -212,19 +319,25 @@ pub(super) fn kinds(cx: &FormCx, table: &str, held: &[Value]) -> Vec<AddedKind> 
 
 /// Adds to `held` the kind of module at `index` among [`kinds`]. A script module names the nearest
 /// script run by things of `table`, and where there is none, one is made for it.
-pub(super) fn add(cx: &mut FormCx, table: &str, held: &mut Vec<Value>, index: usize) -> FormChange {
-    let Some(module) = fresh(cx, table, index) else {
+pub(super) fn add(
+    cx: &mut FormCx,
+    does: DoingList,
+    table: &str,
+    held: &mut Vec<Value>,
+    index: usize,
+) -> FormChange {
+    let Some(module) = fresh(cx, does, table, index) else {
         cx.actions.push(FormAction::NewScriptModule);
         return FormChange::default();
     };
     held.push(module);
-    FormChange::at(&modules_pointer())
+    FormChange::at(&does.pointer())
 }
 
 /// The kind of module at `index` among [`kinds`] as it is added: none for a script no thing of
 /// `table` could run yet.
-pub(super) fn fresh(cx: &FormCx, table: &str, index: usize) -> Option<Value> {
-    let variants = cx.shapes.module_variants(table);
+pub(super) fn fresh(cx: &FormCx, does: DoingList, table: &str, index: usize) -> Option<Value> {
+    let variants = does.variants(cx.shapes, table);
     let variant = variants.get(index)?;
     let (true, Some(kind)) = (variant.tag == ScriptModule::TAG, RunnerKind::named(table)) else {
         return Some(schema::variant_template(cx.root, variant, cx.nearby()));
@@ -244,7 +357,7 @@ pub(super) fn card_body(
     ui: &mut Ui,
     cx: &mut FormCx,
     table: &str,
-    variants: &[schema::SchemaVariant],
+    variants: &[SchemaVariant],
     module: &mut Value,
     path: &str,
 ) -> FormChange {

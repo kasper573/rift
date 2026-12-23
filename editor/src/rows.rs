@@ -23,6 +23,7 @@ use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_
 use crate::names;
 use crate::project::files::{FolderIndex, folder_entry};
 use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles};
+use crate::row_form::DoingList;
 use crate::schema;
 use crate::tabs::{file_title, shown_path};
 use crate::views::script::nodes as script_nodes;
@@ -231,22 +232,22 @@ pub fn new_script_module(editor: &mut Editor, table: &str, key: &str) -> Result<
     let row = project
         .laid_json(key)
         .ok_or_else(|| format!("{} doesn't read", shown_path(key)))?;
-    let listed = project.reader().modules_in(table, &row)?;
+    let reader = project.reader();
+    let does = DoingList::of(project.shapes, table)
+        .ok_or_else(|| format!("a {table} lists no scripts"))?;
+    let mut listed = does.held(&reader, table, &row)?;
     let answered = answered_by(project, &listed);
     let mut edit = ContentEdit::new(String::new());
     let answering = answering_first(project, key, runs_on, &answered)?;
     let (path, reader, script) =
         new_script(&mut edit, project, key, name_of(key), runs_on, answering)?;
     edit.label = format!("New {} run by {}", shown_path(&path), shown_path(key));
-    let module = reader
-        .to_json(&ListedScriptModule::Script(ScriptModule {
-            script,
-            values: BTreeMap::new(),
-        }))
-        .map_err(|error| error.to_string())?;
-    let mut modules = reader.modules_in(table, &row)?;
-    modules.push(module);
-    let row = reader.with_modules_in(table, &row, &modules)?;
+    let module = ListedScriptModule::Script(ScriptModule {
+        script,
+        values: BTreeMap::new(),
+    });
+    listed.push(reader.to_json(&module)?);
+    let row = does.with(&reader, table, &row, &listed)?;
     edit.write_laid(project, key, &row);
     editor.try_apply(edit)?;
     Ok(path)

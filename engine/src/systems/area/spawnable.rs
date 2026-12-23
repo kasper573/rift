@@ -17,7 +17,9 @@ use crate::core::math::Pos;
 use crate::core::script::{
     Arrow, Compiler, EffectDef, EffectStep, NEXT, REFUSED, ScriptFault, ValueType,
 };
-use crate::core::script::{EffectCall, Expr, OwnerRow, RunnerKind, ScriptModule, ScriptedRow};
+use crate::core::script::{
+    EffectCall, Expr, OwnerRow, RunnerKind, ScriptModule, ScriptedRow, module_scripts,
+};
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{Degrees, Meters, Seconds};
@@ -200,10 +202,10 @@ impl ModuleSet for SpawnableDef {
 impl ScriptedRow for SpawnableDef {
     const OWNER: RunnerKind = SPAWNABLE_RUNNER;
 
-    fn script(module: &SpawnableModule) -> Option<&ScriptModule> {
-        match module {
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        module_scripts(&self.modules, |module| match module {
             SpawnableModule::Script(script) => Some(script),
-        }
+        })
     }
 }
 

@@ -124,7 +124,7 @@ impl InlineItem {
 impl SpanDef for InlineItem {
     fn pieces(&self, content: &Content) -> Vec<TextPiece> {
         let def = self.item.get(content);
-        let color = Color32::from(def.rarity.get(content).gradient.from);
+        let color = Color32::from(def.rarity.get(content).colours.from);
         let shown = self.parts().into_iter().map(|part| match part {
             Part::Amount(amount) if self.shows != ItemShows::Icon => {
                 TextPiece::text(format!("{} ", messages::of(content).item.amount(amount)))
@@ -238,7 +238,7 @@ pub fn draw(
                         }
                     },
                     Part::Name => {
-                        let rarity = Color32::from(def.rarity.get(content).gradient.from);
+                        let rarity = Color32::from(def.rarity.get(content).colours.from);
                         let name = look.role.rich(def.name.as_str());
                         let name = name.color(look.ground.legible(rarity));
                         ui.add(

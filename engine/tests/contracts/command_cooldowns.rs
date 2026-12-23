@@ -154,9 +154,9 @@ fn game() -> Game {
             json!({
                 "name": "Homeward",
                 "icon": "icons/skill.png",
-                "target": { "type": "caster" },
-                "levels": [{ "cost": 0, "stats": {} }],
-                "modules": [{ "type": "script", "script": path("script", "homeward_used") }],
+                "target": "self",
+                "points": [0],
+                "scripts": [{ "script": path("script", "homeward_used") }],
             }),
         )
         .script(

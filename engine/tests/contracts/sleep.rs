@@ -27,10 +27,9 @@ fn what_no_player_is_near_stands_still_until_one_comes() {
             json!({
                 "name": "Plumage",
                 "icon": "icons/status.png",
-                "kind": "passive",
-                "target": { "type": "caster" },
-                "levels": [{ "cost": 0 }],
-                "modules": [{ "type": "script", "script": "plumage_held.script.json" }],
+                "target": "self",
+                "points": [0],
+                "scripts": [{ "script": "plumage_held.script.json" }],
             }),
         )
         .script(

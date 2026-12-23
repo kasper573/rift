@@ -65,7 +65,7 @@ impl Picks {
     /// lays; the game's first strew, floor, way and building style; and the widest other area of
     /// the game.
     fn of(content: &Content) -> Picks {
-        let start = content.built::<GameSettings>().initial_spawn.area;
+        let start = content.built::<GameSettings>().start.area;
         let def = start.get(content);
         fn first<Row: ContentFile>(content: &Content) -> Option<String> {
             content

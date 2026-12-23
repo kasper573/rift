@@ -5,11 +5,10 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::babble::{BabbleBankDef, BabbleDef};
 use engine::core::card::CardStyleDef;
 use engine::core::content::{AssetKind, ImageRef};
-use engine::core::content::{ContentFile, SETTINGS_FILE, table_of};
+use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, table_of};
 use engine::core::script::ScriptDef;
 use engine::core::vfx::VfxDef;
 use engine::core::vfx::shader::VfxShaderDef;
-use engine::systems::account::RoleDef;
 use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
@@ -31,20 +30,20 @@ use engine::systems::emote::EmoteDef;
 use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::input::map::InputDef;
 use engine::systems::interface::{CursorDef, InterfaceIconDef};
+use engine::systems::item::ItemDef;
 use engine::systems::item::rarity::ItemRarityDef;
-use engine::systems::item::{ItemDef, ToolTypeDef};
+use engine::systems::item::sounds::ItemSoundsDef;
 use engine::systems::liquid::LiquidDef;
 use engine::systems::memory::MemoryDef;
 use engine::systems::messages::Messages;
 use engine::systems::mount::MountDef;
 use engine::systems::notification::NotificationDef;
 use engine::systems::npc::NpcDef;
-use engine::systems::player::CharacterDef;
-use engine::systems::player::names::WordListDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::population::PopulationDef;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
+use engine::systems::resource::work::WorkDef;
 use engine::systems::screen::characters::glyph::GlyphDef;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::{SkillDef, SkillTypeDef};
@@ -194,22 +193,20 @@ impl KindFamily {
             | ResourceDef::TABLE
             | SpawnableDef::TABLE => KindFamily::World,
             NpcDef::TABLE
-            | CharacterDef::TABLE
             | TestCharacterDef::TABLE
-            | WordListDef::TABLE
             | ClassDef::TABLE
             | ModelDef::TABLE
             | ModelPresetDef::TABLE
             | ModelPartDef::TABLE
             | MaterialDef::TABLE
             | SkeletonDef::TABLE
-            | EmoteDef::TABLE
-            | RoleDef::TABLE => KindFamily::Characters,
+            | EmoteDef::TABLE => KindFamily::Characters,
             ItemDef::TABLE
             | ShopDef::TABLE
             | RecipeBookDef::TABLE
             | StanceDef::TABLE
-            | ToolTypeDef::TABLE
+            | WorkDef::TABLE
+            | ItemSoundsDef::TABLE
             | EquipmentCategoryDef::TABLE
             | ItemRarityDef::TABLE => KindFamily::Items,
             SkillDef::TABLE
@@ -272,10 +269,8 @@ pub fn of_table(table: &str) -> KindIcon {
         SurfaceDef::TABLE => KindIcon::plain(phosphor::FOOTPRINTS),
         LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
-        CharacterDef::TABLE => KindIcon::plain(phosphor::USER).unpictured(),
         TestCharacterDef::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),
         ClassDef::TABLE => KindIcon::plain(phosphor::SHIELD_STAR),
-        WordListDef::TABLE => KindIcon::plain(phosphor::PROHIBIT).unpictured(),
         GlyphDef::TABLE => KindIcon::plain(phosphor::CIRCLE_DASHED).unpictured(),
         ModelDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
         ModelPresetDef::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
@@ -285,7 +280,8 @@ pub fn of_table(table: &str) -> KindIcon {
         StanceDef::TABLE => KindIcon::plain(phosphor::HAND_FIST),
         EmoteDef::TABLE => KindIcon::plain(phosphor::HAND_WAVING),
         ItemDef::TABLE => KindIcon::plain(phosphor::BACKPACK),
-        ToolTypeDef::TABLE => KindIcon::plain(phosphor::TOOLBOX),
+        WorkDef::TABLE => KindIcon::plain(phosphor::TOOLBOX),
+        ItemSoundsDef::TABLE => KindIcon::plain(phosphor::SPEAKER_LOW),
         EquipmentCategoryDef::TABLE => KindIcon::plain(phosphor::SWORD),
         ItemRarityDef::TABLE => KindIcon::plain(phosphor::SPARKLE).unpictured(),
         CardStyleDef::TABLE => KindIcon::plain(phosphor::CARDS).unpictured(),
@@ -310,7 +306,6 @@ pub fn of_table(table: &str) -> KindIcon {
         ChatChannelDef::TABLE => KindIcon::plain(phosphor::CHAT_CIRCLE),
         Messages::TABLE => KindIcon::plain(phosphor::TRANSLATE),
         TerminalCommandDef::TABLE => KindIcon::plain(phosphor::TERMINAL_WINDOW),
-        RoleDef::TABLE => KindIcon::plain(phosphor::CROWN),
         SfxDef::TABLE => KindIcon::plain(phosphor::SPEAKER_HIGH),
         BabbleDef::TABLE => KindIcon::plain(phosphor::WAVEFORM),
         BabbleBankDef::TABLE => KindIcon::plain(phosphor::CHATS),
@@ -328,6 +323,9 @@ pub fn of_table(table: &str) -> KindIcon {
 pub(crate) fn of_file(index: &FolderIndex, path: &str) -> KindIcon {
     if path == SETTINGS_FILE {
         return KindIcon::from(Mark::Settings);
+    }
+    if path == RULES_FILE {
+        return TABLE;
     }
     if index.folders.contains(path) {
         return KindIcon::from(Mark::Folder);

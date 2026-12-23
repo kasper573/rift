@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use engine::core::content::{ContentFile, FolderReader, table_of};
+use engine::core::content::{ContentFile, FolderReader, RULES_FILE, table_of};
 use engine::core::script::ScriptDef;
 use engine::core::work::{WorkKind, WorkStep};
 use rayon::prelude::*;
@@ -14,8 +14,10 @@ use ui::words;
 use super::entries::{FileEntries, Held, searched_files};
 use super::matching::{Found, find, folded};
 use crate::app::Editor;
+use crate::landing::PagePlace;
 use crate::names::title_of_file;
 use crate::project::{self, Project, ProjectFiles};
+use crate::rules;
 use crate::schema::SchemaShapes;
 
 static READING: WorkKind = WorkKind::new("Reading what a search finds", WorkStep::Loading);
@@ -26,7 +28,7 @@ const SCRIPTS_THROUGH: usize = 8;
 /// What a search finds in the files of a game, as they stood at one moment.
 pub(super) struct GameIndex {
     files: ProjectFiles,
-    /// By the file each was read from.
+    /// By the file each was read from, or the row of the rules.
     entries: BTreeMap<String, Arc<FileEntries>>,
     names: HashMap<String, ShownName>,
     /// The one thing that names each script only one names.
@@ -72,7 +74,7 @@ impl GameIndex {
     ) -> GameIndex {
         let since = Instant::now();
         let index = files.index();
-        let entries: BTreeMap<String, Arc<FileEntries>> = searched_files(files, &index)
+        let mut entries: BTreeMap<String, Arc<FileEntries>> = searched_files(files, &index)
             .into_par_iter()
             .map(|searched| {
                 let before = last.and_then(|last| last.entries.get(&searched.file));
@@ -83,6 +85,7 @@ impl GameIndex {
                 (searched.file, entries)
             })
             .collect();
+        entries.extend(rules_of(files, reader, shapes, last));
         let bases = bases_of(files, reader);
         let names = names_of(files, &bases, &entries);
         let owners = owners_of(&entries);
@@ -100,12 +103,17 @@ impl GameIndex {
         let count = |of: fn(&FileEntries) -> usize| {
             words::thousands(self.entries.values().map(|entries| of(entries)).sum())
         };
+        let files: HashSet<&str> = self
+            .entries
+            .values()
+            .map(|held| held.file.as_str())
+            .collect();
         format!(
             "Read what a search finds in {} ms: {} texts and {} rows and steps in {} files",
             self.took.as_millis(),
             count(|entries| entries.texts.len()),
             count(|entries| entries.rows.iter().map(|row| row.alike).sum()),
-            words::thousands(self.entries.len()),
+            words::thousands(files.len()),
         )
     }
 
@@ -116,9 +124,9 @@ impl GameIndex {
         files: &'a ProjectFiles,
     ) -> impl Iterator<Item = (&'a str, &'a FileEntries)> {
         self.entries
-            .iter()
-            .filter(|(_, entries)| entries.stand(files))
-            .map(|(file, entries)| (file.as_str(), &**entries))
+            .values()
+            .filter(|entries| entries.stand(files))
+            .map(|entries| (entries.file.as_str(), &**entries))
     }
 
     /// The things whose files changed since they were read, and those based on them, whose names may
@@ -137,6 +145,21 @@ impl GameIndex {
             .map(|(thing, _)| thing.as_str());
         let of_changed: Vec<&str> = of_changed.collect();
         changed.into_iter().chain(of_changed).collect()
+    }
+
+    /// The rows of the rules, each by its path.
+    pub fn listed(&self) -> impl Iterator<Item = &str> {
+        let paths = self.entries.keys().map(String::as_str);
+        paths.filter(|path| rules::row_of(path).is_some())
+    }
+
+    /// Where the rules list the row that goes by `path`.
+    pub fn place_in_rules(&self, path: &str) -> Option<PagePlace> {
+        let entries = self.entries.get(path)?;
+        Some(PagePlace {
+            file: entries.file.clone(),
+            pointer: entries.at.clone(),
+        })
     }
 
     /// What everything in the game is called, content and media by its path.
@@ -164,6 +187,26 @@ impl GameIndex {
     pub fn is_of(&self, files: &ProjectFiles) -> bool {
         self.files.revision() == files.revision()
     }
+}
+
+fn rules_of(
+    files: &ProjectFiles,
+    reader: &FolderReader,
+    shapes: &SchemaShapes,
+    last: Option<&GameIndex>,
+) -> Vec<(String, Arc<FileEntries>)> {
+    let before = last.into_iter().flat_map(|last| last.entries.values());
+    let before: Vec<&Arc<FileEntries>> = before.filter(|held| held.file == RULES_FILE).collect();
+    let rows = match before.first() {
+        Some(row) if row.stand(files) => before.into_iter().cloned().collect(),
+        _ => {
+            let read = FileEntries::read_rules(reader, files, shapes);
+            read.into_iter().map(Arc::new).collect::<Vec<_>>()
+        }
+    };
+    rows.into_iter()
+        .map(|row| (row.thing.clone(), row))
+        .collect()
 }
 
 fn bases_of(files: &ProjectFiles, reader: &FolderReader) -> HashMap<String, String> {
@@ -196,6 +239,7 @@ fn names_of(
     content
         .chain(&index.media)
         .chain(&index.notes)
+        .chain(entries.keys().filter(|path| rules::row_of(path).is_some()))
         .map(|path| (path.clone(), ShownName::of(path, name_of(path))))
         .collect()
 }

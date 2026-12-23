@@ -610,7 +610,7 @@ fn heard<M: Message + Clone>(
 /// A game of two areas with friends and letters, whose inboxes hold two letters from players
 /// and whose players send two a minute, with things to carry: one of them bound.
 fn game() -> Game {
-    let stacked = |max: u32| json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": max }] });
+    let stacked = |max: u32| json!({ "category": "material", "stack": max });
     Game::new()
         .area("village", &Map::open(9, 9), json!([]))
         .area("forest", &Map::open(9, 9), json!([]))
@@ -619,10 +619,10 @@ fn game() -> Game {
         .interface_icon("mail")
         .item("lure", stacked(50))
         .item("plank", stacked(50))
-        .item("rod", json!({ "kind": { "type": "resource" } }))
+        .item("rod", json!({ "category": "material" }))
         .item(
             "map",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "bound" }] }),
+            json!({ "category": "material", "bound": "yes" }),
         )
         .edit("item", "lure", |lure| lure["name"] = json!("Feather Lure"))
         .edit("item", "map", |map| map["name"] = json!("Tattered Map"))

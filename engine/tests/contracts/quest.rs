@@ -12,7 +12,7 @@ use engine::systems::quest::{self, QuestDef, QuestLog, QuestRequest, QuestResult
 use engine::systems::shop::{self, ShopRequest};
 use engine::systems::{combat, equipment, movement, npc, reward, stat, window};
 use serde_json::{Value, json};
-use testkit::{BODY, GEAR, Game, Map, Sim, dialogue, path, said};
+use testkit::{BODY, Game, Map, Sim, dialogue, path, said};
 
 #[test]
 fn accepting_a_quest_logs_it_tracks_it_and_hands_over_its_items_which_abandoning_takes_back() {
@@ -406,8 +406,7 @@ fn deciding_fails_the_other_quest_and_is_remembered() {
 /// A harbour of quest givers, each standing for one way quests are offered, followed and handed
 /// in, with what they ask for at hand.
 fn harbour() -> Sim {
-    let quest_item =
-        |kind: &str| json!({ "kind": { "type": kind }, "modules": [{ "type": "quest_item" }] });
+    let quest_item = || json!({ "category": "material", "bound": "quest_item" });
     let content = Game::new()
         .area(
             "harbour",
@@ -444,29 +443,26 @@ fn harbour() -> Sim {
         .hero("harbour", 7.0, 7.0)
         .slots(BODY, &["head"])
         .edit("class", "hero", |hero| {
-            hero["levels"] = json!([
-                { "xp": 0, "skill_points": 1 },
-                { "xp": 100 },
-                { "xp": 200 },
-            ])
+            hero["xp"] = json!([0, 100, 200]);
+            hero["skill_points"] = json!([1, 0, 0])
         })
         .resource("gold", 100_000)
         .resource("bone", 50)
         .resource("token", 1000)
         .resource("tusk", 50)
         .resource("steak", 50)
-        .item("pebble", json!({ "kind": { "type": "resource" } }))
+        .item("pebble", json!({ "category": "material" }))
         .stance("shield", 1, "off")
         .stance("sword", 1, "main")
-        .equipment("shield", json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": "shield.stance.json" } }))
-        .equipment("helm", json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" } }))
-        .equipment("cutlass", json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": "sword.stance.json" } }))
-        .item("letter", quest_item("resource"))
-        .equipment("cap", json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" }, "modules": [{ "type": "quest_item" }] }))
-        .item("key", quest_item("resource"))
+        .equipment("shield", json!({ "stance": "shield.stance.json" }))
+        .worn("helm", json!({ "category": "head" }))
+        .equipment("cutlass", json!({ "stance": "sword.stance.json" }))
+        .item("letter", quest_item())
+        .worn("cap", json!({ "category": "head", "bound": "quest_item" }))
+        .item("key", quest_item())
         .item("map", {
-            let mut map = quest_item("usable");
-            map["modules"].as_array_mut().expect("modules").push(json!({ "type": "script", "script": "map_read.script.json" }));
+            let mut map = quest_item();
+            map["scripts"] = json!([{ "script": "map_read.script.json" }]);
             map
         })
         .script(
@@ -557,9 +553,9 @@ fn harbour() -> Sim {
             "shop",
             "wares",
             json!({
-                "title": "Wares",
                 "mark": "merchant.attention.json",
-                "modules": [{ "type": "buys", "what": { "type": "category", "category": "material" }, "pays": [{ "item": "gold.item.json" }] }],
+                "name": "Wares",
+                "buys": [{ "sort": "material", "pays": [{ "item": "gold.item.json" }] }],
             }),
         )
         .mark("merchant")
@@ -577,7 +573,7 @@ fn harbour() -> Sim {
                     { "type": "deliver", "item": "letter.item.json" },
                     { "type": "hand_in", "items": [{ "item": "letter.item.json" }] },
                     { "type": "hand_over", "text": ["The giver asked me to bring you this."] },
-                    { "type": "reward", "items": [{ "item": "gold.item.json", "amount": 10 }] },
+                    { "type": "reward", "items": [{ "item": "gold.item.json", "count": 10 }] },
                 ]),
             ),
         )
@@ -590,7 +586,7 @@ fn harbour() -> Sim {
                     { "type": "hold", "item": "key.item.json" },
                     { "type": "hand_in", "items": [{ "item": "key.item.json" }] },
                     { "type": "hand_over", "text": ["Here's your key."] },
-                    { "type": "reward", "items": [{ "item": "gold.item.json", "amount": 25 }] },
+                    { "type": "reward", "items": [{ "item": "gold.item.json", "count": 25 }] },
                     { "type": "drop", "from": "bat.npc.json", "item": "key.item.json", "chance": 10.0, "grows": 15.0 },
                 ]),
             ),
@@ -599,10 +595,10 @@ fn harbour() -> Sim {
             quest(
                 "Tusks",
                 json!([
-                    { "type": "shown", "condition": not(json!({ "type": "memory", "memory": "sided.memory.json" })) },
+                    { "type": "shown", "condition": not(json!({ "type": "memory", "memory": "sided" })) },
                     { "type": "hold", "item": "tusk.item.json", "count": 5 },
                     { "type": "hand_in", "items": [{ "item": "tusk.item.json", "count": 5 }] },
-                    { "type": "reward", "items": [{ "item": "gold.item.json", "amount": 35 }] },
+                    { "type": "reward", "items": [{ "item": "gold.item.json", "count": 35 }] },
                     { "type": "pick_one", "items": [{ "item": "shield.item.json" }, { "item": "helm.item.json" }] },
                 ]),
             ),
@@ -614,7 +610,7 @@ fn harbour() -> Sim {
                     { "type": "hold", "item": "bone.item.json", "count": 10 },
                     { "type": "hand_in", "items": [{ "item": "bone.item.json", "count": 10 }] },
                     { "type": "hand_over", "text": ["Here are today's bones."] },
-                    { "type": "reward", "items": [{ "item": "token.item.json", "amount": 6 }] },
+                    { "type": "reward", "items": [{ "item": "token.item.json", "count": 6 }] },
                     { "type": "daily" },
                 ]),
             ),
@@ -627,7 +623,7 @@ fn harbour() -> Sim {
                     { "type": "hold", "item": "steak.item.json", "count": 3 },
                     { "type": "hand_in", "items": [{ "item": "steak.item.json", "count": 3 }, { "item": "cap.item.json" }] },
                     { "type": "hand_over", "text": ["Here are the steaks."] },
-                    { "type": "reward", "items": [{ "item": "gold.item.json", "amount": 15 }] },
+                    { "type": "reward", "items": [{ "item": "gold.item.json", "count": 15 }] },
                     { "type": "time_limit", "seconds": 600.0 },
                 ]),
             ),
@@ -770,8 +766,8 @@ fn offered(quest: &str, accept: &str) -> Value {
 fn shaman() -> Value {
     json!({
             "interacted": { "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": "befriended" },
-            "befriended": { "type": "if", "test": { "type": "memory", "memory": "sided.memory.json" }, "yes": "friend", "no": "spurned_before" },
-            "spurned_before": { "type": "if", "test": { "type": "memory", "memory": "spurned.memory.json" }, "yes": "silent", "no": "hello" },
+            "befriended": { "type": "if", "test": { "type": "memory", "memory": "sided" }, "yes": "friend", "no": "spurned_before" },
+            "spurned_before": { "type": "if", "test": { "type": "memory", "memory": "spurned" }, "yes": "silent", "no": "hello" },
             "silent": dialogue("She turns away.", json!([{ "label": ["Leave."] }])),
             "hello": dialogue("Speak, outlander.", json!([
                 {
@@ -796,11 +792,11 @@ fn shaman() -> Value {
             "side_with_clan": { "type": "decide", "quest": "plea.quest.json", "path": "Give the tusks", "next": "plea_given" },
             "plea_given": { "type": "turn_in", "quest": "plea.quest.json", "done": "fail_tusks" },
             "fail_tusks": { "type": "fail_quest", "quest": "tusks.quest.json", "next": "remember_sided" },
-            "remember_sided": { "type": "remember", "memory": "sided.memory.json", "next": "grateful" },
+            "remember_sided": { "type": "remember", "memory": "sided", "next": "grateful" },
             "grateful": dialogue("Then the clan owes you.", json!([{ "label": ["Rest easy."] }])),
             "keep_tusks": { "type": "decide", "quest": "plea.quest.json", "path": "Keep them", "next": "plea_kept" },
             "plea_kept": { "type": "turn_in", "quest": "plea.quest.json", "done": "remember_spurned" },
-            "remember_spurned": { "type": "remember", "memory": "spurned.memory.json", "next": "silent" },
+            "remember_spurned": { "type": "remember", "memory": "spurned", "next": "silent" },
             "friend": dialogue("Friend of the clan.", json!([{ "label": ["Farewell."] }])),
     })
 }

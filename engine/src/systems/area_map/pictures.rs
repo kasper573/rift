@@ -29,7 +29,7 @@ use crate::core::render::transition::ActiveTransition;
 use crate::core::timeline;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::work::{THREADS_BEHIND, Work, WorkKind, WorkStep};
-use crate::systems::area::{self, Area, AreaDef, AreaId};
+use crate::systems::area::{self, Area, AreaId};
 
 /// The surveys the maps of an area are drawn from made.
 pub static SURVEYING: WorkKind = WorkKind::new("Surveying the map", WorkStep::Drawing);
@@ -554,14 +554,9 @@ pub(super) fn detail(world: &World, area: AreaId) -> MapDetail {
     detail_of(world.resource::<Content>(), area)
 }
 
-/// The detail the maps of `area` of `content` draw their pictures in: the area's own, or else the
-/// game's.
+/// The detail the maps of `area` of `content` draw their pictures in.
 pub(super) fn detail_of(content: &Content, area: AreaId) -> MapDetail {
-    content
-        .table::<AreaDef>()
-        .get(area)
-        .and_then(|def| def.map_detail)
-        .unwrap_or_else(|| content.built::<crate::systems::GameSettings>().map_detail)
+    area.get(content).map_detail
 }
 
 /// The highest level a square of `area` is drawn at: the first whose one square covers the

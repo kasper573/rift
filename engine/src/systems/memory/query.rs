@@ -25,7 +25,7 @@ impl QueryDef for Memory {
     }
 
     fn value_type(&self, cx: &Compiler) -> ValueType {
-        self.memory.get(cx.content).ty
+        self.memory.get(cx.content).holds.value_type()
     }
 
     fn reads_subject(&self) -> bool {
@@ -41,7 +41,7 @@ impl QueryDef for Memory {
         Ok({
             let memory = *memory;
             let of = cx.actor(of.as_deref())?;
-            let ty = memory.get(cx.content).ty;
+            let ty = memory.get(cx.content).holds.value_type();
             Box::new(move |world, cx| {
                 character(world, cx, &of)
                     .map_or_else(|| ty.zero(), |who| memory::get(world, who, memory))

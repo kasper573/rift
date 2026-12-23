@@ -132,10 +132,15 @@ pub fn awake_reach(content: &Content) -> Meters {
 /// sees to act as it would.
 fn acting_reach(content: &Content) -> Meters {
     let mut reach = content.built::<GameSettings>().sight;
-    for (_, skill) in content.table::<SkillDef>().iter() {
-        let lands = skill.target.range().flatten().map_or(0.0, |range| range.0)
-            + skill.target.shape().map_or(0.0, |shape| shape.reach().0);
-        reach = Meters(reach.0.max(lands));
+    for (id, skill) in content.table::<SkillDef>().iter() {
+        let ranges = id.targeting(content).in_range();
+        for rank in skill.each_rank() {
+            let range = skill.range_at(rank).filter(|_| ranges);
+            let lands = range.map_or(0.0, |range| range.0)
+                + id.shape_at(content, rank)
+                    .map_or(0.0, |shape| shape.reach().0);
+            reach = Meters(reach.0.max(lands));
+        }
     }
     let scripts = content.built::<Scripts>();
     let listening = scripts

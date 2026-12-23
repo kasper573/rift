@@ -398,9 +398,9 @@ fn a_skill_asking_for_a_move_no_skeleton_declares_is_refused() {
             json!({
                 "name": "Volley",
                 "icon": "icons/volley.png",
-                "target": { "type": "single", "affects": "enemy" },
-                "levels": [{ "cost": 1 }],
-                "modules": [{ "type": "script", "script": testkit::path("script", "volley") }],
+                "target": "enemy",
+                "points": [1],
+                "scripts": [{ "script": testkit::path("script", "volley") }],
             }),
         )
         .asset("icons/volley.png", testkit::png(1, 1))

@@ -15,7 +15,7 @@ use engine::systems::actor::{ActorModel, Appearance, Hitbox, ModelDef};
 use engine::systems::item::{Grip, ItemDef, PropAxis, PropHold};
 use serde_json::{Value, json};
 use strum::VariantArray;
-use testkit::{BODY, Declared, GEAR, Game, part_file, path, png, rig, rig_clips, skin_glb};
+use testkit::{BODY, Declared, Game, part_file, path, png, rig, rig_clips, skin_glb};
 
 use crate::support::game;
 
@@ -417,7 +417,7 @@ fn a_body_is_painted_in_its_skeletons_colours_under_its_models_its_own_and_what_
         let content = painted(dressed(built(game())))
             .edit("model", "man", |man| man["colours"] = case.model.clone())
             .edit("item", "mail", |mail| {
-                mail["kind"]["looks"][0]["colours"] = case.worn.clone()
+                mail["looks"][0]["colours"] = case.worn.clone()
             })
             .load();
         let man = content.declared::<ModelDef>("man").expect("declared");
@@ -681,7 +681,7 @@ fn a_model_is_held_to_its_skeletons_parts_and_builds() {
             case: "an item's look in a colour of a tint its skeleton lacks",
             change: |game| {
                 game.edit("item", "mail", |mail| {
-                    mail["kind"]["looks"][0]["colours"] = json!({ "fur": [1, 2, 3] })
+                    mail["looks"][0]["colours"] = json!({ "fur": [1, 2, 3] })
                 })
             },
             file: path("item", "mail"),
@@ -829,10 +829,7 @@ fn dressed(game: Game) -> Game {
     let game = worn(game, "mail", "chest", json!([path("model_part", "mail")]));
     let game = worn(game, "helm", "head", json!([path("model_part", "helm")]));
     let game = worn(game, "cloak", "back", json!([path("model_part", "cloak")]));
-    game.equipment(
-        "ring",
-        json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "chest" } }),
-    )
+    game.worn("ring", json!({ "category": "chest" }))
 }
 
 /// Over [`dressed`], tints on the skeleton listed metal, skin, hair, and a material painting them
@@ -866,14 +863,12 @@ fn painted(game: Game) -> Game {
 
 /// An item worn in `slot`, laying `parts` over a body of [`built`]'s skeleton.
 fn worn(game: Game, name: &str, slot: &str, parts: Value) -> Game {
-    game.equipment(
+    game.worn(
         name,
-        json!({ "kind": {
-            "type": "equipment", "category": path("equipment_category", GEAR),
-            "wear": "worn",
-            "slot": slot,
+        json!({
+            "category": slot,
             "looks": [{ "skeleton": path("skeleton", "frame"), "parts": parts }],
-        } }),
+        }),
     )
 }
 

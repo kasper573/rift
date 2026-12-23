@@ -23,7 +23,7 @@ use crate::scene_graph;
 use crate::tabs::shown_path;
 use crate::views::navigation::{self, PX_PER_METER};
 
-const INITIAL_SPAWN: &str = field!(GameSettings, initial_spawn);
+const INITIAL_SPAWN: &str = field!(GameSettings, start);
 
 #[derive(Clone, Debug)]
 pub struct ArrivalPin {
@@ -272,7 +272,7 @@ pub(crate) fn set_spawn(editor: &mut Editor, area_key: &str, at: Pos<Meters>) {
         return;
     };
     let mut settings = (*settings).clone();
-    settings.initial_spawn = Place::ground(area, at);
+    settings.start = Place::ground(area, at);
     let mut edit = ContentEdit::new(format!(
         "Set the initial spawn to {area_key} {}, {}",
         at.x, at.y

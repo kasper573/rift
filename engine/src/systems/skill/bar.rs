@@ -560,14 +560,14 @@ fn skill_fill(world: &World, me: Entity, skill: SkillId, rank: Rank) -> SlotFill
         };
     }
     if requirement::first_unmet(world, me, def.requires.iter()).is_some()
-        || !category::equips_any(world, me, &def.equipment_categories)
+        || !category::equips_any(world, me, &def.wielding)
     {
         return SlotFill::Blocked(Glyph::Lock);
     }
     let bag = world.get::<Inventory>(me);
     if stat::current(world, me, Vital::Mana) < def.mana_at(rank)
         || def
-            .cost
+            .uses_up
             .iter()
             .any(|stack| bag.map_or(0, |bag| bag.count(stack.item)) < stack.count)
     {
@@ -1179,9 +1179,10 @@ fn use_skill(world: &mut World, skill: SkillId) -> bool {
         return false;
     }
     let content = world.resource::<Content>().clone();
-    let def = skill.get(&content);
+    let targeting = skill.targeting(&content);
     let rank = super::rank_of(world, me, skill);
-    match def.target {
+    let circles = matches!(skill.shape_at(&content, rank), Some(Shape::Circle { .. }));
+    match targeting {
         Targeting::Caster => {
             world.write_message(UseSkillRequest {
                 skill,
@@ -1193,7 +1194,7 @@ fn use_skill(world: &mut World, skill: SkillId) -> bool {
             let engaged = world
                 .get::<Engaged>(me)
                 .map(|engaged| engaged.0)
-                .filter(|target| casting::fits(world, me, *target, def.target));
+                .filter(|target| casting::fits(world, me, *target, targeting));
             match engaged {
                 Some(target) => {
                     world.write_message(UseSkillRequest {
@@ -1206,10 +1207,7 @@ fn use_skill(world: &mut World, skill: SkillId) -> bool {
             }
         }
         // A circle round where the caster stands is the same whichever way it is aimed.
-        Targeting::MeleeArea {
-            shape: Shape::Circle { .. },
-            ..
-        } => match movement::standing(world, me) {
+        Targeting::MeleeArea { .. } if circles => match movement::standing(world, me) {
             Some(at) => {
                 world.write_message(UseSkillRequest {
                     skill,
@@ -1219,7 +1217,7 @@ fn use_skill(world: &mut World, skill: SkillId) -> bool {
             }
             None => false,
         },
-        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot { .. } => {
+        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot => {
             aim_or_cast(world, skill, rank)
         }
     }
@@ -1264,8 +1262,7 @@ fn use_item(world: &mut World, item: ItemId) -> bool {
         return false;
     };
     let content = world.resource::<Content>().clone();
-    let def = item.get(&content);
-    if matches!(def.kind, ItemKind::Resource) {
+    if item.kind(&content) == ItemKind::Resource {
         return false;
     }
     let bag_slot = world

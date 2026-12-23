@@ -2040,7 +2040,7 @@ fn an_areas_scenery_stands_again_only_when_a_file_it_is_made_from_changes() {
     let cases = [
         (
             "an item no area shows",
-            game().item("cap", json!({ "kind": { "type": "resource" } })),
+            game().item("cap", json!({ "category": "material" })),
             false,
         ),
         (

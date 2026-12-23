@@ -940,14 +940,13 @@ fn a_game_whose_instances_cannot_be_played_is_refused() {
     );
     assert_eq!(
         rules(game(2).edit_settings(|settings| {
-            settings["initial_spawn"]["area"] = json!(path("area", "vault"))
+            settings["start"]["area"] = json!(path("area", "vault"))
         })),
         ["starts in an instance"]
     );
     let scout = json!({
         "name": "Scout",
         "class": path("class", "hero"),
-        "appearance": { "model": path("model", "hero") },
         "start": place("vault"),
     });
     assert_eq!(
@@ -1609,16 +1608,13 @@ fn too_far(host: &Host) -> RosterRowShown {
 /// the village; an archive for two to three; and a trial for one that lasts ten minutes. Things
 /// a player uses lead in and out and do what the scripts of instances do.
 fn game(most: u32) -> Game {
-    let stacked = |max: u32| json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": max }] });
+    let stacked = |max: u32| json!({ "category": "material", "stack": max });
     let place =
         |area: &str, at: Pos<Meters>| json!({ "area": path("area", area), "x": at.x, "y": at.y });
     let used = |game: Game, item: &str, script: &str, nodes: Value| {
         game.item(
             item,
-            json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "script", "script": path("script", script) }],
-            }),
+            json!({ "category": "material", "scripts": [{ "script": path("script", script) }] }),
         )
         .script(script, "item", nodes)
     };
@@ -1626,8 +1622,8 @@ fn game(most: u32) -> Game {
     let spoils = json!({
         "xp": 50,
         "items": [
-            { "item": path("item", "potion"), "amount": 2 },
-            { "item": path("item", "gold"), "amount": 30 },
+            { "item": path("item", "potion"), "count": 2 },
+            { "item": path("item", "gold"), "count": 30 },
             { "item": path("item", "warden_key") },
         ],
     });
@@ -1662,7 +1658,7 @@ fn game(most: u32) -> Game {
         .item("potion", stacked(20))
         .item("gold", stacked(99))
         .item("plank", stacked(50))
-        .item("warden_key", json!({ "kind": { "type": "resource" } }))
+        .item("warden_key", json!({ "category": "material" }))
         .item("pebble", stacked(20))
         .edit_settings(|settings| {
             settings["lingers_for"] = json!(30.0);

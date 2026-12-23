@@ -10,6 +10,7 @@ use std::sync::Arc;
 use engine::core::content::ContentFile;
 use engine::core::content::media::GltfInfos;
 use engine::systems::area::{Picture, Pictured};
+use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::card::{self as item_card, CardLook};
 use engine::systems::item::{self, CARD_SIZE, ICON_SIZE, ItemDef, Wear, widget};
 use engine::systems::messages;
@@ -79,7 +80,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     ui::panel::told_below(ui, editor, "item", |editor, ui| {
         inspect(editor, ui, key, &row);
     });
-    let pages: &[ItemPage] = match row.wear() {
+    let category = category_of(editor, &row);
+    let wear = category
+        .as_deref()
+        .and_then(|category| row.wear_as(category));
+    let kind = kind_word(editor, key);
+    let pages: &[ItemPage] = match wear {
         Some(Wear::Held { .. } | Wear::Tool { .. }) => {
             &[ItemPage::Card, ItemPage::Look, ItemPage::Wield]
         }
@@ -112,7 +118,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                         .last()
                         .copied();
                     ui.add_space(8.0);
-                    ui.label(theme::faint(item_card::kind(&row).word()));
+                    ui.label(theme::faint(kind));
                     picked
                 },
             );
@@ -173,10 +179,7 @@ fn shown(editor: &mut Editor, ui: &mut Ui, key: &str) {
                 closable: false,
                 ..CardLook::PINNED
             };
-            let band = item
-                .get(&content)
-                .category()
-                .named(&messages::of(&content).item);
+            let band = item.category(&content).named(&messages::of(&content).item);
             let face = item::card::face_of(&content, &mut images, item, look, &band);
             face.show(ui, |ui, plate| {
                 item::card::summary(ui, &content, item, plate);
@@ -233,7 +236,8 @@ fn drop_strip(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef, size: 
 fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
     let ctx = ui.ctx().clone();
     if editor.views.item.view_mut(key).page == ItemPage::Wield
-        && row.wear().and_then(Wear::grasp).is_some()
+        && let Some(category) = category_of(editor, row)
+        && row.wear_as(&category).and_then(Wear::grasp).is_some()
     {
         wield::inspect(editor, ui, key);
         ui.add_space(8.0);
@@ -306,21 +310,23 @@ pub fn pictures(editor: &mut Editor, key: &str) -> Vec<PictureCheck> {
         return Vec::new();
     };
     let files = &project.files;
-    [
-        ("icon", row.icon.as_str(), ICON_SIZE),
-        ("card", row.card.as_str(), CARD_SIZE),
-    ]
-    .into_iter()
-    .map(|(field, path, wanted)| PictureCheck {
-        field,
-        path: path.to_owned(),
-        wanted,
-        size: form
-            .thumbnails
-            .dimensions(files, path)
-            .map(|[width, height]| (width, height)),
-    })
-    .collect()
+    let card = row
+        .card
+        .as_ref()
+        .map(|card| ("card", card.as_str(), CARD_SIZE));
+    [Some(("icon", row.icon.as_str(), ICON_SIZE)), card]
+        .into_iter()
+        .flatten()
+        .map(|(field, path, wanted)| PictureCheck {
+            field,
+            path: path.to_owned(),
+            wanted,
+            size: form
+                .thumbnails
+                .dimensions(files, path)
+                .map(|[width, height]| (width, height)),
+        })
+        .collect()
 }
 
 pub fn ensure_view(editor: &mut Editor, key: &str) {
@@ -354,8 +360,23 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
 
 /// The path of the prop the item looks like, when it loads.
 fn look_path(editor: &Editor, row: &ItemDef) -> Option<String> {
-    let reader = editor.reader()?;
-    Some(reader.path_of(row.look)?.to_owned())
+    let category = category_of(editor, row);
+    let look = row.look_as(category.as_deref())?;
+    Some(editor.reader()?.path_of(look)?.to_owned())
+}
+
+/// The category the item is of, as the files stand now.
+fn category_of(editor: &Editor, row: &ItemDef) -> Option<Arc<EquipmentCategoryDef>> {
+    editor.project.as_ref()?.read_id(row.category.equipment()?)
+}
+
+/// What sort of card the item has, once it loads.
+fn kind_word(editor: &Editor, key: &str) -> &'static str {
+    let content = editor.loaded();
+    let item = content
+        .as_ref()
+        .and_then(|content| Some((content, content.by_path::<ItemDef>(key)?)));
+    item.map_or("", |(content, item)| item_card::kind(content, item).word())
 }
 
 fn picture(editor: &mut Editor, key: &str, row: &ItemDef) -> Option<Arc<Picture>> {

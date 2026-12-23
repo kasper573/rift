@@ -7,8 +7,8 @@ use engine::core::content::id::LeafKind;
 use engine::core::content::locate::escape;
 use engine::core::content::serial::TypeTag;
 use engine::core::content::{
-    ContentFile, FolderReader, Reference, SETTINGS_FILE, SchemaMark, fields_file, table_of,
-    with_content,
+    ContentFile, FolderReader, RULES_FILE, Reference, SETTINGS_FILE, SchemaMark, fields_file,
+    row_pointer, table_of, with_content,
 };
 use engine::core::script::{Node, ScriptDef};
 use engine::systems::area::blueprint::BlueprintDef;
@@ -21,6 +21,7 @@ use ui::words;
 use super::matching::folded;
 use crate::project::files::FolderIndex;
 use crate::project::{FileStamp, ProjectFiles};
+use crate::rules;
 use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::spans;
 use crate::views::script::nodes::event_name;
@@ -52,6 +53,9 @@ pub(super) fn searched_files(files: &ProjectFiles, index: &FolderIndex) -> Vec<S
 }
 
 pub(super) struct FileEntries {
+    pub file: String,
+    /// Where in the file the thing is: a row of the rules, or the file as a whole.
+    pub at: String,
     pub thing: String,
     /// The versions of the files these were read from.
     from: Vec<(String, Option<FileStamp>)>,
@@ -86,7 +90,7 @@ pub(super) struct HeldRow {
 
 #[derive(PartialEq)]
 pub(super) enum Held {
-    /// A content file, by its path.
+    /// A content file or a row of the rules, by its path.
     Thing(String),
     /// A picture, a sound or another media file, by its path.
     Media(String),
@@ -107,6 +111,8 @@ impl FileEntries {
         let SearchedFile { file, thing } = searched;
         let scene = *file == scene_file(thing);
         let mut entries = FileEntries {
+            file: file.clone(),
+            at: String::new(),
             thing: thing.clone(),
             from: Vec::new(),
             name: None,
@@ -138,7 +144,7 @@ impl FileEntries {
         let shape = table.map_or(&shapes.settings, |table| shapes.shape_of(table));
         let mut reading = Reading::new(reader, shape, &references);
         if let Value::Object(fields) = &*json {
-            reading.fields(fields);
+            reading.fields("", fields);
         }
         if table == Some(ScriptDef::TABLE)
             && let Ok(script) = reader.read::<ScriptDef>(thing)
@@ -148,14 +154,69 @@ impl FileEntries {
         entries.name = table
             .and_then(|table| registry().shown_name(table, &json))
             .filter(|name| !name.trim().is_empty());
-        if let Some(name) = &entries.name {
-            reading
-                .texts
-                .retain(|held| held.pointer.matches('/').count() > 1 || held.text != *name);
-        }
-        entries.texts = reading.texts;
-        entries.rows = reading.rows;
+        entries.take(reading);
         entries
+    }
+
+    /// Every row of the game's rules, each a thing of its own.
+    pub fn read_rules(
+        reader: &FolderReader,
+        files: &ProjectFiles,
+        shapes: &SchemaShapes,
+    ) -> Vec<FileEntries> {
+        let (Some(text), Some(json)) = (files.text(RULES_FILE), files.json(RULES_FILE)) else {
+            return Vec::new();
+        };
+        let stamp = files.stamp_of(RULES_FILE);
+        let references = registry().references(reader, RULES_FILE, &text);
+        let mut read = Vec::new();
+        for ty in registry().file_types() {
+            let named = reader.scope().files_named(ty.table);
+            let Some(named) = named.filter(|_| rules::lists(ty.table)) else {
+                continue;
+            };
+            for id in 0..named.len() {
+                let at = row_pointer(ty.table, id);
+                let (Some(word), Some(row)) = (named.path(id as u32), json.pointer(&at)) else {
+                    continue;
+                };
+                let shape = shapes.shape_of(ty.table);
+                let mut reading = Reading::new(reader, shape, &references);
+                if let Value::Object(fields) = row {
+                    reading.fields(&at, fields);
+                }
+                let mut entries = FileEntries {
+                    file: RULES_FILE.to_owned(),
+                    at,
+                    thing: rules::path_of(ty.table, word),
+                    from: vec![(RULES_FILE.to_owned(), stamp)],
+                    name: registry()
+                        .shown_name(ty.table, row)
+                        .filter(|name| !name.trim().is_empty()),
+                    texts: Vec::new(),
+                    rows: Vec::new(),
+                    scene: false,
+                };
+                entries.take(reading);
+                read.push(entries);
+            }
+        }
+        read
+    }
+
+    /// Takes what `reading` found, but for the name the thing itself is found by.
+    fn take(&mut self, reading: Reading) {
+        let (at, name) = (&self.at, &self.name);
+        let is_name = |held: &HeldText| {
+            let own = held
+                .pointer
+                .rsplit_once('/')
+                .is_some_and(|(of, _)| of == at);
+            own && Some(&held.text) == name.as_ref()
+        };
+        self.texts = reading.texts;
+        self.texts.retain(|held| !is_name(held));
+        self.rows = reading.rows;
     }
 
     /// Whether these are of the files as `files` holds them.
@@ -226,13 +287,14 @@ impl<'a> Reading<'a> {
         }
     }
 
-    fn fields(&mut self, fields: &Map<String, Value>) {
+    /// Reads the fields of what is at `pointer`, a thing of its own.
+    fn fields(&mut self, pointer: &str, fields: &Map<String, Value>) {
         for (name, value) in fields {
             let field = schema::property(self.root, name);
-            if SchemaMark::Identity.is_on(field) {
+            if SchemaMark::Identity.is_on(field) || SchemaMark::Word.is_on(field) {
                 continue;
             }
-            let at = self.within(field, "", name, false);
+            let at = self.within(field, pointer, name, false);
             self.row(at, value, None, false);
         }
     }
@@ -511,6 +573,9 @@ impl<'a> Reading<'a> {
             .into_iter()
             .flatten()
             .map(|reference| match reference.kind {
+                LeafKind::Row(table) if rules::lists(table) => {
+                    Held::Thing(rules::path_of(table, &reference.value))
+                }
                 LeafKind::Row(_) => Held::Thing(reference.value.clone()),
                 LeafKind::Asset => Held::Media(reference.value.clone()),
             })

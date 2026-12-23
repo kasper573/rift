@@ -28,7 +28,7 @@ fn a_small_image_or_a_content_file_naming_a_picture_stands_in_for_its_icon() {
         support::game()
             .asset("cap.png", png(16, 16))
             .asset("map.png", png(128, 96))
-            .item("cap", json!({ "kind": { "type": "resource" } }))
+            .item("cap", json!({ "category": "material" }))
             .area("field", &testkit::Map::open(4, 4), json!([])),
     );
     let mut thumbs = Thumbnails::default();

@@ -568,7 +568,7 @@ fn measure(
         let outcome = match scenario.players {
             0 => driver.run(scenario),
             players => {
-                let spawn = restart.content.built::<GameSettings>().initial_spawn;
+                let spawn = restart.content.built::<GameSettings>().start;
                 Crowd::join(driver.server_url(), players, spawn.at)
             }
             .and_then(|crowd| {
@@ -1067,7 +1067,7 @@ fn step(bench: &mut Bench) -> usize {
 }
 
 fn npcs_per_area(content: &Content) -> usize {
-    let area = content.built::<GameSettings>().initial_spawn.area;
+    let area = content.built::<GameSettings>().start.area;
     area::modules(content, area)
         .map(|module| match module {
             AreaModule::Spawner(spawner) => spawner.most_at_once() as usize,

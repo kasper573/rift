@@ -3,18 +3,55 @@ use std::sync::Arc;
 
 use super::compile::{OwnerRow, Procedure, Scripts, compile_nodes, compile_row};
 use super::vocabulary::Vocabulary;
-use super::{Instances, Owner, RunnerKind, ScriptError, ScriptModule};
+use super::{EventKind, Instances, Owner, RunnerKind, ScriptDef, ScriptError, ScriptModule};
 use crate::core::content::{
-    Content, ContentId, ContentProblem, ContentRegistry, ContentScope, LoadStep, Loading,
-    ModuleSet, fields_file,
+    Content, ContentFile, ContentId, ContentProblem, ContentRegistry, ContentScope, LoadStep,
+    Loading, fields_file,
 };
 use bevy_ecs::prelude::World;
 
-/// A row whose files hold script modules among its own modules.
-pub trait ScriptedRow: ModuleSet {
+/// A row whose files name the scripts it runs.
+pub trait ScriptedRow: ContentFile {
     const OWNER: RunnerKind;
 
-    fn script(module: &Self::Module) -> Option<&ScriptModule>;
+    /// Every script the row runs, with the place in the row that names it.
+    fn scripts(&self) -> Vec<(String, &ScriptModule)>;
+}
+
+/// The scripts of `listed`, the list a row's field `scripts` holds.
+pub fn listed_scripts(listed: &[ScriptModule]) -> Vec<(String, &ScriptModule)> {
+    let placed = |(index, script)| (format!("/scripts/{index}"), script);
+    listed.iter().enumerate().map(placed).collect()
+}
+
+/// Whether any of `scripts`, a row's own, answers events of `kind`: told from the files alone, so
+/// what a row is by what it answers holds while its scripts are still being compiled.
+pub fn any_answers(content: &Content, scripts: &[ScriptModule], kind: EventKind) -> bool {
+    let read = content.table::<ScriptDef>();
+    scripts
+        .iter()
+        .filter_map(|module| read.get(module.script))
+        .any(|script| script.answers(kind))
+}
+
+/// Whether every one of `scripts` was read: until then nothing is known of what their row answers.
+pub fn all_read(content: &Content, scripts: &[ScriptModule]) -> bool {
+    let read = content.table::<ScriptDef>();
+    scripts
+        .iter()
+        .all(|module| read.get(module.script).is_some())
+}
+
+/// The scripts among `modules`, a row's own.
+pub fn module_scripts<Module>(
+    modules: &[Module],
+    script: impl Fn(&Module) -> Option<&ScriptModule>,
+) -> Vec<(String, &ScriptModule)> {
+    modules
+        .iter()
+        .enumerate()
+        .filter_map(|(index, module)| Some((format!("/modules/{index}"), script(module)?)))
+        .collect()
 }
 
 impl OwnerRow {
@@ -101,18 +138,11 @@ impl Bind {
     pub fn bind_table<Row: ScriptedRow>(&mut self, loading: &mut Loading, content: &Content) {
         for (id, def) in loading.rows::<Row>(content) {
             let key = id.path(content);
-            let modules = def
-                .modules()
-                .iter()
-                .enumerate()
-                .filter_map(|(index, module)| {
-                    let site = ScriptSite {
-                        file: fields_file(key),
-                        pointer: format!("/modules/{index}"),
-                    };
-                    Some((site, Row::script(module)?))
-                })
-                .collect();
+            let scripts = def.scripts().into_iter().map(|(pointer, script)| {
+                let file = fields_file(key);
+                (ScriptSite { file, pointer }, script)
+            });
+            let modules = scripts.collect();
             if !self.bind(
                 content,
                 OwnerRow::of_row(id),
@@ -134,22 +164,14 @@ pub fn owner_label(path: &str, object: Option<&str>) -> String {
 }
 
 /// What saves call the scripts content calls `label`, a script file or an object of a row: the
-/// file by its identity, as `scope` knows it.
-pub fn saved_label(scope: &ContentScope, label: &str) -> String {
-    relabelled(label, |path| scope.identity_at(path))
-}
-
-/// What content calls the scripts saves call `label`: the file by the path `scope` knows it at.
-pub fn content_label(scope: &ContentScope, label: &str) -> String {
-    relabelled(label, |identity| scope.path_known_as(identity))
-}
-
-fn relabelled<'l>(label: &'l str, file: impl FnOnce(&'l str) -> Option<&'l str>) -> String {
-    let (name, object) = match label.split_once(OF_ROW) {
-        Some((name, object)) => (name, Some(object)),
+/// file by its identity.
+pub fn saved_label(content: &Content, label: &str) -> String {
+    let (path, object) = match label.split_once(OF_ROW) {
+        Some((path, object)) => (path, Some(object)),
         None => (label, None),
     };
-    owner_label(file(name).unwrap_or(name), object)
+    let scope = ContentScope::of(content);
+    owner_label(scope.identity_at(path).unwrap_or(path), object)
 }
 
 /// Parts a row's path from the object of it a label names.

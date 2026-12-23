@@ -1040,8 +1040,8 @@ pub fn starts_inside(content: &Content, place: Place) -> Option<ContentProblem> 
 }
 
 pub fn check_all(loading: &mut Loading, content: &Content, settings: &GameSettings) {
-    if let Some(problem) = starts_inside(content, settings.initial_spawn) {
-        loading.json_error(SETTINGS_FILE, "/initial_spawn", problem);
+    if let Some(problem) = starts_inside(content, settings.start) {
+        loading.json_error(SETTINGS_FILE, "/start", problem);
     }
 }
 

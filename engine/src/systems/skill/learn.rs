@@ -30,7 +30,7 @@ pub struct Planned {
 
 /// Why a plan is refused, by the pick that fails it.
 #[derive(Clone)]
-pub enum PlanRefusal {
+pub enum PlanRefusal<'c> {
     NotInTree {
         pick: usize,
     },
@@ -43,7 +43,7 @@ pub enum PlanRefusal {
     },
     Unmet {
         pick: usize,
-        requirement: AccessRequirement,
+        requirement: AccessRequirement<'c>,
     },
 }
 
@@ -95,20 +95,20 @@ pub fn learn(
 }
 
 /// The one rule for what a plan may hold, for the world and for a snapshot alike.
-pub fn plan(
+pub fn plan<'c>(
     content: &Content,
-    class: &ClassDef,
+    class: &'c ClassDef,
     held: &Learned,
     picks: &[(NodeKey, Rank)],
     level: u32,
     condition: impl Fn(&Expr) -> bool,
-) -> Result<Planned, PlanRefusal> {
+) -> Result<Planned, PlanRefusal<'c>> {
     let mut ranks = held.0.clone();
     let mut cost = SkillPoints(0);
     for (pick, (key, rank)) in picks.iter().enumerate() {
         let node = class
             .tree
-            .node(key)
+            .node(key.as_str())
             .ok_or(PlanRefusal::NotInTree { pick })?;
         let skill = node.skill.get(content);
         let before = ranks.get(key).copied().unwrap_or(Rank::NONE);
@@ -122,24 +122,18 @@ pub fn plan(
         ranks.insert(key.clone(), *rank);
     }
     for (pick, (key, _)) in picks.iter().enumerate() {
-        let Some(node) = class.tree.node(key) else {
+        let Some(node) = class.tree.node(key.as_str()) else {
             continue;
         };
-        if let Some(unmet) = node
-            .requires
-            .iter()
-            .find(|requirement| !requirement.met_by(&ranks, level, &condition))
-        {
-            return Err(PlanRefusal::Unmet {
-                pick,
-                requirement: unmet.clone(),
-            });
+        let unmet = |asked: &AccessRequirement| !asked.met_by(&ranks, level, &condition);
+        if let Some(requirement) = class.tree.requirements(node).find(unmet) {
+            return Err(PlanRefusal::Unmet { pick, requirement });
         }
     }
     Ok(Planned { ranks, cost })
 }
 
-impl PlanRefusal {
+impl PlanRefusal<'_> {
     pub fn pick(&self) -> usize {
         match self {
             PlanRefusal::NotInTree { pick }
@@ -160,7 +154,7 @@ impl PlanRefusal {
 
     pub fn line(&self, content: &Content, class: &ClassDef, picks: &[(NodeKey, Rank)]) -> LineText {
         let (key, rank) = &picks[self.pick()];
-        let name = class.tree.node(key).map_or_else(
+        let name = class.tree.node(key.as_str()).map_or_else(
             || LineText::plain(key.to_string()),
             |node| Mention::Skill(node.skill).line(content),
         );
@@ -171,12 +165,12 @@ impl PlanRefusal {
             PlanRefusal::OutOfRange { .. } => {
                 let has = class
                     .tree
-                    .node(key)
+                    .node(key.as_str())
                     .map_or(0, |node| node.skill.get(content).rank_count());
                 words.rank_out_of_range(has, rank.0, name)
             }
             PlanRefusal::Unmet { requirement, .. } => {
-                words.needs_unmet(requirement.line(content, &class.tree), name)
+                words.needs_unmet(requirement.line(content), name)
             }
         }
     }
@@ -189,7 +183,7 @@ fn announce(world: &mut World, player: Entity, learned: &[(NodeKey, Rank)]) {
     };
     let tree = &class.get(&content).tree;
     for (key, rank) in learned {
-        let Some(node) = tree.node(key) else {
+        let Some(node) = tree.node(key.as_str()) else {
             continue;
         };
         let skill = node.skill.get(&content);

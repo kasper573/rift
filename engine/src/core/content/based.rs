@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use schemars::Schema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use strum::{EnumString, IntoStaticStr};
 
@@ -34,6 +34,36 @@ pub fn laid_as_value(schema: &mut Schema) {
 fn mark(schema: &mut Schema, how: How) {
     let word: &'static str = how.into();
     SchemaMark::Lays.set(schema, word);
+}
+
+/// Which things a field's value in a default file reaches: those that hold `holds` in `field`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DefaultFor {
+    pub field: String,
+    pub holds: Value,
+}
+
+impl DefaultFor {
+    pub fn new(field: &str, holds: &str) -> DefaultFor {
+        DefaultFor {
+            field: field.to_owned(),
+            holds: holds.into(),
+        }
+    }
+
+    /// Marks a field's schema, as a derive's `transform`.
+    pub fn marked(self) -> impl FnMut(&mut Schema) {
+        let mark = serde_json::to_value(self).unwrap_or_default();
+        SchemaMark::DefaultFor.with(mark)
+    }
+
+    /// Whether the default passes over the thing that holds `fields`. One that doesn't say yet
+    /// takes it.
+    fn passes_over(&self, fields: &Map<String, Value>) -> bool {
+        fields
+            .get(&self.field)
+            .is_some_and(|held| *held != self.holds)
+    }
 }
 
 /// One of the files a thing is read from, the lowest first.
@@ -71,6 +101,10 @@ pub(super) struct Field {
     kept: bool,
     /// Whether `null` is a value of the field rather than what takes one away.
     nullable: bool,
+    /// Whether `null` states a value where the field may as well be left out.
+    says_none: bool,
+    /// Which things the default's value reaches, where it isn't all of them.
+    default_for: Option<DefaultFor>,
     pub holds: Holds,
 }
 
@@ -95,7 +129,13 @@ impl Holds {
 impl Field {
     /// Whether the game loads without a value here.
     pub(super) fn may_go(&self) -> bool {
-        !self.required && !self.essential && !self.kept
+        !self.required && !self.essential && !self.kept && !self.says_none
+    }
+
+    /// Whether the default's value of the field isn't for the thing that holds `fields`.
+    fn passed_over(&self, fields: &Map<String, Value>) -> bool {
+        let reaches = self.default_for.as_ref();
+        reaches.is_some_and(|reaches| reaches.passes_over(fields))
     }
 
     /// Whether `null` states that there is no value, whatever a lower layer says.
@@ -278,6 +318,12 @@ impl Lays {
             kept: marked(SchemaMark::Kept),
             required,
             nullable: seen.nullable,
+            says_none: marked(SchemaMark::NoneSaid),
+            default_for: seen
+                .marks
+                .iter()
+                .find_map(|schema| SchemaMark::DefaultFor.on(schema.as_value()))
+                .and_then(|mark| serde_json::from_value(mark.clone()).ok()),
             holds: Holds::of(seen.schema),
         }
     }
@@ -462,7 +508,25 @@ impl Lays {
                 laid.insert(key.clone(), Value::Object(value));
             }
         }
+        self.pass_over(&mut laid, pointer, around, from);
         laid
+    }
+
+    /// Leaves out of `laid` each value only the default file states that isn't for such a thing.
+    fn pass_over(
+        &self,
+        laid: &mut Map<String, Value>,
+        pointer: &str,
+        around: Layer,
+        from: &mut Sources,
+    ) {
+        for (key, field) in &self.fields {
+            let at = under(pointer, key);
+            let layer = from.stated.get(&at).copied().unwrap_or(around);
+            if layer == Layer::Default && field.passed_over(laid) && laid.remove(key).is_some() {
+                from.stated.remove(&at);
+            }
+        }
     }
 
     /// Whether `value` lacks a value only a thing can state, in it or in a group it can't be
@@ -535,7 +599,8 @@ impl Lays {
                     let gone = was.is_some() || before.is_none();
                     if gone
                         && below.is_some_and(|below| !below.is_null())
-                        && let Some(field) = field.filter(|field| field.may_go())
+                        && let Some(field) =
+                            field.filter(|field| field.may_go() && !field.passed_over(after))
                     {
                         result.insert(key.clone(), field.neutral());
                     }
@@ -621,7 +686,8 @@ impl Lays {
             }
         }
         for key in lower.keys().filter(|key| !laid.contains_key(*key)) {
-            if self.field(key).is_some_and(Field::may_go) {
+            let takes_off = |field: &Field| field.may_go() && !field.passed_over(laid);
+            if self.field(key).is_some_and(takes_off) {
                 stated.insert(key.clone(), Value::Null);
             }
         }

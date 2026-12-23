@@ -363,20 +363,11 @@ fn fight() -> (Sim, Entity) {
         .npc("wailer", 25.0, noticing("wailer_noticed"))
         .script("howler_noticed", "npc", using("hex"))
         .script("wailer_noticed", "npc", using("wail"))
-        .row(
-            "skill",
-            "hex",
-            hexing(json!({ "type": "single", "affects": "enemy", "range": 6.0 })),
-        )
+        .row("skill", "hex", hexing(json!({})))
         .row(
             "skill",
             "wail",
-            hexing(json!({
-                "type": "ranged_area",
-                "affects": "enemy",
-                "range": 6.0,
-                "shape": { "type": "circle", "radius": 1.5 },
-            })),
+            hexing(json!({ "area": { "circle": { "radius": 1.5 } } })),
         )
         .script(
             "hex_used",
@@ -419,9 +410,9 @@ fn fight() -> (Sim, Entity) {
                 },
             }),
         )
-        .row("status_effect", "roused", held("Roused", "buff"))
-        .row("status_effect", "blessed", held("Blessed", "buff"))
-        .row("status_effect", "hexed", held("Hexed", "debuff"))
+        .status("roused", held("Roused", "buff"))
+        .status("blessed", held("Blessed", "buff"))
+        .status("hexed", held("Hexed", "debuff"))
         .edit("npc", "hunter", |hunter| {
             hunter["basic_attack"] = json!(path("skill", "strike"));
             hunter["stats"]["range"] = json!(2.5);
@@ -521,18 +512,23 @@ fn using(skill: &str) -> serde_json::Value {
 }
 
 /// A skill that leaps its user at whoever it takes and hexes them.
-fn hexing(target: serde_json::Value) -> serde_json::Value {
-    json!({
+fn hexing(area: serde_json::Value) -> serde_json::Value {
+    let mut skill = json!({
         "name": "Hex",
         "icon": "icons/strike.png",
-        "target": target,
-        "levels": [{ "cost": 0, "stats": {} }],
-        "modules": [{ "type": "script", "script": path("script", "hex_used") }],
-    })
+        "target": "enemy",
+        "range": 6.0,
+        "points": [0],
+        "scripts": [{ "script": path("script", "hex_used") }],
+    });
+    for (field, value) in area.as_object().expect("fields") {
+        skill[field] = value.clone();
+    }
+    skill
 }
 
-fn held(name: &str, category: &str) -> serde_json::Value {
-    json!({ "name": name, "icon": "icons/strike.png", "category": category })
+fn held(name: &str, kind: &str) -> serde_json::Value {
+    json!({ "name": name, "icon": "icons/strike.png", "kind": kind })
 }
 
 fn hold(sim: &mut Sim, on: Entity, by: Option<Entity>, status: &str) {

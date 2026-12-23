@@ -17,7 +17,7 @@ fn hermitage() -> Game {
     support::game()
         .npc("wren", 10.0, json!([]))
         .npc("hermit", 10.0, json!([]))
-        .item("cap", json!({ "kind": { "type": "resource" } }))
+        .item("cap", json!({ "category": "material" }))
         .prop("boulder", json!({ "type": "circle", "radius": 0.5 }))
         .blueprint("rock", (1, 1), json!({}), rock)
         .asset("icons/stray.png", png(16, 16))
@@ -57,10 +57,6 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
                 &UnusedRow::NamedByUnused(vec![path("model", "hermit")])
             ),
             (path("npc", "hermit").as_str(), &UnusedRow::Unnamed),
-            (
-                path("sfx", "item").as_str(),
-                &UnusedRow::NamedByUnused(vec![path("item", "cap")])
-            ),
         ]
     );
     let assets: Vec<&str> = project.unused.assets().collect();

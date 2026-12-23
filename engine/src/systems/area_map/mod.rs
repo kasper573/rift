@@ -339,7 +339,7 @@ pub fn marks(world: &mut World, viewer: Entity) -> Vec<MapMark> {
         .filter_map(|(_, at, dropped, _, opacity)| {
             let def = dropped.item.get(&content);
             let rarity = def.rarity.get(&content);
-            rarity.dropped.on_minimap.then(|| MapMark {
+            rarity.on_minimap.then(|| MapMark {
                 kind: MapMarkKind::Loot,
                 who: None,
                 name: def.name.clone(),

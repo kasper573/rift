@@ -296,9 +296,9 @@ pub fn stand_ins(
                 InputKind::Row(table) => {
                     VarValue::Str(rows(content, table).into_iter().next()?.key)
                 }
-                InputKind::Place => VarValue::Place(PlaceValue::new(
-                    content.built::<GameSettings>().initial_spawn,
-                )),
+                InputKind::Place => {
+                    VarValue::Place(PlaceValue::new(content.built::<GameSettings>().start))
+                }
             };
             Some((input.name.to_owned(), value))
         })
@@ -350,7 +350,7 @@ pub fn options(world: &World, caller: Entity, kind: InputKind, part: SlotPart) -
 
 /// Where a place lands in `area` when a command line names no point of it.
 fn landing(content: &Content, area: AreaId) -> Pos<Meters> {
-    let spawn = content.built::<GameSettings>().initial_spawn;
+    let spawn = content.built::<GameSettings>().start;
     if spawn.area == area {
         spawn.at
     } else {

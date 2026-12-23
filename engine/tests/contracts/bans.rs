@@ -374,9 +374,10 @@ fn yard() -> (Sim, Entity, Entity) {
             "name": name,
             "icon": "icons/status.png",
             "types": types,
-            "target": { "type": "caster" },
-            "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-            "modules": [{ "type": "script", "script": path("script", script) }],
+            "target": "self",
+            "points": [1],
+            "power": 1.0,
+            "scripts": [{ "script": path("script", script) }],
         })
     };
     let marks =
@@ -400,28 +401,28 @@ fn yard() -> (Sim, Entity, Entity) {
         .area("yard", &Map::open(16, 9), json!([]))
         .hero("yard", HOME.x, HOME.y)
         .edit("class", "hero", |hero| {
-            hero["tree"] = json!({
-                "bolt": { "skill": "bolt.skill.json", "at": { "x": 0.0, "y": 0.0 } },
-                "roll": { "skill": "roll.skill.json", "at": { "x": 80.0, "y": 0.0 } },
-                "jab": { "skill": "jab.skill.json", "at": { "x": 160.0, "y": 0.0 } },
-                "lance": { "skill": "lance.skill.json", "at": { "x": 240.0, "y": 0.0 } },
-                "burst": { "skill": "burst.skill.json", "at": { "x": 320.0, "y": 0.0 } },
-                "ritual": { "skill": "ritual.skill.json", "at": { "x": 400.0, "y": 0.0 } },
-            });
+            hero["tree"] = json!([
+                { "key": "bolt", "skill": "bolt.skill.json", "at": [0.0, -0.428571] },
+                { "key": "roll", "skill": "roll.skill.json", "at": [0.5, -0.428571] },
+                { "key": "jab", "skill": "jab.skill.json", "at": [1.0, -0.428571] },
+                { "key": "lance", "skill": "lance.skill.json", "at": [1.5, -0.428571] },
+                { "key": "burst", "skill": "burst.skill.json", "at": [2.0, -0.428571] },
+                { "key": "ritual", "skill": "ritual.skill.json", "at": [2.5, -0.428571] },
+            ]);
         })
         .asset("icons/status.png", testkit::png(1, 1))
         .row(
-            "skill_type",
+            "skill_types",
             "spell",
             json!({ "name": "Spell", "icon": "icons/status.png" }),
         )
         .row(
-            "skill_type",
+            "skill_types",
             "reflex",
             json!({ "name": "Reflex", "icon": "icons/status.png" }),
         )
         .row("skill", "bolt", {
-            let mut bolt = caster("Bolt", json!([path("skill_type", "spell")]), "bolt_used");
+            let mut bolt = caster("Bolt", json!([path("skill_types", "spell")]), "bolt_used");
             bolt["cooldown"] = json!(1.0);
             bolt
         })
@@ -444,7 +445,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .row(
             "skill",
             "roll",
-            caster("Roll", json!([path("skill_type", "reflex")]), "roll_used"),
+            caster("Roll", json!([path("skill_types", "reflex")]), "roll_used"),
         )
         .script(
             "roll_used",
@@ -457,7 +458,7 @@ fn yard() -> (Sim, Entity, Entity) {
         .row("skill", "ritual", {
             let mut ritual = caster(
                 "Ritual",
-                json!([path("skill_type", "spell")]),
+                json!([path("skill_types", "spell")]),
                 "ritual_used",
             );
             ritual["cooldown"] = json!(1.0);
@@ -478,9 +479,10 @@ fn yard() -> (Sim, Entity, Entity) {
             json!({
                 "name": "Hush",
                 "icon": "icons/status.png",
-                "target": { "type": "single", "affects": "enemy", "range": 50.0 },
-                "levels": [{ "cost": 1, "stats": {} }],
-                "modules": [{ "type": "script", "script": path("script", "hush_used") }],
+                "target": "enemy",
+                "range": 50.0,
+                "points": [1],
+                "scripts": [{ "script": path("script", "hush_used") }],
             }),
         )
         .script(
@@ -512,11 +514,13 @@ fn yard() -> (Sim, Entity, Entity) {
             json!({
                 "name": "Lance",
                 "icon": "icons/status.png",
-                "types": [path("skill_type", "spell")],
-                "target": { "type": "single", "affects": "enemy", "range": 1.5 },
+                "types": [path("skill_types", "spell")],
+                "target": "enemy",
+                "range": 1.5,
+                "points": [1],
+                "power": 1.0,
                 "cooldown": 5.0,
-                "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-                "modules": [{ "type": "script", "script": path("script", "lance_used") }],
+                "scripts": [{ "script": path("script", "lance_used") }],
             }),
         )
         .script(
@@ -533,13 +537,12 @@ fn yard() -> (Sim, Entity, Entity) {
             json!({
                 "name": "Burst",
                 "icon": "icons/status.png",
-                "target": {
-                    "type": "melee_area",
-                    "affects": "enemy",
-                    "shape": { "type": "circle", "radius": 3.0 },
-                },
-                "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-                "modules": [{ "type": "script", "script": path("script", "burst_used") }],
+                "target": "enemy",
+                "area": { "circle": { "radius": 3.0 } },
+                "area_from": "self",
+                "points": [1],
+                "power": 1.0,
+                "scripts": [{ "script": path("script", "burst_used") }],
             }),
         )
         .script(
@@ -557,8 +560,8 @@ fn yard() -> (Sim, Entity, Entity) {
         .item(
             "tonic",
             json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "script", "script": path("script", "tonic_drunk") }],
+                "category": "material",
+                "scripts": [{ "script": path("script", "tonic_drunk") }],
             }),
         )
         .script(
@@ -587,8 +590,8 @@ fn yard() -> (Sim, Entity, Entity) {
         )
         .sfx("ui_refuse")
         .default_card_style();
-    let spell = json!({ "skills": { "of": [path("skill_type", "spell")] } });
-    let but_reflex = json!({ "skills": { "but": [path("skill_type", "reflex")] } });
+    let spell = json!({ "skills": { "of": [path("skill_types", "spell")] } });
+    let but_reflex = json!({ "skills": { "but": [path("skill_types", "reflex")] } });
     let held = [
         (
             "rooted",
@@ -629,14 +632,13 @@ fn yard() -> (Sim, Entity, Entity) {
     for (key, name, node) in held.into_iter().chain(marked) {
         let script = format!("{key}_held");
         game = game
-            .row(
-                "status_effect",
+            .status(
                 key,
                 json!({
                     "name": name,
                     "icon": "icons/status.png",
-                    "category": "debuff",
-                    "modules": [{ "type": "script", "script": path("script", &script) }],
+                    "kind": "debuff",
+                    "scripts": [{ "script": path("script", &script) }],
                 }),
             )
             .script(

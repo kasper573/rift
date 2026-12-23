@@ -58,7 +58,8 @@ impl ScriptPath {
             return match self {
                 ScriptPath::Module(pointer) => project
                     .value_at::<ListedScriptModule>(file, pointer)
-                    .map(|ListedScriptModule::Script(module)| module),
+                    .map(|ListedScriptModule::Script(module)| module)
+                    .or_else(|| project.value_at::<ScriptModule>(file, pointer)),
                 ScriptPath::ObjectScript { .. } => None,
             };
         };

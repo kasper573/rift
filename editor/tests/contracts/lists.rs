@@ -336,7 +336,7 @@ fn a_file_moved_on_disk_breaks_what_names_it_until_it_is_pointed_there_in_one_st
 fn a_folder_moved_on_disk_is_followed_file_by_file_and_said_to_be_a_folder() {
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(
-        camp().item("cap", json!({ "kind": { "type": "resource" } })),
+        camp().item("cap", json!({ "category": "material" })),
         &scratch,
     );
     let root = editor.project.as_ref().expect("a project").root.clone();

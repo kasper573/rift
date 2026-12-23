@@ -708,8 +708,8 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
         let game = town(house(openings, partitions))
             .asset("icons/time.png", testkit::png(1, 1))
             .edit_settings(|settings| {
-                settings["initial_spawn"]["x"] = json!(outside.x);
-                settings["initial_spawn"]["y"] = json!(outside.y);
+                settings["start"]["x"] = json!(outside.x);
+                settings["start"]["y"] = json!(outside.y);
                 settings["daylight"] = json!({
                     "day_length": 1200.0,
                     "start": NOON,

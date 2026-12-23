@@ -32,7 +32,7 @@ use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::item::ItemId;
 use crate::systems::messages;
 use crate::systems::npc::{NPC_RUNNER, Npc};
-use crate::systems::skill::{SkillId, SkillKind, SkillTypeId};
+use crate::systems::skill::{SkillId, SkillTypeId};
 use crate::systems::stat::{BoostBy, StatBoost, StatKind};
 
 /// The output `apply_status` takes when a ward kept the status off everyone it was put on.
@@ -674,7 +674,7 @@ pub fn source_of(cx: &Compiler) -> Result<AspectSource, ScriptFault> {
         NPC_RUNNER => Ok(AspectSource::Npc(row.id())),
         SKILL_RUNNER => {
             let skill: SkillId = row.id();
-            if skill.get(cx.content).kind == SkillKind::Passive {
+            if skill.is_passive(cx.content) {
                 Ok(AspectSource::Skill(skill))
             } else {
                 Err(ScriptFault::new(

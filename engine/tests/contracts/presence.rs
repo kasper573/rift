@@ -6,7 +6,7 @@ use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
 use engine::systems::combat::{self, AttackRequest};
 use engine::systems::held_ground;
-use engine::systems::item::{ItemDef, ItemKind};
+use engine::systems::item::ItemDef;
 use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, position};
 use engine::systems::npc::{self, NpcDef};
@@ -15,7 +15,7 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::visibility;
 use engine::systems::{actor, reach, skill};
 use serde_json::json;
-use testkit::{Declared, GEAR, Game, Map, Sim, hunting, path};
+use testkit::{Declared, Game, Map, Sim, hunting, path};
 
 #[test]
 fn a_monster_summoned_for_one_player_fights_only_that_player() {
@@ -93,23 +93,14 @@ fn a_world_that_serves_no_area_judges_an_items_requirements() {
         .equipment(
             "shield",
             json!({
-                "kind": {
-                    "type": "equipment", "category": path("equipment_category", GEAR),
-                    "wear": "held",
-                    "stance": "shield.stance.json",
-                    "requires": { "type": "at_least", "a": { "type": "level" }, "b": 2 },
-                },
+                "stance": "shield.stance.json",
+                "requires": { "type": "at_least", "a": { "type": "level" }, "b": 2 },
             }),
         )
         .load();
     let shield = content.declared::<ItemDef>("shield").expect("the shield");
-    let ItemKind::Equipment {
-        requires: Some(requirement),
-        ..
-    } = &shield.get(&content).kind
-    else {
-        panic!("the shield asks something of its wearer");
-    };
+    let asks = shield.get(&content).requires.as_ref();
+    let requirement = asks.expect("the shield asks something of its wearer");
     let mut world = World::new();
     world.insert_resource(content.clone());
     let viewer = world.spawn_empty().id();
@@ -126,7 +117,7 @@ fn arena() -> Sim {
                 "type": "resident",
                 "npc": "ghost.npc.json",
                 "at": { "x": 8.0, "y": 5.0 },
-                "shown": { "type": "not", "of": { "type": "memory", "memory": "slain.memory.json" } },
+                "shown": { "type": "not", "of": { "type": "memory", "memory": "slain" } },
             }]),
         )
         .hero("arena", 3.0, 3.0)
@@ -139,7 +130,9 @@ fn arena() -> Sim {
             json!([{ "type": "script", "script": "hunter_hunt.script.json" }]),
         )
         .row("script", "hunter_hunt", hunting(8.0))
-        .edit("npc", "hunter", |hunter| hunter["basic_attack"] = json!(path("skill", "strike")))
+        .edit("npc", "hunter", |hunter| {
+            hunter["basic_attack"] = json!(path("skill", "strike"))
+        })
         .memory("slain", "never")
         .shader("damage_pop")
         .vfx("defeated")

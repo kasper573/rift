@@ -108,10 +108,7 @@ fn yard() -> Sim {
         .hero("yard", 2.0, 2.0)
         .sword()
         .npc("brute", 25.0, json!([]))
-        .item(
-            "bone",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 10 }] }),
-        )
+        .item("bone", json!({ "category": "material", "stack": 10 }))
         .load();
     let mut sim = Sim::new(content);
     sim.serve("yard")

@@ -85,7 +85,7 @@ impl LiveWorld {
         generation: u64,
     ) -> Result<LiveWorld, String> {
         let settings = content.built::<GameSettings>();
-        let spawn = settings.initial_spawn;
+        let spawn = settings.start;
         let clock = WallClock {
             now: SystemTime::now().into(),
             reset: UtcHour::MIDNIGHT,
@@ -203,7 +203,7 @@ impl LiveWorld {
                     .world
                     .get_mut::<engine::systems::item::Inventory>(*caster)
                 {
-                    let _ = inventory.exchange(&content, &[], &def.cost);
+                    let _ = inventory.exchange(&content, &[], &def.uses_up);
                 }
                 if let Some(mut cooldowns) = self.world.get_mut::<skill::Cooldowns>(*caster) {
                     cooldowns.0.remove(skill);
@@ -326,13 +326,11 @@ fn skill_setup(
 ) -> Result<Setup, String> {
     let def = skill.get(content);
     let settings = content.built::<GameSettings>();
-    let mut snapshot =
-        CharacterSnapshot::of_def(content, "Caster", settings.character.get(content));
+    let mut snapshot = CharacterSnapshot::of_def(content, "Caster", &settings.player);
     match taught_by(content, skill) {
         Some((class, node)) => {
-            let levels = &class.get(content).levels;
             snapshot.class = class;
-            snapshot.xp = levels.iter().map(|level| level.xp).max().unwrap_or(0);
+            snapshot.xp = class.get(content).xp.last().copied().unwrap_or(0);
             snapshot.skills = vec![SnapshotSkill {
                 node,
                 rank: Rank::FIRST,
@@ -351,28 +349,27 @@ fn skill_setup(
     for item in required_items(def) {
         carry(&mut snapshot, content, item);
     }
-    for stack in &def.cost {
+    for stack in &def.uses_up {
         snapshot.carry(ItemStack::new(stack.item, stack.count));
     }
     let area = area::load(content, spawn.area);
     let free = |at: Pos<Meters>| area.walk().nearest(at).unwrap_or(at);
     let caster = join(world, snapshot.clone(), spawn, ClientId(1))?.actor;
     let ally = || {
-        let mut friend =
-            CharacterSnapshot::of_def(content, "Friend", settings.character.get(content));
+        let mut friend = CharacterSnapshot::of_def(content, "Friend", &settings.player);
         friend.start = snapshot.start;
         friend
     };
     let beside = Pos::new(spawn.at.x + TARGET_REACH, spawn.at.y);
-    let (targets, aim) = match def.target {
+    let targeting = skill.targeting(content);
+    let (targets, aim) = match targeting {
         Targeting::Caster => (Vec::new(), CastAim::None),
-        Targeting::Spot { .. } => (
+        Targeting::Spot => (
             Vec::new(),
             CastAim::Point(StoreyPos::new(beside, spawn.storey)),
         ),
         Targeting::Single {
             affects: Affects::Enemy,
-            ..
         } => {
             let enemy = spawn_sturdy(
                 world,
@@ -385,7 +382,6 @@ fn skill_setup(
         }
         Targeting::Single {
             affects: Affects::Ally,
-            ..
         } => {
             let friend = join(
                 world,
@@ -399,10 +395,12 @@ fn skill_setup(
             .actor;
             (vec![friend], CastAim::Actor(friend))
         }
-        Targeting::RangedArea { affects, shape, .. }
-        | Targeting::MeleeArea { affects, shape, .. } => {
+        Targeting::RangedArea { affects } | Targeting::MeleeArea { affects } => {
+            let shape = skill
+                .shape_at(content, Rank::FIRST)
+                .ok_or("its area has no shape at its first rank")?;
             let point = Pos::new(spawn.at.x + AREA_REACH, spawn.at.y);
-            let footprint = def.target.place(shape, spawn.at, point);
+            let footprint = targeting.place(shape, spawn.at, point);
             let mut targets = Vec::new();
             let spots: Vec<Pos<Meters>> = footprint
                 .spread(CROWD * 2)
@@ -485,8 +483,8 @@ fn taught_by(
             .tree
             .0
             .iter()
-            .find(|(_, node)| node.skill == skill)
-            .map(|(key, _)| (class, key.clone()))
+            .find(|node| node.skill == skill)
+            .map(|node| (class, node.key.clone()))
     })
 }
 
@@ -517,8 +515,8 @@ fn required_items(def: &SkillDef) -> Vec<ItemId> {
 
 /// Gives the character an item the way it is used: worn when it is gear, in the bag otherwise.
 fn carry(snapshot: &mut CharacterSnapshot, content: &Content, item: ItemId) {
-    match item.get(content).kind {
-        ItemKind::Equipment { .. } => snapshot.equipped.push(item),
+    match item.kind(content) {
+        ItemKind::Equipment(_) => snapshot.equipped.push(item),
         ItemKind::Usable { .. } | ItemKind::Resource => snapshot.carry(ItemStack::new(item, 1)),
     }
 }
@@ -542,13 +540,12 @@ fn enemy_model(content: &Content, zone: AreaId) -> ModelId {
                 .map(|npc| npc.get(content).look(content).model)
         })
         .unwrap_or_else(|| {
-            let player = content.built::<GameSettings>().character.get(content);
+            let player = &content.built::<GameSettings>().player;
             player
                 .first_class()
                 .get(content)
-                .preset
-                .get(content)
-                .0
+                .look
+                .resolve(content)
                 .model
         })
 }

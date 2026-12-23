@@ -100,7 +100,7 @@ fn play_out(
 /// The worlds of the areas at `paths`, each told apart as the server tells it from its others.
 fn worlds(content: &Content, paths: &[String]) -> Result<Vec<WorldAt>, String> {
     let areas: Vec<AreaId> = if paths.is_empty() {
-        vec![content.built::<GameSettings>().initial_spawn.area]
+        vec![content.built::<GameSettings>().start.area]
     } else {
         paths
             .iter()

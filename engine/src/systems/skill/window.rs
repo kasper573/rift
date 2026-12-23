@@ -15,8 +15,7 @@ use ui::ink;
 use ui::sheet::PANE_PAD;
 
 use super::{
-    LearnSkillsRequest, Learned, Rank, SkillId, SkillKind, SkillMessages, SkillTypeDef,
-    SkillTypeId, card,
+    LearnSkillsRequest, Learned, Rank, SkillId, SkillMessages, SkillTypeDef, SkillTypeId, card,
 };
 use crate::core::content::Content;
 use crate::core::gui;
@@ -62,8 +61,8 @@ impl MenuTab for SkillsMenuTab {
         let can: Vec<NodeInputs> = def
             .tree
             .0
-            .keys()
-            .filter_map(|key| NodeInputs::of(world, &sheet, def, plan, key))
+            .iter()
+            .filter_map(|node| NodeInputs::of(world, &sheet, def, plan, &node.key))
             .collect();
         [
             (
@@ -145,8 +144,9 @@ pub fn settle_plan(world: &mut World) {
     let content = world.resource::<Content>().clone();
     let def = sheet.class.get(&content);
     let mut plan = world.resource::<SkillPlan>().clone();
-    plan.0
-        .retain(|key, rank| sheet.learned.rank(key) < *rank && def.tree.node(key).is_some());
+    plan.0.retain(|key, rank| {
+        sheet.learned.rank(key) < *rank && def.tree.node(key.as_str()).is_some()
+    });
     if plan != *world.resource::<SkillPlan>() {
         *world.resource_mut::<SkillPlan>() = plan;
     }
@@ -187,7 +187,7 @@ impl Sheet {
         plan.0
             .iter()
             .filter_map(|(key, rank)| {
-                let skill = def.tree.node(key)?.skill.get(content);
+                let skill = def.tree.node(key.as_str())?.skill.get(content);
                 Some(SkillPoints(
                     skill.cost_to(*rank).0 - skill.cost_to(self.learned.rank(key)).0,
                 ))
@@ -235,11 +235,12 @@ impl NodeInputs {
         key: &NodeKey,
     ) -> Option<NodeInputs> {
         let state = node_state(world, sheet, def, plan, key)?;
-        let skill = def.tree.node(key)?.skill.get(world.resource::<Content>());
+        let skill = def.tree.node(key.as_str())?.skill;
+        let passive = skill.is_passive(world.resource::<Content>());
         Some(NodeInputs {
             raise: next_rank(world, sheet, key, state).is_some(),
             lower: plan.0.contains_key(key),
-            slot: sheet.learned.rank(key) > Rank::NONE && skill.kind != SkillKind::Passive,
+            slot: sheet.learned.rank(key) > Rank::NONE && !passive,
         })
     }
 }
@@ -357,10 +358,10 @@ fn draw_canvas(ui: &mut Ui, world: &mut World, sheet: &Sheet, def: &ClassDef, pl
     let plan = world.resource::<SkillPlan>().clone();
     let planned = sheet.planned_ranks(&plan);
     if let Some(backdrop) = &def.backdrop
-        && let Some(image) = gui::image(world, &backdrop.image)
+        && let Some(image) = gui::image(world, backdrop)
     {
-        let frame = place.rect(backdrop.frame.rect());
-        let drawn = backdrop.fit.place(frame, image.size);
+        let frame = place.rect(def.backdrop_frame.rect());
+        let drawn = place.rect(def.backdrop_frame.filled_by(image.size));
         ui.painter().with_clip_rect(frame).image(
             image.texture,
             drawn,
@@ -370,12 +371,16 @@ fn draw_canvas(ui: &mut Ui, world: &mut World, sheet: &Sheet, def: &ClassDef, pl
     }
     let states: BTreeMap<&NodeKey, NodeState> = tree
         .0
-        .keys()
-        .filter_map(|key| Some((key, node_state(world, sheet, def, &plan, key)?)))
+        .iter()
+        .filter_map(|node| {
+            let state = node_state(world, sheet, def, &plan, &node.key)?;
+            Some((&node.key, state))
+        })
         .collect();
     let painter = ui.painter().clone();
     for arrow in tree.arrows() {
-        let (Some(from), Some(to)) = (tree.node(arrow.from), tree.node(arrow.to)) else {
+        let (Some(from), Some(to)) = (tree.node(arrow.from.as_str()), tree.node(arrow.to.as_str()))
+        else {
             continue;
         };
         let opened = planned
@@ -386,7 +391,7 @@ fn draw_canvas(ui: &mut Ui, world: &mut World, sheet: &Sheet, def: &ClassDef, pl
         } else {
             ink::wash(ink::LIGHT, 0.45)
         };
-        let (tail, head) = (place.at(from.at), place.at(to.at));
+        let (tail, head) = (place.at(from.at.point()), place.at(to.at.point()));
         let span = head - tail;
         if span.length() > NODE_RADIUS * 2.0 {
             let dir = span.normalized();
@@ -399,9 +404,10 @@ fn draw_canvas(ui: &mut Ui, world: &mut World, sheet: &Sheet, def: &ClassDef, pl
             );
         }
     }
-    for (key, node) in &tree.0 {
+    for node in &tree.0 {
+        let key = &node.key;
         let state = states[key];
-        let center = place.at(node.at);
+        let center = place.at(node.at.point());
         let rect = Rect::from_center_size(center, Vec2::splat(NODE_RADIUS * 2.0));
         let response = ui.interact(rect, ui.id().with(("node", key)), Sense::click_and_drag());
         let skill = node.skill.get(&content);
@@ -443,7 +449,7 @@ fn node_input(
     response: &egui::Response,
 ) {
     let held = sheet.learned.rank(key);
-    let passive = skill.get(world.resource::<Content>()).kind == SkillKind::Passive;
+    let passive = skill.is_passive(world.resource::<Content>());
     if map::drag_started(world, InputAction::CarryItem, response) {
         if held > Rank::NONE && !passive {
             drag::carry(ui.ctx(), Carried::Skill(skill));
@@ -500,14 +506,14 @@ fn node_state(
     key: &NodeKey,
 ) -> Option<NodeState> {
     let content = world.resource::<Content>();
-    let node = def.tree.node(key)?;
+    let node = def.tree.node(key.as_str())?;
     let held = sheet.learned.rank(key);
     let max = Rank(node.skill.get(content).rank_count());
     Some(match plan.0.get(key) {
         Some(rank) => NodeState::Picked(*rank),
         None if held >= max => NodeState::Maxed,
         None if held > Rank::NONE => NodeState::Learned,
-        None if node.requires.iter().all(|requirement| {
+        None if def.tree.requirements(node).all(|requirement| {
             requirement.met(world, sheet.me, def, &sheet.planned_ranks(plan))
         }) =>
         {
@@ -523,7 +529,7 @@ fn next_rank(world: &World, sheet: &Sheet, key: &NodeKey, state: NodeState) -> O
     }
     let content = world.resource::<Content>();
     let def = sheet.class.get(content);
-    let skill = def.tree.node(key)?.skill.get(content);
+    let skill = def.tree.node(key.as_str())?.skill.get(content);
     let plan = world.resource::<SkillPlan>();
     let current = plan.0.get(key).copied().unwrap_or(sheet.learned.rank(key));
     let next = Rank(current.0 + 1);
@@ -565,10 +571,9 @@ fn lower(world: &mut World, sheet: &Sheet, key: &NodeKey) {
             .0
             .keys()
             .find(|picked| {
-                def.tree.node(*picked).is_some_and(|node| {
-                    !node
-                        .requires
-                        .iter()
+                def.tree.node(picked.as_str()).is_some_and(|node| {
+                    !def.tree
+                        .requirements(node)
                         .all(|requirement| requirement.met(world, sheet.me, def, &planned))
                 })
             })

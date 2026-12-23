@@ -19,7 +19,7 @@ use engine::systems::launch::{
     SERVER_ENV_PREFIX, ServerConfig, ServerReady, TEST_CHARACTER_ROUTE, TestCharacterRequest,
     fake_token,
 };
-use engine::systems::player::snapshot::{CharacterSnapshot, CharacterStart};
+use engine::systems::player::snapshot::CharacterSnapshot;
 use engine::systems::player::standing::{CarriedCharacter, GameNames, StandingCharacter};
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::probe::EditorPlay;
@@ -564,7 +564,7 @@ fn picked(content: &Content, path: Option<&str>) -> Result<TestCharacterDef, Str
         .next()
         .ok_or("the game has no class to play as")?;
     let snapshot = CharacterSnapshot::of_class(content, &class.get(content).name, class);
-    Ok(TestCharacterDef::of(snapshot, &ContentScope::of(content)))
+    Ok(TestCharacterDef::of(snapshot, content))
 }
 
 fn written(
@@ -866,7 +866,7 @@ pub fn test_characters(editor: &Editor) -> Vec<TestCharacter> {
     let spawn_area = content.as_ref().map(|content| {
         content
             .built::<GameSettings>()
-            .initial_spawn
+            .start
             .area
             .path(content)
             .to_owned()
@@ -877,21 +877,23 @@ pub fn test_characters(editor: &Editor) -> Vec<TestCharacter> {
         .iter()
         .filter_map(|file| {
             let key = file.as_str();
-            let snapshot = project.read::<TestCharacterDef>(key).ok()?;
+            let character = project.read::<TestCharacterDef>(key).ok()?;
             let level = content
                 .as_ref()
                 .and_then(|content| {
-                    let class = reader.path_of(snapshot.class)?;
-                    let class = content.by_path::<ClassDef>(class)?;
-                    Some(class.get(content).level_at(snapshot.xp))
+                    let class = match character.class {
+                        Some(class) => content.by_path::<ClassDef>(reader.path_of(class)?)?,
+                        None => content.built::<GameSettings>().player.first_class(),
+                    };
+                    Some(class.get(content).level_at(character.xp))
                 })
                 .unwrap_or(0);
-            let area = match &snapshot.start {
-                CharacterStart::At(place) => reader.path_of(place.area).unwrap_or("?").to_owned(),
-                CharacterStart::InitialSpawn(_) => spawn_area
+            let area = match &character.start {
+                Some(place) => reader.path_of(place.area).unwrap_or("?").to_owned(),
+                None => spawn_area
                     .clone()
-                    .map(|area| format!("the initial spawn · {area}"))
-                    .unwrap_or_else(|| "the initial spawn".to_owned()),
+                    .map(|area| format!("the game's start · {area}"))
+                    .unwrap_or_else(|| "the game's start".to_owned()),
             };
             Some(TestCharacter {
                 key: key.to_owned(),

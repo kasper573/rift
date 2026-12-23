@@ -8,25 +8,68 @@ use serde::{Deserialize, Serialize};
 use ui::vitals::{Band, BarLook, Held, Shade, Ticks};
 
 use super::{Vital, current, most};
-use crate::core::content::RowCheck;
+use crate::core::content::{RowCheck, SchemaMark, serial};
 use crate::core::math::{ColorGradient, Rgb};
 use crate::systems::shield;
 
-/// How the game colours the bars of vitals.
+/// How the game colours the bars of vitals, each colour shaded from a bar's top edge to its bottom
+/// one.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct VitalBarStyles {
-    /// The player's own bars, under its skill slots and on its character's plate.
-    pub own: VitalBarColors,
-    /// The bars on the plates of those the player's character is an enemy of.
-    pub enemies: VitalBarColors,
-    /// The bars on the plates of everyone else.
-    pub allies: VitalBarColors,
     /// How much health each mark along a plate's health bar stands for.
     pub health_per_mark: f32,
     /// Every how many marks one runs the bar's whole height, where the others reach halfway.
     pub marks_per_bold: u32,
+    /// The colours of the health bars, by whose they are.
+    pub health: HealthBarColors,
+    pub mana: ColorGradient,
+    /// The trail of what a bar just lost, health, shield or mana alike.
+    pub lost: ColorGradient,
+    /// The bands a shield passes through from its top edge to its bottom, in order.
+    #[schemars(extend("minItems" = 2))]
+    pub shield: Vec<ShieldBand>,
+    /// Where the bars of those the player's character is an enemy of differ from the player's own.
+    #[schemars(extend("default" = UnlikeOwnBars::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub enemies: UnlikeOwnBars,
+    /// Where the bars of everyone else do.
+    #[schemars(extend("default" = UnlikeOwnBars::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub allies: UnlikeOwnBars,
+}
+
+/// The colours of health, by whose it is.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct HealthBarColors {
+    /// The player's own bars, under its skill slots and on its character's plate.
+    pub own: ColorGradient,
+    /// The bars on the plates of those the player's character is an enemy of.
+    pub enemies: ColorGradient,
+    /// The bars on the plates of everyone else.
+    pub allies: ColorGradient,
+}
+
+/// The colours in which the bars of someone else differ from the player's own.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct UnlikeOwnBars {
+    /// The colours of a mana bar.
+    #[schemars(transform = SchemaMark::Blank.with("as the player's own"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana: Option<ColorGradient>,
+    /// The trail of what a bar just lost.
+    #[schemars(transform = SchemaMark::Blank.with("as the player's own"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<ColorGradient>,
+    /// The bands a shield passes through.
+    #[schemars(transform = SchemaMark::Blank.with("as the player's own"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shield: Option<Vec<ShieldBand>>,
 }
 
 impl VitalBarStyles {
@@ -37,21 +80,35 @@ impl VitalBarStyles {
             f32::EPSILON,
             "health",
         );
-        for (set, colors) in [
-            ("own", &self.own),
-            ("enemies", &self.enemies),
-            ("allies", &self.allies),
+        for (at, bands) in [
+            ("/shield", Some(&self.shield)),
+            ("/enemies/shield", self.enemies.shield.as_ref()),
+            ("/allies/shield", self.allies.shield.as_ref()),
         ] {
-            colors.check(&format!("{pointer}/{set}"), check);
+            if let Some(bands) = bands {
+                check_bands(&format!("{pointer}{at}"), bands, check);
+            }
         }
     }
 
-    /// The colours of the plate of one who stands as `relation` to the player's character.
-    pub fn toward(&self, relation: PlateRelation) -> &VitalBarColors {
-        match relation {
-            PlateRelation::Own => &self.own,
-            PlateRelation::Ally => &self.allies,
-            PlateRelation::Enemy => &self.enemies,
+    /// The colours of the bars of one who stands as `relation` to the player's character.
+    pub fn toward(&self, relation: PlateRelation) -> VitalBarColors<'_> {
+        let (health, unlike) = match relation {
+            PlateRelation::Own => (&self.health.own, None),
+            PlateRelation::Ally => (&self.health.allies, Some(&self.allies)),
+            PlateRelation::Enemy => (&self.health.enemies, Some(&self.enemies)),
+        };
+        VitalBarColors {
+            health,
+            mana: unlike
+                .and_then(|unlike| unlike.mana.as_ref())
+                .unwrap_or(&self.mana),
+            lost: unlike
+                .and_then(|unlike| unlike.lost.as_ref())
+                .unwrap_or(&self.lost),
+            shield: unlike
+                .and_then(|unlike| unlike.shield.as_ref())
+                .unwrap_or(&self.shield),
         }
     }
 
@@ -73,29 +130,24 @@ pub enum PlateRelation {
     Enemy,
 }
 
-/// The colours of one set of bars, each shaded from its top edge to its bottom one.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_group)]
-pub struct VitalBarColors {
-    pub health: ColorGradient,
-    pub mana: ColorGradient,
-    /// The trail of what a bar just lost, health, shield or mana alike.
-    pub lost: ColorGradient,
-    /// The bands a shield passes through from its top edge to its bottom, in order.
-    #[schemars(extend("minItems" = 2))]
-    pub shield: Vec<ShieldBand>,
+/// The colours of one set of bars.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VitalBarColors<'s> {
+    pub health: &'s ColorGradient,
+    pub mana: &'s ColorGradient,
+    pub lost: &'s ColorGradient,
+    pub shield: &'s [ShieldBand],
 }
 
-impl VitalBarColors {
+impl VitalBarColors<'_> {
     pub fn look(&self, vital: Vital) -> BarLook {
         let fill = match vital {
-            Vital::Health => &self.health,
-            Vital::Mana => &self.mana,
+            Vital::Health => self.health,
+            Vital::Mana => self.mana,
         };
         BarLook {
             fill: shade(fill),
-            lost: shade(&self.lost),
+            lost: shade(self.lost),
             shield: self
                 .shield
                 .iter()
@@ -113,21 +165,20 @@ impl VitalBarColors {
             .first()
             .map_or(ui::egui::Color32::WHITE, |band| band.color.into())
     }
+}
 
-    fn check(&self, pointer: &str, check: &mut RowCheck) {
-        let pointer = format!("{pointer}/shield");
-        check.count(&pointer, self.shield.len(), 2, usize::MAX, "bands");
-        let mut after = 0.0;
-        for (index, band) in self.shield.iter().enumerate() {
-            check.range(
-                format!("{pointer}/{index}/at"),
-                band.at,
-                after,
-                1.0,
-                "share",
-            );
-            after = band.at;
-        }
+fn check_bands(pointer: &str, bands: &[ShieldBand], check: &mut RowCheck) {
+    check.count(pointer, bands.len(), 2, usize::MAX, "bands");
+    let mut after = 0.0;
+    for (index, band) in bands.iter().enumerate() {
+        check.range(
+            format!("{pointer}/{index}/at"),
+            band.at,
+            after,
+            1.0,
+            "share",
+        );
+        after = band.at;
     }
 }
 

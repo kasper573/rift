@@ -285,11 +285,9 @@ pub struct AreaDef {
     /// that is one party's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance: Option<AreaInstanceRules>,
-    /// How sharp the area's maps are drawn, in pixels to a metre.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("the game's own"))]
-    #[schemars(transform = SchemaMark::Part.with(true))]
-    pub map_detail: Option<MapDetail>,
+    /// How sharp the area's maps are drawn, in pixels to a metre: sharper maps take longer for a
+    /// player's machine to draw, and more room to keep.
+    pub map_detail: MapDetail,
     /// The area it lies in, for the trail of names its places are read by: in another area's
     /// region, or in no other area at all.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -340,9 +338,12 @@ impl ContentFile for AreaDef {
         if let Some(rules) = &self.instance {
             rules.check("/instance", cx);
         }
-        if let Some(detail) = self.map_detail {
-            cx.at_least("/map_detail", detail.0, f32::EPSILON, "pixels a meter");
-        }
+        cx.at_least(
+            "/map_detail",
+            self.map_detail.0,
+            f32::EPSILON,
+            "pixels a meter",
+        );
     }
 }
 
@@ -2288,7 +2289,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
 /// The terrain the game begins on: what the initial spawn stands on, so a stage or a blueprint's
 /// canvas looks like the game's own ground; any terrain when the spawn's area did not load.
 pub fn home_terrain(content: &Content) -> Option<TerrainId> {
-    let spawn = content.built::<GameSettings>().initial_spawn;
+    let spawn = content.built::<GameSettings>().start;
     let home = loaded(content, spawn.area).and_then(|area| {
         area.terrains
             .get(usize::from(area.laid().at(spawn.at)))

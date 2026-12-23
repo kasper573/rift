@@ -1,0 +1,64 @@
+{
+  "rarities": [
+    {
+      "word": "common",
+      "name": "Common",
+      "colours": {
+        "from": [
+          150,
+          156,
+          164
+        ],
+        "to": [
+          118,
+          124,
+          132
+        ]
+      }
+    }
+  ],
+  "categories": [
+    {
+      "word": "sword",
+      "name": "Sword",
+      "held": "hand",
+      "stance": "combat/sword.stance.json",
+      "sounds": "step"
+    }
+  ],
+  "sounds": [
+    {
+      "word": "step",
+      "pick_up": "footstep.sfx",
+      "trade": "footstep.sfx",
+      "drop": "footstep.sfx"
+    }
+  ],
+  "work": [
+    {
+      "word": "craft",
+      "move": "craft"
+    }
+  ],
+  "damage_types": [
+    {
+      "word": "slashing",
+      "name": "Slashing",
+      "icon": "blank.png",
+      "armor": true
+    },
+    {
+      "word": "fire",
+      "name": "Fire",
+      "icon": "blank.png"
+    }
+  ],
+  "skill_types": [
+    {
+      "word": "attack",
+      "name": "Attack",
+      "icon": "blank.png",
+      "description": "A plain blow with what is in hand."
+    }
+  ]
+}

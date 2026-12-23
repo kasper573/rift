@@ -41,14 +41,6 @@ pub fn character_route(id: &CharacterId) -> String {
     format!("{CHARACTERS_ROUTE}/{}", id.as_str())
 }
 
-/// What a game asks of its players' characters.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_group)]
-pub struct CharacterSettings {
-    pub name: CharacterNameRules,
-}
-
 /// A saved character's own id, the same wherever it is played and for as long as it lives.
 #[derive(
     JsonSchema, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
@@ -599,7 +591,7 @@ impl AccountCharacters {
         }
         let appearance = asked
             .appearance
-            .unwrap_or_else(|| class.get(content).preset.get(content).0.clone());
+            .unwrap_or_else(|| class.get(content).look.resolve(content).clone());
         let places = character_select::place_count(content);
         let held = self.cards(account).await?;
         if asked.place.0 >= places || held.iter().any(|card| card.place == asked.place) {
@@ -653,7 +645,7 @@ impl AccountCharacters {
     fn check_look(&self, class: ClassId, look: &Appearance) -> Result<(), LookRefusal> {
         let content = &self.content;
         let skeleton = |model| ActorModel::loaded(content, model).map(|body| body.skeleton_id());
-        let preset = &class.get(content).preset.get(content).0;
+        let preset = class.get(content).look.resolve(content);
         if skeleton(look.model).is_none() || skeleton(look.model) != skeleton(preset.model) {
             return Err(LookRefusal { option: None });
         }
@@ -719,7 +711,7 @@ impl AccountCharacters {
     }
 
     fn rules(&self) -> &CharacterNameRules {
-        &self.content.built::<GameSettings>().characters.name
+        &self.content.built::<GameSettings>().names
     }
 
     /// The desk of `account`, held until what it is taken for is done.

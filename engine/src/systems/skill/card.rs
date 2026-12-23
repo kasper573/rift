@@ -1,5 +1,6 @@
 use bevy::prelude::*;
 use bevy_egui::EguiPrimaryContextPass;
+use strum::VariantArray;
 use ui::card::{self, Card, CardResponse, CardTilt};
 use ui::controls::{self, Pill};
 use ui::egui;
@@ -9,7 +10,7 @@ use ui::float;
 use ui::glyph::CardKind;
 use ui::ink;
 
-use super::{Rank, SkillDef, SkillId, SkillKind, SkillMessages, SkillStat};
+use super::{Rank, SkillDef, SkillId, SkillMessages, SkillStat};
 use crate::core::card::CardStyleDef;
 use crate::core::content::Content;
 use crate::core::geometry::Shape;
@@ -113,9 +114,9 @@ pub fn of(world: &World, skill: SkillId) -> SkillCard {
             .get(content)
             .tree
             .node_of(skill)
-            .map(|(key, _)| NodeAccess {
+            .map(|node| NodeAccess {
                 class,
-                node: key.clone(),
+                node: node.key.clone(),
             })
     });
     let learned = me
@@ -193,10 +194,11 @@ pub fn tooltip(
     });
 }
 
-pub fn kind(def: &SkillDef) -> CardKind {
-    match def.kind {
-        SkillKind::Active => CardKind::Active,
-        SkillKind::Passive => CardKind::Passive,
+pub fn kind(content: &Content, skill: SkillId) -> CardKind {
+    if skill.is_passive(content) {
+        CardKind::Passive
+    } else {
+        CardKind::Active
     }
 }
 
@@ -213,19 +215,19 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
         .iter()
         .map(|kind| kind.get(&content).name.as_str())
         .collect();
-    let band = match (def.kind, types.is_empty()) {
-        (SkillKind::Active, true) => words.active_band().to_owned(),
-        (SkillKind::Passive, true) => words.passive_band().to_owned(),
-        (SkillKind::Active, false) => words.active_band_typed(types.join(" · ")),
-        (SkillKind::Passive, false) => words.passive_band_typed(types.join(" · ")),
+    let band = match (card.skill.is_passive(&content), types.is_empty()) {
+        (false, true) => words.active_band().to_owned(),
+        (true, true) => words.passive_band().to_owned(),
+        (false, false) => words.active_band_typed(types.join(" · ")),
+        (true, false) => words.passive_band_typed(types.join(" · ")),
     };
-    let mut shown = Card::new(kind(def), &band, &def.name);
+    let mut shown = Card::new(kind(&content, card.skill), &band, &def.name);
     shown.insignia = def
         .types
         .first()
         .and_then(|kind| gui::image(world, &kind.get(&content).icon))
         .map(|image| image.texture);
-    shown.dress = CardStyleDef::of(&content, def.card_style).dress(world, None);
+    shown.dress = CardStyleDef::of(&content, def.finish).dress(world, None);
     shown.tally = Some(&tally);
     shown.picture = icon;
     shown.close = look.closable.then_some(all.interface.close());
@@ -238,7 +240,7 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
         text::show(
             ui,
             world,
-            &card_overview(&content, def, card).styled(&content),
+            &card_overview(&content, card).styled(&content),
             TextLook::role(TextRole::CardBody, ink::INK2),
             None,
         );
@@ -247,22 +249,21 @@ pub fn show(ui: &mut Ui, world: &mut World, card: &SkillCard, look: CardLook) ->
         }
         status::widget::applied(ui, world, OwnerRow::of_row(card.skill));
         card::heading(ui, plate, words.heading_ranks());
-        for (index, level) in def.levels.iter().enumerate() {
-            let rank = Rank(index as u8 + 1);
+        for (rank, cost) in def.each_rank().zip(&def.points) {
             let lit = rank <= card.rank;
             let color = if lit { ink::INK } else { ink::INK3 };
             ui.add(
                 egui::Label::new(
                     TextRole::CardBody
-                        .rich(rank_line(all, def, rank, level.cost.0))
+                        .rich(rank_line(all, def, rank, cost.0))
                         .color(color),
                 )
                 .wrap(),
             );
         }
-        if !def.masteries.is_empty() {
+        if !def.masters.is_empty() {
             card::heading(ui, plate, words.heading_masters());
-            for recipe in def.masteries.iter().filter_map(|key| key.get(&content)) {
+            for recipe in def.masters.iter().filter_map(|key| key.get(&content)) {
                 let makes = ItemStack::summed(&recipe.makes);
                 item_card::detail_line(ui, world, None, &makes);
             }
@@ -316,10 +317,10 @@ fn type_pills(ui: &mut Ui, world: &mut World, content: &Content, def: &SkillDef)
 
 /// What a skill's card says under its name. Its band already says its kind and its rank, and
 /// its sections what it still needs.
-fn card_overview(content: &Content, def: &SkillDef, card: &SkillCard) -> LineText {
+fn card_overview(content: &Content, card: &SkillCard) -> LineText {
     match card.granted_by {
         Some(item) => lent_line(content, item),
-        None => LineText::plain(use_line(&messages::of(content).skill, def, card.rank)),
+        None => LineText::plain(use_line(content, card.skill, card.rank)),
     }
 }
 
@@ -340,11 +341,12 @@ fn overview(world: &World, content: &Content, def: &SkillDef, card: &SkillCard) 
             None => LineText::plain(words.not_learned()),
         };
     }
-    let usage = use_line(words, def, card.rank);
+    let usage = use_line(content, card.skill, card.rank);
     let (rank, count) = (card.rank.0, def.rank_count());
-    LineText::plain(match def.kind {
-        SkillKind::Active => words.tooltip_active(count, rank, usage),
-        SkillKind::Passive => words.tooltip_passive(count, rank, usage),
+    LineText::plain(if card.skill.is_passive(content) {
+        words.tooltip_passive(count, rank, usage)
+    } else {
+        words.tooltip_active(count, rank, usage)
     })
 }
 
@@ -361,7 +363,7 @@ fn lent_line(content: &Content, item: ItemId) -> LineText {
 fn draw_card(world: &mut World) {
     let material = |world: &World, skill: &SkillId| {
         let content = world.resource::<Content>();
-        CardStyleDef::of(content, skill.get(content).card_style)
+        CardStyleDef::of(content, skill.get(content).finish)
             .material
             .clone()
     };
@@ -380,17 +382,20 @@ fn draw_card(world: &mut World) {
     );
 }
 
-fn use_line(words: &SkillMessages, def: &SkillDef, rank: Rank) -> String {
-    if def.kind == SkillKind::Passive {
+fn use_line(content: &Content, skill: SkillId, rank: Rank) -> String {
+    let words = &messages::of(content).skill;
+    let def = skill.get(content);
+    if skill.is_passive(content) {
         return words.holds_while_known().to_owned();
     }
     let rank = rank.max(Rank::FIRST);
-    let mut parts = vec![def.target.named(words).to_owned()];
-    if let Some(shape) = def.shape_at(rank) {
+    let mut parts = vec![skill.targeting(content).named(words).to_owned()];
+    if let Some(shape) = skill.shape_at(content, rank) {
         parts.push(area_words(words, shape));
     }
-    if let Some(Some(range)) = def.target.range() {
-        parts.push(words.range_of(range.0 + f64::from(def.stat(rank, SkillStat::Range))));
+    let ranged = skill.targeting(content).in_range();
+    if let Some(range) = def.range_at(rank).filter(|_| ranged) {
+        parts.push(words.range_of(range.0));
     }
     if let Some(cast) = &def.cast_time {
         parts.push(words.cast_time_of(cast.seconds.0));
@@ -412,13 +417,13 @@ fn area_words(words: &SkillMessages, shape: Shape) -> String {
 }
 
 fn rank_line(all: &Messages, def: &SkillDef, rank: Rank, cost: u32) -> String {
-    let level = &def.levels[usize::from(rank.0) - 1];
-    let changes: Vec<String> = level
-        .stats
+    let changes: Vec<String> = SkillStat::VARIANTS
         .iter()
-        .map(|(stat, value)| {
+        .map(|stat| (stat, stat.change_at(def, rank)))
+        .filter(|(_, change)| *change != 0.0)
+        .map(|(stat, change)| {
             all.skill
-                .stat_change(stat.key(), value.abs(), Direction::of(*value))
+                .stat_change(stat.key(), change.abs(), Direction::of(change))
         })
         .collect();
     if changes.is_empty() {
@@ -431,7 +436,7 @@ fn rank_line(all: &Messages, def: &SkillDef, rank: Rank, cost: u32) -> String {
 
 fn access_lines(world: &World, content: &Content, access: &NodeAccess) -> Vec<(LineText, bool)> {
     let class = access.class.get(content);
-    let Some(node) = class.tree.node(&access.node) else {
+    let Some(node) = class.tree.node(access.node.as_str()) else {
         return Vec::new();
     };
     let me = session::me(world);
@@ -439,11 +444,12 @@ fn access_lines(world: &World, content: &Content, access: &NodeAccess) -> Vec<(L
         .and_then(|me| world.get::<Learned>(me))
         .cloned()
         .unwrap_or_default();
-    node.requires
-        .iter()
+    class
+        .tree
+        .requirements(node)
         .map(|requirement| {
             let met = me.is_some_and(|me| requirement.met(world, me, class, &held.0));
-            (requirement.line(content, &class.tree), met)
+            (requirement.line(content), met)
         })
         .collect()
 }
@@ -467,9 +473,9 @@ fn use_lines(
             (what, met)
         })
         .collect();
-    if !def.equipment_categories.is_empty() {
-        let met = me.is_some_and(|me| category::equips_any(world, me, &def.equipment_categories));
-        lines.push((category::wanted(content, &def.equipment_categories), met));
+    if !def.wielding.is_empty() {
+        let met = me.is_some_and(|me| category::equips_any(world, me, &def.wielding));
+        lines.push((category::wanted(content, &def.wielding), met));
     }
     let mana = def.mana_at(rank.max(Rank::FIRST));
     if mana > 0.0 {
@@ -477,7 +483,7 @@ fn use_lines(
         lines.push((LineText::plain(words.spends_mana(mana)), held >= mana));
     }
     let bag = me.and_then(|me| world.get::<Inventory>(me));
-    for stack in &def.cost {
+    for stack in &def.uses_up {
         let held = bag.map_or(0, |bag| bag.count(stack.item));
         lines.push((words.spends_item(held, stack.named()), held >= stack.count));
     }

@@ -29,6 +29,7 @@ use crate::systems::social_request::{AnswerSocialRequest, RequestAnswer, SocialR
 use crate::systems::society::tab::{CharacterAction, SocialPage};
 use crate::systems::society::{AccountNumber, RequestCard, SocietyMember, SocietyView};
 use crate::systems::stat::Vital;
+use crate::systems::stat::bars::PlateRelation;
 
 pub struct PartyPage;
 
@@ -340,7 +341,7 @@ fn member_row(
                     let look = content
                         .built::<GameSettings>()
                         .vital_bars
-                        .allies
+                        .toward(PlateRelation::Ally)
                         .look(Vital::Health);
                     health_bar(ui, health, &look, id);
                 }

@@ -27,7 +27,7 @@ use crate::systems::interface::InterfaceIcon;
 use crate::systems::item::card::detail_line;
 use crate::systems::item::inline;
 use crate::systems::item::widget::{answer_drawn, slot_note_source};
-use crate::systems::item::{Inventory, ItemModuleKind, ItemStack};
+use crate::systems::item::{Bound, Inventory, ItemStack};
 use crate::systems::mention::Mention;
 use crate::systems::messages;
 use crate::systems::player::session;
@@ -640,7 +640,7 @@ fn quest_note(world: &World, stack: ItemStack) -> Option<String> {
         return Some(words.item_begins().to_owned());
     }
     let log = session::me(world).and_then(|seen| world.get::<QuestLog>(seen));
-    if !stack.item.get(content).has(ItemModuleKind::QuestItem) {
+    if stack.item.get(content).bound != Bound::QuestItem {
         return log?.active.iter().find_map(|active| {
             let quest = active.quest.get(content);
             quest.objectives().find_map(|objective| match objective {

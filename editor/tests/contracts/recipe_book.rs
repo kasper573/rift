@@ -1,8 +1,8 @@
 use editor::views::recipe_book::{self, Picked, RecipeSide};
 use engine::core::units::Seconds;
-use engine::systems::actor::skeleton::MoveName;
 use engine::systems::crafting::RecipeBookDef;
 use engine::systems::item::{ItemDef, ItemStack};
+use engine::systems::resource::work::WorkDef;
 use serde_json::json;
 use testkit::{BODY, Game, Map, path, said};
 use ui::egui;
@@ -137,36 +137,23 @@ fn a_recipe_book_is_a_list_edited_a_recipe_at_a_time_and_refuses_what_the_loader
         );
     }
 
-    let whittled = Some(MoveName::new("whittle"));
+    let whittled = editor
+        .reader()
+        .and_then(|reader| reader.id_of::<WorkDef>("whittle"))
+        .expect("the work is a row of the rules");
     assert!(recipe_book::set_recipe_work(
         &mut editor,
         &key,
         1,
-        whittled.clone()
+        Some(whittled)
     ));
-    assert!(recipe_book::set_work(
-        &mut editor,
-        &key,
-        MoveName::new("whittle")
-    ));
+    assert!(recipe_book::set_work(&mut editor, &key, whittled));
     support::files(&mut editor);
-    recipe_book::set_work(&mut editor, &key, MoveName::new("knit"));
-    support::files(&mut editor);
-    let refused = editor
-        .project
-        .as_mut()
-        .and_then(|project| project.take_refused())
-        .expect("a move no skeleton declares is refused as it is set");
-    assert_eq!(refused.refusal.problem.rule, "undeclared move");
     let moved = book(&editor, &key);
     assert_eq!(
-        (
-            moved.work.as_str(),
-            &moved.recipes[1].work,
-            &moved.recipes[0].work
-        ),
-        ("whittle", &whittled, &None),
-        "the book's move, and a recipe's own"
+        (moved.work, moved.recipes[1].work, moved.recipes[0].work),
+        (whittled, Some(whittled), None),
+        "the book's work, and a recipe's own"
     );
 
     let before = recipes(&editor, &key);
@@ -210,7 +197,7 @@ fn a_recipe_book_is_a_list_edited_a_recipe_at_a_time_and_refuses_what_the_loader
     let named: Vec<(String, bool)> = book(&editor, &key)
         .recipes
         .iter()
-        .map(|recipe| (recipe.id.0.clone(), recipe.mastery))
+        .map(|recipe| (recipe.key.0.clone(), recipe.mastery))
         .collect();
     assert_eq!(
         named,
@@ -235,13 +222,22 @@ fn game() -> Game {
             json!([{ "type": "resident", "npc": path("npc", "smith"), "at": { "x": 4.0, "y": 4.0 } }]),
         )
         .mark("anvil")
+        .row("work", "forge", json!({ "move": "forge" }))
+        .row("work", "whittle", json!({ "move": "whittle" }))
         .row(
             "recipe_book",
             "smithing",
             json!({
                 "mark": path("attention", "anvil"),
                 "work": "forge",
-                "recipes": [{ "id": "ingot", "makes": [stack("ingot", 1)], "from": [stack("ore", 2), stack("coal", 1)], "takes": 2.5 }],
+                "recipes": [
+                    {
+                        "key": "ingot",
+                        "makes": [stack("ingot", 1)],
+                        "from": [stack("ore", 2), stack("coal", 1)],
+                        "takes": 2.5,
+                    },
+                ],
             }),
         )
         .npc(

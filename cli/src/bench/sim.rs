@@ -132,7 +132,7 @@ struct Played {
 impl Bench {
     /// `areas` copies of the content's spawn area.
     pub fn new(areas: usize, layout: Layout, content: &Content) -> Bench {
-        let area = content.built::<GameSettings>().initial_spawn.area;
+        let area = content.built::<GameSettings>().start.area;
         let worlds: Vec<WorldAt> = (0..areas as u64)
             .map(|ordinal| WorldAt { area, ordinal })
             .collect();
@@ -404,7 +404,7 @@ fn take_quests(world: &mut World, content: &Content, roster: &[Entity]) {
 /// The test characters the players of `area` play, with where each starts.
 fn characters(layout: Layout, content: &Content, area: AreaId) -> Vec<(CharacterSnapshot, Place)> {
     let settings = content.built::<GameSettings>();
-    let spawn = settings.initial_spawn;
+    let spawn = settings.start;
     let all = play::characters(content);
     let mut here: Vec<_> = all
         .iter()

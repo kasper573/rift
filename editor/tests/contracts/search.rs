@@ -4,7 +4,7 @@ use editor::project::ContentEdit;
 use editor::search::{self, AnswerSort, SearchAnswer, SearchLead};
 use editor::shown;
 use editor::tabs::{EditorPage, page_in_front};
-use engine::core::content::{SETTINGS_FILE, default_file, fields_file};
+use engine::core::content::{RULES_FILE, SETTINGS_FILE, default_file, fields_file};
 use engine::systems::area::scene::scene_file;
 use engine::systems::npc::NpcDef;
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ fn village() -> Game {
         .item("flask", json!({ "name": "Antivenom" }))
         .item("pudding", json!({ "name": "Crème Brûlée" }))
         .row(
-            "damage_type",
+            "damage_types",
             "oven",
             json!({ "name": "Embers", "icon": "icons/oven.png" }),
         )
@@ -38,7 +38,7 @@ fn village() -> Game {
                     "lines": [line(json!(["The loaves are ", { "text": "scorched", "ink": "danger" }, " again."]))],
                     "choices": [{ "label": ["Blow on them."], "to": "burn" }],
                 },
-                "burn": { "type": "damage", "by": 1.0, "of": path("damage_type", "oven") },
+                "burn": { "type": "damage", "by": 1.0, "of": path("damage_types", "oven") },
             }),
         )
         .npc(
@@ -101,10 +101,12 @@ fn a_thing_is_found_by_its_name_its_file_and_its_kind_the_start_of_a_word_first(
         ("item venom", vec!["Venom Vial", "Antivenom"]),
         ("creature venom", vec![]),
         ("creature tom", vec!["Old Tom"]),
+        ("embers", vec!["Embers"]),
+        ("damage type oven", vec!["Embers"]),
         (&path("item", "flask"), vec!["Antivenom"]),
     ] {
         let mut things = of_sort(&mut editor, AnswerSort::Things, typed);
-        things.retain(|thing| thing.kind != Some("picture"));
+        things.retain(|thing| thing.kind.as_deref() != Some("picture"));
         assert_eq!(names(&things), found, "{typed}");
     }
 }
@@ -118,23 +120,33 @@ fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
         (
             "walk distance cap",
             "Game › Settings",
+            EditorPage::Game,
             SETTINGS_FILE.to_owned(),
             "/walk_distance_cap",
         ),
         (
             "leash",
             "Creatures › Creatures and people",
+            EditorPage::for_row("npc", &default_file("npc")),
             default_file("npc"),
             "/leash",
         ),
         (
+            "armor",
+            "Game › Rules › Damage types",
+            EditorPage::Rules,
+            RULES_FILE.to_owned(),
+            "/damage_types/0/armor",
+        ),
+        (
             "cancel",
             "Game › Text › Interface",
+            EditorPage::for_row("messages", MESSAGES),
             MESSAGES.to_owned(),
             "/interface/cancel",
         ),
     ];
-    for (typed, within, file, pointer) in cases {
+    for (typed, within, page, file, pointer) in cases {
         let fields = of_sort(&mut editor, AnswerSort::Fields, typed);
         let field = fields
             .iter()
@@ -142,8 +154,7 @@ fn a_setting_and_a_field_of_a_kind_open_at_that_field_marked() {
             .unwrap_or_else(|| panic!("{typed} finds a field of {within}"));
         search::follow(&mut editor, field.clone(), false);
         window.frame(&mut editor, Vec::new());
-        let page = page_in_front(&editor).expect("a page");
-        assert_eq!(page.file().unwrap_or(SETTINGS_FILE.to_owned()), file);
+        assert_eq!(page_in_front(&editor), Some(page));
         let (marked, rect) = editor.form.landing.marked().expect("a place");
         assert_eq!(
             (marked.file.as_str(), marked.pointer.as_str()),
@@ -309,7 +320,7 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
     let mut game = village();
     for vat in 0..6 {
         let row = json!({ "name": format!("Vat {vat}"), "icon": "icons/oven.png" });
-        game = game.row("damage_type", &format!("vat_{vat}"), row);
+        game = game.row("damage_types", &format!("vat_{vat}"), row);
     }
     let mut editor = support::open(game, &scratch);
     search::read_now(&mut editor);
@@ -361,10 +372,12 @@ fn the_box_walks_its_answers_and_opens_the_lit_one() {
     );
     assert!(pass(&mut editor, support::key(Key::Enter, Modifiers::COMMAND)).is_none());
     assert_eq!(editor.tabs.len(), 1);
-    assert_eq!(
-        page_in_front(&editor).and_then(|page| page.file()),
-        Some(path("damage_type", "vat_5"))
-    );
+    assert_eq!(page_in_front(&editor), Some(EditorPage::Rules));
+    let row = whole.answers.iter().find(|answer| answer.lit);
+    pass(&mut editor, Vec::new());
+    let (marked, rect) = editor.form.landing.marked().expect("a place");
+    assert_eq!(Some(marked), row.and_then(|answer| answer.place.as_ref()));
+    assert!(rect.is_some(), "its row among the rules is marked");
 
     editor.search.open_for("vennom");
     let nearest = pass(&mut editor, Vec::new()).expect("answers");

@@ -291,7 +291,7 @@ fn skeleton_of(content: &Content, (table, key): (&str, &str), path: &str) -> Opt
             content
                 .by_path::<TestCharacterDef>(key)?
                 .get(content)
-                .appearance
+                .look(content)
                 .resolve(content)
                 .model,
         )),
@@ -299,9 +299,8 @@ fn skeleton_of(content: &Content, (table, key): (&str, &str), path: &str) -> Opt
             content
                 .by_path::<ClassDef>(key)?
                 .get(content)
-                .preset
-                .get(content)
-                .0
+                .look
+                .resolve(content)
                 .model,
         )),
         ModelPresetDef::TABLE => Some(model_skeleton(
@@ -309,12 +308,16 @@ fn skeleton_of(content: &Content, (table, key): (&str, &str), path: &str) -> Opt
         )),
         ItemDef::TABLE => {
             let index: usize = path
-                .strip_prefix("/kind/looks/")?
+                .strip_prefix("/looks/")?
                 .split('/')
                 .next()?
                 .parse()
                 .ok()?;
-            match content.by_path::<ItemDef>(key)?.get(content).wear()? {
+            match content
+                .by_path::<ItemDef>(key)?
+                .get(content)
+                .wear(content)?
+            {
                 Wear::Worn { looks, .. } => Some(looks.get(index)?.skeleton),
                 Wear::Held { .. } | Wear::Tool { .. } => None,
             }

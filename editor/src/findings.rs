@@ -7,8 +7,8 @@ use engine::core::content::files::default_file;
 use engine::core::content::needed::DEFAULT;
 use engine::core::content::report::{BASED, INVALID_JSON, SAME_IDENTITY};
 use engine::core::content::{
-    AssetKind, ErrorPlace, LoadError, MISSING_FILE, NEEDED, PartSpec, SETTINGS, SETTINGS_FILE,
-    SchemaMark, Weight, fields_file, name_of, table_of,
+    AssetKind, ContentProblem, ErrorPlace, LoadError, MISSING_FILE, NEEDED, PartSpec, RULES_FILE,
+    SETTINGS, SETTINGS_FILE, SchemaMark, Weight, fields_file, name_of, table_of,
 };
 use engine::systems::registry;
 use serde_json::Value;
@@ -22,6 +22,7 @@ use crate::names::title_of_file;
 use crate::project::files::content_holding;
 use crate::project::{ContentEdit, FileBytes, Project, RowSelection};
 use crate::rows::shown_name;
+use crate::rules;
 use crate::schema;
 use crate::tabs::EditorPage;
 use crate::templates;
@@ -30,7 +31,7 @@ use crate::views::area::problems::{self, Problem};
 /// What is wrong with one thing.
 #[derive(Clone, Debug)]
 pub struct Finding {
-    /// The content file it is about, or another file of the game.
+    /// The content file or the row of the rules it is about, or another file of the game.
     pub thing: String,
     pub name: String,
     /// The fields it is about, in words.
@@ -102,7 +103,7 @@ pub fn to_look_at(editor: &mut Editor) -> Vec<Finding> {
 /// How many things stop the game, and how many are worth a look.
 pub fn counts(project: &Project) -> (usize, usize) {
     let things = |errors: &[LoadError]| {
-        let things = errors.iter().map(|error| thing_of(&error.file).to_owned());
+        let things = errors.iter().map(|error| thing_of(project, error));
         things.collect::<std::collections::BTreeSet<_>>().len()
     };
     (things(&errors_that_stop(project)), things(&project.flaws))
@@ -150,7 +151,7 @@ fn put_back(editor: &mut Editor, file: &str) -> Result<(), String> {
     let good = project
         .last_loaded(file)
         .ok_or("The editor never read a good one")?;
-    let name = editor.name_of(thing_of(file));
+    let name = editor.name_of(content_holding(file).unwrap_or(file));
     let mut edit = ContentEdit::new(format!("Put back {name}"));
     edit.write(file.to_owned(), good);
     editor.try_apply(edit)?;
@@ -179,9 +180,18 @@ fn pick_another(editor: &mut Editor, thing: &str, missing: &str) {
         return;
     };
     let index = project.files.index();
-    let options: Vec<String> = match table_of(missing) {
-        Some(table) => index.paths_of(table).map(str::to_owned).collect(),
-        None => {
+    let listed = errors_that_stop(project)
+        .iter()
+        .filter(|error| thing_of(project, error) == thing)
+        .find_map(|error| table_wanted(error, missing));
+    let options: Vec<String> = match (listed, table_of(missing)) {
+        (Some(table), _) => {
+            let reader = project.reader();
+            let words = reader.scope().files_named(table);
+            words.map_or_else(Vec::new, |words| words.paths().to_vec())
+        }
+        (None, Some(table)) => index.paths_of(table).map(str::to_owned).collect(),
+        (None, None) => {
             let kind = AssetKind::of(missing);
             let media = index.media.iter();
             media
@@ -212,7 +222,7 @@ pub fn point_to(editor: &mut Editor, thing: &str, missing: &str, to: &str) -> Re
     let project = editor.project.as_ref().ok_or("no folder is open")?;
     let mut places: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for error in errors_that_stop(project) {
-        if thing_of(&error.file) == thing && names_missing(&error).as_deref() == Some(missing) {
+        if thing_of(project, &error) == thing && names_missing(&error).as_deref() == Some(missing) {
             let pointers = places.entry(error.file.clone()).or_default();
             pointers.push(error.at.pointer().to_owned());
         }
@@ -242,15 +252,31 @@ fn errors_that_stop(project: &Project) -> Vec<LoadError> {
     found
 }
 
-/// What a file of the game belongs to: the content it is part of, or itself.
-fn thing_of(file: &str) -> &str {
-    content_holding(file).unwrap_or(file)
+/// What `error` is about: the content or the row of the rules it is in, or its file itself.
+fn thing_of(project: &Project, error: &LoadError) -> String {
+    if error.file == RULES_FILE
+        && let Some((row, _)) = rules::split(project, error.at.pointer())
+    {
+        return row;
+    }
+    let file = error.file.as_str();
+    content_holding(file).unwrap_or(file).to_owned()
+}
+
+/// Where in the thing it is about `error` is.
+fn place_in_thing<'e>(project: &Project, error: &'e LoadError) -> &'e str {
+    let pointer = error.at.pointer();
+    let row = (error.file == RULES_FILE).then(|| rules::split(project, pointer));
+    row.flatten().map_or(pointer, |(_, within)| within)
 }
 
 fn findings(editor: &mut Editor, errors: Vec<LoadError>) -> Vec<Finding> {
+    let Some(project) = &editor.project else {
+        return Vec::new();
+    };
     let mut things: BTreeMap<String, Vec<LoadError>> = BTreeMap::new();
     for error in errors {
-        let thing = thing_of(&error.file).to_owned();
+        let thing = thing_of(project, &error);
         things.entry(thing).or_default().push(error);
     }
     let mut found: Vec<Finding> = things
@@ -267,7 +293,11 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
         Some(SETTINGS) => "What every game's settings start from".to_owned(),
         Some(table) => format!("Every {}", kind_word(table)),
         None if thing == SETTINGS_FILE => "The game".to_owned(),
-        None => editor.name_of(&thing),
+        None if thing == RULES_FILE => "The game's rules".to_owned(),
+        None => match rules::row_of(&thing) {
+            Some((table, word)) => row_name(editor.project.as_ref()?, table, word),
+            None => editor.name_of(&thing),
+        },
     };
     let first = errors.first()?;
     let of_rule = |rule: &str| errors.iter().find(|error| error.problem.rule == rule);
@@ -282,8 +312,12 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
     if let Some(broken) = of_rule(INVALID_JSON) {
         let good = editor.project.as_ref()?.last_loaded(&broken.file).is_some();
         let why = unreadable(editor.project.as_ref()?, broken);
+        let file = match thing.as_str() {
+            RULES_FILE => "The file of the game's rules".to_owned(),
+            _ => format!("{name}'s file"),
+        };
         return Some(Finding {
-            name: format!("{name}'s file"),
+            name: file,
             ..told(
                 vec!["the whole file".to_owned()],
                 format!("can't be read: {why}"),
@@ -374,7 +408,7 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
             }
         };
         let said = format!("names {}, which isn't there", file_words(&missing));
-        let fields = vec![in_words(error.at.pointer())];
+        let fields = vec![in_words(place_in_thing(project, error))];
         return Some(told(fields, said, Some(mend), error));
     }
     let problem = Problem::of(first);
@@ -411,7 +445,7 @@ fn finding(editor: &mut Editor, thing: String, errors: &[LoadError]) -> Option<F
 
 /// What `error` tells `thing` lacks: each field in words, beside what fills it.
 fn lacks_of(project: &Project, thing: &str, error: &LoadError) -> Vec<(String, String)> {
-    let pointer = error.at.pointer();
+    let pointer = place_in_thing(project, error);
     if error.problem.rule != NEEDED || pointer.is_empty() {
         return parts_lacking(project, thing);
     }
@@ -489,6 +523,28 @@ fn names_missing(error: &LoadError) -> Option<String> {
     let named = error.problem.rule == MISSING_FILE && !error.at.pointer().is_empty();
     let missing = found.strip_prefix('"')?.strip_suffix('"')?;
     named.then(|| missing.to_owned())
+}
+
+/// The table of the rules `error` tells has no row called `missing`.
+fn table_wanted(error: &LoadError, missing: &str) -> Option<&'static str> {
+    let kinds = registry().file_types();
+    let mut tables = kinds.iter().map(|kind| kind.table);
+    tables.find(|table| {
+        let unknown = ContentProblem::unknown_row(table, missing, None);
+        rules::lists(table)
+            && (unknown.found, unknown.expected)
+                == (error.problem.found.clone(), error.problem.expected.clone())
+    })
+}
+
+/// What the row of `table` that goes by `word` is called.
+fn row_name(project: &Project, table: &str, word: &str) -> String {
+    let rules = project.files.json(RULES_FILE);
+    let named = rules.zip(rules::place(project, table, word));
+    let name = named
+        .and_then(|(rules, place)| registry().shown_name(table, rules.pointer(&place.pointer)?));
+    name.filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| word.to_owned())
 }
 
 /// What keeps the file of `error` from reading, in words, with the line.

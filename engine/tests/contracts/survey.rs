@@ -97,7 +97,7 @@ fn a_map_traces_an_even_slope_in_contour_lines_unbroken_across_a_picture() {
         .area("slope", &Map::open(184, 64), json!([]))
         .ground("slope", &slope)
         .hero("slope", 1.0, 1.0)
-        .edit_settings(|settings| settings["map_detail"] = json!(DETAIL.0))
+        .edit("area", "slope", |area| area["map_detail"] = json!(DETAIL.0))
         .load();
     let id = content.declared::<AreaDef>("slope").expect("the slope");
     let area = area::loaded(&content, id).expect("the slope is loaded");
@@ -200,7 +200,7 @@ fn field_game(hut_at: f32) -> Game {
         )
         .liquid("field", &pond)
         .hero("field", 1.0, 1.0)
-        .edit_settings(|settings| settings["map_detail"] = json!(DETAIL.0))
+        .edit("area", "field", |area| area["map_detail"] = json!(DETAIL.0))
 }
 
 /// The hut seen from above: a magenta square 4 m across.

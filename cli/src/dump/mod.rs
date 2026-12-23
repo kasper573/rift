@@ -5,7 +5,7 @@
 //! them. A definition is kept under its path in
 //! the game folder, ending in `.json` once: `items/sword.item.json` for a file,
 //! `props/crate.prop.json` for the fields of a bundle, and `yard.area/scene.json` for a part of
-//! one that is itself JSON. `built/files.json` tells the bytes of every other file of the game, such
+//! one that is itself JSON, `rules.json/memories/met_smith.json` for a row of the rules. `built/files.json` tells the bytes of every other file of the game, such
 //! as its pictures, sounds, models and painted ground.
 
 mod built;
@@ -22,8 +22,8 @@ use std::sync::Arc;
 
 use engine::core::content::{
     AnyTable, CONFIG_FILE, Content, ContentScope, FileWriter, Filed, FilesystemFolder,
-    FolderReader, Layer, LoadPurpose, SETTINGS, SETTINGS_FILE, fields_file, table_of, version,
-    with_content, write_laid,
+    FolderReader, Layer, LoadPurpose, RULES_FILE, SETTINGS, SETTINGS_FILE, Worded, fields_file,
+    table_of, version, with_content, write_laid,
 };
 use engine::systems::area::AreaDef;
 use engine::systems::worlds::Worlds;
@@ -50,8 +50,9 @@ pub fn run(game: &Path, out: &Path, side: LatticeSide) -> Result<(), String> {
     let count = definitions.len();
     let dumped: BTreeSet<String> = definitions.iter().map(|(path, _)| path.clone()).collect();
     let defined = |file: &str| {
-        // What a default file states is in every definition that takes it.
-        if registry().default_of(file).is_some() {
+        // What a default file states is in every definition that takes it, and what the rules list
+        // is a definition a row.
+        if registry().default_of(file).is_some() || file == RULES_FILE {
             return true;
         }
         let shape = shapes.of(file);
@@ -182,8 +183,9 @@ impl Shapes {
 fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)>, String> {
     let mut writer = FileWriter::in_memory().only(|file| file.ends_with(".json"));
     write_laid(registry(), content, &mut writer).map_err(|error| error.to_string())?;
-    writer
-        .into_files()
+    let mut files = writer.into_files();
+    let rules = files.remove(RULES_FILE);
+    let mut definitions = files
         .into_par_iter()
         .map(|(file, bytes)| {
             let (shape, path) = shapes
@@ -203,7 +205,44 @@ fn definitions(content: &Content, shapes: &Shapes) -> Result<Vec<(String, Value)
             };
             Ok((path, definition))
         })
-        .collect()
+        .collect::<Result<Vec<_>, String>>()?;
+    if let Some(rules) = rules {
+        definitions.extend(rows(&rules, shapes)?);
+    }
+    Ok(definitions)
+}
+
+/// A row as it is dumped: its word is its file's to say.
+#[derive(Serialize)]
+struct RowDefinition {
+    #[serde(flatten)]
+    own: Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    id: Option<String>,
+}
+
+/// Every row of `rules`, the file of the game's rules, by the path it is dumped at: under its table,
+/// named by its word.
+fn rows(rules: &[u8], shapes: &Shapes) -> Result<Vec<(String, Value)>, String> {
+    let lists: BTreeMap<String, Vec<Worded<Value>>> =
+        serde_json::from_slice(rules).map_err(|error| format!("{RULES_FILE}: {error}"))?;
+    let mut definitions = Vec::new();
+    for (table, rows) in lists {
+        let shape = shapes
+            .kinds
+            .get(&table)
+            .ok_or_else(|| format!("{RULES_FILE}: {table} states no shape"))?;
+        for row in rows {
+            let name = format!("{RULES_FILE}/{table}/{}", row.word);
+            let own = shape
+                .whole(&row.own)
+                .map_err(|problem| told(&name, &problem))?;
+            let definition = serde_json::to_value(RowDefinition { own, id: row.id })
+                .map_err(|error| format!("{name}: {error}"))?;
+            definitions.push((format!("{name}.json"), definition));
+        }
+    }
+    Ok(definitions)
 }
 
 /// Which file states each value of every content file and of the settings, as the game folder `game`

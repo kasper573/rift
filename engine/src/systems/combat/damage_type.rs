@@ -2,7 +2,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::{
-    ContentFile, ContentId, ImageRef, NamedContent, RowCheck, SchemaMark, serial,
+    ContentFile, ContentId, FileShape, ImageRef, NamedContent, RowCheck, SchemaMark, serial,
 };
 
 pub type DamageTypeId = ContentId<DamageTypeDef>;
@@ -24,7 +24,9 @@ pub struct DamageTypeDef {
 }
 
 impl ContentFile for DamageTypeDef {
-    const TABLE: &'static str = "damage_type";
+    const TABLE: &'static str = "damage_types";
+    const ONE: &'static str = "damage_type";
+    const SHAPE: FileShape = FileShape::Row;
     const SAVED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {

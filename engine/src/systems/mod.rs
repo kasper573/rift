@@ -105,7 +105,6 @@ use crate::core::units::{Hertz, HourOfDay, Meters, Seconds, WindowPx};
 use crate::core::vfx::Stages;
 use crate::core::vfx::render::VfxRenderPlugin;
 use crate::systems::area::AreaId;
-use crate::systems::player::CharacterDefId;
 
 pub const TICK_HZ: Hertz = Hertz(30.0);
 
@@ -255,18 +254,20 @@ pub struct WorldArea(pub AreaId);
 #[serde(deny_unknown_fields)]
 pub struct GameSettings {
     /// What the game is called.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
     /// The version of the engine's files the game is written in.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub content_version: ContentVersion,
     /// Where every new character starts.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub initial_spawn: area::Place,
-    /// What every new character starts as.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub character: CharacterDefId,
+    pub start: area::Place,
+    /// What a player may call a character.
+    pub names: player::names::CharacterNameRules,
+    /// What an account may be, by what its sign-in says of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub roles: Vec<account::AccountRole>,
+    /// What every character has, whatever their class.
+    pub player: player::PlayerSettings,
     /// Without one the game has no clock: every area's light stands as authored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub daylight: Option<area::DayCycle>,
@@ -286,19 +287,22 @@ pub struct GameSettings {
     pub walk_distance_cap: Meters,
     /// How far a player's map of the ground around them reaches, at each step they may choose.
     pub map_reaches: area_map::MapReaches,
-    /// How many pixels a metre of ground spans in the maps' sharpest pictures, where an area names
-    /// no detail of its own: sharper maps take longer for a player's machine to draw, and more room
-    /// to keep.
-    pub map_detail: area_map::pictures::MapDetail,
     /// How long a fallen npc that never comes back lies before it is gone.
     pub corpses_linger: Seconds,
+    /// How long until a fallen npc is back, where what places it doesn't say.
+    pub respawn: Seconds,
     /// How long a character's claim on a foe holds after their last hit: whoever holds it when the
     /// foe falls is credited with the fall, and what it drops is theirs.
     pub claims_last: Seconds,
     pub resistance: combat::ResistanceSettings,
     /// How much of a blow Armor stops.
     pub armor: combat::ArmorSettings,
-    pub damage_notification_styles: notification::pop::DamageNotificationStyles,
+    /// The numbers bursting out of actors, by how much a blow took.
+    pub damage_numbers: Vec<notification::pop::DamageNumber>,
+    /// Those of the damage taken, where they have steps and sizes of their own.
+    #[schemars(transform = SchemaMark::Blank.with("the damage numbers, in their colour for damage taken"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub damage_taken: Option<Vec<notification::pop::DamageTakenNumber>>,
     pub vital_bars: stat::bars::VitalBarStyles,
     pub slots: SlotCounts,
     pub drops: DroppedItems,
@@ -315,6 +319,8 @@ pub struct GameSettings {
     pub dialogue_shots: dialogue::camera::DialogueShots,
     pub relations: SideRelations,
     pub history: history::HistorySettings,
+    /// How close one must be to somebody or something, unless it says its own.
+    pub reach: ReachSettings,
     /// How many ways to go on the terminal offers at the most for a command being typed, and how
     /// many players a search by name lists.
     pub suggestions: u32,
@@ -326,8 +332,6 @@ pub struct GameSettings {
     /// How long a character stays in the world once its player is gone, however they left. At
     /// zero it is gone at once.
     pub lingers_for: Seconds,
-    /// What the game asks of its players' characters.
-    pub characters: player::characters::CharacterSettings,
     pub requests: social_request::RequestSettings,
     pub chat: chat::ChatSettings,
     /// How friends work. A game without it has no friends.
@@ -345,6 +349,18 @@ pub struct GameSettings {
     /// How the market works. A game without it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub market: Option<market::MarketSettings>,
+}
+
+/// How close one must be to talk to somebody and to use a thing.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct ReachSettings {
+    /// How close one must be to talk to somebody.
+    pub talk: Meters,
+    /// How close one must be to use a thing.
+    #[serde(rename = "use")]
+    pub to_use: Meters,
 }
 
 /// How much a character keeps.
@@ -940,35 +956,30 @@ pub fn tables() -> ContentRegistry {
         .named::<chat::ChatChannelDef>()
         .file::<item::ItemDef>()
         .named::<item::ItemDef>()
-        .modules::<item::ItemDef>()
-        .file::<item::rarity::ItemRarityDef>()
+        .row::<item::rarity::ItemRarityDef>()
         .named::<item::rarity::ItemRarityDef>()
-        .file::<item::ToolTypeDef>()
-        .named::<item::ToolTypeDef>()
-        .file::<equipment::category::EquipmentCategoryDef>()
+        .row::<equipment::category::EquipmentCategoryDef>()
         .named::<equipment::category::EquipmentCategoryDef>()
-        .file::<combat::damage_type::DamageTypeDef>()
+        .row::<item::sounds::ItemSoundsDef>()
+        .row::<resource::work::WorkDef>()
+        .row::<combat::damage_type::DamageTypeDef>()
         .named::<combat::damage_type::DamageTypeDef>()
-        .file::<skill::skill_type::SkillTypeDef>()
+        .row::<skill::skill_type::SkillTypeDef>()
         .named::<skill::skill_type::SkillTypeDef>()
-        .file::<status::status_type::StatusTypeDef>()
+        .row::<status::status_type::StatusTypeDef>()
         .named::<status::status_type::StatusTypeDef>()
+        .row::<memory::MemoryDef>()
+        .named::<memory::MemoryDef>()
         .file::<class::ClassDef>()
         .named::<class::ClassDef>()
-        .file::<memory::MemoryDef>()
-        .named::<memory::MemoryDef>()
         .file::<notification::NotificationDef>()
         .file::<npc::NpcDef>()
         .named::<npc::NpcDef>()
         .modules::<npc::NpcDef>()
-        .file::<player::CharacterDef>()
-        .file::<player::names::WordListDef>()
         .file::<screen::characters::glyph::GlyphDef>()
-        .modules::<player::CharacterDef>()
         .file::<player::test_character::TestCharacterDef>()
         .named::<player::test_character::TestCharacterDef>()
         .file::<crafting::RecipeBookDef>()
-        .modules::<crafting::RecipeBookDef>()
         .file::<quest::QuestDef>()
         .named::<quest::QuestDef>()
         .modules::<quest::QuestDef>()
@@ -978,20 +989,15 @@ pub fn tables() -> ContentRegistry {
         .named::<resource::ResourceDef>()
         .modules::<resource::ResourceDef>()
         .file::<crate::core::script::ScriptDef>()
-        .file::<account::RoleDef>()
-        .named::<account::RoleDef>()
         .file::<command::TerminalCommandDef>()
         .file::<shop::ShopDef>()
         .named::<shop::ShopDef>()
-        .modules::<shop::ShopDef>()
         .file::<skill::SkillDef>()
         .named::<skill::SkillDef>()
-        .modules::<skill::SkillDef>()
         .file::<emote::EmoteDef>()
         .named::<emote::EmoteDef>()
         .file::<status::StatusEffectDef>()
         .named::<status::StatusEffectDef>()
-        .modules::<status::StatusEffectDef>()
         .file::<mount::MountDef>()
         .named::<mount::MountDef>()
         .modules::<mount::MountDef>()
@@ -1018,7 +1024,7 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, area::sky::check_times)
         .hook(LoadStep::Across, spawner::check_heard)
         .hook(LoadStep::Across, interact::check_titled)
-        .hook(LoadStep::Across, item::check_used)
+        .hook(LoadStep::Across, item::check_all)
         .hook(LoadStep::Across, quest::build_parties)
         .hook(LoadStep::Across, class::check_all)
         .hook(LoadStep::Across, npc::check_all)
@@ -1028,6 +1034,8 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, item::check_pictures)
         .hook(LoadStep::Across, item::check_looks)
         .hook(LoadStep::Across, item::rarity::check_all)
+        .hook(LoadStep::Across, equipment::category::check_all)
+        .hook(LoadStep::Across, resource::work::check_all)
         .hook(LoadStep::Across, attention::check_icons)
         .hook(LoadStep::Across, stat::check_vfx)
         .hook(LoadStep::Across, combat::check_vfx)
@@ -1036,7 +1044,7 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Across, status::check_vfx)
         .hook(LoadStep::Across, actor::model::check_vfx)
         .hook(LoadStep::Across, skill::aim::check_vfx)
-        .hook(LoadStep::Across, player::test_character::check_all);
+        .hook(LoadStep::Settings, player::test_character::check_all);
     registry
 }
 
@@ -1067,19 +1075,25 @@ fn check_settings(loading: &mut Loading) {
         "meters, as far as a walk may be headed",
     );
     settings.map_reaches.check("/map_reaches", &mut check);
-    check.at_least(
-        "/map_detail",
-        settings.map_detail.0,
-        f32::EPSILON,
-        "pixels a meter",
-    );
     check.at_least("/corpses_linger", settings.corpses_linger.0, 0.0, "seconds");
+    check.at_least("/respawn", settings.respawn.0, 0.0, "seconds");
+    check.at_least("/reach/talk", settings.reach.talk.0, 0.0, "meters");
+    check.at_least("/reach/use", settings.reach.to_use.0, 0.0, "meters");
     check.at_least("/claims_last", settings.claims_last.0, 0.0, "seconds");
     settings.resistance.check(&mut check);
     settings.armor.check(&mut check);
-    settings
-        .damage_notification_styles
-        .check("/damage_notification_styles", &mut check);
+    let numbers = settings.damage_numbers.iter();
+    notification::pop::check_damage_steps(
+        "/damage_numbers",
+        numbers.map(|row| (row.from, row.size)),
+        &mut check,
+    );
+    if let Some(taken) = &settings.damage_taken {
+        let taken = taken.iter().map(|row| (row.from, row.size));
+        notification::pop::check_damage_steps("/damage_taken", taken, &mut check);
+    }
+    settings.player.check("/player", &mut check);
+    account::AccountRole::check_all(&settings.roles, "/roles", &mut check);
     settings.vital_bars.check("/vital_bars", &mut check);
     for (field, slots) in [
         ("bag", settings.slots.bag),
@@ -1224,10 +1238,7 @@ fn check_settings(loading: &mut Loading) {
     );
     check.at_least("/history/kept", settings.history.kept, 1, "records");
     check_look(&mut check, &settings.look);
-    settings
-        .characters
-        .name
-        .check("/characters/name", &mut check);
+    settings.names.check("/names", &mut check);
     dialogue::camera::check(&mut check, &settings.dialogue_shots);
     for error in check.into_errors() {
         loading.json_error(SETTINGS_FILE, &error.pointer, error.problem);
@@ -1236,7 +1247,7 @@ fn check_settings(loading: &mut Loading) {
     item::deliver::check(loading, &content, settings);
     market::check(loading, &content, settings);
     if loading.thorough() {
-        check_reach(loading, &content, settings.initial_spawn);
+        check_reach(loading, &content, settings.start);
     }
 }
 
@@ -1388,7 +1399,7 @@ fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place) {
     if let Err(problem) = area::check_place(content, spawn) {
         loading.json_error(
             SETTINGS_FILE,
-            "/initial_spawn",
+            "/start",
             ContentProblem::new(problem.rule, problem.found, problem.expected)
                 .near(problem.nearest),
         );
@@ -1396,7 +1407,7 @@ fn check_reach(loading: &mut Loading, content: &Content, spawn: area::Place) {
     for (site, problem) in area::check_islands(content, spawn) {
         match site {
             area::IslandSite::Scene(file, pointer) => loading.json_error(&file, &pointer, problem),
-            area::IslandSite::Spawn => loading.json_error(SETTINGS_FILE, "/initial_spawn", problem),
+            area::IslandSite::Spawn => loading.json_error(SETTINGS_FILE, "/start", problem),
         }
     }
 }

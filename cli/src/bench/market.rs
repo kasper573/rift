@@ -141,7 +141,7 @@ pub fn trade(
         if let Some(stack) = sold {
             let list = MarketAsk::List {
                 goods: vec![stack],
-                price: vec![ItemStack::new(settings.default_currency, price_of(turn))],
+                price: vec![ItemStack::new(settings.currency, price_of(turn))],
                 duration: settings.durations[0],
             };
             from_client(world, conn, MarketRequest::Ask(list));
@@ -168,7 +168,7 @@ fn listing(
         id: ListingId(index as u64 + 1),
         seller: seller.clone(),
         goods: vec![ItemStack::new(item, 1 + index as u32 % most)].into(),
-        price: vec![ItemStack::new(settings.default_currency, price_of(index))].into(),
+        price: vec![ItemStack::new(settings.currency, price_of(index))].into(),
         deposit: vec![settings.deposit()].into(),
         ends: now.after(Seconds(duration.0 * share)),
     })
@@ -178,7 +178,7 @@ fn listing(
 fn goods(content: &Content, settings: &MarketSettings) -> Vec<ItemId> {
     content
         .ids::<ItemDef>()
-        .filter(|&item| item != settings.default_currency && !item.get(content).bound())
+        .filter(|&item| item != settings.currency && !item.get(content).bound())
         .collect()
 }
 

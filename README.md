@@ -574,6 +574,12 @@ the thing itself can say, such as its name and its look, no default file may sta
 it keeps the game from starting, and the load names every one. The editor opens such a game all the
 same.
 
+What is too small for a file of its own is a row of a table of `rules.json`: the rarities, the item
+categories, the sets of sounds, the ways to work, the kinds of damage, skill and status, and what a
+character can remember. A row goes by its `word`, unique in its table, and that word is what every
+other file names it by. The rarities stand from the most common to the rarest. A row players keep
+something of states as its `id` what they know it by, once its word is another.
+
 A content deploy needs no client build: the server restarts on the new folder, and players reconnect,
 sync the changed files and rejoin.
 

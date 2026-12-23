@@ -51,6 +51,7 @@ use crate::project::{
     self, AppliedStep, CheckedEdit, ContentEdit, EditRefusal, EditViewpoint, Project, RowSelection,
 };
 use crate::row_form;
+use crate::rules;
 use crate::scenes::{self, SceneStep, WindowMenu};
 use crate::schema::SchemaShapes;
 use crate::search::{self, SearchBox};
@@ -806,6 +807,14 @@ impl Editor {
     }
 
     pub fn open_row(&mut self, table: &str, key: &str) {
+        if let Some(place) = self
+            .project
+            .as_ref()
+            .and_then(|p| rules::place(p, table, key))
+        {
+            self.open_at(&place, false);
+            return;
+        }
         self.open_page(EditorPage::for_row(table, key));
         self.select(RowSelection::row(table, key));
     }

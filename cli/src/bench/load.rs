@@ -283,7 +283,7 @@ struct WarmQuestions {
 
 fn warm_questions(content: &Content) -> Result<Vec<WarmQuestions>, String> {
     let settings = content.built::<GameSettings>();
-    let (area, from) = (settings.initial_spawn.area, settings.initial_spawn.at);
+    let (area, from) = (settings.start.area, settings.start.at);
     let within = settings.walk_destination_radius.0;
     let points: Vec<Pos<Meters>> = (0..ASKED)
         .map(|index| {

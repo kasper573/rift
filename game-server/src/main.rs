@@ -180,7 +180,7 @@ fn main() {
     let http_addr = listener.local_addr().expect("bound http address");
     let areas = Worlds::of(&content);
     let lobby = Lobby {
-        spawn: WorldName::shared(settings.initial_spawn.area),
+        spawn: WorldName::shared(settings.start.area),
         dealt: content
             .ids::<AreaDef>()
             .filter(|area| {

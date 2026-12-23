@@ -241,7 +241,7 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         let (day, dusk) = (path("lighting", "start"), path("lighting", "dusk"));
         let file = "starter/default.area.json";
 
-        let written = reader(&game).rewritten_default(file, &renames(&[(&day, &dusk)]));
+        let written = reader(&game).rewritten_whole(file, &renames(&[(&day, &dusk)]));
 
         let fields = text(&written, file);
         assert!(fields.contains(&dusk) && !fields.contains(&day), "{fields}");

@@ -119,7 +119,7 @@ fn beach() -> Sim {
                 "interacted": { "type": "on", "event": "interacted", "verb": "open", "reach": 1.5, "next": "looted" },
                 "looted": {
                     "type": "if",
-                    "test": { "type": "memory", "memory": "chest_looted.memory.json" },
+                    "test": { "type": "memory", "memory": "chest_looted" },
                     "yes": "empty",
                     "no": "loot",
                 },
@@ -128,7 +128,7 @@ fn beach() -> Sim {
                     "give": [{ "item": "gold.item.json", "count": 5 }],
                     "done": "remember",
                 },
-                "remember": { "type": "remember", "memory": "chest_looted.memory.json", "next": "found" },
+                "remember": { "type": "remember", "memory": "chest_looted", "next": "found" },
                 "found": said("Five coins glint in the sand."),
                 "empty": said("Only sand."),
             }),
@@ -136,7 +136,7 @@ fn beach() -> Sim {
         .hero("beach", 4.0, 4.0)
         .item(
             "gold",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 1000 }] }),
+            json!({ "category": "material", "stack": 1000 }),
         )
         .memory("chest_looted", "daily")
         .prop("look", json!({ "type": "none" }))

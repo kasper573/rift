@@ -55,7 +55,7 @@ fn what_a_server_saved_as_it_stopped_is_what_the_next_one_plays_on() {
     movement::relocate(&mut village.world, wren, Pos::new(6.0, 2.0));
     let staged = JoinAs {
         snapshot: CharacterSnapshot::of_def(&content, "Stand-in", player::def(&content)),
-        start: content.built::<GameSettings>().initial_spawn,
+        start: content.built::<GameSettings>().start,
         origin: JoinOrigin::Staged,
     };
     village.sign_in(2, "hale", Some(staged));
@@ -175,7 +175,7 @@ fn a_character_that_left_is_read_from_memory_until_the_store_has_it() {
     let village_saved_as = village.saved_as(wren);
     let staged = JoinAs {
         snapshot: CharacterSnapshot::of_def(&content, "Stand-in", player::def(&content)),
-        start: content.built::<GameSettings>().initial_spawn,
+        start: content.built::<GameSettings>().start,
         origin: JoinOrigin::Staged,
     };
     village.sign_in(2, "hale", Some(staged));
@@ -258,7 +258,7 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
         .remove("errand.quest.json")
         .remove("token.item.json")
         .edit_settings(|settings| settings["slots"]["bag"] = json!(2))
-        .edit("class", "hero", |hero| hero["tree"] = json!({}))
+        .edit("class", "hero", |hero| hero["tree"] = json!([]))
         .load();
     let loaded = load::load(&changed, &saved).expect("she still loads");
     let changes = vec![
@@ -383,7 +383,7 @@ fn a_character_comes_back_whole_to_a_game_that_changed_and_is_told_once_what_bec
     let moved = load::load(&without_forest, &saved).expect("she still loads");
     assert_eq!(
         moved.start,
-        without_forest.built::<GameSettings>().initial_spawn,
+        without_forest.built::<GameSettings>().start,
         "a character whose area is gone starts where the game does"
     );
 }
@@ -411,7 +411,7 @@ fn ranks_are_handed_back_where_the_game_now_asks_more_for_what_they_stand_on() {
         let after = game(None)
             .edit("skill", "guard", |guard| {
                 guard["name"] = json!("Bulwark");
-                guard["levels"] = json!([{ "cost": cost }]);
+                guard["points"] = json!([cost]);
             })
             .rename("skill", "guard", "bulwark")
             .load();
@@ -479,7 +479,7 @@ fn a_character_keeps_what_they_hold_of_renamed_files_and_nothing_made_where_thos
         .rename("script", "mends", "heals")
         .item(
             "token",
-            json!({ "id": "token.item.json#2", "kind": { "type": "resource" } }),
+            json!({ "category": "material", "id": "token.item.json#2" }),
         )
         .load();
     let loaded = load::load(&after, &saved).expect("she still loads");
@@ -667,8 +667,7 @@ fn serving(content: &Content, area: &str) -> Sim {
 /// errand that asks for one of them, and a class with a skill to learn. It has no messages, so
 /// what a bag has no room for is kept aside.
 fn game(forest: Option<&Map>) -> Game {
-    let stacked =
-        json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 50 }] });
+    let stacked = json!({ "category": "material", "stack": 50 });
     let game = Game::new()
         .area("village", &Map::open(9, 9), json!([]))
         .hero("village", 4.0, 4.0)
@@ -692,10 +691,11 @@ fn game(forest: Option<&Map>) -> Game {
             }),
         )
         .edit("class", "hero", |hero| {
-            hero["tree"] = json!({
-                "guard": { "skill": "guard.skill.json", "at": { "x": 0.0, "y": 0.0 } },
-            });
-            hero["levels"] = json!([{ "xp": 0, "skill_points": 2 }]);
+            hero["tree"] = json!([
+                { "key": "guard", "skill": "guard.skill.json", "at": [0.0, -0.428571] },
+            ]);
+            hero["xp"] = json!([0]);
+            hero["skill_points"] = json!([2]);
         })
         .row(
             "skill",
@@ -703,10 +703,10 @@ fn game(forest: Option<&Map>) -> Game {
             json!({
                 "name": "Guard",
                 "icon": "icons/hero.png",
-                "target": { "type": "caster" },
+                "target": "self",
+                "points": [1],
                 "cooldown": 600.0,
-                "levels": [{ "cost": 1 }],
-                "modules": [{ "type": "script", "script": "mends.script.json" }],
+                "scripts": [{ "script": "mends.script.json" }],
             }),
         )
         .script(

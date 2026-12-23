@@ -9,7 +9,7 @@ use engine::core::content::Content;
 use engine::core::math::Pos;
 use engine::core::net::auth::TokenClaims;
 use engine::core::units::{MeterPos, Storey, StoreyPos};
-use engine::systems::account::{AccountIdentity, RoleDef};
+use engine::systems::account::{AccountIdentity, RoleWord};
 use engine::systems::chat::{ChatChannel, ChatEmbed, ChatEmbedKind, ChatLocation, ChatSpeaker};
 use engine::systems::input::map::InputMap;
 use engine::systems::player::{self, AreaDrawn};
@@ -281,13 +281,13 @@ fn a_command_based_on_one_for_a_role_opens_to_nobody_its_own_file_does_not_name(
             leap[field] = value.clone();
         }
         game()
-            .row(
-                "role",
-                "keeper",
-                json!({ "name": "Keeper", "claim": "/realm/roles", "value": "keeper" }),
-            )
+            .edit_settings(|settings| {
+                settings["roles"] = json!([
+                    { "word": "keeper", "name": "Keeper", "claim": "/realm/roles", "value": "keeper" },
+                ]);
+            })
             .edit("command", "warp", |warp| {
-                warp["roles"] = json!([path("role", "keeper")]);
+                warp["roles"] = json!(["keeper"]);
             })
             .row("command", "leap", leap)
     };
@@ -321,22 +321,27 @@ fn a_command_based_on_one_for_a_role_opens_to_nobody_its_own_file_does_not_name(
 #[test]
 fn a_command_is_for_the_roles_it_names_which_an_account_holds_by_what_its_token_claims() {
     let content = game()
-        .row(
-            "role",
-            "keeper",
-            json!({ "name": "Keeper", "claim": "/realm/roles", "value": "keeper" }),
-        )
+        .edit_settings(|settings| {
+            settings["roles"] = json!([
+                { "word": "keeper", "name": "Keeper", "claim": "/realm/roles", "value": "keeper" },
+            ]);
+        })
         .edit("command", "warp", |warp| {
-            warp["roles"] = json!([path("role", "keeper")]);
+            warp["roles"] = json!(["keeper"]);
         })
         .load();
-    let keeper = content
-        .by_path::<RoleDef>(&path("role", "keeper"))
-        .expect("the keeper role");
+    let keeper = RoleWord("keeper".to_owned());
     for (claims, held) in [
         (json!({ "realm": { "roles": ["player", "keeper"] } }), true),
         (json!({ "realm": { "roles": "player keeper" } }), true),
         (json!({ "realm": { "roles": ["player"] } }), false),
+        (json!({ "realm": { "roles": ["keeper-x"] } }), false),
+        (json!({ "realm": { "roles": "keeper-x" } }), false),
+        (json!({ "realm": { "roles": { "keeper": true } } }), false),
+        (
+            json!({ "realm": { "roles": [{ "keeper": "keeper" }] } }),
+            false,
+        ),
         (json!({ "roles": ["keeper"] }), false),
         (json!({}), false),
     ] {
@@ -382,10 +387,32 @@ fn a_command_is_for_the_roles_it_names_which_an_account_holds_by_what_its_token_
 }
 
 #[test]
+fn a_command_for_a_role_the_game_lacks_is_refused() {
+    let refused = game()
+        .edit("command", "warp", |warp| {
+            warp["roles"] = json!(["keper"]);
+        })
+        .edit_settings(|settings| {
+            settings["roles"] = json!([
+                { "word": "keeper", "name": "Keeper", "claim": "/realm/roles", "value": "keeper" },
+            ]);
+        })
+        .try_load()
+        .err()
+        .expect("refused");
+    let told: Vec<_> = refused
+        .errors
+        .iter()
+        .map(|error| (error.file.as_str(), error.problem.rule))
+        .collect();
+    assert_eq!(told, [("warp.command.json", "unknown role")], "{refused}");
+}
+
+#[test]
 fn a_command_being_typed_goes_on_by_name_and_then_by_what_the_input_at_hand_takes() {
     let content = game()
-        .item("plank", json!({ "kind": { "type": "resource" } }))
-        .item("pickaxe", json!({ "kind": { "type": "resource" } }))
+        .item("plank", json!({ "category": "material" }))
+        .item("pickaxe", json!({ "category": "material" }))
         .edit_settings(|settings| settings["suggestions"] = json!(2))
         .load();
     let mut sim = serving(content.clone(), "camp");
@@ -520,7 +547,7 @@ fn game() -> Game {
         .area("wood", &Map::open(6, 6), json!([]))
         .hero("camp", 2.0, 2.0)
         .sfx("ui_refuse")
-        .item("potion", json!({ "kind": { "type": "resource" } }))
+        .item("potion", json!({ "category": "material" }))
         .row(
             "script",
             "give",

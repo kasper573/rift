@@ -41,7 +41,6 @@ pub fn row(ui: &mut Ui, world: &mut World, width: f32, first_row: Align) {
         return;
     }
     let content = world.resource::<Content>().clone();
-    let messages = messages::of(&content);
     let now = time::server_now(world);
     let pitch = ICON + GAP;
     let across = (((width + GAP) / pitch).floor() as usize).max(1);
@@ -62,7 +61,7 @@ pub fn row(ui: &mut Ui, world: &mut World, width: f32, first_row: Align) {
         );
         let response = ui.interact(rect, ui.id().with(("status", index)), Sense::hover());
         icon(ui, world, rect, def, false);
-        name(&response, messages, def);
+        name(&response, &content, def);
         let shield_left = shields
             .iter()
             .find(|shield| shield.status == status.effect)
@@ -97,7 +96,7 @@ impl StatusStrip {
             return None;
         }
         listed.sort_by_key(|status| {
-            let helps = status.effect.get(content).category == StatusCategory::Buff;
+            let helps = status.effect.get(content).category(content) == StatusCategory::Buff;
             (helps, status.until.map_or(u64::MAX, |until| until.0))
         });
         let more = listed.split_off(listed.len().min(MOST_LISTED));
@@ -143,7 +142,7 @@ impl StatusStrip {
                 ui.painter()
                     .text(at, Align2::RIGHT_CENTER, left, font.clone(), Color32::WHITE);
             }
-            name(&response, messages, def);
+            name(&response, &content, def);
             tooltip(&response, world, status, self.now, None);
         }
         if !self.more.is_empty() {
@@ -254,7 +253,8 @@ pub fn icon(ui: &mut Ui, world: &mut World, rect: Rect, def: &StatusEffectDef, m
     if let Some(image) = gui::image(world, &def.icon) {
         egui::Image::new(SizedTexture::new(image.texture, rect.size())).paint_at(ui, rect);
     }
-    ring(ui, framed, def.category, ring_width);
+    let category = def.category(world.resource::<Content>());
+    ring(ui, framed, category, ring_width);
     if mine {
         let outline = Stroke::new(ring_width.max(1.0), Color32::WHITE);
         ui.painter()
@@ -301,9 +301,8 @@ fn told(response: &Response, world: &mut World, status: &StatusInstance, carried
                 ui.add(image.widget(Vec2::splat(TextRole::Tooltip.size())));
             }
             ui.label(face::bold(def.name.as_str()).size(TextRole::Tooltip.size()));
-            for kind in &def.types {
-                let kind = kind.get(&content);
-                let icon = gui::image(world, &kind.icon).map(|image| image.texture);
+            for (kind, icon) in def.marked_kinds(&content) {
+                let icon = gui::image(world, icon).map(|image| image.texture);
                 controls::kind_pill(ui, icon, &kind.name, Pill::Ink);
             }
         });
@@ -347,8 +346,9 @@ fn told(response: &Response, world: &mut World, status: &StatusInstance, carried
     });
 }
 
-fn name(response: &Response, messages: &Messages, def: &StatusEffectDef) {
-    let category = def.category.named(&messages.status);
+fn name(response: &Response, content: &Content, def: &StatusEffectDef) {
+    let messages = messages::of(content);
+    let category = def.category(content).named(&messages.status);
     let label = messages.status.named(category, &def.name);
     response
         .widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, label.clone()));

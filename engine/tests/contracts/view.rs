@@ -57,7 +57,7 @@ use engine::systems::screen::ClientScreen;
 use engine::systems::view::CameraFollowPlugin;
 use engine::systems::visibility::Concealed;
 use serde_json::json;
-use testkit::{APEX, BODY, CLIP, GEAR, Game, HEIGHTS, Map, RUN_PACE, WALK_PACE, path, png};
+use testkit::{APEX, BODY, CLIP, Game, HEIGHTS, Map, RUN_PACE, WALK_PACE, path, png};
 
 const SIZE: GroundSize = GroundSize {
     width: 32,
@@ -843,10 +843,7 @@ fn a_held_prop_hangs_from_its_hand_and_leaves_with_it() {
             "bow",
             json!({ "name": "bow", "hands": 2, "hand": "main", "prop": "last" }),
         )
-        .equipment(
-            "bow",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": path("stance", "bow") } }),
-        );
+        .equipment("bow", json!({ "stance": path("stance", "bow") }));
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, content) = viewer(game, folder.path());
     let sword = testkit::Declared::declared::<ItemDef>(&content, "sword").expect("a sword");
@@ -931,7 +928,10 @@ fn a_rider_lays_what_they_hold_on_their_mount_and_keeps_the_tool_they_work_with_
     let steed = steed.expect("the boat stands under its rider");
     let hand = joint_of(&mut app, rider, "hand.r").expect("the rider's rig stands");
     let gear = joint_of(&mut app, steed, "hand.l").expect("the boat's rig stands");
-    let sword_look = sword.get(&content).look;
+    let sword_look = sword
+        .get(&content)
+        .look(&content)
+        .expect("the sword's look");
     let hung_as = |app: &mut App| {
         app.world_mut()
             .run_system_cached(render::hang)
@@ -975,7 +975,13 @@ fn a_rider_lays_what_they_hold_on_their_mount_and_keeps_the_tool_they_work_with_
     });
     assert_eq!(
         hung_as(&mut app),
-        vec![(hand, fishing_rod.get(&content).look)],
+        vec![(
+            hand,
+            fishing_rod
+                .get(&content)
+                .look(&content)
+                .expect("the rod's look")
+        )],
         "a rod from the tool slot, shown while the rider fishes with it, stays in their hand"
     );
 }
@@ -1084,14 +1090,7 @@ fn a_body_holding_an_item_closes_its_hand_as_the_clasp_poses_it_and_carries_it_a
         .hero("field", 2.0, 2.0)
         .sword()
         .stance("wand", 1, "main")
-        .equipment(
-            "wand",
-            json!({ "kind": {
-                "type": "equipment", "category": path("equipment_category", GEAR),
-                "wear": "held",
-                "stance": path("stance", "wand"),
-            } }),
-        )
+        .equipment("wand", json!({ "stance": path("stance", "wand") }))
         .edit("skeleton", BODY, |skeleton| {
             skeleton["hands"][0]["clasp"] =
                 json!({ "clip": testkit::clip("clasp"), "fingers": ["finger.r"] });
@@ -1237,12 +1236,7 @@ fn a_prop_strapped_to_the_arm_turns_with_the_arm_and_the_hand_holding_it_as_its_
             .sword()
             .equipment(
                 "shield",
-                json!({ "kind": {
-                    "type": "equipment", "category": path("equipment_category", GEAR),
-                    "wear": "held",
-                    "stance": path("stance", "sword"),
-                    "grip": { "hold": "strapped" },
-                } }),
+                json!({ "stance": path("stance", "sword"), "grip": { "hold": "strapped" } }),
             )
             .edit("skeleton", BODY, move |skeleton| {
                 skeleton["hands"][0] = hand;
@@ -1382,24 +1376,18 @@ fn boat_game() -> Game {
         .cursor("cast")
         .sfx("reel")
         .row(
-            "tool_type",
+            "work",
             "line",
             json!({
-                "name": "Line",
-                "work": "sit",
+                "move": "sit",
                 "cursor": path("cursor", "cast"),
-                "sfx": { "swing": path("sfx", "reel"), "ran_out": path("sfx", "reel") },
+                "lands_sound": path("sfx", "reel"),
+                "ran_out_sound": path("sfx", "reel"),
             }),
         )
-        .equipment(
+        .tool(
             "fishing_rod",
-            json!({ "kind": {
-                "type": "equipment",
-                "category": path("equipment_category", testkit::GEAR),
-                "wear": "tool",
-                "tool": path("tool_type", "line"),
-                "stance": path("stance", "sword"),
-            } }),
+            json!({ "category": "line", "stance": path("stance", "sword") }),
         )
         .model("boat", 1.0, json!([]))
         .row(

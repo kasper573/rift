@@ -1,7 +1,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{ContentFile, ContentId, ImageRef, NamedContent, RowCheck, SchemaMark};
+use crate::core::content::{
+    ContentFile, ContentId, FileShape, ImageRef, NamedContent, RowCheck, SchemaMark,
+};
 
 pub type SkillTypeId = ContentId<SkillTypeDef>;
 
@@ -51,7 +53,9 @@ impl SkillSet {
 }
 
 impl ContentFile for SkillTypeDef {
-    const TABLE: &'static str = "skill_type";
+    const TABLE: &'static str = "skill_types";
+    const ONE: &'static str = "skill_type";
+    const SHAPE: FileShape = FileShape::Row;
     const SAVED: bool = true;
 
     fn check(&self, check: &mut RowCheck) {

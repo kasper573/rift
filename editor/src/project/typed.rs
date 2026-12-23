@@ -3,8 +3,8 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use engine::core::content::{
-    AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, ReadRow, SETTINGS,
-    SETTINGS_FILE, Unreadable, default_file, fields_file, table_of,
+    AnyTable, Content, ContentFile, ContentId, ContentScope, FolderReader, RULES_FILE, ReadRow,
+    SETTINGS, SETTINGS_FILE, Unreadable, default_file, fields_file, table_of,
 };
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::{self, GameSettings};
@@ -290,7 +290,8 @@ fn kept_read<T: Any + Send + Sync>(read: Result<T, Unreadable>) -> Read {
     }
 }
 
-/// The version of every file the content at `path` is read from, those it is laid over among them.
+/// The version of every file the content at `path` is read from, those it is laid over among them:
+/// the rules, for the word of a row they list.
 fn stamps_of(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<ReadFile> {
     let table = match path {
         SETTINGS_FILE => Some(SETTINGS),
@@ -304,6 +305,7 @@ fn stamps_of(reader: &FolderReader, files: &ProjectFiles, path: &str) -> Vec<Rea
         .into_iter()
         .chain(base.map(fields_file))
         .chain(table.map(default_file))
+        .chain(table.is_none().then(|| RULES_FILE.to_owned()))
         .map(|file| {
             let stamp = files.stamp_of(&file);
             (file, stamp)

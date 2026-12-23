@@ -159,8 +159,8 @@ fn interacted(next: &str) -> Value {
 
 fn remember(key: &str, next: Option<&str>) -> Value {
     match next {
-        Some(next) => json!({ "type": "remember", "memory": path("memory", key), "next": next }),
-        None => json!({ "type": "remember", "memory": path("memory", key) }),
+        Some(next) => json!({ "type": "remember", "memory": path("memories", key), "next": next }),
+        None => json!({ "type": "remember", "memory": path("memories", key) }),
     }
 }
 

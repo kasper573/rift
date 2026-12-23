@@ -34,19 +34,21 @@ use crate::core::audio::playback::SfxId;
 use crate::core::card::CardStyleId;
 use crate::core::content::ImageRef;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    RowCheck, SchemaMark, serial,
+    Content, ContentFile, ContentId, ContentProblem, Loading, NamedContent, RowCheck, SchemaMark,
+    serial,
 };
 use crate::core::geometry::{PlacedShape, Shape, facing_from};
 use crate::core::math::Pos;
+use crate::core::per_rank::PerRank;
 use crate::core::script::FlowCx;
 use crate::core::script::{
-    EventKind, Expr, OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts,
+    EventKind, Expr, OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts, all_read,
+    any_answers, listed_scripts,
 };
 use crate::core::text::LineText;
 use crate::core::time::UnixMillis;
 use crate::core::units::StoreyPos;
-use crate::core::units::{MeterPos, Meters, Seconds};
+use crate::core::units::{Degrees, MeterPos, Meters, Seconds};
 use crate::core::vfx::{SiteKind, VfxId, check_played};
 use crate::systems::actor::skeleton::{Declared, MoveName};
 use crate::systems::area::sky::SkyOver;
@@ -56,7 +58,7 @@ use crate::systems::combat::Regard;
 use crate::systems::crafting::{self, RecipeKey};
 use crate::systems::equipment;
 use crate::systems::equipment::category::EquipmentCategoryId;
-use crate::systems::item::{Inventory, ItemId, ItemKind, ItemStack};
+use crate::systems::item::{Inventory, ItemId, ItemStack};
 use crate::systems::item::{USED_POINT, USED_RANK, USED_TARGET, Used};
 use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
@@ -387,18 +389,22 @@ pub type SkillId = ContentId<SkillDef>;
 /// `move` over and over, under a bar that fills. Nothing is spent until the time is up, so a cast
 /// cut short before then costs nothing.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+#[serde(deny_unknown_fields)]
 pub struct CastTime {
     /// How long the cast takes.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub seconds: Seconds,
     pub r#move: MoveName,
     /// Shown for as long as the cast lasts and no longer: over the ground the skill would cover
     /// when it lands on an area, else on its user.
     #[schemars(transform = SchemaMark::Blank.with("no effect"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vfx: Option<VfxId>,
+    pub effect: Option<VfxId>,
 }
 
+/// Something a character does, or something that holds while it is known. A skill no script of
+/// which answers its use is passive. Its numbers may each differ by rank.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SkillDef {
@@ -409,23 +415,50 @@ pub struct SkillDef {
     /// The picture that stands for the skill.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
-    #[schemars(extend("default" = SkillKind::default()))]
-    #[serde(default, skip_serializing_if = "SkillKind::is_active")]
-    pub kind: SkillKind,
-    /// What kinds of skill this is: shown on its card, and what bans and damage bonuses can single
-    /// out.
+    /// What kinds of skill this is: what its card shows, and what a ban, a `cast` event or a
+    /// might can single out.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub types: Vec<SkillTypeId>,
+    /// Whom it is aimed at. A passive skill has no aim, whatever this says.
+    pub target: SkillTarget,
+    /// How far away what it is aimed at may be.
+    #[schemars(transform = SchemaMark::Blank.with("the caster's own Range"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<PerRank<Meters>>,
+    /// The ground a cast covers. Without one, it lands on one target.
+    #[schemars(transform = SchemaMark::Blank.with("one target alone"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<SkillArea>,
+    /// Where the ground it covers lies.
+    #[schemars(extend("default" = AreaFrom::default()))]
+    #[serde(default, skip_serializing_if = "AreaFrom::is_target")]
+    pub area_from: AreaFrom,
+    /// The most an area lands on, the nearest first.
+    #[schemars(transform = SchemaMark::Blank.with("no limit"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_targets: Option<u32>,
+    /// The skill points each rank costs: as many as it has ranks.
+    pub points: Vec<SkillPoints>,
+    /// How strong it is, as its scripts read it.
+    #[schemars(transform = SchemaMark::Blank.with("no power"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<PerRank<f32>>,
+    /// How long what it does lasts, as its scripts read it.
+    #[schemars(transform = SchemaMark::Blank.with("no duration"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration: Option<PerRank<Seconds>>,
+    /// The mana each cast takes.
+    #[schemars(transform = SchemaMark::Blank.with("0"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mana: Option<PerRank<f32>>,
+    /// How long before it can be used again.
+    #[schemars(transform = SchemaMark::Blank.with("0"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cooldown: Option<PerRank<Seconds>>,
     /// Sounded as its user sets about it: as the cast begins, for a skill with a cast time.
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sfx: Option<SfxId>,
-    /// What the skill is aimed at.
-    pub target: Targeting,
-    /// How long before it can be used again.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "Seconds::is_zero")]
-    pub cooldown: Seconds,
+    pub sound: Option<SfxId>,
     /// Left out, the skill is performed the moment its user is ready and in reach.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cast_time: Option<CastTime>,
@@ -434,33 +467,164 @@ pub struct SkillDef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
     pub requires: Option<Expr>,
-    /// The kinds of equipment of which its user must have any one equipped to use it; none
-    /// listed, it asks for no equipment.
+    /// The categories of equipment of which its user must hold or wear any one to use it.
+    #[schemars(transform = SchemaMark::Blank.with("anything in hand"))]
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
-    pub equipment_categories: Vec<EquipmentCategoryId>,
-    /// Items each use takes.
+    pub wielding: Vec<EquipmentCategoryId>,
+    /// The items each cast takes from the bag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub cost: Vec<ItemStack>,
+    pub uses_up: Vec<ItemStack>,
     /// Whether it can be set as the attack a click on an enemy uses.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub basic_attack: bool,
-    /// Its ranks, from the first.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub levels: Vec<SkillLevel>,
     /// The recipes whoever knows the skill masters, for as long as they know it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
-    pub masteries: Vec<RecipeKey>,
+    pub masters: Vec<RecipeKey>,
     /// What the skill's card is drawn in. Left out, the game's default card style.
     #[schemars(transform = SchemaMark::Blank.with("the game's default"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
-    pub card_style: Option<CardStyleId>,
-    /// What the skill does.
+    pub finish: Option<CardStyleId>,
+    /// The scripts that say what the skill does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<SkillModule>,
+    pub scripts: Vec<ScriptModule>,
+}
+
+/// Whom a player aims a skill at.
+#[derive(
+    JsonSchema,
+    Serialize,
+    Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    PartialEq,
+    Eq,
+    VariantArray,
+    IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum SkillTarget {
+    Enemy,
+    /// The caster's allies, and the caster.
+    Ally,
+    #[serde(rename = "self")]
+    #[strum(serialize = "self")]
+    Caster,
+    /// A point on the ground, which the caster is never walked toward.
+    Spot,
+}
+
+/// Where a skill's area lies.
+#[derive(
+    JsonSchema,
+    Serialize,
+    Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    VariantArray,
+    IntoStaticStr,
+)]
+#[serde(rename_all = "snake_case")]
+#[strum(serialize_all = "snake_case")]
+pub enum AreaFrom {
+    /// Where the caster aims.
+    #[default]
+    Target,
+    /// From where the caster stands toward where they aim, as a sweep does.
+    #[serde(rename = "self")]
+    #[strum(serialize = "self")]
+    Caster,
+}
+
+impl AreaFrom {
+    fn is_target(&self) -> bool {
+        *self == AreaFrom::Target
+    }
+}
+
+/// The ground a cast covers: one shape, which ranks may widen.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum SkillArea {
+    /// All within a distance of its middle.
+    Circle {
+        /// How far the area reaches from its centre.
+        radius: PerRank<Meters>,
+    },
+    /// A box, turned the way the caster faces.
+    Rect {
+        /// How wide the area is.
+        width: Meters,
+        /// How tall the area is.
+        height: Meters,
+    },
+    /// A cone opening away from the caster.
+    Cone {
+        /// How wide the cone opens.
+        angle: Degrees,
+        /// How far the cone reaches.
+        length: PerRank<Meters>,
+    },
+    /// A strip leading away from the caster.
+    Line {
+        /// How far the line reaches.
+        length: PerRank<Meters>,
+        /// How wide the line is.
+        #[schemars(extend("default" = 1.0))]
+        #[serde(default = "a_metre", skip_serializing_if = "is_a_metre")]
+        width: Meters,
+    },
+}
+
+impl SkillArea {
+    /// The shape it is at the rank `rank`.
+    pub fn at(&self, rank: Rank) -> Option<Shape> {
+        let rank = usize::from(rank.0);
+        Some(match self {
+            SkillArea::Circle { radius } => Shape::Circle {
+                radius: radius.at(rank)?,
+            },
+            SkillArea::Rect { width, height } => Shape::Rect {
+                width: *width,
+                height: *height,
+            },
+            SkillArea::Cone { angle, length } => Shape::Cone {
+                angle: *angle,
+                length: length.at(rank)?,
+            },
+            SkillArea::Line { length, width } => Shape::Line {
+                length: length.at(rank)?,
+                width: *width,
+            },
+        })
+    }
+
+    /// The measure ranks may widen, with the place in the area that holds it.
+    pub fn widens(&self) -> Option<(&'static str, &PerRank<Meters>)> {
+        match self {
+            SkillArea::Circle { radius } => Some(("/circle/radius", radius)),
+            SkillArea::Cone { length, .. } => Some(("/cone/length", length)),
+            SkillArea::Line { length, .. } => Some(("/line/length", length)),
+            SkillArea::Rect { .. } => None,
+        }
+    }
+}
+
+fn a_metre() -> Meters {
+    Meters(1.0)
+}
+
+fn is_a_metre(width: &Meters) -> bool {
+    *width == a_metre()
 }
 
 impl ContentFile for SkillDef {
@@ -471,108 +635,68 @@ impl ContentFile for SkillDef {
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);
-        check.count("/levels", self.levels.len(), 1, 20, "ranks");
-        if self.kind == SkillKind::Passive {
-            let passive = "nothing: a passive skill is never used, it holds while known";
-            if self.target != Targeting::Caster {
+        check.count("/points", self.points.len(), 1, 20, "ranks");
+        for (pointer, stat) in self.numbers() {
+            if let Some(told) = stat.told_apart()
+                && told != self.points.len()
+            {
                 check.error(
-                    "/target",
-                    "passive with a target",
-                    self.target.label(),
-                    "self",
+                    pointer,
+                    "ranks don't match",
+                    told,
+                    format!(
+                        "one number, or as many as points has: {}",
+                        self.points.len()
+                    ),
                 );
             }
-            if self.cooldown.0 > 0.0 {
-                check.error(
-                    "/cooldown",
-                    "passive with a cooldown",
-                    self.cooldown.0,
-                    passive,
-                );
+        }
+        for (pointer, stat) in [
+            (
+                "/cooldown",
+                &self.cooldown.as_ref().map(|at| at.map(|at| at.0)),
+            ),
+            ("/mana", &self.mana),
+        ] {
+            let least = stat.iter().flat_map(PerRank::numbers);
+            if let Some(below) = least.copied().find(|number| *number < 0.0) {
+                check.error(pointer, "out of range", below, "0 or more");
             }
-            if !self.cost.is_empty() {
-                check.error("/cost", "passive with a cost", "a cost", passive);
-            }
-            if self.takes_mana() {
-                check.error("/levels", "passive that takes mana", "mana", passive);
-            }
-            if self.basic_attack {
-                check.error(
-                    "/basic_attack",
-                    "passive basic attack",
-                    "true",
-                    "false: a basic attack is used on a click",
-                );
-            }
+        }
+        if let Some(cast) = &self.cast_time
+            && cast.seconds.0 <= 0.0
+        {
+            check.error(
+                "/cast_time/seconds",
+                "out of range",
+                cast.seconds.0,
+                "more than 0 s",
+            );
+        }
+        let ranges = self.range.iter().flat_map(PerRank::numbers);
+        if let Some(range) = ranges.copied().find(|range| range.0 <= 0.0) {
+            check.error("/range", "out of range", range.0, "more than 0 m");
+        }
+        if let Some(most) = self.max_targets {
+            check.at_least("/max_targets", most, 1, "targets");
+        }
+        for (index, stack) in self.uses_up.iter().enumerate() {
+            check.at_least(format!("/uses_up/{index}/count"), stack.count, 1, "items");
         }
         if self.basic_attack {
-            let answers = "nothing: a click on an enemy must always answer";
-            if !self.cost.is_empty() {
-                check.error("/cost", "basic attack with a cost", "a cost", answers);
-            }
-            if self.takes_mana() {
-                check.error("/levels", "basic attack that takes mana", "mana", answers);
-            }
-            if self.cooldown.0 > 0.0 {
-                check.error(
-                    "/cooldown",
-                    "basic attack with a cooldown",
-                    self.cooldown.0,
-                    answers,
-                );
-            }
-        }
-        if self.cooldown.0 < 0.0 {
-            check.error("/cooldown", "out of range", self.cooldown.0, "0 or more");
-        }
-        if let Some(cast) = &self.cast_time {
-            if self.kind == SkillKind::Passive {
-                check.error(
-                    "/cast_time",
-                    "passive with a cast time",
-                    cast.seconds.0,
-                    "nothing: a passive skill is never used, it holds while known",
-                );
-            }
-            if cast.seconds.0 <= 0.0 {
-                check.error(
-                    "/cast_time/seconds",
-                    "out of range",
-                    cast.seconds.0,
-                    "more than 0 s",
-                );
-            }
-        }
-        if let Some(Some(range)) = self.target.range()
-            && range.0 <= 0.0
-        {
-            check.error("/target/range", "out of range", range.0, "more than 0 m");
-        }
-        for (index, level) in self.levels.iter().enumerate() {
-            let unused = |stat: &SkillStat| match stat {
-                SkillStat::Range => self.target.range().is_none(),
-                SkillStat::Radius => self.target.shape().is_none(),
-                SkillStat::Power | SkillStat::Cooldown | SkillStat::Duration | SkillStat::Mana => {
-                    false
+            let answers = "nothing: a basic attack is used again and again";
+            for (pointer, rule, has) in [
+                (
+                    "/uses_up",
+                    "basic attack that uses items up",
+                    !self.uses_up.is_empty(),
+                ),
+                ("/mana", "basic attack that takes mana", self.takes_mana()),
+                ("/cooldown", "basic attack with a cooldown", self.cools()),
+            ] {
+                if has {
+                    check.error(pointer, rule, &self.name, answers);
                 }
-            };
-            for stat in level.stats.keys().filter(|stat| unused(stat)) {
-                check.error(
-                    format!("/levels/{index}/stats/{}", stat.key()),
-                    "stat the targeting doesn't use",
-                    self.target.label(),
-                    "a targeting with a range for range, or with a shape for radius",
-                );
-            }
-        }
-        for (index, stack) in self.cost.iter().enumerate() {
-            if stack.count == 0 {
-                check.error(
-                    format!("/cost/{index}/count"),
-                    "empty stack",
-                    0,
-                    "at least 1",
-                );
             }
         }
     }
@@ -584,125 +708,31 @@ impl NamedContent for SkillDef {
     }
 }
 
-impl ModuleSet for SkillDef {
-    type Module = SkillModule;
-
-    fn modules(&self) -> &[SkillModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<SkillModule> {
-        &mut self.modules
-    }
-
-    fn rule(_: &SkillModule) -> ModuleRule {
-        ModuleRule::AnyNumber
-    }
-}
-
 impl ScriptedRow for SkillDef {
     const OWNER: RunnerKind = SKILL_RUNNER;
 
-    fn script(module: &SkillModule) -> Option<&ScriptModule> {
-        match module {
-            SkillModule::Script(script) => Some(script),
-        }
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        listed_scripts(&self.scripts)
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+/// How a skill is aimed, and so whether its caster walks before using it.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, IntoStaticStr)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum SkillModule {
-    /// A script gives it its effect.
-    Script(ScriptModule),
-}
-
-/// An active skill is used, aimed and performed; a passive one holds while it is known, its
-/// script running as an aspect of the character.
-#[derive(
-    JsonSchema,
-    Serialize,
-    Deserialize,
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    Hash,
-    VariantArray,
-    IntoStaticStr,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "title_case")]
-pub enum SkillKind {
-    #[default]
-    Active,
-    Passive,
-}
-
-impl SkillKind {
-    pub fn is_active(&self) -> bool {
-        *self == SkillKind::Active
-    }
-
-    pub fn label(self) -> &'static str {
-        self.into()
-    }
-}
-
-/// What a skill is aimed at, and so whether its caster walks before using it, with only what
-/// that kind of aim uses.
-#[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, IntoStaticStr)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[strum(serialize_all = "snake_case")]
 pub enum Targeting {
     /// The casting actor themselves.
     Caster,
     /// A single actor it affects, walked into range of.
-    Single {
-        affects: Affects,
-        /// Left out, the caster's Range stat.
-        #[schemars(transform = SchemaMark::Blank.with("the caster's Range"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("examples" = [4.0]))]
-        range: Option<Meters>,
-    },
+    Single { affects: Affects },
     /// A shape centred on a point, walked into range of.
-    RangedArea {
-        affects: Affects,
-        /// Left out, the caster's Range stat.
-        #[schemars(transform = SchemaMark::Blank.with("the caster's Range"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("examples" = [4.0]))]
-        range: Option<Meters>,
-        shape: Shape,
-        /// How many of those inside the shape a cast lands on, the nearest its centre first;
-        /// without a cap, on every one of them.
-        #[schemars(transform = SchemaMark::Blank.with("no limit"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_targets: Option<u32>,
-    },
+    RangedArea { affects: Affects },
     /// A shape from where the caster stands, toward the point aimed at, which is never walked
     /// toward: however far off, it only says which way the caster turns.
-    MeleeArea {
-        affects: Affects,
-        shape: Shape,
-        /// How many of those inside the shape a cast lands on, the nearest the caster first;
-        /// without a cap, on every one of them.
-        #[schemars(transform = SchemaMark::Blank.with("no limit"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        max_targets: Option<u32>,
-    },
+    MeleeArea { affects: Affects },
     /// A spot within range of where the caster stands, which they are never walked toward:
     /// nothing is hit there, and what comes of it is the skill's script's to say.
-    Spot {
-        /// Left out, the caster's Range stat.
-        #[schemars(transform = SchemaMark::Blank.with("the caster's Range"))]
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(extend("examples" = [4.0]))]
-        range: Option<Meters>,
-    },
+    Spot,
 }
 
 /// Whom a skill lands on, by how its caster regards them: the part of `Regard` a skill may name.
@@ -729,18 +759,15 @@ impl Targeting {
             Targeting::Single { affects, .. }
             | Targeting::RangedArea { affects, .. }
             | Targeting::MeleeArea { affects, .. } => Some(affects),
-            Targeting::Caster | Targeting::Spot { .. } => None,
+            Targeting::Caster | Targeting::Spot => None,
         }
     }
 
-    /// How far from the caster it may be aimed, for the kinds aimed within a range: as the skill
-    /// sets it, or left to the caster's Range stat.
-    pub fn range(self) -> Option<Option<Meters>> {
+    /// Whether it is aimed no farther from the caster than the skill's range.
+    pub fn in_range(self) -> bool {
         match self {
-            Targeting::Single { range, .. }
-            | Targeting::RangedArea { range, .. }
-            | Targeting::Spot { range } => Some(range),
-            Targeting::Caster | Targeting::MeleeArea { .. } => None,
+            Targeting::Single { .. } | Targeting::RangedArea { .. } | Targeting::Spot => true,
+            Targeting::Caster | Targeting::MeleeArea { .. } => false,
         }
     }
 
@@ -752,25 +779,18 @@ impl Targeting {
         )
     }
 
-    pub fn shape(self) -> Option<Shape> {
-        match self {
-            Targeting::RangedArea { shape, .. } | Targeting::MeleeArea { shape, .. } => Some(shape),
-            Targeting::Caster | Targeting::Single { .. } | Targeting::Spot { .. } => None,
-        }
-    }
-
-    pub fn max_targets(self) -> Option<u32> {
-        match self {
-            Targeting::RangedArea { max_targets, .. }
-            | Targeting::MeleeArea { max_targets, .. } => max_targets,
-            Targeting::Caster | Targeting::Single { .. } | Targeting::Spot { .. } => None,
-        }
+    /// Whether it lands on ground rather than on one actor.
+    pub fn on_ground(self) -> bool {
+        matches!(
+            self,
+            Targeting::RangedArea { .. } | Targeting::MeleeArea { .. }
+        )
     }
 
     pub fn aimed_at_point(self) -> bool {
         matches!(
             self,
-            Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot { .. }
+            Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot
         )
     }
 
@@ -804,44 +824,29 @@ impl Targeting {
         match self {
             Targeting::Single {
                 affects: Affects::Ally,
-                ..
             } => words.target_single_ally(),
             Targeting::Single {
                 affects: Affects::Enemy,
-                ..
             } => words.target_single_enemy(),
             Targeting::RangedArea {
                 affects: Affects::Ally,
-                ..
             } => words.target_area_ally(),
             Targeting::RangedArea {
                 affects: Affects::Enemy,
-                ..
             } => words.target_area_enemy(),
             Targeting::MeleeArea {
                 affects: Affects::Ally,
-                ..
             } => words.target_melee_ally(),
             Targeting::MeleeArea {
                 affects: Affects::Enemy,
-                ..
             } => words.target_melee_enemy(),
-            Targeting::Spot { .. } => words.target_spot(),
+            Targeting::Spot => words.target_spot(),
             Targeting::Caster => words.target_caster(),
         }
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SkillLevel {
-    /// Skill points needed to learn this rank.
-    pub cost: SkillPoints,
-    /// The numbers the skill has at this rank.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub stats: BTreeMap<SkillStat, f32>,
-}
-
+/// The numbers of a skill that may differ by rank.
 #[derive(
     JsonSchema,
     Serialize,
@@ -870,6 +875,21 @@ pub enum SkillStat {
 }
 
 impl SkillStat {
+    /// What `def` tells of the number as its rank goes from the one before `rank` to it, to three
+    /// decimals. What a use says of itself, how far, how wide and how often, tells nothing at the
+    /// first rank.
+    pub fn change_at(self, def: &SkillDef, rank: Rank) -> f32 {
+        let said_by_use = matches!(
+            self,
+            SkillStat::Cooldown | SkillStat::Range | SkillStat::Radius
+        );
+        if rank <= Rank::FIRST && said_by_use {
+            return 0.0;
+        }
+        let before = def.stat(Rank(rank.0.saturating_sub(1)), self);
+        ((def.stat(rank, self) - before) * 1000.0).round() / 1000.0
+    }
+
     pub fn key(self) -> &'static str {
         match self {
             SkillStat::Power => "power",
@@ -928,7 +948,7 @@ impl Learned {
     /// The skills the learned nodes stand for, at their ranks.
     pub fn skills<'a>(&'a self, tree: &'a SkillTree) -> impl Iterator<Item = (SkillId, Rank)> + 'a {
         self.0.iter().filter_map(|(key, rank)| {
-            let node = tree.node(key)?;
+            let node = tree.node(key.as_str())?;
             (*rank > Rank::NONE).then_some((node.skill, *rank))
         })
     }
@@ -1039,7 +1059,7 @@ pub struct BasicAttack(pub Option<SkillId>);
 
 impl SkillDef {
     pub fn rank_count(&self) -> u8 {
-        self.levels.len() as u8
+        self.points.len() as u8
     }
 
     /// The ranks someone may hold the skill at.
@@ -1047,41 +1067,123 @@ impl SkillDef {
         Rank::FIRST..=Rank(self.rank_count())
     }
 
-    pub fn cost_to(&self, rank: Rank) -> SkillPoints {
-        self.levels
-            .iter()
-            .take(usize::from(rank.0))
-            .fold(SkillPoints(0), |sum, level| sum + level.cost)
+    pub fn each_rank(&self) -> impl Iterator<Item = Rank> + use<> {
+        (Rank::FIRST.0..=self.rank_count()).map(Rank)
     }
 
-    /// A stat summed over the ranks reached.
-    pub fn stat(&self, rank: Rank, stat: SkillStat) -> f32 {
-        self.levels
+    pub fn cost_to(&self, rank: Rank) -> SkillPoints {
+        self.points
             .iter()
             .take(usize::from(rank.0))
-            .filter_map(|level| level.stats.get(&stat))
-            .sum()
+            .fold(SkillPoints(0), |sum, cost| sum + *cost)
+    }
+
+    /// The whole of a number at `rank`: 0 where the skill states none, or outside its ranks.
+    pub fn stat(&self, rank: Rank, stat: SkillStat) -> f32 {
+        let at = usize::from(rank.0);
+        let stated = match stat {
+            SkillStat::Power => self.power.as_ref().and_then(|power| power.at(at)),
+            SkillStat::Mana => self.mana.as_ref().and_then(|mana| mana.at(at)),
+            SkillStat::Cooldown => Some(self.cooldown_at(rank).0),
+            SkillStat::Duration => {
+                let duration = self.duration.as_ref();
+                duration.and_then(|duration| Some(duration.at(at)?.0))
+            }
+            SkillStat::Range => self.range_at(rank).map(|range| range.0 as f32),
+            SkillStat::Radius => {
+                let widens = self.area.as_ref().and_then(SkillArea::widens);
+                widens.and_then(|(_, radius)| Some(radius.at(at)?.0 as f32))
+            }
+        };
+        stated.unwrap_or(0.0)
+    }
+
+    /// Whether the skill states the number at all.
+    pub fn states(&self, stat: SkillStat) -> bool {
+        match stat {
+            SkillStat::Power => self.power.is_some(),
+            SkillStat::Duration => self.duration.is_some(),
+            SkillStat::Mana => self.mana.is_some(),
+            SkillStat::Cooldown => self.cooldown.is_some(),
+            SkillStat::Range => self.range.is_some(),
+            SkillStat::Radius => self.area.is_some(),
+        }
     }
 
     pub fn cooldown_at(&self, rank: Rank) -> Seconds {
-        Seconds((self.cooldown.0 + self.stat(rank, SkillStat::Cooldown)).max(0.0))
+        let cooldown = self.cooldown.as_ref();
+        cooldown
+            .and_then(|cooldown| cooldown.at(usize::from(rank.0)))
+            .unwrap_or(Seconds(0.0))
     }
 
     /// How much mana a use at `rank` takes.
     pub fn mana_at(&self, rank: Rank) -> f32 {
-        self.stat(rank, SkillStat::Mana).max(0.0)
+        self.stat(rank, SkillStat::Mana)
+    }
+
+    /// How far away what it is aimed at may be, where the skill says.
+    pub fn range_at(&self, rank: Rank) -> Option<Meters> {
+        self.range.as_ref()?.at(usize::from(rank.0))
     }
 
     fn takes_mana(&self) -> bool {
-        self.levels
-            .iter()
-            .any(|level| level.stats.contains_key(&SkillStat::Mana))
+        let mana = self.mana.iter().flat_map(PerRank::numbers);
+        mana.copied().any(|mana| mana > 0.0)
     }
 
-    pub fn shape_at(&self, rank: Rank) -> Option<Shape> {
-        self.target
-            .shape()
-            .map(|shape| shape.grown(Meters(f64::from(self.stat(rank, SkillStat::Radius)))))
+    fn cools(&self) -> bool {
+        let cooldown = self.cooldown.iter().flat_map(PerRank::numbers);
+        cooldown.copied().any(|cooldown| cooldown.0 > 0.0)
+    }
+
+    /// Every number that may differ by rank, by its place in the skill, with only whether and how
+    /// often it does.
+    fn numbers(&self) -> Vec<(String, PerRank<()>)> {
+        let mut numbers = Vec::new();
+        let mut take = |pointer: &str, number: Option<PerRank<()>>| {
+            numbers.extend(number.map(|number| (pointer.to_owned(), number)));
+        };
+        take("/range", self.range.as_ref().map(|it| it.map(|_| ())));
+        take("/power", self.power.as_ref().map(|it| it.map(|_| ())));
+        take("/duration", self.duration.as_ref().map(|it| it.map(|_| ())));
+        take("/mana", self.mana.as_ref().map(|it| it.map(|_| ())));
+        take("/cooldown", self.cooldown.as_ref().map(|it| it.map(|_| ())));
+        if let Some((pointer, measure)) = self.area.as_ref().and_then(SkillArea::widens) {
+            take(&format!("/area{pointer}"), Some(measure.map(|_| ())));
+        }
+        numbers
+    }
+}
+
+impl SkillId {
+    /// Whether it is never used, and holds for as long as it is known: no script of it answers its
+    /// use.
+    pub fn is_passive(self, content: &Content) -> bool {
+        !any_answers(content, &self.get(content).scripts, EventKind::of::<Used>())
+    }
+
+    pub fn targeting(self, content: &Content) -> Targeting {
+        let def = self.get(content);
+        let affects = match def.target {
+            SkillTarget::Enemy => Affects::Enemy,
+            SkillTarget::Ally => Affects::Ally,
+            SkillTarget::Spot if !self.is_passive(content) => return Targeting::Spot,
+            SkillTarget::Spot | SkillTarget::Caster => return Targeting::Caster,
+        };
+        match (&def.area, def.area_from) {
+            _ if self.is_passive(content) => Targeting::Caster,
+            (None, _) => Targeting::Single { affects },
+            (Some(_), AreaFrom::Target) => Targeting::RangedArea { affects },
+            (Some(_), AreaFrom::Caster) => Targeting::MeleeArea { affects },
+        }
+    }
+
+    /// The ground a cast at `rank` covers, when it covers any.
+    pub fn shape_at(self, content: &Content, rank: Rank) -> Option<Shape> {
+        let on_ground = self.targeting(content).on_ground();
+        let area = self.get(content).area.as_ref();
+        area.filter(|_| on_ground)?.at(rank)
     }
 }
 
@@ -1171,7 +1273,7 @@ pub fn unusable(world: &World, actor: Entity, skill: SkillId) -> Option<LineText
 /// Why `skill` is never cast: it is passive, and holds on its own.
 pub fn passive(world: &World, skill: SkillId) -> Option<LineText> {
     let content = world.resource::<Content>();
-    (skill.get(content).kind == SkillKind::Passive).then(|| {
+    skill.is_passive(content).then(|| {
         messages::of(content)
             .skill
             .passive_holds(Mention::Skill(skill).line(content))
@@ -1218,10 +1320,7 @@ pub fn granted(world: &World, actor: Entity) -> Vec<SkillId> {
 }
 
 pub fn grants_of(content: &Content, item: ItemId) -> &[SkillId] {
-    match &item.get(content).kind {
-        ItemKind::Equipment { grants, .. } => grants,
-        _ => &[],
-    }
+    item.get(content).grants(content)
 }
 
 /// What `actor` attempts by using `skill`, as its bans are asked: the use of an item when one
@@ -1250,10 +1349,7 @@ pub fn carried_as_item(world: &World, actor: Entity, skill: SkillId) -> bool {
 
 /// The skill a use of the item casts, for a usable item that casts one.
 pub fn cast_by(content: &Content, item: ItemId) -> Option<SkillId> {
-    match item.get(content).kind {
-        ItemKind::Usable { casts } => casts,
-        _ => None,
-    }
+    item.get(content).casts
 }
 
 /// The first skill flagged a basic attack among what the worn items grant, in slot order.
@@ -1265,19 +1361,16 @@ pub fn first_flagged_grant(
         .find(|skill| skill.get(content).basic_attack)
 }
 
-/// The reach of a skill from an actor: the row's range, or the actor's Range stat when unset,
-/// plus whatever its ranks add.
-/// How far from where `actor` stands the skill may be aimed at `rank`; none for a skill used
-/// where its caster stands.
+/// How far from where `actor` stands the skill may be aimed at `rank`, the actor's own Range where
+/// the skill says none; none for a skill used where its caster stands.
 pub fn range_of(world: &World, actor: Entity, skill: SkillId, rank: Rank) -> Option<Meters> {
-    let def = skill.get(world.resource::<Content>());
-    let base = def
-        .target
-        .range()?
-        .unwrap_or_else(|| Meters(f64::from(stat::effective(world, actor, StatKind::Range))));
-    Some(Meters(
-        (base.0 + f64::from(def.stat(rank, SkillStat::Range))).max(0.0),
-    ))
+    let content = world.resource::<Content>();
+    if !skill.targeting(content).in_range() {
+        return None;
+    }
+    let own = || Meters(f64::from(stat::effective(world, actor, StatKind::Range)).max(0.0));
+    let stated = skill.get(content).range_at(rank.max(Rank::FIRST));
+    Some(stated.unwrap_or_else(own))
 }
 
 /// Whom a cast lands on, read from the use that raised the running script: the caster, the aimed
@@ -1287,15 +1380,16 @@ pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
     let Some(caster) = cx.subject else {
         return Vec::new();
     };
-    let target = skill.get(world.resource::<Content>()).target;
+    let content = world.resource::<Content>();
+    let target = skill.targeting(content);
     match target {
         Targeting::Caster => vec![caster],
-        Targeting::Spot { .. } => Vec::new(),
+        Targeting::Spot => Vec::new(),
         Targeting::Single { .. } => used_target(world, cx)
             .filter(|who| casting::fits(world, caster, *who, target))
             .into_iter()
             .collect(),
-        Targeting::RangedArea { max_targets, .. } | Targeting::MeleeArea { max_targets, .. } => {
+        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } => {
             let Some((footprint, anchor)) = laid(world, cx, skill) else {
                 return Vec::new();
             };
@@ -1313,9 +1407,10 @@ pub fn targets(world: &World, cx: &FlowCx, skill: SkillId) -> Vec<Entity> {
                 .map(|listed| (listed.entity, listed.at.distance(anchor)))
                 .collect();
             inside.sort_by(|(a, da), (b, db)| da.0.total_cmp(&db.0).then(a.cmp(b)));
+            let most = skill.get(content).max_targets;
             inside
                 .into_iter()
-                .take(max_targets.map_or(usize::MAX, |most| most as usize))
+                .take(most.map_or(usize::MAX, |most| most as usize))
                 .map(|(entity, _)| entity)
                 .collect()
         }
@@ -1347,10 +1442,10 @@ pub fn footprint(world: &World, cx: &FlowCx, skill: SkillId) -> Option<PlacedSha
 
 pub fn aimed_point(world: &World, cx: &FlowCx, skill: SkillId) -> Option<StoreyPos> {
     let caster = cx.subject?;
-    match skill.get(world.resource::<Content>()).target {
+    match skill.targeting(world.resource::<Content>()) {
         Targeting::Caster => movement::standing(world, caster),
         Targeting::Single { .. } => movement::standing(world, used_target(world, cx)?),
-        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot { .. } => {
+        Targeting::RangedArea { .. } | Targeting::MeleeArea { .. } | Targeting::Spot => {
             cx.event.get(USED_POINT)?.as_place()
         }
     }
@@ -1359,13 +1454,14 @@ pub fn aimed_point(world: &World, cx: &FlowCx, skill: SkillId) -> Option<StoreyP
 /// The ground a cast covers, with the point those it lands on are counted nearest to.
 fn laid(world: &World, cx: &FlowCx, skill: SkillId) -> Option<(PlacedShape, Pos<Meters>)> {
     let caster = cx.subject?;
-    let def = skill.get(world.resource::<Content>());
-    let shape = def.shape_at(used_rank(cx))?;
+    let content = world.resource::<Content>();
+    let shape = skill.shape_at(content, used_rank(cx))?;
+    let targeting = skill.targeting(content);
     let from = movement::position(world, caster)?;
     let point = aimed_point(world, cx, skill).map_or(from, |point| point.pos);
     Some((
-        def.target.place(shape, from, point),
-        def.target.anchor(from, point),
+        targeting.place(shape, from, point),
+        targeting.anchor(from, point),
     ))
 }
 
@@ -1381,41 +1477,47 @@ fn used_rank(cx: &FlowCx) -> Rank {
         .map_or(Rank::FIRST, Rank)
 }
 
-/// The rules a skill's script keeps: an active skill answers `used` and no aspect event, a passive
-/// one the other way around.
+/// What a skill may state follows from what its scripts answer: an active skill answers `used` and
+/// no aspect event, a passive one is never used, so nothing of a use may be stated of it. A value
+/// only the default file states is no fault of the skill's.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>();
     let declared = content.built::<Declared>();
     for (id, def) in loading.rows::<SkillDef>(&content) {
+        let mut check = RowCheck::default();
         if let Some(cast) = &def.cast_time {
             if !declared.moves.contains(&cast.r#move) {
-                loading.row_error(
-                    id,
+                check.error(
                     "/cast_time/move",
-                    ContentProblem::new(
-                        "undeclared move",
-                        cast.r#move.as_str(),
-                        "a move some skeleton's set declares",
-                    ),
+                    "undeclared move",
+                    cast.r#move.as_str(),
+                    "a move some skeleton's set declares",
                 );
             }
-            if let Some(vfx) = cast.vfx {
-                let site = match def.target.shape() {
-                    Some(_) => SiteKind::Area,
-                    None => SiteKind::Actor,
+            if let Some(vfx) = cast.effect {
+                let site = if id.targeting(&content).on_ground() {
+                    SiteKind::Area
+                } else {
+                    SiteKind::Actor
                 };
-                let by = format!("{}, as its cast time's vfx", id.path(&content));
+                let by = format!("{}, as its cast time's effect", id.path(&content));
                 check_played(loading, vfx, &[site], &by);
             }
         }
-        for (index, mastery) in def.masteries.iter().enumerate() {
+        for (index, mastery) in def.masters.iter().enumerate() {
             if let Some(problem) = crafting::mastery_problem(&content, mastery) {
-                loading.row_error(id, &format!("/masteries/{index}"), problem);
+                loading.row_error(id, &format!("/masters/{index}"), problem);
             }
         }
+        if !all_read(&content, &def.scripts) {
+            loading.row_errors(id, check);
+            continue;
+        }
+        let says = |pointer: &str, stated: bool| stated && loading.says(&content, id, pointer);
         let may_do = scripts.may_do(OwnerRow::of_row(id));
-        let aspect_events = [
+        let used = may_do.answers(EventKind::of::<Used>());
+        let holds = [
             EventKind::of::<Activated>(),
             EventKind::of::<Deactivated>(),
             EventKind::of::<Interval>(),
@@ -1423,26 +1525,94 @@ pub fn check_all(loading: &mut Loading) {
             EventKind::of::<Dealt>(),
             EventKind::of::<Cast>(),
         ];
-        let (rule, expected) = match def.kind {
-            SkillKind::Passive if may_do.answers(EventKind::of::<Used>()) => (
-                "passive answers used",
-                "an aspect event, such as activated or struck: a passive skill is never used",
-            ),
-            SkillKind::Active if aspect_events.into_iter().any(|kind| may_do.answers(kind)) => (
+        let holds = holds.into_iter().any(|kind| may_do.answers(kind));
+        if !used {
+            let passive = "nothing: a passive skill is never used, it holds while known";
+            for (pointer, rule, stated) in [
+                (
+                    "/target",
+                    "passive with a target",
+                    def.target != SkillTarget::Caster,
+                ),
+                ("/range", "passive with a range", def.range.is_some()),
+                ("/area", "passive with an area", def.area.is_some()),
+                ("/mana", "passive that takes mana", def.mana.is_some()),
+                (
+                    "/cooldown",
+                    "passive with a cooldown",
+                    def.cooldown.is_some(),
+                ),
+                (
+                    "/uses_up",
+                    "passive that uses items up",
+                    !def.uses_up.is_empty(),
+                ),
+                (
+                    "/cast_time",
+                    "passive with a cast time",
+                    def.cast_time.is_some(),
+                ),
+                ("/basic_attack", "passive basic attack", def.basic_attack),
+            ] {
+                if says(pointer, stated) {
+                    check.error(pointer, rule, id.path(&content), passive);
+                }
+            }
+        }
+        let aimed = matches!(def.target, SkillTarget::Enemy | SkillTarget::Ally);
+        if used && !aimed && says("/area", def.area.is_some()) {
+            check.error(
+                "/area",
+                "area without targets",
+                <&str>::from(def.target),
+                "a target of enemies or allies",
+            );
+        }
+        let stands = def.target == SkillTarget::Caster || def.area_from == AreaFrom::Caster;
+        if used && stands && says("/range", def.range.is_some()) {
+            check.error(
+                "/range",
+                "range from the caster",
+                id.path(&content),
+                "none: it starts from the caster",
+            );
+        }
+        for (pointer, stated) in [
+            ("/area_from", def.area_from != AreaFrom::default()),
+            ("/max_targets", def.max_targets.is_some()),
+        ] {
+            if def.area.is_none() && says(pointer, stated) {
+                check.error(pointer, "no area", id.path(&content), "an area beside it");
+            }
+        }
+        for read in may_do.reaching::<ReadsStat>() {
+            let needed = matches!(read.stat, SkillStat::Power | SkillStat::Duration);
+            if read.skill == id && needed && !def.states(read.stat) {
+                check.error(
+                    format!("/{}", read.stat.key()),
+                    "needed",
+                    "nothing",
+                    "a number, as the skill's scripts read it",
+                );
+            }
+        }
+        if used && holds {
+            check.error(
+                "/scripts",
                 "active answers an aspect event",
-                "used: an active skill's script runs when it is used",
-            ),
-            SkillKind::Active if !may_do.answers(EventKind::of::<Used>()) => (
-                "skill without used",
-                "a script answering used on every active skill",
-            ),
-            _ => continue,
-        };
-        loading.row_error(
-            id,
-            "/modules",
-            ContentProblem::new(rule, format!("skill/{}", id.path(&content)), expected),
-        );
+                id.path(&content),
+                "used alone: what holds while known belongs on a skill of its own",
+            );
+        }
+        loading.row_errors(id, check);
+        if !used && !holds && def.masters.is_empty() {
+            let problem = ContentProblem::new(
+                "does nothing",
+                id.path(&content),
+                "a script answering its use, or one that holds while it is known",
+            );
+            loading.row_warning(id, "", problem);
+        }
     }
 }
 
@@ -1453,6 +1623,15 @@ pub const SKILL_RUNNER: RunnerKind = RunnerKind::new("skill");
 pub struct Casts(pub SkillId);
 
 impl ReachDef for Casts {}
+
+/// A script that reads a number of a skill.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ReadsStat {
+    pub skill: SkillId,
+    pub stat: SkillStat,
+}
+
+impl ReachDef for ReadsStat {}
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     query::scripting(vocabulary);

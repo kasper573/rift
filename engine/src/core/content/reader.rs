@@ -9,8 +9,8 @@ use serde_json::{Map, Value};
 
 use super::based::{Laid, Layer, Sources};
 use super::files::{
-    Listing, SETTINGS, SETTINGS_FILE, default_file, fields_file, list_files, relist_bundles,
-    table_of,
+    FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file, list_files,
+    relist_bundles, table_of,
 };
 use super::id::{ContentId, ContentScope, with_content};
 use super::identity::{Filed, Header, Heads, apart, read_header};
@@ -21,6 +21,7 @@ use super::load::{
     listing_scope, parse_settings, parse_value,
 };
 use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE, Weight};
+use super::rows::{ListedNames, read_rules};
 use super::table::ContentFile;
 
 /// A game folder read one content file at a time, each exactly as the loader reads it, against
@@ -115,7 +116,8 @@ impl FolderReader {
                 (path, header)
             })
             .collect();
-        let scope = listing_scope(registry, &listing, headers);
+        let named = ListedNames::read(registry, folder.as_ref());
+        let scope = listing_scope(registry, &listing, headers, &named);
         FolderReader {
             registry,
             folder,
@@ -149,9 +151,13 @@ impl FolderReader {
     }
 
     /// The scope of this reader's paths once the files at `changed` hold what `folder` does, where
-    /// that changes the header of any of them.
+    /// that changes the header of any of them, or what the rules name.
     fn restated(&self, folder: &dyn ContentFolder, changed: &[String]) -> Option<ContentScope> {
         let scope = &self.listed.scope;
+        let rules = changed
+            .iter()
+            .any(|file| file == RULES_FILE)
+            .then(|| scope.listing_rows(&ListedNames::read(self.registry, folder)));
         let restated: Vec<(String, Header)> = changed
             .iter()
             .filter_map(|file| {
@@ -165,7 +171,10 @@ impl FolderReader {
                 (header != known).then(|| (path.to_owned(), header))
             })
             .collect();
-        (!restated.is_empty()).then(|| scope.restating(&restated))
+        if restated.is_empty() {
+            return rules;
+        }
+        Some(rules.as_ref().unwrap_or(scope).restating(&restated))
     }
 
     /// What reads `folder`, which holds this reader's folder's paths but for the parts of bundles
@@ -246,6 +255,9 @@ impl FolderReader {
         if self.listed.scope.id_of::<Row>(path).is_none() || scope.id_of::<Row>(path).is_none() {
             return Err(vec![missing(path, Row::TABLE)]);
         }
+        if loader.shape() == FileShape::Row {
+            return self.read_listed(path, scope);
+        }
         let mut parsed = self.parse_in(loader, path, scope);
         if parsed.gapped
             && parsed.errors.is_empty()
@@ -257,6 +269,26 @@ impl FolderReader {
             parsed.errors = self.parse_in(loader, base, scope).errors;
         }
         whole(parsed.row, parsed.errors, path)
+    }
+
+    /// The row of the rules whose word is `word`.
+    fn read_listed<Row: ContentFile>(
+        &self,
+        word: &str,
+        scope: &ContentScope,
+    ) -> Result<Row, Unreadable> {
+        let rules = read_rules(self.registry, self.folder.as_ref(), scope);
+        let row = rules
+            .rows
+            .into_iter()
+            .find(|row| row.file.0 == Row::TABLE && row.file.1 == word && !row.faulty)
+            .and_then(|row| row.row);
+        let errors = if row.is_some() {
+            Vec::new()
+        } else {
+            rules.errors
+        };
+        whole(row, errors, RULES_FILE)
     }
 
     /// `json` read as a `T`, its references resolved among the folder's paths: the fields of a file
@@ -443,8 +475,9 @@ impl FolderReader {
         }
     }
 
-    /// The default file at `path` once every path `renames` names as a key is written as its value.
-    pub fn rewritten_default(
+    /// The default file at `path`, or the rules, once every path `renames` names as a key is written
+    /// as its value.
+    pub fn rewritten_whole(
         &self,
         path: &str,
         renames: &BTreeMap<String, String>,

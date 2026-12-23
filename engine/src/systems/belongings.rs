@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_ecs::prelude::*;
 
+use crate::core::audio::playback::SfxId;
 use crate::core::content::{Content, Fixture};
 use crate::core::text::LineText;
 use crate::systems::class::{self, Class, SkillPoints};
@@ -11,7 +12,7 @@ use crate::systems::interface::InterfaceSound;
 use crate::systems::item::inline::InlineItem;
 use crate::systems::item::{Inventory, ItemId};
 use crate::systems::messages::{self, messages};
-use crate::systems::notification::{self, Notification, NotificationKind};
+use crate::systems::notification::{self, FeedLine, Notification, NotificationKind};
 use crate::systems::player::Xp;
 use crate::systems::skill::Learned;
 
@@ -135,16 +136,24 @@ fn changes(content: &Content, before: &Belongings, now: &Belongings) -> Vec<Noti
 }
 
 fn item_row(content: &Content, item: ItemId, change: i32) -> Notification {
-    let sounds = &item.get(content).sfx;
-    let sfx = if change > 0 {
-        sounds.pickup
-    } else {
-        sounds.trade
-    };
-    Notification::feed(HistoryTopic::Item, InlineItem::of(item))
-        .tally(RecordTally::Change(change))
-        .sound(sfx)
-        .into()
+    let sounds = item.get(content).sounds(content);
+    let sfx = sounds.map(|sounds| {
+        if change > 0 {
+            sounds.pick_up
+        } else {
+            sounds.trade
+        }
+    });
+    let row = Notification::feed(HistoryTopic::Item, InlineItem::of(item))
+        .tally(RecordTally::Change(change));
+    sounding(row, sfx)
+}
+
+fn sounding(line: FeedLine, sound: Option<SfxId>) -> Notification {
+    match sound {
+        Some(sound) => line.sound(sound).into(),
+        None => line.into(),
+    }
 }
 
 /// How far a count moved, as a tally shows it.
@@ -153,9 +162,9 @@ fn change(before: u32, now: u32) -> i32 {
 }
 
 fn worn_row(content: &Content, text: LineText, item: ItemId) -> Notification {
-    Notification::feed(HistoryTopic::Item, text)
-        .sound(item.get(content).sfx.trade)
-        .into()
+    let sounds = item.get(content).sounds(content);
+    let row = Notification::feed(HistoryTopic::Item, text);
+    sounding(row, sounds.map(|sounds| sounds.trade))
 }
 
 messages! {

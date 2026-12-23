@@ -25,9 +25,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, KeptAside, SavedCharacter};
 
-use crate::core::content::{
-    Content, ContentFile, ContentId, FolderReader, ModuleRule, ModuleSet, RowCheck, Unreadable,
-};
+use crate::core::content::{Content, ContentFile, ContentId, FolderReader, RowCheck, Unreadable};
 use crate::core::math::{Offset, Pos, Rng};
 use crate::core::script::{EventKind, GlobalPlayerId, PlayerHost, Vocabulary};
 use crate::core::text::LineText;
@@ -35,7 +33,7 @@ use crate::core::time::{DayClock, DayTold, TimeCourse, UnixMillis, WallClock, We
 use crate::core::units::StoreyPos;
 use crate::core::units::{Meters, MetersPerSec, PlaybackRate, Radians, Seconds, Storey};
 use crate::systems::account::{AccountId, AccountIdentity};
-use crate::systems::actor::preset::ModelPresetDef;
+use crate::systems::actor::preset::{LookSource, ModelPresetDef, PresetLook};
 use crate::systems::actor::{Action, Actor, Appearance, ModelDef, Name, Pose};
 use crate::systems::area::Place;
 use crate::systems::area::object::Entered;
@@ -201,51 +199,37 @@ pub struct Welcome {
     pub clouds: Offset<Meters>,
 }
 
-pub type CharacterDefId = ContentId<CharacterDef>;
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct CharacterDef {
+/// What every new character starts as.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct PlayerSettings {
     /// The classes a new character may take, in the order a player is offered them.
     pub classes: Vec<ClassId>,
-    /// The base stats every character starts with.
+    /// The base stats every character starts with, which their class adds to.
     pub stats: Stats,
-    /// Extra rules every character follows.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<CharacterModule>,
+    /// What characters regain on their own.
+    pub regen: VitalRegen,
 }
 
-impl ContentFile for CharacterDef {
-    const TABLE: &'static str = "character";
-
-    fn check(&self, check: &mut RowCheck) {
-        check.count("/classes", self.classes.len(), 1, 16, "classes");
-        self.stats.check_base("/stats", check);
-    }
-}
-
-impl ModuleSet for CharacterDef {
-    type Module = CharacterModule;
-
-    fn modules(&self) -> &[CharacterModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<CharacterModule> {
-        &mut self.modules
+impl PlayerSettings {
+    pub fn check(&self, pointer: &str, check: &mut RowCheck) {
+        check.count(
+            format!("{pointer}/classes"),
+            self.classes.len(),
+            1,
+            16,
+            "classes",
+        );
+        self.stats.check_base(&format!("{pointer}/stats"), check);
+        check.at_least(
+            format!("{pointer}/regen/seconds"),
+            self.regen.seconds.0,
+            f32::EPSILON,
+            "seconds",
+        );
     }
 
-    fn rule(_: &CharacterModule) -> ModuleRule {
-        ModuleRule::AtMostOne
-    }
-}
-
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum CharacterModule {
-    Regen(VitalRegen),
-}
-
-impl CharacterDef {
     /// The class a player is offered first.
     pub fn first_class(&self) -> ClassId {
         *self
@@ -253,19 +237,10 @@ impl CharacterDef {
             .first()
             .expect("a character offers at least one class")
     }
-
-    pub fn regen(&self) -> Option<VitalRegen> {
-        self.modules
-            .iter()
-            .map(|module| match module {
-                CharacterModule::Regen(regen) => *regen,
-            })
-            .next()
-    }
 }
 
-pub fn def(content: &Content) -> &CharacterDef {
-    content.built::<GameSettings>().character.get(content)
+pub fn def(content: &Content) -> &PlayerSettings {
+    &content.built::<GameSettings>().player
 }
 
 /// How tall the game's character stands: the height of the body they are hit in.
@@ -273,9 +248,8 @@ pub fn stature(content: &Content) -> Meters {
     def(content)
         .first_class()
         .get(content)
-        .preset
-        .get(content)
-        .0
+        .look
+        .resolve(content)
         .hitbox(content)
         .0
         .height
@@ -285,11 +259,15 @@ pub fn stature(content: &Content) -> Meters {
 /// doesn't load whole, as when a footprint is fitted to a model that changed.
 pub fn stature_in_folder(reader: &FolderReader) -> Result<Meters, Unreadable> {
     let settings: GameSettings = reader.settings()?;
-    let character: CharacterDef = read_referenced(reader, settings.character)?;
-    let class: ClassDef = read_referenced(reader, character.first_class())?;
-    let preset: ModelPresetDef = read_referenced(reader, class.preset)?;
-    let model: ModelDef = read_referenced(reader, preset.0.model)?;
-    Ok(Meters(model.hitbox.height.0 * f64::from(preset.0.size.0)))
+    let class: ClassDef = read_referenced(reader, settings.player.first_class())?;
+    let look = match class.look {
+        LookSource::Own(own) => own,
+        LookSource::Preset(PresetLook { preset }) => {
+            read_referenced::<ModelPresetDef>(reader, preset)?.0
+        }
+    };
+    let model: ModelDef = read_referenced(reader, look.model)?;
+    Ok(Meters(model.hitbox.height.0 * f64::from(look.size.0)))
 }
 
 /// The characters playing in this world. Kept in the clients' order, as what walks them can decide
@@ -715,7 +693,7 @@ fn spawn_position(
     zone: AreaId,
     area: &area::Area,
 ) -> Pos<Meters> {
-    let spawn = world.resource::<GameSettings>().initial_spawn;
+    let spawn = world.resource::<GameSettings>().start;
     let fallback = || area.fallback_spawn();
     match policy {
         SpawnPolicy::Map if spawn.area == zone => spawn.at,

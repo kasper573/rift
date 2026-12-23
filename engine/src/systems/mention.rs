@@ -132,7 +132,7 @@ impl Mention {
                 ShownMention {
                     name: def.name.clone(),
                     icon: def.icon.clone(),
-                    color: def.rarity.get(content).gradient.from,
+                    color: def.rarity.get(content).colours.from,
                     hint: None,
                 }
             }
@@ -150,7 +150,7 @@ impl Mention {
                 ShownMention {
                     name: def.name.clone(),
                     icon: def.icon.clone(),
-                    color: CardStyleDef::of(content, def.card_style).ground.from,
+                    color: CardStyleDef::of(content, def.finish).ground.from,
                     hint: None,
                 }
             }

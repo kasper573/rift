@@ -25,7 +25,7 @@ use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind, Stats};
 use engine::systems::{actor, held_ground, player};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, GEAR, Game, HEIGHTS, Map, Sim, path, rig_clips};
+use testkit::{APEX, BODY, Game, HEIGHTS, Map, Sim, path, rig_clips};
 
 const TAKES: f32 = 2.0;
 /// How wide a vein stands round its middle, where it takes room.
@@ -133,12 +133,12 @@ fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_to
     let start = position(&sim.world, miner).expect("it stands");
     ask(&mut sim, 1, vein);
     sim.run(1.0);
-    assert_eq!(sim.errors(1), ["Needs a Pick"]);
+    assert_eq!(sim.errors(1), ["Needs a mine"]);
     sim.forget_notified();
     sim.equip(miner, "hatchet");
     ask(&mut sim, 1, vein);
     sim.run(1.0);
-    assert_eq!(sim.errors(1), ["Needs a Pick"], "a tool of another kind");
+    assert_eq!(sim.errors(1), ["Needs a mine"], "a tool of another kind");
     assert_eq!(position(&sim.world, miner), Some(start));
     assert!(sim.world.get::<Working>(miner).is_none());
 
@@ -177,7 +177,7 @@ fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_to
         "half as much again rolls twice every time, and a third time half the times"
     );
 
-    let by_hand = json!({ "tool": path("tool_type", "hands") });
+    let by_hand = json!({ "work": "pluck" });
     let (mut sim, bush) = quarry(by_hand, |game| game);
     let picker = sim.join(1);
     ask(&mut sim, 1, bush);
@@ -613,40 +613,23 @@ fn game(fields: Value) -> Game {
         "look": path("prop", "rock"),
         "quantity": 1,
         "max_occupants": 1,
-        "tool": path("tool_type", "pick"),
+        "work": "mine",
         "takes": TAKES,
-        "drops": [{ "item": path("item", "ore"), "amount": 2 }],
+        "drops": [{ "item": path("item", "ore"), "count": 2 }],
     });
     vein.as_object_mut()
         .expect("the vein")
         .extend(fields.as_object().expect("fields").clone());
-    let kind = |name: &str, work: &str, by_hand: bool| {
+    let work = |makes: &str| {
         json!({
-            "name": name,
-            "by_hand": by_hand,
-            "work": work,
+            "move": makes,
             "cursor": path("cursor", "dig"),
-            "sfx": {
-                "swing": path("sfx", "crack"),
-                "ran_out": path("sfx", "crumble"),
-            },
+            "lands_sound": path("sfx", "crack"),
+            "ran_out_sound": path("sfx", "crumble"),
         })
     };
-    let held = |stance: &str| {
-        json!({ "kind": {
-            "type": "equipment", "category": path("equipment_category", GEAR),
-            "wear": "held",
-            "stance": path("stance", stance),
-        } })
-    };
-    let tool = |kind: &str| {
-        json!({ "kind": {
-            "type": "equipment", "category": path("equipment_category", GEAR),
-            "wear": "tool",
-            "tool": path("tool_type", kind),
-            "stance": path("stance", "swing"),
-        } })
-    };
+    let held = |stance: &str| json!({ "stance": path("stance", stance) });
+    let tool = |work: &str| json!({ "category": work, "stance": path("stance", "swing") });
     let mut clips = rig_clips();
     clips.extend(["mine", "hew", "pluck"].map(|swing| (swing, Seconds(SWING))));
     let lands = |clip: &str| json!({ "clip": testkit::clip(clip), "cues": [{ "at": APEX.0, "apex": true }] });
@@ -668,12 +651,12 @@ fn game(fields: Value) -> Game {
         .area("meadow", &Map::open(20, 10), json!([]))
         .hero("meadow", 2.0, 5.0)
         .stance("swing", 1, "main")
-        .row("tool_type", "pick", kind("Pick", "mine", false))
-        .row("tool_type", "axe", kind("Axe", "hew", false))
-        .row("tool_type", "hands", kind("Hands", "pluck", true))
+        .row("work", "mine", work("mine"))
+        .row("work", "hew", work("hew"))
+        .row("work", "pluck", work("pluck"))
         .cursor("dig")
-        .equipment("pickaxe", tool("pick"))
-        .equipment("hatchet", tool("axe"))
+        .tool("pickaxe", tool("mine"))
+        .tool("hatchet", tool("hew"))
         .stance("guard", 1, "off")
         .equipment("blade", held("swing"))
         .equipment("buckler", held("guard"))

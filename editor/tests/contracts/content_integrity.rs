@@ -52,7 +52,7 @@ fn camp() -> Game {
             testkit::glb(&[]),
             json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
         )
-        .item("cap", json!({ "kind": { "type": "resource" } }))
+        .item("cap", json!({ "category": "material" }))
         .shader_on("bark", PROP)
         .shader_on("ripple", LIQUID)
         .script(

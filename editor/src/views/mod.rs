@@ -13,7 +13,6 @@ pub mod prop;
 pub mod recipe_book;
 pub mod script;
 pub mod skeleton;
-pub mod skill;
 pub mod sound;
 pub mod spreadsheet;
 pub mod stage;

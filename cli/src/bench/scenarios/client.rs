@@ -245,7 +245,7 @@ pub fn catalogue(slots: &ScenarioSlots, content: &Content, smoke: bool) -> Vec<S
             script,
         ));
     }
-    let spawn = content.built::<GameSettings>().initial_spawn;
+    let spawn = content.built::<GameSettings>().start;
     let mut players = scenario(
         "players",
         Class::Busy,

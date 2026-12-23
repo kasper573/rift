@@ -429,15 +429,8 @@ pub fn props(
     render::hung(content, model, shown)
         .into_iter()
         .filter_map(|(at, item)| {
-            let (_, grip) = item.get(content).wear().and_then(Wear::grasp)?;
-            Some(prop_in_hand(
-                content,
-                model,
-                at,
-                hands.get(at.index())?,
-                item,
-                grip,
-            ))
+            let (_, grip) = item.get(content).wear(content).and_then(Wear::grasp)?;
+            prop_in_hand(content, model, at, hands.get(at.index())?, item, grip)
         })
         .collect()
 }
@@ -451,14 +444,14 @@ pub(crate) fn prop_in_hand(
     hand: &Hand,
     item: ItemId,
     grip: &Grip,
-) -> StandingProp {
-    StandingProp {
+) -> Option<StandingProp> {
+    Some(StandingProp {
         hand: at,
         joint: hand.joint.0.clone(),
-        prop: item.get(content).look,
+        prop: item.get(content).look(content)?,
         transform: render::held_at(model, hand, grip),
         plumb: render::plumb_from(model, hand, grip),
         hold: grip.hold,
         steady: grip.steady,
-    }
+    })
 }

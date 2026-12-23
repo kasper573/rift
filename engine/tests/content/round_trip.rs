@@ -65,15 +65,8 @@ fn rich_game() -> Game {
                 "modules": null, "held": [], "climbs": false,
             }),
         )
-        .item(
-            "bone",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 20 }] }),
-        )
-        .row(
-            "memory",
-            "met",
-            json!({ "label": "Met", "type": "boolean", "resets": "never" }),
-        )
+        .item("bone", json!({ "category": "material", "stack": 20 }))
+        .row("memories", "met", json!({ "name": "Met" }))
         .vfx("sparkle")
         .shader("glow")
         .mark("news")

@@ -28,14 +28,14 @@ use crate::systems::input::map::{self, InputAction};
 use crate::systems::item::ItemMessages;
 use crate::systems::item::bag_view;
 use crate::systems::item::inline;
-use crate::systems::item::{ItemDef, ItemId, ItemKind, ItemModuleKind, ItemShown, Wear};
+use crate::systems::item::{Bound, ItemDef, ItemId, ItemKind, ItemShown, Wear};
 use crate::systems::mention::Mention;
 use crate::systems::messages::Direction;
 use crate::systems::player::session;
 use crate::systems::requirement;
 use crate::systems::screen::ClientScreen;
 use crate::systems::settings::Placed;
-use crate::systems::skill::{self, SkillDef, SkillId};
+use crate::systems::skill::{self, SkillId};
 use crate::systems::status;
 use crate::systems::status::effects::BoostsStat;
 use crate::systems::status::traits;
@@ -181,7 +181,7 @@ fn tooltip_titled(
         .and_then(|icon| gui::image(world, icon));
     let messages = &messages::of(&content).item;
     let lines: Vec<LineText> =
-        std::iter::once(format!("{} · {}", rarity.name, overview(def, messages)).into())
+        std::iter::once(format!("{} · {}", rarity.name, overview(&content, item, messages)).into())
             .chain(notes)
             .collect();
     hud::tooltip_marked(response, world, title, mark.as_ref(), &lines, hint);
@@ -189,15 +189,15 @@ fn tooltip_titled(
 
 /// What an item is, in a line, for a tooltip, which has no band or style to say it: led by the
 /// rarity's name there. A card says each part of it once elsewhere.
-fn overview(def: &ItemDef, messages: &ItemMessages) -> String {
-    let category = def.category().named(messages);
-    match &def.kind {
-        ItemKind::Equipment { wear, .. } => format!("{category} · {}", wear.named(messages)),
-        _ => category,
+fn overview(content: &Content, item: ItemId, messages: &ItemMessages) -> String {
+    let category = item.category(content).named(messages);
+    match item.kind(content) {
+        ItemKind::Equipment(wear) => format!("{category} · {}", wear.named(messages)),
+        ItemKind::Usable { .. } | ItemKind::Resource => category,
     }
 }
 
-fn worn_as(wear: &Wear, messages: &ItemMessages) -> String {
+fn worn_as(wear: Wear, messages: &ItemMessages) -> String {
     match wear {
         Wear::Held { .. } => messages.held_in_hand().to_owned(),
         Wear::Tool { .. } => messages.kept_as_tool().to_owned(),
@@ -225,16 +225,20 @@ pub fn inspect_hint(world: &World) -> StyledLine {
 }
 
 /// What using the item from the bag does, as a hint names it: none for an item that is not used.
-pub fn use_hint<'w>(def: &ItemDef, messages: &'w ItemMessages) -> Option<&'w str> {
-    match def.kind {
+pub fn use_hint<'w>(
+    content: &Content,
+    item: ItemId,
+    messages: &'w ItemMessages,
+) -> Option<&'w str> {
+    match item.kind(content) {
         ItemKind::Usable { .. } => Some(messages.use_item()),
         ItemKind::Equipment { .. } => Some(messages.wear()),
         ItemKind::Resource => None,
     }
 }
 
-pub fn kind(def: &ItemDef) -> CardKind {
-    match def.kind {
+pub fn kind(content: &Content, item: ItemId) -> CardKind {
+    match item.kind(content) {
         ItemKind::Equipment { .. } => CardKind::Equipment,
         ItemKind::Usable { .. } => CardKind::Usable,
         ItemKind::Resource => CardKind::Resource,
@@ -259,7 +263,7 @@ fn show_lifting(
     let held = super::my_bag(world).map_or(0, |bag| bag.count(item));
     let messages = messages::of(&content);
     let tally = (def.stack_max() > 1 && held > 0).then(|| messages.item.held(held));
-    let band = def.category().named(&messages.item);
+    let band = item.category(&content).named(&messages.item);
     let mut card = face_of(&content, world, item, look, &band);
     card.tally = tally.as_deref();
     card.actions = vec![chat::card_action(&messages.terminal)];
@@ -303,7 +307,7 @@ pub struct ItemTypeArtColors {
 }
 
 impl ItemTypeArtColors {
-    pub fn of(&self, kind: &ItemKind) -> ColorGradient {
+    pub fn of(&self, kind: ItemKind) -> ColorGradient {
         match kind {
             ItemKind::Equipment { .. } => self.equipment,
             ItemKind::Usable { .. } => self.usable,
@@ -326,10 +330,10 @@ pub fn face_of<'a>(
     let ground = content
         .built::<GameSettings>()
         .item_type_art_colors
-        .of(&def.kind);
-    let style = CardStyleDef::of(content, def.rarity.get(content).card_style);
+        .of(item.kind(content));
+    let style = CardStyleDef::of(content, def.rarity.get(content).card);
     let messages = messages::of(content);
-    let mut card = Card::new(kind(def), band, &def.name);
+    let mut card = Card::new(kind(content, item), band, &def.name);
     card.dress = style.dress(images, Some(ground));
     card.picture = icon;
     card.close = look.closable.then_some(messages.interface.close());
@@ -342,7 +346,7 @@ pub fn summary(ui: &mut Ui, content: &Content, item: ItemId, plate: Plate) {
     if plate.name_cut {
         card::full_name(ui, &def.name);
     }
-    if def.has(ItemModuleKind::QuestItem) {
+    if def.bound == Bound::QuestItem {
         controls::pill(ui, messages::of(content).item.quest_item(), Pill::Gold);
     }
 }
@@ -408,8 +412,8 @@ fn details_drawn(
     mut line: impl FnMut(&mut Ui, Option<&Expr>, &LineText),
 ) {
     let def = item.get(content);
-    if let Some(flavor) = def.flavor() {
-        card::flavour(ui, flavor);
+    if let Some(flavour) = &def.flavour {
+        card::flavour(ui, flavour);
     }
     facts(ui, content, item, def, &mut line);
 }
@@ -431,12 +435,7 @@ pub fn grant_lines(
     card::heading(ui, plate, messages.item.grants());
     let lines = granted
         .iter()
-        .map(|&granted| {
-            (
-                grant_line(ui, images, &messages.skill, granted.get(content)),
-                granted,
-            )
-        })
+        .map(|&granted| (grant_line(ui, images, content, granted), granted))
         .collect();
     if granted.iter().any(|skill| skill.get(content).basic_attack) {
         card::foot(ui, messages.item.lends_basic_attack());
@@ -473,9 +472,7 @@ fn draw_card(world: &mut World) {
     let material = |world: &World, item: &ItemId| {
         let content = world.resource::<Content>();
         let rarity = item.get(content).rarity.get(content);
-        CardStyleDef::of(content, rarity.card_style)
-            .material
-            .clone()
+        CardStyleDef::of(content, rarity.card).material.clone()
     };
     hud::draw_pinned::<ItemId>(
         world,
@@ -542,22 +539,24 @@ fn grants(ui: &mut Ui, world: &mut World, content: &Content, item: ItemId, plate
 fn slots(world: &World, granted: skill::SkillId) -> bool {
     let content = world.resource::<Content>();
     session::me(world).is_some_and(|me| skill::known(world, me).contains_key(&granted))
-        && granted.get(content).kind != skill::SkillKind::Passive
+        && !granted.is_passive(content)
 }
 
 fn grant_line(
     ui: &mut Ui,
     images: &mut (impl ImageSource + ?Sized),
-    words: &skill::SkillMessages,
-    def: &SkillDef,
+    content: &Content,
+    granted: SkillId,
 ) -> Response {
+    let words = &messages::of(content).skill;
+    let def = granted.get(content);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         hud::icon(ui, images, &def.icon, card::GRANT_ICON);
         ui.label(face::bold(&def.name).size(TextRole::CardBody.size()));
         ui.label(
             TextRole::CardBody
-                .rich(def.target.named(words))
+                .rich(granted.targeting(content).named(words))
                 .color(ink::INK2),
         );
         if def.basic_attack {
@@ -595,8 +594,8 @@ fn facts(
             card::fact(ui, &said);
         }
     };
-    match &def.kind {
-        ItemKind::Equipment { wear, requires, .. } => {
+    match item.kind(content) {
+        ItemKind::Equipment(wear) => {
             card::fact(ui, &worn_as(wear, &messages.item));
             if let Wear::Held {
                 damage: Some(damage),
@@ -609,7 +608,7 @@ fn facts(
             for held in traits::lines(content, row) {
                 card::fact(ui, &held.plain_words(content));
             }
-            if let Some(requirement) = requires {
+            if let Some(requirement) = &def.requires {
                 let requires =
                     messages
                         .item
@@ -619,9 +618,9 @@ fn facts(
         }
         ItemKind::Usable { casts: None } => does(ui, row),
         ItemKind::Usable { casts: Some(skill) } => {
-            let casts = messages.item.casts(Mention::Skill(*skill).span(content));
+            let casts = messages.item.casts(Mention::Skill(skill).span(content));
             line(ui, None, &casts);
-            does(ui, OwnerRow::of_row(*skill));
+            does(ui, OwnerRow::of_row(skill));
         }
         ItemKind::Resource => {
             for boost in &boosts {

@@ -301,9 +301,9 @@ fn every_node_a_script_offers_lands_after_its_event_or_is_refused_for_what_it_is
     let skill = json!({
         "name": "Lunge",
         "icon": "icons/cap.png",
-        "target": { "type": "single", "affects": "enemy" },
-        "levels": [{ "cost": 1, "stats": {} }],
-        "modules": [{ "type": "script", "script": path("script", "lunge_used") }],
+        "target": "enemy",
+        "points": [1],
+        "scripts": [{ "script": path("script", "lunge_used") }],
     });
     let wolf = json!([{ "type": "script", "script": path("script", "wolf_hunting") }]);
     let mut refused = Vec::new();
@@ -313,10 +313,10 @@ fn every_node_a_script_offers_lands_after_its_event_or_is_refused_for_what_it_is
         .sfx("swish")
         .vfx("spark")
         .row("skill", "lunge", skill.clone())
-        .item("coin", json!({ "kind": { "type": "resource" } }))
+        .item("coin", json!({ "category": "material" }))
         .edit_settings(|settings| {
             settings["market"] = json!({
-                "default_currency": path("item", "coin"),
+                "currency": path("item", "coin"),
                 "deposit_currency": path("item", "coin"),
                 "max_goods_items": 3,
                 "max_price_items": 3,

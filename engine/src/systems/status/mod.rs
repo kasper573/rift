@@ -27,11 +27,10 @@ use strum::{IntoStaticStr, VariantArray};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::ImageRef;
 use crate::core::content::{
-    Content, ContentFile, ContentId, Loading, ModuleRule, ModuleSet, NamedContent, RowCheck,
-    SchemaMark,
+    Content, ContentFile, ContentId, Loading, NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::math::Rgb;
-use crate::core::script::{RunnerKind, ScriptModule, ScriptedRow};
+use crate::core::script::{RunnerKind, ScriptModule, ScriptedRow, listed_scripts};
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
@@ -47,24 +46,24 @@ pub fn register(app: &mut App) {
     app.replicate::<Statuses>().replicate_private::<Traits>();
 }
 
-/// Refuses the stage of a status effect's vfx that an actor or an object, whoever carries the
-/// status, cannot take.
+/// Refuses what a status effect shows that an actor or an object, whoever carries the status,
+/// cannot take.
 pub fn check_vfx(loading: &mut Loading) {
     let content = loading.content();
     for (id, status) in loading.rows::<StatusEffectDef>(&content) {
         let mut check = RowCheck::default();
-        let phases = [
-            ("on_activate", &status.vfx.on_activate),
-            ("during", &status.vfx.during),
-            ("on_expire", &status.vfx.on_expire),
+        let plays = [
+            ("/start_effect", &status.start_effect),
+            ("/effect", &status.effect),
+            ("/end_effect", &status.end_effect),
         ];
-        for (phase, play) in phases {
+        for (pointer, play) in plays {
             let Some(play) = play else {
                 continue;
             };
             let carriers = &[SiteKind::Actor, SiteKind::Object];
             check_played(loading, play.vfx, carriers, id.path(&content));
-            check_play(&content, play, &format!("/vfx/{phase}"), &mut check);
+            check_play(&content, play, pointer, &mut check);
         }
         loading.row_errors(id, check);
     }
@@ -83,38 +82,120 @@ pub struct StatusEffectDef {
     /// The picture that stands for it.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub icon: ImageRef,
+    /// What sort of state it is: what its tooltip shows, and what a cure, a count or a ward can
+    /// single out.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub category: StatusCategory,
-    /// What kinds of status this is: what its tooltip shows, and what a cure, a count or a ward
-    /// can single out.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub types: Vec<StatusTypeId>,
+    pub kind: StatusKinds,
+    /// Whether it harms who carries it.
+    #[schemars(transform = SchemaMark::Blank.with("its kind's"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    harmful: Option<bool>,
     /// What players read about it.
     #[schemars(transform = SchemaMark::Blank.with("no description"))]
     #[schemars(extend("default" = ""))]
     #[serde(default, skip_serializing_if = "String::is_empty")]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub description: String,
-    /// What is seen as the status comes, stays and goes.
-    #[schemars(extend("default" = Phased::<VfxPlay>::default()))]
-    #[serde(default, skip_serializing_if = "Phased::is_empty")]
-    pub vfx: Phased<VfxPlay>,
-    /// Sounds as the status comes, stays and goes.
-    #[schemars(extend("default" = Phased::<SfxId>::default()))]
-    #[serde(default, skip_serializing_if = "Phased::is_empty")]
-    pub sfx: Phased<SfxId>,
     /// The colour its name pops in over whoever gains it.
     #[schemars(transform = SchemaMark::Blank.with("no pop-up"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Part.with(true))]
-    pub pop_color: Option<Rgb>,
-    /// What the status does.
+    pub pop_colour: Option<Rgb>,
+    /// Shown on its carrier for as long as it lasts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effect: Option<VfxPlay>,
+    /// Heard for as long as it lasts.
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sound: Option<SfxId>,
+    /// Shown as it takes hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_effect: Option<VfxPlay>,
+    /// Heard as it takes hold.
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_sound: Option<SfxId>,
+    /// Shown as it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_effect: Option<VfxPlay>,
+    /// Heard as it ends.
+    #[schemars(transform = SchemaMark::Blank.with("silent"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_sound: Option<SfxId>,
+    /// The scripts that say what it does while it holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<StatusModule>,
+    pub scripts: Vec<ScriptModule>,
 }
 
-/// Only a label other systems filter by, such as a cleanse of every debuff; nothing is built into
-/// either.
+/// The kinds of status one is: in a file the word of one, or a list of several.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatusKinds(pub Vec<StatusTypeId>);
+
+#[derive(JsonSchema, Serialize, Deserialize)]
+#[serde(untagged)]
+enum StatusKindsRow {
+    #[schemars(title = "One")]
+    One(StatusTypeId),
+    #[schemars(title = "Several")]
+    Several(Vec<StatusTypeId>),
+}
+
+impl Serialize for StatusKinds {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self.0.as_slice() {
+            [one] => one.serialize(serializer),
+            several => several.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for StatusKinds {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<StatusKinds, D::Error> {
+        Ok(StatusKinds(
+            match StatusKindsRow::deserialize(deserializer)? {
+                StatusKindsRow::One(one) => vec![one],
+                StatusKindsRow::Several(several) => several,
+            },
+        ))
+    }
+}
+
+impl JsonSchema for StatusKinds {
+    fn schema_name() -> Cow<'static, str> {
+        Cow::Borrowed("StatusKinds")
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        StatusKindsRow::json_schema(generator)
+    }
+}
+
+impl StatusEffectDef {
+    /// Whether it harms who carries it: as it says itself, else as any of its kinds does.
+    pub fn category(&self, content: &Content) -> StatusCategory {
+        let by_kind = || self.kind.0.iter().any(|kind| kind.get(content).harmful);
+        if self.harmful.unwrap_or_else(by_kind) {
+            StatusCategory::Debuff
+        } else {
+            StatusCategory::Buff
+        }
+    }
+
+    /// The kinds a player is shown it is of: those that have a mark to show.
+    pub fn marked_kinds<'c>(
+        &'c self,
+        content: &'c Content,
+    ) -> impl DoubleEndedIterator<Item = (&'c StatusTypeDef, &'c ImageRef)> {
+        self.kind
+            .0
+            .iter()
+            .map(|kind| kind.get(content))
+            .filter_map(|kind| Some((kind, kind.icon.as_ref()?)))
+    }
+}
+
+/// Whether a status helps or harms: a label other systems filter by, such as a cleanse of every
+/// debuff.
 #[derive(
     JsonSchema,
     Serialize,
@@ -133,31 +214,6 @@ pub struct StatusEffectDef {
 pub enum StatusCategory {
     Buff,
     Debuff,
-}
-
-/// What a status shows or plays coming, staying and going.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
-pub struct Phased<T> {
-    /// Shown or heard as it takes hold.
-    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_activate: Option<T>,
-    /// Shown or heard for as long as it lasts.
-    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub during: Option<T>,
-    /// Shown or heard as it ends.
-    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub on_expire: Option<T>,
-}
-
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum StatusModule {
-    Script(ScriptModule),
 }
 
 /// The statuses a thing carries, one per effect: applying one it has refreshes its power and
@@ -271,8 +327,10 @@ impl StatusFilter {
     pub fn passes(&self, content: &Content, effect: StatusEffectId) -> bool {
         let def = effect.get(content);
         self.effect.is_none_or(|wanted| wanted == effect)
-            && (self.types.is_empty() || self.types.iter().any(|kind| def.types.contains(kind)))
-            && self.category.is_none_or(|wanted| wanted == def.category)
+            && (self.types.is_empty() || self.types.iter().any(|kind| def.kind.0.contains(kind)))
+            && self
+                .category
+                .is_none_or(|wanted| wanted == def.category(content))
     }
 }
 
@@ -372,7 +430,8 @@ pub fn apply_by(
         aspect::settle_now(world, actor);
     }
     if let Some(by) = by.filter(|by| *by != actor)
-        && effect.get(world.resource::<Content>()).category == StatusCategory::Debuff
+        && let content = world.resource::<Content>()
+        && effect.get(content).category(content) == StatusCategory::Debuff
     {
         npc::attacked(world, actor, by);
     }
@@ -505,22 +564,6 @@ impl StatusCategory {
     }
 }
 
-impl<T> Default for Phased<T> {
-    fn default() -> Phased<T> {
-        Phased {
-            on_activate: None,
-            during: None,
-            on_expire: None,
-        }
-    }
-}
-
-impl<T> Phased<T> {
-    fn is_empty(&self) -> bool {
-        self.on_activate.is_none() && self.during.is_none() && self.on_expire.is_none()
-    }
-}
-
 impl ContentFile for StatusEffectDef {
     const TABLE: &'static str = "status_effect";
     const SAVED: bool = true;
@@ -530,6 +573,12 @@ impl ContentFile for StatusEffectDef {
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);
         check.text("/description", &self.description, 0, 200);
+        check.at_least("/kind", self.kind.0.len(), 1, "kinds");
+        for (index, kind) in self.kind.0.iter().enumerate() {
+            if self.kind.0[..index].contains(kind) {
+                check.error(format!("/kind/{index}"), "kind twice", index, "each once");
+            }
+        }
     }
 }
 
@@ -539,29 +588,11 @@ impl NamedContent for StatusEffectDef {
     }
 }
 
-impl ModuleSet for StatusEffectDef {
-    type Module = StatusModule;
-
-    fn modules(&self) -> &[StatusModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<StatusModule> {
-        &mut self.modules
-    }
-
-    fn rule(_: &StatusModule) -> ModuleRule {
-        ModuleRule::AnyNumber
-    }
-}
-
 impl ScriptedRow for StatusEffectDef {
     const OWNER: RunnerKind = STATUS_EFFECT_RUNNER;
 
-    fn script(module: &StatusModule) -> Option<&ScriptModule> {
-        match module {
-            StatusModule::Script(script) => Some(script),
-        }
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        listed_scripts(&self.scripts)
     }
 }
 

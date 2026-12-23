@@ -10,6 +10,9 @@ use super::report::{ContentProblem, ErrorPlace, LoadError, MISSING_FILE};
 /// The game's own settings, laid over what the starter's settings state.
 pub const SETTINGS_FILE: &str = "game.settings.json";
 
+/// The game's rules: every table too small for files of its own, each a list of rows.
+pub const RULES_FILE: &str = "rules.json";
+
 /// The type the settings are read and named as.
 pub const SETTINGS: &str = "settings";
 
@@ -42,17 +45,20 @@ pub const NAME_RULE: &str = "1 to 64 of a to z, 0 to 9, _ and -, not starting wi
                              numbered as \" (1)\", never a Windows device name";
 
 /// How a content file of a type is kept: one `<name>.<type>.json`, or a bundle folder
-/// `<name>.<type>/` of its `config.json` and the parts its type declares.
+/// `<name>.<type>/` of its `config.json` and the parts its type declares. A type too small for that
+/// keeps each as a row of a list of the game's rules, whose name is the row's word.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FileShape {
     Json,
     Bundle,
+    Row,
 }
 
 /// What a file is, told from its name and where it sits alone.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GameFile {
     Settings,
+    Rules,
     /// The default file of a type, or of the game's settings.
     Default(&'static str),
     Content {
@@ -88,6 +94,7 @@ pub struct GameFiles {
 #[derive(Clone, Default)]
 pub struct Listing {
     pub settings: bool,
+    pub rules: bool,
     /// The types whose default file is there, the settings among them.
     pub defaults: BTreeSet<&'static str>,
     /// Every content file's path, by table, sorted bytewise.
@@ -151,8 +158,14 @@ pub fn classify(
     if path == SETTINGS_FILE {
         return Ok(Some(GameFile::Settings));
     }
+    if path == RULES_FILE {
+        return Ok(Some(GameFile::Rules));
+    }
     if name == SETTINGS_FILE {
-        return Err(misplaced_settings(name));
+        return Err(misplaced(name, "settings"));
+    }
+    if name == RULES_FILE {
+        return Err(misplaced(name, "rules"));
     }
     if let Some(table) = default_of(path, types) {
         return Ok(Some(GameFile::Default(table)));
@@ -169,6 +182,11 @@ pub fn classify(
             Some(ty) if ty.shape == FileShape::Json => {
                 content_named(stem, name, ty, FileShape::Json)
             }
+            Some(ty) if ty.shape == FileShape::Row => Err(ContentProblem::new(
+                "row kept as a file",
+                format!("file {name}"),
+                format!("a row of {table} in {RULES_FILE}"),
+            )),
             Some(ty) => Err(ContentProblem::new(
                 "bundle kept as one file",
                 format!("file {name}"),
@@ -220,11 +238,11 @@ fn content_named(
     }))
 }
 
-fn misplaced_settings(name: &str) -> ContentProblem {
+fn misplaced(name: &str, what: &str) -> ContentProblem {
     ContentProblem::new(
         "unknown file",
         format!("file {name}"),
-        format!("the game's settings at {SETTINGS_FILE}"),
+        format!("the game's {what} at {name}"),
     )
 }
 
@@ -301,6 +319,7 @@ pub fn content_path(folder: &str, name: &str, table: &str, shape: FileShape) -> 
     let file = match shape {
         FileShape::Json => format!("{name}.{table}.json"),
         FileShape::Bundle => format!("{name}.{table}"),
+        FileShape::Row => return name.to_owned(),
     };
     match folder {
         "" => file,
@@ -375,6 +394,7 @@ fn walk(
             Ok(None) if entry.dir => walk(folder, &path, types, listing, errors),
             Ok(None) => {}
             Ok(Some(GameFile::Settings)) => listing.settings = true,
+            Ok(Some(GameFile::Rules)) => listing.rules = true,
             Ok(Some(GameFile::Default(table))) => {
                 listing.defaults.insert(table);
             }

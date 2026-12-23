@@ -367,7 +367,7 @@ fn told_of(
         name: answer.name.clone(),
         said: answer.said.clone(),
         detail: answer.detail.clone(),
-        kind: answer.kind,
+        kind: answer.kind.clone(),
         place,
         lit,
         rect,

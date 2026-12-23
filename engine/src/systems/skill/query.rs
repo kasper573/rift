@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::content::Content;
 use crate::core::script::{
-    Compiler, Eval, Expr, QueryDef, ScriptFault, Value, ValueType, Vocabulary,
+    Compiler, Eval, Expr, QueryDef, Reach, ScriptFault, Value, ValueType, Vocabulary,
 };
 use crate::core::text::LineText;
 use crate::systems::aim::actor;
@@ -13,7 +13,7 @@ use crate::systems::mention::Mention;
 use crate::systems::requirement::Describers;
 use crate::systems::skill;
 use crate::systems::skill::SkillId;
-use crate::systems::skill::SkillStat;
+use crate::systems::skill::{ReadsStat, SkillStat};
 
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct SkillRank {
@@ -75,8 +75,9 @@ impl QueryDef for SkillStatValue {
 
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
         let SkillStatValue { of, skill, stat } = self;
+        let (skill, stat) = (*skill, *stat);
+        cx.reaching(Reach::new(ReadsStat { skill, stat }));
         Ok({
-            let (skill, stat) = (*skill, *stat);
             let of = cx.actor(of.as_deref())?;
             Box::new(move |world, cx| {
                 let rank = actor(world, cx, &of)

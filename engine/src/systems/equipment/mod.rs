@@ -16,7 +16,7 @@ use crate::systems::actor::skeleton::EquipmentSlot;
 use crate::systems::actor::stance::HandIndex;
 use crate::systems::actor::{ActorModel, appearance};
 use crate::systems::combat::damage_type::DamageTypeId;
-use crate::systems::item::{self, Inventory, ItemId, ItemKind, ItemStack, Wear};
+use crate::systems::item::{self, Inventory, ItemId, ItemStack, Wear};
 use crate::systems::mention::Mention;
 use crate::systems::messages::{self, messages};
 use crate::systems::player::RequestNeeds;
@@ -182,12 +182,13 @@ pub fn equip(
         .get::<Inventory>(player)
         .and_then(|inventory| inventory.at(inv_slot).map(|stack| stack.item))
         .ok_or_else(|| LineText::from(messages.item.nothing_there()))?;
-    let ItemKind::Equipment { wear, requires, .. } = &item.get(&content).kind else {
+    let def = item.get(&content);
+    let Some(wear) = def.wear(&content) else {
         return Err(messages
             .equipment
             .cannot_wear(Mention::Item(item).line(&content)));
     };
-    if let Some(unmet) = requirement::first_unmet(world, player, requires) {
+    if let Some(unmet) = requirement::first_unmet(world, player, &def.requires) {
         return Err(messages
             .equipment
             .needs(Mention::Item(item).line(&content), unmet));
@@ -258,7 +259,7 @@ pub fn put_on(content: &Content, body: &ActorModel, items: &[ItemId]) -> PutOn {
     let body_slots = &body.skeleton().def.slots;
     let mut put = PutOn::default();
     for &item in items {
-        match item.get(content).wear() {
+        match item.get(content).wear(content) {
             Some(Wear::Worn { slot, .. }) if !body_slots.contains(slot) => put.unfit.push(item),
             Some(Wear::Worn { slot, .. }) => {
                 if let Some(there) = put.slots.insert(EquipmentPlace::Slot(slot.clone()), item) {
@@ -302,7 +303,7 @@ pub fn check_put_on(
     check: &mut crate::core::content::RowCheck,
 ) {
     for (index, &item) in items.iter().enumerate() {
-        if item.get(content).wear().is_none() {
+        if item.get(content).wear(content).is_none() {
             check.error(
                 format!("{pointer}/{index}"),
                 "not wearable",
@@ -443,7 +444,7 @@ fn discard_worn(world: &mut World, actor: Entity, items: &[ItemId]) {
 
 /// Whether `item` is put on in `place` when it is equipped.
 fn worn_at(content: &Content, item: ItemId, place: &EquipmentPlace) -> bool {
-    match (item.get(content).wear(), place) {
+    match (item.get(content).wear(content), place) {
         (Some(Wear::Worn { slot, .. }), EquipmentPlace::Slot(at)) => slot == at,
         (Some(Wear::Tool { .. }), EquipmentPlace::Tool) => true,
         (Some(Wear::Held { .. }), EquipmentPlace::Hand(_)) => true,
@@ -525,12 +526,9 @@ pub fn weapon_damage(world: &World, actor: Entity) -> Option<DamageTypeId> {
     let content = world.resource::<Content>();
     hands(world.get::<Equipment>(actor)?)
         .into_values()
-        .find_map(|item| match &item.get(content).kind {
-            ItemKind::Equipment {
-                wear: Wear::Held { damage, .. },
-                ..
-            } => *damage,
-            _ => None,
+        .find_map(|item| match item.get(content).wear(content)? {
+            Wear::Held { damage, .. } => damage,
+            Wear::Tool { .. } | Wear::Worn { .. } => None,
         })
 }
 

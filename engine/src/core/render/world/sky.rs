@@ -102,8 +102,6 @@ pub struct SkyLook {
     pub far_ground: Rgb,
     /// How moist cloud of no water at all leaves the air, of saturated.
     pub moisture_of_cloud: f32,
-    /// How much of the light a face under a clear sky gets comes from the sky rather than the sun.
-    pub sky_share: f32,
     /// How much the sky lights everything from above, of the atmosphere's own brightness.
     pub sky_light: f32,
     /// How many degrees across the sun's and the moon's discs are.

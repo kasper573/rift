@@ -23,7 +23,7 @@ async fn a_posted_character_is_played_by_the_account_that_posted_it() {
     let content = game().load();
     let server = Server::of(&content);
     let mut hero = hero();
-    hero["bag"] = json!([{ "slot": 0, "item": path("item", "coin"), "count": 20 }]);
+    hero["bag"] = json!([{ "item": path("item", "coin"), "count": 20 }]);
     assert_eq!(
         server.post(json!({ "test_character": hero })).await.0,
         StatusCode::NO_CONTENT
@@ -60,7 +60,7 @@ async fn a_character_asked_for_as_it_stands_is_handed_to_its_own_account_as_one_
     let content = game().load();
     let server = Server::of(&content);
     let mut hero = hero();
-    hero["bag"] = json!([{ "slot": 1, "item": path("item", "coin"), "count": 20 }]);
+    hero["bag"] = json!([{ "item": path("item", "coin"), "count": 20 }]);
     hero["start"] = json!({ "area": path("area", "village"), "x": 6.0, "y": 2.0 });
     server.post(json!({ "test_character": hero })).await;
     let join_as = server.characters.take(&account()).expect("handed out");
@@ -137,25 +137,25 @@ async fn a_posted_character_is_held_to_what_a_file_is() {
     let content = game().load();
     let server = Server::of(&content);
     let vault = json!({ "area": path("area", "vault"), "x": 3.0, "y": 3.0 });
-    let coins = |slot: u32, count: u32| json!({ "slot": slot, "item": path("item", "coin"), "count": count });
+    let coins = |count: u32| json!({ "item": path("item", "coin"), "count": count });
     let mut slipped = Vec::new();
     for (what, field, value, rule) in [
         (
             "more stacks than the bag holds",
             "bag",
-            json!([coins(0, 1), coins(1, 1), coins(2, 1)]),
-            "slot past the bag",
+            json!([coins(1), coins(1), coins(1)]),
+            "bag too full",
         ),
         (
             "a stack past its most",
             "bag",
-            json!([coins(0, 21)]),
+            json!([coins(21)]),
             "bag too full",
         ),
         (
             "more ranks than its level grants",
             "skills",
-            json!([{ "node": "guard", "rank": 2 }]),
+            json!({ (path("skill", "guard")): 2 }),
             "too many ranks",
         ),
         (
@@ -173,13 +173,13 @@ async fn a_posted_character_is_held_to_what_a_file_is() {
         (
             "an item by what saves know it by",
             "bag",
-            json!([{ "slot": 0, "item": path("item", "token") }]),
+            json!([{ "item": path("item", "token") }]),
             "missing file",
         ),
         (
             "a file things start from, which is none itself",
             "bag",
-            json!([{ "slot": 0, "item": "starter/default.item.json" }]),
+            json!([{ "item": "starter/default.item.json" }]),
             "missing file",
         ),
         ("a field it has not", "admin", json!(true), "unknown field"),
@@ -225,7 +225,7 @@ async fn xp_past_the_last_level_gives_no_more_than_the_last_level_does() {
         class.granted_points(LAST_XP)
     );
 
-    hero["skills"] = json!([{ "node": "guard", "rank": 3 }]);
+    hero["skills"] = json!({ (path("skill", "guard")): 3 });
     let (status, said) = server.post(json!({ "test_character": hero })).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(said.contains("too many ranks"), "{said}");
@@ -325,8 +325,6 @@ fn hero() -> Value {
     json!({
         "name": "Wren",
         "class": path("class", "hero"),
-        "appearance": { "model": path("model", "hero") },
-        "start": "initial_spawn",
     })
 }
 
@@ -353,19 +351,14 @@ fn game() -> Game {
         })
         .hero("village", 4.0, 4.0)
         .edit_settings(|settings| settings["slots"]["bag"] = json!(2))
-        .item(
-            "token",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 20 }] }),
-        )
+        .item("token", json!({ "category": "material", "stack": 20 }))
         .rename("item", "token", "coin")
         .edit("class", "hero", |hero| {
-            hero["tree"] = json!({
-                "guard": { "skill": path("skill", "guard"), "at": { "x": 0.0, "y": 0.0 } },
-            });
-            hero["levels"] = json!([
-                { "xp": 0, "skill_points": 1 },
-                { "xp": LAST_XP, "skill_points": 1 },
+            hero["tree"] = json!([
+                { "key": "guard", "skill": path("skill", "guard"), "at": [0.0, -0.428571] },
             ]);
+            hero["xp"] = json!([0, LAST_XP]);
+            hero["skill_points"] = json!([1, 1]);
         })
         .row(
             "skill",
@@ -373,10 +366,10 @@ fn game() -> Game {
             json!({
                 "name": "Guard",
                 "icon": "icons/hero.png",
-                "target": { "type": "caster" },
+                "target": "self",
+                "points": [1, 1, 1],
                 "cooldown": 600.0,
-                "levels": [{ "cost": 1 }, { "cost": 1 }, { "cost": 1 }],
-                "modules": [{ "type": "script", "script": path("script", "mends") }],
+                "scripts": [{ "script": path("script", "mends") }],
             }),
         )
         .script(

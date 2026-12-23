@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use engine::core::audio::Hearing;
 use engine::core::babble::{Semitones, Speech, SpeechGaps, VoiceShift};
-use engine::core::content::{SETTINGS, parent_of, table_of};
+use engine::core::content::{RULES_FILE, SETTINGS, parent_of, table_of};
 use engine::core::math::Rgb;
 use engine::core::render::{
     CameraFraming, ClearingLook, CloudLook, LightLook, Look, PictureGrade, SkyLook, SurfaceFinish,
@@ -30,18 +30,20 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
         files
             .keys()
             .flat_map(|file| [file.as_str(), parent_of(file)])
-            .find(|file| table_of(file) == Some(named))
+            .filter(|file| table_of(file) == Some(named))
+            .min_by_key(|file| file.starts_with("fixtures/"))
             .map_or_else(|| path(named, "missing"), str::to_owned)
     };
     Some(match table {
-        SETTINGS => settings(),
+        SETTINGS => settings(first("area"), first("class")),
         "messages" => {
             serde_json::from_str(include_str!("messages.json")).expect("the catalog is json")
         }
         "area" => json!({
             "relief": HEIGHTS,
             "max_slope": 38.0,
-            "terrains": [first("terrain")],
+            "map_detail": 2.0,
+                    "terrains": [first("terrain")],
             "lighting": first("lighting"),
             "climate": first("climate"),
         }),
@@ -52,15 +54,13 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
             "roof": first("roof"),
             "door": first("prop"),
         }),
-        "class" => json!({ "levels": [{ "xp": 0, "skill_points": 0 }] }),
+        "class" => json!({
+            "xp": [0],
+            "skill_points": [0],
+            "backdrop_frame": [0.0, 0.0, 100.0, 100.0],
+        }),
         "climate" => json!({ "spells": [], "turns": 1.0 }),
-        "item" => {
-            let sfx = first("sfx");
-            json!({
-                "rarity": first("item_rarity"),
-                "sfx": { "pickup": sfx, "trade": sfx, "drop": sfx },
-            })
-        }
+        "item" => json!({ "rarity": "plain", "sounds": "quiet" }),
         "liquid" => json!({
             "surface": first("surface"),
             "footing": { "type": "solid" },
@@ -68,64 +68,58 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
         "npc" => json!({ "stats": stats(1.0), "leash": 8.0, "attitude": "friendly" }),
         "prop" => json!({ "footprint": { "type": "none" } }),
         "quest" => json!({ "category": "Side" }),
-        "recipe_book" => json!({ "mark": first("attention"), "work": "idle" }),
+        "recipe_book" => json!({ "mark": first("attention"), "work": first_word("work", files) }),
         "sfx" => json!({ "volume": 1.0, "pitch": 1.0 }),
-        "shop" => json!({ "mark": first("attention") }),
-        "skill" => json!({ "target": { "type": "caster" } }),
+        "shop" => json!({ "mark": first("attention"), "buys_back": 12 }),
+        "skill" => json!({ "target": "self", "points": [1], "cast_time": { "move": "idle" } }),
+        "status_effect" => json!({}),
         "terrain" => json!({ "walk": "walkable" }),
         "wall" => json!({ "height": 3.0 }),
         "way" => json!({ "terrain": first("terrain"), "steepest": 30.0, "shoulder": 1.0 }),
-        "floor" | "material" | "model" | "prop_material" | "status_effect" | "vfx" => json!({}),
+        "floor" | "material" | "model" | "prop_material" | "vfx" => json!({}),
         _ => return None,
     })
 }
 
-/// Every setting a game can leave to its default ones.
-fn settings() -> Value {
+/// The word of the first row the rules among `files` hold of the type `table`.
+fn first_word(table: &str, files: &Files) -> Value {
+    let rules = files.get(RULES_FILE).map_or_else(BTreeMap::new, |bytes| {
+        serde_json::from_slice::<BTreeMap<String, Vec<Value>>>(bytes).expect("the rules are json")
+    });
+    let first = rules.get(table).and_then(|rows| rows.first());
+    first.map_or_else(|| json!("missing"), |row| row["word"].clone())
+}
+
+/// Every setting a game can leave to its default ones, of a game that starts in `area` as `class`.
+fn settings(area: String, class: String) -> Value {
     json!({
+    "name": "Game",
+    "start": { "area": area, "x": 1.0, "y": 1.0 },
     "sight": 24.0,
     "walk_destination_radius": 100.0,
     "walk_distance_cap": 200.0,
     "map_reaches": [16.0, 32.0, 64.0],
-    "map_detail": 2.0,
     "corpses_linger": 5.0,
+    "respawn": 300.0,
+    "reach": { "talk": 2.0, "use": 1.5 },
     "claims_last": 60.0,
     "resistance": { "cap": 0.75, "floor": -1.0, "told_from": 0.15 },
-    "damage_notification_styles": {
-        "damage_to_enemies": [
-            { "from": 0.0, "size": 30.0, "color": [255, 255, 255] },
-            { "from": 25.0, "size": 40.0, "color": [255, 200, 60] },
-        ],
-        "damage_to_allies": [{ "from": 0.0, "size": 30.0, "color": [226, 60, 52] }],
-    },
+    "damage_numbers": [
+        { "from": 0.0, "size": 30.0, "dealt": [255, 255, 255], "taken": [226, 60, 52] },
+        { "from": 25.0, "size": 40.0, "dealt": [255, 200, 60], "taken": [226, 60, 52] },
+    ],
     "vital_bars": {
-        "own": {
-            "health": { "from": [46, 158, 91], "to": [46, 158, 91] },
-            "mana": { "from": [116, 159, 230], "to": [46, 92, 165] },
-            "lost": { "from": [239, 125, 117], "to": [232, 70, 58] },
-            "shield": [
-                { "at": 0.0, "color": [251, 252, 254] },
-                { "at": 1.0, "color": [221, 227, 234] },
-            ],
+        "health": {
+            "own": { "from": [46, 158, 91], "to": [46, 158, 91] },
+            "enemies": { "from": [194, 31, 58], "to": [194, 31, 58] },
+            "allies": { "from": [44, 111, 214], "to": [44, 111, 214] },
         },
-        "enemies": {
-            "health": { "from": [194, 31, 58], "to": [194, 31, 58] },
-            "mana": { "from": [116, 159, 230], "to": [46, 92, 165] },
-            "lost": { "from": [239, 125, 117], "to": [232, 70, 58] },
-            "shield": [
-                { "at": 0.0, "color": [251, 252, 254] },
-                { "at": 1.0, "color": [221, 227, 234] },
-            ],
-        },
-        "allies": {
-            "health": { "from": [44, 111, 214], "to": [44, 111, 214] },
-            "mana": { "from": [116, 159, 230], "to": [46, 92, 165] },
-            "lost": { "from": [239, 125, 117], "to": [232, 70, 58] },
-            "shield": [
-                { "at": 0.0, "color": [251, 252, 254] },
-                { "at": 1.0, "color": [221, 227, 234] },
-            ],
-        },
+        "mana": { "from": [116, 159, 230], "to": [46, 92, 165] },
+        "lost": { "from": [239, 125, 117], "to": [232, 70, 58] },
+        "shield": [
+            { "at": 0.0, "color": [251, 252, 254] },
+            { "at": 1.0, "color": [221, 227, 234] },
+        ],
         "health_per_mark": 10.0,
         "marks_per_bold": 5,
     },
@@ -187,7 +181,12 @@ fn settings() -> Value {
     "suggestions": 10,
     "search_letters": 2,
     "lingers_for": 0.0,
-    "characters": { "name": { "min": 2, "max": 16 } },
+    "names": { "min": 2, "max": 16 },
+    "player": {
+        "classes": [class],
+        "stats": stats(30.0),
+        "regen": { "seconds": 1.0, "health": 0.0, "mana": 0.0 },
+    },
     "requests": { "card_shows": 20.0, "new_accounts_accept": "everyone" },
     "chat": {
         "lines": 5,
@@ -301,7 +300,6 @@ pub fn look() -> Look {
             dust: 1.0,
             far_ground: Rgb([104, 112, 92]),
             moisture_of_cloud: 0.3,
-            sky_share: 0.25,
             sky_light: 0.3,
             sun_size: Degrees(0.53),
             moon_size: Degrees(3.0),

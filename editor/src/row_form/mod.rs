@@ -14,19 +14,14 @@ mod styles;
 pub mod tune;
 pub mod usages;
 
-use std::collections::BTreeMap;
-
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{ContentFile, MODULES, ModuleRule, fields_file, name_of};
-use engine::core::script::{ListedScriptModule, RunnerKind, ScriptDef, ScriptId, ScriptModule};
+use engine::core::content::{ContentFile, ModuleRule, fields_file, name_of};
+use engine::core::script::{RunnerKind, ScriptDef, ScriptId};
 use engine::core::vfx::VfxShaderDef;
 use engine::systems::actor::ModelDef;
 use engine::systems::class::ClassDef;
-use engine::systems::item::{ITEM_RUNNER, ItemDef};
 use engine::systems::npc::NpcDef;
-use engine::systems::registry;
-use engine::systems::skill::SkillDef;
 use serde_json::Value;
 use ui::controls;
 use ui::egui::{self, Rect, Ui};
@@ -34,6 +29,7 @@ use ui::glyph::Mark;
 use ui::legend::{self, LegendEntry};
 use ui::{panel, theme};
 
+pub(crate) use self::modules::DoingList;
 use self::modules::ModuleOp;
 use self::preview::PreviewPlace;
 use self::rows::show_rows;
@@ -45,9 +41,9 @@ use crate::keymap::EditorKey;
 use crate::modal::{ConfirmAction, ConfirmDialog, ModalDialog, TextComparison};
 use crate::project::{ContentEdit, FileBytes, Project, RowSelection};
 use crate::rows::new_file_into;
+use crate::shown;
 use crate::tabs::{file_title, shown_path};
-use crate::views::{class, skill, vfx};
-use crate::{make, scene_graph, shown};
+use crate::views::vfx;
 
 const WIDE: f32 = 760.0;
 pub(super) const LEFT_COLUMN: f32 = 390.0;
@@ -258,20 +254,17 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     let Some(mut value) = editor.fields_json(key) else {
         return;
     };
-    let selected_module: Option<usize> = editor
-        .selection
-        .parts
-        .first()
-        .and_then(|part| part.strip_prefix(&modules_pointer()))
-        .and_then(|index| index.strip_prefix('/')?.parse().ok());
     let shapes = editor.shapes;
+    let does = DoingList::of(shapes, table);
+    let selected_module: Option<usize> = editor.selection.parts.first().and_then(|part| {
+        let index = part.strip_prefix(&does?.pointer())?.strip_prefix('/')?;
+        index.parse().ok()
+    });
     let root = shapes.shape_of(table);
     let Some(reader) = editor.reader() else {
         return;
     };
-    let mut held = registry()
-        .holds_modules(table)
-        .then(|| reader.modules_in(table, &value));
+    let mut held = does.map(|does| (does, does.held(&reader, table, &value)));
     let mut modules_changed = FormChange::default();
     let mut actions = Vec::new();
     let mut changed = FormChange::default();
@@ -291,16 +284,18 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         cx.speaker = speaker_of(table, key);
         ui.push_id(("row", table, key), |ui| {
             forms::error_line(ui, &cx, "");
-            let hidden = drawn_apart(project, table, key);
+            let mut hidden = drawn_apart(project, table, key);
+            hidden.extend(does.map(DoingList::key));
             let absent = forms::fields(ui, &mut cx, root, &mut value, "", &hidden, &mut changed);
             changed |= apart(ui, &mut cx, table, key, &mut value, &mut typed);
-            if let Some(held) = &mut held {
-                let shown = (table, key);
+            if let Some((does, held)) = &mut held {
+                let raw = value.get(does.key()).cloned().unwrap_or(Value::Null);
+                let shown = (*does, table, key);
                 modules_changed |=
-                    modules::show(ui, &mut cx, shown, held, &mut ops, selected_module);
+                    modules::show(ui, &mut cx, shown, (&raw, held), &mut ops, selected_module);
             }
             let kinds = match &held {
-                Some(Ok(held)) => modules::kinds(&cx, table, held),
+                Some((does, Ok(held))) => modules::kinds(&cx, *does, table, held),
                 _ => Vec::new(),
             };
             if absent.is_empty() && kinds.is_empty() {
@@ -320,8 +315,8 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                 (Some(Added::Part(index)), _) => {
                     changed |= forms::add_part(&mut cx, &absent[index], &mut value);
                 }
-                (Some(Added::Kind(index)), Some(Ok(held))) => {
-                    modules_changed |= modules::add(&mut cx, table, held, index);
+                (Some(Added::Kind(index)), Some((does, Ok(held)))) => {
+                    modules_changed |= modules::add(&mut cx, *does, table, held, index);
                 }
                 _ => {}
             }
@@ -330,7 +325,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     for said in std::mem::take(&mut editor.form.status) {
         editor.tell(format!("{} › {said}", shown_path(key)));
     }
-    if let Some(Ok(held)) = &mut held {
+    if let Some((does, Ok(held))) = &mut held {
         for op in ops {
             match op {
                 ModuleOp::Copy(index) => {
@@ -340,11 +335,13 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                     }));
                     editor.tell("Module copied");
                 }
-                ModuleOp::Paste => paste_modules(editor, table, key, held, &mut modules_changed),
+                ModuleOp::Paste => {
+                    paste_modules(editor, *does, (table, key), held, &mut modules_changed);
+                }
             }
         }
         if modules_changed.is_some() {
-            match reader.with_modules_in(table, &value, held) {
+            match does.with(&reader, table, &value, held) {
                 Ok(with) => {
                     value = with;
                     changed |= modules_changed;
@@ -356,7 +353,7 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
     if let Some(write) = typed {
         write(editor);
     } else if let Some(label) = changed.label(key) {
-        write_changed(editor, table, key, label, &changed, value);
+        write_changed(editor, key, label, &changed, value);
     }
     for action in actions {
         act(editor, action, table, key);
@@ -366,29 +363,15 @@ fn row_form(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
 /// Writes the thing at `key` laid as `value`, keeping in its box what the game refuses.
 fn write_changed(
     editor: &mut Editor,
-    table: &str,
     key: &str,
     label: String,
     changed: &FormChange,
-    mut value: Value,
+    value: Value,
 ) {
     let mut edit = ContentEdit::new(label);
     let Some(project) = editor.project.as_ref() else {
         return;
     };
-    let reader = project.reader();
-    if table == ItemDef::TABLE
-        && let Ok(item) = reader.row_from_json::<ItemDef>(&value)
-        && make::usable_without_used(project, &reader, &item)
-    {
-        match with_used_script(&mut edit, project, key, &value) {
-            Ok(with) => value = with,
-            Err(error) => {
-                editor.warn(error);
-                return;
-            }
-        }
-    }
     edit.write_laid(project, key, &value);
     if let Err(reason) = editor.try_apply(edit)
         && let Some(pointer) = &changed.0
@@ -418,7 +401,6 @@ type TypedWrite = Box<dyn FnOnce(&mut Editor) -> bool>;
 fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
     let reads = match table {
         ClassDef::TABLE => project.read::<ClassDef>(key).is_ok(),
-        SkillDef::TABLE => project.read::<SkillDef>(key).is_ok(),
         VfxShaderDef::TABLE => project.read::<VfxShaderDef>(key).is_ok(),
         SfxDef::TABLE => project.read::<SfxDef>(key).is_ok(),
         ModelDef::TABLE => project.read::<ModelDef>(key).is_ok(),
@@ -427,17 +409,14 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
     };
     let apart: &[&str] = match table {
         _ if !reads => &[],
-        ClassDef::TABLE => &["levels", "tree", "backdrop"],
-        SkillDef::TABLE => &["levels"],
+        ClassDef::TABLE => &["tree", "backdrop", "backdrop_frame"],
         VfxShaderDef::TABLE => &["params"],
         SfxDef::TABLE => &["volume", "pitch"],
         ModelDef::TABLE => &["hitbox"],
         NpcDef::TABLE => &["appearance"],
         _ => &[],
     };
-    std::iter::once(MODULES)
-        .chain(apart.iter().copied())
-        .collect()
+    apart.to_vec()
 }
 
 fn apart(
@@ -448,7 +427,7 @@ fn apart(
     value: &mut Value,
     typed: &mut Option<TypedWrite>,
 ) -> FormChange {
-    if drawn_apart(cx.project, table, key).len() < 2 {
+    if drawn_apart(cx.project, table, key).is_empty() {
         return FormChange::default();
     }
     match table {
@@ -465,25 +444,19 @@ fn apart(
             }
             FormChange::default()
         }
-        ClassDef::TABLE => class::levels(ui, cx, value),
-        SkillDef::TABLE => skill::ranks(ui, cx, value),
         VfxShaderDef::TABLE => vfx::shader_params(ui, cx, value),
         _ => FormChange::default(),
     }
 }
 
-/// Unfolds the module of a row of `table` that what is at `pointer` belongs to.
-pub(crate) fn unfold_module_at(editor: &mut Editor, table: &str, pointer: &str) {
-    if let Some(module) = scene_graph::module_pointer(pointer) {
-        let card = format!("{table}{module}");
+/// Unfolds every card of the page of the file at `path` that holds what is at `pointer`.
+pub(crate) fn unfold_to(editor: &mut Editor, path: &str, pointer: &str) {
+    let around = pointer.match_indices('/').skip(1).map(|(end, _)| end);
+    for end in around.chain([pointer.len()]) {
+        let card = format!("{path}{}", &pointer[..end]);
         editor.form.folded.remove(&card);
         editor.form.unfolded.insert(card);
     }
-}
-
-/// Where a row's modules are, as a pointer into its file.
-pub(super) fn modules_pointer() -> String {
-    format!("/{MODULES}")
 }
 
 /// The script nearest the row being edited that its owner, of `kind`, can run: one run by `kind`,
@@ -555,8 +528,8 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
 
 fn paste_modules(
     editor: &mut Editor,
-    table: &str,
-    key: &str,
+    does: DoingList,
+    (table, key): (&str, &str),
     list: &mut Vec<Value>,
     changed: &mut FormChange,
 ) {
@@ -565,12 +538,11 @@ fn paste_modules(
         return;
     };
     let from = clip.from;
-    let registry = registry();
     let shapes = editor.shapes;
     let root = shapes.shape_of(table);
     for module in &clip.modules {
         let tag = TypeTag::of_json(module).unwrap_or_default();
-        let Some(rule) = registry.module_rule(table, module) else {
+        let Some(rule) = does.rule(table, module) else {
             editor.warn(format!("a {table} row takes no {tag} module"));
             continue;
         };
@@ -601,28 +573,8 @@ fn paste_modules(
             }
             _ => {
                 list.push(module.clone());
-                *changed = FormChange::at(&modules_pointer());
+                *changed = FormChange::at(&does.pointer());
             }
         }
     }
-}
-
-/// The usable item `value` at `key` with a script answering used made for it in `edit`, as the
-/// game takes no usable item without one.
-fn with_used_script(
-    edit: &mut ContentEdit,
-    project: &Project,
-    key: &str,
-    value: &Value,
-) -> Result<Value, String> {
-    let (reader, script) = make::answering_used(edit, project, key, ITEM_RUNNER)?;
-    let module = reader
-        .to_json(&ListedScriptModule::Script(ScriptModule {
-            script,
-            values: BTreeMap::new(),
-        }))
-        .map_err(|error| error.to_string())?;
-    let mut modules = reader.modules_in(ItemDef::TABLE, value)?;
-    modules.push(module);
-    reader.with_modules_in(ItemDef::TABLE, value, &modules)
 }

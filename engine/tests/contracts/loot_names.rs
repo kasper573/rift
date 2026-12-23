@@ -187,22 +187,13 @@ fn sorted(mut names: Vec<(Entity, Named)>) -> Vec<(Entity, Named)> {
 /// A field the player stands at one end of, and where they stand: bones are named only when
 /// asked, a ring for five seconds from landing, and a crown for as long as it lies in reach.
 fn field() -> (Sim, Pos<Meters>) {
-    let rarity =
-        |name: &str| json!({ "rarity": path("item_rarity", name), "kind": { "type": "resource" } });
+    let rarity = |name: &str| json!({ "category": "material", "rarity": path("rarities", name) });
     let content = Game::new()
         .area("field", &Map::open(30, 5), json!([]))
         .hero("field", 2.0, 2.0)
-        .item("bone", json!({ "kind": { "type": "resource" } }))
-        .rarity(
-            "fine",
-            2,
-            json!({ "dropped": { "named": { "type": "for", "seconds": 5.0 } } }),
-        )
-        .rarity(
-            "prized",
-            3,
-            json!({ "dropped": { "named": { "type": "always" } } }),
-        )
+        .item("bone", json!({ "category": "material" }))
+        .rarity("fine", json!({ "name_shows": 5.0 }))
+        .rarity("prized", json!({ "name_shows": "always" }))
         .item("ring", rarity("fine"))
         .item("crown", rarity("prized"))
         .load();

@@ -1,7 +1,9 @@
 //! The pages open in the window: a list of tabs, each showing one page with its way back and
 //! forward to those it showed before and after it.
 
-use engine::core::content::{ContentFile, NOTE_EXTENSION, SETTINGS_FILE, table_of};
+use engine::core::content::{
+    ContentFile, FileShape, NOTE_EXTENSION, RULES_FILE, SETTINGS_FILE, table_of,
+};
 use engine::core::script::ScriptDef;
 use engine::systems::actor::model::ModelDef;
 use engine::systems::actor::part::ModelPartDef;
@@ -60,6 +62,8 @@ pub enum EditorPage {
         table: String,
     },
     Game,
+    /// The tables of the game's rules.
+    Rules,
     /// What the game draws its interface with.
     Interface,
     Asset {
@@ -116,6 +120,7 @@ impl EditorPage {
             EditorPage::Spreadsheet { table } => lists::list_of_kind(table)
                 .map_or_else(|| table.clone(), |list| format!("{} table", list.title)),
             EditorPage::Game => "Settings".to_owned(),
+            EditorPage::Rules => "Rules".to_owned(),
             EditorPage::Interface => "Interface".to_owned(),
             EditorPage::Asset { path } => file_name(path).to_owned(),
             EditorPage::Problems => "Problems".to_owned(),
@@ -132,7 +137,7 @@ impl EditorPage {
             EditorPage::Problems => Mark::Warning.into(),
             EditorPage::PlayLog => Mark::List.into(),
             EditorPage::Help => Mark::Help.into(),
-            EditorPage::Spreadsheet { .. } => icons::TABLE,
+            EditorPage::Spreadsheet { .. } | EditorPage::Rules => icons::TABLE,
             EditorPage::New { table } | EditorPage::Rows { table, .. } => icons::of_table(table),
             EditorPage::Asset { path } if path.ends_with(&format!(".{NOTE_EXTENSION}")) => {
                 icons::NOTE
@@ -157,6 +162,7 @@ impl EditorPage {
             | EditorPage::Rows { .. }
             | EditorPage::Spreadsheet { .. }
             | EditorPage::Game
+            | EditorPage::Rules
             | EditorPage::Interface
             | EditorPage::Asset { .. }
             | EditorPage::Problems
@@ -183,6 +189,7 @@ impl EditorPage {
     fn kept_as(&self) -> Option<String> {
         match self {
             EditorPage::Game => Some(SETTINGS_FILE.to_owned()),
+            EditorPage::Rules => Some(RULES_FILE.to_owned()),
             other => other.file(),
         }
     }
@@ -212,6 +219,9 @@ impl EditorPage {
     }
 
     pub fn for_row(table: &str, key: &str) -> EditorPage {
+        if registry().shape_of(table) == Some(FileShape::Row) {
+            return EditorPage::Rules;
+        }
         match table {
             AreaDef::TABLE => EditorPage::Area {
                 key: key.to_owned(),
@@ -244,6 +254,8 @@ impl EditorPage {
         let index = files.index();
         if path == SETTINGS_FILE {
             Some(EditorPage::Game)
+        } else if path == RULES_FILE {
+            Some(EditorPage::Rules)
         } else if index.is_content(path) {
             Some(EditorPage::for_row(table_of(path)?, path))
         } else if index.media.contains(path) || index.notes.contains(path) {
@@ -534,10 +546,7 @@ impl Editor {
         let begins = made
             .and_then(|_| project.settings().ok())
             .and_then(|settings| {
-                let area = project
-                    .reader()
-                    .path_of(settings.initial_spawn.area)?
-                    .to_owned();
+                let area = project.reader().path_of(settings.start.area)?.to_owned();
                 Some(EditorPage::Area { key: area })
             });
         self.tabs = self

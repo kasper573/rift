@@ -6,7 +6,7 @@ use engine::core::audio::playback::SFX_CLIP;
 use engine::core::babble::BABBLE_LETTERS;
 use engine::core::content::{
     CONFIG_FILE, Content, ContentFile, ContentFolder, ContentId, ContentRegistry, FileHash,
-    FileShape, FileVersion, FolderEntry, LoadReport, MemoryFolder, PartSpec, SETTINGS,
+    FileShape, FileVersion, FolderEntry, LoadReport, MemoryFolder, PartSpec, RULES_FILE, SETTINGS,
     SETTINGS_FILE, content_path, default_file, name_of, table_of, version,
 };
 use engine::core::ground::{
@@ -116,11 +116,17 @@ pub struct Map(pub Vec<String>);
 /// The prop every item a test declares is lying on the ground as.
 const DROP: &str = "drop";
 
-/// The rarity of every item a test declares without naming one.
+/// The rarity and the sounds of every item a test declares without naming its own.
 const PLAIN: &str = "plain";
+const QUIET: &str = "quiet";
 
-/// The equipment category every item a test declares can be of, without declaring its own.
+/// The category every item held in the hand is of, unless the test names another, and the stance of
+/// everything held.
 pub const GEAR: &str = "gear";
+
+/// The kinds of status of [`Game::status`]: one that does good and one that does harm.
+const BUFF: &str = "buff";
+const DEBUFF: &str = "debuff";
 
 /// The terrains and the footstep of every area a test declares.
 pub const TURF: &str = "turf";
@@ -167,7 +173,8 @@ pub fn box_border([x, y, w, h]: [f64; 4]) -> Value {
     ])
 }
 
-/// The path of the file of type `table` a test declares as `name`: the fixture of that name where
+/// What names the content of type `table` a test declares as `name`: a row of the rules its word,
+/// and a file its path. That is the fixture of that name where
 /// the engine has one, and otherwise `<name>.<table>.json`, or the bundle `<name>.<table>`, at the
 /// top of the game folder.
 pub fn path(table: &str, name: &str) -> String {
@@ -181,7 +188,10 @@ pub fn path(table: &str, name: &str) -> String {
     let shape = registry
         .shape_of(table)
         .unwrap_or_else(|| panic!("no content type `{table}`"));
-    content_path("", name, table, shape)
+    match shape {
+        FileShape::Row => name.to_owned(),
+        FileShape::Json | FileShape::Bundle => content_path("", name, table, shape),
+    }
 }
 
 /// Where every test game keeps the catalog of what it says.
@@ -198,10 +208,39 @@ impl Game {
         game
     }
 
-    /// The file of type `table` named `name`, of `fields`: the file itself, or a bundle's config.
+    /// The file of type `table` named `name`, of `fields`: the file itself, or a bundle's config. Of
+    /// a type the rules list, the row of the word `name`, after those declared before.
     pub fn row(mut self, table: &str, name: &str, fields: Value) -> Game {
+        if is_listed(table) {
+            return self.edit_rules(|rules| {
+                let mut row = json!({ "word": name });
+                for (field, value) in fields.as_object().expect("a row's fields") {
+                    row[field] = value.clone();
+                }
+                match rules.row(table, name) {
+                    Some(declared) => *declared = row,
+                    None => rules.list(table).push(row),
+                }
+            });
+        }
         let file = fields_path(table, name);
         self.put(&file, json_bytes(&fields));
+        self
+    }
+
+    /// Changes the rules, those declared so far or none.
+    fn edit_rules(mut self, change: impl FnOnce(&mut Rules)) -> Game {
+        let mut rules = self
+            .files
+            .get(RULES_FILE)
+            .map_or_else(Rules::default, |bytes| {
+                Rules(serde_json::from_slice(bytes).expect("the rules are json"))
+            });
+        change(&mut rules);
+        self.put(
+            RULES_FILE,
+            serde_json::to_vec_pretty(&rules.0).expect("json"),
+        );
         self
     }
 
@@ -266,8 +305,8 @@ impl Game {
         self
     }
 
-    /// A playable character (its class, the preset it starts in, and the player file) and settings
-    /// that start every new character at `x`, `y` in `area`.
+    /// A playable class, the preset it starts in, and settings that start every new character of it at
+    /// `x`, `y` in `area`.
     pub fn hero(self, area: &str, x: f64, y: f64) -> Game {
         self.model_of_radius("hero", 0.35, 2.0, json!([]))
             .row(
@@ -281,23 +320,16 @@ impl Game {
                 json!({
                     "name": "Hero",
                     "icon": "icons/hero.png",
-                    "preset": path("model_preset", "hero"),
-                    "levels": [{ "xp": 0, "skill_points": 1 }],
+                    "look": { "preset": path("model_preset", "hero") },
+                    "xp": [0],
+                    "skill_points": [1],
                 }),
             )
             .asset("icons/hero.png", png(1, 1))
-            .row(
-                "character",
-                "hero",
-                json!({
-                    "classes": [path("class", "hero")],
-                    "stats": stats(30.0),
-                }),
-            )
             .settings(json!({
                 "name": "Test",
-                "initial_spawn": { "area": path("area", area), "x": x, "y": y },
-                "character": path("character", "hero"),
+                "start": { "area": path("area", area), "x": x, "y": y },
+                "player": { "classes": [path("class", "hero")], "stats": stats(30.0) },
             }))
     }
 
@@ -311,10 +343,11 @@ impl Game {
             json!({
                 "name": "Strike",
                 "icon": "icons/strike.png",
-                "target": { "type": "single", "affects": "enemy" },
+                "target": "enemy",
+                "points": [1],
+                "power": 1.0,
                 "basic_attack": true,
-                "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-                "modules": [{ "type": "script", "script": path("script", "strike") }],
+                "scripts": [{ "script": path("script", "strike") }],
             }),
         )
         .script(
@@ -334,13 +367,7 @@ impl Game {
         .stance("sword", 1, "main")
         .equipment(
             "sword",
-            json!({ "kind": {
-                "type": "equipment",
-                "category": path("equipment_category", GEAR),
-                "wear": "held",
-                "stance": path("stance", "sword"),
-                "grants": [path("skill", "strike")],
-            } }),
+            json!({ "stance": path("stance", "sword"), "skills": [path("skill", "strike")] }),
         )
     }
 
@@ -412,72 +439,138 @@ impl Game {
         self.edit("skeleton", skeleton, |row| row["slots"] = json!(slots))
     }
 
-    /// A memory of whether something happened, labelled with its name and forgotten as `resets`
-    /// says (`never`, `daily` or `leaving_area`).
-    pub fn memory(self, name: &str, resets: &str) -> Game {
+    /// A memory of whether something happened, forgotten as `forgets` says (`never`, `daily` or
+    /// `leaving_area`).
+    pub fn memory(self, name: &str, forgets: &str) -> Game {
         self.row(
-            "memory",
+            "memories",
             name,
-            json!({ "label": name, "type": "boolean", "resets": resets }),
+            json!({ "name": name, "forgets": forgets }),
         )
+    }
+
+    /// A status of `fields`, with the two kinds of status declared: `buff` and `debuff`.
+    pub fn status(self, name: &str, fields: Value) -> Game {
+        let kind = |harmful: bool| json!({ "name": "Kind", "harmful": harmful });
+        self.row("status_types", BUFF, kind(false))
+            .row("status_types", DEBUFF, kind(true))
+            .row("status_effect", name, fields)
     }
 
     /// A resource item that stacks up to `max` in a bag slot.
     pub fn resource(self, name: &str, max: u32) -> Game {
-        self.item(
-            name,
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": max }] }),
-        )
+        self.item(name, json!({ "category": "material", "stack": max }))
     }
 
-    /// An item of `fields`, named after its file, with an icon and a quiet sound for every way it
-    /// changes hands.
+    /// An item of `fields`, named after its file, with an icon, of the plain rarity and of the set of
+    /// quiet sounds, all of its own rather than its category's.
     pub fn item(self, name: &str, fields: Value) -> Game {
         let icon = format!("icons/{name}.png");
         let card = format!("cards/{name}_card.png");
-        let sfx = path("sfx", "item");
         let mut row = json!({
             "name": name,
-            "rarity": path("item_rarity", PLAIN),
+            "rarity": PLAIN,
             "look": path("prop", DROP),
             "icon": icon,
             "card": card,
-            "sfx": { "pickup": sfx, "trade": sfx, "drop": sfx },
+            "sounds": QUIET,
         });
         for (field, value) in fields.as_object().expect("an item's fields") {
             row[field] = value.clone();
         }
-        self.sfx("item")
+        self.sounds()
             .prop(DROP, json!({ "type": "none" }))
-            .rarity(PLAIN, 1, json!({}))
+            .plain_rarity()
             .row("item", name, row)
             .asset(&icon, png(item::ICON_SIZE.0, item::ICON_SIZE.1))
             .asset(&card, png(item::CARD_SIZE.0, item::CARD_SIZE.1))
     }
 
-    /// An equipment item of `fields`, as [`Game::item`] makes one, with the equipment category
-    /// [`GEAR`] its kind names declared.
-    pub fn equipment(self, name: &str, fields: Value) -> Game {
+    /// An item held in the hand of `fields`, as [`Game::item`] makes one: of the category [`GEAR`]
+    /// unless they name another.
+    pub fn equipment(self, name: &str, mut fields: Value) -> Game {
+        if fields.get("category").is_none() {
+            fields["category"] = json!(GEAR);
+        }
         self.equipment_category(GEAR).item(name, fields)
     }
 
-    /// An equipment category, named after its file.
-    pub fn equipment_category(self, name: &str) -> Game {
-        self.row("equipment_category", name, json!({ "name": name }))
+    /// An item of `fields` worn on the body, whose category goes by the slot it is worn in.
+    pub fn worn(self, name: &str, fields: Value) -> Game {
+        let slot = category_of(&fields);
+        self.sounds()
+            .row(
+                "categories",
+                &slot,
+                json!({ "name": slot, "slot": slot, "sounds": QUIET }),
+            )
+            .item(name, fields)
     }
 
-    /// An item rarity of `rank` and `fields`, named after its file, in one grey.
-    pub fn rarity(self, name: &str, rank: u32, fields: Value) -> Game {
+    /// An item of `fields` kept in the tool slot, whose category goes by the work it does.
+    pub fn tool(self, name: &str, fields: Value) -> Game {
+        let work = category_of(&fields);
+        self.sounds()
+            .stance(GEAR, 1, "main")
+            .row(
+                "categories",
+                &work,
+                json!({
+                    "name": work,
+                    "held": "tool",
+                    "stance": path("stance", GEAR),
+                    "work": work,
+                    "sounds": QUIET,
+                }),
+            )
+            .item(name, fields)
+    }
+
+    /// A category of what is held in the hand, named after its word.
+    pub fn equipment_category(self, name: &str) -> Game {
+        self.sounds().stance(GEAR, 1, "main").row(
+            "categories",
+            name,
+            json!({
+                "name": name,
+                "held": "hand",
+                "stance": path("stance", GEAR),
+                "sounds": QUIET,
+            }),
+        )
+    }
+
+    /// The set of quiet sounds every declared item and category is of.
+    fn sounds(self) -> Game {
+        let sfx = path("sfx", "item");
+        self.sfx("item").row(
+            "sounds",
+            QUIET,
+            json!({ "pick_up": sfx, "trade": sfx, "drop": sfx }),
+        )
+    }
+
+    /// The most common rarity, whichever others were declared before it.
+    fn plain_rarity(self) -> Game {
+        let declared = self.rarity(PLAIN, json!({}));
+        declared.edit_rules(|rules| {
+            rules
+                .list("rarities")
+                .sort_by_key(|row| row["word"] != json!(PLAIN));
+        })
+    }
+
+    /// An item rarity of `fields`, rarer than those declared before, named after its word, in one
+    /// grey.
+    pub fn rarity(self, name: &str, fields: Value) -> Game {
         let mut row = json!({
             "name": name,
-            "rank": rank,
-            "gradient": { "from": [128, 128, 128], "to": [128, 128, 128] },
-            "dropped": { "named": { "type": "on_key" } },
+            "colours": { "from": [128, 128, 128], "to": [128, 128, 128] },
         });
         for (field, value) in fields.as_object().expect("a rarity's fields") {
             row[field] = value.clone();
         }
-        self.row("item_rarity", name, row)
+        self.row("rarities", name, row)
     }
 
     /// A card style of `fields`, named after its file, on a grey ground.
@@ -522,8 +615,14 @@ impl Game {
             .asset(&image, png(1, 1))
     }
 
-    /// Changes the fields of a file declared before.
+    /// Changes the fields of a file or a row declared before.
     pub fn edit(mut self, table: &str, name: &str, change: impl FnOnce(&mut Value)) -> Game {
+        if is_listed(table) {
+            return self.edit_rules(|rules| {
+                let row = rules.row(table, name);
+                change(row.unwrap_or_else(|| panic!("no row `{name}` of {table} declared")));
+            });
+        }
         let file = fields_path(table, name);
         let bytes = self
             .files
@@ -536,7 +635,8 @@ impl Game {
     }
 
     /// The file of type `table` declared as `from` moved to where one declared as `to` is, as an
-    /// editor moves it: everything naming it follows, and it states the path it was made at.
+    /// editor moves it: everything naming it follows, and it states the path it was made at. A row's
+    /// word gives way the same.
     pub fn rename(mut self, table: &str, from: &str, to: &str) -> Game {
         let (from, to) = (path(table, from), path(table, to));
         let quoted = |path: &str| format!("\"{path}\"");
@@ -560,7 +660,8 @@ impl Game {
             serde_json::from_str(&repointed(&settings.to_string())).expect("settings")
         });
         let made_at = from;
-        self.edit(table, name_of(&to), |row| {
+        let moved = if is_listed(table) { &to } else { name_of(&to) };
+        self.edit(table, moved, |row| {
             if row.get("id").is_none() {
                 row["id"] = json!(made_at);
             }
@@ -1121,6 +1222,31 @@ impl Game {
     fn put(&mut self, path: &str, bytes: Vec<u8>) {
         self.files.insert(path.to_owned(), bytes.into());
     }
+}
+
+/// The rules a test declares, each list by its table.
+#[derive(Default)]
+struct Rules(BTreeMap<String, Vec<Value>>);
+
+impl Rules {
+    fn list(&mut self, table: &str) -> &mut Vec<Value> {
+        self.0.entry(table.to_owned()).or_default()
+    }
+
+    fn row(&mut self, table: &str, word: &str) -> Option<&mut Value> {
+        let rows = self.0.get_mut(table)?.iter_mut();
+        rows.into_iter().find(|row| row["word"] == word)
+    }
+}
+
+fn category_of(fields: &Value) -> String {
+    let category = fields["category"].as_str();
+    category.expect("the category of an item").to_owned()
+}
+
+/// Whether the rules list the content of the type `table`.
+fn is_listed(table: &str) -> bool {
+    engine::systems::registry().shape_of(table) == Some(FileShape::Row)
 }
 
 /// A folder that vouches for what it holds as `was` held it.

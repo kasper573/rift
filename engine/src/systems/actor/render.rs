@@ -235,7 +235,7 @@ impl Hung {
     /// tool its holder works with, which stays in the hand that works.
     fn rides_on_mount(self, content: &Content) -> bool {
         match self {
-            Hung::Item(item) => matches!(item.get(content).wear(), Some(Wear::Held { .. })),
+            Hung::Item(item) => matches!(item.get(content).wear(content), Some(Wear::Held { .. })),
             Hung::Tool(_) => false,
         }
     }
@@ -245,8 +245,8 @@ impl Hung {
         match self {
             Hung::Item(item) => {
                 let def = item.get(content);
-                let (_, grip) = def.wear().and_then(Wear::grasp)?;
-                Some((def.look, *grip))
+                let (_, grip) = def.wear(content).and_then(Wear::grasp)?;
+                Some((def.look(content)?, *grip))
             }
             Hung::Tool(tool) => Some((tool.prop, tool.grip)),
         }

@@ -1,8 +1,14 @@
 {
-  "levels": [
-    {
-      "xp": 0,
-      "skill_points": 1
-    }
+  "xp": [
+    0
+  ],
+  "skill_points": [
+    1
+  ],
+  "backdrop_frame": [
+    -300.0,
+    -230.0,
+    1560.0,
+    988.0
   ]
 }

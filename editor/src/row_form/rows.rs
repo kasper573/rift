@@ -7,16 +7,14 @@ use ui::sheet;
 use ui::theme;
 use ui::words;
 
-use engine::core::content::MODULES;
 use engine::core::content::serial::TypeTag;
 use engine::core::script::ListedScriptModule;
 use engine::core::script::ScriptModule;
-use engine::systems::registry;
 use serde_json::Value;
 use ui::controls;
 use ui::egui::Ui;
 
-use super::{LEFT_COLUMN, act, modules as kinds_of};
+use super::{DoingList, LEFT_COLUMN, act, modules as kinds_of};
 use crate::app::Editor;
 use crate::forms::{self, Added, FormAction, FormChange, FormCx};
 use crate::project::{ContentEdit, RowSelection};
@@ -34,14 +32,16 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
     };
     let mut modules: Vec<(String, Vec<Value>)> = Vec::new();
     let mut unread: Vec<(String, String)> = Vec::new();
-    let holds_modules = registry().holds_modules(&table);
-    for (key, value) in values.iter().filter(|_| holds_modules) {
-        match reader.modules_in(&table, value) {
-            Ok(list) => modules.push((key.clone(), list)),
-            Err(error) => unread.push((key.clone(), error)),
+    let shapes = editor.shapes;
+    let does = DoingList::of(shapes, &table);
+    if let Some(does) = does {
+        for (key, value) in &values {
+            match does.held(&reader, &table, value) {
+                Ok(list) => modules.push((key.clone(), list)),
+                Err(error) => unread.push((key.clone(), error)),
+            }
         }
     }
-    let shapes = editor.shapes;
     let root = shapes.shape_of(&table);
     let mut module_edits: Vec<(String, Vec<Value>)> = Vec::new();
     let mut edits: Vec<(String, Value)> = Vec::new();
@@ -77,7 +77,7 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
                     edits,
                 };
                 for (name, field) in schema::properties(root) {
-                    if name == MODULES {
+                    if does.is_some_and(|does| does.key() == name) {
                         continue;
                     }
                     let resolved = schema::resolve(cx.root, field);
@@ -97,9 +97,10 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
         };
         let modules_part = |ui: &mut Ui,
                             cx: &mut FormCx,
+                            does: DoingList,
                             module_edits: &mut Vec<(String, Vec<Value>)>,
                             add_to_all: &mut Option<Value>| {
-            let variants = cx.shapes.module_variants(&table);
+            let variants = does.variants(cx.shapes, &table);
             let tags = |list: &[Value]| -> Vec<String> {
                 list.iter().filter_map(TypeTag::of_json).collect()
             };
@@ -139,7 +140,7 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
                 panel::titled_tile(ui, false, &tag.replace('_', " "), |ui| {
                     if agree {
                         let mut shared = firsts[0].2.clone();
-                        let path = format!("/{MODULES}/{tag}");
+                        let path = format!("{}/{tag}", does.pointer());
                         let changed = match schema::variant_of(&variants, &shared) {
                             Some(variant) => forms::object_without(
                                 ui,
@@ -214,15 +215,13 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
                 .id(ui.id().with("add-all"))
                 .width(330.0)
                 .show(|ui| {
-                    let kinds = kinds_of::kinds(cx, &table, &[]);
+                    let kinds = kinds_of::kinds(cx, does, &table, &[]);
                     if let Some(Added::Kind(index)) = forms::adds(ui, &[], &kinds) {
-                        *add_to_all = kinds_of::fresh(cx, &table, index);
+                        *add_to_all = kinds_of::fresh(cx, does, &table, index);
                     }
                 });
         };
-        if !holds_modules {
-            shared_card(ui, &mut cx, &mut edits);
-        } else if wide {
+        if let (Some(does), true) = (does, wide) {
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
                     ui.set_width(LEFT_COLUMN);
@@ -231,25 +230,26 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
                 ui.add_space(16.0);
                 ui.vertical(|ui| {
                     ui.set_width(ui.available_width().min(420.0));
-                    modules_part(ui, &mut cx, &mut module_edits, &mut add_to_all);
+                    modules_part(ui, &mut cx, does, &mut module_edits, &mut add_to_all);
                 });
             });
         } else {
             shared_card(ui, &mut cx, &mut edits);
-            ui.add_space(8.0);
-            modules_part(ui, &mut cx, &mut module_edits, &mut add_to_all);
+            if let Some(does) = does {
+                ui.add_space(8.0);
+                modules_part(ui, &mut cx, does, &mut module_edits, &mut add_to_all);
+            }
         }
     }
     editor.foot.left.push(format!(
         "an edit applies to all {}",
         words::thousands(values.len())
     ));
-    if let Some(template) = add_to_all {
-        let registry = registry();
+    if let (Some(does), Some(template)) = (does, add_to_all) {
         let tag = TypeTag::of_json(&template).unwrap_or_default();
         let mut skipped: Vec<String> = Vec::new();
         for (key, list) in &modules {
-            if !registry.takes_module(&table, list, &template) {
+            if !does.takes(&table, list, &template) {
                 skipped.push(key.clone());
                 continue;
             }
@@ -272,10 +272,11 @@ pub(super) fn show_rows(editor: &mut Editor, ui: &mut Ui, selection: &RowSelecti
         ));
     }
     for (key, list) in module_edits {
-        let Some((_, value)) = values.iter().find(|(held, _)| *held == key) else {
+        let held = values.iter().find(|(held, _)| *held == key);
+        let (Some(does), Some((_, value))) = (does, held) else {
             continue;
         };
-        match reader.with_modules_in(&table, value, &list) {
+        match does.with(&reader, &table, value, &list) {
             Ok(next) => edits.push((key, next)),
             Err(error) => editor.warn(format!("{key}: {error}")),
         }

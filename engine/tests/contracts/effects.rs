@@ -31,7 +31,7 @@ use engine::systems::status::{
 };
 use engine::systems::visibility::ClientSight;
 use serde_json::{Value, json};
-use testkit::{GEAR, Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, path};
 
 #[test]
 fn a_status_holds_its_boost_until_its_time_runs_out_and_applying_it_again_refreshes_it() {
@@ -660,8 +660,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
             "out of order",
             Box::new(|game: Game| {
                 game.edit_default("settings", |settings| {
-                    settings["damage_notification_styles"]["damage_to_enemies"][1]["from"] =
-                        json!(0.0);
+                    settings["damage_numbers"][1]["from"] = json!(0.0);
                 })
             }),
         ),
@@ -683,11 +682,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
             )
             .hero("yard", 4.0, 4.0)
             .asset("icons/status.png", testkit::png(1, 1))
-            .row(
-                "status_effect",
-                "kindling",
-                effect("debuff", json!({}), "kindling_held"),
-            )
+            .status("kindling", effect("debuff", json!({}), "kindling_held"))
             .script(
                 "kindling_held",
                 "status_effect",
@@ -699,9 +694,10 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
                 json!({
                     "name": "Smite",
                     "icon": "icons/status.png",
-                    "target": { "type": "spot", "range": 6.0 },
-                    "levels": [{ "cost": 1 }],
-                    "modules": [{ "type": "script", "script": "smite_cast.script.json" }],
+                    "target": "spot",
+                    "range": 6.0,
+                    "points": [1],
+                    "scripts": [{ "script": "smite_cast.script.json" }],
                 }),
             )
             .script(
@@ -740,7 +736,7 @@ fn the_loader_refuses_a_trait_a_blow_a_move_and_rules_of_blows_that_cannot_be() 
 fn a_tooltip_and_a_card_say_what_a_shield_and_its_answers_do() {
     let held = |game: Game, name: &str, node: Value| {
         let script = format!("{name}_held");
-        game.row("status_effect", name, effect("buff", json!({}), &script))
+        game.status(name, effect("buff", json!({}), &script))
             .script(
                 &script,
                 "status_effect",
@@ -758,14 +754,15 @@ fn a_tooltip_and_a_card_say_what_a_shield_and_its_answers_do() {
             json!({
                 "name": name,
                 "icon": "icons/status.png",
-                "target": { "type": "spot", "range": 6.0 },
-                "levels": [{ "cost": 1 }],
-                "modules": [{ "type": "script", "script": path("script", &script) }],
+                "target": "spot",
+                "range": 6.0,
+                "points": [1],
+                "scripts": [{ "script": path("script", &script) }],
             }),
         )
         .script(&script, "skill", nodes)
     };
-    let crushing = path("damage_type", "crushing");
+    let crushing = path("damage_types", "crushing");
     let blow = |more: Value| {
         let mut blow = json!({
             "type": "damage",
@@ -783,7 +780,7 @@ fn a_tooltip_and_a_card_say_what_a_shield_and_its_answers_do() {
         .hero("yard", 4.0, 4.0)
         .asset("icons/status.png", testkit::png(1, 1))
         .row(
-            "damage_type",
+            "damage_types",
             "crushing",
             json!({ "name": "Crushing", "icon": "icons/status.png", "armor": true }),
         );
@@ -872,60 +869,57 @@ fn clinic() -> (Sim, Entity) {
         .area("clinic", &Map::open(13, 9), json!([]))
         .hero("clinic", 4.0, 4.0)
         .edit("class", "hero", |hero| {
-            hero["tree"] = json!({
-                "toughness": { "skill": "toughness.skill.json", "at": { "x": 0.0, "y": 0.0 } },
-                "fireball": { "skill": "fireball.skill.json", "at": { "x": 80.0, "y": 0.0 } },
-            });
+            hero["tree"] = json!([
+                { "key": "toughness", "skill": "toughness.skill.json", "at": [0.0, -0.428571] },
+                { "key": "fireball", "skill": "fireball.skill.json", "at": [0.5, -0.428571] },
+            ]);
         })
-        .row("status_effect", "guarded", effect("buff", json!({ "on_activate": { "vfx": "guard_up.vfx.json" } }), "guarded_boost"))
+        .status("guarded", effect("buff", json!({ "start_effect": { "vfx": "guard_up.vfx.json" } }), "guarded_boost"))
         .script("guarded_boost", "status_effect", boost_by_power())
-        .row(
-            "status_effect",
-            "warded",
+        .status("warded",
             effect(
                 "buff",
-                json!({ "on_activate": { "vfx": "ward_up.vfx.json" }, "during": { "vfx": "ward_bubble.vfx.json" }, "on_expire": { "vfx": "ward_break.vfx.json" } }),
+                json!({ "start_effect": { "vfx": "ward_up.vfx.json" }, "effect": { "vfx": "ward_bubble.vfx.json" }, "end_effect": { "vfx": "ward_break.vfx.json" } }),
                 "warded_boost",
             ),
         )
         .script("warded_boost", "status_effect", boost_by_power())
-        .row(
-            "status_effect",
-            "poisoned",
-            effect("debuff", json!({ "during": { "vfx": "poison_bubbles.vfx.json" } }), "poisoned_damage"),
+        .status("poisoned",
+            effect("debuff", json!({ "effect": { "vfx": "poison_bubbles.vfx.json" } }), "poisoned_damage"),
         )
         .script("poisoned_damage", "status_effect", every(2.0, "damage"))
-        .row(
-            "status_effect",
-            "sanctified",
-            effect("buff", json!({ "during": { "vfx": "holy_motes.vfx.json" } }), "sanctified_heal"),
+        .status("sanctified",
+            effect("buff", json!({ "effect": { "vfx": "holy_motes.vfx.json" } }), "sanctified_heal"),
         )
         .script("sanctified_heal", "status_effect", every(2.0, "heal"))
-        .row(
-            "status_effect",
-            "burning",
-            effect("debuff", json!({ "during": { "vfx": "embers.vfx.json" } }), "burning_damage"),
+        .status("burning",
+            effect("debuff", json!({ "effect": { "vfx": "embers.vfx.json" } }), "burning_damage"),
         )
         .script("burning_damage", "status_effect", every(1.0, "damage"))
-        .row("status_effect", "slowed", effect("debuff", json!({}), "slowed_share"))
+        .status("slowed", effect("debuff", json!({}), "slowed_share"))
         .script("slowed_share", "status_effect", sharing("movement_speed", -0.3))
-        .row("status_effect", "hobbled", effect("debuff", json!({}), "hobbled_share"))
+        .status("hobbled", effect("debuff", json!({}), "hobbled_share"))
         .script("hobbled_share", "status_effect", sharing("movement_speed", -0.5))
-        .row("status_effect", "frozen", effect("debuff", json!({}), "frozen_share"))
+        .status("frozen", effect("debuff", json!({}), "frozen_share"))
         .script("frozen_share", "status_effect", sharing("movement_speed", -0.9))
         .row(
-            "status_type",
+            "status_types",
             "venom",
-            json!({ "name": "Venom", "icon": "icons/status.png", "description": "A poison." }),
+            json!({
+                "name": "Venom",
+                "icon": "icons/status.png",
+                "description": "A poison.",
+                "harmful": true,
+            }),
         )
         .edit("status_effect", "poisoned", |poisoned| {
-            poisoned["types"] = json!([path("status_type", "venom")]);
+            poisoned["kind"] = json!("venom");
         })
-        .row("status_effect", "stoic", effect("buff", json!({}), "stoic_ward"))
+        .status("stoic", effect("buff", json!({}), "stoic_ward"))
         .script("stoic_ward", "status_effect", warding(json!({ "effect": "frozen.status_effect.json" })))
-        .row("status_effect", "hale", effect("buff", json!({}), "hale_ward"))
-        .script("hale_ward", "status_effect", warding(json!({ "types": [path("status_type", "venom")] })))
-        .row("status_effect", "blessed", effect("buff", json!({}), "blessed_ward"))
+        .status("hale", effect("buff", json!({}), "hale_ward"))
+        .script("hale_ward", "status_effect", warding(json!({ "types": [path("status_types", "venom")] })))
+        .status("blessed", effect("buff", json!({}), "blessed_ward"))
         .script("blessed_ward", "status_effect", warding(json!({ "category": "debuff" })))
         .asset("icons/status.png", testkit::png(1, 1))
         .item("antidote", usable("antidote_drink"))
@@ -943,7 +937,7 @@ fn clinic() -> (Sim, Entity) {
             "item",
             drinking(json!({
                 "drink": { "type": "items", "take": [{ "item": "venom_cure.item.json" }], "done": "cleanse" },
-                "cleanse": { "type": "remove_status", "types": [path("status_type", "venom")] },
+                "cleanse": { "type": "remove_status", "types": [path("status_types", "venom")] },
             })),
         )
         .item("sponge", usable("sponge_wipe"))
@@ -977,8 +971,9 @@ fn clinic() -> (Sim, Entity) {
         .item(
             "wing",
             json!({
-                "kind": { "type": "resource" },
-                "modules": [{ "type": "stack", "max": 50 }, { "type": "script", "script": "wing_boost.script.json" }],
+                "category": "material",
+                "stack": 50,
+                "scripts": [{ "script": "wing_boost.script.json" }],
             }),
         )
         .script("wing_boost", "item", boosting("movement_speed", 0.5))
@@ -986,8 +981,8 @@ fn clinic() -> (Sim, Entity) {
         .equipment(
             "blade",
             json!({
-                "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": "sword.stance.json" },
-                "modules": [{ "type": "script", "script": "blade_boost.script.json" }],
+                "stance": "sword.stance.json",
+                "scripts": [{ "script": "blade_boost.script.json" }],
             }),
         )
         .script("blade_boost", "item", boosting("damage", 4.0))
@@ -997,10 +992,10 @@ fn clinic() -> (Sim, Entity) {
             json!({
                 "name": "Toughness",
                 "icon": "icons/status.png",
-                "kind": "passive",
-                "target": { "type": "caster" },
-                "levels": [{ "cost": 1, "stats": { "power": 6.0 } }],
-                "modules": [{ "type": "script", "script": "toughness_harden.script.json" }],
+                "target": "self",
+                "points": [1],
+                "power": 6.0,
+                "scripts": [{ "script": "toughness_harden.script.json" }],
             }),
         )
         .script(
@@ -1016,11 +1011,11 @@ fn clinic() -> (Sim, Entity) {
             }),
         )
         .row(
-            "skill_type",
+            "skill_types",
             "spell",
             json!({ "name": "Spell", "icon": "icons/status.png" }),
         )
-        .row("status_effect", "attuned", effect("buff", json!({}), "attuned_listens"))
+        .status("attuned", effect("buff", json!({}), "attuned_listens"))
         .script(
             "attuned_listens",
             "status_effect",
@@ -1028,13 +1023,13 @@ fn clinic() -> (Sim, Entity) {
                 "heard": {
                     "type": "on",
                     "event": "cast",
-                    "skills": { "of": [path("skill_type", "spell")] },
+                    "skills": { "of": [path("skill_types", "spell")] },
                     "next": "bless",
                 },
                 "bless": { "type": "apply_status", "effect": "sanctified.status_effect.json" },
             }),
         )
-        .row("status_effect", "hushed", effect("buff", json!({}), "hushed_listens"))
+        .status("hushed", effect("buff", json!({}), "hushed_listens"))
         .script(
             "hushed_listens",
             "status_effect",
@@ -1042,7 +1037,7 @@ fn clinic() -> (Sim, Entity) {
                 "heard": {
                     "type": "on",
                     "event": "cast",
-                    "skills": { "but": [path("skill_type", "spell")] },
+                    "skills": { "but": [path("skill_types", "spell")] },
                     "next": "guard",
                 },
                 "guard": { "type": "apply_status", "effect": "guarded.status_effect.json" },
@@ -1054,15 +1049,13 @@ fn clinic() -> (Sim, Entity) {
             json!({
                 "name": "Fireball",
                 "icon": "icons/status.png",
-                "types": [path("skill_type", "spell")],
-                "target": {
-                    "type": "ranged_area",
-                    "affects": "enemy",
-                    "range": 6.0,
-                    "shape": { "type": "circle", "radius": 2.0 },
-                },
-                "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-                "modules": [{ "type": "script", "script": "fireball_burn.script.json" }],
+                "types": [path("skill_types", "spell")],
+                "target": "enemy",
+                "range": 6.0,
+                "area": { "circle": { "radius": 2.0 } },
+                "points": [1],
+                "power": 1.0,
+                "scripts": [{ "script": "fireball_burn.script.json" }],
             }),
         )
         .script(
@@ -1092,10 +1085,9 @@ fn clinic() -> (Sim, Entity) {
             json!({
                 "name": "Stoneborn",
                 "icon": "icons/status.png",
-                "kind": "passive",
-                "target": { "type": "caster" },
-                "levels": [{ "cost": 1 }],
-                "modules": [{ "type": "script", "script": "stoneborn_ward.script.json" }],
+                "target": "self",
+                "points": [1],
+                "scripts": [{ "script": "stoneborn_ward.script.json" }],
             }),
         )
         .script("stoneborn_ward", "skill", warding(json!({ "effect": "burning.status_effect.json" })))
@@ -1158,15 +1150,18 @@ fn clinic() -> (Sim, Entity) {
     (sim, player)
 }
 
-fn effect(category: &str, vfx: Value, script: &str) -> Value {
-    json!({
+fn effect(kind: &str, shown: Value, script: &str) -> Value {
+    let mut status = json!({
         "name": "Effect",
         "icon": "icons/status.png",
-        "category": category,
+        "kind": kind,
         "description": "An effect.",
-        "vfx": vfx,
-        "modules": [{ "type": "script", "script": path("script", script) }],
-    })
+        "scripts": [{ "script": path("script", script) }],
+    });
+    for (field, value) in shown.as_object().expect("fields") {
+        status[field] = value.clone();
+    }
+    status
 }
 
 fn boost_by_power() -> Value {
@@ -1184,10 +1179,7 @@ fn every(seconds: f32, act: &str) -> Value {
 }
 
 fn usable(script: &str) -> Value {
-    json!({
-        "kind": { "type": "usable" },
-        "modules": [{ "type": "stack", "max": 5 }, { "type": "script", "script": path("script", script) }],
-    })
+    json!({ "category": "material", "stack": 5, "scripts": [{ "script": path("script", script) }] })
 }
 
 fn drinking(mut nodes: Value) -> Value {

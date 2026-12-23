@@ -333,7 +333,7 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
                     name: answer.name,
                     said: answer.said,
                     detail: answer.detail,
-                    kind: answer.kind.map(str::to_owned),
+                    kind: answer.kind.clone(),
                     place: answer.place.as_ref().map(editor_place),
                     lit: answer.lit,
                     rect: at(answer.rect),

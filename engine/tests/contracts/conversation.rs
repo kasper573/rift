@@ -452,11 +452,7 @@ fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
         .hero("inn", 7.0, 7.0)
         .item(
             "gold",
-            json!({
-                "name": "Gold",
-                "kind": { "type": "resource" },
-                "modules": [{ "type": "stack", "max": 100_000 }],
-            }),
+            json!({ "name": "Gold", "category": "material", "stack": 100_000 }),
         )
         .npc(
             "keeper",
@@ -503,9 +499,9 @@ fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
             }),
         )
         .row(
-            "memory",
+            "memories",
             "favour",
-            json!({ "label": "Rounds bought", "type": "integer", "resets": "never" }),
+            json!({ "name": "Rounds bought", "holds": "integer" }),
         )
         .memory("met", "never")
         .memory("news_today", "daily")
@@ -579,8 +575,8 @@ fn keeping() -> Value {
             },
             "count_round": {
                 "type": "remember",
-                "memory": "favour.memory.json",
-                "to": { "type": "add", "a": { "type": "memory", "memory": "favour.memory.json" }, "b": 1 },
+                "memory": "favour",
+                "to": { "type": "add", "a": { "type": "memory", "memory": "favour" }, "b": 1 },
                 "next": "round",
             },
             "round": {
@@ -604,7 +600,7 @@ fn crying() -> Value {
                 "news": true,
                 "next": "meet",
             },
-            "meet": { "type": "remember", "memory": "met.memory.json", "next": "hello" },
+            "meet": { "type": "remember", "memory": "met", "next": "hello" },
             "hello": {
                 "type": "dialogue",
                 "lines": [{ "by": { "type": "narrator" }, "text": ["The crier tips his hat."] }],
@@ -623,13 +619,13 @@ fn crying() -> Value {
                 "test": {
                     "type": "all",
                     "of": [
-                        { "type": "memory", "memory": "met.memory.json" },
-                        { "type": "not", "of": { "type": "memory", "memory": "news_today.memory.json" } },
+                        { "type": "memory", "memory": "met" },
+                        { "type": "not", "of": { "type": "memory", "memory": "news_today" } },
                     ],
                 },
                 "yes": "remember_news",
             },
-            "remember_news": { "type": "remember", "memory": "news_today.memory.json", "next": "news" },
+            "remember_news": { "type": "remember", "memory": "news_today", "next": "news" },
             "news": {
                 "type": "dialogue",
                 "lines": [{ "by": { "type": "narrator" }, "text": ["Hear ye!"] }],

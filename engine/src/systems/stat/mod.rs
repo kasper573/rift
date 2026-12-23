@@ -9,6 +9,7 @@ pub use vital::{
 };
 
 use crate::core::content::{RowCheck, SchemaMark};
+use crate::core::per_rank::PerRank;
 use crate::core::script::Vocabulary;
 use std::collections::BTreeMap;
 
@@ -34,7 +35,7 @@ use strum::{IntoStaticStr, VariantArray};
     IntoStaticStr,
 )]
 #[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "title_case")]
+#[strum(serialize_all = "snake_case")]
 pub enum StatKind {
     Health,
     MaxHealth,
@@ -96,6 +97,11 @@ impl StatKind {
             StatKind::GatheringEfficiency => "How much more than usual its gathering yields.",
             StatKind::CraftingSpeed => "How fast it crafts: 100 is as the work was made.",
         }
+    }
+
+    /// Its name in a file.
+    pub fn key(self) -> &'static str {
+        self.into()
     }
 
     pub const fn of(self, value: f32) -> Stat {
@@ -233,17 +239,23 @@ impl Stats {
     /// shield.
     pub fn check_base(&self, pointer: &str, check: &mut RowCheck) {
         for (kind, amount) in self.0.iter().filter(|(kind, _)| !kind.is_own()) {
-            let name = serde_json::to_value(kind)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
             check.error(
-                format!("{pointer}/{name}"),
+                format!("{pointer}/{}", kind.key()),
                 "shield among base stats",
                 amount,
                 "no shield: nobody has a shield of their own, only statuses hold one",
             );
         }
+    }
+
+    /// These, with as much of each vital as there is at the most where they state the most alone.
+    pub fn filled(mut self) -> Stats {
+        for vital in Vital::BOTH {
+            if let Some(most) = self.0.get(&vital.most()).copied() {
+                self.0.entry(vital.held()).or_insert(most);
+            }
+        }
+        self
     }
 
     pub fn get(&self, kind: StatKind) -> f32 {
@@ -252,6 +264,51 @@ impl Stats {
 
     pub fn listed(&self) -> impl Iterator<Item = Stat> + '_ {
         self.0.iter().map(|(&kind, &value)| kind.of(value))
+    }
+}
+
+/// What a character has more of each stat at each level, always the whole amount of it: in a file
+/// one number for every level, or a list with one a level.
+#[derive(JsonSchema, Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(transparent)]
+#[schemars(transform = base_stats_schema)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct LevelStats(pub BTreeMap<StatKind, PerRank<f32>>);
+
+impl LevelStats {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// What is had more of at `level`, the first being 1.
+    pub fn at(&self, level: u32) -> impl Iterator<Item = Stat> + '_ {
+        self.0
+            .iter()
+            .filter_map(move |(kind, amount)| Some(kind.of(amount.at(level as usize)?)))
+    }
+
+    /// Refuses, at `pointer` of a row of `levels` levels, what no level gives, and an amount for
+    /// other levels than those.
+    pub fn check(&self, pointer: &str, levels: usize, check: &mut RowCheck) {
+        for (kind, amount) in &self.0 {
+            let at = format!("{pointer}/{}", kind.key());
+            if matches!(kind, StatKind::Health | StatKind::Mana) || !kind.is_own() {
+                check.error(
+                    at.clone(),
+                    "starts with",
+                    kind.key(),
+                    "a stat levels raise: what one starts with, and shields, are no level's",
+                );
+            }
+            if let Some(told) = amount.told_apart().filter(|told| *told != levels) {
+                check.error(
+                    at,
+                    "levels don't match",
+                    told,
+                    format!("one number, or one a level: {levels}"),
+                );
+            }
+        }
     }
 }
 
@@ -376,15 +433,12 @@ fn base_stats_schema(schema: &mut schemars::Schema) {
         return;
     };
     for &kind in StatKind::VARIANTS {
-        let name = serde_json::to_value(kind)
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default();
+        let name = kind.key();
         if !kind.is_own() {
-            properties.remove(&name);
+            properties.remove(name);
             continue;
         }
-        let Some(property) = properties.get_mut(&name).and_then(|v| v.as_object_mut()) else {
+        let Some(property) = properties.get_mut(name).and_then(|v| v.as_object_mut()) else {
             continue;
         };
         property.insert("description".to_owned(), kind.about().into());

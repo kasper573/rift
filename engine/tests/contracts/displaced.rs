@@ -343,18 +343,22 @@ fn course() -> (Sim, Entity, Entity) {
         json!({
             "name": script,
             "icon": "icons/skill.png",
-            "target": { "type": "spot", "range": 20.0 },
-            "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-            "modules": [{ "type": "script", "script": path("script", script) }],
+            "target": "spot",
+            "range": 20.0,
+            "points": [1],
+            "power": 1.0,
+            "scripts": [{ "script": path("script", script) }],
         })
     };
     let single = |script: &str| {
         json!({
             "name": script,
             "icon": "icons/skill.png",
-            "target": { "type": "single", "affects": "enemy", "range": 20.0 },
-            "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-            "modules": [{ "type": "script", "script": path("script", script) }],
+            "target": "enemy",
+            "range": 20.0,
+            "points": [1],
+            "power": 1.0,
+            "scripts": [{ "script": path("script", script) }],
         })
     };
     let marks =
@@ -445,15 +449,15 @@ fn course() -> (Sim, Entity, Entity) {
         )
         .hero("course", FROM, OPEN)
         .edit("class", "hero", |hero| {
-            hero["tree"] = json!({
-                "blink": { "skill": "blink.skill.json", "at": { "x": 0.0, "y": 0.0 } },
-                "teleport": { "skill": "teleport.skill.json", "at": { "x": 80.0, "y": 0.0 } },
-                "dash": { "skill": "dash.skill.json", "at": { "x": 160.0, "y": 0.0 } },
-                "crawl": { "skill": "crawl.skill.json", "at": { "x": 240.0, "y": 0.0 } },
-                "leap": { "skill": "leap.skill.json", "at": { "x": 320.0, "y": 0.0 } },
-                "pull": { "skill": "pull.skill.json", "at": { "x": 400.0, "y": 0.0 } },
-                "strike": { "skill": "strike.skill.json", "at": { "x": 480.0, "y": 0.0 } },
-            });
+            hero["tree"] = json!([
+                { "key": "blink", "skill": "blink.skill.json", "at": [0.0, -0.428571] },
+                { "key": "teleport", "skill": "teleport.skill.json", "at": [0.5, -0.428571] },
+                { "key": "dash", "skill": "dash.skill.json", "at": [1.0, -0.428571] },
+                { "key": "crawl", "skill": "crawl.skill.json", "at": [1.5, -0.428571] },
+                { "key": "leap", "skill": "leap.skill.json", "at": [2.0, -0.428571] },
+                { "key": "pull", "skill": "pull.skill.json", "at": [2.5, -0.428571] },
+                { "key": "strike", "skill": "strike.skill.json", "at": [3.0, -0.428571] },
+            ]);
         })
         .asset("icons/skill.png", testkit::png(1, 1))
         .row("skill", "blink", spot("blink_used"))
@@ -559,14 +563,13 @@ fn course() -> (Sim, Entity, Entity) {
         let mut name = key.to_owned();
         name[..1].make_ascii_uppercase();
         game = game
-            .row(
-                "status_effect",
+            .status(
                 key,
                 json!({
                     "name": name,
                     "icon": "icons/skill.png",
-                    "category": "debuff",
-                    "modules": [{ "type": "script", "script": path("script", &script) }],
+                    "kind": "debuff",
+                    "scripts": [{ "script": path("script", &script) }],
                 }),
             )
             .script(

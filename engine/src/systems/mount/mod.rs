@@ -24,7 +24,9 @@ use crate::core::content::{
     RowCheck, SchemaMark,
 };
 use crate::core::math::Pos;
-use crate::core::script::{OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts};
+use crate::core::script::{
+    OwnerRow, RunnerKind, ScriptModule, ScriptedRow, Scripts, module_scripts,
+};
 use crate::core::text::LineText;
 use crate::core::tick::{Cached, Planner};
 use crate::core::units::StoreyPos;
@@ -235,10 +237,10 @@ impl ModuleSet for MountDef {
 impl ScriptedRow for MountDef {
     const OWNER: RunnerKind = MOUNT_RUNNER;
 
-    fn script(module: &MountModule) -> Option<&ScriptModule> {
-        match module {
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        module_scripts(&self.modules, |module| match module {
             MountModule::Script(script) => Some(script),
-        }
+        })
     }
 }
 
@@ -660,15 +662,16 @@ pub fn check_all(loading: &mut Loading) {
         }
     }
     let scripts = content.built::<Scripts>();
-    for (id, skill) in loading.rows::<SkillDef>(&content) {
+    for (id, _) in loading.rows::<SkillDef>(&content) {
+        let target = id.targeting(&content);
         let may_do = scripts.may_do(OwnerRow::of_row(id));
         let mounts: Vec<MountId> = may_do.reaching::<Mounts>().map(|mounts| mounts.0).collect();
         for mount in mounts {
             let floats = matches!(mount.get(&content).travels, Travels::Floating { .. });
             let (aimed, wanted) = if floats {
-                (matches!(skill.target, Targeting::Spot { .. }), "spot")
+                (target == Targeting::Spot, "spot")
             } else {
-                (skill.target == Targeting::Caster, "caster")
+                (target == Targeting::Caster, "caster")
             };
             if !aimed {
                 loading.row_error(
@@ -676,7 +679,7 @@ pub fn check_all(loading: &mut Loading) {
                     "/target",
                     ContentProblem::new(
                         "aimed unlike its mount",
-                        format!("{} calls {}", skill.target.label(), mount.path(&content)),
+                        format!("{} calls {}", target.label(), mount.path(&content)),
                         format!("target {wanted}"),
                     ),
                 );

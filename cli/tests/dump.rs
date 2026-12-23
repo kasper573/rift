@@ -3,7 +3,7 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
-use engine::core::content::FileHash;
+use engine::core::content::{FileHash, RULES_FILE};
 use serde_json::{Value, json};
 use testkit::{APEX, BODY, CLIP, Game, Map, clip, path, plain_png, rig_clips, strewn_over};
 use walkdir::WalkDir;
@@ -32,8 +32,8 @@ fn a_change_to_a_game_shows_in_its_place_alone() {
         ),
         (
             "a removed file",
-            game().remove(&path("damage_type", "venom")),
-            names([definition("damage_type", "venom"), "dump.json".to_owned()]),
+            game().remove(&path("script", "doubt")),
+            names([definition("script", "doubt"), "dump.json".to_owned()]),
         ),
         (
             "two rows of a list swapped",
@@ -105,13 +105,13 @@ fn a_definition_says_all_its_file_leaves_out_in_one_form() {
     let dumped = dump_of(&game());
 
     assert_eq!(
-        dumped[&definition("damage_type", "venom")],
+        dumped[&row("damage_types", "venom")],
         "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"name\": \"Venom\"\n}\n"
     );
-    let moved = dump_of(&game().rename("damage_type", "venom", "poison"));
+    let moved = dump_of(&game().rename("damage_types", "venom", "poison"));
     assert_eq!(
-        moved[&definition("damage_type", "poison")],
-        "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"id\": \"venom.damage_type.json\",\n  \"name\": \"Venom\"\n}\n",
+        moved[&row("damage_types", "poison")],
+        "{\n  \"armor\": false,\n  \"icon\": \"icons/hero.png\",\n  \"id\": \"venom\",\n  \"name\": \"Venom\"\n}\n",
         "and what a moved one is known by"
     );
     let leap: Value = serde_json::from_str(&dumped[&definition("script", "leap")]).expect("json");
@@ -133,6 +133,9 @@ fn a_game_saying_all_its_files_leave_out_is_the_same_game() {
         let Some(path) = file.strip_prefix("definitions/") else {
             continue;
         };
+        if path.starts_with(RULES_FILE) {
+            continue;
+        }
         let bundle = folder.join(path.trim_end_matches(".json"));
         let file = if bundle.is_dir() {
             bundle.join("config.json")
@@ -298,13 +301,13 @@ fn what_an_owner_does_is_told_alike_whichever_files_hold_its_scripts() {
         "done": { "type": "return" },
     });
     let two_skills = |strikes: &str, lunges: &str| {
-        let runs = |script: &str| json!([{ "type": "script", "script": path("script", script) }]);
+        let runs = |script: &str| json!([{ "script": path("script", script) }]);
         let mut lunge = json!(null);
         game()
             .edit("skill", "strike", |strike| {
-                strike["modules"] = runs(strikes);
+                strike["scripts"] = runs(strikes);
                 lunge = strike.clone();
-                lunge["modules"] = runs(lunges);
+                lunge["scripts"] = runs(lunges);
             })
             .row("skill", "lunge", lunge)
     };
@@ -382,7 +385,7 @@ impl Yard {
             .whole()
             .sword()
             .edit("skill", "strike", |strike| {
-                strike["modules"] = json!([{ "type": "script", "script": path("script", "leap") }]);
+                strike["scripts"] = json!([{ "script": path("script", "leap") }]);
             })
             .script("leap", "skill", leap(self.arc))
     }
@@ -416,7 +419,7 @@ fn game() -> Game {
         .asset(SPARE, plain_png(4, 4, [1, 2, 3, 255]))
         .npc("brute", 30.0, json!([]))
         .row(
-            "damage_type",
+            "damage_types",
             "venom",
             json!({ "name": "Venom", "icon": "icons/hero.png" }),
         )
@@ -440,6 +443,11 @@ const FILES: &str = "built/files.json";
 /// Where the dump of a game keeps the definition of its file of type `table` named `name`.
 fn definition(table: &str, name: &str) -> String {
     format!("definitions/{}", path(table, name))
+}
+
+/// Where the dump of a game keeps the row `word` of the table `table` of its rules.
+fn row(table: &str, word: &str) -> String {
+    format!("definitions/rules.json/{table}/{word}.json")
 }
 
 fn names<const N: usize>(files: [String; N]) -> BTreeSet<String> {

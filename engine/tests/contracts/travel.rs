@@ -305,14 +305,26 @@ fn harbour() -> Sim {
         .area("forest", &Map::open(8, 8), json!([]))
         .hero("harbour", 8.0, 6.0)
         .edit("class", "hero", |hero| {
-            hero["levels"] = json!([{ "xp": 0 }, { "xp": 100 }, { "xp": 200 }])
+            hero["xp"] = json!([0, 100, 200]);
+            hero["skill_points"] = json!([0, 0, 0])
         })
-        .item("gold", json!({ "name": "Gold", "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 1000 }] }))
+        .item(
+            "gold",
+            json!({ "name": "Gold", "category": "material", "stack": 1000 }),
+        )
         .resource("pass", 1000)
         .resource("fish", 1000)
-        .npc("warden", 40.0, json!([{ "type": "script", "script": "warden_talk.script.json" }]))
+        .npc(
+            "warden",
+            40.0,
+            json!([{ "type": "script", "script": "warden_talk.script.json" }]),
+        )
         .script("warden_talk", "npc", warden())
-        .npc("ferryman", 40.0, json!([{ "type": "script", "script": "ferryman_talk.script.json" }]))
+        .npc(
+            "ferryman",
+            40.0,
+            json!([{ "type": "script", "script": "ferryman_talk.script.json" }]),
+        )
         .script("ferryman_talk", "npc", ferryman())
         .memory("sided", "never")
         .row(
@@ -376,7 +388,7 @@ fn warden() -> Value {
                 { "label": ["Would a fish change your mind?"], "reveal": ["costs"], "to": "fish_for_pass" },
                 {
                     "label": ["The clan walks with me."],
-                    "requires": { "type": "memory", "memory": "sided.memory.json" },
+                    "requires": { "type": "memory", "memory": "sided" },
                     "to": "clan_pass",
                 },
                 { "label": ["Goodbye."] },

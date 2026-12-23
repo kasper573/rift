@@ -2,7 +2,7 @@
 //! its stage, and with a way to go there and, when the problem knows where its module would be
 //! fine, to move it there.
 
-use engine::core::content::{ContentFile, ErrorPlace, LoadError, table_of};
+use engine::core::content::{ContentFile, ErrorPlace, LoadError, RULES_FILE, table_of};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
@@ -10,6 +10,7 @@ use engine::systems::area::scene::scene_file;
 
 use super::nodes;
 use crate::app::Editor;
+use crate::landing::PagePlace;
 use crate::project::RowSelection;
 use crate::project::files::bundle_of;
 use crate::scene_graph;
@@ -110,6 +111,14 @@ pub(crate) fn go_to(editor: &mut Editor, problem: &Problem) {
     if let Some((table, key)) = crate::project::files::content_of(&problem.file) {
         let (table, key) = (table.to_owned(), key.to_owned());
         editor.open_row(&table, &key);
+        return;
+    }
+    if problem.file == RULES_FILE {
+        let place = PagePlace {
+            file: problem.file.clone(),
+            pointer: problem.pointer.clone(),
+        };
+        editor.open_at(&place, false);
     }
 }
 

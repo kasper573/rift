@@ -5,7 +5,9 @@ use std::sync::OnceLock;
 
 use engine::core::content::locate::escape;
 use engine::core::content::serial::TypeTag;
-use engine::core::content::{ContentFile, MODULES, SETTINGS_FILE, SchemaMark, default_file};
+use engine::core::content::{
+    ContentFile, MODULES, RULES_FILE, SETTINGS_FILE, SchemaMark, default_file, row_pointer,
+};
 use engine::systems::messages::Messages;
 use serde_json::Value;
 
@@ -14,6 +16,7 @@ use crate::app::Editor;
 use crate::landing::PagePlace;
 use crate::lists::{self, EditorList, EditorSection};
 use crate::project::Project;
+use crate::rules;
 use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::tabs::EditorPage;
 use crate::views::spreadsheet;
@@ -72,11 +75,12 @@ fn of_kind(
     found: &mut Vec<FieldEntry>,
 ) {
     let shape = shapes.shape_of(table);
-    let title = match table {
-        Messages::TABLE => "Text",
-        _ => list.title,
-    };
-    let within = vec![list.section.title().to_owned(), title.to_owned()];
+    let mut within = vec![list.section.title().to_owned()];
+    match table {
+        Messages::TABLE => within.push("Text".to_owned()),
+        _ if rules::lists(table) => within.extend(["Rules".to_owned(), schema::title(table)]),
+        _ => within.push(list.title.to_owned()),
+    }
     let kind = Gathering {
         root: shape,
         table: Some(table),
@@ -107,7 +111,7 @@ impl Gathering<'_> {
     fn fields(&self, schema: &Value, path: &[String], found: &mut Vec<FieldEntry>) {
         let tag = schema::tag_of(schema).map(|(field, _)| field);
         for (name, field) in schema::properties(schema) {
-            let headed = [SchemaMark::Identity, SchemaMark::Base]
+            let headed = [SchemaMark::Identity, SchemaMark::Base, SchemaMark::Word]
                 .iter()
                 .any(|mark| mark.is_on(field));
             let unshown = path.is_empty() && UNSHOWN.contains(&name.as_str());
@@ -149,24 +153,35 @@ const UNSHOWN: &[&str] = &[MODULES, "content_version"];
 
 impl SearchedField {
     /// Where the field is filled for every thing of its kind: the settings, the catalog of what
-    /// the game says, or the kind's default file. None for a kind that has no such file.
+    /// the game says, the first row of the kind's list in the rules, or the kind's default file. None for a kind that has no such file.
     pub(crate) fn place(&self, project: &Project) -> Option<PagePlace> {
         let file = match self.table {
             None => SETTINGS_FILE.to_owned(),
             Some(Messages::TABLE) => project.files.paths_of(Messages::TABLE).into_iter().next()?,
+            Some(table) if rules::lists(table) => {
+                return Some(PagePlace {
+                    file: RULES_FILE.to_owned(),
+                    pointer: format!("{}{}", row_pointer(table, 0), self.pointer()),
+                });
+            }
             Some(table) => default_file(table),
         };
         if !project.files.contains(&file) {
             return None;
         }
-        let path = self.path.iter().map(|name| format!("/{}", escape(name)));
-        let path: String = path.collect();
+        let path = self.pointer();
         let pointer = match &self.module {
             None => path,
             Some(tag) => module_of(project, self.table?, &file, tag)
                 .map_or(format!("/{MODULES}"), |at| format!("/{MODULES}/{at}{path}")),
         };
         Some(PagePlace { file, pointer })
+    }
+
+    /// Where the field is within the thing that holds it.
+    fn pointer(&self) -> String {
+        let names = self.path.iter().map(|name| format!("/{}", escape(name)));
+        names.collect()
     }
 
     /// The column of the kind's table that shows the field.

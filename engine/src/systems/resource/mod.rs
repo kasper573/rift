@@ -1,4 +1,5 @@
 pub mod render;
+pub mod work;
 
 use crate::core::script::EventDef;
 use crate::core::script::RunnerSpec;
@@ -22,18 +23,19 @@ use crate::core::content::{
 };
 use crate::core::math::{Pos, Rng};
 use crate::core::script::Value;
-use crate::core::script::{EventKind, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow};
+use crate::core::script::{
+    EventKind, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow, module_scripts,
+};
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{MeterPos, Meters, Percent, PlaybackRate, Seconds, Storey};
 use crate::systems::actor::playing::{self, Motion};
-use crate::systems::actor::skeleton::Declared;
 use crate::systems::actor::{self, Hitbox, Hurt};
 use crate::systems::area::{AreaId, AreaModule, AreaTag, PropId};
+use crate::systems::equipment::category::EquipmentCategoryDef;
 use crate::systems::equipment::{self, EquipmentPlace};
 use crate::systems::item::{
-    DropRow, ExchangeRefusal, Inventory, ItemDef, ItemId, ItemStack, ToolTypeDef, ToolTypeId,
-    merged,
+    DropRow, ExchangeRefusal, Inventory, ItemDef, ItemId, ItemStack, merged,
 };
 use crate::systems::messages::{self, messages};
 use crate::systems::mount;
@@ -47,12 +49,14 @@ use crate::systems::stat::{self, StatKind};
 use crate::systems::status::Attempt;
 use crate::systems::{area, visibility};
 
+use self::work::WorkId;
+
 messages! {
     /// What the game says of working resources.
     pub struct ResourceMessages {
-        /// What a player is told working a resource without a tool of the kind `{tool}` in their
+        /// What a player is told working a resource without one of the tools `{tool}` in their
         /// tool slot.
-        needs_tool(tool: Text),
+        needs_tool[tool: Line],
         /// What a player is told working a resource as many already work as it has room for.
         no_room,
         /// What a player is told working a resource their bag has no room for the drops of.
@@ -82,8 +86,8 @@ pub fn register(app: &mut App) {
 
 /// Something standing in the world that is worked until nothing is left of it: a prop to look at,
 /// how much it holds, how many may work it at once, how long an extraction takes and what it gives.
-/// How it is worked is its kind of tool's to say: what must be worn, and how the work looks and
-/// sounds. Its worker's gathering speed is how many times faster than stated an extraction goes,
+/// How the work looks and sounds is its labour's to say, and what must be worn for it that of the
+/// tools that do it. Its worker's gathering speed is how many times faster than stated an extraction goes,
 /// and its gathering efficiency the chance that an extraction rolls its drops again: every whole
 /// hundred percent is one more roll every time, and what is left over the chance of another.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -99,8 +103,8 @@ pub struct ResourceDef {
     /// How many may work it at once.
     #[schemars(transform = SchemaMark::Count.with(true))]
     pub max_occupants: u32,
-    /// The kind of tool it is worked with, worn in the tool slot unless the kind is worked by hand.
-    pub tool: ToolTypeId,
+    /// The labour it is worked by, with a tool that does it in the tool slot unless none does.
+    pub work: WorkId,
     /// Taken from the worker each time an extraction ends, in the exchange that gives the drops,
     /// whatever the drops come to. Work needs them in the bag.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -134,7 +138,7 @@ impl ContentFile for ResourceDef {
         check.at_least("/max_occupants", self.max_occupants, 1, "workers");
         check.at_least("/drops", self.drops.len(), 1, "drops");
         for (index, drop) in self.drops.iter().enumerate() {
-            check.at_least(format!("/drops/{index}/amount"), drop.amount, 1, "items");
+            check.at_least(format!("/drops/{index}/count"), drop.count, 1, "items");
         }
         check.at_least("/takes", self.takes.0, 0.0, "seconds");
         for (index, spent) in self.spends.iter().enumerate() {
@@ -171,10 +175,10 @@ impl ModuleSet for ResourceDef {
 impl ScriptedRow for ResourceDef {
     const OWNER: RunnerKind = RESOURCE_RUNNER;
 
-    fn script(module: &ResourceModule) -> Option<&ScriptModule> {
-        match module {
+    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
+        module_scripts(&self.modules, |module| match module {
             ResourceModule::Script(script) => Some(script),
-        }
+        })
     }
 }
 
@@ -189,7 +193,7 @@ impl ResourceDef {
         let rolls = 1 + (efficiency.0.max(0.0) / 100.0).ceil() as u32;
         self.drops
             .iter()
-            .map(|drop| ItemStack::new(drop.item, drop.amount.saturating_mul(rolls)))
+            .map(|drop| ItemStack::new(drop.item, drop.count.saturating_mul(rolls)))
             .collect()
     }
 
@@ -211,8 +215,8 @@ impl ResourceDef {
     }
 }
 
-/// Every resource is spawned somewhere, a kind of tool that is worn has an item of the kind and
-/// one worked by hand has none, and every kind's move is one some skeleton declares.
+/// Every resource is spawned somewhere, a labour that takes a tool has an item that does it, and
+/// every labour's tools have something to work.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let spawned: Vec<ResourceId> = content
@@ -228,25 +232,12 @@ pub fn check_all(loading: &mut Loading) {
             }
         })
         .collect();
-    let mut made: Vec<ToolTypeId> = Vec::new();
-    for (id, item) in loading.rows::<ItemDef>(&content) {
-        let Some(tool) = item.wear().and_then(|wear| wear.tool_type()) else {
-            continue;
-        };
-        made.push(tool);
-        if tool.get(&content).by_hand {
-            loading.row_error(
-                id,
-                "/kind/tool",
-                ContentProblem::new(
-                    "tool of no tool",
-                    tool.path(&content),
-                    "a kind of tool that is worn, not one worked by hand",
-                ),
-            );
-        }
-    }
-    let mut needed: Vec<ToolTypeId> = Vec::new();
+    let made: Vec<WorkId> = content
+        .table::<ItemDef>()
+        .rows()
+        .filter_map(|item| item.wear(&content)?.work())
+        .collect();
+    let mut needed: Vec<WorkId> = Vec::new();
     for (id, def) in loading.rows::<ResourceDef>(&content) {
         if !spawned.contains(&id) {
             loading.row_warning(
@@ -259,40 +250,30 @@ pub fn check_all(loading: &mut Loading) {
                 ),
             );
         }
-        needed.push(def.tool);
-        if !def.tool.get(&content).by_hand && !made.contains(&def.tool) {
+        needed.push(def.work);
+        if !def.work.by_hand(&content) && !made.contains(&def.work) {
             loading.row_warning(
                 id,
-                "/tool",
+                "/work",
                 ContentProblem::new(
                     "no such tool",
-                    def.tool.path(&content),
-                    "a kind of tool some item is",
+                    def.work.path(&content),
+                    "a labour some item is the tool of",
                 ),
             );
         }
     }
-    let declared = content.built::<Declared>();
-    for (id, kind) in loading.rows::<ToolTypeDef>(&content) {
-        if !declared.moves.contains(&kind.work) {
-            loading.row_error(
+    for (id, category) in loading.rows::<EquipmentCategoryDef>(&content) {
+        if let Some(work) = category.work
+            && !needed.contains(&work)
+        {
+            loading.row_warning(
                 id,
                 "/work",
                 ContentProblem::new(
-                    "undeclared move",
-                    kind.work.as_str(),
-                    "a move some skeleton's set declares",
-                ),
-            );
-        }
-        if !needed.contains(&id) {
-            loading.row_warning(
-                id,
-                "",
-                ContentProblem::new(
                     "never needed",
-                    id.path(&content),
-                    "a resource worked with it",
+                    work.path(&content),
+                    "a labour some resource is worked by",
                 ),
             );
         }
@@ -329,9 +310,9 @@ pub struct Working {
 #[derive(Component, Clone, Copy)]
 struct Unhurt(u32);
 
-/// On a worker, the kind of tool whose move it makes over and over at the work it began.
+/// On a worker, the labour whose move it makes over and over at the work it began.
 #[derive(Component, Clone, Copy)]
-struct Swing(ToolTypeId);
+struct Swing(WorkId);
 
 #[derive(
     JsonSchema, Message, Serialize, Deserialize, MapEntities, Clone, Copy, Debug, PartialEq,
@@ -418,15 +399,15 @@ pub fn workable(
         return Err(messages.ran_out().into());
     };
     let row = def.get(&content);
-    let kind = row.tool.get(&content);
-    let tool = if kind.by_hand {
+    let tool = if row.work.by_hand(&content) {
         None
     } else {
         let worn = equipment::in_slot(world, worker, &EquipmentPlace::Tool).filter(|worn| {
-            worn.get(&content).wear().and_then(|wear| wear.tool_type()) == Some(row.tool)
+            let wear = worn.get(&content).wear(&content);
+            wear.and_then(|wear| wear.work()) == Some(row.work)
         });
         let Some(worn) = worn else {
-            return Err(messages.needs_tool(&kind.name).into());
+            return Err(messages.needs_tool(row.work.tools_named(&content)));
         };
         Some(worn)
     };
@@ -534,7 +515,7 @@ pub fn stop(world: &mut World, worker: Entity) {
     };
     entity.remove::<(Working, Unhurt)>();
     if let Some(Swing(kind)) = entity.take::<Swing>() {
-        let work = kind.get(world.resource::<Content>()).work.clone();
+        let work = kind.get(world.resource::<Content>()).makes.clone();
         playing::cut(world, worker, &Motion::Move(work));
     }
 }
@@ -550,21 +531,21 @@ pub fn swings(world: &mut World, workers: &mut Workers) {
 }
 
 /// Has a worker make the move of its work once the last has ended, as fast as it gathers and
-/// landing with its kind of tool's sound, where its body has a clip for the move with what it
+/// landing with its labour's sound, where its body has a clip for the move with what it
 /// holds.
 fn swing(world: &mut World, worker: Entity) {
     if playing::playing(world, worker) {
         return;
     }
-    let Some(Swing(kind)) = world.get::<Swing>(worker).copied() else {
+    let Some(Swing(work)) = world.get::<Swing>(worker).copied() else {
         return;
     };
     let content = world.resource::<Content>().clone();
-    let kind = kind.get(&content);
-    let motion = Motion::Move(kind.work.clone());
+    let work = work.get(&content);
+    let motion = Motion::Move(work.makes.clone());
     if playing::plays(world, worker, &motion) {
         let speed = PlaybackRate(stat::effective(world, worker, StatKind::GatheringSpeed));
-        playing::play_at(world, worker, motion, None, speed, Some(kind.sfx.swing));
+        playing::play_at(world, worker, motion, None, speed, work.lands_sound);
     }
 }
 
@@ -596,12 +577,12 @@ fn start(world: &mut World, worker: Entity, resource: Entity) {
     let Some(def) = world.get::<Resource>(resource).map(|resource| resource.def) else {
         return;
     };
-    let kind = def.get(world.resource::<Content>()).tool;
+    let work = def.get(world.resource::<Content>()).work;
     let since = world.resource::<WallClock>().now;
     let blows = world.get::<Hurt>(worker).map_or(0, |hurt| hurt.0);
     world
         .entity_mut(worker)
-        .insert((Unhurt(blows), Swing(kind)));
+        .insert((Unhurt(blows), Swing(work)));
     begin(world, worker, resource, tool, since);
     swing(world, worker);
 }
@@ -721,13 +702,9 @@ fn run_out(
     def: ResourceId,
     by: Option<Entity>,
 ) {
-    notification::play_sound(
-        world,
-        Some(resource),
-        by,
-        def.get(content).tool.get(content).sfx.ran_out,
-        Audience::Everyone,
-    );
+    if let Some(sound) = def.get(content).work.get(content).ran_out_sound {
+        notification::play_sound(world, Some(resource), by, sound, Audience::Everyone);
+    }
     raise(world, def, EventKind::of::<RanOut>(), by, None);
     world.despawn(resource);
 }

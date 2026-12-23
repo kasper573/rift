@@ -166,7 +166,7 @@ fn draw_counter(world: &mut World) {
         min: COUNTER_LEAST,
         at: None,
     };
-    let title = |shown: &ShopView| shown.shop.get(&content).title.to_owned();
+    let title = |shown: &ShopView| shown.shop.get(&content).name.clone();
     windows::window(
         world,
         &gui,
@@ -633,7 +633,7 @@ impl Shelf {
         let messages = messages::of(content);
         match self.tab {
             ShopTab::Buy => (0..)
-                .zip(self.shown.shop.get(content).sells())
+                .zip(&self.shown.shop.get(content).sells)
                 .zip(&self.shown.wares)
                 .map(|((index, ware), view)| Ware {
                     item: ware.item,

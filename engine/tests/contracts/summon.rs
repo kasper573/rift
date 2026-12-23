@@ -193,10 +193,10 @@ fn harbour() -> Sim {
                     "shown": {
                         "type": "all",
                         "of": [
-                            { "type": "not", "of": { "type": "memory", "memory": "fighting.memory.json" } },
+                            { "type": "not", "of": { "type": "memory", "memory": "fighting" } },
                             {
                                 "type": "not",
-                                "of": { "type": "set_within", "memory": "dead.memory.json", "seconds": 1800 },
+                                "of": { "type": "set_within", "memory": "dead", "seconds": 1800 },
                             },
                         ],
                     },
@@ -208,7 +208,7 @@ fn harbour() -> Sim {
         .sword()
         .item(
             "gold",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 100_000 }] }),
+            json!({ "category": "material", "stack": 100_000 }),
         )
         .npc("gambler", 40.0, json!([{ "type": "script", "script": "gambler_roll.script.json" }]))
         .script("gambler_roll", "npc", gambling())
@@ -226,8 +226,8 @@ fn harbour() -> Sim {
             "npc",
             json!({
                 "defeated": { "type": "on", "event": "defeated", "next": "over" },
-                "over": { "type": "forget", "memories": ["fighting.memory.json"], "next": "dead" },
-                "dead": { "type": "remember", "memory": "dead.memory.json" },
+                "over": { "type": "forget", "memories": ["fighting"], "next": "dead" },
+                "dead": { "type": "remember", "memory": "dead" },
             }),
         )
         .edit("npc", "gambler_hostile", |copy| copy["basic_attack"] = json!(path("skill", "strike")))
@@ -308,7 +308,7 @@ fn gambling() -> Value {
             },
             "holds_grudge": {
                 "type": "if",
-                "test": { "type": "set_within", "memory": "grudge.memory.json", "seconds": 1800 },
+                "test": { "type": "set_within", "memory": "grudge", "seconds": 1800 },
                 "yes": "grudging",
                 "no": "hello",
             },
@@ -328,7 +328,7 @@ fn gambling() -> Value {
                 { "label": ["You're cheating."], "to": "remember_grudge" },
                 { "label": ["Leave."] },
             ])),
-            "remember_grudge": { "type": "remember", "memory": "grudge.memory.json", "next": "guards" },
+            "remember_grudge": { "type": "remember", "memory": "grudge", "next": "guards" },
             "guards": {
                 "type": "spawn_npcs",
                 "npc": "guard.npc.json",
@@ -341,7 +341,7 @@ fn gambling() -> Value {
                 { "label": ["Then let's settle this."], "to": "remember_fight" },
                 { "label": ["I'm leaving."] },
             ])),
-            "remember_fight": { "type": "remember", "memory": "fighting.memory.json", "next": "copy" },
+            "remember_fight": { "type": "remember", "memory": "fighting", "next": "copy" },
             "copy": {
                 "type": "spawn_npcs",
                 "npc": "gambler_hostile.npc.json",
@@ -455,10 +455,8 @@ fn yard() -> Sim {
         .hero("yard", 10.0, 4.0)
         .npc("hunter", 100.0, json!([]))
         .asset("icons/status.png", testkit::png(1, 1))
-        .row(
-            "status_effect",
-            "snared",
-            json!({ "name": "Snared", "icon": "icons/status.png", "category": "debuff" }),
+        .status("snared",
+            json!({ "name": "Snared", "icon": "icons/status.png", "kind": "debuff" }),
         )
         .row(
             "script",

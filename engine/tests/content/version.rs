@@ -16,7 +16,7 @@ fn another_version_is_refused_last() {
     let report = game()
         .edit_settings(|settings| {
             settings["content_version"] = json!("deadbeef");
-            settings["initial_spawn"]["area"] = json!("strat.area");
+            settings["start"]["area"] = json!("strat.area");
         })
         .try_load()
         .err()

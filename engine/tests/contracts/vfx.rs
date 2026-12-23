@@ -272,23 +272,21 @@ fn arena() -> (Sim, Entity) {
         .area("arena", &Map::open(15, 9), json!([]))
         .hero("arena", 4.0, 4.0)
         .edit("class", "hero", |hero| {
-            hero["levels"] = json!([
-                { "xp": 0, "skill_points": 1 },
-                { "xp": 30, "skill_points": 1 },
+            hero["xp"] = json!([0, 30]);
+            hero["skill_points"] = json!([1, 1]);
+            hero["tree"] = json!([
+                { "key": "cleave", "skill": "cleave.skill.json", "at": [0.0, -0.428571] },
+                { "key": "fireball", "skill": "fireball.skill.json", "at": [0.5, -0.428571] },
+                { "key": "chain", "skill": "chain.skill.json", "at": [1.0, -0.428571] },
+                { "key": "bolt", "skill": "bolt.skill.json", "at": [1.5, -0.428571] },
+                { "key": "trace", "skill": "trace.skill.json", "at": [2.0, -0.428571] },
+                { "key": "paced", "skill": "paced.skill.json", "at": [2.5, -0.428571] },
             ]);
-            hero["tree"] = json!({
-                "cleave": { "skill": "cleave.skill.json", "at": { "x": 0.0, "y": 0.0 } },
-                "fireball": { "skill": "fireball.skill.json", "at": { "x": 80.0, "y": 0.0 } },
-                "chain": { "skill": "chain.skill.json", "at": { "x": 160.0, "y": 0.0 } },
-                "bolt": { "skill": "bolt.skill.json", "at": { "x": 240.0, "y": 0.0 } },
-                "trace": { "skill": "trace.skill.json", "at": { "x": 320.0, "y": 0.0 } },
-                "paced": { "skill": "paced.skill.json", "at": { "x": 400.0, "y": 0.0 } },
-            });
         })
         .row(
             "skill",
             "cleave",
-            area_skill(json!({ "type": "cone", "angle": 90.0, "length": 2.0 }), "cleave_sweep"),
+            area_skill(json!({ "cone": { "angle": 90.0, "length": 2.0 } }), "cleave_sweep"),
         )
         .script(
             "cleave_sweep",
@@ -302,7 +300,7 @@ fn arena() -> (Sim, Entity) {
         .row(
             "skill",
             "fireball",
-            area_skill(json!({ "type": "circle", "radius": 2.0 }), "fireball_blast"),
+            area_skill(json!({ "circle": { "radius": 2.0 } }), "fireball_blast"),
         )
         .script(
             "fireball_blast",
@@ -315,7 +313,7 @@ fn arena() -> (Sim, Entity) {
         .row(
             "skill",
             "chain",
-            area_skill(json!({ "type": "circle", "radius": 3.0 }), "chain_arc"),
+            area_skill(json!({ "circle": { "radius": 3.0 } }), "chain_arc"),
         )
         .script(
             "chain_arc",
@@ -335,7 +333,7 @@ fn arena() -> (Sim, Entity) {
         .row(
             "skill",
             "bolt",
-            area_skill(json!({ "type": "circle", "radius": 1.0 }), "bolt_flight"),
+            area_skill(json!({ "circle": { "radius": 1.0 } }), "bolt_flight"),
         )
         .script(
             "bolt_flight",
@@ -355,7 +353,7 @@ fn arena() -> (Sim, Entity) {
         .row(
             "skill",
             "trace",
-            area_skill(json!({ "type": "circle", "radius": 1.0 }), "trace_left"),
+            area_skill(json!({ "circle": { "radius": 1.0 } }), "trace_left"),
         )
         .script(
             "trace_left",
@@ -373,7 +371,7 @@ fn arena() -> (Sim, Entity) {
         .row(
             "skill",
             "paced",
-            area_skill(json!({ "type": "circle", "radius": 1.0 }), "paced_beats"),
+            area_skill(json!({ "circle": { "radius": 1.0 } }), "paced_beats"),
         )
         .script(
             "paced_beats",
@@ -436,15 +434,13 @@ fn area_skill(area: Value, script: &str) -> Value {
     json!({
         "name": "Area skill",
         "icon": "icons/skill.png",
-        "target": {
-            "type": "ranged_area",
-            "affects": "enemy",
-            "range": 6.0,
-            "shape": area,
-        },
+        "target": "enemy",
+        "range": 6.0,
+        "area": area,
+        "points": [1],
+        "power": 1.0,
         "cooldown": 6.0,
-        "levels": [{ "cost": 1, "stats": { "power": 1.0 } }],
-        "modules": [{ "type": "script", "script": path("script", script) }],
+        "scripts": [{ "script": path("script", script) }],
     })
 }
 

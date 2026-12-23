@@ -39,6 +39,9 @@ pub enum SchemaMark {
     Condition,
     /// A whole number counting something.
     Count,
+    /// A field whose value in a default file reaches only the things that hold what the mark says,
+    /// as [`super::DefaultFor`] words it.
+    DefaultFor,
     /// The times a day is divided into, which begin and end at one another.
     DayTimes,
     /// A field only the thing a file describes, or what it is based on, can state: no default file
@@ -67,6 +70,9 @@ pub enum SchemaMark {
     Move,
     /// A name others refer to it by.
     Name,
+    /// A field where `null` is a value of its own, that there is none, rather than what leaves it to
+    /// something else to say.
+    NoneSaid,
     /// Parameters filled by whoever plays what declares them.
     ParamFill,
     /// Parameters keyed by those the file in the sibling field it holds declares.
@@ -108,6 +114,8 @@ pub enum SchemaMark {
     Value,
     /// Words a player reads: the text itself, or every text a list or a map holds.
     Words,
+    /// What files name a row of the game's rules by, kept beside its type's own fields.
+    Word,
 }
 
 impl SchemaMark {
@@ -156,7 +164,11 @@ impl SchemaMark {
     pub(super) fn of_laying(self) -> bool {
         matches!(
             self,
-            SchemaMark::Lays | SchemaMark::Essential | SchemaMark::Kept
+            SchemaMark::Lays
+                | SchemaMark::Essential
+                | SchemaMark::Kept
+                | SchemaMark::DefaultFor
+                | SchemaMark::NoneSaid
         )
     }
 
@@ -192,4 +204,11 @@ impl SchemaMark {
         let value = value.into();
         move |schema: &mut Schema| self.set(schema, value.clone())
     }
+}
+
+/// Marks a map whose keys name content of the type `Row`, as a derive's `transform`.
+pub fn keyed_by<Row: super::ContentFile>(schema: &mut Schema) {
+    let mut keys = Value::Object(serde_json::Map::new());
+    SchemaMark::Table.put(&mut keys, Row::TABLE);
+    schema.insert("propertyNames".to_owned(), keys);
 }

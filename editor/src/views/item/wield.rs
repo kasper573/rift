@@ -11,7 +11,7 @@ use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::{HandRole, PropHand, StanceDef};
 use engine::systems::actor::{Action, ModelDef, Motion, Pose, held};
 use engine::systems::area::Pictured;
-use engine::systems::item::{Grip, ItemDef, ItemKind, PropAxis, PropHold, Wear};
+use engine::systems::item::{Grip, ItemDef, PropAxis, PropHold, Wear};
 use strum::VariantArray;
 use ui::egui::{self, RichText, Ui, Vec2};
 use ui::{controls, form, panel, theme};
@@ -61,8 +61,10 @@ pub fn set_wield(editor: &mut Editor, key: &str, stance: &str, grip: Grip) -> bo
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &ItemDef) {
-    let Some((stance, grip)) = row
-        .wear()
+    let category = super::category_of(editor, row);
+    let Some((stance, grip)) = category
+        .as_deref()
+        .and_then(|category| row.wear_as(category))
         .and_then(Wear::grasp)
         .map(|(stance, grip)| (stance, *grip))
     else {
@@ -303,7 +305,7 @@ fn stage_side(editor: &mut Editor, ui: &mut Ui, key: &str, stance_path: &str, gr
                 .into_keys()
                 .filter_map(|at| {
                     let hand = model.hands().get(at.index())?;
-                    Some(stage::prop_in_hand(&content, model, at, hand, item, &grip))
+                    stage::prop_in_hand(&content, model, at, hand, item, &grip)
                 })
                 .collect()
         })
@@ -347,7 +349,7 @@ pub fn inspect(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let Some(item) = content.by_path::<ItemDef>(key) else {
         return;
     };
-    let Some((stance, _)) = item.get(&content).wear().and_then(Wear::grasp) else {
+    let Some((stance, _)) = item.get(&content).wear(&content).and_then(Wear::grasp) else {
         return;
     };
     let def = stance.get(&content);
@@ -411,23 +413,18 @@ fn set_wield_as(
         editor.warn(format!("{stance} is not a stance"));
         return false;
     };
+    let hung = editor.read::<ItemDef>(key).and_then(Result::ok);
+    let category = hung
+        .as_ref()
+        .and_then(|item| super::category_of(editor, item));
+    let held = hung
+        .as_ref()
+        .zip(category.as_deref())
+        .and_then(|(item, category)| item.wear_as(category)?.grasp())
+        .map(|(held, _)| held);
     editor.change(edit, key, |item: &mut ItemDef| {
-        let ItemKind::Equipment { wear, .. } = &mut item.kind else {
-            return Ok(());
-        };
-        if let Wear::Held {
-            stance: held,
-            grip: kept,
-            ..
-        }
-        | Wear::Tool {
-            stance: held,
-            grip: kept,
-            ..
-        } = wear
-        {
-            *held = stance;
-            *kept = grip;
+        if held.is_some() {
+            item.hang((held != Some(stance)).then_some(stance), grip);
         }
         Ok(())
     })

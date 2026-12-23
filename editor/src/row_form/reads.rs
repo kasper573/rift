@@ -5,7 +5,7 @@ use engine::core::content::Content;
 use engine::core::script::{OwnerRow, Scripts};
 use engine::systems::combat::effects::{Damages, dealt_lines};
 use engine::systems::messages;
-use engine::systems::skill::{SkillId, SkillKind, casting};
+use engine::systems::skill::{SkillId, casting};
 use engine::systems::status::{StatusEffectId, effects, traits};
 use ui::egui::Ui;
 use ui::{form, sheet, theme};
@@ -18,7 +18,8 @@ pub(super) fn status(ui: &mut Ui, content: &Content, effect: StatusEffectId) {
     let def = effect.get(content);
     sheet::section(ui, "Players will read");
     let kinds: Vec<&str> = def
-        .types
+        .kind
+        .0
         .iter()
         .map(|kind| kind.get(content).name.as_str())
         .collect();
@@ -89,7 +90,7 @@ pub(super) fn skill(ui: &mut Ui, content: &Content, skill: SkillId) {
             "its aim draws a landing marker: its script takes its user to the aimed point",
         );
     }
-    if def.types.is_empty() && def.kind != SkillKind::Passive {
+    if def.types.is_empty() && !skill.is_passive(content) {
         form::hint(
             ui,
             "it has no skill type: no ban, ward or might that names a type reaches it",

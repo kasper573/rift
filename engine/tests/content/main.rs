@@ -20,6 +20,7 @@ mod reader;
 mod references;
 mod retarget;
 mod round_trip;
+mod rules;
 mod skeleton;
 mod stages;
 mod store;

@@ -19,17 +19,15 @@ use engine::core::script::ScriptDef;
 use engine::core::script::VarValue;
 use engine::core::units::{MeterPos, Meters};
 use engine::core::vfx::{CoatLayer, ParamFill, ParamValue, VfxDef, VfxLayer};
+use engine::systems::actor::stance::{HandRole, StanceDef};
 use engine::systems::actor::{ModelDef, ModelPartDef};
-use engine::systems::class::{AccessRequirement, ClassDef, NodeKey};
-use engine::systems::item::rarity::{ItemRarityDef, RarityRank};
-use engine::systems::item::{ItemDef, ItemKind, ItemModule, Wear};
-use engine::systems::memory::{MemoryDef, Resets};
+use engine::systems::class::ClassDef;
+use engine::systems::item::ItemDef;
 use engine::systems::notification::{NotificationDef, NotificationDefKind};
 use engine::systems::npc::NpcDef;
-use engine::systems::player::snapshot::CharacterStart;
 use engine::systems::player::test_character::TestCharacterDef;
 use serde_json::{Value, json};
-use testkit::{BODY, GEAR, Game, Map, path};
+use testkit::{BODY, Game, Map, path};
 
 use crate::support::{self, Drawn, Frames, click, key};
 
@@ -46,8 +44,6 @@ fn a_test_character_shows_where_it_starts_in_an_area_of_any_size() {
                 json!({
                     "name": "Tester",
                     "class": path("class", "hero"),
-                    "appearance": { "model": path("model", "hero") },
-                    "start": "initial_spawn",
                 }),
             )
             .engine_rows()
@@ -123,8 +119,6 @@ fn a_test_character_set_up_for_a_quest_moment_starts_beside_whom_it_is_with() {
                 json!({
                     "name": "Tester",
                     "class": path("class", "hero"),
-                    "appearance": { "model": path("model", "hero") },
-                    "start": "initial_spawn",
                 }),
             )
             .engine_rows()
@@ -155,7 +149,7 @@ fn a_test_character_set_up_for_a_quest_moment_starts_beside_whom_it_is_with() {
             .read::<TestCharacterDef>(&tester)
             .expect("a project")
             .expect("the test character reads");
-        let CharacterStart::At(start) = character.start else {
+        let Some(start) = character.start else {
             panic!("{moment}: the character starts at a place");
         };
         let apart = start.at.distance(with);
@@ -178,27 +172,34 @@ fn an_edit_to_a_field_the_rows_hold_apart_sets_it_in_every_row_unless_it_holds_m
             "bear",
             json!({ "based_on": path("npc", "wolf"), "name": "Bear" }),
         )
-        .equipment(
-            "cap",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "worn", "slot": "head" } }),
+        .item("ore", json!({ "category": "material" }))
+        .item("coin", json!({ "category": "material", "money": true }))
+        .row(
+            "shop",
+            "stall",
+            json!({ "name": "Stall", "sells": [{ "item": path("item", "ore"), "price": [{ "item": path("item", "coin"), "count": 1 }] }] }),
         )
-        .item("ore", json!({ "kind": { "type": "resource" } }))
-        .memory("taunted", "never")
-        .memory("bribed", "never");
+        .row(
+            "shop",
+            "tent",
+            json!({ "name": "Tent", "sells": [{ "item": path("item", "ore"), "price": [{ "item": path("item", "coin"), "count": 2 }] }] }),
+        )
+        .stance("poised", 1, "main")
+        .stance("braced", 1, "main");
     let mut editor = support::open(game, &scratch);
-    let memories = [path("memory", "taunted"), path("memory", "bribed")];
-    let drawn = rows_form(&mut editor, "memory", &memories, Vec::new());
-    assert!(drawn.rect("label").is_some(), "{drawn:?}");
+    let stances = [path("stance", "poised"), path("stance", "braced")];
+    let drawn = rows_form(&mut editor, "stance", &stances, Vec::new());
+    assert!(drawn.rect("hands").is_some(), "{drawn:?}");
     assert!(
         !drawn.any(|text| text.contains("modules don't read") || text.contains("Add module")),
         "the form of a type without modules says nothing of modules: {drawn:?}"
     );
 
     let npcs = [path("npc", "wolf"), path("npc", "bear")];
-    let items = [path("item", "cap"), path("item", "ore")];
-    let items_before: Vec<_> = items
+    let shops = [path("shop", "stall"), path("shop", "tent")];
+    let shops_before: Vec<_> = shops
         .iter()
-        .map(|key| editor.fields_json(key).expect("the item"))
+        .map(|key| editor.fields_json(key).expect("the shop"))
         .collect();
 
     let drawn = rows_form(&mut editor, "npc", &npcs, Vec::new());
@@ -216,13 +217,13 @@ fn an_edit_to_a_field_the_rows_hold_apart_sets_it_in_every_row_unless_it_holds_m
         .expect("the name field says the rows hold it apart");
     type_below(&mut editor, "npc", &npcs, apart, "1234");
 
-    let kind = rows_form(&mut editor, "item", &items, Vec::new())
+    let sells = rows_form(&mut editor, "shop", &shops, Vec::new())
         .0
         .into_iter()
         .find(|(text, _)| text.contains("edit the rows one by one"))
         .map(|(_, rect)| rect)
-        .expect("the kind field says to edit each row");
-    type_below(&mut editor, "item", &items, kind, "x");
+        .expect("the wares say to edit each row");
+    type_below(&mut editor, "shop", &shops, sells, "x");
 
     for key in &npcs {
         let npc = editor
@@ -236,11 +237,11 @@ fn an_edit_to_a_field_the_rows_hold_apart_sets_it_in_every_row_unless_it_holds_m
         Some(json!({ "based_on": path("npc", "wolf"), "name": "1234" })),
         "a file based on another is written what was set in it and nothing more"
     );
-    let items_after: Vec<_> = items
+    let shops_after: Vec<_> = shops
         .iter()
-        .map(|key| editor.fields_json(key).expect("the item"))
+        .map(|key| editor.fields_json(key).expect("the shop"))
         .collect();
-    assert_eq!(items_after, items_before);
+    assert_eq!(shops_after, shops_before);
 }
 
 #[test]
@@ -301,7 +302,7 @@ fn a_spreadsheet_names_each_row_by_its_file_and_a_cell_is_edited_from_the_keyboa
     let reader = editor.reader().expect("a project");
     assert_eq!(character.name, "Tess");
     assert_eq!(
-        reader.path_of(character.class),
+        character.class.and_then(|class| reader.path_of(class)),
         Some(path("class", "rogue").as_str())
     );
     assert_eq!(character.xp, 12);
@@ -312,8 +313,6 @@ fn juno() -> Value {
     json!({
         "name": "Juno",
         "class": path("class", "hero"),
-        "appearance": { "model": path("model", "hero") },
-        "start": "initial_spawn",
     })
 }
 
@@ -325,8 +324,9 @@ fn with_rogue(game: testkit::Game) -> testkit::Game {
         json!({
             "name": "Rogue",
             "icon": "icons/hero.png",
-            "preset": path("model_preset", "hero"),
-            "levels": [{ "xp": 0, "skill_points": 1 }],
+            "look": { "preset": path("model_preset", "hero") },
+            "xp": [0],
+            "skill_points": [1],
         }),
     )
 }
@@ -386,7 +386,7 @@ fn a_sounds_volume_slides_only_as_far_as_the_editor_lets_it_in_one_undo_step() {
 
 #[test]
 fn pasting_into_the_spreadsheet_writes_each_cell_its_column_reads_and_skips_the_rest() {
-    let text = "daily\nsometimes".to_owned();
+    let text = "off\nsometimes".to_owned();
     let shortcut = egui::Event::Key {
         key: egui::Key::V,
         physical_key: None,
@@ -396,21 +396,21 @@ fn pasting_into_the_spreadsheet_writes_each_cell_its_column_reads_and_skips_the_
     };
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
-        .memory("bribed", "never")
-        .memory("taunted", "never")
-        .memory("fled", "never")
-        .memory("warned", "never");
+        .stance("bribed", 1, "main")
+        .stance("taunted", 1, "main")
+        .stance("fled", 1, "main")
+        .stance("warned", 1, "main");
     let mut editor = support::open(game, &scratch);
     let mut frames = Frames::new(egui::vec2(1200.0, 900.0));
     frames.run(Vec::new(), |ui| {
-        spreadsheet::show(&mut editor, ui, "memory")
+        spreadsheet::show(&mut editor, ui, "stance")
     });
-    let resets = |editor: &mut Editor, memory: &str| {
+    let hand = |editor: &mut Editor, stance: &str| {
         editor
-            .read::<MemoryDef>(memory)
+            .read::<StanceDef>(stance)
             .expect("a project")
-            .expect("the memory reads")
-            .resets
+            .expect("the stance reads")
+            .hand
     };
     for (paste, pasted, below) in [
         (vec![egui::Event::Paste(text.clone())], "bribed", "fled"),
@@ -420,14 +420,14 @@ fn pasting_into_the_spreadsheet_writes_each_cell_its_column_reads_and_skips_the_
             "warned",
         ),
     ] {
-        let (pasted, below) = (path("memory", pasted), path("memory", below));
-        editor.views.spreadsheet.view_or_default("memory").selected =
-            Some((pasted.clone(), "resets".to_owned()));
+        let (pasted, below) = (path("stance", pasted), path("stance", below));
+        editor.views.spreadsheet.view_or_default("stance").selected =
+            Some((pasted.clone(), "hand".to_owned()));
 
-        frames.run(paste, |ui| spreadsheet::show(&mut editor, ui, "memory"));
+        frames.run(paste, |ui| spreadsheet::show(&mut editor, ui, "stance"));
 
-        assert_eq!(resets(&mut editor, &pasted), Resets::Daily);
-        assert_eq!(resets(&mut editor, &below), Resets::Never);
+        assert_eq!(hand(&mut editor, &pasted), HandRole::Off);
+        assert_eq!(hand(&mut editor, &below), HandRole::Main);
     }
 }
 
@@ -461,7 +461,7 @@ fn a_cells_picker_makes_a_new_file_beside_the_row_and_names_it_in_the_cell() {
         .expect("the test character reads");
     let reader = editor.reader().expect("a project");
     assert_eq!(
-        reader.path_of(character.class),
+        character.class.and_then(|class| reader.path_of(class)),
         Some(path("class", "class").as_str())
     );
 }
@@ -494,7 +494,7 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
         ),
     ] {
         let scratch = tempfile::tempdir().expect("scratch");
-        let mut game = support::game().item("potion", json!({ "kind": { "type": "resource" } }));
+        let mut game = support::game().item("potion", json!({ "category": "material" }));
         for name in &skill_scripts {
             game = game.script(name, "skill", skill_script());
         }
@@ -524,12 +524,9 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
             .expect("the item reads");
         let reader = editor.reader().expect("a project");
         let scripts: Vec<&str> = item
-            .modules
+            .scripts
             .iter()
-            .filter_map(|module| match module {
-                ItemModule::Script(module) => reader.path_of(module.script),
-                _ => None,
-            })
+            .filter_map(|module| reader.path_of(module.script))
             .collect();
         assert_eq!(
             scripts,
@@ -541,10 +538,7 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
             .expect("a project")
             .expect("the script reads");
         assert_eq!(made.runs_on, ITEM_RUNNER);
-        let module = item.modules.iter().find_map(|module| match module {
-            ItemModule::Script(module) => Some(module),
-            _ => None,
-        });
+        let module = item.scripts.first();
         let asked: Vec<&String> = made
             .variables
             .iter()
@@ -562,7 +556,6 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
         .file("icons/cap.png", testkit::png(32, 32))
         .file("art/cap_card.png", testkit::png(256, 180))
         .prop("drop", json!({ "type": "none" }))
-        .rarity("plain", 1, json!({}))
         .npc("orc", 10.0, json!([]));
     let mut editor = support::open(game, &scratch);
     for (table, kind) in [
@@ -600,23 +593,21 @@ fn a_script_module_added_to_a_row_runs_a_script_of_its_kind_made_for_it_when_non
 #[test]
 fn a_whole_number_field_refuses_what_its_type_cannot_hold() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let mut editor = support::open(support::game().rarity("fine", 100, json!({})), &scratch);
-    let fine = path("item_rarity", "fine");
-    let mut form = RowFrames::new("item_rarity", &fine);
+    let game = support::game().row("test_character", "juno", juno());
+    let game = game.edit("test_character", "juno", |juno| juno["xp"] = json!(100));
+    let mut editor = support::open(game, &scratch);
+    let juno = path("test_character", "juno");
+    let mut form = RowFrames::new("test_character", &juno);
     form.run(&mut editor, Vec::new());
-    let rank = form.run(&mut editor, Vec::new()).at("100");
+    let xp = form.run(&mut editor, Vec::new()).at("100");
 
-    let drawn = form.type_into(&mut editor, rank, "5.5");
+    let drawn = form.type_into(&mut editor, xp, "5.5");
 
     let held = editor
-        .read::<ItemRarityDef>(&fine)
+        .read::<TestCharacterDef>(&juno)
         .expect("a project")
-        .expect("the rarity reads");
-    assert_eq!(
-        held.rank,
-        RarityRank(100),
-        "a whole number field never rounds a fraction"
-    );
+        .expect("the test character reads");
+    assert_eq!(held.xp, 100, "a whole number field never rounds a fraction");
     assert!(
         drawn.any(|text| text.contains("a whole number")),
         "it refuses it: {drawn:?}"
@@ -676,115 +667,6 @@ fn a_layers_shader_parameter_lands_in_its_file_as_it_was_typed() {
 }
 
 #[test]
-fn an_item_made_usable_answers_used_with_a_script_made_for_it_and_a_module_typed_into_the_filter_is_added_by_return()
- {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .item("potion", json!({ "kind": { "type": "resource" } }))
-        .item("charm", json!({ "kind": { "type": "resource" } }));
-    let mut editor = support::open(game, &scratch);
-    let charm = path("item", "charm");
-    let mut form = RowFrames::new("item", &charm);
-    form.run(&mut editor, Vec::new());
-    let add = form.run(&mut editor, Vec::new()).at("Add");
-    for events in click(add) {
-        form.run(&mut editor, events);
-    }
-    form.run(&mut editor, vec![egui::Event::Text("bound".to_owned())]);
-    form.run(&mut editor, key(egui::Key::Enter, egui::Modifiers::NONE));
-    form.run(&mut editor, Vec::new());
-    let item = editor
-        .read::<ItemDef>(&charm)
-        .expect("a project")
-        .expect("the item reads");
-    assert!(
-        matches!(item.modules.as_slice(), [ItemModule::Bound]),
-        "{} modules",
-        item.modules.len()
-    );
-
-    let potion = path("item", "potion");
-    let mut form = RowFrames::new("item", &potion);
-    form.run(&mut editor, Vec::new());
-    let kind = form.run(&mut editor, Vec::new()).at("Resource");
-    for events in click(kind) {
-        form.run(&mut editor, events);
-    }
-    let usable = form.run(&mut editor, Vec::new()).choice("Usable");
-
-    for events in click(usable) {
-        form.run(&mut editor, events);
-    }
-    form.run(&mut editor, Vec::new());
-    support::files(&mut editor);
-
-    let item = editor
-        .read::<ItemDef>(&potion)
-        .expect("a project")
-        .expect("the item reads");
-    assert!(matches!(item.kind, ItemKind::Usable { .. }));
-    let reader = editor.reader().expect("a project");
-    let scripts: Vec<&str> = item
-        .modules
-        .iter()
-        .filter_map(|module| match module {
-            ItemModule::Script(module) => reader.path_of(module.script),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(scripts, [path("script", "potion_used").as_str()]);
-    editor.undo();
-    let item = editor
-        .read::<ItemDef>(&potion)
-        .expect("a project")
-        .expect("the item reads");
-    assert!(
-        matches!(item.kind, ItemKind::Resource),
-        "one undo takes both back"
-    );
-}
-
-#[test]
-fn an_item_held_in_hand_is_made_worn_in_a_slot_by_its_wear_and_forgets_its_stance() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game()
-        .stance("sword", 1, "main")
-        .slots(testkit::BODY, &["chest"])
-        .equipment(
-            "cuirass",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": path("stance", "sword") } }),
-        );
-    let mut editor = support::open(game, &scratch);
-    let cuirass = path("item", "cuirass");
-    let mut form = RowFrames::new("item", &cuirass);
-    form.run(&mut editor, Vec::new());
-    let wear = form.run(&mut editor, Vec::new()).at("Held");
-    for events in click(wear) {
-        form.run(&mut editor, events);
-    }
-    let worn = form.run(&mut editor, Vec::new()).at("Worn");
-
-    for events in click(worn) {
-        form.run(&mut editor, events);
-    }
-    form.run(&mut editor, Vec::new());
-    support::files(&mut editor);
-
-    let item = editor
-        .read::<ItemDef>(&cuirass)
-        .expect("a project")
-        .expect("the item reads");
-    assert!(
-        matches!(item.wear(), Some(Wear::Worn { looks, .. }) if looks.is_empty()),
-        "{:?}",
-        item.wear()
-    );
-    let drawn = form.run(&mut editor, Vec::new());
-    assert!(drawn.any(|text| text == "Slot"), "the slot is asked for");
-    assert!(!drawn.any(|text| text == "Stance"), "the stance is gone");
-}
-
-#[test]
 fn a_script_module_pointed_at_a_script_asking_for_values_starts_them_filled_in() {
     let walled_corner = Map::of(&[
         "##......", "#.......", "........", "........", "........", "........", "........",
@@ -813,8 +695,8 @@ fn a_script_module_pointed_at_a_script_asking_for_values_starts_them_filled_in()
         .item(
             "potion",
             json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "script", "script": path("script", "potion_used") }],
+                "category": "material",
+                "scripts": [{ "script": path("script", "potion_used") }],
             }),
         );
     let mut editor = support::open(game, &scratch);
@@ -843,14 +725,13 @@ fn a_script_module_pointed_at_a_script_asking_for_values_starts_them_filled_in()
         .expect("the item reads");
     let reader = editor.reader().expect("a project");
     let modules: Vec<(&str, Vec<&String>)> = item
-        .modules
+        .scripts
         .iter()
-        .filter_map(|module| match module {
-            ItemModule::Script(module) => Some((
+        .filter_map(|module| {
+            Some((
                 reader.path_of(module.script)?,
                 module.values.keys().collect(),
-            )),
-            _ => None,
+            ))
         })
         .collect();
     assert_eq!(
@@ -880,12 +761,13 @@ fn a_place_moved_to_another_area_lands_on_walkable_ground_there() {
         .item(
             "stone",
             json!({
-                "kind": { "type": "usable" },
-                "modules": [{
-                    "type": "script",
-                    "script": path("script", "warp"),
-                    "values": { "to": { "area": support::area(), "x": 4.0, "y": 4.0 } },
-                }],
+                "category": "material",
+                "scripts": [
+                    {
+                        "script": path("script", "warp"),
+                        "values": { "to": { "area": support::area(), "x": 4.0, "y": 4.0 } },
+                    },
+                ],
             }),
         );
     let mut editor = support::open(game, &scratch);
@@ -922,13 +804,13 @@ fn a_place_moved_to_another_area_lands_on_walkable_ground_there() {
         .expect("a project")
         .expect("the item reads");
     let reader = editor.reader().expect("a project");
-    let place = item.modules.iter().find_map(|module| match module {
-        ItemModule::Script(module) => match module.values.get("to") {
+    let place = item
+        .scripts
+        .iter()
+        .find_map(|module| match module.values.get("to") {
             Some(VarValue::Place(place)) => Some(place),
             _ => None,
-        },
-        _ => None,
-    });
+        });
     assert!(
         place
             .map(|place| place
@@ -1060,7 +942,7 @@ struct RowFrames {
 impl RowFrames {
     fn new(table: &str, key: &str) -> RowFrames {
         RowFrames {
-            frames: Frames::new(egui::vec2(900.0, 1200.0)),
+            frames: Frames::new(egui::vec2(900.0, 2000.0)),
             table: table.to_owned(),
             key: key.to_owned(),
         }
@@ -1123,15 +1005,7 @@ fn type_below(editor: &mut Editor, table: &str, keys: &[String], label: egui::Re
 #[test]
 fn a_skill_requirement_added_to_a_tree_node_starts_at_a_node_it_may_require() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let passive = |name: &str| {
-        json!({
-            "name": name,
-            "icon": "icons/cap.png",
-            "kind": "passive",
-            "target": { "type": "caster" },
-            "levels": [{ "cost": 1, "stats": {} }],
-        })
-    };
+    let passive = |name: &str| json!({ "name": name, "icon": "icons/cap.png", "points": [1] });
     let game = support::game()
         .file("icons/cap.png", testkit::png(16, 16))
         .row("skill", "guard", passive("Guard"))
@@ -1142,12 +1016,13 @@ fn a_skill_requirement_added_to_a_tree_node_starts_at_a_node_it_may_require() {
             json!({
                 "name": "Hero",
                 "icon": "icons/hero.png",
-                "preset": path("model_preset", "hero"),
-                "levels": [{ "xp": 0, "skill_points": 1 }],
-                "tree": {
-                    "guard": { "skill": path("skill", "guard"), "at": { "x": 0.0, "y": 0.0 } },
-                    "brace": { "skill": path("skill", "brace"), "at": { "x": 0.0, "y": 100.0 } },
-                },
+                "look": { "preset": path("model_preset", "hero") },
+                "xp": [0],
+                "skill_points": [1],
+                "tree": [
+                    { "key": "guard", "skill": path("skill", "guard"), "at": [0.0, -0.428571] },
+                    { "key": "brace", "skill": path("skill", "brace"), "at": [0.0, 0.285714] },
+                ],
             }),
         );
     let mut editor = support::open(game, &scratch);
@@ -1181,47 +1056,50 @@ fn a_skill_requirement_added_to_a_tree_node_starts_at_a_node_it_may_require() {
         .read::<ClassDef>(&class)
         .expect("a project")
         .expect("the class reads");
-    let brace = &hero.tree.0[&NodeKey("brace".to_owned())];
-    assert!(
-        matches!(brace.requires.as_slice(), [AccessRequirement::Skill { node, .. }] if node.as_str() == "guard"),
-        "brace requires guard"
-    );
+    let reader = editor.reader().expect("a project");
+    let brace = hero.tree.node("brace").expect("the node");
+    let first: Vec<Option<&str>> = brace
+        .after
+        .iter()
+        .map(|first| reader.path_of(first.skill))
+        .collect();
+    assert_eq!(first, [Some(path("skill", "guard").as_str())]);
 }
 
 #[test]
 fn a_sheet_shows_each_row_as_its_file_holds_it_after_any_edit() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = support::game()
-        .memory("bribed", "never")
-        .memory("fled", "never");
+        .stance("bribed", 1, "main")
+        .stance("fled", 1, "main");
     let mut editor = support::open(game, &scratch);
     let shown = |editor: &mut Editor| -> Vec<(String, Option<String>)> {
-        let (rows, columns, _, _) = spreadsheet::shown_rows(editor, "memory");
-        let resets = columns
+        let (rows, columns, _, _) = spreadsheet::shown_rows(editor, "stance");
+        let hand = columns
             .iter()
-            .find(|column| column.title == "resets")
-            .expect("a resets column");
+            .find(|column| column.title == "hand")
+            .expect("a hand column");
         rows.iter()
-            .map(|row| (row.key.clone(), resets.text(row)))
+            .map(|row| (row.key.clone(), hand.text(row)))
             .collect()
     };
-    let written = |editor: &mut Editor, from: &str, to: &str, resets: Resets| {
+    let written = |editor: &mut Editor, from: &str, to: &str, hand: HandRole| {
         let mut fields = (*editor
-            .read::<MemoryDef>(&path("memory", from))
+            .read::<StanceDef>(&path("stance", from))
             .expect("a project")
-            .expect("the memory reads"))
+            .expect("the stance reads"))
         .clone();
-        fields.resets = resets;
-        let mut edit = ContentEdit::new("Write a memory");
+        fields.hand = hand;
+        let mut edit = ContentEdit::new("Write a stance");
         edit.write(
-            fields_file(&path("memory", to)),
+            fields_file(&path("stance", to)),
             Arc::from(serde_json::to_vec_pretty(&fields).expect("json")),
         );
         assert!(editor.apply(edit));
     };
     let before = shown(&mut editor);
-    let bribed = path("memory", "bribed");
-    let fled = path("memory", "fled");
+    let bribed = path("stance", "bribed");
+    let fled = path("stance", "fled");
     let row = |rows: &[(String, Option<String>)], key: &str| {
         rows.iter()
             .find(|(row, _)| row == key)
@@ -1229,7 +1107,7 @@ fn a_sheet_shows_each_row_as_its_file_holds_it_after_any_edit() {
             .expect("a row")
     };
 
-    written(&mut editor, "fled", "fled", Resets::Daily);
+    written(&mut editor, "fled", "fled", HandRole::Off);
     let after = shown(&mut editor);
     assert_ne!(row(&after, &fled), row(&before, &fled), "the edited row");
     assert_eq!(
@@ -1238,12 +1116,12 @@ fn a_sheet_shows_each_row_as_its_file_holds_it_after_any_edit() {
         "a row left alone"
     );
 
-    written(&mut editor, "bribed", "warned", Resets::Never);
+    written(&mut editor, "bribed", "warned", HandRole::Main);
     let added = shown(&mut editor);
     assert!(
         added
             .iter()
-            .any(|(key, _)| *key == path("memory", "warned"))
+            .any(|(key, _)| *key == path("stance", "warned"))
     );
     assert_eq!(
         row(&added, &fled),

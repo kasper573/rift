@@ -19,6 +19,7 @@ use ui::egui::{Align, Layout, Ui};
 use ui::glyph::Mark;
 use ui::menu;
 
+use super::modules::DoingList;
 use crate::forms::{self, FormAction, FormChange, FormCx};
 use crate::project::Project;
 use crate::views::script::nodes::{NodeText, var_value_text};
@@ -103,8 +104,12 @@ pub(super) fn script_module_body(
 }
 
 fn script_extras(ui: &mut Ui, cx: &mut FormCx, table: &str, module: &ScriptModule, path: &str) {
-    let Some(pointer) = path.find("/modules/").map(|at| path[at..].to_owned()) else {
-        return;
+    let within = |list: DoingList| path.find(&format!("{}/", list.pointer()));
+    let pointer = match (within(DoingList::Modules), within(DoingList::Scripts)) {
+        (Some(at), _) => path[at..].to_owned(),
+        // What stands before the list is the object of a scene whose scripts these are.
+        (None, Some(_)) => path.to_owned(),
+        (None, None) => return,
     };
     let key = cx.speaker.clone();
     if let (Some(content), Some(row_key)) =

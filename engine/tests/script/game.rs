@@ -24,7 +24,7 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::{actor, skill};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use testkit::{GEAR, Game, Map, Sim, path};
+use testkit::{Game, Map, Sim, path};
 
 use crate::{compile, flow};
 
@@ -120,11 +120,7 @@ pub fn health(sim: &Sim, who: Entity) -> f32 {
 pub fn game() -> Game {
     let fighter = |script: &str| json!([{ "type": "script", "script": path("script", script), "values": { "aggro": 4.0 } }]);
     let game = Game::new()
-        .area(
-            "field",
-            &Map::open(32, 32),
-            json!([]),
-        )
+        .area("field", &Map::open(32, 32), json!([]))
         .area("forest", &Map::open(8, 20), json!([]))
         .area("vault", &Map::open(8, 8), json!([]))
         .edit("area", "vault", |vault| {
@@ -148,7 +144,11 @@ pub fn game() -> Game {
         .npc("hunter", 30.0, fighter("hunts"))
         .npc("guard", 30.0, fighter("defends"))
         .npc("chief", 30.0, fighter("protects"))
-        .npc("bat", 30.0, json!([{ "type": "script", "script": "flees.script.json" }]))
+        .npc(
+            "bat",
+            30.0,
+            json!([{ "type": "script", "script": "flees.script.json" }]),
+        )
         .npc("brawler", 30.0, fighter("brawls"))
         .edit("npc", "fighter", striking)
         .edit("npc", "hunter", striking)
@@ -173,15 +173,15 @@ pub fn game() -> Game {
                 },
             }),
         )
-        .item("gold", json!({ "name": "Gold", "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 1000 }] }))
+        .item(
+            "gold",
+            json!({ "name": "Gold", "category": "material", "stack": 1000 }),
+        )
         .stance("shield", 1, "off")
-        .equipment("pass", json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": "shield.stance.json" } }))
+        .equipment("pass", json!({ "stance": "shield.stance.json" }))
         .item(
             "map",
-            json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "script", "script": "map_read.script.json" }],
-            }),
+            json!({ "category": "material", "scripts": [{ "script": "map_read.script.json" }] }),
         )
         .script(
             "map_read",
@@ -194,20 +194,18 @@ pub fn game() -> Game {
         .memory("bribed", "never")
         .memory("sided", "never")
         .memory("looted", "never")
-        .row(
-            "status_effect",
+        .status(
             "guarded",
             json!({
                 "name": "Guarded",
                 "icon": "icons/status.png",
-                "category": "buff",
                 "description": "Guarded.",
-                "vfx": {},
-                "modules": [],
+                "kind": "buff",
             }),
         )
         .asset("icons/status.png", testkit::png(1, 1))
-        .quest("x_marks",
+        .quest(
+            "x_marks",
             json!({
                 "title": "X Marks the Spot",
                 "category": "Mysteries",
@@ -218,7 +216,8 @@ pub fn game() -> Game {
                 ],
             }),
         )
-        .quest("plea",
+        .quest(
+            "plea",
             json!({
                 "title": "The Plea",
                 "category": "Errands",
@@ -237,15 +236,15 @@ pub fn game() -> Game {
             "shop",
             "box",
             json!({
-                "title": "Honesty box",
                 "mark": "merchant.attention.json",
                 "buys_back": 12,
-                "modules": [{
-                    "type": "sells",
-                    "item": "pass.item.json",
-                    "price": [{ "item": "gold.item.json", "count": 3 }],
-                    "stock": { "type": "unlimited" },
-                }],
+                "name": "Honesty box",
+                "sells": [
+                    {
+                        "item": "pass.item.json",
+                        "price": [{ "item": "gold.item.json", "count": 3 }],
+                    },
+                ],
             }),
         )
         .mark("merchant")

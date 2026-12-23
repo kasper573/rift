@@ -15,9 +15,10 @@ use serde::de::{self, Deserializer};
 use serde::{Deserialize, Serialize, Serializer};
 
 use super::SchemaMark;
-use super::files::{bundle_of, name_of, table_of};
+use super::files::{FileShape, RULES_FILE, bundle_of, fields_file, name_of, table_of};
 use super::identity::{FileNames, Header};
 use super::report::ContentProblem;
+use super::rows::{ListedNames, row_pointer};
 use super::saved::MissingFile;
 use super::table::{Content, ContentFile};
 
@@ -54,9 +55,28 @@ impl<Row: ContentFile> ContentId<Row> {
         content.table::<Row>().identity(self)
     }
 
+    /// The file that holds the fields of the file the id stands for, and where in it they are.
+    pub fn kept_at(self, content: &Content) -> (String, String) {
+        match Row::SHAPE {
+            FileShape::Row => (RULES_FILE.to_owned(), row_pointer(Row::TABLE, self.index())),
+            FileShape::Json | FileShape::Bundle => (fields_file(self.path(content)), String::new()),
+        }
+    }
+
     /// The name the file goes by: its file name before the first dot.
     pub fn name(self, content: &Content) -> &str {
         name_of(self.path(content))
+    }
+}
+
+impl<Row: ContentFile> ContentId<Row> {
+    /// The name its file was made by, before the first dot, in the scope the call is made in: what
+    /// something held under the file goes by where nothing names it otherwise.
+    pub fn made_as(self) -> Option<String> {
+        in_scope(|scope| {
+            let path = scope.path_of(self)?;
+            Some(name_of(scope.identity_at(path).unwrap_or(path)).to_owned())
+        })?
     }
 }
 
@@ -266,6 +286,7 @@ impl std::fmt::Debug for Among {
 #[derive(Clone)]
 pub(super) struct ScopeTable {
     pub name: &'static str,
+    pub shape: FileShape,
     pub files: Arc<FileNames>,
 }
 
@@ -354,6 +375,17 @@ impl ContentScope {
         Arc::make_mut(&mut self.tables).insert(row_type, table);
     }
 
+    /// This scope with the rows of every list of the rules named as `named` tells.
+    pub(super) fn listing_rows(&self, named: &ListedNames) -> ContentScope {
+        let mut scope = self.clone();
+        for table in Arc::make_mut(&mut scope.tables).values_mut() {
+            if table.shape == FileShape::Row {
+                table.files = named.of(table.name);
+            }
+        }
+        scope
+    }
+
     /// The names of the files of the type `row_type`.
     pub(super) fn files_of_type(&self, row_type: TypeId) -> Option<&Arc<FileNames>> {
         self.tables.get(&row_type).map(|table| &table.files)
@@ -370,12 +402,6 @@ impl ContentScope {
     /// What saves name the content file at `path` by.
     pub fn identity_at(&self, path: &str) -> Option<&str> {
         self.files_named(table_of(path)?)?.identity_at(path)
-    }
-
-    /// Where the content file saves name `identity` is.
-    pub fn path_known_as(&self, identity: &str) -> Option<&str> {
-        let files = self.files_named(table_of(identity)?)?;
-        files.path(files.id_known_as(identity)?)
     }
 
     /// What the content file at `path` states beside its type's own fields.

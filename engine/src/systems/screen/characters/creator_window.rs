@@ -352,7 +352,7 @@ fn name_step(
     let messages = messages::of(content);
     let words = &messages.characters;
     heading(ui, pane, words.name_heading());
-    let rules = &content.built::<GameSettings>().characters.name;
+    let rules = &content.built::<GameSettings>().names;
     let field_room = Rect::from_min_size(
         Pos2::new(pane.min.x, pane.min.y + 48.0),
         Vec2::new(pane.width(), 34.0),

@@ -656,7 +656,7 @@ fn someone_flying_past_comes_near_only_an_npc_watching_for_fliers_and_landing_ne
                         "type": "on", "event": "came_near", "within": 3.0, "by": "characters",
                         "fliers": fliers, "next": "seen",
                     },
-                    "seen": { "type": "remember", "memory": path("memory", &seen) },
+                    "seen": { "type": "remember", "memory": path("memories", &seen) },
                 }),
             )
     };
@@ -786,8 +786,8 @@ fn game() -> Game {
         let mut row = json!({
             "name": name,
             "icon": "icons/skill.png",
-            "levels": [{ "cost": 1, "stats": {} }],
-            "modules": [{ "type": "script", "script": path("script", &format!("{name}_used")) }],
+            "points": [1],
+            "scripts": [{ "script": path("script", &format!("{name}_used")) }],
         });
         for (field, value) in fields.as_object().expect("a skill's fields") {
             row[field] = value.clone();
@@ -798,8 +798,7 @@ fn game() -> Game {
         });
         (row, script)
     };
-    let casts =
-        |skill: &str| json!({ "kind": { "type": "usable", "casts": path("skill", skill) } });
+    let casts = |skill: &str| json!({ "category": "material", "casts": path("skill", skill) });
     let seat = |joint: &str, rides: &str, may: Value| json!({ "joint": joint, "rides": rides, "may": may });
     let liquid = LiquidSurface::from_fn(
         GroundSize {
@@ -903,14 +902,13 @@ fn game() -> Game {
             }),
         )
         .row(
-            "tool_type",
+            "work",
             "line",
             json!({
-                "name": "Line",
-                "by_hand": true,
-                "work": "angle",
+                "move": "angle",
                 "cursor": path("cursor", "hook"),
-                "sfx": { "swing": path("sfx", "plop"), "ran_out": path("sfx", "plop") },
+                "lands_sound": path("sfx", "plop"),
+                "ran_out_sound": path("sfx", "plop"),
             }),
         )
         .cursor("hook")
@@ -926,7 +924,7 @@ fn game() -> Game {
                 "look": path("prop", "ripples"),
                 "quantity": 9,
                 "max_occupants": 3,
-                "tool": path("tool_type", "line"),
+                "work": "line",
                 "spends": [{ "item": path("item", "lure") }],
                 "reach": 4.0,
                 "takes": ANGLING,
@@ -942,8 +940,8 @@ fn game() -> Game {
         .item(
             "tonic",
             json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "script", "script": path("script", "tonic_drunk") }],
+                "category": "material",
+                "scripts": [{ "script": path("script", "tonic_drunk") }],
             }),
         )
         .script(
@@ -955,21 +953,21 @@ fn game() -> Game {
             }),
         );
     let game = [
-        calls("call_mare", "mare", json!({ "target": { "type": "caster" } })),
+        calls("call_mare", "mare", json!({ "target": "self" })),
         calls(
             "call_crow",
             "crow",
-            json!({ "target": { "type": "caster" }, "cooldown": 30.0 }),
+            json!({ "target": "self", "cooldown": 30.0 }),
         ),
         calls(
             "call_boat",
             "boat",
-            json!({ "target": { "type": "spot", "range": 6.0 } }),
+            json!({ "target": "spot", "range": 6.0 }),
         ),
         calls(
             "call_raft",
             "boat",
-            json!({ "target": { "type": "spot", "range": 6.0 }, "cost": [{ "item": path("item", "raft") }] }),
+            json!({ "target": "spot", "range": 6.0, "uses_up": [{ "item": path("item", "raft") }] }),
         ),
     ]
     .into_iter()
@@ -977,9 +975,9 @@ fn game() -> Game {
         json!({
             "name": "tide",
             "icon": "icons/skill.png",
-            "target": { "type": "caster" },
-            "levels": [{ "cost": 1, "stats": {} }],
-            "modules": [{ "type": "script", "script": path("script", "tide_used") }],
+            "target": "self",
+            "points": [1],
+            "scripts": [{ "script": path("script", "tide_used") }],
         }),
         json!({
             "used": { "type": "on", "event": "used", "next": "off" },
@@ -990,9 +988,10 @@ fn game() -> Game {
         json!({
             "name": "tow",
             "icon": "icons/skill.png",
-            "target": { "type": "single", "affects": "ally", "range": 20.0 },
-            "levels": [{ "cost": 1, "stats": {} }],
-            "modules": [{ "type": "script", "script": path("script", "tow_used") }],
+            "target": "ally",
+            "range": 20.0,
+            "points": [1],
+            "scripts": [{ "script": path("script", "tow_used") }],
         }),
         json!({
             "used": { "type": "on", "event": "used", "next": "haul" },

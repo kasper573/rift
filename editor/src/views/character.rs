@@ -16,22 +16,19 @@ use engine::core::content::{Content, ContentFile, ContentId, FolderReader, field
 use engine::core::math::Pos;
 use engine::core::script::Scripts;
 use engine::core::script::ValueType;
-use engine::core::units::{MeterPos, Meters, Seconds};
+use engine::core::units::{MeterPos, Meters};
 use engine::field;
 use engine::systems::area::Place;
 use engine::systems::area::{self, AreaDef};
-use engine::systems::class::{ClassDef, NodeKey, SkillTree};
+use engine::systems::class::ClassDef;
 use engine::systems::item::{ItemDef, ItemStack};
 use engine::systems::memory::MemoryDef;
-use engine::systems::player::snapshot::{
-    AtInitialSpawn, BagEntry, CharacterStart, MemoryValue, QuestState, SnapshotMemory,
-    SnapshotQuest, SnapshotSkill, SnapshotSlot,
-};
-use engine::systems::player::test_character::TestCharacterDef;
+use engine::systems::player::snapshot::{MemoryValue, QuestState};
+use engine::systems::player::test_character::{OnBar, QuestMoment, TestCharacterDef};
 use engine::systems::quest::{
     Objective, Parties, QuestDef, QuestId, QuestLog, QuestModule, QuestParty, QuestResult,
 };
-use engine::systems::skill::{HotbarEntry, HotbarSlot, Rank, SkillDef};
+use engine::systems::skill::{Rank, SkillDef, SkillId};
 use engine::systems::stat::StatKind;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, VariantArray};
@@ -54,7 +51,6 @@ use ui::input::{InputField, NumberField};
 const NAV: f32 = 150.0;
 const COLUMN: f32 = 300.0;
 const MAP: Vec2 = Vec2::new(272.0, 96.0);
-const SLOT_WIDTH: f32 = 90.0;
 const MEMORY_WIDTH: f32 = 140.0;
 const HOTBAR_COLUMN: f32 = 440.0;
 
@@ -82,17 +78,12 @@ pub enum CharacterSection {
     #[strum(serialize = "Recipe masteries")]
     RecipeMasteries,
     Statuses,
-    Cooldowns,
     Start,
     #[serde(rename = "areas")]
     #[strum(serialize = "Areas known")]
     AreasKnown,
     Quests,
     Memories,
-    #[serde(rename = "lines")]
-    #[strum(serialize = "Lines heard")]
-    LinesHeard,
-    Shops,
 }
 
 impl CharacterSection {
@@ -106,13 +97,12 @@ impl CharacterSection {
                 &[CharacterSection::Identity, CharacterSection::Start],
             ),
             CharacterSection::Appearance => (&[CharacterSection::Appearance], &[]),
-            CharacterSection::Stats
-            | CharacterSection::AreasKnown
-            | CharacterSection::Statuses
-            | CharacterSection::Cooldowns => (
-                &[CharacterSection::Stats, CharacterSection::Statuses],
-                &[CharacterSection::AreasKnown, CharacterSection::Cooldowns],
-            ),
+            CharacterSection::Stats | CharacterSection::AreasKnown | CharacterSection::Statuses => {
+                (
+                    &[CharacterSection::Stats, CharacterSection::Statuses],
+                    &[CharacterSection::AreasKnown],
+                )
+            }
             CharacterSection::Skills
             | CharacterSection::Hotbar
             | CharacterSection::RecipeMasteries => (
@@ -121,9 +111,6 @@ impl CharacterSection {
             ),
             CharacterSection::Quests | CharacterSection::Memories => {
                 (&[CharacterSection::Quests], &[CharacterSection::Memories])
-            }
-            CharacterSection::LinesHeard | CharacterSection::Shops => {
-                (&[CharacterSection::LinesHeard], &[CharacterSection::Shops])
             }
         }
     }
@@ -142,6 +129,12 @@ impl Sheet<'_> {
 
     fn read<Row: ContentFile>(&self, cx: &FormCx, id: ContentId<Row>) -> Option<Arc<Row>> {
         cx.project.read::<Row>(self.reader.path_of(id)?).ok()
+    }
+
+    /// The class of `character`: the first players are offered, where it names none.
+    fn class(&self, cx: &FormCx, character: &TestCharacterDef) -> Option<Arc<ClassDef>> {
+        let first = || cx.project.settings().ok()?.player.classes.first().copied();
+        self.read(cx, character.class.or_else(first)?)
     }
 
     /// The id the content loaded last gave a file, as the files stand now.
@@ -313,8 +306,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                                         ui,
                                         &mut cx,
                                         "Recipe masteries",
-                                        &mut character.recipe_masteries,
-                                        field!(TestCharacterDef, recipe_masteries),
+                                        &mut character.recipes,
+                                        field!(TestCharacterDef, recipes),
                                     ),
                                     CharacterSection::Statuses => section_of(
                                         ui,
@@ -322,27 +315,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
                                         "Statuses",
                                         &mut character.statuses,
                                         field!(TestCharacterDef, statuses),
-                                    ),
-                                    CharacterSection::Cooldowns => section_of(
-                                        ui,
-                                        &mut cx,
-                                        "Cooldowns",
-                                        &mut character.cooldowns,
-                                        field!(TestCharacterDef, cooldowns),
-                                    ),
-                                    CharacterSection::LinesHeard => section_of(
-                                        ui,
-                                        &mut cx,
-                                        "Lines heard",
-                                        &mut character.lines_heard,
-                                        field!(TestCharacterDef, lines_heard),
-                                    ),
-                                    CharacterSection::Shops => section_of(
-                                        ui,
-                                        &mut cx,
-                                        "Shops",
-                                        &mut character.shops,
-                                        field!(TestCharacterDef, shops),
                                     ),
                                 };
                                 changed |= result;
@@ -376,10 +348,8 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
         CharacterSection::Skills => {
             "ranks must fit the points the class grants at this xp".to_owned()
         }
-        CharacterSection::Hotbar => {
-            "slots count from 0; a slot may hold a known skill or a held item".to_owned()
-        }
-        _ => "every section is what the server keeps for a character".to_owned(),
+        CharacterSection::Hotbar => "in slot order, each a known skill or a held item".to_owned(),
+        _ => "what a section leaves out is as a new character of the class has it".to_owned(),
     });
     if let Some(request) = pick {
         if let Some(area) = request.area.clone() {
@@ -409,29 +379,15 @@ fn identity(
     character: &mut TestCharacterDef,
 ) -> FormChange {
     let mut changed = FormChange::default();
-    let classes = sheet.reader.paths_of::<ClassDef>();
     let level = level_of(cx, sheet, character);
     card(ui, "Identity", |ui| {
         form::kv(ui, "name", |ui| {
             changed |= forms::of_type(ui, cx, &mut character.name, field!(TestCharacterDef, name));
         });
         form::kv(ui, "class", |ui| {
-            let current = sheet.path_of(character.class);
-            let mut picked = current.clone();
-            controls::combo("character-class")
-                .width(ui.available_width() - 8.0)
-                .truncate()
-                .selected_text(face::mono(shown_path(&current)).size(13.0))
-                .show_ui(ui, |ui| {
-                    for class in classes {
-                        ui.selectable_value(&mut picked, class.clone(), shown_path(class));
-                    }
-                });
-            if picked != current
-                && let Some(class) = sheet.reader.id_of(&picked)
-            {
-                character.class = class;
-                changed = FormChange::at(field!(TestCharacterDef, class));
+            let path = field!(TestCharacterDef, class);
+            if picker::maybe_content(ui, cx, &mut character.class, path) {
+                changed = FormChange::at(path);
             }
         });
         form::kv(ui, "xp", |ui| {
@@ -459,16 +415,31 @@ fn appearance(
         controls::check(ui, &mut views.preview.show_equipment, "Show equipment")
             .on_hover_text("Show the preview in what the character wears and holds");
     });
-    let source = &mut character.appearance;
-    if look::source(
-        ui,
-        &mut views.look,
-        project,
-        sheet.reader,
-        sheet.key,
-        source,
-    ) {
-        FormChange::at(field!(TestCharacterDef, appearance))
+    let Some(own) = &mut character.look else {
+        let class = character.class.or_else(|| {
+            let settings = project.settings().ok()?;
+            settings.player.classes.first().copied()
+        });
+        let class = class.and_then(|class| {
+            let path = sheet.reader.path_of(class)?;
+            project.read::<ClassDef>(path).ok()
+        });
+        form::hint(ui, "It looks as its class does.");
+        if let Some(class) = class
+            && controls::button(ui, "Give it its own look").clicked()
+        {
+            character.look = Some(class.look.clone());
+            return FormChange::at(field!(TestCharacterDef, look));
+        }
+        return FormChange::default();
+    };
+    let mut changed = look::source(ui, &mut views.look, project, sheet.reader, sheet.key, own);
+    if controls::button(ui, "Look as the class does").clicked() {
+        character.look = None;
+        changed = true;
+    }
+    if changed {
+        FormChange::at(field!(TestCharacterDef, look))
     } else {
         FormChange::default()
     }
@@ -506,17 +477,10 @@ fn bag(
                 if controls::remove(ui, "Remove").clicked() {
                     remove = Some(index);
                 }
-                if NumberField::new(&mut stack.slot)
-                    .range(0..=999)
-                    .unit("slot")
-                    .show(ui)
-                {
-                    changed = FormChange::at(&path);
-                }
                 let mut picked = false;
                 ui.scope(|ui| {
                     ui.set_width(200.0);
-                    let item = format!("{path}{}", field!(BagEntry, item));
+                    let item = format!("{path}{}", field!(ItemStack, item));
                     picked = picker::content(ui, cx, &mut stack.item, &item);
                 });
                 let cap = sheet
@@ -542,7 +506,7 @@ fn bag(
         if controls::button(ui, "+ item").clicked()
             && let Some(item) = first_item
         {
-            character.carry(ItemStack::new(item, 1));
+            character.bag.push(ItemStack::new(item, 1));
             changed = FormChange::at(field!(TestCharacterDef, bag));
         }
     });
@@ -567,14 +531,27 @@ fn equipment(
         .filter(|item| {
             cx.project
                 .read::<ItemDef>(item)
-                .is_ok_and(|item| item.wear().is_some())
+                .is_ok_and(|item| item.category.equipment().is_some())
         })
         .cloned()
         .collect();
-    let path = field!(TestCharacterDef, equipped);
+    let path = field!(TestCharacterDef, wears);
+    let of_class = character.wears.is_none();
+    let mut wears = character.wears.clone().unwrap_or_else(|| {
+        let class = sheet.class(cx, character);
+        class.map_or_else(Vec::new, |class| class.starting_items.clone())
+    });
     let mut remove = None;
+    let mut edited = false;
     card(ui, "Equipment", |ui| {
-        for (index, worn) in character.equipped.iter_mut().enumerate() {
+        if of_class {
+            ui.label(theme::faint("what its class starts with").size(12.0));
+        } else if controls::button(ui, "Wear what the class starts with").clicked() {
+            character.wears = None;
+            changed = FormChange::at(path);
+            return;
+        }
+        for (index, worn) in wears.iter_mut().enumerate() {
             ui.horizontal(|ui| {
                 if controls::remove(ui, "Take off").clicked() {
                     remove = Some(index);
@@ -593,19 +570,19 @@ fn equipment(
                     && let Some(item) = sheet.reader.id_of::<ItemDef>(&picked)
                 {
                     *worn = item;
-                    changed = FormChange::at(path);
+                    edited = true;
                 }
             });
         }
-        if character.equipped.is_empty() {
+        if wears.is_empty() {
             ui.label(theme::muted("nothing worn").size(13.0));
         }
         if let Some(first) = wearable.first()
             && controls::button(ui, "+ item").clicked()
             && let Some(item) = sheet.reader.id_of::<ItemDef>(first)
         {
-            character.equipped.push(item);
-            changed = FormChange::at(path);
+            wears.push(item);
+            edited = true;
         }
         ui.label(
             theme::faint("put on in order, each where equipping puts it: held items by their stance's hand, worn items in their slot")
@@ -613,7 +590,11 @@ fn equipment(
         );
     });
     if let Some(index) = remove {
-        character.equipped.remove(index);
+        wears.remove(index);
+        edited = true;
+    }
+    if edited {
+        character.wears = Some(wears);
         changed = FormChange::at(path);
     }
     changed
@@ -626,67 +607,68 @@ fn skills(
     character: &mut TestCharacterDef,
 ) -> FormChange {
     let mut changed = FormChange::default();
-    let class = sheet.read(cx, character.class);
-    let tree = class
-        .as_ref()
-        .map_or_else(SkillTree::default, |class| class.tree.clone());
+    let class = sheet.class(cx, character);
+    let taught: Vec<SkillId> = class.as_ref().map_or_else(Vec::new, |class| {
+        class.tree.0.iter().map(|node| node.skill).collect()
+    });
     let granted = class
         .as_ref()
         .map_or(0, |class| class.granted_points(character.xp).0);
+    let path = field!(TestCharacterDef, skills);
+    let open: Vec<SkillId> = taught
+        .iter()
+        .filter(|skill| !character.skills.contains_key(skill))
+        .copied()
+        .collect();
     let mut remove = None;
+    let mut swap = None;
     let mut spent = 0;
     card(ui, "Skills", |ui| {
-        for (index, learned) in character.skills.iter_mut().enumerate() {
-            let path = format!("{}/{index}", field!(TestCharacterDef, skills));
-            let skill = tree
-                .node(learned.node.0.as_str())
-                .and_then(|node| sheet.read(cx, node.skill));
+        for (&learned, rank) in &mut character.skills {
+            let skill = sheet.read(cx, learned);
             let ranks = skill.as_ref().map_or(1, |skill| skill.rank_count());
-            spent += skill
-                .as_ref()
-                .map_or(0, |skill| skill.cost_to(learned.rank).0);
+            spent += skill.as_ref().map_or(0, |skill| skill.cost_to(*rank).0);
+            let shown = sheet.path_of(learned);
             ui.horizontal(|ui| {
                 if controls::remove(ui, "Forget").clicked() {
-                    remove = Some(index);
+                    remove = Some(learned);
                 }
-                let mut picked = learned.node.clone();
-                controls::combo(("learned-node", index))
+                controls::combo(("learned", &shown))
                     .width(170.0)
-                    .selected_text(face::mono(learned.node.as_str()).size(13.0))
+                    .selected_text(face::mono(shown_path(&shown)).size(13.0))
                     .show_ui(ui, |ui| {
-                        for node in tree.0.keys() {
-                            ui.selectable_value(&mut picked, node.clone(), node.as_str());
+                        for &other in &open {
+                            let other_path = sheet.path_of(other);
+                            if ui
+                                .selectable_label(false, shown_path(&other_path))
+                                .clicked()
+                            {
+                                swap = Some((learned, other));
+                            }
                         }
                     });
-                if picked != learned.node {
-                    learned.node = picked;
-                    changed = FormChange::at(&path);
-                }
-                let mut draft = learned.rank.0.min(ranks);
+                let mut draft = rank.0.min(ranks);
                 let of = format!("of {ranks}");
                 let typed = NumberField::new(&mut draft)
                     .range(1..=ranks)
                     .unit(&of)
                     .show(ui);
-                if draft != learned.rank.0 && (typed || draft < learned.rank.0) {
-                    learned.rank = Rank(draft);
-                    changed = FormChange::at(&path);
+                if draft != rank.0 && (typed || draft < rank.0) {
+                    *rank = Rank(draft);
+                    changed = FormChange::at(path);
                 }
             });
         }
         if character.skills.is_empty() {
             ui.label(theme::muted("nothing learned").size(13.0));
         }
-        if tree.is_empty() {
+        if taught.is_empty() {
             ui.label(theme::faint("the class has no tree to learn from").size(12.0));
-        } else if controls::button(ui, "+ skill").clicked()
-            && let Some(node) = tree.0.keys().next()
+        } else if let Some(&next) = open.first()
+            && controls::button(ui, "+ skill").clicked()
         {
-            character.skills.push(SnapshotSkill {
-                node: NodeKey(node.0.clone()),
-                rank: Rank::FIRST,
-            });
-            changed = FormChange::at(field!(TestCharacterDef, skills));
+            character.skills.insert(next, Rank::FIRST);
+            changed = FormChange::at(path);
         }
         let line = format!("{spent} of {granted} points spent");
         if spent > granted {
@@ -697,9 +679,14 @@ fn skills(
             ui.label(theme::faint(line).size(12.0));
         }
     });
-    if let Some(index) = remove {
-        character.skills.remove(index);
-        changed = FormChange::at(field!(TestCharacterDef, skills));
+    if let Some(skill) = remove {
+        character.skills.remove(&skill);
+        changed = FormChange::at(path);
+    }
+    if let Some((old, new)) = swap {
+        character.skills.remove(&old);
+        character.skills.insert(new, Rank::FIRST);
+        changed = FormChange::at(path);
     }
     changed
 }
@@ -707,101 +694,67 @@ fn skills(
 fn hotbar(ui: &mut Ui, cx: &mut FormCx, character: &mut TestCharacterDef) -> FormChange {
     let mut changed = FormChange::default();
     let mut remove = None;
+    let path = field!(TestCharacterDef, bar);
     panel::tile(false).show(ui, |ui| {
         ui.set_width(HOTBAR_COLUMN);
         panel::title(ui, "Hotbar");
-        form::kv(ui, "basic attack", |ui| {
-            let path = field!(TestCharacterDef, basic_attack);
-            if picker::maybe_content(ui, cx, &mut character.basic_attack, path) {
-                changed = FormChange::at(path);
-            }
-        });
-        ui.label(theme::faint("empty, a worn weapon that grants one fills it").size(12.0));
-        sheet::section(ui, "slots");
-        let last_slot = cx
-            .project
-            .settings()
-            .map_or(u32::MAX, |settings| settings.slots.hotbar.saturating_sub(1));
-        for (index, entry) in character.hotbar.iter_mut().enumerate() {
-            let path = format!("{}/{index}", field!(TestCharacterDef, hotbar));
+        for (index, on) in character.bar.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                if controls::remove(ui, "Empty the slot").clicked() {
+                if controls::remove(ui, "Take off the bar").clicked() {
                     remove = Some(index);
-                }
-                let mut draft = entry.slot.0;
-                let typed = NumberField::new(&mut draft)
-                    .range(0..=last_slot)
-                    .unit("slot")
-                    .width(SLOT_WIDTH)
-                    .show(ui);
-                if typed && draft != entry.slot.0 {
-                    entry.slot = HotbarSlot(draft);
-                    changed = FormChange::at(&path);
                 }
                 ui.scope(|ui| {
                     ui.set_width(ui.available_width());
-                    let at = format!("{path}{}", field!(SnapshotSlot, entry));
-                    if hotbar_entry(ui, cx, &mut entry.entry, &at) {
-                        changed = FormChange::at(&path);
+                    if on_bar(ui, cx, on, &format!("{path}/{index}")) {
+                        changed = FormChange::at(path);
                     }
                 });
             });
         }
-        if character.hotbar.is_empty() {
+        if character.bar.is_empty() {
             ui.label(theme::muted("empty").size(13.0));
         }
-        if controls::button(ui, "+ slot").clicked() {
-            let next = character
-                .hotbar
-                .iter()
-                .map(|slot| slot.slot.0 + 1)
-                .max()
-                .unwrap_or(0);
-            character.hotbar.push(SnapshotSlot {
-                slot: HotbarSlot(next),
-                entry: HotbarEntry::Empty,
-            });
-            changed = FormChange::at(field!(TestCharacterDef, hotbar));
+        let tables = &[SkillDef::TABLE, ItemDef::TABLE];
+        let added = picker::row_added_among(ui, cx, tables, path);
+        if let Some(on) = added.and_then(|(table, key)| bar_entry(cx, &table, &key)) {
+            character.bar.push(on);
+            changed = FormChange::at(path);
         }
     });
     if let Some(index) = remove {
-        character.hotbar.remove(index);
-        changed = FormChange::at(field!(TestCharacterDef, hotbar));
+        character.bar.remove(index);
+        changed = FormChange::at(path);
     }
     changed
 }
 
-/// A field picking what a hotbar slot holds: a skill or an item, either of the files there.
-fn hotbar_entry(ui: &mut Ui, cx: &mut FormCx, entry: &mut HotbarEntry, path: &str) -> bool {
+/// A field picking what lies on the bar: a skill or an item, either of the files there.
+fn on_bar(ui: &mut Ui, cx: &mut FormCx, on: &mut OnBar, path: &str) -> bool {
     let reader = cx.project.reader();
-    let (mut table, mut key) = match *entry {
-        HotbarEntry::Empty => (SkillDef::TABLE.to_owned(), String::new()),
-        HotbarEntry::Skill(skill) => (
-            SkillDef::TABLE.to_owned(),
-            reader.path_of(skill).unwrap_or_default().to_owned(),
-        ),
-        HotbarEntry::Item(item) => (
-            ItemDef::TABLE.to_owned(),
-            reader.path_of(item).unwrap_or_default().to_owned(),
-        ),
+    let (table, held) = match *on {
+        OnBar::Skill(skill) => (SkillDef::TABLE, reader.path_of(skill)),
+        OnBar::Item(item) => (ItemDef::TABLE, reader.path_of(item)),
     };
-    if !picker::row_among(
-        ui,
-        cx,
-        &[SkillDef::TABLE, ItemDef::TABLE],
-        &mut table,
-        &mut key,
-        path,
-    ) {
+    let mut table = table.to_owned();
+    let mut key = held.unwrap_or_default().to_owned();
+    let tables = &[SkillDef::TABLE, ItemDef::TABLE];
+    if !picker::row_among(ui, cx, tables, &mut table, &mut key, path) {
         return false;
     }
-    let picked = match table.as_str() {
-        SkillDef::TABLE => reader.id_of(&key).map(HotbarEntry::Skill),
-        ItemDef::TABLE => reader.id_of(&key).map(HotbarEntry::Item),
-        _ => None,
+    let Some(picked) = bar_entry(cx, &table, &key) else {
+        return false;
     };
-    *entry = picked.unwrap_or(HotbarEntry::Empty);
+    *on = picked;
     true
+}
+
+fn bar_entry(cx: &FormCx, table: &str, key: &str) -> Option<OnBar> {
+    let reader = cx.project.reader();
+    if table == ItemDef::TABLE {
+        reader.id_of(key).map(OnBar::Item)
+    } else {
+        reader.id_of(key).map(OnBar::Skill)
+    }
 }
 
 fn start(
@@ -813,25 +766,24 @@ fn start(
     pick: &mut Option<PlacePick>,
 ) -> FormChange {
     let mut changed = FormChange::default();
-    let spawn = cx.project.settings().ok().map(|settings| {
-        (
-            sheet.path_of(settings.initial_spawn.area),
-            settings.initial_spawn.at,
-        )
-    });
+    let spawn = cx
+        .project
+        .settings()
+        .ok()
+        .map(|settings| (sheet.path_of(settings.start.area), settings.start.at));
     let path = field!(TestCharacterDef, start);
     let (at_spawn, area_key, at) = match character.start {
-        CharacterStart::InitialSpawn(_) => {
+        None => {
             let (area, at) = spawn.clone().unwrap_or_default();
             (true, area, at)
         }
-        CharacterStart::At(place) => (false, sheet.path_of(place.area), place.at),
+        Some(place) => (false, sheet.path_of(place.area), place.at),
     };
     card(ui, "Start", |ui| {
         form::kv(ui, "area", |ui| {
             if at_spawn {
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.label(theme::faint("· the initial spawn").size(12.0));
+                    ui.label(theme::faint("· the game's start").size(12.0));
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.add(
                             egui::Label::new(face::mono(shown_path(&area_key)).size(13.0))
@@ -839,7 +791,7 @@ fn start(
                         );
                     });
                 });
-            } else if let CharacterStart::At(place) = &mut character.start {
+            } else if let Some(place) = &mut character.start {
                 let area = format!("{path}{}", field!(Place, area));
                 if picker::content(ui, cx, &mut place.area, &area) {
                     changed = FormChange::at(path);
@@ -850,7 +802,7 @@ fn start(
             if at_spawn {
                 ui.label(face::mono(format!("{}, {}", at.x, at.y)).size(13.0));
                 ui.label(theme::faint("m").size(12.0));
-            } else if let CharacterStart::At(place) = &mut character.start {
+            } else if let Some(place) = &mut character.start {
                 let (mut x, mut y) = (at.x, at.y);
                 if NumberField::of([&mut x, &mut y]).unit("m").show(ui) {
                     place.at = Pos::new(x, y);
@@ -904,7 +856,7 @@ fn start(
         ui.horizontal(|ui| {
             if controls::marked(ui, Mark::Pin, "Pick on the map").clicked() {
                 if at_spawn && let Some(area) = sheet.reader.id_of::<AreaDef>(&area_key) {
-                    character.start = CharacterStart::At(Place::ground(area, at));
+                    character.start = Some(Place::ground(area, at));
                     changed = FormChange::at(path);
                 }
                 *pick = Some(PlacePick {
@@ -913,8 +865,8 @@ fn start(
                     area: Some(area_key.clone()),
                 });
             }
-            if controls::button_if(ui, !at_spawn, "Use the initial spawn").clicked() {
-                character.start = CharacterStart::InitialSpawn(AtInitialSpawn::InitialSpawn);
+            if controls::button_if(ui, !at_spawn, "Use the game's start").clicked() {
+                character.start = None;
                 changed = FormChange::at(path);
             }
         });
@@ -1091,7 +1043,7 @@ fn quests(
         .iter()
         .filter_map(|quest| sheet.reader.id_of(quest))
         .collect();
-    let in_log: Vec<QuestId> = character.quests.iter().map(|entry| entry.quest).collect();
+    let in_log: Vec<QuestId> = character.quests.keys().copied().collect();
     let parties = cx
         .content
         .as_ref()
@@ -1121,11 +1073,7 @@ fn quests(
             form::section_count(ui, "Quests", all.len());
             for &quest in &order {
                 let path = sheet.path_of(quest);
-                let entry = character
-                    .quests
-                    .iter()
-                    .position(|entry| entry.quest == quest);
-                let standing = QuestStanding::of(entry.map(|index| character.quests[index].state));
+                let standing = QuestStanding::of(character.quests.get(&quest).map(|held| held.is));
                 let giver =
                     giver_of(sheet, parties.as_ref(), quest).map(|party| party.name.clone());
                 let requires = sheet.read(cx, quest).and_then(|def| {
@@ -1168,8 +1116,7 @@ fn quests(
                         });
                     });
                     if standing == QuestStanding::Active
-                        && let Some(index) = entry
-                        && let Some(entry) = character.quests.get_mut(index)
+                        && let Some(entry) = character.quests.get_mut(&quest)
                     {
                         let objectives = objectives_of(cx, sheet, quest);
                         for (i, objective) in objectives.iter().enumerate() {
@@ -1290,10 +1237,10 @@ fn giver_of<'p>(
 }
 
 fn set_standing(character: &mut TestCharacterDef, quest: QuestId, standing: QuestStanding) {
-    character.quests.retain(|entry| entry.quest != quest);
-    if let Some(state) = standing.state() {
-        character.quests.push(SnapshotQuest::of(quest, state));
-    }
+    match standing.state() {
+        Some(state) => character.quests.insert(quest, QuestMoment::of(state)),
+        None => character.quests.remove(&quest),
+    };
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -1407,11 +1354,7 @@ fn apply_moment(
         Moment::JustOffered => set_standing(character, quest, QuestStanding::NotTaken),
         Moment::ObjectivesMet | Moment::ReadyToHandIn | Moment::Decided(_) => {
             set_standing(character, quest, QuestStanding::Active);
-            if let Some(entry) = character
-                .quests
-                .iter_mut()
-                .find(|entry| entry.quest == quest)
-            {
+            if let Some(entry) = character.quests.get_mut(&quest) {
                 entry.progress = objectives.iter().map(|objective| objective.max).collect();
                 if let Moment::Decided(choice) = &moment {
                     entry.decided = Some(choice.clone());
@@ -1427,14 +1370,14 @@ fn apply_moment(
         Moment::Failed => set_standing(character, quest, QuestStanding::Failed),
     }
     if let Some(place) = beside_party {
-        character.start = CharacterStart::At(place);
+        character.start = Some(place);
     }
 }
 
 fn give(character: &mut TestCharacterDef, item: ContentId<ItemDef>, count: u32) {
     match character.bag.iter_mut().find(|stack| stack.item == item) {
         Some(stack) => stack.count = stack.count.max(count),
-        None => character.carry(ItemStack::new(item, count)),
+        None => character.bag.push(ItemStack::new(item, count)),
     }
 }
 
@@ -1453,8 +1396,9 @@ fn memories(
         .filter_map(|key| Some((key.clone(), cx.project.read::<MemoryDef>(key).ok()?)))
         .collect();
     let held = |key: &str| {
-        let id = sheet.reader.id_of::<MemoryDef>(key)?;
-        character.memories.iter().find(|memory| memory.memory == id)
+        character
+            .memories
+            .get(&sheet.reader.id_of::<MemoryDef>(key)?)
     };
     let mut order: Vec<&(String, Arc<MemoryDef>)> =
         defs.iter().filter(|(key, _)| held(key).is_some()).collect();
@@ -1467,20 +1411,18 @@ fn memories(
         order.len().saturating_sub(6)
     };
     egui::Grid::new("memories")
-        .num_columns(4)
+        .num_columns(3)
         .spacing([10.0, 6.0])
         .min_col_width(10.0)
         .show(ui, |ui| {
             ui.label(theme::faint("MEMORY").size(11.0).monospace());
             ui.label("");
-            ui.label(theme::faint("LAST SET").size(11.0).monospace());
             ui.end_row();
             for (key, def) in order.iter().take(order.len() - hidden) {
-                let entry = held(key);
+                let value = held(key);
                 ui.label(face::mono(shown_path(key)).size(13.0))
-                    .on_hover_text(&def.label);
-                let value = entry.map(|entry| &entry.value);
-                match def.ty {
+                    .on_hover_text(&def.name);
+                match def.holds.value_type() {
                     ValueType::Boolean => {
                         let mut on = matches!(value, Some(MemoryValue::Bool(true)));
                         if controls::tick(ui, &mut on).changed() {
@@ -1528,17 +1470,7 @@ fn memories(
                         }
                     }
                 }
-                ui.label(
-                    theme::muted(
-                        entry.map_or_else(
-                            || "never".to_owned(),
-                            |entry| ui::words::ago(entry.ago.0),
-                        ),
-                    )
-                    .size(12.5)
-                    .monospace(),
-                );
-                if entry.is_some()
+                if value.is_some()
                     && controls::remove(ui, "Remove")
                         .on_hover_text("Unset")
                         .clicked()
@@ -1562,14 +1494,10 @@ fn memories(
         let Some(memory) = sheet.reader.id_of::<MemoryDef>(&key) else {
             continue;
         };
-        character.memories.retain(|held| held.memory != memory);
-        if let Some(value) = update {
-            character.memories.push(SnapshotMemory {
-                memory,
-                value,
-                ago: Seconds(0.0),
-            });
-        }
+        match update {
+            Some(value) => character.memories.insert(memory, value),
+            None => character.memories.remove(&memory),
+        };
         changed = FormChange::at(field!(TestCharacterDef, memories));
     }
     changed
@@ -1585,7 +1513,7 @@ fn card(ui: &mut Ui, title: &str, body: impl FnOnce(&mut Ui)) {
 
 fn level_of(cx: &FormCx, sheet: &Sheet, character: &TestCharacterDef) -> u32 {
     sheet
-        .read(cx, character.class)
+        .class(cx, character)
         .map_or(0, |class| class.level_at(character.xp))
 }
 
@@ -1601,55 +1529,43 @@ pub(crate) fn preview_extras(editor: &mut Editor, ui: &mut Ui, key: &str) {
         return;
     };
     let read = |path: Option<&str>| project.read::<ClassDef>(path?).ok();
-    let class = read(reader.path_of(character.class));
+    let first = settings.player.classes.first().copied();
+    let class = character.class.or(first);
+    let class = read(class.and_then(|class| reader.path_of(class)));
     let xp = character.xp;
-    let tiers = class
-        .as_ref()
-        .map_or(&[][..], |class| class.levels.as_slice());
     let level = class.as_ref().map_or(0, |class| class.level_at(xp));
-    let next = tiers
+    let needs = class.as_ref().map_or(&[][..], |class| class.xp.as_slice());
+    let next = needs
         .iter()
-        .find(|tier| tier.xp > xp)
-        .map(|tier| format!(" · {xp} of {} xp to {}", tier.xp, level + 1))
-        .unwrap_or_else(|| format!(" · {xp} xp · top tier"));
-    let base = reader
-        .path_of(settings.character)
-        .and_then(|player| {
-            project
-                .read::<engine::systems::player::CharacterDef>(player)
-                .ok()
-        })
-        .map_or(0.0, |player| player.stats.get(StatKind::MaxHealth));
-    let from_tiers: f32 = tiers
-        .iter()
-        .filter(|tier| tier.xp <= xp)
-        .map(|tier| tier.stats.get(StatKind::MaxHealth))
-        .sum();
+        .find(|need| **need > xp)
+        .map(|need| format!(" · {xp} of {need} xp to {}", level + 1))
+        .unwrap_or_else(|| format!(" · {xp} xp · top level"));
+    let from_class: f32 = class.as_ref().map_or(0.0, |class| {
+        let stats = class.stats_at(xp);
+        let most = stats.filter(|stat| stat.kind == StatKind::MaxHealth);
+        most.map(|stat| stat.value).sum()
+    });
     let health = character
         .stats
         .0
         .get(&StatKind::MaxHealth)
         .copied()
-        .unwrap_or(base + from_tiers);
+        .unwrap_or(settings.player.stats.get(StatKind::MaxHealth) + from_class);
     let path_of = |area| shown_path(reader.path_of(area).unwrap_or_default()).to_owned();
     let starts = match character.start {
-        CharacterStart::At(place) => {
+        Some(place) => {
             format!("{} · {}, {}", path_of(place.area), place.at.x, place.at.y)
         }
-        CharacterStart::InitialSpawn(_) => format!(
-            "{} · the initial spawn",
-            path_of(settings.initial_spawn.area)
-        ),
+        None => format!("{} · the game's start", path_of(settings.start.area)),
     };
     form::kv_text(ui, "level", format!("{level}{next}"));
     let granted = class.as_ref().map_or(0, |class| class.granted_points(xp).0);
     let spent: u32 = character
         .skills
         .iter()
-        .filter_map(|learned| {
-            let node = class.as_ref()?.tree.node(learned.node.0.as_str())?;
-            let skill = project.read::<SkillDef>(reader.path_of(node.skill)?).ok()?;
-            Some(skill.cost_to(learned.rank).0)
+        .filter_map(|(skill, rank)| {
+            let skill = project.read::<SkillDef>(reader.path_of(*skill)?).ok()?;
+            Some(skill.cost_to(*rank).0)
         })
         .sum();
     form::kv_text(

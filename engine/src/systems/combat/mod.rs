@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
-use crate::core::content::{Content, Fixture, Loading, RowCheck, serial};
+use crate::core::content::{Content, Fixture, Loading, RowCheck};
 use crate::core::math::Pos;
 use crate::core::render::Pointed;
 use crate::core::script::Value;
@@ -259,7 +259,6 @@ pub fn attackable(world: &World, attacker: Entity, target: Entity) -> bool {
         target,
         Targeting::Single {
             affects: skill::Affects::Enemy,
-            range: None,
         },
     )
 }
@@ -304,15 +303,15 @@ pub struct Dead {
 }
 
 /// How much health and mana every character regains, and how often.
-#[derive(JsonSchema, Clone, Copy, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct VitalRegen {
     /// How often characters regain health and mana.
-    pub every: Seconds,
+    pub seconds: Seconds,
     /// Health regained each time.
     pub health: f32,
     /// Mana regained each time.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub mana: f32,
 }
 
@@ -320,13 +319,11 @@ pub struct VitalRegen {
 pub struct RegenAt(Seconds);
 
 pub fn regen(world: &mut World) {
-    let Some(regen) = player::def(world.resource::<Content>()).regen() else {
-        return;
-    };
+    let regen = player::def(world.resource::<Content>()).regen;
     let now = time::uptime(world);
     {
         let mut last = world.resource_mut::<RegenAt>();
-        if now - last.0 < regen.every {
+        if now - last.0 < regen.seconds {
             return;
         }
         last.0 = now;

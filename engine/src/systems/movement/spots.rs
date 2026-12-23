@@ -10,10 +10,9 @@ use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::GameSettings;
 use crate::systems::actor::ModelDef;
-use crate::systems::actor::preset::ModelPresetDef;
+use crate::systems::actor::preset::{LookSource, ModelPresetDef};
 use crate::systems::area::{AreaId, AreaTag};
 use crate::systems::class::ClassDef;
-use crate::systems::player::CharacterDef;
 use crate::systems::stat;
 
 /// How much ground a walker's body takes: a walk field keeps its middle this far from what
@@ -25,13 +24,18 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    /// The bodies of `content`'s game: the hitbox of the model its character's class wears, when
-    /// the settings, the character, its class and the model all loaded.
+    /// The bodies of `content`'s game: the hitbox of the model its first class wears, when the
+    /// settings, the class and the model all loaded.
     pub fn of(content: &Content) -> Option<Bodies> {
-        let player = content.try_built::<GameSettings>()?.character;
-        let class = content.table::<CharacterDef>().get(player)?.first_class();
-        let preset = content.table::<ClassDef>().get(class)?.preset;
-        let look = &content.table::<ModelPresetDef>().get(preset)?.0;
+        let class = *content
+            .try_built::<GameSettings>()?
+            .player
+            .classes
+            .first()?;
+        let look = match &content.table::<ClassDef>().get(class)?.look {
+            LookSource::Own(own) => own,
+            LookSource::Preset(look) => &content.table::<ModelPresetDef>().get(look.preset)?.0,
+        };
         let hitbox = content.table::<ModelDef>().get(look.model)?.hitbox;
         Some(Bodies {
             radius: Meters(hitbox.radius.0 * f64::from(look.size.0)),

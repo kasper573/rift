@@ -219,10 +219,7 @@ struct GameSide<'a> {
 fn rarities(content: &Content) -> Vec<(RarityRank, String)> {
     let mut rarities: Vec<(RarityRank, String)> = content
         .ids::<ItemRarityDef>()
-        .map(|rarity| {
-            let rarity = rarity.get(content);
-            (rarity.rank, rarity.name.clone())
-        })
+        .map(|rarity| (rarity.rank(), rarity.get(content).name.clone()))
         .collect();
     rarities.sort();
     rarities

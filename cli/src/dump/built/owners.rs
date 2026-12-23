@@ -516,9 +516,9 @@ impl<'c> Book<'c> {
         let row = OwnerRow::of_row(id);
         let modules: Vec<&ScriptModule> = id
             .get(self.content)
-            .modules()
-            .iter()
-            .filter_map(Row::script)
+            .scripts()
+            .into_iter()
+            .map(|(_, module)| module)
             .collect();
         Ok(Owner {
             inputs: Vec::new(),

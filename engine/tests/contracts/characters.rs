@@ -287,7 +287,7 @@ impl Desk {
             .content
             .declared::<ClassDef>("knight")
             .expect("declared");
-        hero.get(&self.content).preset.get(&self.content).0.clone()
+        hero.get(&self.content).look.resolve(&self.content).clone()
     }
 }
 
@@ -308,8 +308,9 @@ fn game() -> Game {
             json!({
                 "name": "Rogue",
                 "icon": "icons/hero.png",
-                "preset": path("model_preset", "hero"),
-                "levels": [{ "xp": 0, "skill_points": 1 }],
+                "look": { "preset": path("model_preset", "hero") },
+                "xp": [0],
+                "skill_points": [1],
             }),
         )
         .rename("class", "hero", "knight")

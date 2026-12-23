@@ -17,6 +17,7 @@ pub mod needed;
 pub mod reader;
 pub mod report;
 pub mod retarget;
+pub mod rows;
 pub mod saved;
 pub mod serial;
 pub mod sound;
@@ -26,13 +27,14 @@ pub mod table;
 pub mod version;
 
 pub use asset::{AssetKind, AudioRef, FileSize, ImageRef, ModelRef};
-pub use based::{How, Laid, Layer, Lays, Sources, laid_as_group, laid_as_value};
+pub use based::{DefaultFor, How, Laid, Layer, Lays, Sources, laid_as_group, laid_as_value};
 pub use bundle::{Bundle, PartSpec, Parts, StoredPart};
 pub use check::RowCheck;
 pub use files::{
     CONFIG_FILE, FIXTURES_DIR, FileShape, FileType, GameFile, GameFiles, Listing, NOTE_EXTENSION,
-    SETTINGS, SETTINGS_FILE, STARTER_DIR, bundle_of, bundle_tables, content_path, default_file,
-    fields_file, is_device, list_files, name_of, numbered, parent_of, table_of, valid_name,
+    RULES_FILE, SETTINGS, SETTINGS_FILE, STARTER_DIR, bundle_of, bundle_tables, content_path,
+    default_file, fields_file, is_device, list_files, name_of, numbered, parent_of, table_of,
+    valid_name,
 };
 pub use fixture::Fixture;
 pub use id::{
@@ -46,10 +48,11 @@ pub use load::{
     load_again, pointer_of, write, write_into, write_laid,
 };
 pub use making::load_making;
-pub use mark::SchemaMark;
+pub use mark::{SchemaMark, keyed_by};
 pub use needed::NEEDED;
 pub use reader::{DefaultUse, FolderReader, LaidThing, Unreadable, WrittenFiles};
 pub use report::{ContentProblem, ErrorPlace, LoadError, LoadReport, MISSING_FILE, Weight};
+pub use rows::{Worded, row_pointer, word_for};
 pub use saved::{MissingFile, SavedList, SetAside};
 pub use table::{
     AnyTable, Content, ContentBuilder, ContentFile, ContentNames, MODULES, ModuleRule, ModuleSet,

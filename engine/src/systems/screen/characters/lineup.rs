@@ -469,9 +469,8 @@ fn overlook_shot(world: &World, content: &Content) -> Shot {
 
 /// The look a new character of the game first stands in: that of the class it is first offered.
 fn first_look(content: &Content) -> Appearance {
-    let character = content.built::<GameSettings>().character.get(content);
-    let preset = character.first_class().get(content).preset.get(content);
-    preset.0.clone()
+    let class = content.built::<GameSettings>().player.first_class();
+    class.get(content).look.resolve(content).clone()
 }
 
 /// Lets the character select area's soundscape be heard, as from where the camera looks.

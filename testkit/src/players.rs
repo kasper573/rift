@@ -116,7 +116,7 @@ impl Sim {
         let content = self.world.resource::<Content>();
         JoinAs {
             snapshot: CharacterSnapshot::of_def(content, name, player::def(content)),
-            start: content.built::<GameSettings>().initial_spawn,
+            start: content.built::<GameSettings>().start,
             origin: JoinOrigin::Saved {
                 saved: saved_as(),
                 at: self.world.resource::<WallClock>().now,

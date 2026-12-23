@@ -1,5 +1,3 @@
-use std::collections::BTreeMap;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -8,7 +6,7 @@ use crate::core::card::CardStyleId;
 use crate::core::content::media::ImageSizes;
 use crate::core::content::serial;
 use crate::core::content::{
-    ContentFile, ContentId, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
+    ContentFile, ContentId, FileShape, ImageRef, Loading, NamedContent, RowCheck, SchemaMark,
 };
 use crate::core::math::ColorGradient;
 use crate::core::units::Seconds;
@@ -19,64 +17,90 @@ pub type ItemRarityId = ContentId<ItemRarityDef>;
 /// The pixels of a rarity's icon: what a slot's pip and a name draw it in.
 pub const RARITY_ICON_SIZE: (u32, u32) = (16, 16);
 
-/// How rare an item is, and all that shows it: where it stands among the game's rarities, and the
-/// icon and colours its items are marked with wherever they show.
+/// How rare an item is, and all that shows it: its place among the game's rarities, from the most
+/// common to the rarest, and the icon and colours its items are marked with wherever they show.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ItemRarityDef {
     /// The rarity's name, as players see it.
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
-    /// Where it stands among the game's rarities, the rarest highest. No two share a rank.
-    pub rank: RarityRank,
-    /// The picture that marks items of this rarity.
+    /// The colours that mark its items wherever they show.
+    pub colours: ColorGradient,
+    /// The picture that marks its items beside their name, and on the minimap.
     #[schemars(transform = SchemaMark::Blank.with("no icon"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<ImageRef>,
-    pub gradient: ColorGradient,
     /// What the cards of its items are drawn in. Left out, the game's default card style.
     #[schemars(transform = SchemaMark::Blank.with("the game's default"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card_style: Option<CardStyleId>,
-    pub dropped: DroppedRarity,
-}
-
-/// What an item of a rarity does as it lies dropped.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct DroppedRarity {
-    pub named: DropNaming,
-    /// Played over and over on the item for as long as it lies.
+    pub card: Option<CardStyleId>,
+    /// When the name of a dropped item shows.
+    #[schemars(extend("default" = DropNaming::default()))]
+    #[serde(default, skip_serializing_if = "DropNaming::is_on_key")]
+    pub name_shows: DropNaming,
+    /// Played over and over on a dropped item for as long as it lies.
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub vfx: Option<VfxPlay>,
-    /// Played once on the item as it lands.
+    pub lies_with: Option<VfxPlay>,
+    /// Played once on a dropped item as it lands.
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub landing_vfx: Option<VfxPlay>,
-    /// Heard once as it lands, over the item's own drop sound.
+    pub lands_with: Option<VfxPlay>,
+    /// Heard once as a dropped item lands, over the item's own sound.
     #[schemars(transform = SchemaMark::Blank.with("only the item's own"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sfx: Option<SfxId>,
-    /// Whether the item is marked on the minimap, with the rarity's icon.
+    pub lands_sound: Option<SfxId>,
+    /// Whether a dropped item is marked on the minimap, with the rarity's icon.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub on_minimap: bool,
 }
 
-/// When a dropped item is named without being asked.
+impl ItemRarityId {
+    /// Its place among the game's rarities, the rarest highest.
+    pub fn rank(self) -> RarityRank {
+        RarityRank(self.raw() + 1)
+    }
+}
+
+/// When a dropped item is named without being asked: in a file a word, or how many seconds from the
+/// moment it lands.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(untagged)]
 pub enum DropNaming {
+    #[schemars(title = "By a rule")]
+    Rule(DropNamingRule),
+    /// For so long from the moment it lands.
+    #[schemars(title = "For a while")]
+    For(Seconds),
+}
+
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DropNamingRule {
     /// Only under the pointer, or when the player asks for names.
     OnKey,
-    /// For so long from the moment it lands.
-    For {
-        /// How long the name stays up after it lands.
-        seconds: Seconds,
-    },
     /// For as long as it lies within reach of the player.
     Always,
 }
 
+impl DropNaming {
+    pub const ON_KEY: DropNaming = DropNaming::Rule(DropNamingRule::OnKey);
+    pub const ALWAYS: DropNaming = DropNaming::Rule(DropNamingRule::Always);
+
+    fn is_on_key(&self) -> bool {
+        *self == DropNaming::ON_KEY
+    }
+}
+
+impl Default for DropNaming {
+    fn default() -> DropNaming {
+        DropNaming::ON_KEY
+    }
+}
+
+/// How rare an item is as a number, counted from one: what a player's own settings keep.
 #[derive(
     JsonSchema,
     Serialize,
@@ -94,16 +118,17 @@ pub enum DropNaming {
 pub struct RarityRank(pub u32);
 
 impl ContentFile for ItemRarityDef {
-    const TABLE: &'static str = "item_rarity";
+    const TABLE: &'static str = "rarities";
+    const SHAPE: FileShape = FileShape::Row;
 
     fn check(&self, check: &mut RowCheck) {
         check.text("/name", &self.name, 1, 40);
-        if let DropNaming::For { seconds } = self.dropped.named {
-            check.at_least("/dropped/named/seconds", seconds.0, 0.0, "seconds");
+        if let DropNaming::For(seconds) = self.name_shows {
+            check.at_least("/name_shows", seconds.0, 0.0, "seconds");
         }
-        if self.dropped.on_minimap && self.icon.is_none() {
+        if self.on_minimap && self.icon.is_none() {
             check.error(
-                "/dropped/on_minimap",
+                "/on_minimap",
                 "mark without an icon",
                 "no icon",
                 "an icon, which is its mark on the minimap",
@@ -118,24 +143,13 @@ impl NamedContent for ItemRarityDef {
     }
 }
 
-/// No two rarities share a rank, every rarity's icon is the size it is drawn, and the vfx it
-/// plays take its colours as colours.
+/// Every rarity's icon is the size it is drawn, and the vfx it plays suit an item lying on the
+/// ground.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let sizes = content.built::<ImageSizes>();
-    let mut ranked: BTreeMap<RarityRank, ItemRarityId> = BTreeMap::new();
     for (id, rarity) in loading.rows::<ItemRarityDef>(&content) {
         let mut check = RowCheck::default();
-        if let Some(first) = ranked.get(&rarity.rank) {
-            check.error(
-                "/rank",
-                "rank twice",
-                format!("{} is {} too", first.path(&content), rarity.rank.0),
-                "each rank once",
-            );
-        } else {
-            ranked.insert(rarity.rank, id);
-        }
         if let Some(icon) = &rarity.icon
             && let Some(&size) = sizes.0.get(icon.as_str())
             && size != RARITY_ICON_SIZE
@@ -148,15 +162,15 @@ pub fn check_all(loading: &mut Loading) {
             );
         }
         let played = [
-            ("vfx", &rarity.dropped.vfx),
-            ("landing_vfx", &rarity.dropped.landing_vfx),
+            ("lies_with", &rarity.lies_with),
+            ("lands_with", &rarity.lands_with),
         ];
         for (field, play) in played {
             let Some(play) = play else {
                 continue;
             };
             check_played(loading, play.vfx, &[SiteKind::Object], id.path(&content));
-            check_play(&content, play, &format!("/dropped/{field}"), &mut check);
+            check_play(&content, play, &format!("/{field}"), &mut check);
         }
         loading.row_errors(id, check);
     }

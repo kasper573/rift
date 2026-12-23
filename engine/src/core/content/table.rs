@@ -15,10 +15,14 @@ use super::id::{ContentId, ScopeTable, ScopeTables};
 use super::identity::FileNames;
 
 /// A type of content file: what its files hold, named `<name>.<TABLE>.json`, or kept as bundles
-/// `<name>.<TABLE>/` when the type implements `Bundle`.
+/// `<name>.<TABLE>/` when the type implements `Bundle`, or as the rows of the list `<TABLE>` of the
+/// game's rules.
 pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync + 'static {
     const TABLE: &'static str;
-    /// `FileShape::Bundle` exactly when the type implements `Bundle`.
+    /// What one of them is called, where `TABLE` is a word for many: what a player is told is gone.
+    const ONE: &'static str = Self::TABLE;
+    /// `FileShape::Bundle` exactly when the type implements `Bundle`, and `FileShape::Row` for a type
+    /// the game's rules list.
     const SHAPE: FileShape = FileShape::Json;
     /// Whether every file is in use by being there, offered to pick from rather than named by
     /// another file.
@@ -169,6 +173,7 @@ impl<Row: ContentFile> Table<Row> {
 
 pub trait AnyTable: Any + Send + Sync {
     fn name(&self) -> &'static str;
+    fn shape(&self) -> FileShape;
     /// Whether saves name files of the type.
     fn saved(&self) -> bool;
     fn files(&self) -> &Arc<FileNames>;
@@ -195,6 +200,10 @@ pub struct ReadRow {
 impl<Row: ContentFile> AnyTable for Table<Row> {
     fn name(&self) -> &'static str {
         Row::TABLE
+    }
+
+    fn shape(&self) -> FileShape {
+        Row::SHAPE
     }
 
     fn saved(&self) -> bool {
@@ -369,6 +378,7 @@ impl Content {
                 .map(|(row_type, table)| {
                     let named = ScopeTable {
                         name: table.name(),
+                        shape: table.shape(),
                         files: table.files().clone(),
                     };
                     (row_type, named)

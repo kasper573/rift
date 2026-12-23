@@ -9,9 +9,17 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex};
 
 use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
+use engine::systems::combat::damage_type::DamageTypeDef;
+use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::input::map::InputDef;
+use engine::systems::item::rarity::ItemRarityDef;
+use engine::systems::item::sounds::ItemSoundsDef;
+use engine::systems::memory::MemoryDef;
 use engine::systems::messages::Messages;
 use engine::systems::registry;
+use engine::systems::resource::work::WorkDef;
+use engine::systems::skill::SkillTypeDef;
+use engine::systems::status::StatusTypeDef;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
 use ui::glyph::{Mark, phosphor};
@@ -155,7 +163,6 @@ pub const LISTS: &[EditorList] = {
 
         list(Creatures, "Creatures and people", "creature", Kind("npc"), "A creature is anyone who lives in the world, a villager or a wolf."),
         list(Creatures, "Bodies", "body", Kind("model"), "A body is what a creature or a player looks like."),
-        list(Creatures, "Player characters", "player character", Kind("character"), "A player character is what a player begins as."),
         list(Creatures, "Mounts", "mount", Kind("mount"), "A mount is something a player rides."),
         list(Creatures, "Body parts", "body part", Kind("model_part"), "A body part is a mesh bodies are put together from."),
         list(Creatures, "Body presets", "body preset", Kind("model_preset"), "A body preset is a whole look, for any creature to wear."),
@@ -166,16 +173,10 @@ pub const LISTS: &[EditorList] = {
         list(Creatures, "Voice clips", "set of voice clips", Kind("babble_bank"), "Voice clips are the letters voices are spoken with."),
 
         list(Items, "Items", "item", Kind("item"), "An item is a thing a player carries, wears or uses."),
-        list(Items, "Item categories", "item category", Kind("equipment_category"), "An item category is a kind of thing to wear or hold, such as a sword."),
-        list(Items, "Rarities", "rarity", Kind("item_rarity"), "A rarity is how rare an item is, and how that shows."),
-        list(Items, "Tool types", "tool type", Kind("tool_type"), "A tool type is a way of working resources, such as mining."),
 
         list(Abilities, "Skills", "skill", Kind("skill"), "A skill is something a player or a creature can do."),
         list(Abilities, "Statuses", "status", Kind("status_effect"), "A status is a state someone carries for a while, such as poison."),
         list(Abilities, "Classes", "class", Kind("class"), "A class is what a player grows in: its levels and its skills."),
-        list(Abilities, "Skill types", "skill type", Kind("skill_type"), "A skill type is what a card calls a skill, and what bans and boosts can name."),
-        list(Abilities, "Status types", "status type", Kind("status_type"), "A status type is what a cure or a ward can name."),
-        list(Abilities, "Damage types", "damage type", Kind("damage_type"), "A damage type is what a blow is made of."),
         list(Abilities, "Emotes", "emote", Kind("emote"), "An emote is a gesture a player makes on a whim."),
         list(Abilities, "Scripts", "script", Kind("script"), "A script is what happens, step by step, when something is used, met or said."),
 
@@ -183,7 +184,6 @@ pub const LISTS: &[EditorList] = {
         list(Story, "Shops", "shop", Kind("shop"), "A shop is what somebody sells and buys."),
         list(Story, "Recipe books", "recipe book", Kind("recipe_book"), "A recipe book is what can be made in one place."),
         list(Story, "Commands", "command", Kind("command"), "A command is a word a player types to make something happen."),
-        list(Story, "Memories", "memory", Kind("memory"), "A memory is what the game remembers of a player."),
 
         list(LookAndSound, "Effects", "effect", Kind("vfx"), "An effect is light, smoke or sparks played on something."),
         list(LookAndSound, "Shaders", "shader", Kind("vfx_shader"), "A shader is how a layer of an effect is drawn."),
@@ -201,21 +201,31 @@ pub const LISTS: &[EditorList] = {
         list(Game, "Interface icons", "interface icon", Kind("interface_icon"), "An interface icon is a picture of the game's interface."),
         list(Game, "Cursors", "cursor", Kind("cursor"), "A cursor is what the pointer looks like."),
         list(Game, "Chat channels", "chat channel", Kind("chat_channel"), "A chat channel is where players talk together."),
-        list(Game, "Roles", "role", Kind("role"), "A role is a standing some accounts hold, such as a moderator."),
-        list(Game, "Refused words", "list of refused words", Kind("word_list"), "Refused words can't be part of a player's name."),
         list(Game, "Notes and other files", "note", Notes, "A note is written for whoever makes the game."),
     ]
 };
 
 /// The pages about the game as a whole, each by its row in their list.
-const PAGES: [(&str, &str); 4] = [
+const PAGES: [(&str, &str); 5] = [
     ("settings", "Settings"),
+    ("rules", "Rules"),
     ("interface", "Interface"),
     ("controls", "Controls"),
     ("text", "Text"),
 ];
 
-const PAGE_KINDS: &[&str] = &[InputDef::TABLE, Messages::TABLE];
+const PAGE_KINDS: &[&str] = &[
+    InputDef::TABLE,
+    Messages::TABLE,
+    ItemRarityDef::TABLE,
+    EquipmentCategoryDef::TABLE,
+    ItemSoundsDef::TABLE,
+    WorkDef::TABLE,
+    DamageTypeDef::TABLE,
+    SkillTypeDef::TABLE,
+    StatusTypeDef::TABLE,
+    MemoryDef::TABLE,
+];
 
 impl EditorList {
     pub fn kinds(&self) -> &[&'static str] {
@@ -569,6 +579,7 @@ fn page_of(project: &Project, list: &EditorList, id: &str) -> Option<EditorPage>
     }
     match id {
         "settings" => Some(EditorPage::Game),
+        "rules" => Some(EditorPage::Rules),
         "interface" => Some(EditorPage::Interface),
         "controls" => Some(EditorPage::Spreadsheet {
             table: InputDef::TABLE.to_owned(),

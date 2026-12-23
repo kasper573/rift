@@ -6,7 +6,7 @@
       "who": {
         "type": "skill_targets"
       },
-      "of": "combat/slashing.damage_type.json",
+      "of": "slashing",
       "by": {
         "type": "stat",
         "stat": "damage"

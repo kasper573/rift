@@ -7,7 +7,7 @@ use engine::systems::item::{
 };
 use engine::systems::messages;
 use serde_json::json;
-use testkit::{Declared, GEAR, Game, Map, Sim, path};
+use testkit::{Declared, Game, Map, Sim, path};
 
 #[test]
 fn moving_items_onto_the_same_character_changes_nothing() {
@@ -237,21 +237,30 @@ fn a_player_arranges_their_bag_and_its_stacks_keep_their_slots() {
 fn a_sort_lays_the_whole_bag_out_once_in_the_order_picked() {
     let mut sim = Sim::new(
         goods()
-            .rarity("rare", 3, json!({}))
+            .rarity("rare", json!({}))
             .item(
                 "amber",
-                json!({ "name": "Amber", "rarity": path("item_rarity", "rare"), "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 50 }] }),
+                json!({
+                    "name": "Amber",
+                    "category": "material",
+                    "rarity": path("rarities", "rare"),
+                    "stack": 50,
+                }),
             )
             .equipment(
                 "crown",
-                json!({ "name": "Crown", "rarity": path("item_rarity", "rare"), "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": "sword.stance.json" } }),
+                json!({
+                    "name": "Crown",
+                    "rarity": path("rarities", "rare"),
+                    "stance": "sword.stance.json",
+                }),
             )
             .item(
                 "draught",
                 json!({
                     "name": "draught",
-                    "kind": { "type": "usable" },
-                    "modules": [{ "type": "script", "script": "draught_drunk.script.json" }],
+                    "category": "material",
+                    "scripts": [{ "script": "draught_drunk.script.json" }],
                 }),
             )
             .script(
@@ -382,7 +391,7 @@ fn the_bag_search_shows_the_stacks_every_word_names_of_the_type_picked() {
     let content = goods()
         .item(
             "tusk_old",
-            json!({ "name": "Old Tusk", "kind": { "type": "resource" } }),
+            json!({ "name": "Old Tusk", "category": "material" }),
         )
         .load();
     let shown = |words: &str, category| {
@@ -392,9 +401,8 @@ fn the_bag_search_shows_the_stacks_every_word_names_of_the_type_picked() {
         };
         let mut names: Vec<String> = content
             .ids::<ItemDef>()
-            .map(|item| item.get(&content))
-            .filter(|def| filter.shows(def))
-            .map(|def| def.name.clone())
+            .filter(|item| filter.shows(&content, *item))
+            .map(|item| item.get(&content).name.clone())
             .collect();
         names.sort();
         names
@@ -451,22 +459,12 @@ fn goods() -> Game {
     Game::new()
         .item(
             "gold",
-            json!({
-                "name": "Gold",
-                "kind": { "type": "resource" },
-                "modules": [{ "type": "stack", "max": u32::MAX }],
-            }),
+            json!({ "name": "Gold", "category": "material", "stack": u32::MAX }),
         )
-        .item(
-            "tusk",
-            json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 50 }] }),
-        )
-        .item("bone", json!({ "kind": { "type": "resource" } }))
+        .item("tusk", json!({ "category": "material", "stack": 50 }))
+        .item("bone", json!({ "category": "material" }))
         .stance("sword", 1, "main")
-        .equipment(
-            "sword",
-            json!({ "kind": { "type": "equipment", "category": path("equipment_category", GEAR), "wear": "held", "stance": "sword.stance.json" } }),
-        )
+        .equipment("sword", json!({ "stance": "sword.stance.json" }))
 }
 
 fn items<const N: usize>(content: &Content, keys: [&str; N]) -> [ItemId; N] {

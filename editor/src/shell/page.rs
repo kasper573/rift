@@ -332,6 +332,7 @@ fn lays_itself_out(page: &EditorPage) -> bool {
         | EditorPage::Prop { .. }
         | EditorPage::Spreadsheet { .. }
         | EditorPage::Game
+        | EditorPage::Rules
         | EditorPage::PlayLog => true,
         EditorPage::Row { table, .. } => table != TestCharacterDef::TABLE,
         _ => false,
@@ -354,6 +355,7 @@ fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
             EditorPage::New { table } => naming::unmade(editor, ui, table),
             EditorPage::Rows { table, keys } => row_form::show_rows_tab(editor, ui, table, keys),
             EditorPage::Game => row_form::settings::show_game(editor, ui),
+            EditorPage::Rules => row_form::settings::show_rules(editor, ui),
             EditorPage::Interface => interface::show(editor, ui),
             EditorPage::Asset { path } => row_form::usages::show_asset(editor, ui, path),
             EditorPage::Problems => problems::show(editor, ui),

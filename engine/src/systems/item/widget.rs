@@ -17,8 +17,7 @@ use crate::systems::item::inline::{self, InlineItem};
 use crate::systems::item::rarity::ItemRarityId;
 use crate::systems::item::transfer;
 use crate::systems::item::{
-    DropItemRequest, Inventory, ItemDef, ItemId, ItemModuleKind, ItemStack, SplitStackRequest,
-    card, my_bag,
+    Bound, DropItemRequest, Inventory, ItemDef, ItemId, ItemStack, SplitStackRequest, card, my_bag,
 };
 use crate::systems::item::{ItemKind, ItemMessages};
 use crate::systems::mention::Mention;
@@ -98,12 +97,12 @@ impl CarriedInputs {
         let map = world.resource::<InputMap>();
         let takeovers = takeovers(world);
         let free = |action| !shadowed(map, &takeovers, action);
-        let carried = || inventory.stacks().map(|(_, stack)| stack.item.get(content));
+        let carried = || inventory.stacks().map(|(_, stack)| stack.item);
         CarriedInputs {
             uses: free(InputAction::UseItem)
-                && carried().any(|def| !matches!(def.kind, ItemKind::Resource)),
+                && carried().any(|item| item.kind(content) != ItemKind::Resource),
             carries: inventory.taken_slots() > 0,
-            drops: free(InputAction::DropItem) && carried().any(|def| !def.bound()),
+            drops: free(InputAction::DropItem) && carried().any(|item| !item.get(content).bound()),
             inspects: free(InputAction::InspectItem) && inventory.taken_slots() > 0,
         }
     }
@@ -305,7 +304,7 @@ impl<'a> ItemSlotLook<'a> {
     pub(crate) fn tile(content: &'a Content, stack: ItemStack) -> ItemSlotLook<'a> {
         ItemSlotLook {
             count: stack.count,
-            quest: stack.item.get(content).has(ItemModuleKind::QuestItem),
+            quest: stack.item.get(content).bound == Bound::QuestItem,
             ..ItemSlotLook::of(content, stack.item)
         }
     }
@@ -345,7 +344,7 @@ impl<'a> SlotRarity<'a> {
     pub(crate) fn of(content: &'a Content, rarity: ItemRarityId) -> SlotRarity<'a> {
         let def = rarity.get(content);
         SlotRarity {
-            gradient: def.gradient,
+            gradient: def.colours,
             icon: def.icon.as_ref(),
         }
     }
@@ -611,7 +610,6 @@ pub(super) fn bag_cells(world: &World) -> Vec<BagCell> {
             filled: inventory
                 .and_then(|inventory| inventory.at(slot as usize))
                 .map(|stack| {
-                    let def = stack.item.get(content);
                     let aside: u32 = asides.iter().map(|source| source(world, slot, stack)).sum();
                     let verdict = verdicts.iter().find_map(|source| source(world, stack));
                     let refused = matches!(verdict, Some(SlotVerdict::Refused(_)));
@@ -626,7 +624,8 @@ pub(super) fn bag_cells(world: &World) -> Vec<BagCell> {
                         hints: hints(
                             map,
                             &takeovers,
-                            def,
+                            content,
+                            stack.item,
                             stack.count.saturating_sub(aside),
                             messages,
                         )
@@ -660,8 +659,7 @@ fn slot_asides(world: &World) -> &[SlotAsideSource] {
 }
 
 fn bound_note(def: &ItemDef, messages: &ItemMessages) -> Option<String> {
-    def.has(ItemModuleKind::Bound)
-        .then(|| messages.bound_slot().to_owned())
+    def.bound().then(|| messages.bound_slot().to_owned())
 }
 
 /// Does what the inputs `matched` ask of the bag's slot `slot`, where `held` is what is left
@@ -748,13 +746,14 @@ fn shadowed(map: &InputMap, takeovers: &[(InputAction, String)], action: InputAc
 fn hints(
     map: &InputMap,
     takeovers: &[(InputAction, String)],
-    def: &ItemDef,
+    content: &Content,
+    item: ItemId,
     held: u32,
     messages: &ItemMessages,
 ) -> Vec<(InputAction, String)> {
     let inspect = (!shadowed(map, takeovers, InputAction::InspectItem))
         .then(|| (InputAction::InspectItem, messages.inspect().to_owned()));
-    let usage = card::use_hint(def, messages)
+    let usage = card::use_hint(content, item, messages)
         .filter(|_| held > 0 && !shadowed(map, takeovers, InputAction::UseItem))
         .map(|does| (InputAction::UseItem, does.to_string()));
     let splits = (held > 1 && !shadowed(map, takeovers, InputAction::SplitStack))

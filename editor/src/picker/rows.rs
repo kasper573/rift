@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 
-use engine::core::content::{Content, ContentFile, name_of, parent_of};
+use engine::core::content::{Content, ContentFile, FileShape, name_of, parent_of};
 use engine::core::script::RunnerKind;
 use engine::core::script::ScriptDef;
 use engine::core::script::Scripts;
@@ -127,7 +127,7 @@ impl PickSource for RowSource {
             .flatten();
         let mut listed = Vec::new();
         for table in &self.tables {
-            for key in cx.files.paths_of(table) {
+            for key in cx.project.names_of(table) {
                 let key = key.as_str();
                 let category = if self.only_scripts() {
                     script_runner(cx, key)
@@ -211,7 +211,8 @@ impl PickSource for RowSource {
     }
 
     fn creates(&self, cx: &FormCx) -> Vec<(String, FormAction)> {
-        if self.several() || cx.shapes.is_closed(&self.tables[0]) {
+        let listed = registry().shape_of(&self.tables[0]) == Some(FileShape::Row);
+        if self.several() || listed || cx.shapes.is_closed(&self.tables[0]) {
             return Vec::new();
         }
         let table = &self.tables[0];
@@ -246,10 +247,9 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
                 .strip_suffix(field!(SkillNode, skill))?;
             let class = cx.project.read::<ClassDef>(cx.row_key.as_deref()?).ok()?;
             let reader = cx.project.reader();
-            let (holder, _) = class.tree.0.iter().find(|(other, held)| {
-                other.as_str() != node && reader.path_of(held.skill) == Some(key)
-            })?;
-            Some(format!("already the node {holder}"))
+            let mut others = class.tree.0.iter().filter(|held| held.key.as_str() != node);
+            let holder = others.find(|held| reader.path_of(held.skill) == Some(key))?;
+            Some(format!("already the node {}", holder.key))
         }
         NpcDef::TABLE
             if cx.row_table.as_deref() == Some(QuestDef::TABLE) && path.ends_with("/npc") =>

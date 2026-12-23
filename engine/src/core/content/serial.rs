@@ -134,6 +134,14 @@ pub fn parts_from<'de, D: Deserializer<'de>>(
         .collect())
 }
 
+/// Reads a field where `null` is a value of its own, for a field marked `SchemaMark::NoneSaid`: only
+/// a field left out is none.
+pub fn said<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
 pub fn one() -> u32 {
     1
 }

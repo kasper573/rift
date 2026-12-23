@@ -11,18 +11,14 @@ use engine::systems::area::Place;
 use engine::systems::dialogue::{Conversation, ConversationRequest};
 use engine::systems::from_client;
 use engine::systems::interact::{self, InteractRequest};
-use engine::systems::item::{
-    DroppedItem, Inventory, ItemDef, ItemKind, PickupRequest, UseItemRequest,
-};
+use engine::systems::item::{DroppedItem, Inventory, ItemKind, PickupRequest, UseItemRequest};
 use engine::systems::movement::{MoveRequest, MoveSeq, Position};
 use engine::systems::npc::Npc;
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, start_of};
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::player::{AreaDrawn, ArrivalHold, ClientId, Players, RespawnRequest};
 use engine::systems::reach::ReachIntent;
-use engine::systems::skill::{
-    Affects, CastAim, Hotbar, HotbarEntry, SkillDef, Targeting, UseSkillRequest,
-};
+use engine::systems::skill::{Affects, CastAim, Hotbar, HotbarEntry, Targeting, UseSkillRequest};
 use engine::systems::{stat, visibility};
 
 /// Ticks between one fighter's casts: two seconds at the server's rate.
@@ -172,22 +168,19 @@ fn cast(
         return;
     }
     let skill = skills[round % skills.len()];
-    let def: &SkillDef = skill.get(content);
     let Some(at) = world.get::<Position>(player).map(|position| position.pos) else {
         return;
     };
-    let aim = match def.target {
+    let aim = match skill.targeting(content) {
         Targeting::Caster => CastAim::None,
         Targeting::Single {
             affects: Affects::Enemy,
-            ..
         } => match nearest_npc(world, at, |_, _| true) {
             Some((npc, _)) => CastAim::Actor(npc),
             None => return,
         },
         Targeting::Single {
             affects: Affects::Ally,
-            ..
         } => {
             let other = roster[(index + 1) % roster.len()];
             match player_of(world, other) {
@@ -197,24 +190,20 @@ fn cast(
         }
         Targeting::RangedArea {
             affects: Affects::Enemy,
-            ..
         }
         | Targeting::MeleeArea {
             affects: Affects::Enemy,
-            ..
         }
-        | Targeting::Spot { .. } => CastAim::Point(
+        | Targeting::Spot => CastAim::Point(
             nearest_npc(world, at, |_, _| true)
                 .map_or(at, |(_, pos)| pos)
                 .into(),
         ),
         Targeting::RangedArea {
             affects: Affects::Ally,
-            ..
         }
         | Targeting::MeleeArea {
             affects: Affects::Ally,
-            ..
         } => CastAim::Point(at.into()),
     };
     let conn = roster[index];
@@ -225,8 +214,7 @@ fn cast(
 fn drink(world: &mut World, content: &Content, conn: Entity, player: Entity) {
     let usable = world.get::<Inventory>(player).and_then(|bag| {
         bag.stacks().find_map(|(slot, stack)| {
-            let def: &ItemDef = stack.item.get(content);
-            matches!(def.kind, ItemKind::Usable { .. }).then_some(slot)
+            matches!(stack.item.kind(content), ItemKind::Usable { .. }).then_some(slot)
         })
     });
     if let Some(slot) = usable {

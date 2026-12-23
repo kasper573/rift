@@ -393,10 +393,8 @@ fn hills(times: Value) -> Sim {
                 json!({})
             },
         )
-        .row(
-            "status_effect",
-            "lit",
-            json!({ "name": "Lit", "icon": "icons/time.png", "category": "buff" }),
+        .status("lit",
+            json!({ "name": "Lit", "icon": "icons/time.png", "kind": "buff" }),
         )
         .load();
     let mut sim = Sim::new(content);

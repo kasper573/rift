@@ -10,11 +10,9 @@ use ui::words;
 use engine::core::content::ContentFile;
 use engine::core::content::{AssetKind, ImageRef};
 use engine::systems::class::{
-    AccessRequirement, BackdropFit, CanvasPoint, CanvasRect, ClassDef, NodeKey, SkillNode,
-    SkillTree, TreeBackdrop,
+    CanvasPoint, CanvasRect, ClassDef, NodeKey, SkillNode, SkillTree, TreeCell,
 };
-use engine::systems::skill::{Rank, SkillDef};
-use strum::VariantArray;
+use engine::systems::skill::{Rank, SkillDef, SkillId};
 use ui::egui::{Color32, CursorIcon, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use ui::menu;
 use ui::{glyph, ink};
@@ -92,23 +90,19 @@ pub(crate) fn node_skills(project: &Project, tree: &SkillTree) -> BTreeMap<NodeK
     let reader = project.reader();
     tree.0
         .iter()
-        .map(|(key, node)| {
+        .map(|node| {
             let shown = NodeSkill {
                 def: project.read_id(node.skill),
                 path: reader.path_of(node.skill).unwrap_or_default().to_owned(),
-                needs: node
-                    .requires
-                    .iter()
-                    .map(|requirement| {
-                        project
-                            .content
-                            .as_ref()
-                            .map(|content| requirement.line(content, tree).plain_words(content))
-                            .unwrap_or_default()
+                needs: tree
+                    .requirements(node)
+                    .filter_map(|requirement| {
+                        let content = project.content.as_ref()?;
+                        Some(requirement.line(content).plain_words(content))
                     })
                     .collect(),
             };
-            (key.clone(), shown)
+            (node.key.clone(), shown)
         })
         .collect()
 }
@@ -125,19 +119,15 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     let skills = node_skills(project, &tree);
     let mut changed: Option<&str> = None;
     toolbar(editor, ui, key, &mut class, &skills, &mut changed);
-    backdrop_bar(
-        editor,
-        ui,
-        key,
-        &mut class,
-        read.backdrop.as_ref(),
-        &mut changed,
-    );
+    backdrop_bar(editor, ui, key, &mut class, &mut changed);
     ui.add_space(4.0);
     if changed.is_none() {
         let shown = TreeShown {
             tree: &tree,
-            backdrop: read.backdrop.as_ref(),
+            backdrop: read
+                .backdrop
+                .as_ref()
+                .map(|image| (image, read.backdrop_frame)),
             skills: &skills,
         };
         canvas(editor, ui, key, &mut class, shown, &mut changed);
@@ -149,11 +139,12 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
 
 /// Takes `node` out of `tree`, and every requirement of another node on it.
 pub(crate) fn remove_node(tree: &mut SkillTree, node: &NodeKey) {
-    tree.0.remove(node);
-    for other in tree.0.values_mut() {
-        other.requires.retain(|requirement| {
-            !matches!(requirement, AccessRequirement::Skill { node: needed, .. } if needed == node)
-        });
+    let Some(skill) = tree.node(node.as_str()).map(|node| node.skill) else {
+        return;
+    };
+    tree.0.retain(|other| other.key != *node);
+    for other in &mut tree.0 {
+        other.after.retain(|first| first.skill != skill);
     }
 }
 
@@ -168,7 +159,7 @@ fn toolbar(
     let shapes = editor.shapes;
     let mut snap = editor.views.class.snap;
     let mut picked = String::new();
-    let granted: u32 = class.levels.iter().map(|level| level.skill_points.0).sum();
+    let granted: u32 = class.skill_points.iter().map(|points| points.0).sum();
     let cost: u32 = skills.values().map(NodeSkill::full_cost).sum();
     editor.with_form(
         ClassDef::TABLE,
@@ -210,17 +201,17 @@ fn toolbar(
     else {
         return;
     };
-    let taken = class.tree.0.keys().map(|key| key.0.clone()).collect();
+    let taken = class.tree.0.iter().map(|node| node.key.0.clone()).collect();
     let node = NodeKey::from(rows::free_name(&picked, &taken));
     let at = free_spot(&class.tree);
-    class.tree.0.insert(
-        node.clone(),
-        SkillNode {
-            skill,
-            requires: Vec::new(),
-            at,
-        },
-    );
+    class.tree.0.push(SkillNode {
+        key: node.clone(),
+        skill,
+        at: TreeCell::at(at),
+        after: Vec::new(),
+        level: None,
+        requires: None,
+    });
     *changed = Some("Add node");
     select_node(editor, key, Some(node.as_str()));
 }
@@ -230,66 +221,63 @@ fn backdrop_bar(
     ui: &mut Ui,
     key: &str,
     class: &mut ClassDef,
-    backdrop: Option<&TreeBackdrop>,
     changed: &mut Option<&'static str>,
 ) {
     let shapes = editor.shapes;
-    let mut image = backdrop.map_or(String::new(), |backdrop| backdrop.image.as_str().to_owned());
-    let mut fit = backdrop.map_or(BackdropFit::Contain, |backdrop| backdrop.fit);
+    let held = class.backdrop.clone();
+    let mut image = held
+        .as_ref()
+        .map_or_else(String::new, |held| held.as_str().to_owned());
     let mut framed = false;
     let mut removed = false;
-    editor.with_form(ClassDef::TABLE, Some(key), shapes.shape_of(ClassDef::TABLE), |cx| {
-        ui.horizontal(|ui| {
-            ui.label(theme::muted("backdrop").size(12.5));
-            ui.scope(|ui| {
-                ui.set_width(260.0);
-                picker::asset_of(ui, cx, AssetKind::Image, &mut image, "/backdrop/image");
+    editor.with_form(
+        ClassDef::TABLE,
+        Some(key),
+        shapes.shape_of(ClassDef::TABLE),
+        |cx| {
+            ui.horizontal(|ui| {
+                ui.label(theme::muted("backdrop").size(12.5));
+                ui.scope(|ui| {
+                    ui.set_width(260.0);
+                    picker::asset_of(ui, cx, AssetKind::Image, &mut image, "/backdrop");
+                });
+                if held.is_some() {
+                    framed = controls::button(ui, "frame the nodes")
+                        .on_hover_text("Sizes the frame to the nodes, with room around them")
+                        .clicked();
+                    removed = controls::button(ui, "remove").clicked();
+                }
             });
-            if backdrop.is_some() {
-                controls::combo(ui.id().with("backdrop-fit"))
-                    .selected_text(<&str>::from(fit))
-                    .show_ui(ui, |ui| {
-                        for &option in BackdropFit::VARIANTS {
-                            ui.selectable_value(&mut fit, option, <&str>::from(option));
-                        }
-                    })
-                    .response
-                    .on_hover_text("How the image meets its frame: shown whole, cropped to fill it, or stretched");
-                framed = controls::button(ui, "frame the nodes")
-                    .on_hover_text("Sizes the frame to the nodes, with room around them")
-                    .clicked();
-                removed = controls::button(ui, "remove").clicked();
-            }
-        });
-    });
+        },
+    );
     let frame = canvas_rect(nodes_frame(&class.tree));
-    match (backdrop, class.backdrop.as_mut()) {
-        (None, _) if !image.is_empty() => {
-            class.backdrop = Some(TreeBackdrop {
-                image: ImageRef::new(image),
-                frame,
-                fit: BackdropFit::Contain,
-            });
+    match held {
+        None if !image.is_empty() => {
+            class.backdrop = Some(ImageRef::new(image));
+            class.backdrop_frame = frame;
             *changed = Some("Add backdrop");
         }
-        (Some(_), _) if removed => {
+        Some(_) if removed => {
             class.backdrop = None;
             *changed = Some("Remove backdrop");
         }
-        (Some(held), Some(backdrop)) if image != held.image.as_str() => {
-            backdrop.image = ImageRef::new(image);
+        Some(held) if image != held.as_str() => {
+            class.backdrop = Some(ImageRef::new(image));
             *changed = Some("Change backdrop image");
         }
-        (Some(held), Some(backdrop)) if fit != held.fit => {
-            backdrop.fit = fit;
-            *changed = Some("Change backdrop fit");
-        }
-        (Some(_), Some(backdrop)) if framed => {
-            backdrop.frame = frame;
+        Some(_) if framed => {
+            class.backdrop_frame = frame;
             *changed = Some("Frame the nodes");
         }
         _ => {}
     }
+}
+
+/// What a skill learned first goes by, where no node of the tree teaches it.
+fn needed_name(editor: &Editor, skill: SkillId) -> String {
+    let reader = editor.reader();
+    let path = reader.as_ref().and_then(|reader| reader.path_of(skill));
+    shown_path(path.unwrap_or_default()).to_owned()
 }
 
 fn nodes_frame(tree: &SkillTree) -> Rect {
@@ -301,7 +289,7 @@ fn nodes_frame(tree: &SkillTree) -> Rect {
 #[derive(Clone, Copy)]
 struct TreeShown<'a> {
     tree: &'a SkillTree,
-    backdrop: Option<&'a TreeBackdrop>,
+    backdrop: Option<(&'a ImageRef, CanvasRect)>,
     skills: &'a BTreeMap<NodeKey, NodeSkill>,
 }
 
@@ -322,7 +310,7 @@ fn canvas(
         .filter(|_| editor.selection.keys.first().is_some_and(|k| k == key))
         .map(NodeKey::from);
     let snap = editor.views.class.snap;
-    let saved_frame = backdrop.map(|backdrop| backdrop.frame.rect());
+    let saved_frame = backdrop.map(|(_, frame)| frame.rect());
     // The canvas keeps the extent of the saved frame while one is dragged, so what is under
     // the pointer stays put until it is let go of.
     let frame = editor
@@ -334,8 +322,9 @@ fn canvas(
         .or(saved_frame);
     let (low, high) = tree
         .0
-        .values()
-        .map(|node| Vec2::new(node.at.x, node.at.y))
+        .iter()
+        .map(|node| node.at.point())
+        .map(|at| Vec2::new(at.x, at.y))
         .chain(
             saved_frame
                 .into_iter()
@@ -363,13 +352,11 @@ fn canvas(
             let to_screen = |at: CanvasPoint| origin + Vec2::new(at.x, at.y);
             let painter = ui.painter_at(rect);
             painter.rect_filled(rect, 0.0, theme::CANVAS);
-            if let (Some(backdrop), Some(frame)) = (backdrop, frame) {
+            if let (Some((image, _)), Some(frame)) = (backdrop, frame) {
                 let on_screen = frame.translate(origin.to_vec2());
-                if let Some(image) = editor.thumb(ui.ctx(), backdrop.image.as_str()) {
-                    let drawn = backdrop.fit.place(
-                        on_screen,
-                        Vec2::new(image.size[0] as f32, image.size[1] as f32),
-                    );
+                if let Some(image) = editor.thumb(ui.ctx(), image.as_str()) {
+                    let size = Vec2::new(image.size[0] as f32, image.size[1] as f32);
+                    let drawn = canvas_rect(on_screen).filled_by(size);
                     painter.with_clip_rect(on_screen.intersect(rect)).image(
                         image.texture.id(),
                         drawn,
@@ -413,23 +400,18 @@ fn canvas(
             let placed = |node: &NodeKey| -> Option<CanvasPoint> {
                 match &lifted {
                     Some((dragged, at)) if dragged == node => Some(*at),
-                    _ => tree.node(node).map(|node| node.at),
+                    _ => tree.node(node.as_str()).map(|node| node.at.point()),
                 }
             };
             let cycles = tree.cycles();
-            for (to, node) in &tree.0 {
-                let head = to_screen(placed(to).unwrap_or(node.at));
-                let required = node
-                    .requires
-                    .iter()
-                    .filter_map(|requirement| match requirement {
-                        AccessRequirement::Skill { node, .. } => Some(node),
-                        _ => None,
-                    });
-                for (index, from) in required.enumerate() {
-                    match placed(from) {
+            for node in &tree.0 {
+                let head = to_screen(placed(&node.key).unwrap_or(node.at.point()));
+                for (index, first) in node.after.iter().enumerate() {
+                    let from = tree.node_of(first.skill);
+                    match from.and_then(|from| placed(&from.key)) {
                         Some(at) => {
-                            let on_cycle = cycles.contains(to) && cycles.contains(from);
+                            let on_cycle =
+                                cycles.contains(&node.skill) && cycles.contains(&first.skill);
                             let color = if on_cycle {
                                 theme::DANGER
                             } else {
@@ -448,7 +430,7 @@ fn canvas(
                             painter.text(
                                 ghost + Vec2::new(0.0, NODE_RADIUS * 0.6 + 4.0),
                                 egui::Align2::CENTER_TOP,
-                                format!("{from}?"),
+                                format!("{}?", needed_name(editor, first.skill)),
                                 egui::FontId::monospace(10.5),
                                 theme::DANGER,
                             );
@@ -460,15 +442,16 @@ fn canvas(
             let overlapping: BTreeSet<&NodeKey> = tree
                 .0
                 .iter()
-                .filter(|(a, node)| {
-                    tree.0
-                        .iter()
-                        .any(|(b, other)| a != &b && node.at.overlaps(other.at))
+                .filter(|node| {
+                    let at = node.at.point();
+                    let mut others = tree.0.iter().filter(|other| other.key != node.key);
+                    others.any(|other| at.overlaps(other.at.point()))
                 })
-                .map(|(key, _)| key)
+                .map(|node| &node.key)
                 .collect();
-            for (node_key, node) in &tree.0 {
-                let at = placed(node_key).unwrap_or(node.at);
+            for node in &tree.0 {
+                let node_key = &node.key;
+                let at = placed(node_key).unwrap_or(node.at.point());
                 let center = to_screen(at);
                 let node_rect = Rect::from_center_size(center, Vec2::splat(NODE_RADIUS * 2.0));
                 let response = ui.interact(
@@ -578,23 +561,22 @@ fn canvas(
         editor.views.class.frame_drag = None;
     }
     if let Some(now) = frame_released
-        && let Some(backdrop) = class.backdrop.as_mut()
-        && backdrop.frame.rect() != now
+        && class.backdrop_frame.rect() != now
     {
-        backdrop.frame = canvas_rect(now);
+        class.backdrop_frame = canvas_rect(now);
         *changed = Some("Reframe backdrop");
     }
     if let Some((node, at)) = released {
         let blocked = tree
             .0
             .iter()
-            .any(|(other, placed)| *other != node && at.overlaps(placed.at));
+            .any(|other| other.key != node && at.overlaps(other.at.point()));
         if blocked {
             editor.warn("Nodes can't overlap");
-        } else if let Some(moved) = class.tree.0.get_mut(&node)
-            && moved.at != at
+        } else if let Some(moved) = class.tree.0.iter_mut().find(|held| held.key == node)
+            && moved.at != TreeCell::at(at)
         {
-            moved.at = at;
+            moved.at = TreeCell::at(at);
             *changed = Some("Move node");
         }
     }
@@ -801,15 +783,10 @@ fn free_spot(tree: &SkillTree) -> CanvasPoint {
             x: FIRST_SPOT.x + (index % SPOTS_PER_ROW) as f32 * SPOT_STEP.x,
             y: FIRST_SPOT.y + (index / SPOTS_PER_ROW) as f32 * SPOT_STEP.y,
         })
-        .find(|spot| !tree.0.values().any(|node| spot.overlaps(node.at)))
+        .find(|spot| !tree.0.iter().any(|node| spot.overlaps(node.at.point())))
         .unwrap_or(FIRST_SPOT)
 }
 
 fn canvas_rect(rect: Rect) -> CanvasRect {
-    CanvasRect {
-        x: rect.min.x,
-        y: rect.min.y,
-        width: rect.width(),
-        height: rect.height(),
-    }
+    CanvasRect([rect.min.x, rect.min.y, rect.width(), rect.height()])
 }

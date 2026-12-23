@@ -1,5 +1,6 @@
 use std::fmt::Display;
 
+use super::needed::NEEDED;
 use super::report::ContentProblem;
 
 #[derive(Default)]
@@ -22,6 +23,11 @@ impl RowCheck {
         expected: impl Display,
     ) {
         self.problem(pointer, ContentProblem::new(rule, found, expected));
+    }
+
+    /// A value still to be stated, that only what else the game holds tells is needed.
+    pub fn gap(&mut self, pointer: impl Into<String>, found: impl Display, expected: impl Display) {
+        self.problem(pointer, ContentProblem::new(NEEDED, found, expected).gap());
     }
 
     /// Something wrong the game loads with all the same.

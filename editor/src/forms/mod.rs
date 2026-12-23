@@ -31,7 +31,7 @@ pub use self::holes::{FieldHole, FormHoles, HoleRequest};
 pub(crate) use self::standing::{FieldOf, LaidFields, Standing, name_of_thing};
 use self::standing::{standing, worded};
 pub use self::values::metres;
-pub(crate) use self::values::{quantity, text_of};
+pub(crate) use self::values::text_of;
 use crate::landing::PageLanding;
 use crate::project::{Project, ProjectFiles};
 use crate::schema::{self, KeptValues, SchemaKind, SchemaShapes};
@@ -71,6 +71,8 @@ pub struct FormCx<'a> {
     pub locks: Vec<FixtureLock>,
     /// Which of its files states each value of the thing the form is of, when it is a whole one.
     pub laid: Option<Arc<LaidFields>>,
+    /// Whether the form is a page's own.
+    is_page: bool,
     pub room: FieldRoom,
     /// How many parts and lists the field being drawn stands within.
     within: usize,
@@ -124,6 +126,7 @@ impl<'a> FormCx<'a> {
             autofocus: false,
             locks: Vec::new(),
             laid: None,
+            is_page: false,
             room: FieldRoom::Narrow,
             within: 0,
             empty: None,
@@ -180,6 +183,7 @@ impl<'a> FormCx<'a> {
     /// and what it is for, beside and under each box while there is room.
     pub(crate) fn page_of(mut self, path: &str, width: f32) -> FormCx<'a> {
         self.laid = self.state.laid(self.project, path);
+        self.is_page = true;
         self.room = if width >= PAGE_ROOM {
             FieldRoom::Page
         } else {
@@ -458,7 +462,11 @@ pub(crate) fn fields(
     let tag = schema::tag_of(schema).map(|(tag, _)| tag);
     let mut listed: Vec<(FieldOf, Holding)> = schema::properties(schema)
         .into_iter()
-        .filter(|(name, _)| tag.as_ref() != Some(*name) && !hidden.contains(&name.as_str()))
+        .filter(|(name, field)| {
+            tag.as_ref() != Some(*name)
+                && !hidden.contains(&name.as_str())
+                && !SchemaMark::Identity.is_on(field)
+        })
         .map(|(name, schema)| {
             let field = FieldOf {
                 name,
@@ -959,7 +967,7 @@ fn settled(
 
 /// Tells the page's legend of a heading or a card that stands on the page itself.
 fn heading(cx: &mut FormCx, title: &str, rect: egui::Rect) {
-    if cx.laid.is_some() && cx.within == 0 {
+    if cx.is_page && cx.within == 0 {
         cx.state.headings.push(PageHeading {
             title: title.to_owned(),
             rect,
@@ -976,7 +984,7 @@ fn report(
     shown: &FieldShown,
 ) {
     cx.drawn(ui, path, shown.rect);
-    if cx.laid.is_some() && shown::probed(ui.ctx()) {
+    if cx.is_page && shown::probed(ui.ctx()) {
         shown::field(
             ui.ctx(),
             ShownField {

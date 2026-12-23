@@ -26,7 +26,7 @@ use crate::core::time;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::dialogue;
 use crate::systems::input::map::{self, InputAction};
-use crate::systems::item::rarity::{DropNaming, ItemRarityDef, RarityRank};
+use crate::systems::item::rarity::{DropNaming, DropNamingRule, ItemRarityDef, RarityRank};
 use crate::systems::item::render::DropAnim;
 use crate::systems::item::{self, DroppedItem, ItemId, ItemStack, Reservation};
 use crate::systems::movement::{Position, position};
@@ -178,11 +178,12 @@ pub fn named(world: &mut World) -> NamedItems {
         ), Without<DropAnim>>()
         .iter(world)
         .filter_map(|(entity, dropped, at, reservation, landed, rested)| {
-            let rarity = dropped.item.get(&content).rarity.get(&content);
+            let rarity_id = dropped.item.get(&content).rarity;
+            let (rarity, rank) = (rarity_id.get(&content), rarity_id.rank());
             let away = eye.distance(at.pos);
             let near = away <= drops.names_reach;
             let mine = item::takeable(reservation, &account);
-            let why = if mine && asked && near && rarity.rank >= naming.from {
+            let why = if mine && asked && near && rank >= naming.from {
                 Named::ByKey
             } else if pointed == Some(entity) {
                 Named::ByPointer
@@ -194,7 +195,7 @@ pub fn named(world: &mut World) -> NamedItems {
             } else {
                 return None;
             };
-            Some((entity, why, rarity.rank, away))
+            Some((entity, why, rank, away))
         })
         .collect();
     wanted.sort_by(|a, b| {
@@ -300,7 +301,7 @@ pub fn columns(world: &World, named: &NamedItems) -> Vec<PlateColumn> {
         }
         column.lines.sort_by(|a, b| {
             let (one, other) = (a.item.get(&content), b.item.get(&content));
-            let rank = |def: &item::ItemDef| def.rarity.get(&content).rank;
+            let rank = |def: &item::ItemDef| def.rarity.rank();
             rank(other)
                 .cmp(&rank(one))
                 .then_with(|| one.name.cmp(&other.name))
@@ -358,7 +359,7 @@ fn outline(world: &mut World, named: &NamedItems) {
                 .then_some(drops.outline),
             };
             let wanted = width.map(|width| Outline {
-                color: dropped.item.get(&content).rarity.get(&content).gradient.from.color(),
+                color: dropped.item.get(&content).rarity.get(&content).colours.from.color(),
                 width,
             });
             (wanted.as_ref() != drawn).then_some((entity, wanted))
@@ -450,10 +451,10 @@ fn names_itself(
     near: bool,
     now: Seconds,
 ) -> Option<f32> {
-    match rarity.dropped.named {
-        DropNaming::OnKey => None,
-        DropNaming::Always => near.then_some(1.0),
-        DropNaming::For { seconds } => {
+    match rarity.name_shows {
+        DropNaming::Rule(DropNamingRule::OnKey) => None,
+        DropNaming::Rule(DropNamingRule::Always) => near.then_some(1.0),
+        DropNaming::For(seconds) => {
             let lasts = landed.map(|landed| landed.0 + seconds);
             let until = match (lasts, rested.map(|rested| rested.0)) {
                 (Some(lasts), Some(rested)) if rested > lasts => rested,
@@ -564,7 +565,7 @@ fn draw_plates(world: &mut World) {
                 name: def.name.clone(),
                 count: line.count,
                 icon: gui::image(world, &def.icon).map(|icon| icon.texture),
-                color: rarity.gradient.colors()[0],
+                color: rarity.colours.colors()[0],
                 mine: line.mine,
                 hovered,
                 leaving,
@@ -574,7 +575,7 @@ fn draw_plates(world: &mut World) {
             let theirs = if line.mine { 1.0 } else { THEIRS_OPACITY };
             laid.push(Laid {
                 rect: over_point(Pos2::new(over.x, over.y), look.size(&gui), screen),
-                rank: Some(rarity.rank),
+                rank: Some(def.rarity.rank()),
                 pile,
                 opacity: opacity * strength * theirs,
                 drawn: Drawn::Plate(look),

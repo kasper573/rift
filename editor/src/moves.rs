@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use engine::core::content::{
-    ContentScope, FIXTURES_DIR, SETTINGS_FILE, STARTER_DIR, fields_file, identified, name_of,
-    parent_of, table_of,
+    ContentScope, FIXTURES_DIR, RULES_FILE, SETTINGS_FILE, STARTER_DIR, fields_file, identified,
+    name_of, parent_of, table_of,
 };
 use engine::systems::registry;
 
@@ -59,6 +59,9 @@ pub(crate) fn fixed_place(path: &str) -> Option<&'static str> {
     }
     if path == SETTINGS_FILE {
         return Some("it is the game's settings, which the engine reads at this path");
+    }
+    if path == RULES_FILE {
+        return Some("it is the game's rules, which the engine reads at this path");
     }
     if registry.default_of(path).is_some() {
         return Some("it is a default file, which the engine reads at this path");
@@ -360,7 +363,7 @@ pub(crate) fn rewrite_renamed<'f>(
     let holders: BTreeSet<&str> = files
         .into_iter()
         .filter_map(|file| match file {
-            file if file == SETTINGS_FILE || registry().default_of(file).is_some() => Some(file),
+            file if file == SETTINGS_FILE || is_whole(file) => Some(file),
             file => content_of(file).map(|(_, path)| path),
         })
         .collect();
@@ -375,8 +378,8 @@ pub(crate) fn rewrite_renamed<'f>(
             }
             continue;
         }
-        if registry().default_of(holder).is_some() {
-            for (file, bytes) in reader.rewritten_default(holder, renames) {
+        if is_whole(holder) {
+            for (file, bytes) in reader.rewritten_whole(holder, renames) {
                 edit.write(file, FileBytes::from(bytes));
             }
             continue;
@@ -390,6 +393,11 @@ pub(crate) fn rewrite_renamed<'f>(
         }
     }
     Ok(holders.len())
+}
+
+/// Whether `file` is read as no type's own, so its names are rewritten where they stand.
+fn is_whole(file: &str) -> bool {
+    file == RULES_FILE || registry().default_of(file).is_some()
 }
 
 /// Moves and renames as one step, and points every open tab and the selection at where things

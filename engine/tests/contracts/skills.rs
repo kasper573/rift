@@ -549,32 +549,46 @@ fn a_reset_asks_first_and_gives_every_point_back() {
 /// A fighter in a yard, wearing a sword whose strike is their basic attack, with a tree of
 /// skills to learn: an area sweep, a guard, a second wind that needs both, and a knife throw
 /// that costs a knife.
+#[test]
+fn two_uses_of_the_last_potion_in_one_tick_drink_it_once() {
+    let (mut sim, player) = yard();
+    stat::drain(&mut sim.world, player, Vital::Mana, 6.0);
+    sim.give(player, "sip", 1);
+    let slot = sim.slot_of(player, "sip");
+    let conn = sim.conn(1);
+    sim.send(conn, UseItemRequest { slot });
+    sim.send(conn, UseItemRequest { slot });
+    sim.run(0.5);
+    assert_eq!(sim.count(player, "sip"), 0);
+    assert_eq!(stat::current(&sim.world, player, Vital::Mana), 1.0);
+}
+
 fn yard() -> (Sim, Entity) {
     let content = Game::new()
         .area("yard", &Map::open(15, 9), json!([]))
         .hero("yard", 4.0, 4.0)
         .sword()
-        .edit("character", "hero", |hero| {
+        .edit_settings(|settings| {
+                    let hero = &mut settings["player"];
             hero["stats"]["mana"] = json!(4.0);
             hero["stats"]["max_mana"] = json!(6.0);
         })
         .edit("class", "hero", |hero| {
-            hero["levels"] = json!([
-                { "xp": 0, "skill_points": 1 },
-                { "xp": 30, "skill_points": 1 },
-            ]);
-            hero["tree"] = json!({
-                "cleave": { "skill": "cleave.skill.json", "at": { "x": 0.0, "y": 0.0 } },
-                "guard": { "skill": "guard.skill.json", "at": { "x": 80.0, "y": 0.0 } },
-                "second_wind": {
+            hero["xp"] = json!([0, 30]);
+            hero["skill_points"] = json!([1, 1]);
+            hero["tree"] = json!([
+                { "key": "cleave", "skill": "cleave.skill.json", "at": [0.0, -0.428571] },
+                { "key": "guard", "skill": "guard.skill.json", "at": [0.5, -0.428571] },
+                {
+                    "key": "second_wind",
                     "skill": "second_wind.skill.json",
-                    "requires": [{ "type": "skill", "node": "cleave" }, { "type": "skill", "node": "guard" }],
-                    "at": { "x": 40.0, "y": 80.0 },
+                    "at": [0.25, 0.142857],
+                    "after": [{ "skill": "cleave.skill.json" }, { "skill": "guard.skill.json" }],
                 },
-                "throw_knife": { "skill": "throw_knife.skill.json", "at": { "x": 160.0, "y": 0.0 } },
-                "sweep": { "skill": "sweep.skill.json", "at": { "x": 240.0, "y": 0.0 } },
-                "lunge": { "skill": "lunge.skill.json", "at": { "x": 320.0, "y": 0.0 } },
-            });
+                { "key": "throw_knife", "skill": "throw_knife.skill.json", "at": [1.0, -0.428571] },
+                { "key": "sweep", "skill": "sweep.skill.json", "at": [1.5, -0.428571] },
+                { "key": "lunge", "skill": "lunge.skill.json", "at": [2.0, -0.428571] },
+            ]);
         })
         .row(
             "skill",
@@ -582,13 +596,11 @@ fn yard() -> (Sim, Entity) {
             skill(
                 "Cleave",
                 json!({
-                    "target": {
-                        "type": "melee_area",
-                        "affects": "enemy",
-                        "shape": { "type": "cone", "angle": 90.0, "length": 2.0 },
-                    },
+                    "target": "enemy",
+                    "area": { "cone": { "angle": 90.0, "length": 2.0 } },
+                    "area_from": "self",
+                    "points": [1, 1],
                     "cooldown": 6.0,
-                    "levels": [{ "cost": 1, "stats": {} }, { "cost": 1, "stats": {} }],
                 }),
                 "cleave_strike",
             ),
@@ -600,10 +612,12 @@ fn yard() -> (Sim, Entity) {
             skill(
                 "Throw Knife",
                 json!({
-                    "target": { "type": "single", "affects": "enemy", "range": 4.0 },
+                    "target": "enemy",
+                    "range": 4.0,
+                    "points": [1],
+                    "mana": 4.0,
                     "cooldown": 2.0,
-                    "cost": [{ "item": "knife.item.json" }],
-                    "levels": [{ "cost": 1, "stats": { "mana": 4.0 } }],
+                    "uses_up": [{ "item": "knife.item.json" }],
                 }),
                 "throw_knife_strike",
             ),
@@ -615,14 +629,11 @@ fn yard() -> (Sim, Entity) {
             skill(
                 "Sweep",
                 json!({
-                    "target": {
-                        "type": "ranged_area",
-                        "affects": "enemy",
-                        "range": 2.0,
-                        "shape": { "type": "line", "length": 2.0, "width": 1.0 },
-                        "max_targets": 1,
-                    },
-                    "levels": [{ "cost": 1, "stats": {} }],
+                    "target": "enemy",
+                    "range": 2.0,
+                    "area": { "line": { "length": 2.0, "width": 1.0 } },
+                    "max_targets": 1,
+                    "points": [1],
                 }),
                 "sweep_strike",
             ),
@@ -634,9 +645,12 @@ fn yard() -> (Sim, Entity) {
             skill(
                 "Lunge",
                 json!({
-                    "target": { "type": "single", "affects": "enemy" },
-                    "equipment_categories": [path("equipment_category", "blade"), path("equipment_category", "spear")],
-                    "levels": [{ "cost": 1, "stats": {} }],
+                    "target": "enemy",
+                    "points": [1],
+                    "wielding": [
+                        path("categories", "blade"),
+                        path("categories", "spear"),
+                    ],
                 }),
                 "lunge_strike",
             ),
@@ -649,11 +663,7 @@ fn yard() -> (Sim, Entity) {
             "zap",
             skill(
                 "Zap",
-                json!({
-                    "target": { "type": "single", "affects": "enemy" },
-                    "basic_attack": true,
-                    "levels": [{ "cost": 1, "stats": {} }],
-                }),
+                json!({ "target": "enemy", "points": [1], "basic_attack": true }),
                 "zap_strike",
             ),
         )
@@ -671,24 +681,20 @@ fn yard() -> (Sim, Entity) {
                 },
             }),
         )
-        .item(
+        .equipment(
             "wand",
-            json!({ "kind": {
-                "type": "equipment",
-                "category": path("equipment_category", "blade"),
-                "wear": "held",
+            json!({
+                "category": path("categories", "blade"),
                 "stance": path("stance", "sword"),
-                "grants": [path("skill", "zap")],
-            } }),
+                "skills": [path("skill", "zap")],
+            }),
         )
-        .item(
+        .equipment(
             "pike",
-            json!({ "kind": {
-                "type": "equipment",
-                "category": path("equipment_category", "spear"),
-                "wear": "held",
+            json!({
+                "category": path("categories", "spear"),
                 "stance": path("stance", "sword"),
-            } }),
+            }),
         )
         .row("skill", "guard", self_skill("Guard", "guard_breathe"))
         .script("guard_breathe", "skill", breathing())
@@ -698,8 +704,9 @@ fn yard() -> (Sim, Entity) {
         .item(
             "potion",
             json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "stack", "max": 5 }, { "type": "script", "script": "potion_drink.script.json" }],
+                "category": "material",
+                "stack": 5,
+                "scripts": [{ "script": "potion_drink.script.json" }],
             }),
         )
         .script(
@@ -711,12 +718,28 @@ fn yard() -> (Sim, Entity) {
                 "refresh": { "type": "heal", "restores": "mana", "by": 10.0 },
             }),
         )
-        .item("knife", json!({ "kind": { "type": "resource" }, "modules": [{ "type": "stack", "max": 20 }] }))
+        .item(
+            "sip",
+            json!({
+                "category": "material",
+                "scripts": [{ "script": "sip_drink.script.json" }],
+            }),
+        )
+        .script(
+            "sip_drink",
+            "item",
+            json!({
+                "used": { "type": "on", "event": "used", "next": "drink" },
+                "drink": { "type": "items", "take": [{ "item": "sip.item.json" }], "done": "refresh" },
+                "refresh": { "type": "heal", "restores": "mana", "by": 1.0 },
+            }),
+        )
+        .item("knife", json!({ "category": "material", "stack": 20 }))
         .item(
             "draught",
             json!({
-                "kind": { "type": "usable" },
-                "modules": [{ "type": "script", "script": "draught_drink.script.json" }],
+                "category": "material",
+                "scripts": [{ "script": "draught_drink.script.json" }],
             }),
         )
         .script(
@@ -780,7 +803,7 @@ fn skill(name: &str, fields: Value, script: &str) -> Value {
     let mut row = json!({
         "name": name,
         "icon": "icons/skill.png",
-        "modules": [{ "type": "script", "script": path("script", script) }],
+        "scripts": [{ "script": path("script", script) }],
     });
     for (field, value) in fields.as_object().expect("a skill's fields") {
         row[field] = value.clone();
@@ -791,7 +814,7 @@ fn skill(name: &str, fields: Value, script: &str) -> Value {
 fn self_skill(name: &str, script: &str) -> Value {
     skill(
         name,
-        json!({ "target": { "type": "caster" }, "cooldown": 20.0, "levels": [{ "cost": 1, "stats": {} }] }),
+        json!({ "target": "self", "points": [1], "cooldown": 20.0 }),
         script,
     )
 }

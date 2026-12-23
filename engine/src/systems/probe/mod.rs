@@ -1289,7 +1289,7 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
             rect: gui::window_rect(rect),
             tilt: item::card::tilt(world).into(),
             lamp: item::card::lamp(world).map(Into::into),
-            material: card_material(&content, item.get(&content).rarity.get(&content).card_style),
+            material: card_material(&content, item.get(&content).rarity.get(&content).card),
         }),
         skill_card: skill::card::shown(world)
             .zip(hud::pinned_rect::<SkillId>(world))
@@ -1298,7 +1298,7 @@ fn snapshot(world: &mut World) -> ProbeSnapshot {
                 rect: gui::window_rect(rect),
                 tilt: skill::card::tilt(world).into(),
                 lamp: skill::card::lamp(world).map(Into::into),
-                material: card_material(&content, skill.get(&content).card_style),
+                material: card_material(&content, skill.get(&content).finish),
             }),
         quest_card: quest::card::shown(world).map(|(quest, rect)| ProbeQuestCard {
             quest,

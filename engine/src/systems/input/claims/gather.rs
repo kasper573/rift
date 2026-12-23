@@ -5,6 +5,7 @@ use crate::core::render::Pointed;
 use crate::core::render::world::decal::GroundDecal;
 use crate::systems::input::claims::{Claimant, ClickClaim, Cursor};
 use crate::systems::input::marks;
+use crate::systems::interface::CursorShape;
 use crate::systems::player::session;
 use crate::systems::resource::render::pointed_at;
 use crate::systems::resource::{GatherRequest, Resource};
@@ -32,8 +33,9 @@ impl Claimant for GatherClaimant {
             return None;
         };
         let content = world.resource::<Content>();
-        let kind = world.get::<Resource>(target)?.def.get(content).tool;
-        Some(Cursor::Shaped(kind.get(content).cursor))
+        let work = world.get::<Resource>(target)?.def.get(content).work;
+        let own = work.get(content).cursor.map(Cursor::Shaped);
+        Some(own.unwrap_or_else(|| Cursor::fixed(world, CursorShape::Use)))
     }
 
     fn mark(&self, world: &mut World, claim: ClickClaim) -> Option<GroundDecal> {

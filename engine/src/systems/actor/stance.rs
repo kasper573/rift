@@ -151,7 +151,7 @@ impl StanceDef {
 /// The stance of an item a hand can show, when it is one.
 pub fn of_item(content: &Content, item: ItemId) -> Option<StanceId> {
     item.get(content)
-        .wear()
+        .wear(content)
         .and_then(Wear::grasp)
         .map(|(stance, _)| stance)
 }

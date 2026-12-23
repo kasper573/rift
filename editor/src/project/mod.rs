@@ -595,6 +595,14 @@ impl Project {
         self.read(self.reader().path_of(id)?).ok()
     }
 
+    /// What files name each content of `table` by, in order: the path of its file, or the word of
+    /// its row in the rules.
+    pub(crate) fn names_of(&self, table: &str) -> Vec<String> {
+        let reader = self.reader();
+        let named = reader.scope().files_named(table);
+        named.map_or_else(Vec::new, |names| names.paths().to_vec())
+    }
+
     /// The game's settings as the game reads them, as the files stand now.
     pub fn settings(&self) -> Result<Arc<GameSettings>, Arc<Unreadable>> {
         self.typed.settings(&self.files)

@@ -18,8 +18,8 @@ pub mod vocabulary;
 mod words;
 
 pub use bind::{
-    Bind, Binder, ScriptSite, ScriptedRow, content_label, owner_label, owner_name, owner_site,
-    saved_label, spawn_world_owners,
+    Bind, Binder, ScriptSite, ScriptedRow, all_read, any_answers, listed_scripts, module_scripts,
+    owner_label, owner_name, owner_site, saved_label, spawn_world_owners,
 };
 pub use compile::{
     Answered, Compiler, EffectCall, EffectLook, EffectStep, Eval, OwnerRow, Procedure, Reached,
@@ -110,6 +110,14 @@ pub struct ScriptDef {
     pub nodes: BTreeMap<String, Node>,
 }
 
+impl ScriptDef {
+    /// Whether an entry of it answers events of `kind`.
+    pub fn answers(&self, kind: EventKind) -> bool {
+        let mut nodes = self.nodes.values();
+        nodes.any(|node| matches!(node, Node::On { event, .. } if event.kind() == kind))
+    }
+}
+
 fn is_default<T: Default + PartialEq>(value: &T) -> bool {
     *value == T::default()
 }
@@ -160,9 +168,10 @@ impl ScriptModule {
 }
 
 /// A script module as a row lists it among its modules, tagged with its `type`.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ListedScriptModule {
+    /// A script gives it behaviour of its own.
     Script(ScriptModule),
 }
 

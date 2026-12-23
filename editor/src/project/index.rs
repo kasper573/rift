@@ -171,7 +171,7 @@ enum Class {
     Unknown,
 }
 
-/// The set a file or bundle at `path` is sorted into, none for the settings.
+/// The set a file or bundle at `path` is sorted into, none for the settings and the rules.
 fn class_of(path: &str, dir: bool) -> Option<Class> {
     static TYPES: LazyLock<Vec<FileType>> = LazyLock::new(|| registry().file_types());
     match files::classify(path, dir, &TYPES) {
@@ -179,7 +179,7 @@ fn class_of(path: &str, dir: bool) -> Option<Class> {
         Ok(Some(GameFile::Media(_))) => Some(Class::Media),
         Ok(Some(GameFile::Note)) => Some(Class::Note),
         Ok(Some(GameFile::Other)) => Some(Class::Other),
-        Ok(Some(GameFile::Settings | GameFile::Default(_)) | None) => None,
+        Ok(Some(GameFile::Settings | GameFile::Rules | GameFile::Default(_)) | None) => None,
         Err(_) => Some(Class::Unknown),
     }
 }

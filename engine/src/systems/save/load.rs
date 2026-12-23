@@ -5,7 +5,6 @@ use crate::core::content::{
     Content, ContentScope, MissingFile, SavedList, name_of, serial, with_content,
 };
 use crate::core::store::{self, RecordStoreProblem};
-use crate::systems::GameSettings;
 use crate::systems::actor::ActorModel;
 use crate::systems::area;
 use crate::systems::area::Place;
@@ -17,6 +16,7 @@ use crate::systems::player::snapshot::{
 };
 use crate::systems::skill::Learned;
 use crate::systems::skill::learn::plan;
+use crate::systems::{GameSettings, registry};
 
 /// A saved character as the game it is read under takes it: where it starts, and what the game
 /// changing since it was saved did to it that its player has not been told.
@@ -31,31 +31,9 @@ pub struct LoadedCharacter {
 /// game no longer has is set aside, and what no longer fits is put right. Refused when it is not
 /// a record this build reads whole, or names something no character is without.
 pub fn load(content: &Content, body: &str) -> Result<LoadedCharacter, RecordStoreProblem> {
-    let scope = ContentScope::saves(content).setting_aside();
-    let mut saved: SavedCharacter = store::read(body, &scope)?;
-    let (start, mut changes) = refit(content, &mut saved.character).map_err(|problem| {
-        RecordStoreProblem(format!(
-            "the character of {} names what the game no longer has: {problem}",
-            saved.account.0
-        ))
-    })?;
-    let told = std::mem::replace(&mut saved.told, changes.clone());
-    changes.retain(|change| !told.contains(change));
-    Ok(LoadedCharacter {
-        saved,
-        start,
-        changes,
-    })
-}
-
-/// Puts right what of `character`, read setting aside whatever names a file the game no longer
-/// has, does not fit the game `content` holds: where it starts, and what changed of it. Refused
-/// when it names something gone that no character is without.
-pub(crate) fn refit(
-    content: &Content,
-    character: &mut CharacterSnapshot,
-) -> Result<(Place, Vec<GameChange>), serde_json::Error> {
     let scope = ContentScope::saves(content);
+    let mut saved: SavedCharacter = store::read(body, &scope.clone().setting_aside())?;
+    let character = &mut saved.character;
     let mut changes = gone(character);
     if character
         .basic_attack
@@ -64,12 +42,24 @@ pub(crate) fn refit(
         character.basic_attack = None;
     }
     let start = settle_start(content, &scope, character);
-    let (whole, _) = with_content(scope, || serde_json::to_string(&*character));
-    whole?;
+    let (whole, _) = with_content(scope, || serde_json::to_string(&saved.character));
+    whole.map_err(|problem| {
+        RecordStoreProblem(format!(
+            "the character of {} names what the game no longer has: {problem}",
+            saved.account.0
+        ))
+    })?;
+    let character = &mut saved.character;
     changes.extend(refit_gear(content, character));
     changes.extend(refit_bag(content, character));
     changes.extend(refit_skills(content, character));
-    Ok((start, changes))
+    let told = std::mem::replace(&mut saved.told, changes.clone());
+    changes.retain(|change| !told.contains(change));
+    Ok(LoadedCharacter {
+        saved,
+        start,
+        changes,
+    })
 }
 
 /// A character memory still holds as it left a world of this server, whose game is the one it
@@ -96,7 +86,7 @@ fn gone(character: &CharacterSnapshot) -> Vec<GameChange> {
         .chain(missing(&character.statuses))
         .chain(missing(&character.recipe_masteries))
         .map(|file| GameChange::Gone {
-            table: file.table.to_owned(),
+            table: registry().one_of(file.table).to_owned(),
             name: name_of(&file.path).to_owned(),
         })
         .collect();
@@ -112,7 +102,7 @@ fn settle_start(
     scope: &ContentScope,
     character: &mut CharacterSnapshot,
 ) -> Place {
-    let spawn = content.built::<GameSettings>().initial_spawn;
+    let spawn = content.built::<GameSettings>().start;
     let kept = match character.start {
         CharacterStart::At(place) if scope.holds(place.area) => area::standable(content, place),
         CharacterStart::At(_) => None,

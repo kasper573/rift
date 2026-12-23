@@ -15,6 +15,7 @@ use crate::core::content::Content;
 use crate::core::gui;
 use crate::systems::equipment::UnequipRequest;
 use crate::systems::hud::{self, Carried};
+use crate::systems::item::ItemId;
 use crate::systems::item::grid::{self, SLOT_GAP, item_grid};
 use crate::systems::item::widget::{self, SLOT};
 use crate::systems::item::{
@@ -42,12 +43,12 @@ pub struct BagFilter {
 }
 
 impl BagFilter {
-    /// Whether a stack of `def` is shown: every word typed is in its name, whatever their case,
+    /// Whether a stack of `item` is shown: every word typed is in its name, whatever their case,
     /// and it is of the type picked.
-    pub fn shows(&self, def: &ItemDef) -> bool {
-        let name = def.name.to_lowercase();
+    pub fn shows(&self, content: &Content, item: ItemId) -> bool {
+        let name = item.get(content).name.to_lowercase();
         self.category
-            .is_none_or(|category| def.category() == category)
+            .is_none_or(|category| item.category(content) == category)
             && self
                 .words
                 .split_whitespace()
@@ -70,7 +71,7 @@ pub fn categories_used(content: &Content) -> Vec<ItemCategory> {
         .filter(|&category| {
             content
                 .ids::<ItemDef>()
-                .any(|item| item.get(content).category() == category)
+                .any(|item| item.category(content) == category)
         })
         .collect()
 }
@@ -109,7 +110,7 @@ pub fn bag_view(ui: &mut Ui, world: &mut World, view: BagView) {
             filter.is_open()
                 || cell
                     .stack()
-                    .is_some_and(|stack| filter.shows(stack.item.get(&content)))
+                    .is_some_and(|stack| filter.shows(&content, stack.item))
         })
         .collect();
     let sorting = world.resource::<Arranging>().sorting.is_some();
@@ -453,7 +454,7 @@ fn type_picker(
             for category in categories_used(content) {
                 let held = bag
                     .stacks()
-                    .filter(|(_, stack)| stack.item.get(content).category() == category)
+                    .filter(|(_, stack)| stack.item.category(content) == category)
                     .count() as u32;
                 let text = words.category_count(category.named(words), held);
                 let text = if held == 0 {

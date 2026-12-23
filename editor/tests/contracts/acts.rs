@@ -37,7 +37,7 @@ fn camp() -> Game {
         .prop("plank", json!({ "type": "none" }))
         .item(
             "cap",
-            json!({ "kind": { "type": "resource" }, "look": path("prop", "plank") }),
+            json!({ "category": "material", "look": path("prop", "plank") }),
         )
         .edit_scene("area", support::AREA, |scene| {
             let at = json!({ "x": 2.0, "y": 2.0 });
@@ -122,7 +122,7 @@ fn a_new_thing_asks_its_name_alone_lies_where_its_kind_does_and_stops_the_game_u
         .iter()
         .find(|finding| finding.thing == second)
         .expect("what the item needs");
-    for field in ["look", "icon", "kind"] {
+    for field in ["icon", "category"] {
         assert!(rag.fields.iter().any(|lacks| lacks == field), "{rag:?}");
     }
     window.press(&mut editor, Key::F5, Modifiers::NONE);
@@ -229,7 +229,7 @@ fn deleting_takes_a_thing_out_of_all_that_named_it_and_one_undo_brings_every_byt
         [
             (area(), PlaceLeft::TakenOut),
             (area(), PlaceLeft::WentBack),
-            (path("item", "cap"), PlaceLeft::Empty),
+            (path("item", "cap"), PlaceLeft::WentBack),
         ]
     );
     let nodes = scene(&mut editor);

@@ -162,7 +162,7 @@ pub struct MarketSettings {
     /// The item a new listing's first price row starts on. A listing's goods and price may hold any
     /// items that can change hands.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub default_currency: ItemId,
+    pub currency: ItemId,
     /// How many different items a listing's goods may hold.
     pub max_goods_items: u32,
     /// How many different items a listing's price may hold.
@@ -170,8 +170,9 @@ pub struct MarketSettings {
     /// The lengths a seller may choose from.
     pub durations: Vec<Seconds>,
     /// The item the deposit is paid in.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub deposit_currency: ItemId,
+    #[schemars(transform = SchemaMark::Blank.with("the currency"))]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deposit_currency: Option<ItemId>,
     /// How many of the deposit currency a listing costs, kept by the market unless the listing
     /// is taken.
     pub deposit: u32,
@@ -184,7 +185,7 @@ pub struct MarketSettings {
 impl MarketSettings {
     /// What listing costs.
     pub fn deposit(&self) -> ItemStack {
-        ItemStack::new(self.deposit_currency, self.deposit)
+        ItemStack::new(self.deposit_currency.unwrap_or(self.currency), self.deposit)
     }
 
     /// What a listing of `goods` costs its seller: the goods, and the deposit unless it is none.
@@ -752,10 +753,13 @@ pub(crate) fn mine(society: &Society, account: &AccountId) -> Vec<ListingRow> {
 pub(crate) fn check(loading: &mut Loading, content: &Content, settings: &GameSettings) {
     if let Some(market) = &settings.market {
         let named = [
-            ("/market/default_currency", market.default_currency),
+            ("/market/currency", Some(market.currency)),
             ("/market/deposit_currency", market.deposit_currency),
         ];
         for (pointer, item) in named {
+            let Some(item) = item else {
+                continue;
+            };
             if content
                 .table::<ItemDef>()
                 .get(item)
