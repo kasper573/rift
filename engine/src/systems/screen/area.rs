@@ -28,9 +28,10 @@ use crate::core::timeline;
 use crate::core::units::{Meters, Radians, Seconds};
 use crate::systems::actor::Actor;
 use crate::systems::area::rain::{self, FallHeard};
+use crate::systems::area::render::SoundingObject;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
-use crate::systems::area::soundscape::HeardAround;
+use crate::systems::area::soundscape::{HeardAround, prop_zone};
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::identity::GlobalId;
 use crate::systems::input::map::InputAction;
@@ -268,7 +269,7 @@ fn play_area_soundscape(
     areas: Query<&AreaTag>,
     content: Res<Content>,
     (heard, listener): (Option<Res<FallHeard>>, Res<Listener>),
-    sky: Option<Res<SkyNow>>,
+    (sky, sounding): (Option<Res<SkyNow>>, Query<&SoundingObject>),
     mut around: Local<Option<HeardAt>>,
     mut soundscape: ResMut<Soundscape>,
 ) {
@@ -299,6 +300,8 @@ fn play_area_soundscape(
         .filter(|held| held.area == area_id)
         .map_or(&nothing, |held| &held.heard);
     let mut zones = area::soundscape::zones(area, &content, heard_around, share);
+    let objects = sounding.iter();
+    zones.extend(objects.filter_map(|object| prop_zone(&content, &object.0, share)));
     zones.extend(rain::fall_zones(
         area,
         heard.map_or(FallHeard::default(), |heard| *heard),

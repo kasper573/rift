@@ -41,10 +41,10 @@ fn a_player_is_shown_what_stands_in_sight_and_is_there_for_them() {
     let sight = visibility::sight(&sim.world);
     let near = spawn(&mut sim, hero, Offset::new(sight.0 - 4.0, 0.0));
     let far = spawn(&mut sim, hero, Offset::new(sight.0 + 40.0, 0.0));
-    let gate =
-        area::object::named(&sim.world, sim.id::<AreaDef>("field"), "gate").expect("the gate");
-    let watch =
-        area::object::named(&sim.world, sim.id::<AreaDef>("field"), "watch").expect("the watch");
+    let gate = area::object::named(&sim.world, sim.id::<AreaDef>("field"), "gate", None)
+        .expect("the gate");
+    let watch = area::object::named(&sim.world, sim.id::<AreaDef>("field"), "watch", None)
+        .expect("the watch");
     let crow = sim.id::<NpcDef>("crow");
     let theirs = npc::summon(
         &mut sim.world,
@@ -475,20 +475,20 @@ fn field_with(life: Option<serde_json::Value>) -> Sim {
             &Map::open(120, 12),
             json!([
                 {
-                    "type": "object",
+                    "type": "place",
                     "name": "gate",
-                    "shape": { "type": "rect", "x": 8.0, "y": 5.0, "w": 2.0, "h": 2.0 },
+                    "outlines": [testkit::box_border([8.0, 5.0, 2.0, 2.0])],
                     "scripts": [{ "script": path("script", "gate") }],
                 },
                 {
-                    "type": "object",
+                    "type": "place",
                     "name": "watch",
-                    "shape": { "type": "rect", "x": 12.0, "y": 5.0, "w": 2.0, "h": 2.0 },
+                    "outlines": [testkit::box_border([12.0, 5.0, 2.0, 2.0])],
                     "scripts": [{ "script": path("script", "watch") }],
                 },
             ]),
         )
-        .edit_scene("area", "field", |scene| {
+        .edit_scene("field", |scene| {
             scene.as_array_mut().expect("a scene").extend(life);
         })
         .script(

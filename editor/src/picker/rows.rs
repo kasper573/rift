@@ -5,10 +5,10 @@ use engine::core::script::ScriptDef;
 use engine::core::script::Scripts;
 use engine::field;
 use engine::systems::actor::ModelDef;
-use engine::systems::actor::material::MaterialDef;
+use engine::systems::actor::material::BodyMaterialDef;
 use engine::systems::actor::part::ModelPartDef;
 use engine::systems::actor::skeleton::SkeletonId;
-use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::group::GroupDef;
 use engine::systems::class::{ClassDef, SkillNode};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::quest::QuestDef;
@@ -174,12 +174,18 @@ pub(super) fn called(table: &str, typed: &str) -> String {
 }
 
 /// Whether the value at `path` of the form stands in the file of the thing the form is of, or of
-/// each of several, at a place whose type `takes` what is to be named there.
+/// each of several, or in a scene, at a place whose type `takes` what is to be named there.
 pub(super) fn named_in_a_file(
     cx: &FormCx,
     path: &str,
     takes: impl Fn(&Value, &Value) -> bool,
 ) -> bool {
+    let pointer = plain_pointer(path);
+    if let Some((at, module)) = &cx.placed {
+        let shape = &cx.shapes.scene_module;
+        let within = pointer.strip_prefix(at.as_str());
+        return within.is_some_and(|within| stands_where(shape, module, within, takes));
+    }
     let Some(table) = cx.row_table.as_deref() else {
         return false;
     };
@@ -191,18 +197,30 @@ pub(super) fn named_in_a_file(
     let Some(fields) = several.map(SeveralThings::shown).or(laid.as_deref()) else {
         return false;
     };
-    let pointer = plain_pointer(path);
+    stands_where(cx.shapes.shape_of(table), fields, &pointer, takes)
+}
+
+/// Whether `pointer` leads into `fields`, of the type `shape`, to a place whose type `takes` it.
+fn stands_where(
+    shape: &Value,
+    fields: &Value,
+    pointer: &str,
+    takes: impl Fn(&Value, &Value) -> bool,
+) -> bool {
     let Some((holder, name)) = pointer.rsplit_once('/') else {
         return false;
     };
-    let shape = cx.shapes.shape_of(table);
     let Some(at) = schema::at_pointer(shape, shape, fields, holder) else {
         return false;
     };
-    match schema::kind(shape, at) {
-        SchemaKind::Object => takes(shape, schema::property(at, &unescape(name))),
-        SchemaKind::Array(items) | SchemaKind::Map(items) => takes(shape, items),
-        _ => false,
+    let place = match schema::kind(shape, at) {
+        SchemaKind::Object => schema::property(at, &unescape(name)),
+        SchemaKind::Array(items) | SchemaKind::Map(items) => items,
+        _ => return false,
+    };
+    match schema::kind(shape, schema::non_null(shape, place)) {
+        SchemaKind::Choice(kinds) => kinds.into_iter().any(|kind| takes(shape, kind)),
+        _ => takes(shape, place),
     }
 }
 
@@ -246,11 +264,11 @@ fn blocked(cx: &FormCx, table: &str, path: &str, key: &str) -> Option<String> {
             let part = cx.project.read::<ModelPartDef>(key).ok()?;
             of_another_skeleton(cx, part.skeleton)
         }
-        MaterialDef::TABLE => {
-            let material = cx.project.read::<MaterialDef>(key).ok()?;
+        BodyMaterialDef::TABLE => {
+            let material = cx.project.read::<BodyMaterialDef>(key).ok()?;
             of_another_skeleton(cx, material.skeleton)
         }
-        BlueprintDef::TABLE => {
+        GroupDef::TABLE => {
             crate::views::area::placement::holds_itself(cx.project, cx.row_key.as_deref()?, key)
         }
         _ => None,

@@ -10,7 +10,7 @@ use engine::systems::actor::part::ModelPartDef;
 use engine::systems::actor::portrait::ActorPortraits;
 use engine::systems::actor::preset::{LookSource, ModelPresetDef, PresetLook};
 use engine::systems::actor::skeleton::SkeletonDef;
-use engine::systems::actor::{Appearance, MaterialDef};
+use engine::systems::actor::{Appearance, BodyMaterialDef};
 use ui::egui::{self, Ui};
 use ui::{controls, ends, face, form, menu, theme};
 
@@ -220,7 +220,7 @@ fn pictured(file: &str) -> bool {
                 SkeletonDef::TABLE,
                 ModelDef::TABLE,
                 ModelPartDef::TABLE,
-                MaterialDef::TABLE,
+                BodyMaterialDef::TABLE,
             ]
             .contains(&table)
         })

@@ -17,7 +17,7 @@ use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use engine::systems::skill::SkillDef;
 use serde_json::{Value, json};
-use testkit::{Game, path, png};
+use testkit::{Game, box_footprint, path, png};
 
 use crate::page::{Page, file_of};
 use crate::support;
@@ -46,14 +46,11 @@ fn camp() -> Game {
         .edit("skeleton", testkit::BODY, |body| {
             body["base"]["moves"] = json!({ "chop": testkit::clip("attack") });
         })
-        .prop(
-            "plank",
-            json!({ "type": "box", "width": 1.0, "depth": 1.0 }),
-        )
+        .prop("plank", box_footprint(1.0, 1.0))
         .prop_of(
             "hatch",
             testkit::glb(&[]),
-            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+            json!({ "footprint": [], "opening": { "passes": "shut" } }),
         )
         .item("cap", json!({ "category": "material" }))
         .shader_on("bark", PROP)
@@ -298,7 +295,7 @@ fn an_edit_that_leaves_the_world_flawed_stays_and_is_listed_as_a_problem() {
     let scene = format!("{}/scene.json", support::area());
     let orc = json!({ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 4.0, "y": 4.0 } });
     let plank =
-        json!({ "type": "prop", "prop": path("prop", "plank"), "at": { "x": 4.0, "y": 4.0 } });
+        json!({ "type": "thing", "prop": path("prop", "plank"), "at": { "x": 4.0, "y": 4.0 } });
     let written = |nodes: Value| FileBytes::from(serde_json::to_vec_pretty(&nodes).expect("json"));
 
     let mut edit = ContentEdit::new("stand an orc in a plank");
@@ -324,28 +321,25 @@ fn an_edit_that_leaves_the_world_flawed_stays_and_is_listed_as_a_problem() {
     );
 }
 
-/// An area placing a yard blueprint, and a post blueprint the yard may place.
+/// An area with a copy of a yard, a saved group of one post, and a post saved to lay in it.
 fn yard() -> Game {
     let post = json!([{
-        "type": "object",
+        "type": "thing",
         "name": "post",
-        "shape": { "type": "point", "x": 0.5, "y": 0.5 },
+        "at": { "x": 0.5, "y": 0.5 },
+        "use": {},
     }]);
     camp()
-        .blueprint("post", (1, 1), json!({}), post)
-        .blueprint("yard", (2, 2), json!({}), json!([]))
-        .edit_scene("area", support::AREA, |scene| {
+        .group("post", post.clone())
+        .group("yard", post)
+        .edit_scene(support::AREA, |scene| {
             scene.as_array_mut().expect("a scene").push(json!({
-                "type": "blueprint",
-                "label": "yard",
-                "blueprint": path("blueprint", "yard"),
+                "type": "group",
+                "name": "yard",
+                "based_on": path("group", "yard"),
                 "at": { "x": 3.0, "y": 3.0 },
             }));
         })
-}
-
-fn yard_scene() -> String {
-    format!("{}/scene.json", path("blueprint", "yard"))
 }
 
 #[test]
@@ -353,17 +347,18 @@ fn an_edit_that_breaks_a_file_it_never_touched_is_taken_back_once_the_folder_loa
     let scratch = tempfile::tempdir().expect("scratch");
     let mut editor = support::open(yard(), &scratch);
     let before = files(&mut editor);
+    let yard = path("group", "yard");
     let post_at = |x: f32| {
-        let post = json!([{
-            "type": "blueprint",
-            "label": "post",
-            "blueprint": path("blueprint", "post"),
+        let post = json!({ "children": [{
+            "type": "group",
+            "name": "post",
+            "based_on": path("group", "post"),
             "at": { "x": x, "y": x },
-        }]);
+        }] });
         FileBytes::from(serde_json::to_vec_pretty(&post).expect("json"))
     };
     let mut edit = ContentEdit::new("place a post far out in the yard");
-    edit.write(yard_scene(), post_at(6.0));
+    edit.write(yard.clone(), post_at(6.0));
 
     let on_disk = || support::bytes_under(&scratch.path().join("game"));
     let as_it_was = on_disk();
@@ -387,13 +382,13 @@ fn an_edit_that_breaks_a_file_it_never_touched_is_taken_back_once_the_folder_loa
         refused.refusal.file,
         format!("{}/scene.json", support::area())
     );
-    assert_eq!(project.files.get(&yard_scene()), before.get(&yard_scene()));
+    assert_eq!(project.files.get(&yard), before.get(&yard));
     assert!(project.history.steps().is_empty());
     assert!(project.loads());
 
     let near = post_at(1.0);
     let mut edit = ContentEdit::new("place a post in the yard");
-    edit.write(yard_scene(), near.clone());
+    edit.write(yard.clone(), near.clone());
     editor.try_apply(edit).expect("applies");
     let project = editor.project.as_mut().expect("a project");
     project.settle();
@@ -404,7 +399,7 @@ fn an_edit_that_breaks_a_file_it_never_touched_is_taken_back_once_the_folder_loa
         "an edit keeping every file loading stays: {:?}",
         refused.map(|refused| refused.refusal.sentence())
     );
-    assert_eq!(project.files.get(&yard_scene()), Some(near));
+    assert_eq!(project.files.get(&yard), Some(near));
     assert_eq!(project.history.steps().len(), 1);
 }
 

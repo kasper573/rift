@@ -1,0 +1,228 @@
+//! The card of a copy of a saved group: what it is based on, and its parts, each as the group has it
+//! or with what this copy says of its own.
+
+use std::collections::{BTreeMap, HashSet};
+
+use engine::core::content::{ContentScope, Said};
+use engine::systems::area::AreaModule;
+use engine::systems::area::group::{GroupCopy, GroupDef};
+use serde_json::{Map, Value};
+use ui::egui::{self, Align, Layout, Ui};
+use ui::glyph::{self, Mark};
+use ui::{chip, controls, sheet, theme};
+
+use super::inspect::{Followups, beneath, stage_fields};
+use super::nodes::{self, SceneBundle, StagedGroup};
+use super::over::fields_over;
+use super::{AreaAction, placement, shapes};
+use crate::forms::{Beneath, FormCx};
+use crate::project::{ContentEdit, Project};
+use crate::rows;
+use crate::tabs::file_title;
+
+/// A part of a saved group which had no name until a copy changed it, by where it is in the file of
+/// the group, and the name it is given.
+pub(super) struct NamedPart {
+    group: String,
+    part: String,
+    name: String,
+}
+
+/// The card of `copy`, the node `node` of a scene, drawn at `path` of the form: whether it changed.
+pub(super) fn show(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    copy: &mut GroupCopy,
+    out: &mut Followups,
+    node: &str,
+    path: &str,
+) -> bool {
+    let reader = cx.project.reader();
+    let Some(group) = reader.path_of(copy.based_on).map(str::to_owned) else {
+        return false;
+    };
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        let (_, alone) = chip::closable(ui, &format!("Based on {}", file_title(&group)));
+        if alone {
+            out.actions.push(AreaAction::Unpack(node.to_owned()));
+        }
+        if let Some(content) = &cx.content {
+            ui.label(theme::muted(placement::copy_count(content, &group)).size(12.5));
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if controls::button(ui, "Open its page").clicked() {
+            out.actions.push(AreaAction::OpenSavedGroup(group.clone()));
+        }
+        let every = controls::button_if(ui, !copy.own.is_empty(), "Change for every copy");
+        if every.clicked() {
+            out.actions
+                .push(AreaAction::ChangeForEveryCopy(node.to_owned()));
+        }
+        every
+            .on_hover_text("Puts what this copy has of its own into the group, for every copy")
+            .on_disabled_hover_text("This copy says nothing of its own");
+    });
+    let Ok(def) = cx.project.read::<GroupDef>(&group) else {
+        return false;
+    };
+    sheet::section(ui, "Its parts");
+    parts(ui, cx, copy, &def, &group, out, path)
+}
+
+fn parts(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    copy: &mut GroupCopy,
+    def: &GroupDef,
+    group: &str,
+    out: &mut Followups,
+    path: &str,
+) -> bool {
+    let reader = cx.project.reader();
+    let taken: HashSet<String> = def.names().into_iter().map(str::to_owned).collect();
+    let mut listed = Vec::new();
+    nodes::walk(&def.children, &mut |pointer, node| {
+        listed.push((pointer.to_owned(), node));
+    });
+    let mut changed = false;
+    for (pointer, node) in listed {
+        let label = shapes::node_label(node, reader.as_ref());
+        let named = node.name().map(str::to_owned);
+        let name = named
+            .clone()
+            .unwrap_or_else(|| rows::free_name(&label, &taken));
+        let said = copy.own.get(&name).filter(|_| named.is_some());
+        let state = match said {
+            None => "",
+            Some(Said::TakenOff) => "left out",
+            Some(Said::Differs(_)) => "changed here",
+        };
+        let part = node.as_module().filter(|part| can_be_named(part));
+        let mut now = PartAct::None;
+        let open = egui::Id::new(("part of a copy", path, &pointer));
+        let shown = part.is_some() && ui.data(|data| data.get_temp(open).unwrap_or(false));
+        ui.horizontal(|ui| {
+            ui.add_space(12.0 * nodes::depth(&pointer).saturating_sub(1) as f32);
+            if chip::toggle(ui, &label, shown).clicked() && part.is_some() {
+                ui.data_mut(|data| data.insert_temp(open, !shown));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if !state.is_empty() {
+                    if glyph::button(ui, Mark::Undo, 12.0, theme::MUTED, "Back to the group's")
+                        .clicked()
+                    {
+                        now = PartAct::Back;
+                    }
+                    ui.label(theme::muted(state).size(12.5));
+                } else if (node.as_module().is_none_or(can_be_named))
+                    && glyph::button(ui, Mark::Cross, 11.0, theme::MUTED, "Leave it out here")
+                        .clicked()
+                {
+                    now = PartAct::LeaveOut;
+                }
+            });
+        });
+        if let Some(part) = part.filter(|_| shown && !matches!(said, Some(Said::TakenOff))) {
+            let scope = reader.scope();
+            let own = said.and_then(Said::differs).cloned().unwrap_or_default();
+            let at = format!("{path}/own/{}", name.replace('~', "~0").replace('/', "~1"));
+            if let Some(own) = part_fields(ui, cx, scope, part, own, file_title(group), &at) {
+                now = PartAct::Says(own);
+            }
+        }
+        let says = match now {
+            PartAct::None => continue,
+            PartAct::Back => None,
+            PartAct::LeaveOut => Some(Said::TakenOff),
+            PartAct::Says(own) => (!own.is_empty()).then_some(Said::Differs(own)),
+        };
+        if named.is_none() && says.is_some() {
+            out.named.push(NamedPart {
+                group: group.to_owned(),
+                part: pointer,
+                name: name.clone(),
+            });
+        }
+        match says {
+            Some(said) => copy.own.insert(name, said),
+            None => copy.own.remove(&name),
+        };
+        changed = true;
+    }
+    changed
+}
+
+enum PartAct {
+    None,
+    Back,
+    LeaveOut,
+    Says(Map<String, Value>),
+}
+
+fn can_be_named(part: &AreaModule) -> bool {
+    !matches!(part, AreaModule::Script(_))
+}
+
+/// The fields of `part` with what a copy says of it, `own`, over them: what it says, where that
+/// changed.
+fn part_fields(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    scope: &ContentScope,
+    part: &AreaModule,
+    own: Map<String, Value>,
+    group: &str,
+    at: &str,
+) -> Option<Map<String, Value>> {
+    let mut under = beneath(cx, part);
+    under.push(Beneath {
+        whose: group.to_owned(),
+        fields: part.fields(scope),
+    });
+    let mut hidden = vec!["name"];
+    hidden.extend(
+        stage_fields(part)
+            .iter()
+            .filter(|field| **field != "scripts"),
+    );
+    let of = match part {
+        AreaModule::Thing(_) => fields_over::<engine::systems::area::Thing>,
+        AreaModule::Wall(_) => fields_over::<engine::systems::build::WallRun>,
+        AreaModule::Floor(_) => fields_over::<engine::systems::build::Floor>,
+        AreaModule::Way(_) => fields_over::<engine::systems::way::Way>,
+        AreaModule::Building(_) => fields_over::<engine::systems::build::Building>,
+        AreaModule::Group(_) => fields_over::<GroupCopy>,
+        AreaModule::Life(_) => fields_over::<engine::systems::area::Life>,
+        AreaModule::Place(_) => fields_over::<engine::systems::area::AreaPlace>,
+        AreaModule::Script(_) => return None,
+    };
+    let mut told = None;
+    ui.indent(at, |ui| told = of(ui, cx, &own, &under, at, &hidden));
+    told
+}
+
+/// Gives each of `parts` its name in the file of its saved group, as part of `edit`.
+pub(super) fn name_parts(
+    edit: &mut ContentEdit,
+    project: &Project,
+    parts: Vec<NamedPart>,
+) -> Result<(), String> {
+    let mut by_group: BTreeMap<String, Vec<(String, String)>> = BTreeMap::new();
+    for NamedPart { group, part, name } in parts {
+        by_group.entry(group).or_default().push((part, name));
+    }
+    for (path, parts) in by_group {
+        let def = project
+            .read::<GroupDef>(&path)
+            .map_err(|_| format!("{path} doesn't read"))?;
+        let group = SceneBundle::Group(StagedGroup::of(def));
+        group.write(edit, project, &path, |scene| {
+            for (part, name) in parts {
+                scene.rename(&part, Some(name));
+            }
+        })?;
+    }
+    Ok(())
+}

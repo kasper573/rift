@@ -56,12 +56,19 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
             "weather": first("weather"),
             "map_detail": 2.0,
         }),
-        "building_style" => json!({
+        "building" => json!({
             "walls": [first("wall")],
             "inner": first("wall"),
             "floor": first("floor"),
-            "roof": first("roof"),
+            "roof": {
+                "shape": "flat",
+                "material": first("material"),
+                "thick": 0.2,
+                "trim": { "board": 0.2 },
+            },
             "door": first("prop"),
+            "windows": { "apart": 3.0, "up": 0.9 },
+            "stairs": { "width": 1.0 },
         }),
         "class" => json!({
             "xp": [0],
@@ -80,7 +87,7 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
             "attitude": "friendly",
             "voice": { "pitch": 1.0, "range": 1.0, "pace": 11.0, "volume": 0.2 },
         }),
-        "prop" => json!({ "footprint": { "type": "none" } }),
+        "prop" => json!({ "shadow": true, "stands": "ground" }),
         "quest" => json!({ "category": "Side" }),
         "recipe_book" => json!({ "mark": first_mark(files), "work": first_word("work", files) }),
         "effect" => json!({ "lasts": 1.0 }),
@@ -89,10 +96,17 @@ pub fn of(table: &str, files: &Files) -> Option<Value> {
         "skill" => json!({ "target": "self", "points": [1], "cast_time": { "move": "idle" } }),
         "status_effect" => json!({}),
         "terrain" => json!({}),
-        "wall" => json!({ "height": 3.0 }),
+        "wall" => json!({
+            "height": 3.0,
+            "stops": "everything",
+            "cap": { "thick": 0.14 },
+            "frame": { "beam": 0.22, "proud": 0.04 },
+        }),
         "weather" => json!({ "spells": [{ "name": "Calm" }], "turns": 1.0 }),
-        "way" => json!({ "terrain": first("terrain"), "steepest": 30.0, "shoulder": 1.0 }),
-        "floor" | "material" | "model" | "prop_material" => json!({}),
+        "way" => json!({ "steepest": 30.0, "shoulder": 1.0 }),
+        "floor" => json!({ "thick": 0.2 }),
+        "material" => json!({ "tile": 2.0 }),
+        "body_material" | "model" => json!({}),
         _ => return None,
     })
 }

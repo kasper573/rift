@@ -239,11 +239,10 @@ fn market() -> Sim {
                 { "type": "life", "who": [{ "what": "merchant.npc.json" }], "at": { "x": 4.0, "y": 4.0 } },
                 { "type": "life", "who": [{ "what": "collector.npc.json" }], "at": { "x": 10.0, "y": 4.0 } },
                 {
-                    "type": "object",
+                    "type": "thing",
                     "name": "box",
-                    "title": "Honesty box",
-                    "shape": { "type": "point", "x": 7.0, "y": 10.0 },
-                    "look": path("prop", "box"),
+                    "at": { "x": 7.0, "y": 10.0 }, "use": { "title": "Honesty box", "reach": 1.5 },
+                    "prop": path("prop", "box"),
                     "scripts": [{ "script": "box_use.script.json" }],
                 },
             ]),
@@ -252,12 +251,12 @@ fn market() -> Sim {
             "box_use",
             "object",
             json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "use", "reach": 1.5, "next": "note" },
+                "interacted": { "type": "on", "event": "interacted", "next": "note" },
                 "note": said("Pay what's written.", "shop"),
                 "shop": { "type": "open_shop", "shop": "box.shop.json" },
             }),
         )
-        .prop("box", json!({ "type": "none" }))
+        .prop("box", json!([]))
         .hero("market", 7.0, 7.0)
         .item("gold", json!({ "name": "Gold", "category": "material", "stack": 100_000 }))
         .resource("potion", 1000)

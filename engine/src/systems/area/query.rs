@@ -2,11 +2,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::script::{
-    Compiler, Eval, Expr, QueryDef, ScriptFault, Value, ValueType, Vocabulary,
+    Compiler, Eval, Expr, QueryDef, Reach, ScriptFault, Value, ValueType, Vocabulary,
 };
 use crate::systems::aim::{actor, character};
 use crate::systems::area::AreaId;
 use crate::systems::area::AreaTag;
+use crate::systems::area::meant::SaysThing;
 use crate::systems::area::object;
 use crate::systems::area::transition::Discovered;
 use crate::systems::mention::Mention;
@@ -36,11 +37,13 @@ impl QueryDef for Inside {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<Eval, ScriptFault> {
         let Inside { of, object } = self;
         Ok({
+            cx.reaching(Reach::new(SaysThing(object.clone())));
             let object = object.clone();
             let of = cx.actor(of.as_deref())?;
             Box::new(move |world, cx| {
                 Value::Bool(
-                    actor(world, cx, &of).is_some_and(|who| object::inside(world, who, &object)),
+                    actor(world, cx, &of)
+                        .is_some_and(|who| object::inside(world, who, &object, cx.owner)),
                 )
             })
         })

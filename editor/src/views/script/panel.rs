@@ -1,5 +1,4 @@
 use engine::systems::area::AREA_RUNNER;
-use engine::systems::area::BLUEPRINT_RUNNER;
 use engine::systems::area::OBJECT_RUNNER;
 use std::collections::BTreeSet;
 use ui::controls;
@@ -23,8 +22,7 @@ use engine::core::script::{Expr, MayDo};
 use engine::systems::actor::playing::Animates;
 use engine::systems::area::Place;
 use engine::systems::area::Warps;
-use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::spawnable::SpawnsObject;
+use engine::systems::area::spawned::SpawnsObject;
 use engine::systems::area::vfx::ShowsVfx;
 use engine::systems::area::{self, AreaDef, LaidModule};
 use engine::systems::area_instance::EntersInstance;
@@ -147,28 +145,6 @@ pub fn owner_row(
                     },
                 ),
             }
-        }
-        BLUEPRINT_RUNNER => {
-            let blueprint = content.by_path::<BlueprintDef>(key)?;
-            content.ids::<AreaDef>().find_map(|area| {
-                let ordinal = area::placements(content, area)
-                    .iter()
-                    .position(|placement| {
-                        placement.blueprint == blueprint && !placement.scripts.is_empty()
-                    })?;
-                Some(bound(
-                    format!(
-                        "{} in {} {ordinal}",
-                        shown_path(key),
-                        shown_path(area.path(content))
-                    ),
-                    OwnerRow {
-                        kind: BLUEPRINT_RUNNER,
-                        row: area.raw(),
-                        object: Some(ordinal as u32),
-                    },
-                ))
-            })?
         }
         OBJECT_RUNNER | RunnerKind::ANY => return None,
         kind => bound(
@@ -731,8 +707,8 @@ fn npc_line(content: &Content, reach: &Reach) -> Option<String> {
     if let Some(Spawns(npc)) = reach.downcast_ref() {
         return Some(format!("spawns {}", shown_path(npc.path(content))));
     }
-    if let Some(SpawnsObject(spawnable)) = reach.downcast_ref() {
-        return Some(format!("spawns {}", shown_path(spawnable.path(content))));
+    if let Some(SpawnsObject(prop)) = reach.downcast_ref() {
+        return Some(format!("spawns {}", shown_path(prop.path(content))));
     }
     if reach.is::<TurnsHostile>() {
         return Some("may turn hostile".to_owned());

@@ -73,8 +73,7 @@ pub(crate) fn close_over_page(editor: &mut Editor) {
 
 pub(crate) fn show(editor: &mut Editor, ui: &mut Ui) {
     if editor.lists.shows_scene()
-        && let Some(EditorPage::Area { key } | EditorPage::Blueprint { key }) =
-            page_in_front(editor)
+        && let Some(EditorPage::Area { key } | EditorPage::Group { key }) = page_in_front(editor)
     {
         scene(editor, ui, &key);
     } else {

@@ -1,11 +1,15 @@
 //! A building's rooms changed as a designer changes them: a room laid across others, which
-//! give way to it, a side pushed or pulled, a storey added over the top one or taken away.
+//! give way to it, a side pushed or pulled, a storey added over the top one or taken away. And
+//! what a point of its lattice lies on: which wall, or which room.
 
 use std::collections::{HashMap, HashSet};
 
-use super::building::{
-    Building, BuildingOpening, BuildingRoom, BuildingStorey, Lattice, LatticeSteps, MAX_STOREYS,
-};
+use bevy::math::DVec2;
+
+use super::FloorId;
+use super::building::{Building, BuildingStorey, Lattice, LatticeSteps, MAX_STOREYS, RoomFloor};
+use super::outline;
+use super::stood::LaidRoom;
 
 impl Building {
     /// Lays a room over the box from `low` to `high` of the lattice on `storey`. Every room the
@@ -31,12 +35,8 @@ impl Building {
         side: usize,
         by: i32,
     ) -> Result<(), String> {
-        let held = self
-            .storeys
-            .get(storey)
-            .and_then(|storey| storey.rooms.get(room))
-            .ok_or("The building has no such room")?;
-        let mut outline = held.outline.clone();
+        let held = self.rooms(storey).get(room);
+        let mut outline = held.ok_or("The building has no such room")?.clone();
         let count = outline.len();
         let (from, to) = (side % count, (side + 1) % count);
         let along = (
@@ -58,41 +58,108 @@ impl Building {
         self.claim(storey, outline, Some(room))
     }
 
-    /// Adds a storey over the top one, with the outlines of its rooms.
+    /// Adds a storey over the top one, with its rooms.
     pub fn add_storey(&mut self) -> Result<(), String> {
         if self.storeys.len() >= MAX_STOREYS {
             return Err(format!("A building has {MAX_STOREYS} storeys at the most"));
         }
-        let below = self.storeys.last().ok_or("The building has no storey")?;
-        let rooms = below
-            .rooms
-            .iter()
-            .map(|room| BuildingRoom {
-                outline: room.outline.clone(),
-                floor: None,
-                open: Vec::new(),
-            })
-            .collect();
-        self.storeys.push(BuildingStorey {
-            rooms,
-            partitions: Vec::new(),
-            openings: Vec::new(),
-            flights: Vec::new(),
-        });
+        if self.storeys.is_empty() {
+            return Err("The building has no storey".to_owned());
+        }
+        self.storeys.push(BuildingStorey::default());
         Ok(())
     }
 
-    /// Takes the `storey`th storey away with all that stood on it, and the flights that led up
+    /// Takes the `storey`th storey away with all that stood on it, and the stairs that led up
     /// to it when it was the top one.
     pub fn remove_storey(&mut self, storey: usize) -> Result<(), String> {
         if self.storeys.len() < 2 || storey >= self.storeys.len() {
             return Err("A building keeps one storey at the least".to_owned());
         }
-        self.storeys.remove(storey);
+        let gone = self.storeys.remove(storey);
+        if let Some(over) = self.storeys.get_mut(storey)
+            && over.rooms.is_empty()
+        {
+            over.rooms = gone.rooms;
+        }
         if let Some(top) = self.storeys.last_mut() {
-            top.flights.clear();
+            top.stairs.clear();
         }
         Ok(())
+    }
+
+    /// Lays `floor` in the room of `storey` that is `room` of its [`rooms_laid`](Self::rooms_laid),
+    /// or the building's own again without one.
+    pub fn lay_floor(
+        &mut self,
+        storey: usize,
+        room: usize,
+        floor: Option<FloorId>,
+    ) -> Result<(), String> {
+        let rooms = self.rooms_laid(storey);
+        let at = rooms
+            .get(room)
+            .and_then(|_| point_in(&rooms, room))
+            .ok_or("The building has no such room")?;
+        let held = &mut self.storeys[storey];
+        held.floors
+            .retain(|laid| room_at(&rooms, laid.at) != Some(room));
+        held.floors
+            .extend(floor.map(|floor| RoomFloor { at, floor }));
+        Ok(())
+    }
+
+    /// Has the side of `room` on `storey` that runs from its `side`th corner stand open, or walled
+    /// again.
+    pub fn open_side(
+        &mut self,
+        storey: usize,
+        room: usize,
+        side: u16,
+        open: bool,
+    ) -> Result<(), String> {
+        let rooms = self.rooms_laid(storey);
+        let laid = rooms.get(room).ok_or("The building has no such room")?;
+        if open {
+            let only = LaidRoom {
+                open: vec![side],
+                ..laid.clone()
+            };
+            let point = open_points(&only)
+                .pop()
+                .ok_or("A side half a metre long can't stand open")?;
+            self.storeys[storey].open.push(point);
+            return Ok(());
+        }
+        let count = laid.outline.len();
+        let (from, to) = (
+            laid.outline[usize::from(side) % count],
+            laid.outline[(usize::from(side) + 1) % count],
+        );
+        let held = &mut self.storeys[storey].open;
+        held.retain(|&at| between(from, to, at).is_none());
+        Ok(())
+    }
+
+    /// The rooms of its `storey`th storey with what is set in them, but for what is set where no
+    /// room of it is.
+    pub fn rooms_laid(&self, storey: usize) -> Vec<LaidRoom> {
+        let outlines = self.rooms(storey).iter().cloned();
+        let mut rooms: Vec<LaidRoom> = outlines.map(LaidRoom::of).collect();
+        let Some(held) = self.storeys.get(storey) else {
+            return rooms;
+        };
+        for floor in &held.floors {
+            if let Some(room) = room_at(&rooms, floor.at) {
+                rooms[room].floor = Some(floor.floor);
+            }
+        }
+        for &open in &held.open {
+            if let Some((room, side, _)) = side_through(&rooms, open) {
+                rooms[usize::from(room)].open.push(side);
+            }
+        }
+        rooms
     }
 
     /// Makes `outline` a room of `storey`, in place of the room `replaces` when it names one:
@@ -104,60 +171,65 @@ impl Building {
         outline: Vec<Lattice>,
         replaces: Option<usize>,
     ) -> Result<(), String> {
-        let held = self
-            .storeys
-            .get_mut(storey)
-            .ok_or("The building has no such storey")?;
+        if storey >= self.storeys.len() {
+            return Err("The building has no such storey".to_owned());
+        }
         let claimed = cells_of(&outline);
-        let stood: Vec<(BuildingOpening, Lattice)> = held
-            .openings
-            .iter()
-            .filter_map(|opening| {
-                let room = held.rooms.get(usize::from(opening.room))?;
-                Some((opening.clone(), on_side(room, opening.side, opening.along)?))
-            })
-            .collect();
         let mut rooms = Vec::new();
-        let mut taken = BuildingRoom {
-            outline,
-            floor: None,
-            open: Vec::new(),
-        };
-        for (index, room) in held.rooms.iter().enumerate() {
+        let mut taken = LaidRoom::of(outline);
+        for (index, room) in self.rooms_laid(storey).into_iter().enumerate() {
             if Some(index) == replaces {
                 taken.floor = room.floor;
-                taken.open = open_sides(room, &taken.outline);
+                taken.open = open_sides(&room, &taken.outline);
                 continue;
             }
             let cells = cells_of(&room.outline);
             if cells.is_disjoint(&claimed) {
-                rooms.push(room.clone());
+                rooms.push(room);
                 continue;
             }
             let left: HashSet<(i32, i32)> = cells.difference(&claimed).copied().collect();
             for outline in outlines_of(&left)? {
-                rooms.push(BuildingRoom {
-                    open: open_sides(room, &outline),
+                rooms.push(LaidRoom {
+                    open: open_sides(&room, &outline),
                     outline,
                     floor: room.floor,
                 });
             }
         }
         rooms.push(taken);
-        held.openings = stood
-            .into_iter()
-            .filter_map(|(opening, at)| {
-                let (room, side, along) = side_through(&rooms, at)?;
-                Some(BuildingOpening {
-                    room,
-                    side,
-                    along,
-                    ..opening
+        let outlines = rooms.iter().map(|room| room.outline.clone()).collect();
+        let held = &mut self.storeys[storey];
+        held.open = rooms.iter().flat_map(open_points).collect();
+        held.floors = (0..rooms.len())
+            .filter_map(|room| {
+                Some(RoomFloor {
+                    at: point_in(&rooms, room)?,
+                    floor: rooms[room].floor?,
                 })
             })
             .collect();
-        held.rooms = rooms;
+        held.rooms = outlines;
+        self.keep_what_stands(storey);
         Ok(())
+    }
+
+    /// Takes out what is set in the walls and rooms of the `storey`th storey, and of every one
+    /// over it that has the same rooms, where none is there any more.
+    fn keep_what_stands(&mut self, storey: usize) {
+        for index in storey..self.storeys.len() {
+            if index > storey && !self.storeys[index].rooms.is_empty() {
+                return;
+            }
+            let outlines = self.rooms(index).iter().cloned();
+            let rooms: Vec<LaidRoom> = outlines.map(LaidRoom::of).collect();
+            let held = &mut self.storeys[index];
+            let on_a_wall = |at: Lattice| side_through(&rooms, at).is_some();
+            held.openings.retain(|opening| on_a_wall(opening.at));
+            held.open.retain(|open| on_a_wall(*open));
+            held.floors
+                .retain(|floor| room_at(&rooms, floor.at).is_some());
+        }
     }
 }
 
@@ -183,9 +255,7 @@ fn crosses_itself(outline: &[Lattice]) -> bool {
     (0..count).any(|a| {
         (a + 2..count).filter(|b| (b + 1) % count != a).any(|b| {
             let ((p, q), (r, s)) = (side(a), side(b));
-            let turn = |a: bevy::math::DVec2, b: bevy::math::DVec2, c: bevy::math::DVec2| {
-                (b - a).perp_dot(c - a)
-            };
+            let turn = |a: DVec2, b: DVec2, c: DVec2| (b - a).perp_dot(c - a);
             turn(p, q, r) * turn(p, q, s) <= 0.0 && turn(r, s, p) * turn(r, s, q) <= 0.0
         })
     })
@@ -322,21 +392,85 @@ fn stretches(cells: &HashSet<(i32, i32)>) -> usize {
     count
 }
 
-/// The point of the lattice `along` the side of `room` that runs from its `side`th corner,
-/// for a side that runs along the lattice.
-fn on_side(room: &BuildingRoom, side: u16, along: LatticeSteps) -> Option<Lattice> {
+/// A point on each side of `room` that stands open: the one of the lattice nearest the side's
+/// middle, between its ends. A side half a metre long has none.
+fn open_points(room: &LaidRoom) -> Vec<Lattice> {
     let count = room.outline.len();
-    let (from, to) = (
-        *room.outline.get(usize::from(side))?,
-        room.outline[(usize::from(side) + 1) % count],
-    );
-    let way = ((to.0 - from.0).signum(), (to.1 - from.1).signum());
-    (way.0 == 0 || way.1 == 0).then(|| Lattice(from.0 + way.0 * along.0, from.1 + way.1 * along.0))
+    let point = |&side: &u16| {
+        let (from, to) = (
+            *room.outline.get(usize::from(side))?,
+            room.outline[(usize::from(side) + 1) % count],
+        );
+        let middle = Lattice((from.0 + to.0) / 2, (from.1 + to.1) / 2);
+        between(from, to, middle).map(|_| middle)
+    };
+    room.open.iter().filter_map(point).collect()
+}
+
+/// A point of the lattice that tells `rooms[room]` from every other, as near its middle as one
+/// lies.
+fn point_in(rooms: &[LaidRoom], room: usize) -> Option<Lattice> {
+    let (low, high) = box_of(&rooms[room].outline)?;
+    let middle = (low.meters() + high.meters()) / 2.0;
+    (low.1..=high.1)
+        .flat_map(|y| (low.0..=high.0).map(move |x| Lattice(x, y)))
+        .filter(|&at| room_at(rooms, at) == Some(room))
+        .min_by(|a, b| {
+            let off = |at: &Lattice| at.meters().distance_squared(middle);
+            off(a).total_cmp(&off(b))
+        })
+}
+
+/// The corners of the box round an outline.
+fn box_of(outline: &[Lattice]) -> Option<(Lattice, Lattice)> {
+    let of = |axis: fn(&Lattice) -> i32| {
+        let steps = || outline.iter().map(axis);
+        Some((steps().min()?, steps().max()?))
+    };
+    let ((west, east), (north, south)) = (of(|corner| corner.0)?, of(|corner| corner.1)?);
+    Some((Lattice(west, north), Lattice(east, south)))
+}
+
+/// Which of `rooms` the point `at` lies in: one it lies inside, or else the first whose wall it
+/// lies on.
+pub fn room_at(rooms: &[LaidRoom], at: Lattice) -> Option<usize> {
+    let on_edge = |room: &LaidRoom| {
+        outline::edges(&room.corners())
+            .any(|(from, to)| outline::distance_to_edge(at.meters(), from, to) == 0.0)
+    };
+    let inside = |room: &LaidRoom| outline::holds(&room.corners(), at.meters()) && !on_edge(room);
+    let within = rooms.iter().position(inside);
+    within.or_else(|| rooms.iter().position(on_edge))
+}
+
+/// Whether `at` is a corner of one of `rooms`.
+pub(super) fn on_corner(rooms: &[LaidRoom], at: Lattice) -> bool {
+    rooms.iter().any(|room| room.outline.contains(&at))
+}
+
+/// The point between two corners of one of `rooms`, on the wall between them, nearest `at`.
+pub(super) fn nearest_on_a_wall(rooms: &[LaidRoom], at: Lattice) -> Option<Lattice> {
+    let points = rooms.iter().flat_map(|room| {
+        let count = room.outline.len();
+        (0..count).flat_map(move |side| {
+            let (from, to) = (room.outline[side], room.outline[(side + 1) % count]);
+            let way = ((to.0 - from.0).signum(), (to.1 - from.1).signum());
+            let length = (to.0 - from.0).abs().max((to.1 - from.1).abs());
+            let runs = way.0 == 0 || way.1 == 0;
+            (1..length)
+                .filter(move |_| runs)
+                .map(move |step| Lattice(from.0 + way.0 * step, from.1 + way.1 * step))
+        })
+    });
+    points.min_by_key(|point| {
+        let (x, y) = (i64::from(point.0 - at.0), i64::from(point.1 - at.1));
+        x * x + y * y
+    })
 }
 
 /// The side of a room of `rooms` that passes through `at` between its ends: the room, the
 /// corner the side runs from, and how far along it.
-fn side_through(rooms: &[BuildingRoom], at: Lattice) -> Option<(u16, u16, LatticeSteps)> {
+pub fn side_through(rooms: &[LaidRoom], at: Lattice) -> Option<(u16, u16, LatticeSteps)> {
     rooms.iter().enumerate().find_map(|(room, held)| {
         let count = held.outline.len();
         (0..count).find_map(|side| {
@@ -362,7 +496,7 @@ fn between(from: Lattice, to: Lattice, at: Lattice) -> Option<i32> {
 
 /// The sides of `outline` that stand open as `room`'s did: those lying along a side of it that
 /// stood open.
-fn open_sides(room: &BuildingRoom, outline: &[Lattice]) -> Vec<u16> {
+fn open_sides(room: &LaidRoom, outline: &[Lattice]) -> Vec<u16> {
     let count = room.outline.len();
     let stood_open = |a: Lattice, b: Lattice| {
         room.open.iter().any(|&side| {

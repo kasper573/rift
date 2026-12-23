@@ -33,7 +33,7 @@ use engine::systems::movement::RenderPosition;
 use engine::systems::player::session::MyCharacter;
 use engine::systems::settings;
 use serde_json::json;
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, box_footprint, path};
 use ui::egui::{self, Vec2};
 
 #[test]
@@ -237,12 +237,12 @@ fn a_square_drawn_again_fades_in_over_its_old_picture() {
         .prop_of(
             "hut",
             testkit::box_glb(bevy::math::Vec3::new(4.0, 3.0, 4.0), "roof", [0.7, 0.2, 0.1, 1.0]),
-            json!({ "footprint": { "type": "box", "width": 4.0, "depth": 4.0 } }),
+            json!({ "footprint": box_footprint(4.0, 4.0) }),
         )
         .area(
             "land",
             &Map::open(100, 100),
-            json!([{ "type": "prop", "prop": path("prop", "hut"), "at": { "x": 50.0, "y": 50.0 } }]),
+            json!([{ "type": "thing", "prop": path("prop", "hut"), "at": { "x": 50.0, "y": 50.0 } }]),
         )
         .hero("land", 40.0, 40.0);
     game.write_to(folder.path());

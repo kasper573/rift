@@ -12,7 +12,7 @@ use engine::systems::area::scenery::expand::{
 };
 use engine::systems::area::{self, AreaDef, LaidModule, PropPlacement};
 use serde_json::json;
-use testkit::{Game, HEIGHTS, Map, path};
+use testkit::{Game, HEIGHTS, Map, box_footprint, path, round_footprint};
 
 const GROUND: GroundSize = GroundSize {
     width: 160,
@@ -36,7 +36,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     for _ in 0..PLACED {
         let at = region(&mut rng, ground).center();
         scene.push(
-            json!({ "type": "prop", "prop": path("prop", "rock"), "at": { "x": at.x, "y": at.y } }),
+            json!({ "type": "thing", "prop": path("prop", "rock"), "at": { "x": at.x, "y": at.y } }),
         );
     }
     for _ in 0..AREA_SCATTERS {
@@ -54,8 +54,8 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         }));
     }
     let content = Game::new()
-        .prop("pine", json!({ "type": "circle", "radius": 0.5 }))
-        .prop("rock", json!({ "type": "box", "width": 3.0, "depth": 2.0 }))
+        .prop("pine", round_footprint(0.5))
+        .prop("rock", box_footprint(3.0, 2.0))
         .area(
             "field",
             &Map::open(GROUND.width as usize, GROUND.height as usize),

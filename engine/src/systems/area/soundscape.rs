@@ -14,16 +14,17 @@ use crate::core::audio::soundscape::{
 use crate::core::content::{AudioRef, Content, RowCheck, serial};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
-use crate::systems::area::Area;
 use crate::systems::area::ground_sound::{self, GroundHeard};
 use crate::systems::area::prop::PropId;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::terrain::TerrainId;
+use crate::systems::area::{Area, PropPlacement};
 use crate::systems::liquid::sound::{self, LiquidHeard};
 
 /// One sound that goes on: heard within `reach` of what plays it, at `volume` times its own.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct SoundLoop {
     /// The loop that plays.
     pub sound: AudioRef,
@@ -191,6 +192,31 @@ pub fn zones(
         .collect()
 }
 
+/// Where `placed` sounds, if its kind does, as much as `share` says of its `when`.
+pub fn prop_zone(
+    content: &Content,
+    placed: &PropPlacement,
+    share: impl Fn(Option<&SkyCondition>) -> f32,
+) -> Option<SoundscapeZone> {
+    let sound = placed.prop.get(content).sound.as_ref()?;
+    Some(SoundscapeZone {
+        shape: SoundscapeShape::Rect(Rect::new(placed.at, Size::zero())),
+        reach: sound.reach,
+        gives_way: false,
+        layers: vec![SoundscapeLayer {
+            channel: SoundscapeChannel {
+                source: PROPS,
+                layer: SoundLayer::Background,
+            },
+            share: share(sound.when.as_ref()),
+            src: sound.sound.clone(),
+            volume: sound.volume,
+            pan: 0.0,
+            category: AudioCategory::Ambience,
+        }],
+    })
+}
+
 /// What makes a zone of an area sound.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ZoneSource {
@@ -219,23 +245,7 @@ pub fn sourced_zones(
         )
     });
     let props = area.sounding.iter().filter_map(|placed| {
-        let sound = placed.prop.get(content).sound.as_ref()?;
-        let zone = SoundscapeZone {
-            shape: SoundscapeShape::Rect(Rect::new(placed.at, Size::zero())),
-            reach: sound.reach,
-            gives_way: false,
-            layers: vec![SoundscapeLayer {
-                channel: SoundscapeChannel {
-                    source: PROPS,
-                    layer: SoundLayer::Background,
-                },
-                share: share(sound.when.as_ref()),
-                src: sound.file.clone(),
-                volume: sound.volume,
-                pan: 0.0,
-                category: AudioCategory::Ambience,
-            }],
-        };
+        let zone = prop_zone(content, placed, &share)?;
         let source = ZoneSource::Prop {
             prop: placed.prop,
             at: placed.at,

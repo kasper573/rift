@@ -1,6 +1,4 @@
-use engine::core::content::{ContentFile, table_of};
 use engine::core::ground::{self, GroundSize};
-use engine::systems::area::AreaDef;
 use ui::dialog;
 use ui::egui;
 use ui::egui::RichText;
@@ -12,7 +10,7 @@ use crate::app::Editor;
 use crate::tabs::file_title;
 use ui::input::InputField;
 
-/// Resizes an area or a blueprint from its top-left corner: the ground reaches further, or is cut,
+/// Resizes an area from its top-left corner: the ground reaches further, or is cut,
 /// at the right and the bottom, so nothing on it moves.
 pub struct ResizeDialog {
     pub bundle: String,
@@ -39,10 +37,6 @@ pub(crate) fn resize_dialog(
 ) -> Option<ResizeDialog> {
     let mut outcome = None;
     let old = nodes::bundle_of(editor, &dialog.bundle).map(|bundle| bundle.size());
-    let smallest = match table_of(&dialog.bundle) {
-        Some(AreaDef::TABLE) => ground::MIN_SIDE,
-        _ => 1,
-    };
     dialog::card(ctx, "resize", 420.0, |ui| {
         ui.label(
             RichText::new(format!("Resize {}", file_title(&dialog.bundle)))
@@ -65,7 +59,7 @@ pub(crate) fn resize_dialog(
                 if response.changed() {
                     ui.ctx().data_mut(|d| d.insert_temp(id, draft.clone()));
                     if let Ok(parsed) = draft.trim().parse::<u32>() {
-                        *value = parsed.clamp(smallest, ground::MAX_SIDE);
+                        *value = parsed.clamp(ground::MIN_SIDE, ground::MAX_SIDE);
                     }
                 }
                 if response.lost_focus() {
@@ -108,25 +102,19 @@ fn resize(editor: &mut Editor, dialog: &ResizeDialog) -> Result<(), String> {
         width: dialog.width,
         height: dialog.height,
     };
-    let bundle = nodes::bundle_of(editor, &dialog.bundle)
-        .ok_or_else(|| format!("{} doesn't read", file_title(&dialog.bundle)))?;
+    let Some(SceneBundle::Area(area)) = nodes::bundle_of(editor, &dialog.bundle) else {
+        return Err(format!(
+            "{} is no area that reads",
+            file_title(&dialog.bundle)
+        ));
+    };
     let label = format!(
         "Resize {} to {} × {}",
         file_title(&dialog.bundle),
         size.width,
         size.height
     );
-    let written = match bundle {
-        SceneBundle::Area(area) => {
-            editor.write_content(&label, &dialog.bundle, &area.resized(size))
-        }
-        SceneBundle::Blueprint(blueprint) => {
-            let mut blueprint = (*blueprint).clone();
-            blueprint.size = size;
-            editor.write_content(&label, &dialog.bundle, &blueprint)
-        }
-    };
-    if written {
+    if editor.write_content(&label, &dialog.bundle, &area.resized(size)) {
         Ok(())
     } else {
         Err(editor

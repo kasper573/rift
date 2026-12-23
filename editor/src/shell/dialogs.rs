@@ -8,7 +8,7 @@ use ui::panel;
 use ui::theme;
 
 use engine::core::content::{ContentFile, table_of, valid_name};
-use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::group::GroupDef;
 use ui::egui::Context;
 use ui::glyph::Mark;
 use ui::sheet;
@@ -26,7 +26,7 @@ use crate::widgets;
 
 use crate::tabs::shown_path;
 use crate::templates;
-use crate::views::area::{placement, resize};
+use crate::views::area::{placement, resize, reuse};
 use crate::views::script;
 use ui::input::InputField;
 
@@ -190,6 +190,9 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
         ModalDialog::Resize(dialog) => {
             resize::resize_dialog(editor, ctx, dialog).map(ModalDialog::Resize)
         }
+        ModalDialog::SaveForReuse(dialog) => {
+            reuse::save_for_reuse_dialog(editor, ctx, dialog).map(ModalDialog::SaveForReuse)
+        }
         ModalDialog::RenameNode(dialog) => {
             script::rename_node_dialog(editor, ctx, dialog).map(ModalDialog::RenameNode)
         }
@@ -242,7 +245,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                             (key, None) => key.to_owned(),
                         };
                         let refused = editing
-                            .filter(|_| dialog.table == BlueprintDef::TABLE)
+                            .filter(|_| dialog.table == GroupDef::TABLE)
                             .zip(editor.project.as_ref())
                             .and_then(|(into, project)| {
                                 placement::holds_itself(project, into, &key)
@@ -284,9 +287,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                 PickRowThen::MoveInto { .. } | PickRowThen::MoveNodes { .. } => {
                                     Mark::Folder.into()
                                 }
-                                PickRowThen::ReplaceBlueprint { .. } => {
-                                    icons::of_table(&dialog.table)
-                                }
+                                PickRowThen::ReplaceGroup { .. } => icons::of_table(&dialog.table),
                                 PickRowThen::UseInstead(_) | PickRowThen::PointTo { .. } => {
                                     match table_of(key) {
                                         Some(table) => icons::of_table(table),
@@ -357,7 +358,7 @@ fn one(editor: &mut Editor, ctx: &Context, dialog: ModalDialog) -> Option<ModalD
                                 editor.warn(error);
                             }
                         }
-                        PickRowThen::ReplaceBlueprint { area, node } => {
+                        PickRowThen::ReplaceGroup { area, node } => {
                             placement::replace_with(editor, &area, &node, &picked)
                         }
                     }

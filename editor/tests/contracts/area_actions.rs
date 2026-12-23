@@ -1,12 +1,9 @@
-use engine::systems::area::OBJECT_RUNNER;
-use ui::egui;
-
 use bevy::ecs::world::World;
 use bevy::math::Vec3;
 use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::tabs::EditorPage;
-use editor::views::area::automatic::{self, TakeOver, Worked};
+use editor::views::area::automatic::{self, Worked};
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind};
 use editor::views::area::nodes::SceneTree;
@@ -19,12 +16,12 @@ use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{MeterPos, Meters, Storey, StoreyPos};
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::climbs::Goer;
-use engine::systems::area::object::ObjectShape;
-use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::SkyOver;
-use engine::systems::area::{AreaDef, AreaModule};
+use engine::systems::area::{AreaDef, AreaModule, OBJECT_RUNNER};
 use engine::systems::build::Lattice;
 use serde_json::{Value, json};
+use ui::egui;
 
 use crate::support::{self, Frames, area, key};
 use engine::core::script::ScriptDef;
@@ -32,9 +29,10 @@ use testkit::{Game, Map, path};
 
 fn barn_door() -> Value {
     json!({
-        "type": "object",
+        "type": "place",
         "name": "barn-doors",
-        "shape": { "type": "rect", "x": 2.5, "y": 2.5, "w": 2.0, "h": 2.0 }
+        "outlines": [testkit::box_border([2.5, 2.5, 2.0, 2.0])],
+        "safe": true
     })
 }
 
@@ -43,7 +41,7 @@ fn editor_with_a_door(scratch: &tempfile::TempDir) -> Editor {
     let reader = editor.reader().expect("a reader");
     let door: AreaModule = reader.from_json(&barn_door()).expect("a door");
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-        SceneTree::new(scene).append("", vec![SceneNode::module(ModuleNode::new(door))]);
+        SceneTree::new(scene).append("", vec![SceneNode::module(door)]);
         Some("Add a door".to_owned())
     }));
     editor
@@ -52,12 +50,14 @@ fn editor_with_a_door(scratch: &tempfile::TempDir) -> Editor {
 /// The door's node: the first of the start area's scene.
 const DOOR: &str = "/0";
 
-/// The name and shape of each object of the start area, in the order its scene lists them.
-fn doors(editor: &Editor) -> Vec<(Option<String>, ObjectShape)> {
+type Ring = Vec<Pos<Meters>>;
+
+/// The name and the outlines of each place of the start area, in the order its scene lists them.
+fn doors(editor: &Editor) -> Vec<(Option<String>, Vec<Ring>)> {
     nodes::modules(&support::scene(editor, &area()))
         .iter()
-        .filter_map(|module| match module.module() {
-            AreaModule::Object(object) => Some((object.name.clone(), object.shape.clone())),
+        .filter_map(|module| match &module.module {
+            AreaModule::Place(place) => Some((place.name.clone(), place.outlines.clone())),
             _ => None,
         })
         .collect()
@@ -82,14 +82,17 @@ fn duplicating_a_module_places_its_copy_a_metre_on_under_a_fresh_name_in_one_und
     let copies = doors(&editor);
     assert_eq!(copies.len(), 2);
     assert_eq!(copies[0], original[0]);
-    let (ObjectShape::Rect(was), ObjectShape::Rect(copy)) = (&copies[0].1, &copies[1].1) else {
-        panic!("the doors are rects");
-    };
-    assert_eq!(
-        (copy.origin.x - was.origin.x, copy.origin.y - was.origin.y),
-        (1.0, 1.0),
-        "the copy sits a metre on"
-    );
+    let on: Vec<Vec<Pos<Meters>>> = copies[0]
+        .1
+        .iter()
+        .map(|outline| {
+            outline
+                .iter()
+                .map(|at| *at + Offset::new(1.0, 1.0))
+                .collect()
+        })
+        .collect();
+    assert_eq!(copies[1].1, on, "the copy lies a metre on");
     assert_ne!(copies[1].0, copies[0].0);
 
     editor.undo();
@@ -97,14 +100,14 @@ fn duplicating_a_module_places_its_copy_a_metre_on_under_a_fresh_name_in_one_und
 }
 
 #[test]
-fn copied_rows_paste_in_the_order_the_scene_lists_them_each_under_a_label_free_there() {
+fn copied_rows_paste_in_the_order_the_scene_lists_them_each_under_a_name_free_there() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = editor_with_a_door(&scratch);
     let reader = editor.reader().expect("a reader");
     let named = |name: &str| {
         let mut door = barn_door();
         door["name"] = json!(name);
-        SceneNode::module(ModuleNode::new(reader.from_json(&door).expect("a door")))
+        SceneNode::module(reader.from_json(&door).expect("a door"))
     };
     let more: Vec<SceneNode> = (2..=10).map(|n| named(&format!("door-{n}"))).collect();
     assert!(nodes::change_scene(&mut editor, &area(), |scene| {
@@ -118,29 +121,11 @@ fn copied_rows_paste_in_the_order_the_scene_lists_them_each_under_a_label_free_t
     scene_tree::paste_rows(&mut editor, &snapshot, "");
 
     let names = support::names(&support::scene(&editor, &area()));
-    assert_eq!(names[names.len() - 2..], ["door-2", "door-10"]);
-
-    let SceneNode::Module(mut stable) = named("stable-door") else {
-        unreachable!("a door is a module");
-    };
-    stable.label = Some("Stable".to_owned());
-    assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-        SceneTree::new(scene).append("", vec![SceneNode::Module(stable)]);
-        Some("Add a labelled door".to_owned())
-    }));
-    let last = format!("/{}", support::scene(&editor, &area()).len() - 1);
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
-    scene_tree::copy_rows(&mut editor, &snapshot, &[last]);
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
-    scene_tree::paste_rows(&mut editor, &snapshot, "");
-
-    let scene = support::scene(&editor, &area());
-    let labels: Vec<&str> = scene.iter().filter_map(SceneNode::label).collect();
-    assert_eq!(labels, ["Stable", "Stable (1)"]);
+    assert_eq!(names[names.len() - 2..], ["door-2 (1)", "door-10 (1)"]);
 }
 
 #[test]
-fn ctrl_g_over_the_scene_graph_groups_the_selection_into_a_new_folder() {
+fn ctrl_g_over_the_scene_graph_groups_the_selection() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = editor_with_a_door(&scratch);
     let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
@@ -158,8 +143,8 @@ fn ctrl_g_over_the_scene_graph_groups_the_selection_into_a_new_folder() {
 
     let scene = support::scene(&editor, &area());
     assert_eq!(scene.len(), 1);
-    assert!(nodes::is_folder(&scene[0]));
-    assert_eq!(nodes::children_of(&scene[0]).len(), 1);
+    assert!(nodes::is_group(&scene[0]));
+    assert_eq!(scene[0].children().len(), 1);
 }
 
 #[test]
@@ -173,7 +158,7 @@ fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() 
         },
     });
     for (object_scripts, named) in [
-        (vec![], path("script", "barn-doors")),
+        (vec![], path("script", "old_barn_s_doors")),
         (vec!["creak"], path("script", "creak")),
         (vec!["warp"], path("script", "warp")),
     ] {
@@ -189,9 +174,11 @@ fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() 
         }
         let mut editor = support::open(game, &scratch);
         let reader = editor.reader().expect("a reader");
-        let door: AreaModule = reader.from_json(&barn_door()).expect("a door");
+        let mut door = barn_door();
+        door["name"] = json!("Old Barn's Doors");
+        let door: AreaModule = reader.from_json(&door).expect("a door");
         assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-            SceneTree::new(scene).append("", vec![SceneNode::module(ModuleNode::new(door))]);
+            SceneTree::new(scene).append("", vec![SceneNode::module(door)]);
             Some("Add a door".to_owned())
         }));
         editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![DOOR.to_owned()]);
@@ -219,14 +206,19 @@ fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() 
         let reader = editor.reader().expect("a reader");
         let scripts: Vec<String> = nodes::modules(&support::scene(&editor, &area()))
             .iter()
-            .filter_map(|module| match module.module() {
-                AreaModule::Object(object) => Some(object.scripts.clone()),
+            .filter_map(|module| match &module.module {
+                AreaModule::Place(place) => Some(place.scripts.clone()),
                 _ => None,
             })
             .flatten()
             .filter_map(|module| reader.path_of(module.script).map(str::to_owned))
             .collect();
-        assert_eq!(scripts, std::slice::from_ref(&named), "{object_scripts:?}");
+        let told = editor.messages.newest().map(|message| message.text.clone());
+        assert_eq!(
+            scripts,
+            std::slice::from_ref(&named),
+            "{object_scripts:?}: {told:?}"
+        );
         let script = editor
             .read::<ScriptDef>(&named)
             .expect("a project")
@@ -240,9 +232,9 @@ fn a_door_back_from_a_warps_destination_stands_beside_where_the_warp_lands() {
     let scratch = tempfile::tempdir().expect("scratch");
     let hall = path("area", "hall");
     let door = json!({
-        "type": "object",
+        "type": "thing",
         "name": "door",
-        "shape": { "type": "point", "x": 4.0, "y": 4.0 },
+        "at": { "x": 4.0, "y": 4.0 }, "use": {},
         "scripts": [{
             "script": path("script", "warp"),
             "values": { "to": { "area": hall, "x": 3.0, "y": 3.0 } },
@@ -282,14 +274,14 @@ fn a_door_back_from_a_warps_destination_stands_beside_where_the_warp_lands() {
         "{:?}",
         refused.map(|taken| taken.refusal.sentence())
     );
-    let doors: Vec<ObjectShape> = nodes::modules(&support::scene(&editor, &hall))
+    let doors: Vec<Pos<Meters>> = nodes::modules(&support::scene(&editor, &hall))
         .iter()
-        .filter_map(|module| match module.module() {
-            AreaModule::Object(object) => Some(object.shape.clone()),
+        .filter_map(|module| match &module.module {
+            AreaModule::Thing(thing) => Some(thing.at),
             _ => None,
         })
         .collect();
-    let [ObjectShape::Point(back)] = doors.as_slice() else {
+    let [back] = doors.as_slice() else {
         panic!("one door back: {doors:?}");
     };
     let door = Pos::<Meters>::new(3.0, 3.0);
@@ -318,7 +310,7 @@ fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
     support::settled(&mut editor);
     let at = nodes::modules(&support::scene(&editor, &area()))
         .iter()
-        .find_map(|module| match module.module() {
+        .find_map(|module| match &module.module {
             AreaModule::Life(life) => life.at,
             _ => None,
         })
@@ -329,12 +321,11 @@ fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
     );
 }
 
-/// What the engine works out (here the lamps a lane's kind stands along it) is taken over one
-/// piece at a time: detached, it becomes an ordinary node where it stood and the lane stops
-/// standing it there; removed here, it is gone and nothing takes its place; each one step to
-/// undo, and every other lamp left standing.
+/// What the engine works out (here the lamps a lane's kind stands along it) is left out one piece
+/// at a time: it is gone and nothing takes its place, each one step to undo, and every other lamp
+/// left standing.
 #[test]
-fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands() {
+fn what_the_engine_worked_out_is_left_out_where_it_stands() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let lane = json!({
         "type": "way",
@@ -344,17 +335,16 @@ fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands()
     let game = Game::new()
         .area(support::AREA, &Map::open(16, 8), json!([lane]))
         .hero(support::AREA, 1.0, 1.0)
-        .prop("lamp", json!({ "type": "none" }))
+        .prop("lamp", json!([]))
         .row(
             "way",
             "lane",
             json!({
-                "name": "Lane",
                 "width": 2.0,
                 "terrain": path("terrain", testkit::TURF),
                 "steepest": 8.0,
                 "shoulder": 1.0,
-                "edges": [{ "type": "props", "prop": path("prop", "lamp"), "every": 4.0 }],
+                "along": [{ "stands": path("prop", "lamp"), "apart": 4.0 }],
             }),
         )
         .engine_rows()
@@ -370,19 +360,6 @@ fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands()
             .map(|worked| (worked.laid.middle(), worked))
             .collect()
     };
-    let take = |editor: &mut Editor, worked: &Worked, how: TakeOver| {
-        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area is open");
-        assert!(automatic::take_over(editor, &snapshot, worked, how));
-    };
-    let placed = |editor: &Editor| -> Vec<Pos<Meters>> {
-        nodes::modules(&support::scene(editor, &area()))
-            .iter()
-            .filter_map(|module| match module.module() {
-                AreaModule::Prop(placed) => Some(placed.at),
-                _ => None,
-            })
-            .collect()
-    };
     let standing = lamps(&mut editor);
     assert_eq!(
         standing.len(),
@@ -390,26 +367,16 @@ fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands()
         "a lamp every 4 m along both sides of the lane"
     );
 
-    let (detached, worked) = standing[0].clone();
-    take(&mut editor, &worked, TakeOver::Detach);
-    assert_eq!(
-        placed(&editor),
-        [detached],
-        "detached, the lamp is a node where it stood"
-    );
-    let left: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
-    assert!(
-        !left.contains(&detached) && left.len() == 5,
-        "and the lane no longer stands it there, nor anything more"
-    );
-
-    let (removed, worked) = lamps(&mut editor)[0].clone();
-    take(&mut editor, &worked, TakeOver::RemoveHere);
-    let left: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
-    assert!(
-        !left.contains(&removed) && left.len() == 4 && placed(&editor) == [detached],
-        "removed here, the lamp is gone and nothing takes its place"
-    );
+    for left in [5, 4] {
+        let (at, worked) = lamps(&mut editor)[0].clone();
+        let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+        assert!(automatic::leave_out(&mut editor, &snapshot, &worked));
+        let standing: Vec<Pos<Meters>> = lamps(&mut editor).into_iter().map(|(at, _)| at).collect();
+        assert!(
+            !standing.contains(&at) && standing.len() == left,
+            "left out, the lamp is gone and nothing takes its place"
+        );
+    }
 
     editor.undo();
     assert_eq!(lamps(&mut editor).len(), 5, "each is one step to undo");
@@ -421,11 +388,11 @@ fn what_the_engine_worked_out_is_detached_as_a_node_or_removed_where_it_stands()
 fn the_smallest_house_the_editor_lays_is_walked_up_to_its_top_storey() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = support::open(housing(), &scratch);
-    let armed = Armed::File(path("building_style", "house"));
+    let armed = Armed::File(path("building", "house"));
     let corner = Pos::new(4.0, 4.0);
     let lay = |editor: &mut Editor, long: f64| {
         let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
-        let kind = Kind::of(&armed, &snapshot.reader).expect("the style is a kind");
+        let kind = Kind::of(&armed, &snapshot.reader).expect("the house is a kind");
         let gesture = Gesture {
             shape: DrawShape::Patch,
             points: vec![corner, corner + Offset::new(long, HOUSE_DEEP)],
@@ -478,84 +445,57 @@ fn the_smallest_house_the_editor_lays_is_walked_up_to_its_top_storey() {
 /// How far a house the test lays reaches south.
 const HOUSE_DEEP: f64 = 4.0;
 
-/// A game whose field is wide enough for a house, and a style of plain walls with a flight of
-/// stairs to lay houses of.
+/// A game whose field is wide enough for a house, and a kind of house of plain walls with a flight
+/// of stairs.
 fn housing() -> Game {
     let grey = [0.5, 0.5, 0.5, 1.0];
-    let stone = path("prop_material", "stone");
     Game::new()
         .area(support::AREA, &Map::open(32, 32), json!([]))
         .hero(support::AREA, 1.0, 1.0)
         .engine_rows()
         .whole()
         .shader_on("stone", engine::systems::area::stages::PROP)
+        .sfx("creak")
         .row(
-            "prop_material",
+            "material",
             "stone",
-            json!({ "shader": path("shader", "stone") }),
+            json!({
+                "drawn_by": { "shader": path("shader", "stone") },
+                "footstep": path("sound", "creak"),
+            }),
         )
         .row(
             "wall",
             "plain",
-            json!({
-                "name": "Plain wall",
-                "height": 3.0,
-                "thick": 0.3,
-                "look": { "type": "faced", "material": stone, "tile": 2.0 },
-            }),
+            json!({ "made_of": path("material", "stone"), "height": 3.0, "thick": 0.3 }),
         )
         .row(
             "floor",
             "slab",
-            json!({
-                "name": "Slab",
-                "look": {
-                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sound", "creak"),
-                },
-            }),
-        )
-        .sfx("creak")
-        .row(
-            "roof",
-            "flat",
-            json!({
-                "name": "Flat",
-                "shape": { "type": "flat" },
-                "eaves": 0.2,
-                "verge": 0.2,
-                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
-            }),
+            json!({ "made_of": path("material", "stone") }),
         )
         .row(
-            "climb",
-            "stairs",
-            json!({
-                "name": "Stairs",
-                "gait": { "type": "walked" },
-                "look": {
-                    "type": "steps", "material": stone, "tile": 2.0,
-                    "rise": 0.2, "going": 0.25, "width": 1.0,
-                },
-            }),
-        )
-        .row(
-            "building_style",
+            "building",
             "house",
             json!({
-                "name": "House",
                 "walls": [path("wall", "plain")],
                 "inner": path("wall", "plain"),
                 "floor": path("floor", "slab"),
-                "roof": path("roof", "flat"),
+                "roof": { "shape": "flat", "material": path("material", "stone") },
                 "door": path("prop", "door"),
-                "flight": path("climb", "stairs"),
+                "windows": null,
+                "stairs": {
+                    "made_of": path("material", "stone"),
+                    "rise": 0.2,
+                    "going": 0.25,
+                    "width": 1.0,
+                },
             }),
         )
         .prop_of(
             "door",
             testkit::box_glb(Vec3::new(1.0, 2.0, 0.4), "wood", grey),
-            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+            json!({ "footprint": [], "opening": { "passes": "shut" } }),
         )
 }
 
@@ -571,9 +511,9 @@ fn an_arrival_is_called_by_its_files_name_not_its_path() {
         }
     });
     let door = json!([{
-        "type": "object",
+        "type": "place",
         "name": "door",
-        "shape": { "type": "rect", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 },
+        "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
         "scripts": [{
             "script": path("script", "warp"),
             "values": { "to": { "area": area(), "x": 1.0, "y": 1.0 } }

@@ -7,6 +7,7 @@ use crate::systems::input::claims::{Claimant, ClickClaim, Cursor};
 use crate::systems::input::marks;
 use crate::systems::interface::{CursorShape, Cursors};
 use crate::systems::player::session;
+use crate::systems::resource;
 use crate::systems::resource::render::pointed_at;
 use crate::systems::resource::{GatherRequest, Resource};
 
@@ -33,7 +34,7 @@ impl Claimant for GatherClaimant {
             return None;
         };
         let content = world.resource::<Content>();
-        let work = world.get::<Resource>(target)?.def.get(content).work;
+        let work = resource::harvest(content, world.get::<Resource>(target)?.def)?.work;
         let own = work.get(content).cursor.as_ref();
         let own = own
             .and_then(|cursor| content.built::<Cursors>().of(cursor))

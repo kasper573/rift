@@ -3,10 +3,10 @@
 //! as it was made, a node followed through the changes is found where they put it, and the history
 //! keeps a large scene's small edits by what they changed, not by the scene's whole file.
 
-use crate::support::{self, area, folder, object};
+use crate::support::{self, area, group, thing};
 use editor::doc::ops::{apply_all, follow_through};
 use editor::doc::{SceneEdit, node_at, path_of, pointer_of};
-use editor::views::area::nodes::{self, Landing, NodeFlag, SceneTree};
+use editor::views::area::nodes::{self, Landing, SceneTree};
 use engine::core::content::{ContentScope, with_content};
 use engine::core::math::Rng;
 use engine::systems::area::AreaModule;
@@ -28,7 +28,7 @@ fn whatever_is_done_to_a_scene_undoes_and_redoes_exactly_and_follows_each_node()
             let moves = edit.moves().to_vec();
             let changes = edit.finish(&ContentScope::new());
             nodes::walk(&before, &mut |pointer, node| {
-                if nodes::is_folder(node) {
+                if nodes::is_group(node) {
                     return;
                 }
                 let path = path_of(pointer).expect("a node's pointer");
@@ -72,11 +72,11 @@ fn a_large_scene_keeps_a_thousand_small_edits_to_undo_and_its_file_follows_them(
     for step in 0..EDITS {
         let pointer = format!(
             "/{}/children/{}",
-            step % support::LARGE_FOLDERS,
-            step % support::LARGE_PER_FOLDER
+            step % support::LARGE_GROUPS,
+            step % support::LARGE_PER_GROUP
         );
         assert!(nodes::change_scene(&mut editor, &area(), |scene| {
-            scene.module_mut(&pointer)?.module.shift(0.5, 0.0);
+            scene.module_mut(&pointer)?.shift(0.5, 0.0);
             Some(format!("Move {pointer}"))
         }));
     }
@@ -114,26 +114,26 @@ const ROUNDS: usize = 40;
 const STEPS: usize = 6;
 const EDITS: usize = 1000;
 
-/// A scene of a few folders, some nested, of uniquely named objects.
+/// A scene of a few groups, some nested, of uniquely named things.
 fn random_scene(rng: &mut Rng) -> Vec<SceneNode> {
     let mut top = Vec::new();
     for f in 0..3 + rng.rand_range(0..4) {
         if rng.rand_range(0..3) == 0 {
-            top.push(object(&format!("o{f}")));
+            top.push(thing(&format!("o{f}")));
             continue;
         }
         let mut held = Vec::new();
         for inner in 0..rng.rand_range(0..5) {
             let name = format!("o{f}.{inner}");
             held.push(match rng.rand_range(0..4) {
-                0 => folder(
+                0 => group(
                     &format!("f{f}.{inner}"),
-                    vec![object(&format!("{name}a")), object(&format!("{name}b"))],
+                    vec![thing(&format!("{name}a")), thing(&format!("{name}b"))],
                 ),
-                _ => object(&name),
+                _ => thing(&name),
             });
         }
-        top.push(folder(&format!("f{f}"), held));
+        top.push(group(&format!("f{f}"), held));
     }
     top
 }
@@ -146,10 +146,10 @@ fn random_change(edit: &mut SceneEdit, rng: &mut Rng) {
         .filter_map(|_| pick(rng))
         .collect();
     let Some(one) = picked.first().cloned() else {
-        SceneTree::new(edit).append("", vec![object("added")]);
+        SceneTree::new(edit).append("", vec![thing("added")]);
         return;
     };
-    match rng.rand_range(0..10) {
+    match rng.rand_range(0..8) {
         0 => {
             SceneTree::new(edit).remove(&picked);
         }
@@ -165,7 +165,7 @@ fn random_change(edit: &mut SceneEdit, rng: &mut Rng) {
             if rng.rand_range(0..2) == 0 { -1 } else { 1 },
         ),
         5 => {
-            let folder = pick(rng).filter(|f| edit.node(f).is_some_and(nodes::is_folder));
+            let folder = pick(rng).filter(|f| edit.node(f).is_some_and(nodes::is_group));
             let landing = [Landing::First, Landing::End][rng.rand_range(0..2) as usize].clone();
             SceneTree::new(edit).move_nodes(
                 &distinct(picked),
@@ -173,18 +173,14 @@ fn random_change(edit: &mut SceneEdit, rng: &mut Rng) {
                 &landing,
             );
         }
-        6 => SceneTree::new(edit).set_flag(&picked, NodeFlag::Hidden, rng.rand_range(0..2) == 0),
-        7 => {
-            edit.change_head(&one, |head| head.locked = !head.locked);
-        }
-        8 => {
+        6 => {
             if let Some(module) = edit.module_mut(&one) {
-                module.module.shift(1.0, -0.5);
+                module.shift(1.0, -0.5);
             }
         }
         _ => {
-            if edit.module(&one).is_some() {
-                edit.change_head(&one, |head| head.label = Some(format!("renamed {one}")));
+            if edit.module(&one).is_none() {
+                edit.rename(&one, Some(format!("renamed {one}")));
             }
         }
     }
@@ -202,10 +198,10 @@ fn distinct(mut pointers: Vec<String>) -> Vec<String> {
     pointers
 }
 
-/// What tells a module apart through every change but its own taking away: its object's name.
+/// What tells a module apart through every change but its own taking away: how its thing is used, which holds a title.
 fn identity(node: &SceneNode) -> Option<String> {
     match node.as_module() {
-        Some(AreaModule::Object(object)) => object.name.clone(),
+        Some(AreaModule::Thing(thing)) => serde_json::to_string(&thing.used).ok(),
         _ => None,
     }
 }
@@ -214,7 +210,7 @@ fn identity(node: &SceneNode) -> Option<String> {
 fn written(nodes: &[SceneNode]) -> Value {
     with_content(ContentScope::new(), || scene::write_nodes(nodes))
         .0
-        .expect("objects of no other file write anywhere")
+        .expect("things of no other file write anywhere")
 }
 
 /// `nodes` as the scene file of the project open in `editor` holds them.

@@ -1,9 +1,0 @@
-{
-  "walls": [
-    "starter/plain.wall.json"
-  ],
-  "inner": "starter/plain.wall.json",
-  "floor": "starter/plain.floor.json",
-  "roof": "starter/plain.roof.json",
-  "door": "starter/door.prop"
-}

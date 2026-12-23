@@ -8,7 +8,6 @@ pub mod worn;
 use std::sync::Arc;
 
 use engine::core::content::ContentFile;
-use engine::core::content::media::GltfInfos;
 use engine::systems::area::{Picture, Pictured};
 use engine::systems::equipment::category::EquipmentCategoryDef;
 use engine::systems::item::card::{self as item_card, CardLook};
@@ -358,8 +357,7 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
             let project = editor.project.as_ref()?;
             let content = project.content.as_ref()?;
             let prop = content.by_path::<engine::systems::area::prop::PropDef>(&look)?;
-            let model = prop.get(content).model.path();
-            let info = content.built::<GltfInfos>().0.get(&model)?;
+            let info = prop.get(content).info(content)?;
             Some((info.bounds.max - info.bounds.min).length() / 2.0)
         })
         .unwrap_or(0.5);

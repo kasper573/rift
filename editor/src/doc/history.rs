@@ -83,13 +83,13 @@ fn op_weight(op: &SceneOp) -> usize {
             SceneOp::Remove { .. }
             | SceneOp::Lift { .. }
             | SceneOp::Land { .. }
-            | SceneOp::SetHead { .. } => 0,
+            | SceneOp::Rename { .. } => 0,
         }
 }
 
 fn nodes_in(node: &SceneNode) -> usize {
     match node {
-        SceneNode::Folder(folder) => 1 + folder.children.iter().map(nodes_in).sum::<usize>(),
+        SceneNode::Group(group) => 1 + group.children.iter().map(nodes_in).sum::<usize>(),
         SceneNode::Module(_) => 1,
     }
 }

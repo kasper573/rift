@@ -1,11 +1,8 @@
 use engine::core::content::{ContentFile, LoadError};
 use engine::core::script::RunnerKind;
 use engine::systems::area::AREA_RUNNER;
-use engine::systems::area::BLUEPRINT_RUNNER;
 use engine::systems::area::OBJECT_RUNNER;
-use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::spawnable::SPAWNABLE_RUNNER;
-use engine::systems::area::spawnable::SpawnableDef;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::{AreaDef, AreaModuleKind};
 use engine::systems::command::COMMAND_RUNNER;
 use engine::systems::command::TerminalCommandDef;
@@ -20,7 +17,6 @@ use engine::systems::npc::NpcDef;
 use engine::systems::quest::QUEST_RUNNER;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::RESOURCE_RUNNER;
-use engine::systems::resource::ResourceDef;
 use engine::systems::shop::SHOP_RUNNER;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::SKILL_RUNNER;
@@ -143,19 +139,15 @@ impl Badge {
     /// The badge of a kind of area module.
     pub(crate) fn of_module(kind: AreaModuleKind) -> Badge {
         let (letter, color) = match kind {
-            AreaModuleKind::Object => ('P', ink::VERDIGRIS),
-            AreaModuleKind::Prop => ('T', ink::INK2),
-            AreaModuleKind::Light => ('L', ink::INK2),
-            AreaModuleKind::Blueprint => ('B', ink::AZURE),
+            AreaModuleKind::Thing => ('T', ink::VERDIGRIS),
+            AreaModuleKind::Group => ('G', ink::AZURE),
             AreaModuleKind::Life => ('N', ink::OCHRE),
             AreaModuleKind::Script => ('S', ink::TYRIAN),
             AreaModuleKind::Place => ('R', ink::AZURE),
             AreaModuleKind::Building => ('W', ink::INK2),
             AreaModuleKind::Floor => ('F', ink::INK2),
-            AreaModuleKind::Roof => ('^', ink::INK2),
             AreaModuleKind::Wall => ('|', ink::INK2),
             AreaModuleKind::Way => ('=', ink::OCHRE),
-            AreaModuleKind::Climb => ('#', ink::INK2),
         };
         Badge { letter, color }
     }
@@ -175,24 +167,22 @@ impl Badge {
     }
 }
 
-/// What runs a script: an object of an area, by its badge, or the content files of a table, by
+/// What runs a script: a thing of an area, by its badge, or the content files of a table, by
 /// their icon.
 pub(crate) fn runner_mark(kind: RunnerKind) -> KindMark {
     let table = match kind {
-        OBJECT_RUNNER => return KindMark::Badge(Badge::of_module(AreaModuleKind::Object)),
+        OBJECT_RUNNER => return KindMark::Badge(Badge::of_module(AreaModuleKind::Thing)),
         RunnerKind::ANY => return KindMark::Badge(Badge::of_tag(kind.name(), None)),
         NPC_RUNNER => NpcDef::TABLE,
         ITEM_RUNNER => ItemDef::TABLE,
         AREA_RUNNER => AreaDef::TABLE,
         QUEST_RUNNER => QuestDef::TABLE,
         SHOP_RUNNER => ShopDef::TABLE,
-        RESOURCE_RUNNER => ResourceDef::TABLE,
+        RESOURCE_RUNNER => PropDef::TABLE,
         RECIPE_BOOK_RUNNER => RecipeBookDef::TABLE,
         SKILL_RUNNER => SkillDef::TABLE,
         STATUS_EFFECT_RUNNER => StatusEffectDef::TABLE,
         MOUNT_RUNNER => MountDef::TABLE,
-        BLUEPRINT_RUNNER => BlueprintDef::TABLE,
-        SPAWNABLE_RUNNER => SpawnableDef::TABLE,
         COMMAND_RUNNER => TerminalCommandDef::TABLE,
         _ => return KindMark::Badge(Badge::of_tag(kind.name(), None)),
     };

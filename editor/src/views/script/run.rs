@@ -1,8 +1,6 @@
 use engine::systems::area::AREA_RUNNER;
-use engine::systems::area::BLUEPRINT_RUNNER;
 use engine::systems::area::OBJECT_RUNNER;
 use engine::systems::area::Started;
-use engine::systems::area::spawnable::SPAWNABLE_RUNNER;
 use engine::systems::interact::Interacted;
 use engine::systems::npc::NPC_RUNNER;
 use std::collections::{BTreeMap, BTreeSet};
@@ -35,7 +33,7 @@ use engine::core::units::HourOfDay;
 use engine::core::units::Meters;
 use engine::systems::actor::Name;
 use engine::systems::area::Place;
-use engine::systems::area::{self, AreaId, AreaObject, LaidModule, spawnable};
+use engine::systems::area::{self, AreaId, AreaObject, LaidModule, spawned};
 use engine::systems::class::{self, Class, ClassDef, ClassId};
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
 use engine::systems::input::map::InputMap;
@@ -1150,7 +1148,8 @@ fn start_run(
 fn area_for(content: &Content, owner: &ScriptBinding) -> Option<(AreaId, Pos<Meters>)> {
     let spawn = content.built::<GameSettings>().start;
     match owner.row.kind {
-        AREA_RUNNER | OBJECT_RUNNER | BLUEPRINT_RUNNER => {
+        OBJECT_RUNNER if owner.row.object.is_none() => Some((spawn.area, spawn.at)),
+        AREA_RUNNER | OBJECT_RUNNER => {
             let area: AreaId = owner.row.id();
             let placed = area::placed(content, area);
             let near = match (owner.row.kind, owner.row.object) {
@@ -1158,9 +1157,6 @@ fn area_for(content: &Content, owner: &ScriptBinding) -> Option<(AreaId, Pos<Met
                     LaidModule::Object(object) => object.shape.bounds().center(),
                     _ => area::load(content, area).center(),
                 },
-                (BLUEPRINT_RUNNER, Some(ordinal)) => {
-                    area::placements(content, area).get(ordinal as usize)?.at
-                }
                 _ => area::load(content, area).center(),
             };
             Some((area, near))
@@ -1182,13 +1178,17 @@ fn locate_owner(
     Ok(match owner.row.kind {
         AREA_RUNNER => Owner::Row(AREA_RUNNER, area_id.raw()),
         OBJECT_RUNNER => {
-            let index = owner.row.object.ok_or("an object without an index")?;
-            let entity = world
-                .query::<(Entity, &AreaObject)>()
-                .iter(world)
-                .find(|(_, object)| object.index == Some(index))
-                .map(|(entity, _)| entity)
-                .ok_or("the object is not in its area")?;
+            let entity = match owner.row.object {
+                Some(index) => world
+                    .query::<(Entity, &AreaObject)>()
+                    .iter(world)
+                    .find(|(_, object)| object.index == Some(index))
+                    .map(|(entity, _)| entity)
+                    .ok_or("the object is not in its area")?,
+                None => {
+                    spawned::spawn(world, owner.row.id(), at).ok_or("nowhere near to stand it")?
+                }
+            };
             Owner::Entity(OBJECT_RUNNER, entity)
         }
         NPC_RUNNER => {
@@ -1203,12 +1203,6 @@ fn locate_owner(
                 None => npc::spawn(world, def, at, area_id, None),
             };
             Owner::Entity(NPC_RUNNER, entity)
-        }
-        BLUEPRINT_RUNNER => Owner::Row(BLUEPRINT_RUNNER, owner.row.object.unwrap_or_default()),
-        SPAWNABLE_RUNNER => {
-            let entity = spawnable::spawn(world, owner.row.id(), at)
-                .ok_or("nowhere near to stand the spawnable")?;
-            Owner::Entity(OBJECT_RUNNER, entity)
         }
         kind => Owner::Row(kind, owner.row.row),
     })

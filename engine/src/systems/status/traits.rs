@@ -437,6 +437,7 @@ pub fn refused(world: &World, actor: Entity, attempt: Attempt) -> Option<LineTex
     let content = world.resource::<Content>();
     let messages = messages::of(content);
     let (name, _) = by.source.named(content);
+    let name = &*name;
     if let AspectSource::Mount(_) = by.source {
         return Some(messages.mount.not_from_mount(name).into());
     }

@@ -35,7 +35,6 @@ use crate::core::units::{MeterPos, Meters, MetersPerSec, Millimeters, Radians, S
 use crate::systems::actor::{Action, Actor, ActorModel, appearance, held, set_facing};
 use crate::systems::area::sky::SkyOver;
 use crate::systems::area::{Area, AreaWalk, FoundWay, Goer};
-use crate::systems::build::ClimbId;
 use crate::systems::mount::{self, Travels};
 use crate::systems::npc::Npc;
 use crate::systems::player::{conn_player, may_command};
@@ -397,18 +396,20 @@ pub fn relocate(world: &mut World, entity: Entity, to: impl Into<StoreyPos>) {
     }
 }
 
-/// The climb that is climbed rather than walked whose rise the actor is going up or down:
-/// none for one the air or the liquid carries, which is on no climb.
-pub fn climbed_by(world: &World, entity: Entity) -> Option<ClimbId> {
-    let at = standing(world, entity)?;
-    let climb = area::of(world, entity)?.climbed_at(at)?.made()?;
-    afoot(world, entity).then_some(climb)
+/// Whether the actor is going up or down the rise of a climb that is climbed rather than walked:
+/// one the air or the liquid carries is on no climb.
+pub fn climbing(world: &World, entity: Entity) -> bool {
+    let climbed = || {
+        let at = standing(world, entity)?;
+        area::of(world, entity)?.climbed_at(at)?.climbed()
+    };
+    climbed().is_some() && afoot(world, entity)
 }
 
 /// Brings what the actor is kept from by the climb it is on in step with where it stands: it
 /// holds it from stepping onto a climb that is climbed until it steps off.
 fn settle_climb(world: &mut World, entity: Entity) {
-    if climbed_by(world, entity) != aspect::climbing(world, entity) {
+    if climbing(world, entity) != aspect::climbing(world, entity) {
         aspect::resettle(world, entity);
     }
 }

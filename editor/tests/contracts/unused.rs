@@ -5,27 +5,27 @@ use engine::systems::area::life::Life;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule};
 use serde_json::json;
-use testkit::{Game, path, png};
+use testkit::{Game, path, png, round_footprint};
 
 use crate::support;
 
-/// Wren lives in the start, behind a rock blueprint placing a boulder prop. The hermit lives
+/// Wren lives in the start, behind a rock saved for reuse, a boulder prop in it. The hermit lives
 /// nowhere, a cap is worn by no one, and a stray icon is named by nothing.
 fn hermitage() -> Game {
     let rock = json!([
-        { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 0.0, "y": 0.0 } }
+        { "type": "thing", "prop": path("prop", "boulder"), "at": { "x": 0.0, "y": 0.0 } }
     ]);
     support::game()
         .npc("wren", 10.0, json!([]))
         .npc("hermit", 10.0, json!([]))
         .item("cap", json!({ "category": "material" }))
-        .prop("boulder", json!({ "type": "circle", "radius": 0.5 }))
-        .blueprint("rock", (1, 1), json!({}), rock)
+        .prop("boulder", round_footprint(0.5))
+        .group("rock", rock)
         .asset("icons/stray.png", png(16, 16))
-        .edit_scene("area", support::AREA, |scene| {
+        .edit_scene(support::AREA, |scene| {
             let nodes = scene.as_array_mut().expect("a scene");
             nodes.push(json!({ "type": "life", "who": [{ "what": path("npc", "wren") }], "at": { "x": 2.0, "y": 2.0 } }));
-            nodes.push(json!({ "type": "blueprint", "label": "rock", "blueprint": path("blueprint", "rock"), "at": { "x": 4.0, "y": 4.0 } }));
+            nodes.push(json!({ "type": "group", "name": "rock", "based_on": path("group", "rock"), "at": { "x": 4.0, "y": 4.0 } }));
         })
 }
 

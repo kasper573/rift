@@ -1,0 +1,26 @@
+{
+  "walls": [
+    "starter/plain.wall.json"
+  ],
+  "inner": "starter/plain.wall.json",
+  "floor": "starter/plain.floor.json",
+  "door": "starter/door.prop",
+  "windows": {
+    "apart": 3.0,
+    "up": 0.9
+  },
+  "stairs": {
+    "width": 1.0
+  },
+  "roof": {
+    "shape": "gable",
+    "height": 1.5,
+    "eaves": 0.2,
+    "verge": 0.2,
+    "material": "starter/plain.material.json",
+    "thick": 0.22,
+    "trim": {
+      "board": 0.2
+    }
+  }
+}

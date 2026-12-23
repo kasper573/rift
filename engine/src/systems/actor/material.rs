@@ -19,14 +19,14 @@ use crate::core::content::{
 };
 use crate::core::render::world::paint::{Paint, PaintLayer};
 
-pub type MaterialId = ContentId<MaterialDef>;
+pub type BodyMaterialId = ContentId<BodyMaterialDef>;
 
 /// A base texture, and masks over it the size of the base: each channel of a mask marks where one
 /// of `skeleton`'s tints paints over the base, and the tints paint in the order the skeleton lists
 /// them.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct MaterialDef {
+pub struct BodyMaterialDef {
     /// The skeleton whose tints the masks paint.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub skeleton: SkeletonId,
@@ -90,7 +90,7 @@ impl MaterialMask {
     }
 }
 
-impl MaterialDef {
+impl BodyMaterialDef {
     /// The material painted for a body of `skeleton` in `colours`: each tint the skeleton lists,
     /// in its order, laid in its colour wherever a mask's channel marks it.
     pub fn paint(&self, skeleton: &SkeletonDef, colours: &Colours) -> Paint {
@@ -122,8 +122,8 @@ impl MaterialDef {
     }
 }
 
-impl ContentFile for MaterialDef {
-    const TABLE: &'static str = "material";
+impl ContentFile for BodyMaterialDef {
+    const TABLE: &'static str = "body_material";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
 
@@ -243,7 +243,7 @@ pub fn find_shown(loading: &mut Loading) {
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
     let sizes = content.built::<ImageSizes>();
-    for (id, material) in loading.rows::<MaterialDef>(&content) {
+    for (id, material) in loading.rows::<BodyMaterialDef>(&content) {
         let skeleton = material.skeleton.get(&content);
         let mut check = RowCheck::default();
         let base = sizes.0.get(material.base.as_str()).copied();

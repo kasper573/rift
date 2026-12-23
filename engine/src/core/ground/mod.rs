@@ -104,7 +104,7 @@ pub type RainMap = GroundGrid<RainShare>;
 /// it. With no tile, the area's climate's own warmth holds everywhere.
 pub type WarmthMap = GroundGrid<AirWarmth>;
 
-/// A stretch of ground in whole metres, as an area's and a blueprint's canvas are measured.
+/// A stretch of ground in whole metres, as an area's and a saved group's canvas are measured.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]

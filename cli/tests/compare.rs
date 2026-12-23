@@ -508,6 +508,30 @@ fn two_old_definitions_share_a_new_one_only_where_fields_keep_them_apart() {
     }
 }
 
+#[test]
+fn copies_of_a_file_that_became_one_are_equal_to_it_where_they_were_all_the_same() {
+    let held = |hash: &str| json!({ "hash": hash, "size": 3 });
+    let copies = |second: &str| {
+        files([(
+            "built/files.json",
+            json!({ "elm/bark.png": held("a1"), "oak/bark.png": held(second) }),
+        )])
+    };
+    let one = files([("built/files.json", json!({ "bark.png": held("a1") }))]);
+    let names = json!({ "elm/bark.png": "bark.png", "oak/bark.png": "bark.png" });
+    for (second, passes) in [("a1", true), ("b2", false)] {
+        let found = compare(
+            &copies(second),
+            &one,
+            Files {
+                map: Some(json!({ "names": names })),
+                allowed: None,
+            },
+        );
+        assert_eq!(found.passed, passes, "{second}: {}", found.printed);
+    }
+}
+
 /// A dump's files by their path in it.
 type Dump = Vec<(String, Value)>;
 

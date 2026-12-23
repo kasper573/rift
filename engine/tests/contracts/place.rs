@@ -26,7 +26,8 @@ fn a_place_is_entered_by_a_body_that_stands_in_it_whatever_its_client_asks() {
     let conn = sim.conn(1);
     let found = sim.id::<MemoryDef>("found");
     let entered = |sim: &Sim| memory::get(&sim.world, hero, found) == Value::Bool(true);
-    let place = object::named(&sim.world, sim.id::<AreaDef>("yard"), "shrine").expect("the shrine");
+    let place =
+        object::named(&sim.world, sim.id::<AreaDef>("yard"), "shrine", None).expect("the shrine");
 
     let walks_to = |sim: &mut Sim, pos: Pos<Meters>, seq: u32| {
         sim.send(

@@ -12,7 +12,7 @@ use engine::core::content::{
     fields_file, table_of,
 };
 use engine::systems::area::AreaModule;
-use engine::systems::area::scene::{self, SCENE_FILE};
+use engine::systems::area::scene;
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use engine::systems::quest::QuestDef;
@@ -29,7 +29,7 @@ use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
 use crate::moves::{self, fixed_place};
 use crate::names::title_of_file;
 use crate::project::files::{FolderIndex, content_holding, folder_entry};
-use crate::project::{ContentEdit, EditRefusal, FileBytes, Project};
+use crate::project::{ContentEdit, EditRefusal, FileBytes, Project, scene_kept_in};
 use crate::rows::{is_beside, is_scene};
 use crate::rules;
 use crate::scene_graph;
@@ -597,9 +597,7 @@ fn without(
 /// The entries of the scene file `file` that nobody is left in once `taken` go: the lives and the
 /// rounds of lives.
 fn emptied_nodes(project: &Project, file: &str, taken: &BTreeSet<String>) -> Vec<String> {
-    let Some(read) = file
-        .strip_suffix(&format!("/{SCENE_FILE}"))
-        .and_then(|bundle| area::nodes::bundle_in(project, bundle))
+    let Some(read) = scene_kept_in(file).and_then(|bundle| area::nodes::bundle_in(project, bundle))
     else {
         return Vec::new();
     };
@@ -718,7 +716,7 @@ impl<'p> Shape<'p> {
         if !self.scene {
             return schema::at_pointer(self.root, self.root, value, holder);
         }
-        let node = scene_graph::node_pointer(holder);
+        let node = scene_graph::written_node(holder);
         let module = value.pointer(&node)?;
         schema::at_pointer(self.root, self.root, module, holder.strip_prefix(&node)?)
     }
@@ -734,7 +732,9 @@ impl<'p> Shape<'p> {
                 Some(PlaceLeft::TakenOut)
             } else {
                 match self.field(value, holder, key) {
-                    Some((object, field)) if self.needs(object, field, key) => {
+                    Some((object, field))
+                        if self.needs(value.pointer(holder), (object, field), key) =>
+                    {
                         let stays = empty || self.is_step(value, holder);
                         let under = self.under.as_ref();
                         if holder.is_empty() && under.is_some_and(|under| holds(under, &at)) {
@@ -754,8 +754,19 @@ impl<'p> Shape<'p> {
         }
     }
 
-    fn needs(&self, object: &Value, field: &Value, key: &str) -> bool {
-        schema::required(object).contains(&key) || SchemaMark::Essential.is_on(field)
+    /// Whether `held`, of the schema `object`, can't do without its field `key`, which is of the
+    /// schema `field`.
+    fn needs(&self, held: Option<&Value>, (object, field): (&Value, &Value), key: &str) -> bool {
+        let either: Vec<&str> = (SchemaMark::EitherOf.on(object).and_then(Value::as_array))
+            .map_or_else(Vec::new, |any| {
+                any.iter().filter_map(Value::as_str).collect()
+            });
+        let last_of_them = either.contains(&key)
+            && !(either.iter().filter(|other| **other != key))
+                .any(|other| held.is_some_and(|held| holds(held, &format!("/{other}"))));
+        schema::required(object).contains(&key)
+            || SchemaMark::Essential.is_on(field)
+            || last_of_them
     }
 
     /// Whether the line at `pointer` says something the thing does, asks for or gives, which its

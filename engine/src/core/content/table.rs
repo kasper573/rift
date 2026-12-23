@@ -15,6 +15,7 @@ use super::check::RowCheck;
 use super::files::{FileShape, GameFiles};
 use super::id::{ContentId, ScopeTable, ScopeTables};
 use super::identity::FileNames;
+use super::load::{ParseError, parse_value};
 
 /// A type of content file: what its files hold, named `<name>.<TABLE>.json`, or kept as bundles
 /// `<name>.<TABLE>/` when the type implements `Bundle`, or as the rows of the list `<TABLE>` of the
@@ -50,6 +51,11 @@ pub trait ContentFile: DeserializeOwned + Serialize + JsonSchema + Send + Sync +
         _stated: &Map<String, Value>,
         _own: &mut Map<String, Value>,
     ) {
+    }
+
+    /// Reads `value`, the type's own fields of a file.
+    fn parse(value: &Value) -> Result<Self, ParseError> {
+        parse_value(value)
     }
 
     /// Reads, in the scope the file was just parsed in, what it holds as plain JSON for another

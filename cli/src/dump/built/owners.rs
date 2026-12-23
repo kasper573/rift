@@ -17,7 +17,7 @@ use engine::core::script::{
 use engine::core::text::TextFx;
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
-use engine::systems::area::spawnable::SpawnableDef;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef, AreaId, LaidModule, ObjectShape};
 use engine::systems::combat;
 use engine::systems::command::TerminalCommandDef;
@@ -29,7 +29,6 @@ use engine::systems::messages::tags::TextRun;
 use engine::systems::mount::MountDef;
 use engine::systems::npc::{NpcDef, absence};
 use engine::systems::quest::QuestDef;
-use engine::systems::resource::ResourceDef;
 use engine::systems::shield::effects::{HoldShield, ShieldGain};
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::SkillDef;
@@ -41,7 +40,7 @@ use engine::systems::status::{self, StatusEffectDef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::exact::{Corners, Exact, Point, points};
+use super::exact::{Corners, Point, points};
 use super::{Kinded, file_in, hash, sort_written};
 use crate::dump::canonical;
 
@@ -62,8 +61,7 @@ pub fn write(content: &Content, folder: &Path) -> io::Result<usize> {
     book.rows::<QuestDef>()?;
     book.rows::<ShopDef>()?;
     book.rows::<RecipeBookDef>()?;
-    book.rows::<SpawnableDef>()?;
-    book.rows::<ResourceDef>()?;
+    book.props()?;
     book.npcs()?;
     book.areas()?;
     book.commands()?;
@@ -132,7 +130,6 @@ struct Notice {
 struct AreaOwners {
     area: Owned,
     objects: Vec<ObjectOwner>,
-    groups: Vec<GroupOwner>,
 }
 
 #[derive(Serialize)]
@@ -149,14 +146,6 @@ enum ObjectPlace {
     Point(Point),
     Over(Corners),
     Within(Vec<Vec<Point>>),
-}
-
-#[derive(Serialize)]
-struct GroupOwner {
-    group: String,
-    at: Point,
-    yaw: Exact,
-    scripts: Owned,
 }
 
 /// What everything one owner runs does.
@@ -372,7 +361,7 @@ impl<'c> Book<'c> {
             let path = id.path(content);
             let mut owner = self.row(id)?;
             let own = content.built::<Scripts>().of(OwnerRow::of_row(id));
-            for (span, nodes) in absence::notice_scripts(id, def, own, settings) {
+            for (span, nodes) in absence::notice_scripts(content, id, def, own, settings) {
                 let row = OwnerRow::of_notice(id, span);
                 let label = content
                     .built::<Scripts>()
@@ -405,11 +394,31 @@ impl<'c> Book<'c> {
         Ok(())
     }
 
+    /// Every prop that runs scripts wherever it stands.
+    fn props(&mut self) -> io::Result<()> {
+        let content = self.content;
+        for (id, prop) in content.table::<PropDef>().iter() {
+            if prop.scripts.is_empty() {
+                continue;
+            }
+            let row = prop.owner_row(id);
+            let modules: Vec<&ScriptModule> = prop.scripts.iter().collect();
+            let owner = Owner {
+                inputs: Vec::new(),
+                scripts: self.owned(row, &modules)?,
+                card: Card::of(content, row),
+                notices: Vec::new(),
+            };
+            self.owner(id.path(content), owner)?;
+        }
+        Ok(())
+    }
+
     fn areas(&mut self) -> io::Result<()> {
         let content = self.content;
         for id in content.ids::<AreaDef>() {
             let owners = self.area(id)?;
-            if !owners.area.is_blank() || !owners.objects.is_empty() || !owners.groups.is_empty() {
+            if !owners.area.is_blank() || !owners.objects.is_empty() {
                 self.file(id.path(content), &owners)?;
             }
         }
@@ -429,7 +438,6 @@ impl<'c> Book<'c> {
         let mut owners = AreaOwners {
             area: self.owned(OwnerRow::of_area(id), &own)?,
             objects: Vec::new(),
-            groups: Vec::new(),
         };
         for (index, object) in area::objects(placed) {
             let modules: Vec<&ScriptModule> = object.scripts.iter().collect();
@@ -437,7 +445,7 @@ impl<'c> Book<'c> {
             if !scripts.is_blank() {
                 owners.objects.push(ObjectOwner {
                     name: object.name.clone(),
-                    title: object.title.clone(),
+                    title: object.used.as_ref().and_then(|used| used.title.clone()),
                     at: match &object.shape {
                         ObjectShape::Point(at) => ObjectPlace::Point((*at).into()),
                         ObjectShape::Rect(rect) => ObjectPlace::Over((*rect).into()),
@@ -445,19 +453,6 @@ impl<'c> Book<'c> {
                             ObjectPlace::Within(outlines.iter().map(points).collect())
                         }
                     },
-                    scripts,
-                });
-            }
-        }
-        for (ordinal, group) in area::placements(content, id).iter().enumerate() {
-            let modules: Vec<&ScriptModule> =
-                group.scripts.iter().map(|(_, module)| module).collect();
-            let scripts = self.owned(OwnerRow::of_placement(id, ordinal as u32), &modules)?;
-            if !scripts.is_blank() {
-                owners.groups.push(GroupOwner {
-                    group: group.blueprint.path(content).to_owned(),
-                    at: group.at.into(),
-                    yaw: group.yaw.into(),
                     scripts,
                 });
             }

@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use engine::core::content::files::without_extension;
 use engine::core::content::{
-    ContentScope, RULES_FILE, SETTINGS_FILE, STARTER_DIR, fields_file, identified, name_of,
-    parent_of, table_of,
+    ContentScope, RULES_FILE, SETTINGS_FILE, STARTER_DIR, fields_file, gltf, identified, media,
+    name_of, parent_of, table_of,
 };
 use engine::systems::registry;
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use crate::names::title_of_file;
 use crate::project::files::{FolderIndex, content_of, folder_entry, is_folder};
 use crate::project::{ContentEdit, FileBytes, MovedOutside, Project, ProjectFiles};
 use crate::tabs::EditorPage;
-use crate::usages::{ContentUsage, ContentUsages};
+use crate::usages::{ContentUsage, ContentUsages, is_model};
 use ui::words;
 
 /// A file, bundle, media file or folder going from one path to another.
@@ -32,8 +32,8 @@ impl PathMove {
         }
     }
 
-    /// Where `path` lands when this moves: itself if it is what moves, or the same place inside
-    /// it if it is inside.
+    /// Where `path` lands when this moves: itself if it is what moves, the same place inside it if
+    /// it is inside, or beside it if it is one of the files that make it.
     pub fn moved(&self, path: &str) -> Option<String> {
         if path == self.from {
             return Some(self.to.clone());
@@ -146,6 +146,7 @@ pub fn plan(project: &Project, moves: &[PathMove], label: String) -> Result<Plan
     edit.moves = moves.to_vec();
     let named = named_inside(&project.usages, moves);
     rewrite_named(project, &mut edit, &named)?;
+    rewrite_models(project, &mut edit, &named, moves);
     let reader = project.reader();
     for step in moves {
         let entries: Vec<String> = files
@@ -232,12 +233,40 @@ fn repoint_settled(editor: &mut Editor, moved: &[MovedOutside]) -> Result<usize,
     };
     let mut edit = ContentEdit::new(label);
     rewrite_named(project, &mut edit, &named)?;
+    rewrite_models_outside(project, &mut edit, moved);
     for step in moved {
         keep_identity(project, &mut edit, step);
     }
     let count = named.len();
     editor.try_apply(edit)?;
     Ok(count)
+}
+
+/// Has every model that names a picture `moved` on disk, or was itself moved there, name its pictures
+/// where they are.
+fn rewrite_models_outside(project: &Project, edit: &mut ContentEdit, moved: &[MovedOutside]) {
+    let steps = |from: fn(&MovedOutside) -> &String, to: fn(&MovedOutside) -> &String| {
+        let steps = moved.iter().map(|step| PathMove::new(from(step), to(step)));
+        steps.collect::<Vec<PathMove>>()
+    };
+    let (there, back) = (
+        steps(|step| &step.from, |step| &step.to),
+        steps(|step| &step.to, |step| &step.from),
+    );
+    let through = |steps: &[PathMove], path: &str| {
+        let moved = steps.iter().find_map(|step| step.moved(path));
+        moved.unwrap_or_else(|| path.to_owned())
+    };
+    for model in project.files.paths().filter(|path| is_model(path)) {
+        let Some(bytes) = project.files.get(model) else {
+            continue;
+        };
+        let was = through(&back, model);
+        let moved = model_moved(&bytes, (&was, model), |picture| through(&there, picture));
+        if let Some(moved) = moved {
+            edit.write(model.clone(), moved.into());
+        }
+    }
 }
 
 /// Writes into the content `step` moved on disk what saves know it by, as the content loaded last
@@ -381,6 +410,47 @@ pub(crate) fn rewrite_renamed<'f>(
     Ok(holders.len())
 }
 
+/// Has every model that `moves` takes elsewhere, or that names a picture they do, name its pictures
+/// by their paths from where it lands.
+fn rewrite_models(
+    project: &Project,
+    edit: &mut ContentEdit,
+    named: &[(&ContentUsage, String, String)],
+    moves: &[PathMove],
+) {
+    let lands = |path: &str| {
+        let moved = moves.iter().find_map(|step| step.moved(path));
+        moved.unwrap_or_else(|| path.to_owned())
+    };
+    let naming = named.iter().map(|(usage, ..)| usage.file.as_str());
+    let moving = (project.files.paths().map(String::as_str)).filter(|path| lands(path) != *path);
+    let models: BTreeSet<&str> = naming.chain(moving).filter(|path| is_model(path)).collect();
+    for model in models {
+        let Some(bytes) = edit.pending_bytes(&project.files, model) else {
+            continue;
+        };
+        if let Some(moved) = model_moved(&bytes, (model, &lands(model)), lands) {
+            edit.write(model.to_owned(), moved.into());
+        }
+    }
+}
+
+/// The model `bytes` going from one path to another, naming the pictures it draws with where
+/// `lands` puts each, and signed if it was: none for one that names them right as it is.
+pub(crate) fn model_moved(
+    bytes: &[u8],
+    (from, to): (&str, &str),
+    lands: impl Fn(&str) -> String,
+) -> Option<Vec<u8>> {
+    let moved = gltf::with_images_renamed(bytes, |uri| {
+        let picture = lands(&media::path_from(from, uri)?);
+        let named = media::uri_from(to, &picture);
+        (named != uri).then_some(named)
+    })?;
+    let signed = gltf::is_signed(bytes).then(|| gltf::sign(&moved)).flatten();
+    Some(signed.unwrap_or(moved))
+}
+
 /// Whether `file` is read as no type's own, so its names are rewritten where they stand.
 fn is_whole(file: &str) -> bool {
     file == RULES_FILE || registry().default_of(file).is_some()
@@ -479,7 +549,12 @@ fn names_in(files: &ProjectFiles, folder: &str, leaving: &[String]) -> HashSet<S
                 .iter()
                 .any(|gone| PathMove::new(gone, "").moved(entry).is_some())
         })
-        .filter_map(|entry| entry[prefix.len()..].split('/').next())
+        .flat_map(|entry| {
+            let beside = content_of(entry).map(|(_, content)| content);
+            [Some(entry.as_str()), beside]
+        })
+        .flatten()
+        .filter_map(|path| path.get(prefix.len()..)?.split('/').next())
         .filter(|name| !name.is_empty())
         .map(str::to_lowercase)
         .collect()

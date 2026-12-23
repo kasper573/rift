@@ -5,43 +5,29 @@
 
 use bevy::math::{DVec2, Vec2, Vec3};
 
-use super::building::BuildingPlan;
 use super::frame;
+use super::look::{BuiltWall, FacedWall, RoofCover, RoofLook, TrimLook};
 use super::mesh::{BuiltModel, Face, Lay, Mesher, vertex};
 use super::outline::{self, Patch, Shell};
-use super::{FacedWall, RoofCover, RoofDef, RoofShape, RoofTrim, STEEPEST_ROOF, WallDef};
-use crate::systems::area::prop_material::PropMaterialId;
+use super::stood::BuildingPlan;
+use super::{RoofShape, STEEPEST_ROOF};
+use crate::systems::area::material::MaterialId;
 
-/// What a roof is and how it is set over what it covers, whatever stands under it: its kind,
-/// how high it rises over its widest part (none lying flat), how many quarters its ridge is
-/// turned, the wall under the ends of its ridge where nothing stands under them, and how a
-/// wall standing up to it is faced inside.
+/// What a roof is and how it is set over what it covers: how high it rises over its widest part
+/// (none lying flat), how many quarters its ridge is turned, the wall under the ends of its ridge
+/// where its kind names one, and how a wall standing up to it is faced inside.
 #[derive(Clone, Copy)]
-pub(super) struct Roofing<'a> {
-    pub roof: &'a RoofDef,
+pub(super) struct Roofing {
+    pub roof: RoofLook,
     pub height: Option<f64>,
     pub turns: u8,
-    pub gable: Option<&'a WallDef>,
-    pub inside: Option<(PropMaterialId, f32)>,
+    pub gable: Option<BuiltWall>,
+    pub inside: Option<(MaterialId, f32)>,
 }
 
-impl<'a> Roofing<'a> {
-    /// The roofing of the kind `roof` laid by itself, standing on nothing it is built with: its
-    /// gables, where its kind has them, faced inside as outside.
-    pub fn alone(roof: &'a RoofDef, gable: Option<&'a WallDef>, turns: u8) -> Roofing<'a> {
-        Roofing {
-            roof,
-            height: roof.shape.height().map(|height| height.0),
-            turns,
-            gable,
-            inside: gable
-                .and_then(|gable| gable.look.faced())
-                .map(|faced| (faced.material, faced.tile.0 as f32)),
-        }
-    }
-
+impl Roofing {
     /// The wall under the ends of a ridge resting on walls of `under`.
-    fn gable(&self, under: Option<&'a WallDef>) -> Option<&'a WallDef> {
+    fn gable(&self, under: Option<BuiltWall>) -> Option<BuiltWall> {
         self.gable.or(under)
     }
 }
@@ -57,38 +43,10 @@ pub(super) fn built(plan: &BuildingPlan) -> BuiltModel {
             &plan.shells(top - 1),
             &[],
             plan.level(top) as f32,
-            Some(plan.wall(top - 1)),
+            plan.wall(top - 1).built(plan.content),
         );
     }
     mesher.finish()
-}
-
-/// A roof laid by itself over a box `size` across from where it stands, resting on what is
-/// under its eaves.
-pub(super) fn alone(roofing: &Roofing, size: DVec2) -> BuiltModel {
-    let mut mesher = Mesher::default();
-    let shell = boxed(size);
-    let pitch = pitch(roofing, Some(&shell));
-    over(&mut mesher, (roofing, pitch), &[shell], &[], 0.0, None);
-    mesher.finish()
-}
-
-/// How far a roof laid by itself over a box `size` across reaches under where it rests, over
-/// it, and out past it, at the most.
-pub(super) fn alone_reach(roofing: &Roofing, size: DVec2) -> (f64, f64, f64) {
-    reach(roofing, pitch(roofing, Some(&boxed(size))), size)
-}
-
-fn boxed(size: DVec2) -> Shell {
-    Shell {
-        outer: vec![
-            DVec2::ZERO,
-            DVec2::new(size.x, 0.0),
-            size,
-            DVec2::new(0.0, size.y),
-        ],
-        yards: Vec::new(),
-    }
 }
 
 /// Roofs over the part of the storey under `storey` that it leaves uncovered, resting where its
@@ -105,14 +63,14 @@ pub(super) fn beside(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize) {
         &uncovered,
         &higher,
         plan.level(storey) as f32,
-        Some(plan.wall(storey - 1)),
+        plan.wall(storey - 1).built(plan.content),
     );
 }
 
 /// How far a roof rising at `pitch` over ground `size` across reaches under where it rests,
 /// over it, and out past it, at the most.
 pub(super) fn reach(roofing: &Roofing, pitch: f32, size: DVec2) -> (f64, f64, f64) {
-    let roof = roofing.roof;
+    let roof = &roofing.roof;
     let steep = f64::from(pitch.tan());
     let hang = roof.eaves.0.max(roof.verge.0);
     let (proud, wide) = match roof.cover {
@@ -125,11 +83,9 @@ pub(super) fn reach(roofing: &Roofing, pitch: f32, size: DVec2) -> (f64, f64, f6
     let across = size.x.max(size.y);
     let rise = match roof.shape {
         RoofShape::Flat => 0.0,
-        RoofShape::MonoPitch { .. } => across * steep,
-        RoofShape::Hip { .. } => across / 2.0 * steep,
-        RoofShape::Gable { .. } => {
-            across / f64::from(rows_under(roof, across as f32)) / 2.0 * steep
-        }
+        RoofShape::LeanTo => across * steep,
+        RoofShape::Hip => across / 2.0 * steep,
+        RoofShape::Gable => across / f64::from(rows_under(roof, across as f32)) / 2.0 * steep,
     };
     // A roof's timber lifts its cover by its depth, measured square to the slope.
     let lifted = board * (1.0 + steep * steep).sqrt();
@@ -143,7 +99,7 @@ pub(super) fn reach(roofing: &Roofing, pitch: f32, size: DVec2) -> (f64, f64, f6
 /// How steep a roof is that rises as high as its roofing says over `widest`, the widest part it
 /// covers: never steeper than a roof is built, and level for a roof that lies flat.
 pub(super) fn pitch(roofing: &Roofing, widest: Option<&Shell>) -> f32 {
-    let roof = roofing.roof;
+    let roof = &roofing.roof;
     let (Some(height), Some(shell)) = (roofing.height, widest) else {
         return 0.0;
     };
@@ -157,7 +113,7 @@ pub(super) fn pitch(roofing: &Roofing, widest: Option<&Shell>) -> f32 {
     let (short, long) = (size.min_element() as f32, size.max_element() as f32);
     match roof.shape {
         RoofShape::Flat => 0.0,
-        RoofShape::MonoPitch { .. } => {
+        RoofShape::LeanTo => {
             let fall = fall_of(roofing.turns, shell, &patches);
             let (low, high) = shell.bounds();
             let run = (high - low)
@@ -165,8 +121,8 @@ pub(super) fn pitch(roofing: &Roofing, widest: Option<&Shell>) -> f32 {
                 .abs() as f32;
             (height / run.max(f32::EPSILON)).atan().min(steepest)
         }
-        RoofShape::Hip { .. } => steep_enough(roof, short / 2.0, height),
-        RoofShape::Gable { .. } => {
+        RoofShape::Hip => steep_enough(roof, short / 2.0, height),
+        RoofShape::Gable => {
             let span = if turned { long } else { short };
             steep_enough(roof, span / f32::from(rows_under(roof, span)) / 2.0, height)
         }
@@ -175,7 +131,7 @@ pub(super) fn pitch(roofing: &Roofing, widest: Option<&Shell>) -> f32 {
 
 /// How steep a slope of `roof` running `half` in from the wall it rests on rises `height` over
 /// that wall, its foot kicking out as the roof's does: no steeper than a roof is built.
-fn steep_enough(roof: &RoofDef, half: f32, height: f32) -> f32 {
+fn steep_enough(roof: &RoofLook, half: f32, height: f32) -> f32 {
     let eaves = roof.eaves.0 as f32;
     let rises = |pitch: f32| {
         profile(roof, pitch, half + eaves, eaves)
@@ -202,11 +158,8 @@ fn steep_enough(roof: &RoofDef, half: f32, height: f32) -> f32 {
 const PITCH_STEPS: usize = 16;
 
 /// How many rows side by side a gable of `roof` is laid in over ground `span` across.
-fn rows_under(roof: &RoofDef, span: f32) -> u16 {
-    let RoofShape::Gable {
-        span: Some(widest), ..
-    } = roof.shape
-    else {
+fn rows_under(roof: &RoofLook, span: f32) -> u16 {
+    let Some(widest) = roof.span else {
         return 1;
     };
     (span / widest.0 as f32).ceil().clamp(1.0, 64.0) as u16
@@ -220,9 +173,9 @@ fn over(
     shells: &[Shell],
     higher: &[Shell],
     level: f32,
-    wall: Option<&WallDef>,
+    wall: Option<BuiltWall>,
 ) {
-    let roof = roofing.roof;
+    let roof = &roofing.roof;
     let gables = GableWalls {
         wall: roofing.gable(wall),
         inside: roofing.inside,
@@ -230,7 +183,7 @@ fn over(
     for shell in shells {
         match (roof.shape, outline::patches(shell, higher)) {
             (RoofShape::Flat, _) | (_, None) => flat(mesher, roof, shell, level),
-            (RoofShape::MonoPitch { .. }, Some(patches)) => {
+            (RoofShape::LeanTo, Some(patches)) => {
                 let sloped = MonoPitch {
                     roof,
                     gables,
@@ -241,7 +194,7 @@ fn over(
                 };
                 sloped.build(mesher, shell);
             }
-            (RoofShape::Gable { .. } | RoofShape::Hip { .. }, Some(patches)) => {
+            (RoofShape::Gable | RoofShape::Hip, Some(patches)) => {
                 for (index, patch) in patches.iter().enumerate() {
                     // The roofing turns the roof over the largest of its parts alone.
                     let turns = if index == 0 { roofing.turns } else { 0 };
@@ -284,7 +237,7 @@ fn fall_of(turns: u8, shell: &Shell, patches: &[Patch]) -> Vec3 {
 }
 
 /// A flat roof over `shell`: a slab of its cover.
-fn flat(mesher: &mut Mesher, roof: &RoofDef, shell: &Shell, level: f32) {
+fn flat(mesher: &mut Mesher, roof: &RoofLook, shell: &Shell, level: f32) {
     let (material, tile, thick) = match roof.cover {
         RoofCover::Sheet {
             material,
@@ -358,15 +311,15 @@ enum WallTop {
 /// The walls a roof stands under its ends and along its high sides: of `wall`'s kind, faced
 /// inside as `inside` says. None stand where there is no wall to stand.
 #[derive(Clone, Copy)]
-struct GableWalls<'a> {
-    wall: Option<&'a WallDef>,
-    inside: Option<(PropMaterialId, f32)>,
+struct GableWalls {
+    wall: Option<BuiltWall>,
+    inside: Option<(MaterialId, f32)>,
 }
 
 /// A roof under a ridge over one rectangle, resting `level` high, its slopes rising at `pitch`.
 struct Pitched<'a> {
-    roof: &'a RoofDef,
-    gables: GableWalls<'a>,
+    roof: &'a RoofLook,
+    gables: GableWalls,
     level: f32,
     pitch: f32,
     patch: Patch,
@@ -403,8 +356,8 @@ impl Pitched<'_> {
         let eaves = self.roof.eaves.0 as f32;
         let lift = self.roof.trim.map_or(0.0, |trim| trim.board.0 as f32);
         match self.roof.shape {
-            RoofShape::Flat | RoofShape::MonoPitch { .. } => {}
-            RoofShape::Gable { .. } => {
+            RoofShape::Flat | RoofShape::LeanTo => {}
+            RoofShape::Gable => {
                 let rows = rows_under(self.roof, span);
                 let wide = span / f32::from(rows);
                 let half = wide / 2.0;
@@ -479,7 +432,7 @@ impl Pitched<'_> {
                     }
                 }
             }
-            RoofShape::Hip { .. } => {
+            RoofShape::Hip => {
                 // A hip slopes alike on every side, its ridge along the longer.
                 let (along, length, span) = if length >= span {
                     (along, length, span)
@@ -590,7 +543,7 @@ impl Pitched<'_> {
     }
 }
 
-impl GableWalls<'_> {
+impl GableWalls {
     /// A wall under a roof's end or its high side, standing on the wall under it at `foot`, the
     /// middle of its foot, and facing `outward`: `corners` round it, along its foot and up.
     /// Framed as its wall is, for what it stands `under`.
@@ -605,15 +558,12 @@ impl GableWalls<'_> {
         let (Some(wall), Some((inside, inside_tile))) = (self.wall, self.inside) else {
             return;
         };
-        let Some(FacedWall {
+        let FacedWall {
             material,
             tile,
             frame,
             ..
-        }) = wall.look.faced()
-        else {
-            return;
-        };
+        } = wall.faced;
         let wide = corners.iter().map(|corner| corner.x).fold(0.0, f32::max);
         let rise = corners.iter().map(|corner| corner.y).fold(0.0, f32::max);
         if rise <= f32::EPSILON {
@@ -631,7 +581,7 @@ impl GableWalls<'_> {
             foot: 0.0,
             span: rise,
         };
-        mesher.polygon(*material, &face, corners, &[], &lay);
+        mesher.polygon(material, &face, corners, &[], &lay);
         let thick = wall.thick.0 as f32;
         let back = face.out(-thick).behind(wide);
         let mirrored: Vec<Vec2> = corners
@@ -649,9 +599,9 @@ impl GableWalls<'_> {
             },
         );
         match (frame, under) {
-            (Some(frame), WallTop::Ridge) => frame::gable(mesher, frame, &face, wide, rise),
+            (Some(frame), WallTop::Ridge) => frame::gable(mesher, &frame, &face, wide, rise),
             (Some(frame), WallTop::Slope { near, far }) => {
-                frame::under_slope(mesher, frame, &face, wide, (near, far));
+                frame::under_slope(mesher, &frame, &face, wide, (near, far));
             }
             (None, _) => {}
         }
@@ -662,7 +612,7 @@ impl GableWalls<'_> {
 /// its top, `run` in from the tip, measured level, resting on the wall `eaves` in: each point so
 /// far in and so high over the wall's top. A foot that kicks out steepens little by little to
 /// the slope's pitch.
-fn profile(roof: &RoofDef, pitch: f32, run: f32, eaves: f32) -> Vec<Vec2> {
+fn profile(roof: &RoofLook, pitch: f32, run: f32, eaves: f32) -> Vec<Vec2> {
     let mut line = vec![Vec2::ZERO];
     if let Some(flare) = roof.flare.filter(|flare| (flare.over.0 as f32) < run) {
         let step = flare.over.0 as f32 / FLARE_STEPS as f32;
@@ -691,7 +641,7 @@ fn profile(roof: &RoofDef, pitch: f32, run: f32, eaves: f32) -> Vec<Vec2> {
 
 /// The tiles along a ridge or a hip from `from` to `to`: a row of the cover's rolls laid over
 /// it. A roof of sheets meets there bare.
-fn ridge_row(mesher: &mut Mesher, roof: &RoofDef, from: Vec3, to: Vec3) {
+fn ridge_row(mesher: &mut Mesher, roof: &RoofLook, from: Vec3, to: Vec3) {
     let RoofCover::Rolls {
         material,
         tile,
@@ -765,8 +715,8 @@ fn ridge_row(mesher: &mut Mesher, roof: &RoofDef, from: Vec3, to: Vec3) {
 /// falls to, and rising at `pitch` from there over the rest, a wall standing up to it along
 /// every other side but where the `higher` storey beside it stands.
 struct MonoPitch<'a> {
-    roof: &'a RoofDef,
-    gables: GableWalls<'a>,
+    roof: &'a RoofLook,
+    gables: GableWalls,
     higher: &'a [Shell],
     level: f32,
     pitch: f32,
@@ -1055,7 +1005,7 @@ fn up_where(line: &[Vec2], inward: f32) -> f32 {
 /// its foot over a wall, closed by a board; one without ends at its foot where a valley or a
 /// roof's own edge takes over.
 struct Slope<'a> {
-    roof: &'a RoofDef,
+    roof: &'a RoofLook,
     tip: Vec3,
     outward: Vec3,
     length: f32,
@@ -1122,7 +1072,7 @@ impl Slope<'_> {
         &self,
         mesher: &mut Mesher,
         line: &[Vec2],
-        material: PropMaterialId,
+        material: MaterialId,
         tile: f32,
         (across, down): (u32, u32),
         proud: f32,
@@ -1249,7 +1199,7 @@ impl Slope<'_> {
         &self,
         mesher: &mut Mesher,
         line: &[Vec2],
-        material: PropMaterialId,
+        material: MaterialId,
         tile: f32,
         thick: f32,
     ) {
@@ -1362,7 +1312,7 @@ impl Slope<'_> {
 
     /// The boards closing the slope's edges between its underside and its `cover`: one along its
     /// eaves, where it has them, and one down each end a wall stands under.
-    fn boards(&self, mesher: &mut Mesher, trim: &RoofTrim, cover: &[Vec2]) {
+    fn boards(&self, mesher: &mut Mesher, trim: &TrimLook, cover: &[Vec2]) {
         let tile = trim.tile.0 as f32;
         let (under, over) = (self.profile[0], cover[0]);
         let deep = (over - under).length() / tile;
@@ -1411,7 +1361,7 @@ impl Slope<'_> {
     /// The ends of the beams the slope lies on, showing under each of its verges: one where it
     /// rests on its wall and one every `every` up it from there, each as deep as the roof's
     /// boards, from the gable's wall out to as far short of the roof's edge as it is deep.
-    fn purlins(&self, mesher: &mut Mesher, trim: &RoofTrim, every: f32) {
+    fn purlins(&self, mesher: &mut Mesher, trim: &TrimLook, every: f32) {
         let size = trim.board.0 as f32;
         if every <= f32::EPSILON {
             return;
@@ -1450,7 +1400,7 @@ impl Slope<'_> {
 
 /// A beam of a roof's timber from `corner` along the three `sides` that meet there, its picture
 /// running along the first: every face but the one at its far end, which lies in a wall.
-fn block(mesher: &mut Mesher, trim: &RoofTrim, corner: Vec3, sides: [Vec3; 3]) {
+fn block(mesher: &mut Mesher, trim: &TrimLook, corner: Vec3, sides: [Vec3; 3]) {
     let tile = trim.tile.0 as f32;
     let [long, wide, deep] = sides;
     let (length, across, depth) = (
@@ -1483,7 +1433,7 @@ fn block(mesher: &mut Mesher, trim: &RoofTrim, corner: Vec3, sides: [Vec3; 3]) {
 /// Four corners in a plane seen from the side `facing` points to, going round either way.
 fn facing_quad(
     mesher: &mut Mesher,
-    material: PropMaterialId,
+    material: MaterialId,
     facing: Vec3,
     corners: [(Vec3, [f32; 2]); 4],
 ) {
@@ -1495,7 +1445,7 @@ fn facing_quad(
 /// Three corners seen from the side `facing` points to, going round either way.
 fn facing_triangle(
     mesher: &mut Mesher,
-    material: PropMaterialId,
+    material: MaterialId,
     facing: Vec3,
     corners: [(Vec3, [f32; 2]); 3],
 ) {

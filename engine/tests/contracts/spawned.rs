@@ -5,7 +5,7 @@ use engine::core::time::{TimeCourse, WeatherClock};
 use engine::core::units::Meters;
 use engine::systems::area::rain::RAIN_CELL;
 use engine::systems::area::rain::falling_on;
-use engine::systems::area::spawnable::SpawnedObject;
+use engine::systems::area::spawned::SpawnedObject;
 use engine::systems::area::stages::RAIN;
 use engine::systems::area::{self, AreaObject};
 use engine::systems::dialogue::{self, ConversationRequest};
@@ -181,7 +181,7 @@ fn moor() -> Sim {
         .area(
             "moor",
             &Map::open(MOOR, MOOR),
-            json!([{ "type": "prop", "prop": path("prop", "roof"), "at": { "x": ROOF.x, "y": ROOF.y } }]),
+            json!([{ "type": "thing", "prop": path("prop", "roof"), "at": { "x": ROOF.x, "y": ROOF.y } }]),
         )
         .weather("moor", json!({
                 "turns": 10.0,
@@ -209,9 +209,9 @@ fn moor() -> Sim {
         .prop_of(
             "roof",
             box_glb(Vec3::new(8.0, 4.0, 8.0), "thatch", [1.0; 4]),
-            json!({ "footprint": { "type": "none" }, "shelter": true }),
+            json!({ "footprint": [], "shelter": true }),
         )
-        .prop("logs", json!({ "type": "none" }))
+        .prop("logs", json!([]))
         .hero("moor", 20.0, 20.0)
         .asset("icons/fire.png", testkit::png(1, 1))
         .item(
@@ -239,29 +239,27 @@ fn moor() -> Sim {
                 "used": { "type": "on", "event": "used", "next": "stand" },
                 "stand": {
                     "type": "spawn_object",
-                    "spawnable": path("spawnable", "fire"),
+                    "prop": path("prop", "fire"),
                     "at": { "type": "aimed_point" },
                 },
             }),
         )
         .row(
-            "spawnable",
+            "prop",
             "fire",
             json!({
-                "title": "Fire",
-                "look": path("prop", "logs"),
-                "modules": [{ "type": "script", "script": path("script", "fire_tend") }],
+                "based_on": path("prop", "logs"),
+                "use": { "title": "Fire", "reach": 3.0 },
+                "scripts": [{ "script": path("script", "fire_tend") }],
             }),
         )
         .script(
             "fire_tend",
-            "spawnable",
+            "object",
             json!({
                 "interacted": {
                     "type": "on",
                     "event": "interacted",
-                    "verb": "use",
-                    "reach": 3.0,
                     "next": "tend",
                 },
                 "tend": dialogue("A ring of logs.", json!([
@@ -316,7 +314,7 @@ fn moor() -> Sim {
         .add((
             area::weather::turn_sky,
             status::expire,
-            area::spawnable::expire,
+            area::spawned::expire,
             item::use_item,
             skill::casting::request,
             interact::interact_request,

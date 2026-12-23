@@ -58,7 +58,7 @@ pub fn barred(world: &World, actor: Entity, attempt: Attempt) -> Option<LineText
         AspectSource::Status(_)
         | AspectSource::Item(_)
         | AspectSource::Skill(_)
-        | AspectSource::Climb(_)
+        | AspectSource::Climb
         | AspectSource::Npc(_) => false,
     };
     if steps_off {

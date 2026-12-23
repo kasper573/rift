@@ -13,7 +13,7 @@ use engine::systems::area_map::drawn::MapTileKey;
 use engine::systems::area_map::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile};
 use engine::systems::area_map::survey::{PropPlans, Survey};
 use serde_json::json;
-use testkit::{Declared, Game, HEIGHTS, Map, path};
+use testkit::{Declared, Game, HEIGHTS, Map, box_footprint, path};
 
 /// Eight pixels a metre: a square of the sharpest level is 64 m across.
 const DETAIL: MapDetail = MapDetail(8.0);
@@ -192,11 +192,11 @@ fn field_game(hut_at: f32) -> Game {
         })
     });
     Game::new()
-        .prop("hut", json!({ "type": "box", "width": 4.0, "depth": 4.0 }))
+        .prop("hut", box_footprint(4.0, 4.0))
         .area(
             "field",
             &Map::of(&rows),
-            json!([{ "type": "prop", "prop": path("prop", "hut"), "at": { "x": hut_at, "y": 32.0 } }]),
+            json!([{ "type": "thing", "prop": path("prop", "hut"), "at": { "x": hut_at, "y": 32.0 } }]),
         )
         .liquid("field", &pond)
         .hero("field", 1.0, 1.0)

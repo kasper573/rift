@@ -9,7 +9,7 @@ use engine::systems::actor::model::ModelDef;
 use engine::systems::actor::skeleton::{BuildName, Clip, SkeletonDef};
 use engine::systems::actor::stance::HandIndex;
 use engine::systems::area::AreaDef;
-use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
@@ -31,7 +31,7 @@ use crate::thing_menu::{self, ThingAction};
 use crate::user::TableFilter;
 use crate::views::area::StagePart;
 use crate::views::area::resize::ResizeDialog;
-use crate::views::area::{self as area_view, blueprint};
+use crate::views::area::{self as area_view, reuse};
 use crate::views::character::CharacterSection;
 use crate::views::class;
 use crate::views::item::{self, ItemPage};
@@ -45,7 +45,7 @@ use crate::{import, rows};
 #[strum(serialize_all = "snake_case")]
 pub enum SceneStep {
     Area(String),
-    Blueprint(String),
+    Group(String),
     Prop(String),
     /// Arms a kind in the open area view, or goes back to Select without one.
     Arm(#[serde(default)] Option<area_view::kinds::Armed>),
@@ -57,7 +57,7 @@ pub enum SceneStep {
     /// Shows every area at this hour of the game's day, each time-driven thing as a player
     /// finds it then.
     Hour(HourOfDay),
-    /// Looks at `at` on the open area or blueprint, its middle where none is given, from
+    /// Looks at `at` on the open area or saved group, its middle where none is given, from
     /// `distance` off, turned to `yaw` and tilted to `pitch` where given.
     Camera {
         #[serde(default)]
@@ -138,7 +138,7 @@ pub enum SceneStep {
     },
     /// Shows this under the canvas of a script.
     ScriptPart(ScriptPart),
-    /// Shows this under the stage of an area or a blueprint.
+    /// Shows this under the stage of an area or a saved group.
     StagePart(StagePart),
     /// Opens the body at this path.
     Model(String),
@@ -179,16 +179,16 @@ pub enum SceneStep {
     Asset(String),
     /// Writes the window as a PNG at this path once the scene stands, then goes on with the rest.
     Screenshot(PathBuf),
-    /// Selects these rows of the open area's or blueprint's scene.
+    /// Selects these rows of the open area's or saved group's scene.
     Select(Vec<String>),
-    /// Moves these rows of the open area's or blueprint's scene `dx` and `dy` metres along the
+    /// Moves these rows of the open area's or saved group's scene `dx` and `dy` metres along the
     /// ground, as dragging them there does.
     Drag {
         rows: Vec<String>,
         dx: f64,
         dy: f64,
     },
-    /// Holds the stage of the open area or blueprint hovered over this point of the ground, as the
+    /// Holds the stage of the open area or saved group hovered over this point of the ground, as the
     /// pointer resting there would.
     HoverViewport {
         x: f64,
@@ -298,7 +298,7 @@ fn scene_in_front(editor: &Editor) -> Option<(&'static str, String)> {
     let table = if editor.read::<AreaDef>(&key).is_some() {
         AreaDef::TABLE
     } else {
-        BlueprintDef::TABLE
+        GroupDef::TABLE
     };
     Some((table, key))
 }
@@ -314,9 +314,9 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             editor.select(RowSelection::row(AreaDef::TABLE, key));
             editor.open_page(EditorPage::Area { key: key.clone() });
         }
-        SceneStep::Blueprint(key) => {
-            editor.select(RowSelection::row(BlueprintDef::TABLE, key));
-            editor.open_page(EditorPage::Blueprint { key: key.clone() });
+        SceneStep::Group(key) => {
+            editor.select(RowSelection::row(GroupDef::TABLE, key));
+            editor.open_page(EditorPage::Group { key: key.clone() });
         }
         SceneStep::Prop(key) => {
             editor.select(RowSelection::row(PropDef::TABLE, key));
@@ -435,9 +435,8 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             ) else {
                 return;
             };
-            let origin =
-                blueprint::selection_origin(std::slice::from_ref(&copied)).unwrap_or_default();
-            blueprint::shift_tree(&mut copied, -origin.x, -origin.y);
+            let origin = reuse::selection_origin(std::slice::from_ref(&copied)).unwrap_or_default();
+            reuse::shift_tree(&mut copied, -origin.x, -origin.y);
             let Some(nodes) = area_view::nodes::CopiedNodes::of(&reader, &[copied]) else {
                 return;
             };
@@ -518,7 +517,7 @@ fn open_one(editor: &mut Editor, step: &SceneStep) {
             if let Some(bundle) = bundle_in_front(editor) {
                 area_view::nodes::change_scene(editor, &bundle, |scene| {
                     for row in rows {
-                        scene.module_mut(row)?.module.shift(*dx, *dy);
+                        scene.module_mut(row)?.shift(*dx, *dy);
                     }
                     Some(format!("{} things moved", rows.len()))
                 });

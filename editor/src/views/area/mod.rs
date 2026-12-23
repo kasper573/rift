@@ -1,11 +1,12 @@
 pub mod area_fields;
 pub mod automatic;
-pub mod blueprint;
 pub mod brush;
 pub mod camera;
 pub mod catalogue;
 pub mod clipboard;
 pub mod contours;
+mod copy_card;
+mod copy_names;
 pub mod draw;
 pub mod enclose;
 pub mod flags;
@@ -18,6 +19,7 @@ pub mod life;
 pub mod liquid;
 pub mod modules;
 pub mod nodes;
+pub mod over;
 pub mod overlays;
 pub mod panel;
 pub mod pick;
@@ -27,6 +29,7 @@ pub mod pour;
 pub mod problems;
 pub mod render_sync;
 pub mod resize;
+pub mod reuse;
 pub mod scene_tree;
 pub mod select;
 pub mod shapes;
@@ -38,10 +41,12 @@ pub mod walkable;
 pub mod warps;
 
 pub use resize::ResizeDialog;
+pub use reuse::SaveForReuseDialog;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use rayon::prelude::*;
+use std::iter;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -71,12 +76,13 @@ use engine::systems::actor::appearance::look;
 use engine::systems::actor::held;
 use engine::systems::actor::stance;
 use engine::systems::actor::{Action, ActorModel, Motion};
-use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
-use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::scene::SceneNode;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{
-    self, AreaDef, AreaId, AreaModule, AreaModuleKind, LaidModule, Picture, Pictured, Weather,
+    self, AreaDef, AreaId, AreaModule, AreaModuleKind, LaidModule, Picture, Pictured, Thing,
+    Weather,
 };
 use engine::systems::npc::{NpcDef, absence};
 use engine::systems::population::{Population, SpawnShare, Spawns};
@@ -103,9 +109,10 @@ use crate::keymap::EditorKey;
 use crate::project::{AreaCameraState, RowSelection};
 use crate::shown;
 use crate::tabs::{EditorPage, file_title};
+use crate::user::SceneRows;
 use crate::views::ViewMap;
 
-/// The key of the view of an area or blueprint bundle.
+/// The key of the view of an area or a saved group.
 pub fn view_key(bundle: &str) -> String {
     format!("bundle:{bundle}")
 }
@@ -136,10 +143,11 @@ pub enum AreaAction {
     Copy,
     Duplicate,
     Delete,
-    OpenBlueprint(String),
-    MakeBlueprint,
+    OpenSavedGroup(String),
+    SaveForReuse,
     GoTo(String, Pos<Meters>),
     Unpack(String),
+    ChangeForEveryCopy(String),
     Replace(String),
     ReturnDoor(String),
 }
@@ -160,7 +168,7 @@ pub enum AreaOverlay {
 
 #[derive(Default)]
 pub struct AreaViewState {
-    /// The area or blueprint bundle the view edits.
+    /// The area or the saved group the view edits.
     pub bundle: String,
     /// The spell of the area's weather the stage is shown under: its first without one.
     pub shown_spell: Option<usize>,
@@ -447,7 +455,7 @@ impl AreaViews {
     }
 }
 
-/// The tab of an area or a blueprint: the stage with the sky strip over it, and the inspector.
+/// The tab of an area or a saved group: the stage with the sky strip over it, and the inspector.
 /// Its scene graph is the list panel's.
 pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     let view_key = view_key(bundle);
@@ -462,7 +470,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, bundle: &str) {
     show_canvas(editor, ui, &view_key);
 }
 
-/// What stands under the stage of an area or a blueprint: what may be laid on it, or what is
+/// What stands under the stage of an area or a saved group: what may be laid on it, or what is
 /// heard where the designer listens.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -473,6 +481,9 @@ pub enum StagePart {
 }
 
 const UNDER_STAGE: f32 = 248.0;
+
+/// How much of the ground round what a saved group holds is seen as it opens.
+const ROUND_A_GROUP: Meters = Meters(4.0);
 
 fn under_stage(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     let mut parts = vec![Tab::new(StagePart::Catalogue, "Catalogue")];
@@ -587,7 +598,7 @@ fn fit_once(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot) {
     if view.fitted {
         return;
     }
-    let framing = OrbitCamera::framing(snapshot.size().bounds());
+    let framing = OrbitCamera::framing(snapshot.framed());
     view.camera = match view.looks_from.take() {
         Some(look) => {
             let mut camera = OrbitCamera {
@@ -624,25 +635,17 @@ fn banners(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas_rect: ERect)
     };
     let mut done = false;
     if let Some(place) = snapshot.in_place.last() {
-        let count = snapshot
-            .content
-            .by_path::<BlueprintDef>(&place.blueprint)
-            .map_or(0, |id| {
-                placement::placements_of(&snapshot.content, id).direct.len()
-            });
+        let copies = placement::copy_count(&snapshot.content, &place.group);
         let label = snapshot
             .scene_node(&place_id(&snapshot.in_place))
-            .and_then(|node| node.label().map(str::to_owned))
-            .unwrap_or_else(|| file_title(&place.blueprint).to_owned());
+            .and_then(|node| node.name().map(str::to_owned))
+            .unwrap_or_else(|| file_title(&place.group).to_owned());
         chip(&mut child, &mut |ui| {
             glyph::show(ui, Mark::Grid, 14.0, theme::WARN);
             ui.label(
-                face::mono(format!(
-                    "Editing {label}'s blueprint · {count} placement{} change",
-                    words::plural(count)
-                ))
-                .size(13.0)
-                .color(theme::TEXT),
+                face::mono(format!("Changing the saved group of {label} · {copies}"))
+                    .size(13.0)
+                    .color(theme::TEXT),
             );
             if controls::primary(ui, "Done").clicked() {
                 done = true;
@@ -841,25 +844,14 @@ fn show_inside(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
     let on_screen = |corner: &engine::systems::build::Lattice| {
         frame.canvas.to_screen(building.place(corner.meters()))
     };
-    let footprint: Vec<egui::Pos2> = building
-        .storeys
-        .first()
-        .into_iter()
-        .flat_map(|storey| &storey.rooms)
-        .flat_map(|room| &room.outline)
-        .map(on_screen)
-        .collect();
+    let footprint: Vec<egui::Pos2> = building.rooms(0).iter().flatten().map(on_screen).collect();
     painter.add(ui::paint::wash_outside(
         painter.clip_rect(),
         &footprint,
         OUTSIDE_DIM,
     ));
-    let rooms = building
-        .storeys
-        .get(view.storey.index())
-        .into_iter()
-        .flat_map(|storey| storey.rooms.iter().enumerate());
-    for (index, room) in rooms {
+    let rooms = building.rooms_laid(view.storey.index());
+    for (index, room) in rooms.iter().enumerate() {
         let corners: Vec<egui::Pos2> = room.outline.iter().map(on_screen).collect();
         for &side in &room.open {
             let side = usize::from(side);
@@ -1095,7 +1087,7 @@ fn request_viewport(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFr
         let area = frame.area();
         let stood = (0u32..)
             .map_while(|index| area.building(index))
-            .position(|stood| stood.at == building.at && stood.yaw == building.yaw)?;
+            .position(|stood| stood.at == building.at && stood.yaw == building.turn)?;
         Some(Housed::on(stood as u32, view.storey.0))
     });
     let weather = view.weather(frame.area());
@@ -1170,7 +1162,7 @@ pub(crate) fn sky_marks(editor: &mut Editor, snapshot: &AreaSnapshot) -> Arc<Sky
             .doc
             .modules()
             .filter_map(|module| {
-                let following = sky.following(&snapshot.reader, module.module())?;
+                let following = sky.following(&snapshot.reader, module.module)?;
                 Some((module.pointer.to_owned(), following))
             })
             .collect(),
@@ -1424,7 +1416,10 @@ fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<Ca
     };
     let model = |prop: PropId| {
         let models = content.built::<GltfInfos>();
-        let bounds = models.0.get(&prop.get(content).model.path())?.bounds;
+        let bounds = models
+            .0
+            .get(&prop.get(content).model.as_ref()?.path())?
+            .bounds;
         Some(Meters(f64::from((bounds.max - bounds.min).max_element())))
     };
     let mut spots = Vec::new();
@@ -1463,7 +1458,7 @@ fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<Ca
             .shares()
             .filter_map(|share| match share.what {
                 Spawns::Npc { npc } => figure(npc),
-                Spawns::Resource { resource } => model(resource.get(content).look),
+                Spawns::Resource { resource } => model(resource),
             })
             .fold(Meters(0.0), |most, extent| Meters(most.0.max(extent.0)));
         spots.push(CastSpot {
@@ -1576,7 +1571,7 @@ fn stand_spot(
                     what: Spawns::Resource { resource },
                     at,
                 }) => CastMade::Model(Ghost {
-                    prop: resource.get(content).look,
+                    prop: resource,
                     place: WorldPlace::at(at, area.heights.height_at(at)),
                 }),
                 None => CastMade::Nothing,
@@ -1650,7 +1645,7 @@ fn preview_of<'a>(
 }
 
 /// Everything the scene of the frame's picture keeps stocked itself, rather than through a
-/// blueprint: each by the pointer of its node and its place among the placed modules.
+/// copy: each by the pointer of its node and its place among the placed modules.
 fn stocked_of<'a>(frame: &'a AreaFrame) -> impl Iterator<Item = (&'a str, u32, &'a Stocked)> + 'a {
     frame
         .picture
@@ -1720,7 +1715,7 @@ fn locked_tip(editor: &Editor, view_key: &str, frame: &AreaFrame) {
 }
 
 /// What a view shows of its bundle: the scene as the editor holds it, the picture it makes with
-/// what is hidden left out, and the placements being edited in place.
+/// what is hidden left out, and the copies being edited in place.
 #[derive(Clone)]
 pub struct AreaSnapshot {
     pub content: Content,
@@ -1759,10 +1754,13 @@ pub struct SnapshotParts {
     pub doc: Arc<SceneDoc>,
     pub reader: Arc<FolderReader>,
     pub flags: Arc<SceneFlags>,
+    /// The rows hidden and locked in each scene of the tree: the bundle's own, then that of each
+    /// copy edited in place.
+    flagged: Vec<SceneRows>,
     /// The row asked to show alone, when one is.
     shown_only: Option<String>,
-    pub in_place: Arc<[placement::AreaPlacement]>,
-    pub placement_bounds: Arc<HashMap<String, Rect<Meters>>>,
+    pub in_place: Arc<[placement::PlacedCopy]>,
+    pub copy_bounds: Arc<HashMap<String, Rect<Meters>>>,
     mapped: Arc<Mapped>,
 }
 
@@ -1846,7 +1844,11 @@ impl AreaSnapshot {
             .filter(|cache| cache.show_only == view.show_only && cache.in_place == view.in_place);
         let current = alike.filter(|cache| cache.generation == generation);
         let mut behind = false;
-        let parts = match current.filter(|cache| cache.revision == revision) {
+        let as_flagged =
+            |parts: &SnapshotParts| parts.flagged == flagged_rows(editor, &bundle, &parts.in_place);
+        let parts = match current
+            .filter(|cache| cache.revision == revision && as_flagged(&cache.snapshot))
+        {
             Some(cache) => cache.snapshot.clone(),
             // The bundle's files changed and it is read again off the frame; until it is, the
             // view goes on showing it as it was.
@@ -1944,16 +1946,28 @@ impl AreaSnapshot {
     pub fn area_id(&self) -> Option<AreaId> {
         match self.pictured {
             Pictured::Area(id) => Some(id),
-            Pictured::Blueprint(_)
-            | Pictured::Prop(_)
-            | Pictured::Stage
-            | Pictured::Liquid(_)
-            | Pictured::Terrain(..) => None,
+            _ => None,
         }
     }
 
     pub fn size(&self) -> Size<Meters> {
         self.area().size
+    }
+
+    /// What the view opens on: the whole of an area, and what a saved group holds, which lies in
+    /// the middle of ground far wider than it.
+    fn framed(&self) -> Rect<Meters> {
+        let whole = self.size().bounds();
+        if !matches!(self.pictured, Pictured::Group(_)) {
+            return whole;
+        }
+        let held = (self
+            .doc
+            .modules()
+            .filter_map(|module| self.bounds_of(module)))
+        .reduce(|one, other| one.union(&other));
+        held.unwrap_or(Rect::new(area::GROUP_FOOT, Size::zero()))
+            .inflate(ROUND_A_GROUP.0, ROUND_A_GROUP.0)
     }
 
     pub(crate) fn in_map(&self, ground: Pos<Meters>) -> bool {
@@ -1965,13 +1979,13 @@ impl AreaSnapshot {
         self.doc.nodes()
     }
 
-    /// The node of the scene a tree row stands for, through the placements edited in place.
+    /// The node of the scene a tree row stands for, through the copies edited in place.
     pub(crate) fn scene_node(&self, id: &str) -> Option<&SceneNode> {
         let mut levels = id.split("/in/");
         let top = levels.next()?;
         let mut node = self.doc.at(top)?;
         for (pointer, place) in levels.zip(self.in_place.iter()) {
-            node = nodes::node(&place.def.scene, &format!("/{pointer}"))?;
+            node = nodes::node(&place.def.children, &format!("/{pointer}"))?;
         }
         Some(node)
     }
@@ -1983,19 +1997,15 @@ impl AreaSnapshot {
         }
         let mut count = 0;
         if let Some(node) = self.scene_node(id) {
-            nodes::walk(nodes::children_of(node), &mut |_, child| {
-                count += usize::from(!nodes::is_folder(child));
+            nodes::walk(node.children(), &mut |_, child| {
+                count += usize::from(!nodes::is_group(child));
             });
         }
         count
     }
 
-    pub(crate) fn module_node(&self, pointer: &str) -> Option<&ModuleNode> {
-        self.doc.module_at(pointer).map(|module| module.node)
-    }
-
     pub fn module(&self, pointer: &str) -> Option<&AreaModule> {
-        self.module_node(pointer).map(|node| &node.module)
+        self.doc.module_at(pointer).map(|module| module.module)
     }
 
     pub fn module_bounds(&self, pointer: &str) -> Option<Rect<Meters>> {
@@ -2004,11 +2014,11 @@ impl AreaSnapshot {
 
     /// Where `module`, one of the bundle's own, takes room on the map.
     pub(crate) fn bounds_of(&self, module: DocModule) -> Option<Rect<Meters>> {
-        let placed = match module.module() {
-            AreaModule::Blueprint(_) => self.placement_bounds.get(module.pointer).copied(),
+        let placed = match module.module {
+            AreaModule::Group(_) => self.copy_bounds.get(module.pointer).copied(),
             _ => None,
         };
-        shapes::bounds(module.module(), placed)
+        shapes::bounds(module.module, placed)
     }
 
     /// Where `module`, one of the bundle's own, lies on the ground, when it takes room.
@@ -2021,7 +2031,7 @@ impl AreaSnapshot {
                 Some(Footing::of(
                     &mapped.content,
                     &self.reader,
-                    module.module(),
+                    module.module,
                     bounds,
                 ))
             })
@@ -2204,7 +2214,7 @@ impl AreaSnapshot {
         let folders: Vec<NodeId> = parts
             .iter()
             .filter_map(|part| self.doc.id(part))
-            .filter(|&id| self.doc.node(id).is_some_and(nodes::is_folder))
+            .filter(|&id| self.doc.node(id).is_some_and(nodes::is_group))
             .collect();
         let first = folders
             .iter()
@@ -2214,20 +2224,20 @@ impl AreaSnapshot {
         let bounds = folders
             .iter()
             .flat_map(|&folder| self.doc.modules_under(folder))
-            .filter(|module| self.pickable(module.pointer) && is_selectable(module.module()))
+            .filter(|module| self.pickable(module.pointer) && is_selectable(module.module))
             .filter_map(|module| self.bounds_of(module))
             .reduce(|a, b| a.union(&b))?;
         Some((bounds, label))
     }
 
-    /// The names objects take in the bundle: its own, as the editor holds them, and those its
-    /// placements bring.
+    /// The names things take in the bundle: its own, as the editor holds them, and those its
+    /// copies bring.
     pub(crate) fn object_names(&self) -> HashSet<String> {
         let own = self
             .doc
-            .of_kind(AreaModuleKind::Object)
-            .filter_map(|module| match module.module() {
-                AreaModule::Object(object) => object.name.clone(),
+            .of_kind(AreaModuleKind::Thing)
+            .filter_map(|module| match module.module {
+                AreaModule::Thing(thing) => thing.name.clone(),
                 _ => None,
             });
         own.chain(warps::object_names(&self.picture.placed))
@@ -2277,12 +2287,8 @@ impl AreaSnapshot {
                 .par_iter()
                 .map(|&(module, bounds)| {
                     let target = MapTarget {
-                        selectable: is_selectable(module.module()),
-                        stands: standing_height(
-                            &self.mapped.content,
-                            &self.reader,
-                            module.module(),
-                        ),
+                        selectable: is_selectable(module.module),
+                        stands: standing_height(&self.mapped.content, &self.reader, module.module),
                         shown: !self.flags.hidden(module.pointer),
                         locked: self.flags.locked(module.pointer),
                     };
@@ -2295,7 +2301,7 @@ impl AreaSnapshot {
                     .iter()
                     .filter(|(module, _)| {
                         !self.flags.hidden(module.pointer)
-                            && overlays::drawn_unasked(self, module.module())
+                            && overlays::drawn_unasked(self, module.module)
                     })
                     .map(|&(module, bounds)| (module.id, bounds, ())),
             );
@@ -2358,35 +2364,42 @@ impl SnapshotParts {
         let drawn = drawn.map(|drawn| &drawn.parts);
         let pictured = match table_of(bundle)? {
             AreaDef::TABLE => Pictured::Area(content.by_path::<AreaDef>(bundle)?),
-            BlueprintDef::TABLE => Pictured::Blueprint(content.by_path::<BlueprintDef>(bundle)?),
+            GroupDef::TABLE => Pictured::Group(content.by_path::<GroupDef>(bundle)?),
             _ => return None,
         };
         let reader = editor.reader()?;
-        let in_place: Arc<[placement::AreaPlacement]> =
+        let in_place: Arc<[placement::PlacedCopy]> =
             placement::resolve_in_place(editor, doc.nodes(), in_place)
                 .unwrap_or_default()
                 .into();
-        let mut levels = vec![SceneLevel {
-            under: String::new(),
-            scene: doc.nodes(),
-        }];
-        for (depth, place) in in_place.iter().enumerate() {
-            levels.push(SceneLevel {
-                under: place_id(&in_place[..=depth]),
-                scene: &place.def.scene,
-            });
-        }
+        let flagged = flagged_rows(editor, bundle, &in_place);
         let flags = match drawn.filter(|drawn| {
             drawn.doc.reads_as(&doc)
+                && drawn.flagged == flagged
                 && drawn.shown_only.as_deref() == show_only
                 && same_places(&drawn.in_place, &in_place)
         }) {
             Some(drawn) => drawn.flags.clone(),
-            None => Arc::new(SceneFlags::of(&levels, show_only)),
+            None => {
+                let copies = in_place.iter().enumerate().map(|(depth, place)| {
+                    let under = place_id(&in_place[..=depth]);
+                    (under, place.def.children.as_slice())
+                });
+                let levels: Vec<SceneLevel> = iter::once((String::new(), doc.nodes()))
+                    .chain(copies)
+                    .zip(flagged.iter().cloned())
+                    .map(|((under, scene), flagged)| SceneLevel {
+                        under,
+                        scene,
+                        flagged,
+                    })
+                    .collect();
+                Arc::new(SceneFlags::of(&levels, show_only))
+            }
         };
         let drawn_alike = drawn.filter(|drawn| same_content && drawn.flags.hides_alike(&flags));
-        let (picture, placement_bounds) = match drawn_alike {
-            Some(drawn) => (drawn.picture.clone(), drawn.placement_bounds.clone()),
+        let (picture, copy_bounds) = match drawn_alike {
+            Some(drawn) => (drawn.picture.clone(), drawn.copy_bounds.clone()),
             None => {
                 let keep = |path: &[&str]| flags.keep(path);
                 let kept = if flags.any_hidden() {
@@ -2395,8 +2408,8 @@ impl SnapshotParts {
                     area::Kept::All
                 };
                 let picture = Arc::new(area::picture(content, pictured, kept)?);
-                let placement_bounds = Arc::new(placement::placement_bounds(&picture.placed));
-                (picture, placement_bounds)
+                let copy_bounds = Arc::new(placement::copy_bounds(&picture.placed));
+                (picture, copy_bounds)
             }
         };
         let mapped = match drawn_alike
@@ -2414,6 +2427,7 @@ impl SnapshotParts {
         };
         Some(SnapshotParts {
             made: brush::next_revision(),
+            flagged,
             pictured,
             picture,
             doc,
@@ -2421,7 +2435,7 @@ impl SnapshotParts {
             flags,
             shown_only: show_only.map(str::to_owned),
             in_place,
-            placement_bounds,
+            copy_bounds,
             mapped,
         })
     }
@@ -2433,17 +2447,31 @@ struct Drawn {
     same_content: bool,
 }
 
-/// Whether the placements edited in place along `a` and `b` are the same ones, each placing its
-/// blueprint as the same read of it.
-fn same_places(a: &[placement::AreaPlacement], b: &[placement::AreaPlacement]) -> bool {
+/// What the user hid and locked in the scene of `bundle`, then in that of each copy edited in place.
+fn flagged_rows(
+    editor: &Editor,
+    bundle: &str,
+    in_place: &[placement::PlacedCopy],
+) -> Vec<SceneRows> {
+    let rows = editor.remembered().map(|game| &game.scene_rows);
+    iter::once(bundle)
+        .chain(in_place.iter().map(|place| place.group.as_str()))
+        .map(|scene| rows.and_then(|rows| rows.get(scene)).cloned())
+        .map(Option::unwrap_or_default)
+        .collect()
+}
+
+/// Whether the copies edited in place along `a` and `b` are the same ones, each of the same read
+/// of its saved group.
+fn same_places(a: &[placement::PlacedCopy], b: &[placement::PlacedCopy]) -> bool {
     a.len() == b.len()
         && a.iter()
             .zip(b)
             .all(|(a, b)| a.node == b.node && Arc::ptr_eq(&a.def, &b.def))
 }
 
-/// The tree row of the placement edited in place at the end of `chain`.
-pub(super) fn place_id(chain: &[placement::AreaPlacement]) -> String {
+/// The tree row of the copy edited in place at the end of `chain`.
+pub(super) fn place_id(chain: &[placement::PlacedCopy]) -> String {
     chain
         .iter()
         .map(|place| place.node.as_str())
@@ -2452,7 +2480,7 @@ pub(super) fn place_id(chain: &[placement::AreaPlacement]) -> String {
 }
 
 /// How tall a module stands over the ground, for picking it by its body: one who stands somewhere by
-/// the hitbox of its npc, an object by the prop it looks like; nothing for the flat ones, nor for props, which the
+/// the hitbox of its npc, a thing that is used by its prop; nothing for the flat ones, nor for props, which the
 /// picture itself picks.
 fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule) -> f64 {
     let model_height = |prop: &str| {
@@ -2460,14 +2488,17 @@ fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule
         let bounds = content
             .built::<GltfInfos>()
             .0
-            .get(&prop.get(content).model.path())?
+            .get(&prop.get(content).model.as_ref()?.path())?
             .bounds;
         Some(f64::from(bounds.max.y - bounds.min.y))
     };
     match module {
-        AreaModule::Object(object) => object
-            .look
-            .and_then(|look| reader.path_of(look))
+        AreaModule::Thing(Thing {
+            used: Some(_),
+            prop,
+            ..
+        }) => prop
+            .and_then(|prop| reader.path_of(prop))
             .and_then(model_height)
             .unwrap_or(0.0),
         AreaModule::Life(life) => shapes::standing(life)
@@ -2557,11 +2588,11 @@ impl AreaFrame<'_> {
         }
     }
 
-    /// Where the scene being edited stands on the map, and how it is turned: the placement edited
+    /// Where the scene being edited stands on the map, and how it is turned: the copy edited
     /// in place, or the bundle's own origin.
     pub fn origin(&self) -> (Pos<Meters>, Degrees) {
         match self.in_place.last() {
-            Some(place) => (place.at, place.yaw),
+            Some(place) => (place.at, place.turn),
             None => (Pos::new(0.0, 0.0), Degrees::default()),
         }
     }
@@ -2681,10 +2712,7 @@ pub(crate) fn open_area_at(editor: &mut Editor, area: &str, at: Pos<Meters>) {
 /// Drops the selected nodes a change on disk took away; answers what was dropped, as the line says it.
 pub fn drop_gone(editor: &mut Editor) -> Option<String> {
     let bundle = editor.selection.keys.first()?.clone();
-    if !matches!(
-        table_of(&bundle),
-        Some(AreaDef::TABLE | BlueprintDef::TABLE)
-    ) {
+    if !matches!(table_of(&bundle), Some(AreaDef::TABLE | GroupDef::TABLE)) {
         return None;
     }
     let read = nodes::bundle_of(editor, &bundle);
@@ -2711,13 +2739,16 @@ pub fn run_action(editor: &mut Editor, frame: &AreaSnapshot, action: AreaAction)
         AreaAction::Copy => select::copy_selection(editor, frame),
         AreaAction::Duplicate => select::duplicate_selection(editor, frame),
         AreaAction::Delete => select::delete_selection(editor, frame),
-        AreaAction::OpenBlueprint(key) => {
-            editor.select(RowSelection::row(BlueprintDef::TABLE, &key));
-            editor.open_page(EditorPage::Blueprint { key });
+        AreaAction::OpenSavedGroup(key) => {
+            editor.select(RowSelection::row(GroupDef::TABLE, &key));
+            editor.open_page(EditorPage::Group { key });
         }
-        AreaAction::MakeBlueprint => blueprint::make_blueprint_from_selection(editor, frame),
+        AreaAction::SaveForReuse => reuse::ask(editor, frame),
         AreaAction::GoTo(area, at) => open_area_at(editor, &area, at),
         AreaAction::Unpack(node) => placement::unpack(editor, frame, &node),
+        AreaAction::ChangeForEveryCopy(node) => {
+            placement::change_for_every_copy(editor, frame, &node);
+        }
         AreaAction::Replace(node) => placement::replace_dialog(editor, frame, &node),
         AreaAction::ReturnDoor(node) => warps::return_door(editor, frame, &node),
     }

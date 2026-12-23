@@ -18,6 +18,7 @@ use crate::core::render::world::haze::HazeBox;
 use crate::core::units::Meters;
 use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::GameSettings;
+use crate::systems::area::group::SceneOf;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::{AreaDef, LaidModule, placed};
 
@@ -213,7 +214,7 @@ pub fn check_all(loading: &mut Loading) {
             let LaidModule::Fog(bank) = &module.module else {
                 continue;
             };
-            let (file, pointer) = module.site(&content, id);
+            let (file, pointer) = module.site(&content, SceneOf::Area(id));
             if bank.sight.0 < sight.0 {
                 loading.json_error(
                     &file,

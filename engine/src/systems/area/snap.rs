@@ -14,7 +14,6 @@ use bevy::prelude::*;
 
 use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
-use crate::core::content::media::GltfInfos;
 use crate::core::ground::{Heightfield, LiquidSurface, StoodOn};
 use crate::core::math::{Pos, Rect};
 use crate::core::render::WorldPlace;
@@ -41,7 +40,6 @@ impl SnapSurfaces {
         placed: impl IntoIterator<Item = &'a PropPlacement>,
         decks: StoodOn,
     ) -> SnapSurfaces {
-        let models = content.built::<GltfInfos>();
         let afloat = content
             .table::<PropDef>()
             .iter()
@@ -53,7 +51,7 @@ impl SnapSurfaces {
             .iter()
             .filter(|(_, def)| def.stands == PropStance::Snap)
             .filter_map(|(id, def)| {
-                let model = models.0.get(def.model.as_str())?;
+                let model = def.info(content)?;
                 Some((id, model.top.clone()))
             })
             .collect::<HashMap<_, _>>();
@@ -61,7 +59,7 @@ impl SnapSurfaces {
             .into_iter()
             .filter(|placed| !snapping.contains_key(&placed.prop))
             .filter_map(|placed| {
-                let model = models.0.get(placed.prop.get(content).model.as_str())?;
+                let model = placed.prop.get(content).info(content)?;
                 Some(Floor {
                     placed: placed.clone(),
                     top: model.top.clone(),

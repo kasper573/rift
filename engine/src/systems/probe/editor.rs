@@ -98,8 +98,10 @@ pub struct EditorSnapshot {
     pub marked: Option<EditorMarkedPlace>,
     /// What has the keyboard.
     pub keyboard: EditorKeyboard,
-    /// The stage of the area or blueprint view in front, when one shows.
+    /// The stage of the area or saved group view in front, when one shows.
     pub stage: Option<EditorStage>,
+    /// The preview of the prop in front, when one shows.
+    pub preview: Option<EditorPreview>,
     /// The catalogue of the view in front, when it shows.
     pub catalogue: Option<EditorCatalogue>,
     /// The strips of time in sight, in reading order.
@@ -412,7 +414,18 @@ pub struct EditorDragged {
     /// The names of the files.
     pub files: Vec<String>,
     /// What letting go of them does.
-    pub drop: String,
+    pub drop: EditorDrop,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug, PartialEq, Eq)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum EditorDrop {
+    /// It becomes the model of the prop whose page is in front.
+    ReplacesModel { prop: String },
+    /// They fill the letters the creature whose page is in front speaks with.
+    FillsLetters { creature: String },
+    /// They are imported into a folder of the game.
+    ComesIn { folder: String },
 }
 
 /// The list open in the list panel. Its rows are the tree of its name among the [`EditorTrees`].
@@ -681,12 +694,12 @@ pub struct EditorKeyboard {
 pub struct EditorStageGlance {
     pub frame: u32,
     pub input: ProbeInput,
-    /// The stage of the area or blueprint view in front, when one shows.
+    /// The stage of the area or saved group view in front, when one shows.
     pub stage: Option<EditorStage>,
     pub scenery: EditorScenery,
 }
 
-/// The stage of an area or a blueprint: where it shows in the window, how its camera projects the
+/// The stage of an area or a saved group: where it shows in the window, how its camera projects the
 /// ground into it, and where what the stage holds shows.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct EditorStage {
@@ -732,6 +745,27 @@ pub struct EditorDrawing {
     pub storey: u8,
     /// The row of the building the view is inside of.
     pub inside: Option<String>,
+}
+
+/// The preview of a prop: where it shows in the window, and what of the model takes the pointer.
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorPreview {
+    #[schemars(with = "RectSchema")]
+    pub viewport: Rect<WindowPx>,
+    /// The handles on the model that can be dragged.
+    pub handles: Vec<EditorHandle>,
+    /// Where each piece of the model in sight can be clicked, while a click on one changes whether
+    /// it glows.
+    #[schemars(with = "Vec<PosSchema>")]
+    pub pieces: Vec<Pos<WindowPx>>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
+pub struct EditorHandle {
+    /// What it moves, such as the name of an effect.
+    pub moves: String,
+    #[schemars(with = "PosSchema")]
+    pub at: Pos<WindowPx>,
 }
 
 /// The catalogue under a stage: its shelves, the cards it shows and the hotbar.

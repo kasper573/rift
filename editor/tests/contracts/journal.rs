@@ -9,7 +9,6 @@ use editor::project::ContentEdit;
 use editor::rows;
 use editor::views::area::nodes::{self, SceneTree};
 use engine::core::content::fields_file;
-use engine::systems::area::AreaModule;
 use engine::systems::area::scene::scene_file;
 use serde_json::{Value, json};
 use testkit::path;
@@ -33,11 +32,11 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
     support::written(&mut editor);
     assert!(change_scene(
         &mut editor,
-        "Folder 0 renamed to Gate",
-        |scene| { scene.change_head("/0", |head| head.label = Some("Gate".to_owned())) }
+        "Group 0 renamed to Gate",
+        |scene| { scene.rename("/0", Some("Gate".to_owned())) }
     ));
     assert!(change_scene(&mut editor, "newcomer added", |scene| {
-        SceneTree::new(scene).append("/1", vec![support::object("newcomer")]);
+        SceneTree::new(scene).append("/1", vec![support::thing("newcomer")]);
         Some(())
     }));
     delete(&mut editor, &path("npc", "goblin"));
@@ -48,7 +47,7 @@ fn a_session_is_taken_back_step_by_step_in_the_next_one_to_the_last_byte() {
         said[2..],
         [
             "orc renamed to ork",
-            "Folder 0 renamed to Gate",
+            "Group 0 renamed to Gate",
             "newcomer added",
             "goblin deleted",
         ]
@@ -233,23 +232,17 @@ fn a_step_of_a_large_scene_is_kept_by_what_it_changed() {
     support::large_game().write_to(&scratch.path().join("game"));
     let mut editor = support::start(&scratch);
     // The first step of a scene no editor wrote keeps the file as it was.
-    assert!(change_scene(&mut editor, "Folder 0 renamed", |scene| {
-        scene.change_head("/0", |head| head.label = Some("Renamed".to_owned()))
+    assert!(change_scene(&mut editor, "Group 0 renamed", |scene| {
+        scene.rename("/0", Some("Renamed".to_owned()))
     }));
     support::written(&mut editor);
     let before = history_of(&scratch).metadata().expect("the history").len();
     let edits: [&SceneChange; 3] = [
         &|scene| {
-            SceneTree::new(scene).append("/1", vec![support::object("newcomer")]);
+            SceneTree::new(scene).append("/1", vec![support::thing("newcomer")]);
             Some(())
         },
-        &|scene| {
-            match &mut scene.module_mut("/2/children/5")?.module {
-                AreaModule::Object(object) => object.name = Some("Changed".to_owned()),
-                _ => return None,
-            }
-            Some(())
-        },
+        &|scene| scene.rename("/2/children/5", Some("Changed".to_owned())),
         &|scene| {
             let pointers = ["/3/children/0".to_owned(), "/4/children/7".to_owned()];
             SceneTree::new(scene).group(&pointers, "Gathered")?;
@@ -275,7 +268,7 @@ fn a_step_of_a_large_scene_is_kept_by_what_it_changed() {
 /// A change made to a scene, when it can be made.
 type SceneChange = dyn Fn(&mut SceneEdit) -> Option<()>;
 
-/// A game of an orc and a goblin, and folders of objects in its area.
+/// A game of an orc and a goblin, and groups of things in its area.
 fn camp() -> testkit::Game {
     support::large_game()
         .npc("orc", 10.0, json!([]))

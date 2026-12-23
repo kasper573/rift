@@ -1,3 +1,11 @@
 {
-  "height": 3.0
+  "height": 3.0,
+  "stops": "everything",
+  "cap": {
+    "thick": 0.14
+  },
+  "frame": {
+    "beam": 0.22,
+    "proud": 0.04
+  }
 }

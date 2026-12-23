@@ -8,15 +8,16 @@ pub mod socket;
 
 pub use editor::{
     EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDragged, EditorDrawing,
-    EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState, EditorFrameQuestion,
-    EditorHotbarSlot, EditorKeyboard, EditorLegendEntry, EditorLine, EditorLineButton,
-    EditorLinePlace, EditorListChip, EditorListShown, EditorMarkedPlace, EditorMenu, EditorMenuRow,
-    EditorNaming, EditorPicker, EditorPickerRow, EditorPlace, EditorPlay, EditorProblem,
-    EditorRegion, EditorRegionShown, EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer,
-    EditorSearchBox, EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf,
-    EditorSnapshot, EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorTab,
-    EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow,
-    EditorTopBar, EditorTree, EditorTreeRow, EditorTrees,
+    EditorDrop, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
+    EditorFrameQuestion, EditorHandle, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry,
+    EditorLine, EditorLineButton, EditorLinePlace, EditorListChip, EditorListShown,
+    EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming, EditorPicker, EditorPickerRow,
+    EditorPlace, EditorPlay, EditorPreview, EditorProblem, EditorRegion, EditorRegionShown,
+    EditorSaved, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchBox,
+    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf, EditorSnapshot,
+    EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorThing,
+    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTopBar,
+    EditorTree, EditorTreeRow, EditorTrees,
 };
 
 pub use frames::{

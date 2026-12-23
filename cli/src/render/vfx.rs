@@ -24,7 +24,6 @@ use bevy::render::render_resource::{TextureFormat, TextureUsages};
 use bevy::time::TimeUpdateStrategy;
 use bevy_egui::{EguiPrimaryContextPass, EguiTextureHandle, EguiUserTextures, PrimaryEguiContext};
 use engine::core::audio::playback::Listener;
-use engine::core::content::media::GltfInfos;
 use engine::core::content::{Content, LoadPurpose};
 use engine::core::geometry::{PlacedShape, Shape, facing_from};
 use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, Relief};
@@ -682,8 +681,7 @@ fn stand(world: &mut World, content: &Content, slot: usize, tile: &Staged) -> Sh
         }
         VfxCarrier::Prop { prop } => {
             let prop: PropId = content.by_path::<PropDef>(prop).expect("a prop found");
-            let model = prop.get(content).model.as_str();
-            let extent = content.built::<GltfInfos>().0.get(model).map_or(
+            let extent = prop.get(content).info(content).map_or(
                 SiteExtent {
                     footprint: Vec2::ONE,
                     height: 1.0,

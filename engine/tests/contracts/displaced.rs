@@ -19,7 +19,7 @@ use engine::systems::skill::{self, CastAim, Rank, SkillDef, UseSkillRequest};
 use engine::systems::stat;
 use engine::systems::status::{self, StatusEffectDef};
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, Sim, box_glb, path, roof_glb};
+use testkit::{Game, HEIGHTS, Map, Sim, box_footprint, box_glb, path, roof_glb, round_footprint};
 
 /// Where a mover starts on a lane of the course and where it is sent, by the lane's row.
 const FROM: f64 = 4.0;
@@ -377,7 +377,7 @@ fn course() -> (Sim, Entity, Entity) {
             "block": marks("blocked"),
         })
     };
-    let across = |prop: &str, lane: f64, at: f64| json!({ "type": "prop", "prop": path("prop", prop), "at": { "x": at, "y": lane } });
+    let across = |prop: &str, lane: f64, at: f64| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": at, "y": lane } });
     let mut rows = vec![".".repeat(SIZE.width as usize); SIZE.height as usize];
     for row in &mut rows[42..47] {
         row.replace_range(11..16, "#####");
@@ -405,17 +405,17 @@ fn course() -> (Sim, Entity, Entity) {
         .prop_of(
             "wall",
             box_glb(Vec3::new(0.4, 3.0, 4.0), "paint", [1.0; 4]),
-            json!({ "footprint": { "type": "box", "width": 0.4, "depth": 4.0 } }),
+            json!({ "footprint": box_footprint(0.4, 4.0) }),
         )
         .prop_of(
             "fence",
             box_glb(Vec3::new(0.2, 1.0, 4.0), "paint", [1.0; 4]),
-            json!({ "footprint": { "type": "box", "width": 0.2, "depth": 4.0 } }),
+            json!({ "footprint": box_footprint(0.2, 4.0) }),
         )
         .prop_of(
             "tree",
             roof_glb(Vec2::splat(3.0), 3.0, "paint", [1.0; 4]),
-            json!({ "footprint": { "type": "circle", "radius": 0.2 } }),
+            json!({ "footprint": round_footprint(0.2) }),
         )
         .area(
             "course",
@@ -426,9 +426,9 @@ fn course() -> (Sim, Entity, Entity) {
                 across("fence", NEAR_FENCE, FROM + 0.8),
                 across("tree", TREE + 1.0, ACROSS),
                 {
-                    "type": "object",
+                    "type": "place",
                     "name": "plate",
-                    "shape": { "type": "rect", "x": ACROSS - 1.0, "y": OPEN - 1.0, "w": 2.0, "h": 2.0 },
+                    "outlines": [testkit::box_border([ACROSS - 1.0, OPEN - 1.0, 2.0, 2.0])],
                     "scripts": [{ "script": path("script", "plate_stepped") }],
                 },
             ]),
@@ -436,8 +436,7 @@ fn course() -> (Sim, Entity, Entity) {
         .ground("course", &heights)
         .liquid("course", &liquid)
         .edit("liquid", testkit::POND, |pond| {
-            pond["wading"] =
-                json!({ "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
+            pond["wading"] = json!({ "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
         })
         .script(
             "plate_stepped",
@@ -461,13 +460,29 @@ fn course() -> (Sim, Entity, Entity) {
         })
         .asset("icons/skill.png", testkit::png(1, 1))
         .row("skill", "blink", spot("blink_used"))
-        .script("blink_used", "skill", goes(json!({ "travel": { "type": "vanish" } })))
+        .script(
+            "blink_used",
+            "skill",
+            goes(json!({ "travel": { "type": "vanish" } })),
+        )
         .row("skill", "teleport", spot("teleport_used"))
-        .script("teleport_used", "skill", goes(json!({ "travel": { "type": "vanish", "clear": false } })))
+        .script(
+            "teleport_used",
+            "skill",
+            goes(json!({ "travel": { "type": "vanish", "clear": false } })),
+        )
         .row("skill", "dash", spot("dash_used"))
-        .script("dash_used", "skill", goes(json!({ "travel": { "type": "ground", "speed": 10.0 } })))
+        .script(
+            "dash_used",
+            "skill",
+            goes(json!({ "travel": { "type": "ground", "speed": 10.0 } })),
+        )
         .row("skill", "crawl", spot("crawl_used"))
-        .script("crawl_used", "skill", goes(json!({ "travel": { "type": "ground", "speed": 2.0 } })))
+        .script(
+            "crawl_used",
+            "skill",
+            goes(json!({ "travel": { "type": "ground", "speed": 2.0 } })),
+        )
         .row("skill", "leap", spot("leap_used"))
         .script(
             "leap_used",
@@ -540,7 +555,7 @@ fn course() -> (Sim, Entity, Entity) {
         .edit("script", "strike_used", |script| {
             script["locals"] = json!({ "home": "point" });
         })
-        .prop("dagger", json!({ "type": "none" }))
+        .prop("dagger", json!([]))
         .npc("dummy", 100.0, json!([]))
         .shader("immune_pop")
         .sfx("ui_refuse");

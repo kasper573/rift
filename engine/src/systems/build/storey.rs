@@ -5,13 +5,14 @@
 use bevy::math::{DVec2, Vec2, Vec3};
 use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon, unary_union};
 
-use super::building::{BuildingPlan, WallOpening};
+use super::WallDef;
+use super::look::{BuiltWall, CapLook, FacedWall, SlabLook, StepsLook};
 use super::mesh::{BuiltModel, Face, Lay, Mesher};
 use super::outline::{self, Shell};
-use super::{FacedWall, FloorLook, WallCap, WallDef};
+use super::stood::{BuildingPlan, WallOpening};
 use super::{frame, laid};
+use crate::systems::area::material::MaterialId;
 use crate::systems::area::prop::OpeningPasses;
-use crate::systems::area::prop_material::PropMaterialId;
 
 /// The `storey`th storey of the building as it is drawn.
 pub(super) fn built(plan: &BuildingPlan, storey: usize) -> BuiltModel {
@@ -23,21 +24,16 @@ pub(super) fn built(plan: &BuildingPlan, storey: usize) -> BuiltModel {
     );
     let shells = plan.shells(storey);
     let openings = plan.openings(storey);
-    let inside = plan
-        .inner()
-        .look
-        .faced()
-        .map(|faced| (faced.material, faced.tile.0 as f32));
-    for shell in &shells {
-        for ring in shell.rings() {
-            let run = RingWall {
-                wall,
-                inside,
-                low,
-                high,
-                openings: &openings,
-                floored: false,
-            };
+    if let Some(wall) = wall.built(plan.content) {
+        let run = RingWall {
+            wall,
+            inside: plan.inside(),
+            low,
+            high,
+            openings: &openings,
+            floored: false,
+        };
+        for ring in shells.iter().flat_map(Shell::rings) {
             run.build(&mut mesher, ring, |from, to| {
                 open_spans(plan, storey, from, to)
             });
@@ -47,14 +43,33 @@ pub(super) fn built(plan: &BuildingPlan, storey: usize) -> BuiltModel {
     partitions(&mut mesher, plan, storey, (low, high));
     floors(&mut mesher, plan, storey, &shells, low);
     for flight in plan.flights(storey) {
-        laid::flight(
-            &mut mesher,
-            flight.material,
-            (flight.tile as f32, flight.width as f32),
-            (flight.foot.as_vec2(), low),
-            ((flight.foot + flight.way * flight.run).as_vec2(), high),
-            flight.treads,
-        );
+        if let StepsLook::Built { material, tile, .. } = flight.look {
+            laid::flight(
+                &mut mesher,
+                material,
+                (tile.0 as f32, flight.width as f32),
+                (flight.foot.as_vec2(), low),
+                ((flight.foot + flight.way * flight.run).as_vec2(), high),
+                flight.treads,
+            );
+        }
+    }
+    if let Some(posts) = &plan.def.posts {
+        let look = posts.look(plan.content);
+        let foot = if storey == 0 {
+            low - laid::SUNK as f32
+        } else {
+            low
+        };
+        for at in plan.posts(storey) {
+            laid::post(
+                &mut mesher,
+                look.material,
+                (look.tile.0 as f32, look.thick.0 as f32),
+                at.as_vec2(),
+                (foot, high),
+            );
+        }
     }
     super::roof::beside(&mut mesher, plan, storey);
     if storey == 0 {
@@ -67,7 +82,7 @@ pub(super) fn built(plan: &BuildingPlan, storey: usize) -> BuiltModel {
 /// the footing under it.
 pub(super) fn reach(plan: &BuildingPlan, storey: usize) -> f64 {
     let proud = |wall: &WallDef| {
-        wall.look.faced().map_or(0.0, |faced| {
+        wall.faced(plan.content).map_or(0.0, |faced| {
             faced
                 .cap
                 .map_or(0.0, |cap| cap.proud.0)
@@ -78,7 +93,7 @@ pub(super) fn reach(plan: &BuildingPlan, storey: usize) -> f64 {
         .rooms
         .iter()
         .filter(|_| storey == 0)
-        .filter_map(|room| plan.floor(room).edge_wall())
+        .filter_map(|room| plan.floor(room).edge)
         .map(|edge| proud(edge.get(plan.content)))
         .fold(0.0, f64::max);
     proud(plan.wall(storey)).max(footing)
@@ -87,8 +102,8 @@ pub(super) fn reach(plan: &BuildingPlan, storey: usize) -> f64 {
 /// A wall round a ring of a shell, from `low` to `high`: faced outside as its kind looks, and
 /// inside as `inside` says, with no inner face without.
 struct RingWall<'a> {
-    wall: &'a WallDef,
-    inside: Option<(PropMaterialId, f32)>,
+    wall: BuiltWall,
+    inside: Option<(MaterialId, f32)>,
     low: f32,
     high: f32,
     openings: &'a [WallOpening],
@@ -106,15 +121,12 @@ impl RingWall<'_> {
         ring: &[DVec2],
         open: impl Fn(DVec2, DVec2) -> Vec<(f64, f64)>,
     ) {
-        let Some(FacedWall {
+        let FacedWall {
             material,
             tile,
             cap,
             frame,
-        }) = self.wall.look.faced()
-        else {
-            return;
-        };
+        } = &self.wall.faced;
         let thick = self.wall.thick.0;
         let inner = outline::moved_in(ring, thick);
         let round: f64 = outline::edges(ring)
@@ -298,7 +310,7 @@ impl RingWall<'_> {
 
     /// The coping along the top of the run round `ring`, over the wall from its outer face to
     /// `inner` and standing proud of it.
-    fn cap(&self, mesher: &mut Mesher, cap: &WallCap, ring: &[DVec2], inner: &[DVec2]) {
+    fn cap(&self, mesher: &mut Mesher, cap: &CapLook, ring: &[DVec2], inner: &[DVec2]) {
         let proud = outline::moved_in(ring, -cap.proud.0);
         let lay = Lay::tiled(cap.tile.0 as f32);
         let thick = cap.thick.0 as f32;
@@ -418,7 +430,7 @@ fn open_spans(plan: &BuildingPlan, storey: usize, from: DVec2, to: DVec2) -> Vec
 }
 
 /// The walls between the storey's rooms: one along every stretch two rooms share a side over,
-/// faced on both sides as the style's inner wall looks.
+/// faced on both sides as the building's inner wall looks.
 fn inner_walls(
     mesher: &mut Mesher,
     plan: &BuildingPlan,
@@ -427,7 +439,7 @@ fn inner_walls(
     (low, high): (f32, f32),
 ) {
     let wall = plan.inner();
-    let Some(FacedWall { material, tile, .. }) = wall.look.faced() else {
+    let Some(FacedWall { material, tile, .. }) = &wall.faced(plan.content) else {
         return;
     };
     let thick = wall.thick.0;
@@ -525,7 +537,7 @@ fn inner_walls(
 /// round as its kind looks, as high as its kind and no higher than the storey.
 fn partitions(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, (low, high): (f32, f32)) {
     for partition in plan.partitions(storey) {
-        let Some(FacedWall { material, tile, .. }) = partition.wall.look.faced() else {
+        let Some(FacedWall { material, tile, .. }) = &partition.wall.faced(plan.content) else {
             continue;
         };
         let top = high.min(low + partition.wall.height.0 as f32);
@@ -703,12 +715,12 @@ fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[She
         .collect();
     let wells = unary_union(&wells);
     for room in &plan.building.storeys[storey].rooms {
-        let FloorLook::Slab {
+        let Some(SlabLook {
             material,
             tile,
             thick,
             ..
-        } = plan.floor(room).look
+        }) = plan.floor(room).slab(plan.content)
         else {
             continue;
         };
@@ -732,12 +744,12 @@ fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[She
     if storey == 0 {
         return;
     }
-    let FloorLook::Slab {
+    let Some(SlabLook {
         material,
         tile,
         thick,
         ..
-    } = plan.style.floor.get(plan.content).look
+    }) = plan.def.floor.get(plan.content).slab(plan.content)
     else {
         return;
     };
@@ -767,10 +779,10 @@ fn floors(mesher: &mut Mesher, plan: &BuildingPlan, storey: usize, shells: &[She
 /// The footing under a ground floor whose kind has its edge held: the edge's wall built down
 /// from the floor, round everything the storey stands on.
 fn footing(mesher: &mut Mesher, plan: &BuildingPlan, shells: &[Shell], level: f32) {
-    let Some(edge) = plan.style.floor.get(plan.content).edge_wall() else {
+    let edge = plan.def.floor.get(plan.content).edge;
+    let Some(wall) = edge.and_then(|edge| edge.get(plan.content).built(plan.content)) else {
         return;
     };
-    let wall = edge.get(plan.content);
     let run = RingWall {
         wall,
         inside: None,
@@ -790,7 +802,7 @@ fn footing(mesher: &mut Mesher, plan: &BuildingPlan, shells: &[Shell], level: f3
 /// wall's `face`, running from `from` to `to` round it, straight back through the wall.
 fn reveal(
     mesher: &mut Mesher,
-    material: PropMaterialId,
+    material: MaterialId,
     face: &Face,
     (from, to): (DVec2, DVec2),
     deep: f32,

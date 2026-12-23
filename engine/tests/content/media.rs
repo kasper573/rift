@@ -1,5 +1,4 @@
 use engine::core::content::gltf::externalize;
-use engine::systems::area::prop::{PROP_GLB, PROP_TEXTURES};
 use serde_json::json;
 use testkit::{Game, glb, glb_naming_image, glb_with_image_inside, part_file, path, png, wav};
 
@@ -23,9 +22,9 @@ fn damaged(mut bytes: Vec<u8>, from_end: usize) -> Vec<u8> {
 
 #[test]
 fn a_models_images_are_png_files_beside_it_that_the_game_holds_never_kept_inside() {
-    let model = format!("{}/model.glb", path("prop", "oak"));
-    let oak = || Game::new().prop("oak", json!({ "type": "none" }));
-    let with_model = |game: Game, glb: Vec<u8>| game.part("prop", "oak", "model.glb", glb);
+    let model = format!("{}.glb", path("prop", "oak"));
+    let oak = || Game::new().prop("oak", json!([]));
+    let with_model = |game: Game, glb: Vec<u8>| game.part("prop", "oak", ".glb", glb);
     let bark = png(2, 2);
 
     let inside = with_model(oak(), glb_with_image_inside("Oak Bark", &bark));
@@ -34,12 +33,8 @@ fn a_models_images_are_png_files_beside_it_that_the_game_holds_never_kept_inside
     let naming = with_model(oak(), glb_naming_image("textures/oak-bark.png"));
     assert_eq!(refusals(naming), [("missing image", model.clone())]);
     let held = || {
-        with_model(oak(), glb_naming_image("textures/oak-bark.png")).part(
-            "prop",
-            "oak",
-            "textures/oak-bark.png",
-            bark.clone(),
-        )
+        with_model(oak(), glb_naming_image("textures/oak-bark.png"))
+            .file("textures/oak-bark.png", bark.clone())
     };
     held().load();
     let lost = with_model(oak(), glb_naming_image("textures/oak-bark.png"))
@@ -57,19 +52,18 @@ fn a_models_images_are_png_files_beside_it_that_the_game_holds_never_kept_inside
         "a model loaded again as it was misses the image taken from beside it"
     );
 
-    let taken = externalize(&glb_with_image_inside("Oak Bark", &bark), PROP_TEXTURES)
+    let taken = externalize(&glb_with_image_inside("Oak Bark", &bark), "textures")
         .expect("the image comes out");
     assert_eq!(
         taken.images,
         [("textures/oak-bark.png".to_owned(), bark)],
-        "the image comes out as a PNG part named after it"
+        "the image comes out as a PNG named after it"
     );
     let mut externalized = with_model(oak(), taken.glb);
     for (part, bytes) in taken.images {
-        externalized = externalized.part("prop", "oak", &part, bytes);
+        externalized = externalized.file(&part, bytes);
     }
     externalized.load();
-    assert_eq!(PROP_GLB.named("", "glb"), "model.glb");
 }
 
 #[test]

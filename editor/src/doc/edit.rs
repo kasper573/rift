@@ -1,8 +1,8 @@
 use engine::core::content::{ContentScope, with_content};
 use engine::systems::area::AreaModule;
-use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::scene::SceneNode;
 
-use super::ops::{Hand, Held, NodeHead, NodeMove, NodePath, SceneOp, follow_through, node_at_mut};
+use super::ops::{Hand, Held, NodeMove, NodePath, SceneOp, follow_through, node_at_mut};
 
 /// A scene's nodes being changed, every change kept as the change that takes it back, so the
 /// whole edit is undone by making those in reverse.
@@ -32,11 +32,6 @@ pub struct SceneChanges {
 impl SceneChanges {
     pub fn is_empty(&self) -> bool {
         self.undo.is_empty()
-    }
-
-    /// Whether the edit changed only what the editor reads of the scene: labels and flags.
-    pub fn editor_only(&self) -> bool {
-        super::ops::editor_only(&self.undo)
     }
 }
 
@@ -73,19 +68,16 @@ impl<'a> SceneEdit<'a> {
     }
 
     /// The module at `pointer`.
-    pub fn module(&self, pointer: &str) -> Option<&ModuleNode> {
-        match self.node(pointer)? {
-            SceneNode::Module(module) => Some(module),
-            SceneNode::Folder(_) => None,
-        }
+    pub fn module(&self, pointer: &str) -> Option<&AreaModule> {
+        self.node(pointer)?.as_module()
     }
 
     /// The module at `pointer`, to change as the edit likes.
-    pub fn module_mut(&mut self, pointer: &str) -> Option<&mut ModuleNode> {
+    pub fn module_mut(&mut self, pointer: &str) -> Option<&mut AreaModule> {
         let at = path_of(pointer)?;
         let was = match node_at(self.nodes, &at)? {
             SceneNode::Module(module) => module.clone(),
-            SceneNode::Folder(_) => return None,
+            SceneNode::Group(_) => return None,
         };
         self.undo.push(SceneOp::Replace {
             at: at.clone(),
@@ -96,10 +88,7 @@ impl<'a> SceneEdit<'a> {
             after: self.moves.len(),
         });
         self.touched.push((self.moves.len(), at.clone()));
-        match node_at_mut(self.nodes, &at)? {
-            SceneNode::Module(module) => Some(module),
-            SceneNode::Folder(_) => None,
-        }
+        node_at_mut(self.nodes, &at)?.as_module_mut()
     }
 
     /// Puts `node` in place of the node at `pointer`, whatever either is.
@@ -109,30 +98,19 @@ impl<'a> SceneEdit<'a> {
         self.insert(&at, node)
     }
 
-    /// Changes the label and flags of the node at `pointer` as `change` does.
-    pub fn change_head(&mut self, pointer: &str, change: impl FnOnce(&mut NodeHead)) -> Option<()> {
-        self.change_head_at(&path_of(pointer)?, change)
+    /// Calls the node at `pointer` by `name`.
+    pub fn rename(&mut self, pointer: &str, name: Option<String>) -> Option<()> {
+        self.rename_at(&path_of(pointer)?, name)
     }
 
-    pub(crate) fn change_head_at(
-        &mut self,
-        at: &[usize],
-        change: impl FnOnce(&mut NodeHead),
-    ) -> Option<()> {
-        let node = node_at(self.nodes, at)?;
-        let mut head = NodeHead::of(node);
-        change(&mut head);
-        if head == NodeHead::of(node) {
+    pub(crate) fn rename_at(&mut self, at: &[usize], name: Option<String>) -> Option<()> {
+        if node_at(self.nodes, at)?.name() == name.as_deref() {
             return Some(());
         }
-        let op = SceneOp::SetHead {
+        self.made(SceneOp::Rename {
             at: at.to_vec(),
-            head,
-        };
-        self.made.push(Made::Op(Box::new(op.clone())));
-        let back = op.apply(self.nodes, &mut self.hand).ok()?;
-        self.undo.push(back);
-        Some(())
+            name,
+        })
     }
 
     /// Puts `node` at `at`.
@@ -250,7 +228,7 @@ impl<'a> SceneEdit<'a> {
                             at,
                             node: module.clone(),
                         }),
-                        SceneNode::Folder(_) => None,
+                        SceneNode::Group(_) => None,
                     }
                 }
             })
@@ -290,19 +268,14 @@ enum Made {
     },
 }
 
-/// Whether `a` and `b` are the same module, labelled and flagged alike: as they write, ids among
-/// the paths of `scope`.
-fn same_module(a: &ModuleNode, b: &ModuleNode, scope: &ContentScope) -> bool {
+/// Whether `a` and `b` are the same module: as they write, ids among the paths of `scope`.
+fn same_module(a: &AreaModule, b: &AreaModule, scope: &ContentScope) -> bool {
     let written =
         |module: &AreaModule| with_content(scope.clone(), || serde_json::to_value(module).ok()).0;
-    a.label == b.label
-        && a.hidden == b.hidden
-        && a.locked == b.locked
-        && a.holes == b.holes
-        && written(&a.module).is_some_and(|a| Some(a) == written(&b.module))
+    written(a).is_some_and(|a| Some(a) == written(b))
 }
 
-/// The indices a pointer to a node of a scene steps through, folder by folder.
+/// The indices a pointer to a node of a scene steps through, group by group.
 pub fn path_of(pointer: &str) -> Option<NodePath> {
     let mut path = Vec::new();
     let mut segments = pointer.strip_prefix('/')?.split('/');
@@ -330,7 +303,7 @@ pub fn node_at<'a>(nodes: &'a [SceneNode], path: &[usize]) -> Option<&'a SceneNo
     let mut siblings = nodes;
     for &index in holder {
         siblings = match siblings.get(index)? {
-            SceneNode::Folder(folder) => &folder.children,
+            SceneNode::Group(group) => &group.children,
             SceneNode::Module(_) => return None,
         };
     }

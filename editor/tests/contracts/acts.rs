@@ -36,19 +36,19 @@ fn camp() -> Game {
             "chief",
             json!({ "based_on": path("npc", "orc"), "name": "Chief" }),
         )
-        .prop("plank", json!({ "type": "none" }))
+        .prop("plank", json!([]))
         .item(
             "cap",
             json!({ "category": "material", "look": path("prop", "plank") }),
         )
-        .edit_scene("area", support::AREA, |scene| {
+        .edit_scene(support::AREA, |scene| {
             let at = json!({ "x": 2.0, "y": 2.0 });
-            let spot = json!({ "type": "point", "x": 4.0, "y": 4.0 });
+            let spot = json!({ "x": 4.0, "y": 4.0 });
             scene.as_array_mut().expect("a scene").extend([
                 json!({ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": at }),
                 json!({ "type": "life", "who": [{ "what": path("npc", "wilds/wolf") }], "at": at }),
-                json!({ "type": "prop", "prop": path("prop", "plank"), "at": { "x": 6.0, "y": 6.0 } }),
-                json!({ "type": "object", "name": "sign", "shape": spot, "look": path("prop", "plank") }),
+                json!({ "type": "thing", "prop": path("prop", "plank"), "at": { "x": 6.0, "y": 6.0 } }),
+                json!({ "type": "thing", "name": "sign", "at": spot, "use": {}, "prop": path("prop", "plank") }),
             ]);
         })
 }
@@ -239,7 +239,7 @@ fn deleting_takes_a_thing_out_of_all_that_named_it_and_one_undo_brings_every_byt
         .as_array()
         .and_then(|nodes| nodes.last())
         .expect("the sign stays");
-    assert_eq!((&sign["name"], sign.get("look")), (&json!("sign"), None));
+    assert_eq!((&sign["name"], sign.get("prop")), (&json!("sign"), None));
     let cap = support::files(&mut editor)
         .json(&path("item", "cap"))
         .expect("the cap");
@@ -284,9 +284,8 @@ fn what_named_a_deleted_thing_can_name_another_instead_where_the_game_takes_it()
                 },
             }),
         )
-        .edit_scene("area", support::AREA, |scene| {
-            let calls =
-                json!({ "type": "script", "label": "Call", "script": path("script", "call") });
+        .edit_scene(support::AREA, |scene| {
+            let calls = json!({ "type": "script", "script": path("script", "call") });
             scene.as_array_mut().expect("a scene").push(calls);
         });
     let mut editor = support::open(game, &scratch);
@@ -369,7 +368,7 @@ fn a_line_left_without_what_it_asks_for_stays_to_be_filled_in() {
     );
     let both =
         ["wolf", "boar"].map(|name| json!({ "what": path("npc", &format!("wilds/{name}")) }));
-    let game = game.edit_scene("area", support::AREA, |scene| {
+    let game = game.edit_scene(support::AREA, |scene| {
         let ground =
             json!([{ "x": 1.0, "y": 1.0 }, { "x": 7.0, "y": 1.0 }, { "x": 7.0, "y": 7.0 }]);
         let life = json!({ "type": "life", "who": both, "outline": ground, "count": 2 });

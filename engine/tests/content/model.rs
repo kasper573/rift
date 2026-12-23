@@ -691,7 +691,7 @@ fn a_model_is_held_to_its_skeletons_parts_and_builds() {
             case: "a part painted with a material made on another skeleton",
             change: |game| {
                 game.edit("model_part", "hero", |hero| {
-                    hero["material"] = json!(path("material", "cloth"))
+                    hero["material"] = json!(path("body_material", "cloth"))
                 })
             },
             file: fields_file(&path("model_part", "hero")),
@@ -700,37 +700,37 @@ fn a_model_is_held_to_its_skeletons_parts_and_builds() {
         Case {
             case: "a material painting a tint its skeleton lacks",
             change: |game| {
-                game.edit("material", "cloth", |cloth| {
+                game.edit("body_material", "cloth", |cloth| {
                     cloth["masks"][0]["a"] = json!("fur")
                 })
             },
-            file: fields_file(&path("material", "cloth")),
+            file: fields_file(&path("body_material", "cloth")),
             rule: "unknown tint",
         },
         Case {
             case: "a material painting a tint twice",
             change: |game| {
-                game.edit("material", "cloth", |cloth| {
+                game.edit("body_material", "cloth", |cloth| {
                     cloth["masks"][0]["a"] = json!("skin")
                 })
             },
-            file: fields_file(&path("material", "cloth")),
+            file: fields_file(&path("body_material", "cloth")),
             rule: "tint twice",
         },
         Case {
             case: "a material's mask of an image the folder lacks",
             change: |game| {
-                game.edit("material", "cloth", |cloth| {
+                game.edit("body_material", "cloth", |cloth| {
                     cloth["masks"][0]["image"] = json!("materials/trim.png")
                 })
             },
-            file: fields_file(&path("material", "cloth")),
+            file: fields_file(&path("body_material", "cloth")),
             rule: "missing file",
         },
         Case {
             case: "a material's mask not the size of its base",
             change: |game| game.asset("materials/paint.png", png(8, 4)),
-            file: fields_file(&path("material", "cloth")),
+            file: fields_file(&path("body_material", "cloth")),
             rule: "wrong size",
         },
     ];
@@ -844,7 +844,7 @@ fn painted(game: Game) -> Game {
             ])
         })
         .row(
-            "material",
+            "body_material",
             "cloth",
             json!({
                 "skeleton": path("skeleton", "frame"),
@@ -856,7 +856,7 @@ fn painted(game: Game) -> Game {
         .asset("materials/paint.png", png(4, 4));
     ["cape", "mail"].into_iter().fold(game, |game, part| {
         game.edit("model_part", part, |part| {
-            part["material"] = json!(path("material", "cloth"))
+            part["material"] = json!(path("body_material", "cloth"))
         })
     })
 }

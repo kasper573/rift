@@ -31,7 +31,6 @@ use super::tree::{self, Crowds, SceneryNode, ShownProp, Thinning};
 use super::{Shortfall, Shortfalls, Streaming, distance_to, ground_loaded, held_heights};
 use crate::core::assets;
 use crate::core::content::load::FileHashes;
-use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ImageRef};
 use crate::core::derived::DerivedKey;
 use crate::core::ground::{Heightfield, LaidGround, LiquidSurface, PaintMap};
@@ -58,15 +57,14 @@ use crate::core::render::{RenderOrigin, WorldPlace};
 use crate::core::units::StoreyPos;
 use crate::core::units::{GROUND_ORIGIN, MeterSize, Meters, Storey};
 use crate::core::vfx::shader::CompiledVfxShaders;
-use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::area::carve::CutModel;
+use crate::systems::area::material::{MaterialDef, MaterialId};
 use crate::systems::area::prop::{PropDef, PropId, Scatter};
-use crate::systems::area::prop_material::{PropMaterialDef, PropMaterialId};
 use crate::systems::area::sky::{SkyCondition, SkyOver};
 use crate::systems::area::{Area, LaidModule, PropPlacement};
 use crate::systems::build;
-use crate::systems::build::building::{BuiltKey, BuiltPiece, BuiltShape};
+use crate::systems::build::{BuiltKey, BuiltPiece, BuiltShape};
 
 /// The lots of props and copies a sight takes in picked.
 pub static PICKING: WorkKind = WorkKind::new("Picking props", WorkStep::Standing);
@@ -1666,16 +1664,16 @@ fn props_hiding(
     })
 }
 
-/// How big the model of each of `props` of `content` is, as the content measured it, with how far
-/// its shaders draw past it.
+/// How big the model of each of `props` of `content` that has one is, as the content measured it,
+/// with how far its shaders draw past it.
 fn sizes_of(content: &Content, props: &[PropId]) -> Extents {
-    let infos = content.built::<GltfInfos>();
     Arc::new(
         props
             .iter()
-            .map(|&prop| {
+            .filter_map(|&prop| {
                 let def = prop.get(content);
-                let size = infos.0.get(def.model.as_str()).map_or(
+                def.model_file()?;
+                let size = def.info(content).map_or(
                     ModelSize {
                         extent: Meters(0.0),
                         tall: Meters(0.0),
@@ -1683,7 +1681,7 @@ fn sizes_of(content: &Content, props: &[PropId]) -> Extents {
                     },
                     |info| ModelSize::filling(info.bounds.min, info.bounds.max),
                 );
-                (prop, size.grown(props::overhang(content, def)))
+                Some((prop, size.grown(props::overhang(content, def))))
             })
             .collect(),
     )
@@ -1838,6 +1836,7 @@ fn props_expanded(
                 .into_iter()
                 .map(|grown| crowds.grown(grown)),
         )
+        .filter(|shown| extents.contains_key(&shown.placed.prop))
         .collect();
     let drawn: Vec<Drawn> = shown
         .iter()
@@ -1883,7 +1882,7 @@ fn node_expanded(
     (rows, built, cuts, leafed): (Rows, &BuiltRows, &CutRows, &HashSet<PropId>),
 ) -> Expanded {
     let anchor = node.bounds(ground).origin;
-    let shown = tree::node_props(
+    let mut shown = tree::node_props(
         area,
         filed,
         area.laid_on(heights, paint, liquid),
@@ -1891,6 +1890,7 @@ fn node_expanded(
         extents,
         thinning,
     );
+    shown.retain(|shown| extents.contains_key(&shown.placed.prop));
     let stands = |placed: &PropPlacement| match node.ground_spacing() {
         Some(spacing) => area
             .snap_surfaces
@@ -2106,16 +2106,19 @@ fn send(world: &mut World, streaming: &mut Streaming, root: Entity) {
                 }
                 continue;
             };
+            let def = prop.get(&streaming.content);
+            let Some(file) = def.model_file() else {
+                continue;
+            };
             let model = streaming
                 .instances
                 .models
                 .entry(prop)
                 .or_insert_with(|| {
-                    let def = prop.get(&streaming.content);
                     let model = assets::model(
                         world.resource::<crate::core::work::Work>(),
                         world.resource::<AssetServer>(),
-                        def.model.path(),
+                        file.to_owned(),
                     );
                     if let Some(mut models) = world.get_resource_mut::<PropModels>() {
                         models.want(
@@ -2295,15 +2298,16 @@ impl Doors {
                 };
                 let opening = placed.prop.get(content).opening.as_ref()?;
                 let (low, high) = opening
+                    .cut
                     .outline
                     .iter()
                     .fold((f64::MAX, f64::MIN), |(low, high), corner| {
                         (low.min(corner.x), high.max(corner.x))
                     });
                 let scale = f64::from(placed.scale);
-                let hinge = (opening.hinge * scale).as_vec3();
+                let hinge = (opening.cut.hinge * scale).as_vec3();
                 let turn = Quat::from_rotation_y(-placed.yaw.radians().0);
-                let through = turn * opening.through.way().as_vec3();
+                let through = turn * opening.cut.through.way().as_vec3();
                 let toward = Vec3::Y.cross(turn * -hinge).dot(through).signum();
                 Some((
                     source,
@@ -2619,10 +2623,10 @@ fn built_dress(world: &mut World, streaming: &Streaming, row: u32) -> Option<Dre
     let key = streaming.instances.built_models.get(&row)?.key;
     let shape = streaming.instances.built.shapes.get(&row)?;
     let parts = world.get_resource::<PropModels>()?.parts(key)?.to_vec();
-    let drawn_in: Vec<&PropMaterialDef> = parts
+    let drawn_in: Vec<&MaterialDef> = parts
         .iter()
         .filter_map(|part| match part {
-            PartMaterial::Made(material) => Some(PropMaterialId::new(*material).get(content)),
+            PartMaterial::Made(material) => Some(MaterialId::new(*material).get(content)),
             PartMaterial::Gltf(_) => None,
         })
         .collect();
@@ -2819,7 +2823,7 @@ fn want_impostor(
     let file_hash = content
         .built::<FileHashes>()
         .0
-        .get(def.model.as_str())
+        .get(def.model_file()?)
         .map(|hash| hash.hash.clone())
         .unwrap_or_default();
     let model_hash = match model_key {
@@ -2867,36 +2871,34 @@ fn want_atlas(
 /// What of the look `material` gives a part its bake shows, as the content tells it: the
 /// pictures and the shader it is drawn with, each by what it holds, its shader's parameters, how
 /// translucent it is and how it wears. None for a shader the content didn't compile.
-pub(super) fn look_bake_key(content: &Content, material: &PropMaterialDef) -> Option<LookBakeKey> {
+pub(super) fn look_bake_key(content: &Content, material: &MaterialDef) -> Option<LookBakeKey> {
     let hashes = content.built::<FileHashes>();
     let held = |picture: &Option<ImageRef>| {
         let hash = hashes.0.get(picture.as_ref()?.as_str())?;
         Some(hash.hash.clone())
     };
-    let (shader, params) = match material.shader {
-        Some(shader) => {
-            let source = &content.built::<CompiledVfxShaders>().0.get(&shader)?.source;
-            let params = ParamsUniform::pack(shader.get(content), |param| {
-                material.params.get(param).copied().map(ShaderValue::from)
-            });
+    let (shader, params) = match &material.drawn_by {
+        Some(drawn_by) => {
+            let compiled = content.built::<CompiledVfxShaders>();
+            let source = &compiled.0.get(&drawn_by.shader)?.source;
             (
                 Some(blake3::hash(source.as_bytes()).to_hex().to_string()),
-                params,
+                drawn_by.uniform(content),
             )
         }
-        None => (None, ParamsUniform::default()),
+        None => (None, crate::core::vfx::uniform::ParamsUniform::default()),
     };
     Some(LookBakeKey {
-        color: held(&material.color),
-        normal: held(&material.normal),
+        color: held(&material.picture),
+        normal: held(&material.relief),
         shader,
         params: params.bits(),
         translucency: material.translucency,
         wear: material.wear.as_ref().map(|wear| WearBakeKey {
             mask: held(&Some(wear.mask.clone())),
             mottle: held(&Some(wear.mottle.clone())),
-            from: wear.colors.from.0,
-            to: wear.colors.to.0,
+            from: wear.from.0,
+            to: wear.to.0,
         }),
     })
 }

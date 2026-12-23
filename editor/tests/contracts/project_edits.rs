@@ -75,7 +75,7 @@ fn camp() -> testkit::Game {
             "chief",
             json!({ "based_on": path("npc", "orc"), "name": "Chief" }),
         )
-        .edit_scene("area", support::AREA, |scene| {
+        .edit_scene(support::AREA, |scene| {
             *scene = json!([
                 { "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 4.0, "y": 4.0 } },
                 { "type": "life", "who": [{ "what": path("npc", "chief") }], "at": { "x": 5.0, "y": 4.0 } },
@@ -198,7 +198,7 @@ fn a_file_goes_by_where_it_was_made_as_it_moves_and_one_made_or_copied_there_goe
     let game = support::game()
         .item("sword", json!({ "category": "material" }))
         .model("orc", 1.8, json!([]))
-        .prop("plank", json!({ "type": "none" }));
+        .prop("plank", json!([]));
     let mut editor = support::open(game, &scratch);
     let item = |name: &str| path("item", name);
     let stated = |editor: &mut Editor, path: &str| -> Option<String> {

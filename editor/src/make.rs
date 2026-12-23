@@ -13,7 +13,6 @@ use engine::core::script::ScriptId;
 use engine::core::script::ScriptModule;
 use engine::core::vfx::{ParamValue, ShaderParam, Stage, VfxShaderDef};
 use engine::systems::area::AreaDef;
-use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::item::Used;
 use engine::systems::skill::SkillDef;
@@ -34,14 +33,11 @@ pub fn content_file(
     path: &str,
     name: &str,
 ) -> Result<(), String> {
-    match table {
-        AreaDef::TABLE | BlueprintDef::TABLE => {
-            edit.write(
-                format!("{path}/{SCENE_FILE}"),
-                json_bytes(&Value::Array(Vec::new())),
-            );
-        }
-        _ => {}
+    if table == AreaDef::TABLE {
+        edit.write(
+            format!("{path}/{SCENE_FILE}"),
+            json_bytes(&Value::Array(Vec::new())),
+        );
     }
     let named = project
         .reader()

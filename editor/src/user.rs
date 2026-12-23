@@ -10,6 +10,9 @@ use engine::core::time::UnixMillis;
 use serde::{Deserialize, Serialize};
 
 use crate::app::Editor;
+use crate::doc::ops::{NodeMove, follow_through};
+use crate::doc::{path_of, pointer_of};
+use crate::tree::RowToggle;
 use crate::views::area::camera::OrbitCamera;
 use crate::views::area::catalogue::Hotbar;
 
@@ -49,6 +52,22 @@ impl UserFolder {
     pub fn history_file(&self, folder: &Path) -> PathBuf {
         let name = format!("{}.jsonl", UserFolder::folder_key(folder));
         self.root.join("history").join(name)
+    }
+
+    /// The folder that says how the 3D programs its user added are started.
+    pub fn programs_dir(&self) -> PathBuf {
+        self.root.join("programs")
+    }
+
+    /// Where the 3D programs the editor itself knows are laid out for their scripts to be run.
+    pub(crate) fn shipped_programs_dir(&self) -> PathBuf {
+        self.root.join("shipped_programs")
+    }
+
+    /// The folder the versions kept of the models of the game at `folder` lie in.
+    pub fn models_dir(&self, folder: &Path) -> PathBuf {
+        let key = UserFolder::folder_key(folder);
+        self.root.join("models").join(key)
     }
 
     pub(crate) fn locks_dir(&self) -> PathBuf {
@@ -117,8 +136,18 @@ pub struct EditorSettings {
     /// The program sounds are edited in, where it isn't the system's own choice.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub audio_program: Option<PathBuf>,
+    /// The programs files are opened in.
+    pub programs: PickedPrograms,
     /// What is remembered of each game, by its folder.
     pub games: BTreeMap<String, RememberedGame>,
+}
+
+/// The programs files are opened in: each the one found on this computer where none is picked.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct PickedPrograms {
+    /// The 3D program models are edited in.
+    pub model: Option<PathBuf>,
 }
 
 /// What the editor remembers of a game, for the next time it opens.
@@ -133,7 +162,7 @@ pub struct RememberedGame {
     /// The test character to play as.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub play_as: Option<String>,
-    /// Where the camera stood over each area and blueprint.
+    /// Where the camera stood over each area and saved group.
     #[serde(default)]
     pub cameras: BTreeMap<String, OrbitCamera>,
     /// How the table of each kind was left.
@@ -142,10 +171,13 @@ pub struct RememberedGame {
     /// The kinds the area page's hotbar holds.
     #[serde(default)]
     pub hotbar: Hotbar,
-    /// How the scene graph of each area and blueprint is shown.
+    /// How the scene graph of each area and saved group is shown.
     #[serde(default)]
     pub scene_trees: BTreeMap<String, TreeView>,
-    /// Whether the area and blueprint boxes above a scene graph are folded to one line.
+    /// What is hidden or locked in the scene of each area and saved group while it is worked on.
+    #[serde(default)]
+    pub scene_rows: BTreeMap<String, SceneRows>,
+    /// Whether the area and group boxes above a scene graph are folded to one line.
     #[serde(default)]
     pub boxes_folded: bool,
     /// What was picked last for the boxes of each kind.
@@ -164,6 +196,7 @@ impl RememberedGame {
             tables: BTreeMap::new(),
             hotbar: Hotbar::default(),
             scene_trees: BTreeMap::new(),
+            scene_rows: BTreeMap::new(),
             boxes_folded: false,
             last_used: LastUsed::default(),
         }
@@ -224,6 +257,39 @@ impl TreeView {
             .into_iter()
             .map(|path| moved(&path).unwrap_or(path))
             .collect();
+    }
+}
+
+/// The nodes of a scene its user hid or locked, by their pointers in it.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct SceneRows {
+    pub hidden: BTreeSet<String>,
+    pub locked: BTreeSet<String>,
+}
+
+impl SceneRows {
+    pub fn is_empty(&self) -> bool {
+        self.hidden.is_empty() && self.locked.is_empty()
+    }
+
+    pub(crate) fn of(&mut self, toggle: RowToggle) -> &mut BTreeSet<String> {
+        match toggle {
+            RowToggle::Hide => &mut self.hidden,
+            RowToggle::Lock => &mut self.locked,
+        }
+    }
+
+    /// Keeps to the nodes as `moves` moved them, letting go of those taken away.
+    pub fn follow(&mut self, moves: &[NodeMove]) {
+        for rows in [&mut self.hidden, &mut self.locked] {
+            *rows = std::mem::take(rows)
+                .into_iter()
+                .filter_map(|pointer| {
+                    Some(pointer_of(&follow_through(moves, &path_of(&pointer)?)?))
+                })
+                .collect();
+        }
     }
 }
 

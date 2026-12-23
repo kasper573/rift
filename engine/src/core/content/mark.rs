@@ -80,6 +80,8 @@ pub enum SchemaMark {
     NoneSaid,
     /// Parameters filled by whoever plays what declares them.
     ParamFill,
+    /// What a thing says of its own over the same of what it is made of, `null` taking it off.
+    Over,
     /// Parameters keyed by those the file in the sibling field it holds declares.
     ParamsOf,
     /// Something a thing may have, offered by name until it has it.
@@ -173,6 +175,7 @@ impl SchemaMark {
                 | SchemaMark::Kept
                 | SchemaMark::DefaultFor
                 | SchemaMark::NoneSaid
+                | SchemaMark::Over
         )
     }
 

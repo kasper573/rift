@@ -9,7 +9,7 @@ use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::scenery::tree::{self, SceneryNode, Thinning};
 use engine::systems::area::{self, AreaDef, PropPlacement};
 use serde_json::json;
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, path, round_footprint};
 
 const GROUND: GroundSize = GroundSize {
     width: 1024,
@@ -28,7 +28,7 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
     let seed = testkit::drawn_seed();
     let mut rng = Rng::new(seed);
     let mut scene = vec![json!({
-        "type": "prop", "prop": path("prop", "tower"), "at": { "x": 300.0, "y": 700.0 },
+        "type": "thing", "prop": path("prop", "tower"), "at": { "x": 300.0, "y": 700.0 },
     })];
     for _ in 0..12 {
         let (x, y) = (
@@ -42,9 +42,9 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
         }));
     }
     let content = Game::new()
-        .prop("pine", json!({ "type": "circle", "radius": 0.5 }))
-        .prop("rock", json!({ "type": "none" }))
-        .prop("tower", json!({ "type": "none" }))
+        .prop("pine", round_footprint(0.5))
+        .prop("rock", json!([]))
+        .prop("tower", json!([]))
         .area(
             "forest",
             &Map::open(GROUND.width as usize, GROUND.height as usize),

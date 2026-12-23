@@ -17,7 +17,7 @@ use crate::core::units::Meters;
 use crate::core::units::StoreyPos;
 use crate::systems::WorldArea;
 use crate::systems::aim as effects;
-use crate::systems::area::spawnable::SpawnedObject;
+use crate::systems::area::spawned::SpawnedObject;
 use crate::systems::area::{self, AreaTag, object};
 use crate::systems::area::{AreaId, Place};
 use crate::systems::combat::Attitude;

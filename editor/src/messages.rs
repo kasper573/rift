@@ -3,6 +3,7 @@
 
 use crate::app::Editor;
 use crate::deletion::{self, Deletion};
+use crate::import;
 use crate::keymap::EditorKey;
 use crate::moves;
 use crate::play;
@@ -59,6 +60,11 @@ pub enum MessageAction {
     Undo {
         applied: usize,
     },
+    /// Has what the step told of brought in as a prop be a model file alone, offered only while it
+    /// is the last one of `applied`.
+    OnlyTheModel {
+        applied: usize,
+    },
     ShowProblems,
     ShowPlayLog,
     PlayAgain,
@@ -76,6 +82,7 @@ impl MessageAction {
     pub fn label(self, message: &EditorMessage) -> &'static str {
         match self {
             MessageAction::Undo { .. } => "Undo",
+            MessageAction::OnlyTheModel { .. } => "It is something else",
             MessageAction::ShowProblems => "Show",
             MessageAction::ShowPlayLog => "Show the play log",
             MessageAction::PlayAgain => "Play again",
@@ -105,7 +112,7 @@ impl MessageAction {
                         .is_none_or(|applied| applied == project.history.applied())
                 })
             }
-            MessageAction::Undo { applied } => editor
+            MessageAction::Undo { applied } | MessageAction::OnlyTheModel { applied } => editor
                 .project
                 .as_ref()
                 .is_some_and(|project| project.history.applied() == applied),
@@ -134,6 +141,11 @@ impl MessageAction {
                 }
             }
             MessageAction::Undo { .. } => editor.undo(),
+            MessageAction::OnlyTheModel { .. } => {
+                if let Err(why) = import::only_the_model(editor) {
+                    editor.warn(why);
+                }
+            }
             MessageAction::ShowProblems => editor.open_page(EditorPage::Problems),
             MessageAction::ShowPlayLog => editor.open_page(EditorPage::PlayLog),
             MessageAction::PlayAgain => play::again(editor),

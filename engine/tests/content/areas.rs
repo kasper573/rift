@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bevy::math::{DVec3, Vec2, Vec3};
 use engine::core::content::{
     Content, ContentFolder, FileHash, FileVersion, FolderEntry, FolderReader, LoadPurpose,
-    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, load, version, write,
+    LoadReport, LoadWarnings, MemoryFolder, SETTINGS_FILE, gltf, load, version, write,
 };
 use engine::core::ground::{
     self as ground, Air, AirWarmth, GroundHeight, GroundSize, Heightfield, LaidGround, LiquidLevel,
@@ -18,7 +18,9 @@ use engine::systems::area::scenery::Sources;
 use engine::systems::area::{self, AreaDef, AreaId, PropDef, PropPlacement};
 use engine::systems::player;
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, box_glb, path, png, roof_glb, strewn_over};
+use testkit::{
+    Game, HEIGHTS, Map, box_footprint, box_glb, path, png, roof_glb, round_footprint, strewn_over,
+};
 
 use crate::support::game;
 
@@ -95,8 +97,8 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
     let field = |strewn: &[&str], with_huts: bool| {
         let strewn: Vec<String> = strewn.iter().map(|name| path("prop", name)).collect();
         let mut scene = vec![
-            json!({ "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 4.0, "y": 4.0 } }),
-            json!({ "type": "prop", "prop": path("prop", "tuft"), "at": { "x": 1.0, "y": 6.0 } }),
+            json!({ "type": "thing", "prop": path("prop", "boulder"), "at": { "x": 4.0, "y": 4.0 } }),
+            json!({ "type": "thing", "prop": path("prop", "tuft"), "at": { "x": 1.0, "y": 6.0 } }),
             strewn_over(
                 json!({ "props": strewn, "per_square_meter": 0.5 }),
                 [-0.5, -0.5, 8.0, 8.0],
@@ -104,14 +106,14 @@ fn a_props_footprint_blocks_the_ground_under_it_and_a_scatter_strews_the_same_pr
             ),
         ];
         if with_huts {
-            scene.push(json!({ "type": "object", "name": "shed", "shape": { "type": "point", "x": 5.5, "y": 5.5 }, "look": path("prop", "hut") }));
-            scene.push(json!({ "type": "prop", "prop": path("prop", "hut"), "at": { "x": 2.0, "y": 2.0 } }));
+            scene.push(json!({ "type": "thing", "name": "shed", "use": { "title": "Shed" }, "at": { "x": 5.5, "y": 5.5 }, "prop": path("prop", "hut") }));
+            scene.push(json!({ "type": "thing", "prop": path("prop", "hut"), "at": { "x": 2.0, "y": 2.0 } }));
         }
         game()
-            .prop("boulder", json!({ "type": "circle", "radius": 0.4 }))
-            .prop("tuft", json!({ "type": "none" }))
-            .prop("pebble", json!({ "type": "circle", "radius": 0.3 }))
-            .prop("hut", json!({ "type": "box", "width": 3.0, "depth": 2.0 }))
+            .prop("boulder", round_footprint(0.4))
+            .prop("tuft", json!([]))
+            .prop("pebble", round_footprint(0.3))
+            .prop("hut", box_footprint(3.0, 2.0))
             .area("field", &Map::open(8, 8), json!(scene))
     };
     let content = field(&["tuft"], false).load();
@@ -200,23 +202,19 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
     let shine = box_glb(Vec3::new(1.0, 0.05, 1.0), "light", [1.0; 4]);
     let eave = roof_glb(Vec2::new(1.6, 1.6), 2.5, "tiles", [1.0; 4]);
     let content = game()
-        .prop_of("floor", floor, json!({ "footprint": { "type": "none" } }))
-        .prop_of("eave", eave, json!({ "footprint": { "type": "none" } }))
-        .prop_of(
-            "shine",
-            shine,
-            json!({ "footprint": { "type": "none" }, "stands": "snap" }),
-        )
+        .prop_of("floor", floor, json!({ "footprint": [] }))
+        .prop_of("eave", eave, json!({ "footprint": [] }))
+        .prop_of("shine", shine, json!({ "footprint": [], "stands": "snap" }))
         .area(
             "hill",
             &Map::open(8, 8),
             json!([
-                { "type": "prop", "prop": path("prop", "floor"), "at": { "x": 2.0, "y": 2.0 } },
-                { "type": "prop", "prop": path("prop", "shine"), "at": { "x": 2.0, "y": 2.0 } },
-                { "type": "prop", "prop": path("prop", "shine"), "at": { "x": 2.0, "y": 6.0 } },
-                { "type": "prop", "prop": path("prop", "shine"), "at": { "x": 5.0, "y": 6.0 } },
-                { "type": "prop", "prop": path("prop", "eave"), "at": { "x": 3.2, "y": 4.4 } },
-                { "type": "prop", "prop": path("prop", "shine"), "at": { "x": 3.2, "y": 4.4 } },
+                { "type": "thing", "prop": path("prop", "floor"), "at": { "x": 2.0, "y": 2.0 } },
+                { "type": "thing", "prop": path("prop", "shine"), "at": { "x": 2.0, "y": 2.0 } },
+                { "type": "thing", "prop": path("prop", "shine"), "at": { "x": 2.0, "y": 6.0 } },
+                { "type": "thing", "prop": path("prop", "shine"), "at": { "x": 5.0, "y": 6.0 } },
+                { "type": "thing", "prop": path("prop", "eave"), "at": { "x": 3.2, "y": 4.4 } },
+                { "type": "thing", "prop": path("prop", "shine"), "at": { "x": 3.2, "y": 4.4 } },
             ]),
         )
         .ground("hill", &hill())
@@ -265,22 +263,22 @@ fn a_prop_stands_on_the_ground_under_it_sunk_or_raised_as_placed_snapped_along_i
     {
         let floe = box_glb(Vec3::new(2.0, 0.4, 2.0), "ice", [1.0; 4]);
         let content = game()
-            .prop("boulder", json!({ "type": "none" }))
+            .prop("boulder", json!([]))
             .prop_of(
                 "floe",
                 floe,
-                json!({ "footprint": { "type": "none" }, "stands": "afloat" }),
+                json!({ "footprint": [], "stands": "afloat" }),
             )
             .area(
                 "hill",
                 &Map::open(8, 8),
                 json!([
-                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 2.0, "y": 3.0 } },
-                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "rise": -1.5 },
-                    { "type": "prop", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "rise": 0.5 },
-                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 2.0, "y": 3.0 } },
-                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 2.0, "y": 5.0 }, "rise": -0.3 },
-                    { "type": "prop", "prop": path("prop", "floe"), "at": { "x": 7.0, "y": 3.0 } },
+                    { "type": "thing", "prop": path("prop", "boulder"), "at": { "x": 2.0, "y": 3.0 } },
+                    { "type": "thing", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "lift": -1.5 },
+                    { "type": "thing", "prop": path("prop", "boulder"), "at": { "x": 7.0, "y": 3.0 }, "lift": 0.5 },
+                    { "type": "thing", "prop": path("prop", "floe"), "at": { "x": 2.0, "y": 3.0 } },
+                    { "type": "thing", "prop": path("prop", "floe"), "at": { "x": 2.0, "y": 5.0 }, "lift": -0.3 },
+                    { "type": "thing", "prop": path("prop", "floe"), "at": { "x": 7.0, "y": 3.0 } },
                 ]),
             )
             .ground("hill", &hill())
@@ -328,10 +326,10 @@ const POND_SURFACE: f64 = 2.0;
 fn a_walk_leads_to_every_point_the_ground_holds() {
     let rocks: Vec<Value> = [(2.0, 2.0), (5.5, 3.0), (3.0, 6.0), (6.5, 6.5), (1.0, 4.5), (4.2, 4.6)]
         .iter()
-        .map(|(x, y)| json!({ "type": "prop", "prop": path("prop", "boulder"), "at": { "x": x, "y": y } }))
+        .map(|(x, y)| json!({ "type": "thing", "prop": path("prop", "boulder"), "at": { "x": x, "y": y } }))
         .collect();
     let content = game()
-        .prop("boulder", json!({ "type": "circle", "radius": 0.4 }))
+        .prop("boulder", round_footprint(0.4))
         .area("field", &Map::open(9, 9), json!(rocks))
         .load();
     let field = area::load(&content, area_id(&content, "field"));
@@ -360,8 +358,6 @@ fn a_walk_leads_to_every_point_the_ground_holds() {
 
 #[test]
 fn an_area_is_held_to_its_budgets_of_lights_and_props() {
-    let light = |x: f32| json!({ "type": "light", "at": { "x": x, "y": 2.0 }, "color": [255, 200, 120], "intensity": 4.0, "radius": 3.0, "height": 2.0 });
-    let lights: Vec<Value> = (0..513).map(|i| light((i % 14) as f32 + 1.0)).collect();
     let scatter = |density: f32| {
         strewn_over(
             json!({ "props": [path("prop", "tuft")], "per_square_meter": density }),
@@ -369,21 +365,24 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
             1,
         )
     };
-    let lamp = |x: f32| json!({ "type": "prop", "prop": path("prop", "lamp"), "at": { "x": x, "y": 2.0 } });
-    let lamps: Vec<Value> = (0..513).map(|i| lamp((i % 14) as f32 + 1.0)).collect();
+    let many = |prop: &str| -> Value {
+        (0..513)
+            .map(|i| f64::from(i % 14) + 1.0)
+            .map(|x| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": x, "y": 2.0 } }))
+            .collect()
+    };
+    let light = json!({
+        "color": [255, 200, 120], "brightness": 4.0, "radius": 3.0,
+        "at": { "x": 0.0, "y": 1.0 }, "height": 2.0,
+    });
     let game = || {
         game()
-            .prop("lamp", json!({ "type": "none" }))
-            .edit("prop", "lamp", |lamp| {
-                lamp["light"] = json!({
-                    "color": [255, 200, 120], "intensity": 4.0, "radius": 3.0,
-                    "at": { "x": 0.0, "y": 1.0 }, "height": 2.0,
-                });
-            })
+            .prop_of("lamp", testkit::glb(&[]), json!({ "light": light }))
+            .row("prop", "glow", json!({ "light": light }))
     };
     let cases: [(&str, Value); 4] = [
-        ("too many lights", Value::Array(lights)),
-        ("too many lights", Value::Array(lamps)),
+        ("too many lights", many("glow")),
+        ("too many lights", many("lamp")),
         ("too many props", json!([scatter(2.0)])),
         (
             "too many props",
@@ -392,7 +391,7 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
     ];
     for (rule, modules) in cases {
         let report = game()
-            .prop("tuft", json!({ "type": "none" }))
+            .prop("tuft", json!([]))
             .area("meadow", &Map::open(16, 16), modules.clone())
             .try_load()
             .err()
@@ -401,15 +400,15 @@ fn an_area_is_held_to_its_budgets_of_lights_and_props() {
     }
 
     let content = game()
-        .prop("tuft", json!({ "type": "none" }))
+        .prop("tuft", json!([]))
         .area("meadow", &Map::open(16, 16), json!([scatter(1.9)]))
         .load();
     let meadow = area::load(&content, area_id(&content, "meadow"));
     assert_eq!(meadow.props_within(meadow.size.bounds()).len(), 487);
 
     let turned = json!({
-        "type": "prop", "prop": path("prop", "lamp"), "at": { "x": 8.0, "y": 8.0 },
-        "yaw": 90.0, "scale": 2.0,
+        "type": "thing", "prop": path("prop", "lamp"), "at": { "x": 8.0, "y": 8.0 },
+        "turn": 90.0, "scale": 2.0,
     });
     let content = game()
         .area("meadow", &Map::open(16, 16), json!([turned]))
@@ -523,44 +522,76 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
     assert!(warned(&under_dark(glowing)).is_empty());
 }
 
+/// The outlines of a prop are held to being ones a body can walk round, and how tall that body
+/// stands reads from the folder of a game that is refused, so an outline can be fitted again.
 #[test]
-fn a_footprint_is_refused_when_it_crosses_itself_or_was_fitted_to_a_model_since_changed_and_refits_from_the_folder()
- {
-    let polygon = |points: Value, fitted_to: Option<&str>| {
-        let mut footprint = json!({ "type": "polygon", "parts": [points] });
-        if let Some(hash) = fitted_to {
-            footprint["fitted_to"] = json!(hash);
-        }
-        footprint
+fn an_outline_is_refused_when_nobody_could_walk_round_it() {
+    let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
+    let square = json!([
+        corner(-1.0, -1.0),
+        corner(1.0, -1.0),
+        corner(1.0, 1.0),
+        corner(-1.0, 1.0)
+    ]);
+    let bowtie = json!([
+        corner(-1.0, -1.0),
+        corner(1.0, 1.0),
+        corner(1.0, -1.0),
+        corner(-1.0, 1.0)
+    ]);
+    let round = |corners: u32| -> Value {
+        (0..corners)
+            .map(|at| f64::from(at) / f64::from(corners) * std::f64::consts::TAU)
+            .map(|angle| corner(angle.cos(), angle.sin()))
+            .collect()
     };
-    let bowtie = json!([{ "x": -1.0, "y": -1.0 }, { "x": 1.0, "y": 1.0 }, { "x": 1.0, "y": -1.0 }, { "x": -1.0, "y": 1.0 }]);
-    let square = json!([{ "x": -1.0, "y": -1.0 }, { "x": 1.0, "y": -1.0 }, { "x": 1.0, "y": 1.0 }, { "x": -1.0, "y": 1.0 }]);
-    let cases = [
-        ("polygon crosses itself", polygon(bowtie, None)),
+    let hut = |outlines: Value| game().prop("hut", outlines);
+    for (rule, outlines) in [
+        ("polygon crosses itself", json!([bowtie])),
         (
-            "stale footprint",
-            polygon(square.clone(), Some("0000000000000000")),
+            "out of range",
+            json!([[corner(0.0, 0.0), corner(1.0, 0.0)]]),
         ),
-    ];
-    for (rule, footprint) in cases {
-        let report = game()
-            .prop("hut", footprint)
-            .try_load()
-            .err()
-            .expect("refused");
-        let found: Vec<&str> = rules(&report);
-        assert!(found.contains(&rule), "{rule}: {report}");
+        ("out of range", json!([round(65)])),
+        ("out of range", json!(vec![square.clone(); 33])),
+    ] {
+        let report = hut(outlines).try_load().err().expect("refused");
+        assert!(rules(&report).contains(&rule), "{rule}: {report}");
     }
-
-    let stale = game().prop("hut", polygon(square.clone(), Some("0000000000000000")));
-    let reader = FolderReader::new(stale.registry(), Arc::new(stale.folder()));
+    let refused = hut(json!([bowtie]));
+    let reader = FolderReader::new(refused.registry(), Arc::new(refused.folder()));
     assert_eq!(
         player::stature_in_folder(&reader).expect("the character reads from the folder"),
-        Meters(2.0),
-        "a refit learns how tall the character stands while the game is refused",
+        Meters(2.0)
     );
+    hut(json!([square, round(64)])).load();
+}
 
-    assert!(game().prop("hut", polygon(square, None)).try_load().is_ok());
+/// A model says in its own file that it was taken in as it is there. One another program saved
+/// since is noted, and the game loads with it.
+#[test]
+fn a_model_saved_by_another_program_is_noted_and_the_game_loads() {
+    let taken_in = gltf::sign(&testkit::glb(&[])).expect("a model signs");
+    let mut changed = taken_in.clone();
+    let last = changed.len() - 1;
+    changed[last] ^= 1;
+    let noted = |model: Vec<u8>| -> Vec<&str> {
+        let content = game()
+            .prop("crate", json!([]))
+            .file("crate.prop.glb", model)
+            .load();
+        let warnings = content.built::<LoadWarnings>().0.iter();
+        warnings.map(|warning| warning.problem.rule).collect()
+    };
+    assert!(noted(taken_in.clone()).is_empty());
+    for unknown in [testkit::glb(&[]), changed] {
+        assert_eq!(noted(unknown), ["not taken in"]);
+    }
+    assert_eq!(
+        gltf::sign(&taken_in),
+        Some(taken_in),
+        "one taken in again as it is stays as it is"
+    );
 }
 
 #[test]
@@ -1884,7 +1915,7 @@ fn a_terrains_litter_names_a_cover_stage_shader_fills_only_what_it_declares_and_
                 COVER.spec().blank,
             )
             .shader("flash")
-            .prop("pebble", json!({ "type": "none" }))
+            .prop("pebble", json!([]))
             .area("meadow", &Map::open(8, 8), json!([]))
     };
     let layers = |layers: Vec<Value>| json!({ "layers": layers });
@@ -1988,41 +2019,37 @@ fn a_props_material_draws_in_pictures_its_model_can_lay_or_by_a_prop_stage_shade
             .area("yard", &Map::open(8, 8), json!([]))
     };
     let painted = |material: Value| {
-        game().row("prop_material", "paint", material).prop_of(
+        game().row("material", "paint", material).prop_of(
             "block",
             box_glb(Vec3::ONE, "paint", [1.0; 4]),
             json!({
-                "footprint": { "type": "none" },
-                "materials": { "paint": path("prop_material", "paint") },
+                "footprint": [],
+                "materials": { "paint": path("material", "paint") },
             }),
         )
     };
     let cases = [
         (
-            "a value with no shader to fill",
-            json!({ "color": "pictures/paint.png", "params": { "glow": 1.0 } }),
+            "unknown shader parameter",
+            json!({ "picture": "pictures/paint.png", "drawn_by": { "shader": path("shader", "bark"), "params": { "glow": 1.0 } } }),
         ),
         (
-            "a shader of another stage",
-            json!({ "shader": path("shader", "flash") }),
+            "shader of another stage",
+            json!({ "drawn_by": { "shader": path("shader", "flash") } }),
         ),
         (
             "nothing to turn a relief by",
-            json!({ "normal": "pictures/paint.png" }),
+            json!({ "picture": "pictures/paint.png", "relief": "pictures/paint.png" }),
         ),
     ];
     for (rule, material) in cases {
         let report = painted(material.clone()).try_load().err().expect("refused");
         assert!(rules(&report).contains(&rule), "{material}: {report}");
     }
-    assert_eq!(
-        painted(json!({})).flaws(),
-        ["a material that changes nothing"]
-    );
     for material in [
-        json!({ "color": "pictures/paint.png" }),
-        json!({ "color": "pictures/paint.png", "shader": path("shader", "bark") }),
-        json!({ "shadow": false }),
+        json!({ "picture": "pictures/paint.png" }),
+        json!({ "picture": "pictures/paint.png", "drawn_by": { "shader": path("shader", "bark") } }),
+        json!({ "drawn_by": { "shader": path("shader", "bark") }, "shadow": false }),
     ] {
         painted(material).load();
     }
@@ -2135,18 +2162,18 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
         let mut scene = vec![
             json!({ "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 9.5, "y": 2.5 } }),
             json!({
-                "type": "object",
+                "type": "place",
                 "name": "gate",
-                "shape": { "type": "rect", "x": 1.0, "y": 3.0, "w": 1.0, "h": 1.0 },
+                "outlines": [testkit::box_border([1.0, 3.0, 1.0, 1.0])],
                 "scripts": [{ "script": path("script", "gate") }],
             }),
         ];
         if shed {
-            scene.push(json!({ "type": "prop", "prop": path("prop", "shed"), "at": { "x": 9.5, "y": 2.5 } }));
+            scene.push(json!({ "type": "thing", "prop": path("prop", "shed"), "at": { "x": 9.5, "y": 2.5 } }));
         }
         Game::new()
             .npc("hermit", 10.0, json!([]))
-            .prop("shed", json!({ "type": "box", "width": 3.0, "depth": 2.0 }))
+            .prop("shed", box_footprint(3.0, 2.0))
             .area("field", map, json!(scene))
             .script(
                 "gate",
@@ -2232,7 +2259,7 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
             1,
         );
         Game::new()
-            .prop("tuft", json!({ "type": "none" }))
+            .prop("tuft", json!([]))
             .area("meadow", &Map::open(16, 16), json!(vec![thicket; thickets]))
             .hero("meadow", 2.0, 2.0)
             .liquid("meadow", &liquid)

@@ -25,6 +25,7 @@ use engine::core::timeline;
 use engine::core::units::{Meters, Millis};
 use engine::core::work::{Work, WorkPlugin, WorkUnderWay};
 use engine::systems;
+use engine::systems::area::AreaDef;
 use engine::systems::area::scenery;
 use engine::systems::frame_rate::{self, FrameCountPlugin, FrameRates};
 use engine::systems::probe::{
@@ -48,7 +49,8 @@ use crate::project::journal::HistoryRead;
 use crate::project::lock::ProjectLock;
 use crate::project::watch::{FolderChange, FolderWatcher};
 use crate::project::{
-    self, AppliedStep, CheckedEdit, ContentEdit, EditRefusal, EditViewpoint, Project, RowSelection,
+    self, AppliedStep, CheckedEdit, ContentEdit, EditRefusal, EditViewpoint, KeptModels, Project,
+    RowSelection,
 };
 use crate::row_form;
 use crate::rules;
@@ -61,7 +63,6 @@ use crate::tabs::{self, EditorPage, PageTabs};
 use crate::thumbs::Thumbnail;
 use crate::typed_keys::TypedKeysPlugin;
 use crate::user::{EditorSettings, UserFolder, set_aside};
-use crate::views::area::nodes::SceneBundle;
 use crate::views::{self, EditorCamera, EditorViews};
 
 #[derive(Clone, Debug, Default)]
@@ -193,7 +194,7 @@ pub struct DrawnPass {
     pub tree_ms: Millis,
     pub overlay_ms: Millis,
     pub tab: Option<String>,
-    /// How far the open area or blueprint view's camera stands from what it looks at.
+    /// How far the open area or saved group view's camera stands from what it looks at.
     pub camera: Option<Meters>,
     pub images: usize,
     pub meshes: usize,
@@ -605,6 +606,9 @@ impl Editor {
         self.say_opened(folder, &project);
         self.settings.opened(folder);
         self.save_settings();
+        if lock.is_some() {
+            project.keep_models(KeptModels::at(self.user.models_dir(folder)));
+        }
         self.lock = lock;
         self.watcher = Some(watcher);
         self.names.forget();
@@ -725,6 +729,7 @@ impl Editor {
         };
         match outcome {
             Ok(()) => {
+                self.follow_moved_nodes();
                 self.form.went_through();
                 Ok(())
             }
@@ -761,8 +766,25 @@ impl Editor {
         });
     }
 
+    /// Has what is kept of a scene's nodes for its user follow them where the last edits moved
+    /// them.
+    fn follow_moved_nodes(&mut self) {
+        let moved = (self.project.as_mut()).map_or_else(Vec::new, Project::take_nodes_moved);
+        if moved.is_empty() {
+            return;
+        }
+        self.remember(|game| {
+            for (bundle, moves) in moved {
+                if let Some(rows) = game.scene_rows.get_mut(&bundle) {
+                    rows.follow(&moves);
+                }
+            }
+        });
+    }
+
     /// Goes to what `applied` changed, the pages about what it moved going along.
     pub fn return_to(&mut self, applied: AppliedStep) {
+        self.follow_moved_nodes();
         for moves in &applied.moves {
             crate::moves::follow(self, moves);
         }
@@ -864,14 +886,19 @@ impl Editor {
         self.write_content_as(ContentEdit::new(label), path, row)
     }
 
-    /// Writes the fields of `scene`, the bundle at `path`, as a step labelled `label`, its parts
-    /// left as they stand.
-    pub(crate) fn write_fields(&mut self, label: &str, path: &str, scene: SceneBundle) -> bool {
+    /// Writes the fields of `area`, the one at `path`, as a step labelled `label`, its parts left as
+    /// they stand.
+    pub(crate) fn write_area_fields(
+        &mut self,
+        label: &str,
+        path: &str,
+        area: Arc<AreaDef>,
+    ) -> bool {
         let Some(reader) = self.reader() else {
             return false;
         };
         let mut edit = ContentEdit::new(label);
-        if let Err(reason) = edit.write_fields_in(&reader, path, scene) {
+        if let Err(reason) = edit.write_area_fields(&reader, path, area) {
             self.warn(format!("{label}: {reason}"));
             return false;
         }
@@ -1020,9 +1047,14 @@ impl Editor {
             self.open_folder(&folder);
             return;
         }
-        let Some(project) = &self.project else {
+        let Some(project) = &mut self.project else {
             return;
         };
+        let looked_over = project.take_looked_over();
+        if !looked_over.is_empty() {
+            crate::import::returning::came_back(self, &looked_over);
+            return;
+        }
         // What the editor is writing would read as changed by another.
         if project.writing() {
             return;
@@ -1114,6 +1146,7 @@ impl Editor {
         };
         let text = crate::views::area::drop_gone(self).unwrap_or(text);
         self.tell_with(text, !actions.is_empty(), actions);
+        crate::import::returning::came_back(self, taken);
     }
 
     /// Says on the line why the edits can't be written, for as long as they can't.

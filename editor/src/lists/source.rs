@@ -6,7 +6,7 @@ use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use engine::core::content::{AssetKind, ContentFile, STARTER_DIR, parent_of, table_of};
-use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::group::GroupDef;
 use engine::systems::registry;
 use ui::egui::{self, Ui, Vec2};
 use ui::menu;
@@ -692,7 +692,7 @@ impl TreeSource for ListRows<'_> {
         } else {
             "this file"
         };
-        let keeping = if table_of(id) == Some(BlueprintDef::TABLE) {
+        let keeping = if table_of(id) == Some(GroupDef::TABLE) {
             ", keeping their labels"
         } else {
             ""

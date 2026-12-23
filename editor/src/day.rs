@@ -10,7 +10,7 @@ use engine::core::content::{
 use engine::core::math::Rgb;
 use engine::core::units::{DayHours, HourOfDay};
 use engine::systems::GameSettings;
-use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::group::GroupDef;
 use engine::systems::area::scene::{self, SceneNode};
 use engine::systems::area::sky::Sky;
 use engine::systems::area::sky::SkyCondition;
@@ -23,7 +23,7 @@ use ui::{chip, controls, day_strip, form, theme};
 use crate::forms::{FormAction, FormChange, FormCx};
 use crate::picker;
 use crate::project::files::content_of;
-use crate::project::{ContentEdit, Project, scene_file};
+use crate::project::{ContentEdit, Project, file_pointer, scene_file};
 use crate::schema;
 
 /// The hours of a day, as the track and the strips run.
@@ -232,23 +232,23 @@ pub(crate) fn uses(project: &Project) -> Vec<TimeUse> {
             let area = (table == AreaDef::TABLE)
                 .then(|| project.read::<AreaDef>(&path).ok())
                 .flatten();
-            let blueprint = (table == BlueprintDef::TABLE)
-                .then(|| project.read::<BlueprintDef>(&path).ok())
+            let group = (table == GroupDef::TABLE)
+                .then(|| project.read::<GroupDef>(&path).ok())
                 .flatten();
-            let nodes: &[SceneNode] = match (&area, &blueprint) {
+            let nodes: &[SceneNode] = match (&area, &group) {
                 (Some(area), _) => &area.scene,
-                (_, Some(blueprint)) => &blueprint.scene,
+                (_, Some(group)) => &group.children,
                 _ => &[],
             };
             let file = scene_file(&path);
             scene::walk(nodes, &mut |pointer, node, _| {
                 if let SceneNode::Module(node) = node
-                    && let Ok(json) = reader.to_json(&node.module)
+                    && let Ok(json) = reader.to_json(node)
                 {
                     uses.extend(named_in(
                         &reader,
                         &file,
-                        pointer,
+                        &file_pointer(&path, pointer),
                         &shapes.scene_module,
                         &json,
                     ));

@@ -10,7 +10,7 @@ use engine::core::script::ScriptDef;
 use engine::core::script::node::Node;
 use engine::systems::actor::playing::Animate;
 use engine::systems::actor::skeleton::{GestureName, MAX_JOINTS, MoveName, SkeletonDef};
-use engine::systems::actor::{self, Action, MaterialDef, ModelDef, ModelPartDef, Motion};
+use engine::systems::actor::{self, Action, BodyMaterialDef, ModelDef, ModelPartDef, Motion};
 use strum::VariantArray;
 use ui::egui::Ui;
 use ui::{form, panel, theme, words};
@@ -186,7 +186,7 @@ fn body(ui: &mut Ui, key: &str, content: Option<&Content>, def: &SkeletonDef) {
         .count();
     form::kv_text(ui, "parts", parts.to_string());
     let materials: Vec<_> = content
-        .table::<MaterialDef>()
+        .table::<BodyMaterialDef>()
         .iter()
         .filter(|(_, material)| material.skeleton == id)
         .collect();

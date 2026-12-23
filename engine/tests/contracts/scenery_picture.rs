@@ -43,7 +43,8 @@ use noise::{Fbm, MultiFractal, NoiseFn, Perlin, RidgedMulti};
 use serde_json::json;
 use tempfile::TempDir;
 use testkit::{
-    BoxedNode, Game, Map, box_glb, boxes_glb, named_boxes_glb, path, pixels_png, plain_png,
+    BoxedNode, Game, Map, box_footprint, box_glb, boxes_glb, named_boxes_glb, path, pixels_png,
+    plain_png,
 };
 
 use crate::gpu::Gpu;
@@ -1204,19 +1205,19 @@ fn wide() -> Game {
         .prop_of(
             "block",
             box_glb(Vec3::new(1.0, PROP_TALL, 1.0), "paint", [0.1, 0.2, 1.0, 1.0]),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .area(
             "field",
             &Map::of(&rows),
             json!([
                 {
-                    "type": "prop",
+                    "type": "thing",
                     "prop": path("prop", "block"),
                     "at": { "x": BLOCK.x + INWARD.0, "y": BLOCK.y + INWARD.0 },
                 },
                 {
-                    "type": "prop",
+                    "type": "thing",
                     "prop": path("prop", "block"),
                     "at": { "x": BLOCK.x + INWARD.0 + far_out().0, "y": BLOCK.y + INWARD.0 + far_out().0 },
                 },
@@ -1513,56 +1514,56 @@ fn field() -> Game {
             ),
         )
         .asset("pictures/green.png", plain_png(8, 8, [0, 255, 0, 255]))
-        .row("prop_material", "print", json!({ "color": "pictures/green.png" }))
+        .row("material", "print", json!({ "picture": "pictures/green.png" }))
         .prop_of(
             "poster",
             box_glb(Vec3::new(1.0, PROP_TALL, 1.0), "print", white),
             json!({
-                "footprint": { "type": "none" },
-                "materials": { "print": path("prop_material", "print") },
+                "footprint": [],
+                "materials": { "print": path("material", "print") },
             }),
         )
-        .row("prop_material", "glow", json!({ "shader": path("shader", "lamp") }))
-        .row("prop_material", "drift", json!({ "shader": path("shader", "aside") }))
+        .row("material", "glow", json!({ "drawn_by": { "shader": path("shader", "lamp") } }))
+        .row("material", "drift", json!({ "drawn_by": { "shader": path("shader", "aside") } }))
         .prop_of(
             "pebble",
             box_glb(Vec3::splat(1.0), "stone", white),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .prop_of(
             "block",
             box_glb(Vec3::new(1.0, PROP_TALL, 1.0), "paint", [0.1, 0.2, 1.0, 1.0]),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .prop_of(
             "lantern",
             box_glb(Vec3::new(1.0, PROP_TALL, 1.0), "glow", white),
             json!({
-                "footprint": { "type": "none" },
-                "materials": { "glow": path("prop_material", "glow") },
+                "footprint": [],
+                "materials": { "glow": path("material", "glow") },
             }),
         )
         .prop_of(
             "vane",
             box_glb(Vec3::new(1.0, PROP_TALL, 1.0), "drift", white),
             json!({
-                "footprint": { "type": "none" },
-                "materials": { "drift": path("prop_material", "drift") },
+                "footprint": [],
+                "materials": { "drift": path("material", "drift") },
             }),
         )
         .prop_of(
             "speck",
             box_glb(Vec3::splat(SPECK), "paint", [1.0, 0.0, 0.0, 1.0]),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .area(
             "field",
             &Map::of(&rows),
             json!([
-                { "type": "prop", "prop": path("prop", "block"), "at": { "x": BLOCK.x, "y": BLOCK.y } },
-                { "type": "prop", "prop": path("prop", "lantern"), "at": { "x": LANTERN.x, "y": LANTERN.y } },
-                { "type": "prop", "prop": path("prop", "vane"), "at": { "x": VANE.x, "y": VANE.y } },
-                { "type": "prop", "prop": path("prop", "poster"), "at": { "x": POSTER.x, "y": POSTER.y } },
+                { "type": "thing", "prop": path("prop", "block"), "at": { "x": BLOCK.x, "y": BLOCK.y } },
+                { "type": "thing", "prop": path("prop", "lantern"), "at": { "x": LANTERN.x, "y": LANTERN.y } },
+                { "type": "thing", "prop": path("prop", "vane"), "at": { "x": VANE.x, "y": VANE.y } },
+                { "type": "thing", "prop": path("prop", "poster"), "at": { "x": POSTER.x, "y": POSTER.y } },
                 {
                     "type": "place",
 "outlines": [testkit::box_border([SPECKS.0.x, SPECKS.0.y, SPECKS.1.x - SPECKS.0.x, SPECKS.1.y - SPECKS.0.y])],
@@ -1601,7 +1602,7 @@ fn walls() -> Game {
                 "paint",
                 [1.0, 0.0, 0.0, 1.0],
             ),
-            json!({ "footprint": { "type": "none" }, "fade": true }),
+            json!({ "footprint": [], "fade": true }),
         )
         .prop_of(
             "ledge",
@@ -1613,12 +1614,12 @@ fn walls() -> Game {
                 "paint",
                 [1.0, 0.0, 0.0, 1.0],
             ),
-            json!({ "footprint": { "type": "none" }, "fade": true }),
+            json!({ "footprint": [], "fade": true }),
         )
         .prop_of(
             "deck",
             box_glb(Vec3::new(8.0, DECK_HIGH, 8.0), "paint", [1.0, 0.0, 0.0, 1.0]),
-            json!({ "footprint": { "type": "none" }, "fade": true }),
+            json!({ "footprint": [], "fade": true }),
         )
         .prop_of(
             "step",
@@ -1627,7 +1628,7 @@ fn walls() -> Game {
                 "paint",
                 [1.0, 0.0, 0.0, 1.0],
             ),
-            json!({ "footprint": { "type": "none" }, "fade": true }),
+            json!({ "footprint": [], "fade": true }),
         )
         .prop_of(
             "loft",
@@ -1636,7 +1637,7 @@ fn walls() -> Game {
                 "paint",
                 [1.0, 0.0, 0.0, 1.0],
             ),
-            json!({ "footprint": { "type": "none" }, "fade": true }),
+            json!({ "footprint": [], "fade": true }),
         )
         .prop_of(
             "corner",
@@ -1654,18 +1655,18 @@ fn walls() -> Game {
                 "paint",
                 [1.0, 0.0, 0.0, 1.0],
             ),
-            json!({ "footprint": { "type": "none" }, "fade": true }),
+            json!({ "footprint": [], "fade": true }),
         )
         .area(
             "field",
             &Map::of(&rows),
             json!([
-                { "type": "prop", "prop": path("prop", "wall"), "at": { "x": WALL.x, "y": WALL.y } },
-                { "type": "prop", "prop": path("prop", "corner"), "at": { "x": CORNER.x, "y": CORNER.y } },
-                { "type": "prop", "prop": path("prop", "ledge"), "at": { "x": LEDGE.x, "y": LEDGE.y } },
-                { "type": "prop", "prop": path("prop", "deck"), "at": { "x": DECK.x, "y": DECK.y } },
-                { "type": "prop", "prop": path("prop", "loft"), "at": { "x": LOFT.x, "y": LOFT.y } },
-                { "type": "prop", "prop": path("prop", "step"), "at": { "x": STEP.x, "y": STEP.y } },
+                { "type": "thing", "prop": path("prop", "wall"), "at": { "x": WALL.x, "y": WALL.y } },
+                { "type": "thing", "prop": path("prop", "corner"), "at": { "x": CORNER.x, "y": CORNER.y } },
+                { "type": "thing", "prop": path("prop", "ledge"), "at": { "x": LEDGE.x, "y": LEDGE.y } },
+                { "type": "thing", "prop": path("prop", "deck"), "at": { "x": DECK.x, "y": DECK.y } },
+                { "type": "thing", "prop": path("prop", "loft"), "at": { "x": LOFT.x, "y": LOFT.y } },
+                { "type": "thing", "prop": path("prop", "step"), "at": { "x": STEP.x, "y": STEP.y } },
             ]),
         )
         .hero("field", 2.0, 2.0)
@@ -1681,7 +1682,7 @@ const GATED_ROW: f64 = 16.0;
 /// A field with a red wall that gates cut standing across it at each of [`WALLS`], and a gate
 /// standing in each wall of `gated`, by its place among them, at its place among [`GATES`].
 fn gated(gated: &[usize]) -> Game {
-    let at = |prop: &str, x: f32| json!({ "type": "prop", "prop": path("prop", prop), "at": { "x": x, "y": GATED_ROW } });
+    let at = |prop: &str, x: f32| json!({ "type": "thing", "prop": path("prop", prop), "at": { "x": x, "y": GATED_ROW } });
     let scene: Vec<serde_json::Value> = WALLS
         .iter()
         .map(|&x| at("wall", x))
@@ -1691,12 +1692,12 @@ fn gated(gated: &[usize]) -> Game {
         .prop_of(
             "wall",
             box_glb(Vec3::new(8.0, 3.0, 0.4), "paint", [1.0, 0.0, 0.0, 1.0]),
-            json!({ "footprint": { "type": "box", "width": 8.0, "depth": 0.4 }, "carvable": true }),
+            json!({ "footprint": box_footprint(8.0, 0.4), "carvable": true }),
         )
         .prop_of(
             "gate",
             box_glb(Vec3::new(1.5, 2.2, 0.2), "paint", [0.0, 0.0, 1.0, 1.0]),
-            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+            json!({ "footprint": [], "opening": { "passes": "shut" } }),
         )
 }
 
@@ -1705,63 +1706,44 @@ const DOOR: Pos<Meters> = Pos::new(16.0, 14.0);
 
 /// A field with a house of grey stone on it, a red door bodies go through in its south wall.
 fn doored() -> Game {
-    let stone = path("prop_material", "stone");
+    let stone = path("material", "stone");
     open(json!([{
         "type": "building",
-        "style": path("building_style", "house"),
+        "building": path("building", "house"),
         "at": { "x": DOOR.x - 4.0, "y": DOOR.y - 4.0 },
         "storeys": [{
-            "rooms": [{ "outline": [[0, 0], [16, 0], [16, 8], [0, 8]] }],
-            "openings": [{ "prop": path("prop", "door"), "side": 2, "along": 8 }],
+            "rooms": [[[0, 0], [16, 0], [16, 8], [0, 8]]],
+            "openings": [{ "at": [8, 8] }],
         }],
     }]))
     .shader_on("stone", PROP)
     .row(
-        "prop_material",
+        "material",
         "stone",
-        json!({ "shader": path("shader", "stone") }),
+        json!({ "drawn_by": { "shader": path("shader", "stone") }, "footstep": path("sound", testkit::STEP) }),
     )
     .row(
         "wall",
         "plain",
         json!({
-            "name": "Plain wall",
-            "height": 3.0,
-            "thick": 0.2,
-            "look": { "type": "faced", "material": stone, "tile": 2.0 },
+            "made_of": stone, "thick": 0.2,
         }),
     )
     .row(
         "floor",
         "slab",
         json!({
-            "name": "Slab",
-            "look": {
-                "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                "footstep": path("sound", testkit::STEP),
-            },
-        }),
+            "made_of": stone,
+}),
     )
     .row(
-        "roof",
-        "flat",
+        "building",
+            "house",
         json!({
-            "name": "Flat",
-            "shape": { "type": "flat" },
-            "eaves": 0.2,
-            "verge": 0.2,
-            "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
-        }),
-    )
-    .row(
-        "building_style",
-        "house",
-        json!({
-            "name": "House",
             "walls": [path("wall", "plain")],
             "inner": path("wall", "plain"),
             "floor": path("floor", "slab"),
-            "roof": path("roof", "flat"),
+            "roof": { "shape": "flat", "eaves": 0.2, "verge": 0.2, "material": stone, "thick": 0.1 },
             "door": path("prop", "door"),
         }),
     )
@@ -1780,8 +1762,8 @@ fn doored() -> Game {
             },
         ]),
         json!({
-            "footprint": { "type": "none" },
-            "opening": { "through": "z", "passes": "open", "leaf": "leaf" },
+            "footprint": [],
+            "opening": { "leaf": "leaf" },
         }),
     )
 }

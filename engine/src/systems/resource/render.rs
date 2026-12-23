@@ -9,7 +9,7 @@ use ui::face::TextRole;
 use ui::{float, ink, slip};
 
 use super::{
-    Left, Resource, ResourceAfloat, ResourceId, ResourceMessages, StopGathering, Working, workers,
+    Left, Resource, ResourceAfloat, ResourceMessages, StopGathering, Working, harvest, workers,
 };
 use crate::core::content::Content;
 use crate::core::gui::{self, Band};
@@ -20,6 +20,7 @@ use crate::core::text::{self, LineText, TextLook};
 use crate::core::units::Meters;
 use crate::systems::actor::plate::{self, PlateLabel};
 use crate::systems::actor::{Aloft, Hitbox};
+use crate::systems::area::PropId;
 use crate::systems::area::scenery::ShowsProp;
 use crate::systems::hud;
 use crate::systems::input::escape::{self, Dismissal};
@@ -75,19 +76,19 @@ pub fn stop(world: &mut World) -> bool {
 /// The plate over every standing resource: its name and who works it.
 pub fn plates(world: &mut World) -> Vec<(Entity, PlateLabel, Pos<Meters>, Hitbox)> {
     let content = world.resource::<Content>().clone();
-    let standing: Vec<(Entity, ResourceId, Pos<Meters>, Hitbox)> = world
+    let standing: Vec<(Entity, PropId, Pos<Meters>, Hitbox)> = world
         .query_filtered::<(Entity, &Resource, &Position, &Hitbox), With<Left>>()
         .iter(world)
         .map(|(entity, resource, at, hitbox)| (entity, resource.def, at.pos, *hitbox))
         .collect();
     standing
         .into_iter()
-        .map(|(entity, def, at, hitbox)| {
-            let row = def.get(&content);
+        .filter_map(|(entity, def, at, hitbox)| {
+            let row = harvest(&content, def)?;
             let working = workers(world, entity);
             let messages = &messages::of(&content).resource;
-            let label = PlateLabel::resource(messages, &row.name, working, row.max_occupants);
-            (entity, label, at, hitbox)
+            let label = PlateLabel::resource(messages, &row.name, working, row.at_once);
+            Some((entity, label, at, hitbox))
         })
         .collect()
 }
@@ -97,17 +98,12 @@ pub fn plate_line(messages: &ResourceMessages, working: u32, room: u32) -> Optio
     (working > 0).then(|| messages.working_of(room, working))
 }
 
-fn dress(
-    add: On<Add<Resource>>,
-    resources: Query<&Resource>,
-    content: Res<Content>,
-    mut commands: Commands,
-) {
+fn dress(add: On<Add<Resource>>, resources: Query<&Resource>, mut commands: Commands) {
     let Ok(resource) = resources.get(add.entity) else {
         return;
     };
     commands.entity(add.entity).insert((
-        ShowsProp(resource.def.get(&content).look),
+        ShowsProp(resource.def),
         Transform::default(),
         Visibility::default(),
     ));
@@ -166,7 +162,8 @@ fn draw_hint(world: &mut World) {
     };
     let Some(name) = world
         .get::<Resource>(working.resource)
-        .map(|resource| resource.def.get(world.resource::<Content>()).name.clone())
+        .and_then(|resource| harvest(world.resource::<Content>(), resource.def))
+        .map(|harvest| harvest.name.clone())
     else {
         return;
     };

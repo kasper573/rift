@@ -575,6 +575,30 @@ impl ContentScope {
         });
     }
 
+    /// Names the content file or the media `text` is the path of, if its ending says it is one.
+    fn string(&mut self, text: &str) {
+        let Some(table) = table_of(text) else {
+            return;
+        };
+        if let Some((name, files)) = self
+            .tables
+            .values()
+            .find(|known| known.name == table && known.shape != FileShape::Row)
+            .map(|known| (known.name, known.files.clone()))
+        {
+            let problem = (files.id_at(text).is_none()).then(|| LeafProblem::Unknown {
+                among: Some(Among(files.paths().clone())),
+            });
+            self.leaves.push(Leaf {
+                kind: LeafKind::Row(name),
+                value: text.to_owned(),
+                problem,
+            });
+        } else if AssetKind::of(text).is_some() {
+            self.asset(text);
+        }
+    }
+
     /// The path of the file `id` stands for in this scope.
     pub fn path_of<Row: ContentFile>(&self, id: ContentId<Row>) -> Option<&str> {
         self.files_of::<Row>()?.path(id.raw())
@@ -682,6 +706,25 @@ pub fn scope_folder(path: &str, kind: AssetKind) -> Vec<String> {
             .as_mut()
             .map_or(Vec::new(), |scope| scope.folder(path, kind))
     })
+}
+
+/// Names whatever of the game `text` is the path of, in the scope being read in: a string whose
+/// field isn't known yet to name a file.
+pub(super) fn scope_string(text: &str) {
+    SCOPE.with(|scope| {
+        if let Some(scope) = scope.borrow_mut().as_mut() {
+            scope.string(text);
+        }
+    });
+}
+
+/// `text` as the scope being written in names it, where it is the path of a file.
+pub(super) fn written_string(text: &str) -> String {
+    if table_of(text).is_some() {
+        written_path(text)
+    } else {
+        text.to_owned()
+    }
 }
 
 pub fn scope_asset(path: &str) {

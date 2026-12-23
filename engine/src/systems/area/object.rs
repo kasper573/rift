@@ -9,7 +9,7 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentProblem, Loading, RowCheck, serial};
+use crate::core::content::{Content, ContentProblem, Loading, serial};
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::par;
@@ -28,10 +28,12 @@ use crate::systems::area::AreaDef;
 use crate::systems::area::LaidModule;
 use crate::systems::area::Place;
 use crate::systems::area::PropId;
-use crate::systems::area::prop::PropPlacement;
+use crate::systems::area::group::CopyKey;
+use crate::systems::area::meant;
+use crate::systems::area::prop::{PropDef, PropLight, PropPlacement};
 use crate::systems::area::{self, AreaId, AreaTag};
 use crate::systems::area::{OBJECT_RUNNER, Started, warp};
-use crate::systems::interact::Interactive;
+use crate::systems::interact::{Interactive, ThingUse, UseMarks};
 use crate::systems::movement::Position;
 use crate::systems::npc::NPC_RUNNER;
 use crate::systems::npc::Npc;
@@ -45,61 +47,78 @@ pub fn register(app: &mut App) {
     app.replicate_once::<AreaObject>();
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
+/// A thing of an area with something of its own to it: a use, scripts, or hours it is there.
+#[derive(Clone, Serialize)]
 pub struct ObjectDef {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Name.with(true))]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Words.with(true))]
-    pub title: Option<String>,
-    /// Whether its title hangs over it on a plate, as a resource's name does.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub nameplate: bool,
+    /// How it is used and what is read over it.
+    #[serde(rename = "use", skip_serializing_if = "Option::is_none")]
+    pub used: Option<ThingUse>,
     pub shape: ObjectShape,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub look: Option<PropId>,
     /// How far its look is turned, as a placed prop's is.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "Degrees::is_zero")]
+    #[serde(skip_serializing_if = "Degrees::is_zero")]
     pub yaw: Degrees,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "serial::is_one_f32")]
+    pub scale: f32,
+    /// How far its foot stands from the ground.
+    #[serde(skip_serializing_if = "Meters::is_zero")]
+    pub rise: Meters,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub shown: Option<Expr>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub scripts: Vec<ScriptModule>,
+    /// Whether it states those scripts itself, rather than running its look's.
+    #[serde(skip)]
+    pub runs_its_own: bool,
 }
 
 impl ObjectDef {
-    /// The object standing as the prop it looks like, which keeps the ground under it as that
-    /// prop placed at the object's middle, turned as the object is, would. An object shown only to some stands as none: the
-    /// ground is everyone's alike.
-    pub fn standing(&self) -> Option<PropPlacement> {
-        let look = self.look.filter(|_| self.shown.is_none())?;
-        Some(PropPlacement {
-            prop: look,
-            at: self.shape.center(),
-            yaw: self.yaw,
+    /// One that only runs `scripts` over `shape`.
+    pub fn over(shape: ObjectShape, scripts: Vec<ScriptModule>) -> ObjectDef {
+        ObjectDef {
+            name: None,
+            used: None,
+            shape,
+            look: None,
+            yaw: Degrees(0.0),
             scale: 1.0,
             rise: Meters(0.0),
+            shown: None,
+            scripts,
+            runs_its_own: true,
+        }
+    }
+
+    /// What players read over it.
+    pub fn title(&self) -> Option<&str> {
+        self.used.as_ref()?.title.as_deref()
+    }
+
+    /// The prop it looks like, where it stands.
+    pub fn looks(&self) -> Option<PropPlacement> {
+        Some(PropPlacement {
+            prop: self.look?,
+            at: self.shape.center(),
+            yaw: self.yaw,
+            scale: self.scale,
+            rise: self.rise,
         })
     }
 
-    pub(super) fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        if let (ObjectShape::Outlines(_), Some(_)) = (&self.shape, &self.look) {
-            cx.error(
-                format!("{pointer}/shape"),
-                "a look over outlines",
-                "a prop and no one spot for it",
-                "a point or a rect for what stands as a prop",
-            );
-        }
+    /// The object standing as the prop it looks like, which keeps the ground under it as that
+    /// prop placed there would. An object shown only to some stands as none: the ground is
+    /// everyone's alike.
+    pub fn standing(&self) -> Option<PropPlacement> {
+        self.looks().filter(|_| self.shown.is_none())
     }
 
     pub fn display_name(&self, index: u32) -> String {
         self.name
             .clone()
-            .or_else(|| self.title.clone())
+            .or_else(|| self.title().map(str::to_owned))
             .unwrap_or_else(|| format!("object {index}"))
     }
 }
@@ -267,21 +286,6 @@ impl ObjectShape {
         }
     }
 
-    /// The shape with each point of it where `lands` says it lands.
-    pub(super) fn landed(&self, lands: impl Fn(Pos<Meters>) -> Pos<Meters>) -> ObjectShape {
-        match self {
-            ObjectShape::Point(at) => ObjectShape::Point(lands(*at)),
-            ObjectShape::Rect(rect) => {
-                ObjectShape::Rect(Rect::from_points([lands(rect.min()), lands(rect.max())]))
-            }
-            ObjectShape::Outlines(outlines) => ObjectShape::Outlines(
-                (outlines.iter())
-                    .map(|outline| outline.iter().map(|&at| lands(at)).collect())
-                    .collect(),
-            ),
-        }
-    }
-
     pub fn overlaps(&self, other: &ObjectShape) -> bool {
         let a = self.bounds();
         let b = other.bounds();
@@ -305,7 +309,41 @@ pub struct AreaObject {
     pub look: Option<String>,
     /// How far its look is turned, as a placed prop's is.
     pub yaw: Degrees,
+    /// How many times its look's own size it is.
+    pub scale: f32,
+    /// How far its foot stands from the ground.
+    pub rise: Meters,
     pub warp: Option<Place>,
+}
+
+impl AreaObject {
+    /// How it stands as its look, with the light that shines from it, where the area
+    /// `shown` can't light and sound it as it does what always stands in it: one a step stood, or one there only for some.
+    pub(super) fn of_its_own(
+        &self,
+        content: &Content,
+        shown: AreaId,
+    ) -> Option<(PropPlacement, Option<PropLight>)> {
+        let prop = content.by_path::<PropDef>(self.look.as_deref()?)?;
+        let light = match self.index {
+            None => prop.get(content).light.clone(),
+            Some(index) => {
+                let placed = area::placed(content, shown).get(index as usize)?;
+                match &placed.module {
+                    LaidModule::Object(object) if object.shown.is_some() => placed.light.clone(),
+                    _ => return None,
+                }
+            }
+        };
+        let stands = PropPlacement {
+            prop,
+            at: self.shape.center(),
+            yaw: self.yaw,
+            scale: self.scale,
+            rise: self.rise,
+        };
+        Some((stands, light))
+    }
 }
 
 #[derive(Component, Default, Clone, PartialEq)]
@@ -328,14 +366,17 @@ pub fn spawn_placed(world: &mut World, index: u32) {
     let standing = AreaObject {
         index: Some(index),
         name: object.name.clone(),
-        title: object.title.clone(),
-        nameplate: object.nameplate,
+        title: object.title().map(str::to_owned),
+        nameplate: object.used.as_ref().is_some_and(|used| used.plate),
         shape: object.shape.clone(),
         look: object.look.map(|look| look.path(&content).to_owned()),
         yaw: object.yaw,
+        scale: object.scale,
+        rise: object.rise,
         warp: None,
     };
-    let stood = stand(world, standing, OwnerRow::of_object(zone, index));
+    let owner = OwnerRow::of_object(zone, index);
+    let stood = stand(world, standing, owner, object.used.as_ref());
     if let Some(shown) = &object.shown {
         world
             .entity_mut(stood)
@@ -353,13 +394,23 @@ pub fn remove_placed(world: &mut World, index: u32) {
     }
 }
 
-/// Stands an object in the area this world serves, running the scripts of `row`: one of the
-/// area's scene, or one a script spawned.
-pub fn stand(world: &mut World, object: AreaObject, row: OwnerRow) -> Entity {
+/// Stands an object in the area this world serves, running the scripts of `row` and used as `used`
+/// says, or as those scripts do without: one of the area's scene, or one a script spawned.
+pub fn stand(
+    world: &mut World,
+    object: AreaObject,
+    row: OwnerRow,
+    used: Option<&ThingUse>,
+) -> Entity {
     let zone = world.resource::<WorldArea>().0;
     let scripts = world.resource::<Scripts>().clone();
     let procedures = scripts.of(row).to_vec();
-    let interactive = Interactive::of(&procedures);
+    let content = world.resource::<Content>();
+    let interactive = match used {
+        Some(used) => used.answered(content, &procedures),
+        None if row.kind == NPC_RUNNER => Interactive::of(content, &procedures),
+        None => None,
+    };
     let warp = warp::doorway(&scripts, row);
     // A warp is seen though nothing stands there, so a player's client knows where stepping
     // takes them somewhere.
@@ -391,6 +442,9 @@ pub fn stand(world: &mut World, object: AreaObject, row: OwnerRow) -> Entity {
     if let Some(interactive) = interactive {
         entity.insert(interactive);
     }
+    if let Some(used) = used.filter(|used| !used.marks.is_empty()) {
+        entity.insert(UseMarks(used.marks.clone()));
+    }
     let id = entity.id();
     let owner = Owner::Entity(OBJECT_RUNNER, id);
     let mut instances = world.resource_mut::<Instances>();
@@ -409,22 +463,33 @@ pub fn remove(world: &mut World, object: Entity) {
     world.despawn(object);
 }
 
-pub fn named(world: &World, area: AreaId, name: &str) -> Option<Entity> {
-    world.iter_entities().find_map(|entity| {
-        let object = entity.get::<AreaObject>()?;
-        let tag = entity.get::<AreaTag>()?;
-        (tag.area == area && object.name.as_deref() == Some(name)).then_some(entity.id())
-    })
+/// The object `asker` means by `name` in `area`: the one of its own copy of a saved group, else the
+/// area's own, else one of any copy.
+pub fn named(world: &World, area: AreaId, name: &str, asker: Option<Entity>) -> Option<Entity> {
+    let within = meant::own_copy(world, asker, |module| meant::is_thing(module, name));
+    world
+        .iter_entities()
+        .filter(|entity| {
+            entity.get::<AreaTag>().is_some_and(|tag| tag.area == area)
+                && entity
+                    .get::<AreaObject>()
+                    .is_some_and(|object| object.name.as_deref() == Some(name))
+        })
+        .map(|entity| (entity.id(), meant::brought_by(world, entity.id())))
+        .filter(|(_, copy)| within.is_none() || *copy == within)
+        .min_by_key(|(_, copy)| copy.is_some())
+        .map(|(entity, _)| entity)
 }
 
-pub fn inside(world: &World, actor: Entity, name: &str) -> bool {
+/// Whether `actor` stands in the object `asker` means by `name`.
+pub fn inside(world: &World, actor: Entity, name: &str, asker: Option<Entity>) -> bool {
     let Some(tag) = world.get::<AreaTag>(actor) else {
         return false;
     };
     let Some(at) = world.get::<Position>(actor) else {
         return false;
     };
-    named(world, tag.area, name)
+    named(world, tag.area, name, asker)
         .and_then(|object| world.get::<AreaObject>(object))
         .is_some_and(|object| object.shape.covers(at.pos))
 }
@@ -474,7 +539,7 @@ impl Planner for TrackUnderfoot {
         let watchers = &self.watchers;
         let watched = |object: &AreaObject, area: AreaId| {
             watchers.iter().any(|watcher| {
-                watcher.area == area && Some(&watcher.object) == object.name.as_ref()
+                watcher.area == area && object.name.as_ref() == Some(&watcher.object)
             })
         };
         self.placed = self
@@ -601,6 +666,8 @@ struct Watcher {
     npc: Entity,
     area: AreaId,
     object: String,
+    /// The copy of a saved group it watches the object of, where its own holds one so named.
+    within: Option<CopyKey>,
 }
 
 fn watchers(world: &World) -> Vec<Watcher> {
@@ -619,6 +686,9 @@ fn watchers(world: &World) -> Vec<Watcher> {
                     npc,
                     area,
                     object: object.clone(),
+                    within: meant::own_copy(world, Some(npc), |module| {
+                        meant::is_thing(module, object)
+                    }),
                 });
             }
         }
@@ -640,10 +710,12 @@ fn raise_standing(
     let Some(name) = stood.name.clone() else {
         return;
     };
+    let copy = meant::brought_by(world, object);
     let mut instances = world.resource_mut::<Instances>();
     for watcher in watchers
         .iter()
         .filter(|watcher| watcher.area == stood.area && watcher.object == name)
+        .filter(|watcher| watcher.within.is_none() || watcher.within == copy)
     {
         let name = name.clone();
         instances.raise(
@@ -695,11 +767,7 @@ impl Who {
     }
 }
 
-const CROSSED: &[RunnerKind] = &[
-    OBJECT_RUNNER,
-    super::spawnable::SPAWNABLE_RUNNER,
-    super::AREA_RUNNER,
-];
+const CROSSED: &[RunnerKind] = &[OBJECT_RUNNER, super::AREA_RUNNER];
 
 /// Someone walked into an object's shape, or the area's.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]

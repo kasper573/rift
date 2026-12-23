@@ -3,7 +3,7 @@ use engine::core::math::Rng;
 use engine::core::units::Meters;
 use engine::systems::area::{self, AreaDef, LaidModule, PropPlacement};
 use serde_json::json;
-use testkit::{Game, HEIGHTS, Map, path};
+use testkit::{Game, HEIGHTS, Map, path, round_footprint};
 
 const WIDTH: u32 = 97;
 const HEIGHT: u32 = 68;
@@ -68,8 +68,8 @@ fn only_plants_that_wade_grow_in_liquid_in_clumps_that_thin_as_it_deepens() {
     let each = strews[0].len();
     let scene = json!(strews.concat());
     let content = Game::new()
-        .prop("grass", json!({ "type": "circle", "radius": 0.05 }))
-        .prop("reed", json!({ "type": "circle", "radius": 0.05 }))
+        .prop("grass", round_footprint(0.05))
+        .prop("reed", round_footprint(0.05))
         .area("shore", &Map::open(WIDTH as usize, HEIGHT as usize), scene)
         .liquid("shore", &liquid)
         .hero("shore", 1.0, 1.0)

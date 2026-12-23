@@ -11,8 +11,8 @@ use engine::core::content::{
     row_pointer, table_of, with_content,
 };
 use engine::core::script::{Node, ScriptDef};
-use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::scene::{SceneNode, read_nodes, scene_file, walk};
+use engine::systems::area::group::CHILDREN;
+use engine::systems::area::scene::{SceneNode, read_nodes, walk};
 use engine::systems::dialogue::text::ScriptText;
 use engine::systems::registry;
 use serde_json::{Map, Value};
@@ -20,7 +20,7 @@ use ui::words;
 
 use super::matching::folded;
 use crate::project::files::FolderIndex;
-use crate::project::{FileStamp, ProjectFiles};
+use crate::project::{FileStamp, ProjectFiles, scene_file};
 use crate::rules;
 use crate::schema::{self, SchemaKind, SchemaShapes};
 use crate::spans;
@@ -41,7 +41,9 @@ pub(super) fn searched_files(files: &ProjectFiles, index: &FolderIndex) -> Vec<S
         thing: SETTINGS_FILE.to_owned(),
     };
     let content = index.content.values().flatten().flat_map(|thing| {
-        [fields_file(thing), scene_file(thing)].map(|file| SearchedFile {
+        let own = fields_file(thing);
+        let scene = Some(scene_file(thing)).filter(|scene| *scene != own);
+        std::iter::once(own).chain(scene).map(|file| SearchedFile {
             file,
             thing: thing.clone(),
         })
@@ -120,22 +122,14 @@ impl FileEntries {
             rows: Vec::new(),
             scene,
         };
-        // A blueprint's fields say what variables its scene leaves open.
-        let read_from = scene.then(|| fields_file(thing));
-        entries.from = std::iter::once(file.clone())
-            .chain(read_from)
-            .map(|file| {
-                let stamp = files.stamp_of(&file);
-                (file, stamp)
-            })
-            .collect();
+        entries.from = vec![(file.clone(), files.stamp_of(file))];
         let (Some(text), Some(json)) = (files.text(file), files.json(file)) else {
             return entries;
         };
         let references = registry().references(reader, file, &text);
         if scene {
             let mut reading = Reading::new(reader, &shapes.scene_module, &references);
-            reading.scene(thing, &json);
+            reading.scene(&json);
             entries.texts = reading.texts;
             entries.rows = alike_once(reading.rows);
             return entries;
@@ -299,18 +293,21 @@ impl<'a> Reading<'a> {
         }
     }
 
-    fn scene(&mut self, bundle: &str, json: &Value) {
-        let blueprint = self.reader.read::<BlueprintDef>(bundle);
-        let variables = blueprint.map_or_default(|blueprint| blueprint.variables);
+    /// Reads what stands in the scene `json` keeps: an area's scene, or the file of a saved group.
+    fn scene(&mut self, json: &Value) {
         let scope = self.reader.scope().clone();
-        let (nodes, _) = with_content(scope, || read_nodes(json, &variables));
+        let (kept, within) = match json.pointer(CHILDREN) {
+            Some(children) => (children, CHILDREN),
+            None => (json, ""),
+        };
+        let (nodes, _) = with_content(scope, || read_nodes(kept));
         let Ok(nodes) = nodes else {
             return;
         };
         let mut modules = Vec::new();
         walk(&nodes, &mut |pointer, node, _| {
             if matches!(node, SceneNode::Module(_)) {
-                modules.push(pointer.to_owned());
+                modules.push(format!("{within}{pointer}"));
             }
         });
         for pointer in modules {

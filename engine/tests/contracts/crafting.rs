@@ -335,8 +335,8 @@ fn a_crafter_makes_the_books_move_with_its_tool_or_the_recipes_own_for_as_long_a
     .edit("work", "whittle", |work| {
         work["holds"] = json!(path("prop", "knife"))
     })
-    .prop("hammer", json!({ "type": "none" }))
-    .prop("knife", json!({ "type": "none" }));
+    .prop("hammer", json!([]))
+    .prop("knife", json!([]));
     let mut sim = forge(slow);
     let player = sim.join(1);
     let conn = sim.conn(1);

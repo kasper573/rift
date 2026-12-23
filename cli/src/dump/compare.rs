@@ -998,7 +998,8 @@ impl Tree {
         matches!(self, Self::Leaf(leaf) if leaf.value.is_null() || is_empty(&leaf.value))
     }
 
-    /// Puts `leaf` at `place`, or says which source already has a value there. An empty list or map
+    /// Puts `leaf` at `place`, or says which source already has a value there. Things of one source
+    /// that became one are no clash where they hold the same. An empty list or map
     /// gives way to what another source puts in it.
     fn insert(&mut self, place: &[Key], leaf: Leaf) -> Result<(), usize> {
         let mut tree = self;
@@ -1006,6 +1007,7 @@ impl Tree {
             tree = tree.child(key)?;
         }
         match tree {
+            Self::Leaf(held) if held.source == leaf.source && held.value == leaf.value => {}
             Self::Leaf(held) if !is_empty(&held.value) && !is_empty(&leaf.value) => {
                 return Err(held.source);
             }

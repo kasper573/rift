@@ -16,7 +16,6 @@ use serde::{Deserialize, Serialize};
 use ui::egui::{self, Color32, Ui};
 use ui::{form, paint, panel, sheet, theme};
 
-use super::nodes::SceneBundle;
 use crate::app::Editor;
 use crate::forms::{self, FormChange, FormCx};
 use crate::{picker, row_form};
@@ -128,7 +127,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
         row_form::act(editor, action, AreaDef::TABLE, &bundle);
     }
     if let Some(label) = changed.label(&bundle) {
-        editor.write_fields(&label, &bundle, SceneBundle::Area(Arc::new(edited)));
+        editor.write_area_fields(&label, &bundle, Arc::new(edited));
     }
 }
 

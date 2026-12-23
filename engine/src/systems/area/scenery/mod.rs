@@ -17,13 +17,12 @@ mod plan;
 mod props;
 pub mod tree;
 
-pub use props::SkyEffects;
 mod liquids;
 
 pub use instances::{CANOPY, PICKING, STANDING_LOTS};
 pub use kinds::{PropKindAsked, PropKinds};
 pub use plan::{Eyes, Sight};
-pub use props::{ShowsProp, compiled_looks, extent_of};
+pub use props::{ShowsProp, compiled_looks, extent_of, play_effects};
 
 use covers::Covers;
 use grass::Grass;
@@ -52,8 +51,8 @@ use similar::algorithms::{Capture, myers};
 
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
 use super::lighting::Grade;
-use super::prop::PropDef;
-use super::prop_material::PropMaterialId;
+use super::material::MaterialId;
+use super::prop::{PropDef, PropLight};
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::terrain::{PieceShape, TerrainId};
@@ -103,7 +102,7 @@ use crate::core::vfx::uniform::SiteUniform;
 use crate::core::work::{self, Work, WorkKind, WorkStep};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
-use crate::systems::build::building::IndoorsLight;
+use crate::systems::build::Indoors;
 use crate::systems::build::{Floor, WallRun};
 use crate::systems::liquid::LiquidId;
 use crate::systems::way::Way;
@@ -747,11 +746,11 @@ impl Sources {
         if let Some(snow) = &area.weather.snow {
             files.insert(snow.drawn_by.shader.path(content));
         }
-        let mut materials: Vec<PropMaterialId> = Vec::new();
+        let mut materials: Vec<MaterialId> = Vec::new();
         for prop in props {
             let def = prop.get(content);
             files.insert(prop.path(content));
-            files.insert(def.model.as_str());
+            files.extend(def.model_file());
             materials.extend(def.materials.values());
         }
         for source in area.prop_sources.iter() {
@@ -764,9 +763,10 @@ impl Sources {
         for material in materials {
             files.insert(material.path(content));
             let material = material.get(content);
-            files.extend(material.shader.map(|shader| shader.path(content)));
-            files.extend(material.color.as_ref().map(ImageRef::as_str));
-            files.extend(material.normal.as_ref().map(ImageRef::as_str));
+            let drawn_by = material.drawn_by.as_ref();
+            files.extend(drawn_by.map(|drawn_by| drawn_by.shader.path(content)));
+            files.extend(material.picture.as_ref().map(ImageRef::as_str));
+            files.extend(material.relief.as_ref().map(ImageRef::as_str));
             files.extend(
                 material
                     .wear
@@ -841,10 +841,10 @@ pub fn shaders_ready(world: &World, content: &Content, area: &Area) -> bool {
         && snow
         && area.prop_kinds.iter().all(|prop| {
             prop.get(content).materials.values().all(|material| {
-                material
-                    .get(content)
-                    .shader
-                    .is_none_or(|shader| vfx_render::compiled_shader(world, shader).is_some())
+                let drawn_by = material.get(content).drawn_by.as_ref();
+                drawn_by.is_none_or(|drawn_by| {
+                    vfx_render::compiled_shader(world, drawn_by.shader).is_some()
+                })
             })
         })
 }
@@ -2161,22 +2161,22 @@ pub fn tint(grade: Grade) -> AreaGrade {
 }
 
 /// The light inside the building a viewer stands in, as far as their view has taken it on: the
-/// ambient light and the finish its style names for its inside, `share` of the
+/// ambient light and the finish its kind names for its inside, `share` of the
 /// way from the area's own. The sun and the sky stay the area's, which the building's roof and
 /// walls keep out.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
 pub struct IndoorLight {
-    pub taken: Option<(Rgb, Grade)>,
+    pub taken: Option<Indoors>,
     pub share: f32,
 }
 
 impl IndoorLight {
     /// The view a step nearer the light `inside` a building, or the area's own with none,
     /// `step` of the way at the most.
-    pub fn nearer(self, inside: Option<IndoorsLight>, step: f32) -> IndoorLight {
+    pub fn nearer(self, inside: Option<Indoors>, step: f32) -> IndoorLight {
         match inside {
             Some(inside) => IndoorLight {
-                taken: Some((inside.ambient, inside.grade)),
+                taken: Some(inside),
                 share: (self.share + step).min(1.0),
             },
             None => {
@@ -2192,9 +2192,11 @@ impl IndoorLight {
     /// The ambient light and the finish a view of an area lit by `light` is drawn in.
     pub fn over(&self, light: &AreaLight) -> (Rgb, Grade) {
         match self.taken {
-            Some((ambient, grade)) => (
-                light.ambient.toward(ambient, self.share),
-                light.grade.toward(grade, self.share),
+            Some(Indoors { ambient, grade, .. }) => (
+                ambient.map_or(light.ambient, |inside| {
+                    light.ambient.toward(inside, self.share)
+                }),
+                grade.map_or(light.grade, |inside| light.grade.toward(inside, self.share)),
             ),
             None => (light.ambient, light.grade),
         }
@@ -2475,15 +2477,43 @@ fn spawn_light(
         Transform::from_translation(origin.world_point(light.at, ground + light.height)),
         ChildOf(root),
     ));
-    if let Some(when) = &light.when {
-        world
-            .entity_mut(lamp)
-            .insert((SkyLit(when.clone()), Opacity(0.0), Visibility::Hidden));
-    }
+    follow_sky(world, lamp, light.when.as_ref());
     if housed != Housed::NOWHERE {
         world.entity_mut(lamp).insert(housed);
     }
     lamp
+}
+
+/// Has `light` shine from the thing `carrier` shows, moving, turning and going with it.
+pub(super) fn light_on(world: &mut World, light: &PropLight, carrier: Entity) {
+    let phase = Rng::fork_of(world).rand_float() * std::f32::consts::TAU;
+    let lamp = Lamp {
+        color: light.color.color(),
+        intensity: light.brightness,
+        radius: light.radius,
+        flicker: light.flicker,
+        shadows_from: None,
+        aura: None,
+    }
+    .spawn(world, phase);
+    world.entity_mut(lamp).insert((
+        Transform::from_translation(model_point(light.at, light.height)),
+        ChildOf(carrier),
+    ));
+    follow_sky(world, lamp, light.when.as_ref());
+}
+
+/// The point `height` over `at` of a prop's ground, in the space of its model.
+fn model_point(at: Pos<Meters>, height: Meters) -> Vec3 {
+    Vec3::new(at.x as f32, height.0 as f32, at.y as f32)
+}
+
+fn follow_sky(world: &mut World, lamp: Entity, when: Option<&SkyCondition>) {
+    if let Some(when) = when {
+        world
+            .entity_mut(lamp)
+            .insert((SkyLit(when.clone()), Opacity(0.0), Visibility::Hidden));
+    }
 }
 
 /// A stood light that shines as much as its condition of the sky says.
@@ -2575,7 +2605,6 @@ impl PartialEq for SourceKey<'_> {
             (LaidModule::Strewn(a), LaidModule::Strewn(b)) => a == b,
             (LaidModule::Building(a), LaidModule::Building(b)) => a == b,
             (LaidModule::Floor(a), LaidModule::Floor(b)) => a == b,
-            (LaidModule::Roof(a), LaidModule::Roof(b)) => a == b,
             (LaidModule::Climb(a), LaidModule::Climb(b)) => a == b,
             (LaidModule::Wall(a), LaidModule::Wall(b)) => a == b,
             (LaidModule::Way(a), LaidModule::Way(b)) => a == b,
@@ -2600,7 +2629,6 @@ fn stretch_of(source: &LaidModule) -> Option<Rect<Meters>> {
         LaidModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
         LaidModule::Strewn(strewn) => Some(strewn.bounds()),
         LaidModule::Building(building) => Some(building.bounds()),
-        LaidModule::Roof(roof) => Some(roof.bounds()),
         LaidModule::Floor(Floor {
             outline: points, ..
         })

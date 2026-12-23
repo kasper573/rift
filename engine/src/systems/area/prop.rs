@@ -1,4 +1,3 @@
-use crate::core::content::SchemaMark;
 use std::collections::{BTreeMap, HashMap};
 
 use noise::{Fbm, MultiFractal, NoiseFn, Perlin};
@@ -8,25 +7,32 @@ use serde::{Deserialize, Serialize};
 use bevy::math::{DVec2, DVec3};
 
 use crate::core::carve::{self, CarveAxis};
-use crate::core::content::gltf::{self, GltfInfo, Triangle};
+use crate::core::content::gltf::{self, GltfInfo, MeshBounds, Triangle};
 use crate::core::content::media::GltfInfos;
-use crate::core::content::{AssetKind, AudioRef, FileSize, ModelRef};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading, PartSpec,
-    Parts, RowCheck, serial,
+    AssetKind, Bundle, Content, ContentFile, ContentId, ContentProblem, DATA_PART, ErrorPlace,
+    FileShape, FileSize, FileWriter, Loading, ModelRef, PartSpec, Parts, RowCheck, SchemaMark,
+    fields_file, serial, without_extension,
 };
 use crate::core::geometry::{Capsule, corners, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, Size, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
+use crate::core::script::{
+    Bind, OwnerRow, ScriptModule, ScriptSite, Vocabulary, listed_scripts, owner_label,
+};
 use crate::core::spatial::SpatialIndex;
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Degrees, Meters, Seconds};
 use crate::core::vfx::VfxPlay;
 use crate::systems::area::automatic::{SKIP_REACH, nearest_pieces};
 use crate::systems::area::lighting::{self, PointLightDef};
-use crate::systems::area::prop_material::PropMaterialId;
+use crate::systems::area::material::MaterialId;
+use crate::systems::area::script::OBJECT_RUNNER;
 use crate::systems::area::sky::{SkyCondition, SkyNow};
+use crate::systems::area::soundscape::SoundLoop;
+use crate::systems::interact::ThingUse;
 use crate::systems::liquid::ripples::RippleSource;
+use crate::systems::resource::{Harvest, RESOURCE_RUNNER};
 
 pub type PropId = ContentId<PropDef>;
 
@@ -55,76 +61,91 @@ pub const MAX_SCALE: f32 = 8.0;
 /// How far a prop's foot may stand from the ground under it, below it or above.
 pub const MAX_RISE: Meters = Meters(8.0);
 
+/// The model a prop is, the file its path names.
 pub const PROP_GLB: PartSpec = PartSpec::File {
-    name: "model",
+    name: "",
     exts: AssetKind::Model.extensions(),
 };
 
-/// The images the model draws with, each a PNG the model names by its path from the bundle.
-pub const PROP_TEXTURES: PartSpec = PartSpec::Keyed {
-    folder: "textures",
-    exts: AssetKind::Image.extensions(),
-};
-
-/// A thing standing in the world: a glTF model, the ground it takes up, how it is drawn when it
-/// comes between the camera and a player, and the game's own materials drawing those of its
-/// model's materials it names.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A thing that can stand in the world: a glTF model, the ground it takes up, the game's own
+/// materials drawing those of its model's materials it names, and what it does for those round it.
+/// One with no model of its own is seen as what it is based on, or is only a light or a sound.
+#[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PropDef {
     #[serde(skip)]
-    pub model: ModelRef,
-    /// The ground it takes up, where nobody walks.
+    pub model: Option<ModelRef>,
+    /// The game's material that draws each material of the model.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(transform = crate::core::content::laid_as_group)]
+    #[schemars(transform = SchemaMark::Blank.with("the model's own look"))]
+    pub materials: BTreeMap<String, MaterialId>,
+    /// The outlines on the ground nobody walks inside.
+    #[serde(default, skip_serializing_if = "Footprint::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("nobody is stopped"))]
     pub footprint: Footprint,
+    /// Whether it casts a shadow.
+    pub shadow: bool,
     /// Whether it turns see-through when it hides a player from the camera.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub fade: bool,
-    /// Whether it casts a shadow.
-    #[schemars(extend("default" = true))]
-    #[serde(default = "serial::yes", skip_serializing_if = "serial::is_true")]
-    pub shadow: bool,
     /// Whether it keeps the rain off the ground under it, as a roof or a dense canopy does.
     #[schemars(extend("default" = false))]
     #[serde(default, skip_serializing_if = "serial::is_false")]
     pub shelter: bool,
     /// What its foot rests on.
-    #[schemars(extend("default" = PropStance::default()))]
-    #[serde(default, skip_serializing_if = "PropStance::is_ground")]
     pub stands: PropStance,
-    /// Keyed by the name of a material of the model.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = crate::core::content::laid_as_group)]
-    pub materials: BTreeMap<String, PropMaterialId>,
-    /// The vfx it plays over and over wherever it is seen, standing in an area, lying on the
+    /// The light it shines wherever it is placed, a way lays it or a building sets it in a wall:
+    /// a lamp post's lantern, a window's glow. One scattered or grown shines none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub light: Option<PropLight>,
+    /// The effects it plays over and over wherever it is seen, standing in an area, lying on the
     /// ground or held in a hand: the flame of a lantern, the glow of a crystal.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub effects: Vec<PropEffect>,
-    /// How it breaks the liquid it stands in, as a shoal of fish or a spring does. Without it,
-    /// it leaves the liquid as it is.
+    /// What is heard round it wherever it stands: a forge, a mill wheel, an oven.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub sound: Option<SoundLoop>,
+    /// The rings it makes where it stands in liquid, as a shoal of fish or a spring does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("leaves water still"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub ripples: Option<RippleSource>,
-    /// Whether it is an opening, set into the walls it stands in as a mason sets a gate: each
-    /// wall that takes it is cut to its outline round it, seen along the axis one passes through
-    /// it by, and open where its outline is, so it stands in the wall with nothing open round it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub opening: Option<PropOpening>,
-    /// Whether an opening may be set into it, as into a wall.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub carvable: bool,
     /// How far its instances vary in colour from one to the next, so no two stand alike.
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("every one looks alike"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub varies: Option<ColorVariety>,
-    /// The light it shines wherever an area's scene places it, a way lays it or a building sets
-    /// it in a wall: a lamp post's lantern, a window's glow. One a patch strews or a terrain
-    /// grows shines none.
+    /// How it goes into a wall as a door, a window or a gate: each wall that takes it is cut to
+    /// its outline round it, so it stands in the wall with nothing open round it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub light: Option<PropLight>,
-    /// What is heard round it wherever it stands as one that shines would: a forge, a mill
-    /// wheel, an oven.
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub opening: Option<PropOpening>,
+    /// Whether an opening may be cut into it, as into a wall.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub carvable: bool,
+    /// How it is used: what is read over it and from how far.
+    #[serde(default, rename = "use", skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub used: Option<ThingUse>,
+    /// What it gives to whoever gathers from it. It is then laid as life, which brings it back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sound: Option<PropSound>,
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub harvest: Option<Harvest>,
+    /// How long one a script stands in the world stays there. One laid in an area stays for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("until a script removes it"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub lasts: Option<Seconds>,
+    /// The scripts that run on it wherever it stands as a thing of its own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scripts: Vec<ScriptModule>,
 }
 
 /// The light a prop carries: a point at `at` of its footprint, in its own metres about its
@@ -135,23 +156,28 @@ pub struct PropDef {
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct PropLight {
     /// The colour of the light.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub color: Rgb,
     /// How bright it shines.
-    #[schemars(transform = SchemaMark::Start.with(1.0))]
-    pub intensity: f32,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(PropLight::BRIGHT))]
+    pub brightness: f32,
     /// How far round it the light reaches.
-    #[schemars(transform = SchemaMark::Start.with(6.0))]
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(PropLight::REACHES))]
     pub radius: Meters,
     /// Where on the prop the light sits, seen from above.
-    #[schemars(with = "serial::PosRow")]
+    #[schemars(with = "serial::PosRow", extend("default" = serial::PosRow::ORIGIN))]
     #[serde(
         default,
         serialize_with = "serial::pos",
-        deserialize_with = "serial::pos_from"
+        deserialize_with = "serial::pos_from",
+        skip_serializing_if = "is_foot"
     )]
-    #[schemars(transform = SchemaMark::Blank.with("in the middle"))]
+    #[schemars(transform = SchemaMark::Blank.with("over its foot"))]
     pub at: Pos<Meters>,
     /// How high above the prop's foot the light sits.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub height: Meters,
     /// How far it wavers between full and dark, from 0 to 1.
     #[schemars(extend("default" = 0.0))]
@@ -164,6 +190,23 @@ pub struct PropLight {
 }
 
 impl PropLight {
+    /// How bright and how far a light shines while nobody has said.
+    const BRIGHT: f32 = 1.0;
+    const REACHES: f64 = 6.0;
+
+    /// A light of `color`, `height` above `at` of its prop, that nobody has said more of.
+    pub fn starting(color: Rgb, at: Pos<Meters>, height: Meters) -> PropLight {
+        PropLight {
+            color,
+            brightness: PropLight::BRIGHT,
+            radius: Meters(PropLight::REACHES),
+            at,
+            height,
+            flicker: 0.0,
+            when: None,
+        }
+    }
+
     /// The light as `placed` carries it in an area, its foot `over` the ground under it.
     pub fn carried(&self, placed: &PropPlacement, over: Meters) -> PointLightDef {
         let scale = f64::from(placed.scale);
@@ -171,7 +214,7 @@ impl PropLight {
         PointLightDef {
             at: placed.at + aside,
             color: self.color,
-            intensity: self.intensity,
+            intensity: self.brightness,
             radius: self.radius,
             height: Meters(over.0 + self.height.0 * scale),
             flicker: self.flicker,
@@ -180,35 +223,15 @@ impl PropLight {
     }
 }
 
-/// What is heard round a prop: `file` playing over and over, as loud as `volume` at the prop
-/// and fading out over `reach` from it.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
-pub struct PropSound {
-    /// The loop heard round the prop.
-    pub file: AudioRef,
-    /// How loud it is right at the prop.
-    #[schemars(extend("default" = serial::one_f32()))]
-    #[serde(
-        default = "serial::one_f32",
-        skip_serializing_if = "serial::is_one_f32"
-    )]
-    pub volume: f32,
-    /// How far from the prop it fades out.
-    pub reach: Meters,
-    /// How much of it is there under the sky; all of it without one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("always"))]
-    pub when: Option<SkyCondition>,
+fn is_foot(at: &Pos<Meters>) -> bool {
+    *at == Pos::origin()
 }
 
 /// What a prop's foot stands on.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PropStance {
     /// The ground under its middle.
-    #[default]
     Ground,
     /// What lies under it, as a rug, a doormat or the shine marking a warp does: lifted out of a
     /// floor placed where it stands onto the floor's top, let down onto the floor or ground under
@@ -225,68 +248,141 @@ impl PropStance {
     }
 }
 
-/// How a prop is set into a wall as a door or a window: the axis of its model one passes along
-/// to go through it, and what passes.
+/// How a prop is set into a wall as a door or a window: what passes through it, which way, and
+/// the part of it that swings.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct PropOpening {
-    pub through: CarveAxis,
-    /// What passes through it, wherever what sets it in a wall says nothing else.
-    #[schemars(extend("default" = OpeningPasses::default()))]
+    /// What it lets through, wherever the building that sets it in a wall says nothing else.
+    #[schemars(extend("default" = LetsThrough::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
-    pub passes: OpeningPasses,
-    /// The node of its model that is the door's leaf, with the nodes under it: what turns out of
-    /// the way of bodies going through, while the rest of the model, a frame round it, a sill
-    /// under it, stands as it stood. The whole model is the leaf when it names none.
+    pub passes: LetsThrough,
+    /// The sky it stands open under. It is shut while more than half of it doesn't hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("always"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub when: Option<SkyCondition>,
+    /// The axis of its model one passes along to go through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the way it is thinnest"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub through: Option<CarveAxis>,
+    /// The node of its model that swings out of the way of bodies going through, while the rest of
+    /// the model stands as it stood.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("whole model"))]
     pub leaf: Option<String>,
-    /// Its model's outline seen along `through`, across and up the model, how far its model
-    /// runs along `through` either way, and the line its leaf turns about, upright through this
-    /// point: the leaf's edge on its low side across, halfway through its depth. Read from the
-    /// model as the prop loads.
+    /// The shape its model cuts, read from the model as the prop loads.
     #[serde(skip)]
+    pub cut: OpeningCut,
+}
+
+/// The shape a prop set in a wall cuts through it, as its model gives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OpeningCut {
+    /// The axis of the model one passes along to go through it.
+    pub through: CarveAxis,
+    /// Its model's outline seen along that axis, across and up the model.
     pub outline: Vec<DVec2>,
-    #[serde(skip)]
+    /// How far its model runs along that axis, either way.
     pub deep: f64,
-    #[serde(skip)]
+    /// A point of the upright line its leaf turns about: the leaf's edge on its low side across,
+    /// halfway through its depth.
     pub hinge: DVec3,
 }
 
-/// What passes through an opening set in a wall.
-#[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+impl Default for OpeningCut {
+    fn default() -> OpeningCut {
+        OpeningCut {
+            through: CarveAxis::Z,
+            outline: Vec::new(),
+            deep: 0.0,
+            hinge: DVec3::ZERO,
+        }
+    }
+}
+
+impl PropOpening {
+    /// What passes through it, and when.
+    pub fn passes(&self) -> OpeningPasses {
+        OpeningPasses {
+            lets: self.passes,
+            when: self.when.clone(),
+        }
+    }
+
+    /// The shape a model of `triangles` within `bounds` cuts, its leaf made of `leaf`.
+    fn cut_by(&self, bounds: MeshBounds, triangles: &[Triangle], leaf: &[Triangle]) -> OpeningCut {
+        let axis = self.through.unwrap_or_else(|| thinnest(bounds));
+        let way = axis.way();
+        OpeningCut {
+            through: axis,
+            outline: carve::outline_of(triangles, axis).unwrap_or_default(),
+            deep: triangles
+                .iter()
+                .flat_map(|triangle| triangle.corners)
+                .map(|corner| corner.as_dvec3().dot(way).abs())
+                .fold(0.0, f64::max),
+            hinge: hinge_of(leaf, axis),
+        }
+    }
+}
+
+/// The level axis a model within `bounds` is thinnest along.
+pub fn thinnest(bounds: MeshBounds) -> CarveAxis {
+    let size = bounds.max - bounds.min;
+    if size.x < size.z {
+        CarveAxis::X
+    } else {
+        CarveAxis::Z
+    }
+}
+
+/// What an opening set in a wall lets through.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum OpeningPasses {
-    /// Nothing: it looks like a door and is a wall.
+pub enum LetsThrough {
+    /// Everyone: a gap anyone walks through.
     #[default]
-    Shut,
-    /// Everything: a gap anyone walks through.
     Open,
-    /// A line of reach and no body: a window.
+    /// Only sight, and nobody: a window.
     Sight,
-    /// Everything while the sky holds more than half of the condition, and nothing while it
-    /// doesn't: a shop that keeps its hours.
-    When(SkyCondition),
+    /// Nobody and nothing: it looks like a door and is a wall.
+    Shut,
+}
+
+/// What passes through an opening set in a wall, and the sky it passes under, for one that is
+/// shut without it: a shop that keeps its hours.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct OpeningPasses {
+    pub lets: LetsThrough,
+    pub when: Option<SkyCondition>,
 }
 
 impl OpeningPasses {
     /// Whether a body goes through it under any sky.
     pub fn bodies(&self) -> bool {
-        *self == OpeningPasses::Open
+        self.lets == LetsThrough::Open && self.when.is_none()
     }
 
     /// Whether a line of reach goes through it under any sky.
     pub fn lines(&self) -> bool {
-        matches!(self, OpeningPasses::Open | OpeningPasses::Sight)
+        self.lets != LetsThrough::Shut && self.when.is_none()
     }
 
-    /// The condition of the sky it stands open under, for one that is shut without it.
-    pub fn when(&self) -> Option<&SkyCondition> {
-        match self {
-            OpeningPasses::When(when) => Some(when),
-            _ => None,
-        }
+    /// The sky a body goes through it under, for one that is shut to bodies without it.
+    pub fn bodies_when(&self) -> Option<&SkyCondition> {
+        self.when
+            .as_ref()
+            .filter(|_| self.lets == LetsThrough::Open)
+    }
+
+    /// The sky a line of reach goes through it under, for one that is shut to it without.
+    pub fn lines_when(&self) -> Option<&SkyCondition> {
+        self.when
+            .as_ref()
+            .filter(|_| self.lets != LetsThrough::Shut)
     }
 }
 
@@ -294,8 +390,14 @@ impl OpeningPasses {
 /// flames by night, butterflies over a bush by day.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct PropEffect {
+    /// The effect that plays, on what part of it, and the effect's own values.
     pub play: VfxPlay,
+    /// The point of the model it plays at.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("at the effect's own point of the model, else its foot"))]
+    pub at: Option<EffectPoint>,
     /// Played while the sky holds more than half of it, so one following the night and one
     /// following the day take turns at the middle of the dusk and the dawn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -314,56 +416,38 @@ impl PropEffect {
     }
 }
 
-/// The ground a prop takes up, in its own metres around its origin; nobody walks there.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Footprint {
-    /// Takes up no ground: it can be walked through.
-    None,
-    /// A round patch of ground.
-    Circle {
-        /// How far out from its middle the circle reaches.
-        radius: Meters,
-    },
-    /// A rectangle of ground.
-    Box {
-        /// How wide the rectangle is.
-        width: Meters,
-        /// How deep the rectangle is.
-        depth: Meters,
-    },
-    /// One or more outlines drawn corner by corner.
-    Polygon {
-        /// The simple polygons that together are the footprint, each going round its corners:
-        /// an arch takes the ground under each leg and not between them.
-        #[schemars(with = "Vec<Vec<serial::PosRow>>")]
-        #[serde(
-            serialize_with = "serial::parts",
-            deserialize_with = "serial::parts_from"
-        )]
-        parts: Vec<Vec<Pos<Meters>>>,
-        /// The hash of the model the parts were fitted to, when the editor fitted them: a model
-        /// changed since is reported, so a footprint never silently stops matching its mesh.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = SchemaMark::Blank.with("drawn by hand"))]
-        fitted_to: Option<ModelHash>,
-    },
+/// A point of a prop's model, in its own metres about its foot.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
+pub struct EffectPoint {
+    /// How far east of its foot.
+    pub x: Meters,
+    /// How far south of its foot.
+    pub y: Meters,
+    /// How high over its foot.
+    pub height: Meters,
 }
 
-/// A model file's hash as the loader hashes every file.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// The ground a prop takes up, in its own metres around its origin; nobody walks there. Its simple
+/// polygons together are the footprint, each going round its corners: an arch takes the ground
+/// under each leg and not between them.
+#[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]
-pub struct ModelHash(pub String);
+pub struct Footprint(
+    #[schemars(with = "Vec<Vec<serial::PosRow>>")]
+    #[serde(
+        serialize_with = "serial::parts",
+        deserialize_with = "serial::parts_from"
+    )]
+    pub Vec<Vec<Pos<Meters>>>,
+);
 
 impl PropDef {
     /// The room it takes standing: as tall as its model, and as wide as the ground it takes up,
     /// so a tree is its trunk rather than its crown. One taking no ground is as wide as its model.
     pub fn body(&self, content: &Content) -> Capsule {
-        let bounds = content
-            .built::<GltfInfos>()
-            .0
-            .get(&self.model.path())
-            .map(|model| model.bounds);
+        let bounds = self.info(content).map(|model| model.bounds);
         let model_width = bounds.map_or(0.0, |bounds| {
             [bounds.min.x, bounds.max.x, bounds.min.z, bounds.max.z]
                 .into_iter()
@@ -375,65 +459,95 @@ impl PropDef {
             height: Meters(bounds.map_or(0.0, |bounds| f64::from(bounds.max.y))),
         }
     }
+
+    /// Whether nothing of it is seen or heard but the light it shines.
+    pub fn is_only_light(&self) -> bool {
+        self.model.is_none()
+            && self.light.is_some()
+            && self.sound.is_none()
+            && self.effects.is_empty()
+            && self.ripples.is_none()
+    }
+
+    /// What its model holds: none for one that is only a light or a sound.
+    pub fn info<'c>(&self, content: &'c Content) -> Option<&'c GltfInfo> {
+        let model = self.model.as_ref()?;
+        content.built::<GltfInfos>().0.get(model.as_str())
+    }
 }
 
 impl Bundle for PropDef {
-    const PARTS: &'static [PartSpec] = &[PROP_GLB, PROP_TEXTURES];
+    const PARTS: &'static [PartSpec] = &[PROP_GLB];
 
     fn read_parts(&mut self, parts: &mut Parts) {
-        if let Some(glb) = parts.required(PROP_GLB) {
-            self.model = ModelRef::new(parts.path(glb));
-            if let Some(carving) = &mut self.opening
-                && let Some(triangles) = parts
-                    .bytes(glb)
-                    .and_then(|bytes| gltf::triangles(&bytes).ok())
-            {
-                carving.outline =
-                    carve::outline_of(&triangles, carving.through).unwrap_or_default();
-                let through = carving.through.way();
-                carving.deep = triangles
-                    .iter()
-                    .flat_map(|triangle| triangle.corners)
-                    .map(|corner| corner.as_dvec3().dot(through).abs())
-                    .fold(0.0, f64::max);
-                let leaf = match &carving.leaf {
-                    Some(node) => parts
-                        .bytes(glb)
-                        .and_then(|bytes| gltf::triangles_under(&bytes, node).ok())
-                        .unwrap_or_default(),
-                    None => triangles,
-                };
-                carving.hinge = hinge_of(&leaf, carving.through);
+        let mut base = parts.of_base();
+        let own = parts.file(PROP_GLB).is_some();
+        let kept = match &mut base {
+            Some(base) if !own => base,
+            _ => &mut *parts,
+        };
+        let Some(glb) = kept.file(PROP_GLB) else {
+            if self.light.is_none() && self.sound.is_none() {
+                let last = |path: &str| path.rsplit('/').next().unwrap_or(path).to_owned();
+                let (data, bundle) = (last(&parts.path(DATA_PART)), last(parts.bundle()));
+                parts.error(
+                    DATA_PART,
+                    ErrorPlace::WholeFile,
+                    ContentProblem::new(
+                        "missing file",
+                        format!("{data} has no {bundle}.glb beside it"),
+                        "a model, a prop to be based on, a light or a sound",
+                    )
+                    .gap(),
+                );
             }
-            if let Some(info) = parts.gltf_info(glb) {
-                let mut cx = RowCheck::default();
-                check_mesh(&info, parts.weight(glb), &mut cx);
-                if let Some(leaf) = self
-                    .opening
-                    .as_ref()
-                    .and_then(|opening| opening.leaf.as_ref())
-                    && info.tree.named(leaf).is_none()
-                {
-                    cx.error(
-                        "/opening/leaf",
-                        "no such node",
-                        leaf,
-                        "the name of a node of the model",
-                    );
-                }
-                for name in self.materials.keys() {
-                    if !info.materials.contains(name) {
-                        cx.error(
-                            format!("/materials/{name}"),
-                            "no such material",
-                            name,
-                            format!("one of the model's: {}", info.materials.join(", ")),
-                        );
-                    }
-                }
-                parts.config_errors(cx);
+            return;
+        };
+        self.model = Some(ModelRef::new(kept.path(glb)));
+        let info = kept.gltf_info(glb);
+        let weight = kept.weight(glb);
+        if let Some(opening) = &mut self.opening
+            && let Some(info) = &info
+            && let Some(bytes) = kept.bytes(glb)
+            && let Ok(triangles) = gltf::triangles(&bytes)
+        {
+            let leaf = match &opening.leaf {
+                Some(node) => gltf::triangles_under(&bytes, node).unwrap_or_default(),
+                None => triangles.clone(),
+            };
+            opening.cut = opening.cut_by(info.bounds, &triangles, &leaf);
+        }
+        let Some(info) = info else {
+            return;
+        };
+        let mut cx = RowCheck::default();
+        if own {
+            check_mesh(&info, weight, &mut cx);
+        }
+        if let Some(leaf) = self
+            .opening
+            .as_ref()
+            .and_then(|opening| opening.leaf.as_ref())
+            && info.tree.named(leaf).is_none()
+        {
+            cx.error(
+                "/opening/leaf",
+                "no such node",
+                leaf,
+                "the name of a node of the model",
+            );
+        }
+        for name in self.materials.keys() {
+            if !info.materials.contains(name) {
+                cx.error(
+                    format!("/materials/{name}"),
+                    "no such material",
+                    name,
+                    format!("one of the model's: {}", info.materials.join(", ")),
+                );
             }
         }
+        parts.config_errors(cx);
     }
 
     fn write_parts(&self, _: &str, _: &mut FileWriter) -> std::io::Result<()> {
@@ -443,7 +557,7 @@ impl Bundle for PropDef {
 
 impl ContentFile for PropDef {
     const TABLE: &'static str = "prop";
-    const SHAPE: FileShape = FileShape::Bundle;
+    const SHAPE: FileShape = FileShape::Media(AssetKind::Model);
     const BASED: bool = true;
     const DEFAULTED: bool = true;
 
@@ -453,17 +567,14 @@ impl ContentFile for PropDef {
             lighting::check_point(
                 "/light",
                 cx,
-                (light.intensity, light.radius, light.height, light.flicker),
+                (light.brightness, light.radius, light.height, light.flicker),
             );
         }
         if let Some(sound) = &self.sound {
-            cx.range("/sound/volume", sound.volume, 0.0, 4.0, "volume");
-            cx.range(
-                "/sound/reach",
-                sound.reach.0,
-                super::place::NEAREST_HEARD.0,
-                super::place::FARTHEST_HEARD.0,
-                "m",
+            sound.check(
+                "/sound",
+                (super::place::NEAREST_HEARD, super::place::FARTHEST_HEARD),
+                cx,
             );
         }
         if let Some(ripples) = &self.ripples {
@@ -479,41 +590,39 @@ impl ContentFile for PropDef {
             );
             cx.range("/varies/hue", varies.hue.0, 0.0, 180.0, "°");
         }
-        match &self.footprint {
-            Footprint::None => {}
-            Footprint::Circle { radius } => {
-                cx.range("/footprint/radius", radius.0, 0.05, 32.0, "m");
-            }
-            Footprint::Box { width, depth } => {
-                cx.range("/footprint/width", width.0, 0.05, 64.0, "m");
-                cx.range("/footprint/depth", depth.0, 0.05, 64.0, "m");
-            }
-            Footprint::Polygon { parts, .. } => {
-                cx.count(
-                    "/footprint/parts",
-                    parts.len(),
-                    1,
-                    MAX_POLYGON_PARTS,
-                    "parts",
+        if let Some(used) = &self.used {
+            used.check("/use", cx);
+        }
+        if let Some(harvest) = &self.harvest {
+            harvest.check("/harvest", cx);
+        }
+        if let Some(lasts) = self.lasts {
+            cx.at_least("/lasts", lasts.0, 1.0, "seconds");
+        }
+        let Footprint(outlines) = &self.footprint;
+        cx.count(
+            "/footprint",
+            outlines.len(),
+            0,
+            MAX_POLYGON_PARTS,
+            "outlines",
+        );
+        for (index, points) in outlines.iter().enumerate() {
+            let pointer = format!("/footprint/{index}");
+            cx.count(
+                &pointer,
+                points.len(),
+                MIN_POLYGON_POINTS,
+                MAX_POLYGON_POINTS,
+                "points",
+            );
+            if points.len() >= MIN_POLYGON_POINTS && !is_simple(points) {
+                cx.error(
+                    pointer,
+                    "polygon crosses itself",
+                    "edges that cross",
+                    "a simple polygon, its edges meeting only at their ends",
                 );
-                for (index, points) in parts.iter().enumerate() {
-                    let pointer = format!("/footprint/parts/{index}");
-                    cx.count(
-                        &pointer,
-                        points.len(),
-                        MIN_POLYGON_POINTS,
-                        MAX_POLYGON_POINTS,
-                        "points",
-                    );
-                    if points.len() >= MIN_POLYGON_POINTS && !is_simple(points) {
-                        cx.error(
-                            pointer,
-                            "polygon crosses itself",
-                            "edges that cross",
-                            "a simple polygon, its edges meeting only at their ends",
-                        );
-                    }
-                }
             }
         }
     }
@@ -521,14 +630,14 @@ impl ContentFile for PropDef {
 
 impl Footprint {
     pub fn is_none(&self) -> bool {
-        matches!(self, Footprint::None)
+        self.0.is_empty()
     }
 
     /// The ground a model of `triangles` takes from a walker who stands `tall`: a polygon round
-    /// every connected piece of it the walker would meet, however little of it touches the ground,
-    /// that remembers the model it was `fitted_to`. A model of more pieces than a footprint holds
-    /// keeps the widest. None for a model with no ground to stand on.
-    pub fn fitted(triangles: &[Triangle], tall: Meters, fitted_to: ModelHash) -> Option<Footprint> {
+    /// every connected piece of it the walker would meet, however little of it touches the ground.
+    /// A model of more pieces than a footprint holds keeps the widest. None for a model with no
+    /// ground to stand on.
+    pub fn fitted(triangles: &[Triangle], tall: Meters) -> Option<Footprint> {
         let mut parts: Vec<Vec<Pos<Meters>>> = gltf::footing(triangles, tall)
             .into_iter()
             .map(|points| {
@@ -538,56 +647,26 @@ impl Footprint {
             .collect();
         parts.sort_by(|a, b| area_of(b).total_cmp(&area_of(a)));
         parts.truncate(MAX_POLYGON_PARTS);
-        (!parts.is_empty()).then_some(Footprint::Polygon {
-            parts,
-            fitted_to: Some(fitted_to),
-        })
+        (!parts.is_empty()).then_some(Footprint(parts))
     }
 
     /// Whether `point` lies on the footprint of a prop standing at `at`, turned by `yaw` and
     /// `scale` times its size.
     pub fn covers(&self, at: Pos<Meters>, yaw: Degrees, scale: f32, point: Pos<Meters>) -> bool {
         let local = Degrees(-yaw.0).rotate(point - at) / f64::from(scale).max(f64::EPSILON);
-        match self {
-            Footprint::None => false,
-            Footprint::Circle { radius } => local.length() <= radius.0,
-            Footprint::Box { width, depth } => {
-                local.x.abs() <= width.0 / 2.0 && local.y.abs() <= depth.0 / 2.0
-            }
-            Footprint::Polygon { parts, .. } => parts
-                .iter()
-                .any(|points| inside_outline(points, Pos::origin() + local)),
-        }
+        self.0
+            .iter()
+            .any(|points| inside_outline(points, Pos::origin() + local))
     }
 
     /// The corners of each part of the footprint as placed, going round it; none for a prop taking
     /// no ground.
     pub fn outlines(&self, at: Pos<Meters>, yaw: Degrees, scale: f32) -> Vec<Vec<Pos<Meters>>> {
         let place = |local: Pos<Meters>| at + yaw.rotate(local.to_vector() * f64::from(scale));
-        match self {
-            Footprint::None => Vec::new(),
-            Footprint::Circle { radius } => vec![
-                (0..24)
-                    .map(|step| {
-                        let angle = std::f64::consts::TAU * f64::from(step) / 24.0;
-                        place(Pos::new(angle.cos() * radius.0, angle.sin() * radius.0))
-                    })
-                    .collect(),
-            ],
-            Footprint::Box { width, depth } => {
-                let (w, d) = (width.0 / 2.0, depth.0 / 2.0);
-                vec![
-                    [(-w, -d), (w, -d), (w, d), (-w, d)]
-                        .into_iter()
-                        .map(|(x, y)| place(Pos::new(x, y)))
-                        .collect(),
-                ]
-            }
-            Footprint::Polygon { parts, .. } => parts
-                .iter()
-                .map(|points| points.iter().map(|point| place(*point)).collect())
-                .collect(),
-        }
+        self.0
+            .iter()
+            .map(|points| points.iter().map(|point| place(*point)).collect())
+            .collect()
     }
 
     /// How far the footprint reaches from the prop's origin; none for a prop taking no ground.
@@ -624,44 +703,17 @@ impl Footprint {
 /// that is less than nothing, as a boulder bedded in a hillside is, or a wall built level along a
 /// rising slope; above it, as the coping of a retaining wall stands level with the terrace it
 /// holds.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct PropPlacement {
     pub prop: PropId,
-    #[schemars(with = "serial::PosRow")]
-    #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
+    #[serde(serialize_with = "serial::pos")]
     pub at: Pos<Meters>,
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "Degrees::is_zero")]
+    #[serde(skip_serializing_if = "Degrees::is_zero")]
     pub yaw: Degrees,
-    #[schemars(extend("default" = serial::one_f32()))]
-    #[serde(
-        default = "serial::one_f32",
-        skip_serializing_if = "serial::is_one_f32"
-    )]
+    #[serde(skip_serializing_if = "serial::is_one_f32")]
     pub scale: f32,
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "Meters::is_zero")]
+    #[serde(skip_serializing_if = "Meters::is_zero")]
     pub rise: Meters,
-}
-
-impl PropPlacement {
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.range(
-            format!("{pointer}/scale"),
-            self.scale,
-            MIN_SCALE,
-            MAX_SCALE,
-            "times the model's size,",
-        );
-        cx.range(
-            format!("{pointer}/rise"),
-            self.rise.0,
-            -MAX_RISE.0,
-            MAX_RISE.0,
-            "m from the ground",
-        );
-    }
 }
 
 /// Props strewn over ground, and how thickly: `per_square_meter` of them, each one of `props`,
@@ -1156,33 +1208,32 @@ impl StrewClearing {
     }
 }
 
-/// A polygon fitted to a model that has changed since is reported at the prop: its parts no longer
-/// follow the mesh.
-pub fn check_fitted(loading: &mut Loading) {
+/// A model saved by another program since it was last taken in is told of: its glow, its lift and
+/// its outline may no longer be what they were.
+pub fn check_taken_in(loading: &mut Loading) {
     let content = loading.content();
-    let hashes = content.built::<FileHashes>();
     for (id, def) in loading.rows::<PropDef>(&content) {
-        let Footprint::Polygon {
-            fitted_to: Some(fitted),
-            ..
-        } = &def.footprint
-        else {
+        let own = |model: &&ModelRef| without_extension(model.as_str()) == Some(id.path(&content));
+        let Some(info) = (def.model.as_ref().filter(own)).and(def.info(&content)) else {
             continue;
         };
-        let current = hashes
-            .0
-            .get(def.model.as_str())
-            .map(|hash| hash.hash.as_str());
-        if current != Some(fitted.0.as_str()) {
-            let mut check = RowCheck::default();
-            check.error(
-                "/footprint/fitted_to",
-                "stale footprint",
-                "a footprint fitted to an older model",
-                "a footprint fitted to the model as it is now: refit it in the editor",
-            );
-            loading.row_errors(id, check);
+        if info.signed {
+            continue;
         }
+        let expected = if def.footprint.is_none() {
+            "Open it in the editor."
+        } else {
+            "Open it in the editor. Its outline may not fit the model."
+        };
+        loading.row_warning(
+            id,
+            "",
+            ContentProblem::new(
+                "not taken in",
+                "saved by another program and not taken in yet",
+                expected,
+            ),
+        );
     }
 }
 
@@ -1191,15 +1242,14 @@ pub fn check_fitted(loading: &mut Loading) {
 /// without them is reported at the prop.
 pub fn check_pictured(loading: &mut Loading) {
     let content = loading.content();
-    let infos = content.built::<GltfInfos>();
     for (id, def) in loading.rows::<PropDef>(&content) {
-        let Some(info) = infos.0.get(def.model.as_str()) else {
+        let Some(info) = def.info(&content) else {
             continue;
         };
         let mut check = RowCheck::default();
         for (name, material) in &def.materials {
             let material = material.get(&content);
-            let pictured = material.color.is_some() || material.normal.is_some();
+            let pictured = material.picture.is_some() || material.relief.is_some();
             if pictured && info.unmapped.contains(name) {
                 check.error(
                     format!("/materials/{name}"),
@@ -1216,7 +1266,7 @@ pub fn check_pictured(loading: &mut Loading) {
                     "a model whose meshes of the material all carry a second set",
                 );
             }
-            if material.normal.is_some() && info.untangented.contains(name) {
+            if material.relief.is_some() && info.untangented.contains(name) {
                 check.error(
                     format!("/materials/{name}"),
                     "nothing to turn a relief by",
@@ -1337,4 +1387,57 @@ fn hinge_of(triangles: &[Triangle], through: CarveAxis) -> DVec3 {
         return DVec3::ZERO;
     }
     across * low + way * ((near + far) / 2.0)
+}
+
+impl PropDef {
+    /// The file of its model, where it has one.
+    pub fn model_file(&self) -> Option<&str> {
+        self.model.as_ref().map(ModelRef::as_str)
+    }
+
+    /// What players read over it.
+    pub fn title(&self) -> Option<&str> {
+        self.used.as_ref()?.title.as_deref()
+    }
+
+    /// What owns the scripts of `prop`, this prop, where one stands that an area doesn't place: a
+    /// resource, where it is gathered from.
+    pub fn owner_row(&self, prop: PropId) -> OwnerRow {
+        OwnerRow {
+            kind: match self.harvest {
+                Some(_) => RESOURCE_RUNNER,
+                None => OBJECT_RUNNER,
+            },
+            row: prop.raw(),
+            object: None,
+        }
+    }
+}
+
+/// Where the scripts of a prop are written.
+pub fn scripts_site(content: &Content, row: OwnerRow) -> ScriptSite {
+    ScriptSite {
+        file: fields_file(row.id::<PropDef>().path(content)),
+        pointer: "/scripts".to_owned(),
+    }
+}
+
+pub(super) fn scripting(vocabulary: &mut Vocabulary) {
+    vocabulary.binder(bind);
+}
+
+fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
+    for (id, def) in loading.rows::<PropDef>(content) {
+        let path = id.path(content);
+        let scripts = listed_scripts(&def.scripts)
+            .into_iter()
+            .map(|(pointer, script)| {
+                let file = fields_file(path);
+                (ScriptSite { file, pointer }, script)
+            });
+        let modules = scripts.collect();
+        if !bind.bind(content, def.owner_row(id), owner_label(path, None), modules) {
+            loading.fail(id);
+        }
+    }
 }

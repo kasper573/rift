@@ -83,8 +83,8 @@ enum Command {
         #[arg(long, requires = "compare")]
         allowed: Option<PathBuf>,
     },
-    /// Shapes the footprint of each PROP of GAME, named by its path in the game folder, round all
-    /// of its model a walker would meet, as the editor fits it.
+    /// Shapes the outline of each PROP of GAME, named by its path in the game folder, round all of
+    /// its model a walker would meet, as the editor fits it, and signs its model as taken in.
     Fit {
         game: PathBuf,
         #[arg(required = true)]
@@ -93,6 +93,9 @@ enum Command {
         /// a tree's crown fits its trunk alone.
         #[arg(long)]
         tall: Option<f64>,
+        /// Signs the models as they are and leaves the outlines alone.
+        #[arg(long, conflicts_with = "tall")]
+        as_is: bool,
     },
     /// Answers the probe's questions about GAME itself, one JSON line each from stdin to stdout, as
     /// a game client playing it would; a snapshot only a client answers.
@@ -296,7 +299,15 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        Command::Fit { game, props, tall } => fit::run(&game, tall.map(Meters), &props),
+        Command::Fit {
+            game,
+            props,
+            as_is: true,
+            ..
+        } => fit::sign(&game, &props),
+        Command::Fit {
+            game, props, tall, ..
+        } => fit::run(&game, tall.map(Meters), &props),
         Command::Ask { game } => ask::run(&game),
         Command::Render(Render::Area {
             game,

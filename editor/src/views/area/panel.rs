@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use ui::chip;
 use ui::egui;
@@ -9,10 +9,8 @@ use ui::words;
 
 use crate::widgets::Badge;
 use engine::core::content::{ContentFile, name_of};
-use engine::core::script::Variable;
-use engine::field;
-use engine::systems::area::blueprint::{BlueprintDef, Placement};
-use engine::systems::area::{AreaModule, AreaModuleKind, Pictured};
+use engine::systems::area::group::GroupDef;
+use engine::systems::area::{AreaModuleKind, Pictured};
 use strum::VariantArray;
 use ui::controls;
 use ui::egui::{Align, Layout, Ui};
@@ -22,11 +20,8 @@ use super::nodes::SceneBundle;
 use super::scene_tree::{self, RowToggle, SceneAction, SceneNarrowing, SceneSource};
 use super::{AreaSnapshot, nodes, placement, resize, shapes};
 use crate::app::Editor;
-use crate::forms::{self, FormCx};
 use crate::keymap::EditorKey;
 use crate::modal::{ModalDialog, PickRowDialog, PickRowThen};
-use crate::project::files::content_of;
-use crate::row_form;
 use crate::tabs::file_title;
 use crate::tree::{self, DropAt, TreeState};
 use crate::views;
@@ -42,7 +37,7 @@ pub struct ScenePanel {
     pub tree: TreeState,
     pub filter: String,
     pub focus_filter: bool,
-    /// Rows cut with Ctrl X, moved into the selected folder by the next paste.
+    /// Rows cut with Ctrl X, moved into the selected group by the next paste.
     pub cut: Vec<String>,
     /// The rows the tree last showed selected, to tell a pick on the map from one in the tree.
     shown: Vec<String>,
@@ -96,17 +91,19 @@ fn boxes(editor: &mut Editor, ui: &mut Ui, snapshot: &AreaSnapshot) {
     let def = snapshot.doc.bundle().clone();
     let folded = editor.remembered().is_some_and(|game| game.boxes_folded);
     let size = snapshot.size();
-    let facts = format!("{} × {} m", size.width, size.height);
     let area = matches!(snapshot.pictured, Pictured::Area(_));
+    let facts = if area {
+        format!("{} × {} m", size.width, size.height)
+    } else {
+        placement::copy_count(&snapshot.content, &bundle)
+    };
     let title = match &def {
         SceneBundle::Area(area) => area.name.clone(),
-        SceneBundle::Blueprint(_) => name_of(&bundle).to_owned(),
+        SceneBundle::Group(_) => name_of(&bundle).to_owned(),
     };
     let mut fold = false;
     let mut menu = None;
     let mut renamed = None;
-    let mut variables_changed = None;
-    let mut actions = Vec::new();
     panel::tile_across(ui, false, |ui| {
         ui.horizontal(|ui| {
             let mark = if folded {
@@ -118,12 +115,12 @@ fn boxes(editor: &mut Editor, ui: &mut Ui, snapshot: &AreaSnapshot) {
                 fold = true;
             }
             ui.label(theme::strong(&title));
-            if folded {
+            if folded || !area {
                 ui.label(theme::muted(&facts).size(12.5));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.menu_button(Mark::More.text(16.0).color(theme::FAINT), |ui| {
-                    if menu::entry(ui, "Resize…").clicked() {
+                    if area && menu::entry(ui, "Resize…").clicked() {
                         menu = Some(BoxMenu::Resize);
                         ui.close();
                     }
@@ -150,40 +147,22 @@ fn boxes(editor: &mut Editor, ui: &mut Ui, snapshot: &AreaSnapshot) {
                 });
             });
         }
-        form::kv(ui, "size", |ui| {
-            input::boxed(ui, Some("m"), |ui| {
-                ui.label(format!("{} × {}", size.width, size.height))
+        if area {
+            form::kv(ui, "size", |ui| {
+                input::boxed(ui, Some("m"), |ui| {
+                    ui.label(format!("{} × {}", size.width, size.height))
+                });
             });
-        });
-        if let SceneBundle::Blueprint(blueprint) = &def {
-            variables_changed = variables(editor, ui, &bundle, blueprint, &mut actions);
         }
     });
     if fold {
         editor.remember(|game| game.boxes_folded = !folded);
     }
-    match (&def, renamed) {
-        (SceneBundle::Area(area), Some(name)) => {
-            let mut area = (**area).clone();
-            area.name = name;
-            let label = format!("Rename area {}", file_title(&bundle));
-            editor.write_fields(&label, &bundle, SceneBundle::Area(Arc::new(area)));
-        }
-        (SceneBundle::Blueprint(blueprint), _) if let Some(variables) = variables_changed => {
-            let mut blueprint = (**blueprint).clone();
-            blueprint.variables = variables;
-            let label = format!("Edit the variables of {}", file_title(&bundle));
-            editor.write_fields(&label, &bundle, SceneBundle::Blueprint(Arc::new(blueprint)));
-        }
-        _ => {}
-    }
-    for action in actions {
-        row_form::act(
-            editor,
-            action,
-            engine::systems::area::blueprint::BlueprintDef::TABLE,
-            &bundle,
-        );
+    if let (SceneBundle::Area(area), Some(name)) = (&def, renamed) {
+        let mut area = (**area).clone();
+        area.name = name;
+        let label = format!("Rename area {}", file_title(&bundle));
+        editor.write_area_fields(&label, &bundle, Arc::new(area));
     }
     match menu {
         Some(BoxMenu::Resize) => {
@@ -202,82 +181,6 @@ fn boxes(editor: &mut Editor, ui: &mut Ui, snapshot: &AreaSnapshot) {
 enum BoxMenu {
     Resize,
     Play,
-}
-
-/// A blueprint's variables, edited in its box, each with how many placements set it; the
-/// variables as edited, when they changed.
-fn variables(
-    editor: &mut Editor,
-    ui: &mut Ui,
-    bundle: &str,
-    blueprint: &BlueprintDef,
-    actions: &mut Vec<crate::forms::FormAction>,
-) -> Option<BTreeMap<String, Variable>> {
-    let placements = set_by(editor, bundle);
-    let shapes = editor.shapes;
-    let root = shapes.shape_of(BlueprintDef::TABLE);
-    let Editor {
-        project,
-        form,
-        shapes,
-        ..
-    } = editor;
-    let project = project.as_ref()?;
-    let mut cx = FormCx::new(project, root, shapes, form, actions)
-        .editing(BlueprintDef::TABLE, Some(bundle));
-    ui.add_space(2.0);
-    form::kv(ui, "variables", |ui| {
-        if blueprint.variables.is_empty() {
-            ui.label(theme::muted("none").size(12.5));
-        }
-    });
-    for (name, (set, of)) in &placements {
-        if blueprint.variables.contains_key(name) {
-            form::hint(ui, &format!("{name}: set by {set} of {of} placements"));
-        }
-    }
-    let path = field!(BlueprintDef, variables);
-    let mut variables = blueprint.variables.clone();
-    forms::of_type(ui, &mut cx, &mut variables, path)
-        .is_some()
-        .then_some(variables)
-}
-
-/// For each variable placements of `bundle` set, how many set it and how many placements there are.
-fn set_by(editor: &Editor, bundle: &str) -> HashMap<String, (usize, usize)> {
-    let mut out: HashMap<String, (usize, usize)> = HashMap::new();
-    let Some(project) = &editor.project else {
-        return out;
-    };
-    let reader = project.reader();
-    let mut holders: Vec<&str> = project
-        .usages
-        .of_content(bundle)
-        .iter()
-        .filter_map(|usage| content_of(&usage.file).map(|(_, holder)| holder))
-        .collect();
-    holders.sort();
-    holders.dedup();
-    let mut placed: Vec<Placement> = Vec::new();
-    for holder in holders {
-        let Some(scene) = nodes::bundle_in(project, holder) else {
-            continue;
-        };
-        nodes::walk(scene.nodes(), &mut |_, node| {
-            if let Some(AreaModule::Blueprint(placement)) = node.as_module()
-                && reader.path_of(placement.blueprint) == Some(bundle)
-            {
-                placed.push(placement.clone());
-            }
-        });
-    }
-    let total = placed.len();
-    for placement in placed {
-        for name in placement.values.keys() {
-            out.entry(name.clone()).or_insert((0, total)).0 += 1;
-        }
-    }
-    out
 }
 
 fn header(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
@@ -338,7 +241,7 @@ fn header(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnaps
                 );
             });
             let plus = controls::button(ui, Mark::Plus.text(14.0))
-                .on_hover_text("Add into the insertion folder");
+                .on_hover_text("Add into the group selected");
             egui::Popup::menu(&plus).show(|ui| {
                 let folder = insertion_row(editor, snapshot);
                 add = scene_tree::add_menu(ui, &folder);
@@ -348,8 +251,9 @@ fn header(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnaps
     match action {
         Some(HeaderAction::FirstFlagged) => {
             let mut first = None;
-            nodes::walk(snapshot.nodes(), &mut |pointer, node| {
-                let flagged = node.hidden() || node.locked();
+            nodes::walk(snapshot.nodes(), &mut |pointer, _| {
+                let row = snapshot.flags.row(pointer);
+                let flagged = row.hidden.on() || row.locked.on();
                 if first.is_none() && flagged {
                     first = Some(pointer.to_owned());
                 }
@@ -378,13 +282,13 @@ enum HeaderAction {
 }
 
 /// The row new things land in: the selected folder, the folder of the selected row, the
-/// placement edited in place, or the top level.
+/// copy edited in place, or the top level.
 fn insertion_row(editor: &Editor, snapshot: &AreaSnapshot) -> String {
     let selected = scene_tree::selected_ids(snapshot, &editor.selection);
     let top = scene_tree::place_row(snapshot);
     match selected.as_slice() {
         [one] => match snapshot.scene_node(one) {
-            Some(node) if nodes::is_folder(node) => one.clone(),
+            Some(node) if nodes::is_group(node) => one.clone(),
             Some(_) => {
                 let parent = scene_tree::parent_id(one);
                 if parent.is_empty() { top } else { parent }
@@ -530,11 +434,8 @@ fn scene_graph(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
         .into_iter()
         .filter(|id| scene_tree::group_of(id).is_none())
     {
-        let placement = snapshot
-            .scene_node(&id)
-            .and_then(nodes::placement_of)
-            .is_some();
-        let action = if double && placement {
+        let copy = snapshot.scene_node(&id).and_then(nodes::copy_of).is_some();
+        let action = if double && copy {
             SceneAction::EditInPlace(id)
         } else {
             SceneAction::ShowOnMap(id)
@@ -581,7 +482,7 @@ fn empty_state(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &Area
         );
         ui.horizontal(|ui| {
             if ui
-                .add(widgets::shortcut_button("New folder", EditorKey::NewFolder))
+                .add(widgets::shortcut_button("New group", EditorKey::NewFolder))
                 .clicked()
             {
                 action = Some(SceneAction::NewFolder(String::new()));
@@ -603,7 +504,7 @@ fn lit_row(editor: &Editor, snapshot: &AreaSnapshot) -> Option<String> {
 }
 
 /// Follows a selection made in the tree: the map and inspector take it, and selecting a row
-/// outside the placement edited in place leaves it.
+/// outside the copy edited in place leaves it.
 fn select_rows(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, ids: &[String]) {
     let selection = scene_tree::selection_of(snapshot, ids);
     let level = ids.first().map_or(0, |id| id.matches("/in/").count());
@@ -662,16 +563,16 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
         }
         SceneAction::Rename(id) => begin_rename(editor, &id),
         SceneAction::ShowOnMap(id) => show_on_map(editor, view_key, snapshot, &id),
-        SceneAction::OpenBlueprint(id) => {
-            if let Some(blueprint) = snapshot
+        SceneAction::OpenSavedGroup(id) => {
+            if let Some(group) = snapshot
                 .scene_node(&id)
-                .and_then(nodes::placement_of)
-                .and_then(|placement| snapshot.reader.path_of(placement.blueprint))
+                .and_then(nodes::copy_of)
+                .and_then(|copy| snapshot.reader.path_of(copy.based_on))
             {
                 super::run_action(
                     editor,
                     snapshot,
-                    super::AreaAction::OpenBlueprint(blueprint.to_owned()),
+                    super::AreaAction::OpenSavedGroup(group.to_owned()),
                 );
             }
         }
@@ -724,7 +625,7 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
             let count = ids.len();
             editor.views.area.view_mut(view_key).scene.cut = ids;
             editor.tell(format!(
-                "Cut {count} row{}; {} moves {} into the selected folder",
+                "Cut {count} row{}; {} moves {} into the selected group",
                 words::plural(count),
                 EditorKey::Paste.name(),
                 if count == 1 { "it" } else { "them" }
@@ -744,10 +645,10 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
             }
         }
         SceneAction::Duplicate(ids) => scene_tree::duplicate_rows(editor, snapshot, &ids),
-        SceneAction::MakeBlueprint(ids) => {
+        SceneAction::SaveForReuse(ids) => {
             editor.selection = scene_tree::selection_of(snapshot, &ids);
             if let Some(fresh) = AreaSnapshot::for_view(editor, view_key) {
-                super::run_action(editor, &fresh, super::AreaAction::MakeBlueprint);
+                super::run_action(editor, &fresh, super::AreaAction::SaveForReuse);
             }
         }
         SceneAction::Delete(ids) => scene_tree::delete_rows(editor, snapshot, &ids),
@@ -755,7 +656,7 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
             let open = matches!(action, SceneAction::OpenAll);
             let mut folders = Vec::new();
             nodes::walk(snapshot.nodes(), &mut |pointer, node| {
-                if nodes::is_folder(node) {
+                if nodes::is_group(node) {
                     folders.push(pointer.to_owned());
                 }
             });
@@ -786,10 +687,10 @@ fn act(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, action: Sce
 
 fn edit_in_place(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, id: &str) {
     let level = id.matches("/in/").count();
-    let Some(blueprint) = snapshot
+    let Some(group) = snapshot
         .scene_node(id)
-        .and_then(nodes::placement_of)
-        .and_then(|placement| snapshot.reader.path_of(placement.blueprint))
+        .and_then(nodes::copy_of)
+        .and_then(|copy| snapshot.reader.path_of(copy.based_on))
         .map(str::to_owned)
     else {
         return;
@@ -805,10 +706,7 @@ fn edit_in_place(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, i
         parent = scene_tree::parent_id(&parent);
     }
     view.scene.tree.set_open(open, true);
-    editor.selection = crate::project::RowSelection::row(
-        engine::systems::area::blueprint::BlueprintDef::TABLE,
-        &blueprint,
-    );
+    editor.selection = crate::project::RowSelection::row(GroupDef::TABLE, &group);
 }
 
 /// Moves the camera to what the row `id` covers, and selects it.
@@ -822,7 +720,7 @@ fn show_on_map(editor: &mut Editor, view_key: &str, snapshot: &AreaSnapshot, id:
             .in_place
             .last()
             .map(|place| shapes::cell_rect(place.at))
-    } else if nodes::is_folder(node) {
+    } else if nodes::is_group(node) {
         let pointer = scene_tree::local(id);
         snapshot
             .doc
@@ -915,8 +813,8 @@ fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapsho
         Some(SceneAction::ShowEverything)
     } else if pressed(EditorKey::UnlockEverything) {
         Some(SceneAction::UnlockEverything)
-    } else if pressed(EditorKey::OpenBlueprint) && selected.len() == 1 {
-        Some(SceneAction::OpenBlueprint(selected[0].clone()))
+    } else if pressed(EditorKey::OpenSavedGroup) && selected.len() == 1 {
+        Some(SceneAction::OpenSavedGroup(selected[0].clone()))
     } else if pressed(EditorKey::Rename) && selected.len() == 1 {
         Some(SceneAction::Rename(selected[0].clone()))
     } else if pressed(EditorKey::Cut) && !selected.is_empty() {
@@ -931,8 +829,8 @@ fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapsho
         Some(SceneAction::Duplicate(selected.clone()))
     } else if pressed(EditorKey::Delete) && !selected.is_empty() {
         Some(SceneAction::Delete(selected.clone()))
-    } else if pressed(EditorKey::MakeBlueprint) && !selected.is_empty() {
-        Some(SceneAction::MakeBlueprint(selected.clone()))
+    } else if pressed(EditorKey::SaveForReuse) && !selected.is_empty() {
+        Some(SceneAction::SaveForReuse(selected.clone()))
     } else if pressed(EditorKey::Cancel) {
         let view = editor.views.area.view_mut(view_key);
         if view.show_only.take().is_none() && !view.in_place.is_empty() {
@@ -988,7 +886,7 @@ fn typeahead(
         let siblings = scene_tree::rows_in(snapshot, &parent);
         let folders: Vec<String> = siblings
             .into_iter()
-            .filter(|id| snapshot.scene_node(id).is_some_and(nodes::is_folder))
+            .filter(|id| snapshot.scene_node(id).is_some_and(nodes::is_group))
             .collect();
         editor
             .views

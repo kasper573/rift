@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use engine::core::content::{Content, FolderReader};
+use engine::core::content::{Content, ContentScope, FolderReader, Over};
 use engine::core::script::Expr;
 use engine::core::units::{HourOfDay, Seconds};
 use engine::systems::GameSettings;
@@ -12,7 +12,7 @@ use engine::systems::area::prop::PropId;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::sky::SkyNow;
-use engine::systems::area::{AreaModule, DayCycle, LaidModule, ObjectDef, TimeOfDay, Weather};
+use engine::systems::area::{AreaModule, DayCycle, LaidModule, Thing, TimeOfDay, Weather};
 use engine::systems::messages;
 use engine::systems::npc::{NpcDef, NpcId, absence};
 use engine::systems::population::{SpawnShare, Spawns};
@@ -23,7 +23,7 @@ use ui::glyph::{self, Mark};
 use ui::input::NumberField;
 use ui::{chip, controls, input, theme};
 
-use super::shapes;
+use super::{draw, shapes};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 
@@ -213,7 +213,8 @@ impl ShownSky {
             AreaModule::Life(life) if let Some((npc, _)) = shapes::standing(life) => {
                 self.resident(reader, npc, life.when.as_ref())
             }
-            AreaModule::Object(object) => self.object(object),
+            AreaModule::Thing(thing) if let Some(when) = &thing.when => self.object(when),
+            AreaModule::Thing(thing) => self.light(reader, thing),
             AreaModule::Life(life) => self.whens(
                 life.shares().filter_map(|(_, share)| share.when.as_ref()),
                 false,
@@ -223,9 +224,9 @@ impl ShownSky {
                 let sounds = place.sounds.iter().filter_map(|sound| sound.when.as_ref());
                 self.whens(fog.into_iter().chain(sounds), place.fog.is_some())
             }
-            AreaModule::Light(light) => self.whens(light.when.iter(), true),
             AreaModule::Building(building) => {
-                self.whens(building.whens().into_iter().map(|(_, when)| when), false)
+                let openings = building.storeys.iter().flat_map(|storey| &storey.openings);
+                self.whens(openings.filter_map(|opening| opening.when.as_ref()), false)
             }
             _ => None,
         }
@@ -238,7 +239,7 @@ impl ShownSky {
             LaidModule::Resident(resident) => {
                 self.resident(reader, resident.npc, resident.shown.as_ref())
             }
-            LaidModule::Object(object) => self.object(object),
+            LaidModule::Object(object) => self.object(object.shown.as_ref()?),
             _ => None,
         }
     }
@@ -285,8 +286,23 @@ impl ShownSky {
         })
     }
 
-    fn object(&self, object: &ObjectDef) -> Option<SkyFollowing> {
-        let shown = object.shown.as_ref()?;
+    /// What the sky makes of a thing whose prop is only a light: away while it is out.
+    fn light(&self, reader: &FolderReader, thing: &Thing) -> Option<SkyFollowing> {
+        let prop = draw::loaded(&self.content, reader, thing.prop?)?;
+        if prop.model.is_some() {
+            return None;
+        }
+        let scope = ContentScope::of(&self.content);
+        let light = Over::laid(
+            &scope,
+            thing.light.as_ref(),
+            prop.light.as_ref(),
+            "the light",
+        );
+        self.whens(light.ok()??.when.iter(), true)
+    }
+
+    fn object(&self, shown: &Expr) -> Option<SkyFollowing> {
         let holds = self.holds(shown)?;
         Some(SkyFollowing {
             away: !holds,

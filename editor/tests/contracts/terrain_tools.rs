@@ -16,7 +16,7 @@ use engine::core::work::Work;
 use engine::systems::area::{AreaDef, AreaModule, TerrainDef};
 use engine::systems::liquid::LiquidDef;
 use serde_json::json;
-use testkit::{Game, HEIGHTS, Map, POND, path};
+use testkit::{Game, HEIGHTS, Map, POND, box_footprint, path};
 use ui::egui;
 
 use crate::support::{self, Frames, area};
@@ -24,7 +24,7 @@ use crate::support::{self, Frames, area};
 const STONE: &str = "stone";
 
 fn game_with_a_stone() -> Game {
-    support::game().prop(STONE, json!({ "type": "box", "width": 1.0, "depth": 1.0 }))
+    support::game().prop(STONE, box_footprint(1.0, 1.0))
 }
 
 /// The area as its files hold it.
@@ -261,20 +261,16 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         .into_iter()
         .fold(support::game(), |game, name| {
             game.row(
-            "terrain",
-            name,
-            json!({
-                "color": [120, 120, 120, 255],
-                "footstep": path("sound", testkit::STEP),
-            }),
-        )
-        .row(
-            "floor",
-            name,
-            json!({ "name": name, "look": { "type": "ground", "terrain": path("terrain", name) } }),
-        )
+                "terrain",
+                name,
+                json!({
+                    "color": [120, 120, 120, 255],
+                    "footstep": path("sound", testkit::STEP),
+                }),
+            )
+            .row("floor", name, json!({ "made_of": path("terrain", name) }))
         });
-    let yards = yards.edit_scene("area", support::AREA, |scene| {
+    let yards = yards.edit_scene(support::AREA, |scene| {
         *scene = json!([yard("setts", 1.0), yard("sand", 4.0)]);
     });
     let mut editor = support::open(yards, &scratch);
@@ -583,11 +579,7 @@ fn a_drag_on_the_stage_counts_from_where_the_button_went_down() {
     let game = Game::new()
         .area(support::AREA, &Map::open(512, 512), json!([]))
         .hero(support::AREA, 1.0, 1.0)
-        .row(
-            "floor",
-            "yard",
-            json!({ "name": "Yard", "look": { "type": "ground" } }),
-        )
+        .row("floor", "yard", json!({}))
         .engine_rows()
         .whole();
     let mut editor = support::open(game, &scratch);
@@ -644,7 +636,7 @@ fn a_drag_on_the_stage_counts_from_where_the_button_went_down() {
     let snapped = Pos::new((under.x * 2.0).round() / 2.0, (under.y * 2.0).round() / 2.0);
     let outlines: Vec<Vec<Pos<Meters>>> = nodes::modules(&support::scene(&editor, &area()))
         .iter()
-        .filter_map(|node| match node.module() {
+        .filter_map(|node| match &node.module {
             AreaModule::Floor(floor) => Some(floor.outline.clone()),
             _ => None,
         })
@@ -708,8 +700,8 @@ fn an_armed_prop_is_put_and_aimed_by_one_gesture_and_taken_away_with_ctrl() {
     let stones = |editor: &Editor| -> Vec<(Pos<Meters>, Degrees)> {
         nodes::modules(&support::scene(editor, &area()))
             .iter()
-            .filter_map(|node| match node.module() {
-                AreaModule::Prop(prop) => Some((prop.at, prop.yaw)),
+            .filter_map(|node| match &node.module {
+                AreaModule::Thing(thing) => Some((thing.at, thing.turn)),
                 _ => None,
             })
             .collect()

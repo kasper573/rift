@@ -10,7 +10,6 @@ use geo::{BooleanOps, Coord, LineString, MultiPolygon, Polygon};
 use crate::core::carve::Opening;
 use crate::core::content::Content;
 use crate::core::content::gltf::MeshBounds;
-use crate::core::content::media::GltfInfos;
 use crate::core::math::{Offset, Pos};
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{PropId, PropPlacement};
@@ -62,7 +61,6 @@ impl Carvings {
         if gates.is_empty() {
             return carvings;
         }
-        let infos = content.built::<GltfInfos>();
         // A prop's height moves none of it across, and standing one is far dearer than looking
         // from above, so only the walls and gates that meet seen from above are stood.
         let mut stood_gates: HashMap<usize, Frame> = HashMap::new();
@@ -71,7 +69,7 @@ impl Carvings {
             if !def.carvable {
                 continue;
             }
-            let Some(bounds) = infos.0.get(&def.model.path()).map(|info| info.bounds) else {
+            let Some(bounds) = def.info(content).map(|info| info.bounds) else {
                 continue;
             };
             let across = Frame::flat(wall);
@@ -183,7 +181,7 @@ struct Gate {
 
 impl Gate {
     fn of(content: &Content, prop: PropId) -> Option<Gate> {
-        let carving = prop.get(content).opening.as_ref()?;
+        let carving = &prop.get(content).opening.as_ref()?.cut;
         (carving.outline.len() >= 3).then(|| Gate {
             outline: carving.outline.clone(),
             through: carving.through.way(),

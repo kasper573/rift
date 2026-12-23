@@ -402,7 +402,7 @@ fn whoever_holds_a_game_folder_knows_whether_a_server_runs_that_game() {
     );
 }
 
-/// Every prop bundle keeps its own copy of the images its model names, and models naming copies
+/// Models lie in many folders with a copy each of an image they share, and models naming copies
 /// of the same bytes draw them from one texture, whether the game was synced or is read from a
 /// folder as it was loaded: the copies load once, and an image of other bytes loads
 /// apart. A copy that comes to hold other bytes is drawn apart once the assets are read anew and
@@ -411,9 +411,10 @@ fn whoever_holds_a_game_folder_knows_whether_a_server_runs_that_game() {
 fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
     let bark = png(4, 4);
     let prop = |game: Game, name: &str, image: &str, bytes: &[u8]| {
-        game.prop(name, json!({ "type": "none" }))
-            .part("prop", name, "model.glb", glb_naming_image(image))
-            .part("prop", name, image, bytes.to_vec())
+        let image = format!("{name}/{image}");
+        game.prop(name, json!([]))
+            .part("prop", name, ".glb", glb_naming_image(&image))
+            .file(&image, bytes.to_vec())
     };
     let woods = |elm_bark: &[u8]| {
         let game = prop(game(), "oak", "textures/bark.png", &bark);
@@ -436,7 +437,7 @@ fn models_naming_copies_of_one_image_draw_it_from_one_texture() {
         let files = SyncedAssetReader::default();
         files.replace(assets_of(woods(&bark)));
         let mut app = drawing_models(&files);
-        let model = |name: &str| format!("{}/model.glb", testkit::path("prop", name));
+        let model = |name: &str| format!("{}.glb", testkit::path("prop", name));
         let (work, assets) = (
             app.world().resource::<Work>(),
             app.world().resource::<AssetServer>(),

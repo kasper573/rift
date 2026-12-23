@@ -1,15 +1,15 @@
 use engine::core::audio::playback::SfxDef;
 use engine::core::content::{Content, ContentFile, MODULES, NamedContent};
-use engine::core::units::{Degrees, Meters, Seconds};
-use engine::systems::area::prop::Footprint;
-use engine::systems::area::{AreaModuleKind, Pictured, TerrainDef};
-use engine::systems::movement::Bodies;
-use engine::systems::resource::ResourceDef;
-use engine::systems::{GameSettings, messages};
+use engine::core::units::Seconds;
+use engine::systems::GameSettings;
+use engine::systems::area::material::MaterialDef;
+use engine::systems::area::{Pictured, TerrainDef};
+use engine::systems::build::{BuildingDef, FloorDef, WallDef};
+use engine::systems::way::WayDef;
 use std::collections::{BTreeMap, HashMap};
 
 use engine::core::script::Scripts;
-use engine::systems::actor::MaterialDef;
+use engine::systems::actor::BodyMaterialDef;
 use engine::systems::actor::model::{ActorModel, ModelDef};
 use engine::systems::actor::plate::{self, PlateLabel};
 use engine::systems::actor::preset::ModelPresetDef;
@@ -18,8 +18,8 @@ use engine::systems::actor::stance::{self, HandIndex};
 use engine::systems::actor::{Action, Appearance, Motion, Pose as BodyPose, appearance, held};
 use engine::systems::class::{ClassDef, ClassId};
 use engine::systems::equipment::{self, Belongings, Equipment};
+use engine::systems::item::ItemId;
 use engine::systems::item::card::CardLook;
-use engine::systems::item::{ItemId, ItemStack};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::summon::{TurnsFriendly, TurnsHostile};
 use engine::systems::npc::{NpcDef, NpcModule};
@@ -32,10 +32,10 @@ use strum::VariantArray;
 use ui::egui::{self, Ui, Vec2};
 use ui::face;
 use ui::glyph::{self, Mark};
-use ui::sheet;
 use ui::theme;
 use ui::{chip, controls};
 
+use super::built;
 use super::grounds::{self, PreviewLight};
 use super::quests::quest_parties_sections;
 use super::reads;
@@ -45,8 +45,6 @@ use crate::forms::FormState;
 use crate::stage::{self, Scenario, Scene};
 use crate::tabs::shown_path;
 use crate::thumbs::{FULL_UV, ProjectImages};
-use crate::views::area::overlays::module_color;
-use crate::views::area::shapes::draw_footprint;
 use crate::views::area::viewport::StageClip;
 use crate::views::character;
 use crate::views::script::panel;
@@ -65,6 +63,8 @@ pub struct RowPreviewState {
     pub light: PreviewLight,
     /// The liquid file a terrain is previewed under, once one is picked.
     pub under: Option<String>,
+    /// Which of the things made of a material its page shows.
+    pub made_of: Option<String>,
     /// Whether a test character is shown in what it wears and holds.
     pub show_equipment: bool,
 }
@@ -80,6 +80,7 @@ impl Default for RowPreviewState {
             stages: HashMap::new(),
             light: PreviewLight::default(),
             under: None,
+            made_of: None,
             show_equipment: true,
         }
     }
@@ -101,9 +102,13 @@ pub(crate) fn is_shown(table: &str) -> bool {
             | TestCharacterDef::TABLE
             | StatusEffectDef::TABLE
             | SkillDef::TABLE
-            | ResourceDef::TABLE
-            | MaterialDef::TABLE
+            | BodyMaterialDef::TABLE
             | LiquidDef::TABLE
+            | MaterialDef::TABLE
+            | WallDef::TABLE
+            | FloorDef::TABLE
+            | WayDef::TABLE
+            | BuildingDef::TABLE
             | TerrainDef::TABLE
             | SfxDef::TABLE
     )
@@ -116,10 +121,14 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
         StatusEffectDef::TABLE => return show_status(editor, ui, key),
         SkillDef::TABLE => return show_skill(editor, ui, key),
         SfxDef::TABLE => return super::usages::show_usages_grouped(editor, ui, key),
-        MaterialDef::TABLE => return show_material(editor, ui, key),
-        ResourceDef::TABLE => return show_resource(editor, ui, key),
+        BodyMaterialDef::TABLE => return show_material(editor, ui, key),
         LiquidDef::TABLE => return grounds::show_liquid(editor, ui, key),
         TerrainDef::TABLE => return grounds::show_terrain(editor, ui, key),
+        MaterialDef::TABLE
+        | WallDef::TABLE
+        | FloorDef::TABLE
+        | WayDef::TABLE
+        | BuildingDef::TABLE => return built::show(editor, ui, table, key),
         _ => {}
     }
     let now = ui.input(|i| i.time);
@@ -163,120 +172,6 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
             ui.ctx().request_repaint();
         }
     }
-}
-
-/// A resource as it stands in the game: its prop under the plate a full one wears, ringed as far
-/// out as its workers stand, and what a full one comes to.
-fn show_resource(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    let Some(content) = editor.loaded() else {
-        ui.label(theme::muted("the preview stands once the content loads"));
-        return;
-    };
-    let Some(id) = content.by_path::<ResourceDef>(key) else {
-        ui.label(theme::muted("the preview stands once the row loads"));
-        return;
-    };
-    let def = id.get(&content);
-    let body = def.look.get(&content).body(&content);
-    let reach = Bodies::of(&content).map(|bodies| Meters(body.radius.0 + bodies.spacing().0));
-    let view_key = format!("preview:{}/{key}", ResourceDef::TABLE);
-    let mut state = editor
-        .views
-        .preview
-        .stages
-        .remove(&view_key)
-        .unwrap_or_else(|| {
-            StageState::framing(
-                body.height
-                    .0
-                    .max(reach.map_or(body.radius.0, |reach| reach.0)),
-            )
-        });
-    let width = ui.available_width();
-    let turntable = view_stage::turntable(
-        editor,
-        ui,
-        &view_key,
-        Vec2::new(width, width * 0.8),
-        &mut state,
-        Pictured::Prop(def.look),
-    );
-    editor.views.preview.stages.insert(view_key, state);
-    if let Some(turntable) = turntable {
-        if let Some(radius) = reach {
-            draw_footprint(
-                &ui.painter_at(turntable.rect),
-                &turntable.canvas,
-                &Footprint::Circle { radius },
-                view_stage::center(),
-                Degrees(0.0),
-                1.0,
-                egui::Stroke::new(1.0, module_color(AreaModuleKind::Place)),
-            );
-        }
-        plate::draw_label(
-            ui,
-            turntable.rect.center_top() + Vec2::new(0.0, 28.0),
-            &PlateLabel::resource(
-                &messages::of(&content).resource,
-                &def.name,
-                0,
-                def.max_occupants,
-            ),
-        );
-        turntable.stand(editor, ui, Vec::new(), view_stage::StageLight::default());
-    }
-    sheet::section(ui, "a full one");
-    for line in resource_summary(&content, def) {
-        ui.label(line);
-    }
-    ui.label(theme::faint(
-        "At a gathering speed of 1 and no gathering efficiency. A worker's speed divides the \
-         time, and its efficiency is the chance of rolling the drops again.",
-    ));
-}
-
-/// What a full resource comes to, worked out from its fields: what it gives and spends, how long
-/// one worker takes to empty it, the bag room work needs and how far off it is done from.
-fn resource_summary(content: &Content, def: &ResourceDef) -> Vec<String> {
-    let mut lines: Vec<String> = def
-        .drops
-        .iter()
-        .map(|drop| {
-            let name = &drop.item.get(content).name;
-            let all = def.quantity * drop.count;
-            match drop.chance {
-                None => format!("Gives {all} {name}"),
-                Some(chance) => format!(
-                    "Gives about {:.1} {name}, {}% of the times",
-                    all as f32 * chance.0 / 100.0,
-                    chance.0
-                ),
-            }
-        })
-        .collect();
-    lines.extend(def.spends.iter().map(|spent| {
-        let all = def.quantity * spent.count;
-        format!(
-            "Spends {}",
-            ItemStack::new(spent.item, all).describe(content)
-        )
-    }));
-    lines.push(format!(
-        "Empty after {} s of one worker's work",
-        def.quantity as f32 * def.takes.0
-    ));
-    let mut items: Vec<_> = def.drops.iter().map(|drop| drop.item).collect();
-    items.sort_unstable_by_key(|item| item.raw());
-    items.dedup();
-    lines.push(match items.len() {
-        1 => "Work needs room in the bag for 1 kind of item".to_owned(),
-        kinds => format!("Work needs room in the bag for {kinds} kinds of item"),
-    });
-    if let Some(reach) = def.reach {
-        lines.push(format!("Worked from up to {} m off", reach.0));
-    }
-    lines
 }
 
 /// A status effect on one actor of the designer's choosing, applied and removed at a press, in a
@@ -353,7 +248,7 @@ fn show_material(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.label(theme::muted("the preview paints once the content loads"));
         return;
     };
-    let Some(material) = content.by_path::<MaterialDef>(key) else {
+    let Some(material) = content.by_path::<BodyMaterialDef>(key) else {
         ui.label(theme::muted("the preview paints once the row loads"));
         return;
     };

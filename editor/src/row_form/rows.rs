@@ -1,10 +1,9 @@
 //! The page of several things marked together: their pictures and what can be done to all of them at
 //! its head, and under it the fields of their kind, each edit reaching every one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use engine::core::content::FieldsFile;
 use serde_json::Value;
 use ui::egui::{self, Rect, Ui, Vec2};
 use ui::field::BACK_TO_INHERITED;
@@ -464,27 +463,14 @@ fn change_said(
 }
 
 fn back_to_inherited(editor: &mut Editor, title: &str, several: &SeveralThings, pointer: &str) {
-    let (Some(reader), Some(project)) = (editor.reader(), editor.project.as_ref()) else {
+    let Some(reader) = editor.reader() else {
         return;
     };
     let mut edit = ContentEdit::new(format!("{BACK_TO_INHERITED} in {title}"));
-    let mut changed = BTreeSet::new();
     for (path, own) in own_places(several, pointer) {
-        let file = engine::core::content::fields_file(&path);
-        let Some(without) = reader.without(&path, &own) else {
-            continue;
-        };
-        let held = project.files.get(&file).map(|bytes| bytes.to_vec());
-        let left = match &without {
-            FieldsFile::Holds(bytes) => Some(bytes),
-            FieldsFile::Gone => None,
-        };
-        if held.as_ref() != left {
+        if let Some(without) = reader.without(&path, &own) {
             edit.hold(&path, without);
-            changed.insert(path);
         }
     }
-    if !changed.is_empty() {
-        editor.apply(edit);
-    }
+    editor.apply(edit);
 }

@@ -7,7 +7,6 @@ use crate::core::script::Reach;
 use crate::core::script::ReachDef;
 use crate::core::script::Vocabulary;
 use crate::systems::area::OBJECT_RUNNER;
-use crate::systems::area::spawnable::SPAWNABLE_RUNNER;
 use crate::systems::npc::NPC_RUNNER;
 use std::collections::VecDeque;
 use std::sync::Arc;
@@ -280,7 +279,7 @@ pub struct Say {
 
 impl EffectDef for Say {
     fn owners(&self) -> &'static [RunnerKind] {
-        &[OBJECT_RUNNER, SPAWNABLE_RUNNER, NPC_RUNNER]
+        &[OBJECT_RUNNER, NPC_RUNNER]
     }
     fn needs_subject(&self) -> bool {
         false
@@ -520,7 +519,7 @@ pub struct Heard {
 
 impl EventDef for Heard {
     fn owners(&self) -> &'static [RunnerKind] {
-        &[OBJECT_RUNNER, SPAWNABLE_RUNNER, NPC_RUNNER]
+        &[OBJECT_RUNNER, NPC_RUNNER]
     }
 }
 

@@ -5,7 +5,7 @@ use engine::core::math::{Pos, Rect, Size};
 use engine::core::time::{DayClock, TimeCourse};
 use engine::core::units::StoreyPos;
 use engine::core::units::{HourOfDay, Meters, Storey};
-use engine::systems::area::prop_material::PropMaterialDef;
+use engine::systems::area::material::MaterialDef;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::{self, Area, AreaDef, ReachEnd};
 use engine::systems::build::BuiltModel;
@@ -115,14 +115,14 @@ fn a_building_stands_as_its_storeys_under_a_roof_its_walls_cut_for_what_is_set_i
     assert_eq!(
         windows.len(),
         6,
-        "the style's windows stand along every outer wall of the storeys it names, one in \
+        "the kind's windows stand along every outer wall of the storeys it names, one in \
          each stretch it asks for"
     );
     assert!(
         windows
             .iter()
             .all(|window| (window.rise.0 - (STOREY + 1.0)).abs() < 1e-6),
-        "each as high over its storey's floor as the style sets it"
+        "each as high over its storey's floor as the kind sets it"
     );
 }
 
@@ -132,18 +132,18 @@ fn roofs_that_meet_end_where_they_meet_and_a_wall_stands_under_only_the_ends_lef
     let building = |at: Pos<Meters>, storeys: Value| {
         json!({
             "type": "building",
-            "style": path("building_style", "house"),
+            "building": path("building", "house"),
             "at": { "x": at.x, "y": at.y },
             "storeys": storeys,
         })
     };
     let round_a_corner = json!([[0, 0], [24, 0], [24, 12], [10, 12], [10, 26], [0, 26]]);
     let (main, wing) = (
-        json!({ "outline": [[0, 0], [12, 0], [12, 16], [0, 16]] }),
-        json!({ "outline": [[12, 4], [22, 4], [22, 14], [12, 14]] }),
+        json!([[0, 0], [12, 0], [12, 16], [0, 16]]),
+        json!([[12, 4], [22, 4], [22, 14], [12, 14]]),
     );
     let content = town(json!([
-        building(AT, json!([storey(json!([{ "outline": round_a_corner }]))])),
+        building(AT, json!([storey(json!([round_a_corner]))])),
         building(
             NEXT_AT,
             json!([storey(json!([main, wing])), storey(json!([main]))])
@@ -185,7 +185,9 @@ fn a_roof_takes_its_shape_from_its_kind_and_rises_as_high_as_it_is_set_to() {
     let roofed = |building: &dyn Fn(&mut Value), roof: &dyn Fn(&mut Value)| {
         let mut house = house(AT, 1);
         building(&mut house);
-        let content = town(json!([house])).edit("roof", "gable", roof).load();
+        let content = town(json!([house]))
+            .edit("building", "house", |kind| roof(&mut kind["roof"]))
+            .load();
         let shape = standing(&content).built.shapes().last().expect("a roof");
         let model = shape.model(&content);
         let walls = gable_walls(&content, &model);
@@ -212,20 +214,18 @@ fn a_roof_takes_its_shape_from_its_kind_and_rises_as_high_as_it_is_set_to() {
         near(over_walls(&gabled), RISE) && near(over_middle(&gabled), RISE),
         "a gable's ridge stands its height over the walls, along their middle"
     );
-    let (raised, _) = roofed(&|house| house["roof_height"] = json!(3.5), &as_is);
+    let (raised, _) = roofed(&|house| house["roof"] = json!({ "height": 3.5 }), &as_is);
     assert!(
         near(over_walls(&raised), 3.5),
         "a building's own height for its roof lifts the same roof steeper: {} m",
         over_walls(&raised)
     );
-    let (rows, _) = roofed(&as_is, &|roof| roof["shape"]["span"] = json!(2.5));
+    let (rows, _) = roofed(&as_is, &|roof| roof["span"] = json!(2.5));
     assert!(
         near(over_walls(&rows), RISE) && over_middle(&rows) < 0.5,
         "over ground wider than its span a gable lies in rows as high, a valley between them"
     );
-    let (_, (ways, top)) = roofed(&as_is, &|roof| {
-        roof["shape"] = json!({ "type": "mono_pitch", "height": RISE })
-    });
+    let (_, (ways, top)) = roofed(&as_is, &|roof| roof["shape"] = json!("lean_to"));
     assert_eq!(
         ways,
         ["east", "north", "west"],
@@ -236,85 +236,68 @@ fn a_roof_takes_its_shape_from_its_kind_and_rises_as_high_as_it_is_set_to() {
         near(f64::from(top) - STOREY, RISE),
         "the wall along its high side its height over the walls"
     );
-    let (flat, _) = roofed(&as_is, &|roof| roof["shape"] = json!({ "type": "flat" }));
+    let flat = |roof: &mut Value| {
+        roof["shape"] = json!("flat");
+        roof["height"] = Value::Null;
+    };
+    let (flat, _) = roofed(&as_is, &flat);
     assert!(
         over_walls(&flat) < 0.25,
         "a flat roof lies level on the walls"
     );
 }
 
-/// A roof laid by itself over a box rests on the walls that run under its edges, stands on its
-/// kind's posts along the edges no wall runs under, and keeps the weather off the ground under
-/// it. A kind with no posts is refused where no wall holds an edge.
+/// The side of a room that stands open has no wall: the roof over it rests on posts along that
+/// side, where the kind of building has them, and keeps the weather off the ground under it.
 #[test]
-fn a_roof_laid_by_itself_rests_on_the_walls_under_it_and_on_its_posts_along_the_rest() {
-    let wall = json!({
-        "type": "wall",
-        "wall": path("wall", "plain"),
-        "points": [{ "x": AT.x - 1.0, "y": AT.y }, { "x": AT.x + WIDE + 1.0, "y": AT.y }],
-    });
-    let roof = json!({
-        "type": "roof",
-        "roof": path("roof", "gable"),
-        "at": { "x": AT.x, "y": AT.y },
-        "across": [(WIDE * 2.0) as i32, (DEEP * 2.0) as i32],
-    });
-    let posts = |roof: &mut Value| {
-        roof["posts"] = json!({
-            "material": path("prop_material", "stone"),
-            "tile": 2.0, "thick": 0.2, "every": 2.0, "height": 2.5,
-        });
+fn a_roof_over_an_open_side_rests_on_posts_along_it() {
+    let shed = |kind: &dyn Fn(&mut Value)| {
+        let mut shed = house(AT, 1);
+        shed["storeys"][0]["openings"] = json!([]);
+        shed["storeys"][0]["open"] = json!([[6, 8]]);
+        town(json!([shed]))
+            .edit("building", "house", |house| {
+                house["windows"] = Value::Null;
+                kind(house);
+            })
+            .load()
     };
-    let content = town(json!([wall, roof]))
-        .edit("roof", "gable", posts)
-        .load();
+    let posts = json!({ "material": path("material", "stone"), "thick": 0.2, "apart": 2.0 });
+    let content = shed(&|kind| kind["posts"] = posts.clone());
     let stood = standing(&content);
     let middle = Pos::new(AT.x + WIDE / 2.0, AT.y + DEEP / 2.0);
-    let ground = stood.heights.height_at(middle).0;
-    let rests = stood
-        .built_over(middle)
-        .expect("the roof over its middle")
-        .0;
     assert!(
-        (rests - (ground + STOREY)).abs() < 0.01,
-        "it rests as high as the wall under its edge stands: {rests}"
+        stood.built_over(middle).is_some(),
+        "it keeps the weather off the ground under it"
     );
     assert_eq!(
         stood.built_over(Pos::new(AT.x + WIDE / 2.0, AT.y + DEEP + 2.0)),
         None,
-        "it keeps the weather off only the ground under it"
+        "and off no other ground"
     );
-    let posts: Vec<_> = stood
-        .built
-        .shapes()
-        .filter(|shape| !shape.is_roof())
-        .map(|shape| shape.model(&content))
-        .collect();
-    let along = |south: f32| {
-        posts
-            .iter()
-            .flat_map(|model| &model.parts)
-            .flat_map(|part| &part.vertices)
-            .any(|vertex| (vertex.position[2] - south).abs() < 0.3)
+    let along_the_open_side = |content: &Content| {
+        let model = standing(content)
+            .built
+            .shapes()
+            .next()
+            .expect("the shed's ground storey")
+            .model(content);
+        let vertices = model.parts.iter().flat_map(|part| &part.vertices);
+        vertices
+            .filter(|vertex| {
+                (f64::from(vertex.position[2]) - DEEP).abs() < 0.3
+                    && (0.5..WIDE - 0.5).contains(&f64::from(vertex.position[0]))
+            })
+            .map(|vertex| f64::from(vertex.position[1]))
+            .fold(0.0, f64::max)
     };
     assert!(
-        along(DEEP as f32 / 2.0) && !along(-(DEEP as f32) / 2.0),
-        "posts stand along the edges no wall runs under, and none along the wall"
+        along_the_open_side(&content) > STOREY - 0.5,
+        "posts stand along the open side, up to the roof"
     );
-
-    let bare = Game::try_load(town(json!([json!({
-        "type": "roof",
-        "roof": path("roof", "gable"),
-        "at": { "x": AT.x, "y": AT.y },
-        "across": [12, 8],
-    })])))
-    .err()
-    .expect("a roof on nothing is refused");
     assert!(
-        bare.errors
-            .iter()
-            .any(|error| error.problem.rule == "a roof stands on walls or on posts"),
-        "it says what a roof stands on"
+        along_the_open_side(&shed(&|_| {})) < 0.5,
+        "and nothing does where its kind has none"
     );
 }
 
@@ -348,19 +331,19 @@ fn a_building_that_cannot_be_built_is_refused() {
     );
     assert_eq!(
         rules(changed(
-            &|house| house["storeys"][0]["openings"][0]["along"] = json!(0)
+            &|house| house["storeys"][0]["openings"][0]["at"] = json!([12, 8])
         )),
-        ["an opening wider or taller than its wall"]
+        ["a corner is on two walls"]
     );
     assert_eq!(
         rules(changed(
-            &|house| house["storeys"][1]["rooms"][0]["outline"][2] = json!([10, 6])
+            &|house| house["storeys"][1]["rooms"] = json!([[[0, 0], [12, 0], [10, 6], [0, 8]]])
         )),
         ["a wall at a free angle"]
     );
     assert_eq!(
         rules(changed(&|house| {
-            house["storeys"][1]["rooms"][0]["outline"] = json!([
+            house["storeys"][1]["rooms"] = json!([[
                 [0, 0],
                 [12, 0],
                 [12, 8],
@@ -369,22 +352,20 @@ fn a_building_that_cannot_be_built_is_refused() {
                 [8, -4],
                 [8, 4],
                 [0, 4]
-            ]);
+            ]]);
         })),
         ["an outline that crosses itself"]
     );
     assert_eq!(
-        rules(
-            changed(&|house| house["roof_height"] = json!(3.0))
-                .edit("roof", "gable", |roof| roof["shape"] =
-                    json!({ "type": "flat" }))
-        ),
+        rules(changed(
+            &|house| house["roof"] = json!({ "shape": "flat", "height": 3.0 })
+        )),
         ["a height for a roof that lies flat"]
     );
     assert_eq!(
         rules(
-            town(json!([house(AT, 2)])).edit("building_style", "house", |style| {
-                style["windows"]["prop"] = json!(path("prop", "crate"));
+            town(json!([house(AT, 2)])).edit("building", "house", |kind| {
+                kind["windows"]["prop"] = json!(path("prop", "crate"));
             })
         ),
         ["an opening no wall is cut for"]
@@ -393,10 +374,10 @@ fn a_building_that_cannot_be_built_is_refused() {
         changed(&|house| {
             house["storeys"] = json!([{
                 "rooms": [
-                    { "outline": [[0, 0], [6, 0], [6, 8], [0, 8]] },
-                    { "outline": [[6, 0], [12, 0], [12, 8], [6, 8]] },
+                    [[0, 0], [6, 0], [6, 8], [0, 8]],
+                    [[6, 0], [12, 0], [12, 8], [6, 8]],
                 ],
-                "openings": [{ "prop": path("prop", "door"), "side": 2, "along": 3 }],
+                "openings": [{ "at": [3, 8] }],
             }]);
             change(house);
         })
@@ -422,12 +403,12 @@ fn a_building_that_cannot_be_built_is_refused() {
         .is_ok()
     };
     assert!(
-        led(&|ground| ground["rooms"][1]["open"] = json!([3])),
+        led(&|ground| ground["open"] = json!([[6, 4]])),
         "a side that stands open leads to the room beside it"
     );
     assert!(
         led(&|ground| {
-            let door = json!({ "prop": path("prop", "door"), "room": 1, "side": 3, "along": 4 });
+            let door = json!({ "at": [6, 4] });
             ground["openings"] = json!([ground["openings"][0], door]);
         }),
         "a door that is shut leads to a store kept locked"
@@ -454,7 +435,7 @@ fn a_building_that_cannot_be_built_is_refused() {
 /// The ground follows a building. Inside the building's outline it lies level at the building's
 /// ground floor, which stands as high as the ground its files hold lies under the building's
 /// middle, or as a floor laid there levels it. Out from the outline it comes back to the ground
-/// as the files hold it over the skirt of the style's floor, and past the skirt it lies as they
+/// as the files hold it over the skirt of its kind's floor, and past the skirt it lies as they
 /// hold it: a bed cut across the building's plot ends at its skirt.
 #[test]
 fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floors_skirt() {
@@ -535,11 +516,7 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
         },
         house(AT, 1),
     ]))
-    .row(
-        "floor",
-        "terrace",
-        json!({ "name": "Terrace", "look": { "type": "ground" } }),
-    )
+    .row("floor", "terrace", json!({}))
     .ground("town", &heights)
     .load();
     let inside = standing(&on_a_terrace)
@@ -554,20 +531,20 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
 }
 
 /// The ways the faces of a model's plastered walls look, each once, and how high the walls reach.
-/// A style dresses each building of it as it says: what it strews along its shaded walls lies
+/// A kind of building dresses each building of it as it says: what it strews along its shaded walls lies
 /// only before the walls that face away from where the sun stands at noon, within its reach of
 /// them, and what it strews by the door lies before the door. The same house is dressed alike
-/// on every reading, and a skip of the building's leaves out the one prop nearest it.
+/// on every reading, and what is left out of the building leaves out the one prop nearest it.
 #[test]
-fn a_building_is_dressed_by_its_style_along_its_shaded_walls_and_by_its_door() {
-    let dressed = |skips: Value| {
+fn a_building_is_dressed_by_its_kind_along_its_shaded_walls_and_by_its_door() {
+    let dressed = |left_out: Value| {
         let mut house = house(AT, 1);
-        house["skips"] = skips;
+        house["left_out"] = left_out;
         town(json!([house]))
-            .prop("ivy", json!({ "type": "none" }))
-            .prop("barrel", json!({ "type": "none" }))
-            .edit("building_style", "house", |style| {
-                style["dressing"] = json!([
+            .prop("ivy", json!([]))
+            .prop("barrel", json!([]))
+            .edit("building", "house", |kind| {
+                kind["dressing"] = json!([
                     {
                         "scatter": { "props": [path("prop", "ivy")], "per_square_meter": 2.0 },
                         "by": "shaded_walls", "reach": 1.0,
@@ -623,21 +600,20 @@ fn a_building_is_dressed_by_its_style_along_its_shaded_walls_and_by_its_door() {
 
     let left_out = ivy[0];
     let skipped = dressed(json!([{
-        "at": { "x": left_out.x + 0.05, "y": left_out.y },
-        "piece": "prop",
+        "x": left_out.x + 0.05, "y": left_out.y,
     }]))
     .load();
     let thinned = strewn(&skipped, "ivy");
     assert!(
         !thinned.contains(&left_out) && thinned.len() == ivy.len() - 1,
-        "a skip of the building's leaves out the one prop of its dressing nearest it"
+        "what is left out of the building is the one prop of its dressing nearest it"
     );
     assert_eq!(strewn(&skipped, "barrel"), barrels, "and no other");
 }
 
 fn gable_walls(content: &Content, model: &BuiltModel) -> (Vec<&'static str>, f32) {
     let plaster = content
-        .by_path::<PropMaterialDef>(&path("prop_material", "plaster"))
+        .by_path::<MaterialDef>(&path("material", "plaster"))
         .expect("the gables' plaster");
     let faces = || {
         model
@@ -685,17 +661,18 @@ fn standing(content: &Content) -> &Area {
 /// stops everything. Whoever asks for a spot past a wall is refused it, however they ask.
 #[test]
 fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
-    let by_day = json!({ "when": { "type": "time_share", "time": "Day" } });
-    let door = |passes: Value| json!({ "prop": path("prop", "door"), "side": 2, "along": 6, "passes": passes });
-    let between = |passes: &str| json!({ "prop": path("prop", "door"), "room": 1, "side": 3, "along": 4, "passes": passes });
+    let by_day = json!({ "type": "time_share", "time": "Day" });
+    let door = |passes: &str| json!({ "at": [6, 8], "passes": passes });
+    let timed = || json!({ "at": [6, 8], "passes": "open", "when": by_day });
+    let between = |passes: &str| json!({ "at": [12, 4], "passes": passes });
     let rooms = json!([
-        { "outline": [[0, 0], [12, 0], [12, 8], [0, 8]] },
-        { "outline": [[12, 0], [24, 0], [24, 8], [12, 8]] },
+        [[0, 0], [12, 0], [12, 8], [0, 8]],
+        [[12, 0], [24, 0], [24, 8], [12, 8]],
     ]);
     let house = |openings: Value, partitions: Value| {
         json!([{
             "type": "building",
-            "style": path("building_style", "house"),
+            "building": path("building", "house"),
             "at": { "x": AT.x, "y": AT.y },
             "storeys": [{ "rooms": rooms, "openings": openings, "partitions": partitions }],
         }])
@@ -743,29 +720,29 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
     let inside = |at: Pos<Meters>, room: Pos<Meters>| {
         (at.x - room.x).abs() < 3.0 && (at.y - room.y).abs() < 2.0
     };
-    let open = || json!([door(json!("open")), between("shut")]);
+    let open = || json!([door("open"), between("shut")]);
     for (openings, partitions, hour, (enters, crosses, seen)) in [
         (
-            json!([door(json!("shut"))]),
+            json!([door("shut")]),
             json!([]),
             NOON,
             (false, false, false),
         ),
         (open(), json!([]), NOON, (true, false, true)),
         (
-            json!([door(json!("open")), between("open")]),
+            json!([door("open"), between("open")]),
             json!([]),
             NOON,
             (true, true, true),
         ),
         (
-            json!([door(by_day.clone()), between("shut")]),
+            json!([timed(), between("shut")]),
             json!([]),
             NOON,
             (true, false, true),
         ),
         (
-            json!([door(by_day.clone()), between("shut")]),
+            json!([timed(), between("shut")]),
             json!([]),
             MIDNIGHT,
             (false, false, false),
@@ -827,7 +804,7 @@ fn nobody_walks_through_a_wall_or_a_door_that_is_shut() {
         "a wall inside a room stands faced all round, as high as its kind: {ways:?} to {top}"
     );
 
-    let (mut sim, player) = served(json!([door(by_day), between("shut")]), json!([]), NOON);
+    let (mut sim, player) = served(json!([timed(), between("shut")]), json!([]), NOON);
     ask(&mut sim, 1, hall);
     sim.tick();
     assert_ne!(
@@ -863,78 +840,51 @@ fn hold(sim: &mut Sim, hour: f32) {
 
 /// A house of `storeys` storeys, one room across each, a door in the middle of its south wall.
 fn house(at: Pos<Meters>, storeys: usize) -> Value {
-    let room = json!({ "outline": [[0, 0], [12, 0], [12, 8], [0, 8]] });
-    let mut held = vec![json!({ "rooms": [room] }); storeys];
-    held[0]["openings"] = json!([{ "prop": path("prop", "door"), "side": 2, "along": 6 }]);
+    let mut held = vec![json!({}); storeys];
+    held[0]["rooms"] = json!([[[0, 0], [12, 0], [12, 8], [0, 8]]]);
+    held[0]["openings"] = json!([{ "at": [6, 8] }]);
     json!({
         "type": "building",
-        "style": path("building_style", "house"),
+        "building": path("building", "house"),
         "at": { "x": at.x, "y": at.y },
         "storeys": held,
     })
 }
 
-/// A town of level ground whose scene holds `scene`, with a style of plain walls, a floor and a
+/// A town of level ground whose scene holds `scene`, with a kind of house of plain walls, a floor and a
 /// roof to build houses of, windows along every wall above the ground storey.
 fn town(scene: Value) -> Game {
     let grey = [0.5, 0.5, 0.5, 1.0];
-    let stone = path("prop_material", "stone");
+    let stone = path("material", "stone");
     Game::new()
         .terrains()
         .sfx("creak")
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
-            "prop_material",
+            "material",
             "stone",
-            json!({ "shader": path("shader", "stone") }),
+            json!({
+                "drawn_by": { "shader": path("shader", "stone") },
+                "footstep": path("sound", "creak"),
+            }),
         )
         .row(
             "wall",
             "plain",
-            json!({
-                "name": "Plain wall",
-                "height": STOREY,
-                "thick": THICK,
-                "look": { "type": "faced", "material": stone, "tile": 2.0 },
-            }),
+            json!({ "made_of": stone, "height": STOREY, "thick": THICK }),
         )
-        .row(
-            "floor",
-            "slab",
-            json!({
-                "name": "Slab",
-                "look": {
-                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sound", "creak"),
-                },
-            }),
-        )
-        .row(
-            "roof",
-            "gable",
-            json!({
-                "name": "Gable",
-                "shape": { "type": "gable", "height": RISE },
-                "eaves": 0.5,
-                "verge": 0.5,
-                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
-                "gable": path("wall", "gable"),
-            }),
-        )
+        .row("floor", "slab", json!({ "made_of": stone }))
         .shader_on("plaster", engine::systems::area::stages::PROP)
         .row(
-            "prop_material",
+            "material",
             "plaster",
-            json!({ "shader": path("shader", "plaster") }),
+            json!({ "drawn_by": { "shader": path("shader", "plaster") } }),
         )
         .row(
             "wall",
             "counter",
             json!({
-                "name": "Counter",
-                "height": 1.0,
-                "thick": THICK,
-                "look": { "type": "faced", "material": path("prop_material", "plaster"), "tile": 2.0 },
+                "made_of": path("material", "plaster"), "height": 1.0, "thick": THICK,
                 "stops": "on_foot",
             }),
         )
@@ -942,25 +892,24 @@ fn town(scene: Value) -> Game {
             "wall",
             "gable",
             json!({
-                "name": "Gable wall",
-                "height": STOREY,
-                "thick": THICK,
-                "look": { "type": "faced", "material": path("prop_material", "plaster"), "tile": 2.0 },
+                "made_of": path("material", "plaster"), "height": STOREY, "thick": THICK,
             }),
         )
         .row(
-            "building_style",
+            "building",
             "house",
             json!({
-                "name": "House",
                 "walls": [path("wall", "plain")],
                 "inner": path("wall", "plain"),
                 "floor": path("floor", "slab"),
-                "roof": path("roof", "gable"),
+                "roof": {
+                    "shape": "gable", "height": RISE, "eaves": 0.5, "verge": 0.5,
+                    "material": stone, "thick": 0.1, "gable": path("wall", "gable"),
+                },
                 "door": path("prop", "door"),
                 "windows": {
                     "prop": path("prop", "window"),
-                    "every": 3.0,
+                    "apart": 3.0,
                     "up": 1.0,
                     "from": 1,
                 },
@@ -969,14 +918,14 @@ fn town(scene: Value) -> Game {
         .prop_of(
             "door",
             box_glb(DOOR, "wood", grey),
-            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+            json!({ "footprint": [], "opening": { "passes": "shut" } }),
         )
         .prop_of(
             "window",
             box_glb(WINDOW, "wood", grey),
-            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+            json!({ "footprint": [], "opening": { "passes": "shut" } }),
         )
-        .prop("crate", json!({ "type": "none" }))
+        .prop("crate", json!([]))
         .area("town", &Map::open(32, 32), scene)
         .hero("town", 2.0, 2.0)
 }

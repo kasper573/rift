@@ -224,7 +224,7 @@ fn authored_spots(content: &Content, area: area::AreaId) -> Vec<Pos<Meters>> {
 pub fn homes(content: &Content, area: area::AreaId) -> (Vec<Place>, Vec<Place>) {
     let ground = area::load(content, area).walk();
     let scripts = content.built::<Scripts>();
-    let talks = |npc| Interactive::of(scripts.of(OwnerRow::of_row(npc))).is_some();
+    let talks = |npc| Interactive::of(content, scripts.of(OwnerRow::of_row(npc))).is_some();
     let (mut people, mut wild) = (Vec::new(), Vec::new());
     for module in area::modules(content, area) {
         let (at, homes) = match module {

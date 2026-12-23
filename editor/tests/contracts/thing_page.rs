@@ -167,7 +167,7 @@ fn a_list_under_a_thing_is_written_whole_by_its_first_change_and_goes_back_whole
 #[test]
 fn a_part_is_added_by_its_name_with_only_what_it_needs_and_its_cross_takes_it_off() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().prop("lamp", json!({ "type": "none" }));
+    let game = support::game().prop("lamp", json!([]));
     let mut editor = support::open(game, &scratch);
     let mut page = Page::of(&mut editor, "prop", "lamp");
     let bare = page.file(&mut editor);
@@ -263,7 +263,7 @@ fn opening_the_page_of_every_kind_and_leaving_it_writes_nothing() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = statuses(json!({}))
         .item("ore", json!({ "category": "material" }))
-        .prop("lamp", json!({ "type": "none" }))
+        .prop("lamp", json!([]))
         .quest("letter", json!({}))
         .vfx("spark")
         .memory("bribed", "never");
@@ -494,9 +494,14 @@ impl<'a> Walk<'a> {
                     }
                 }
                 SchemaKind::Choice(among) => {
+                    let alike: Vec<String> = among.iter().map(|one| schema::told_as(one)).collect();
                     for (index, choice) in among.into_iter().enumerate() {
-                        let at = format!("{at}<{index}>");
                         let told = schema::told_as(choice);
+                        if alike.iter().filter(|other| **other == told).count() > 1 {
+                            self.found
+                                .push(format!("{at}: two choices are both {told}"));
+                        }
+                        let at = format!("{at}<{index}>");
                         if told == "Object" {
                             self.found.push(format!("{at}: no name but {told}"));
                         }

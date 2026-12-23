@@ -9,10 +9,10 @@ use super::laid::{
     strip_outline, yaw_along,
 };
 use super::{WallCrest, WallId, WallLook};
-use crate::core::content::{RowCheck, serial};
+use crate::core::content::{RowCheck, SchemaMark, serial};
 use crate::core::math::Pos;
 use crate::core::units::Meters;
-use crate::systems::area::automatic::Skip;
+use crate::systems::area::automatic::LeftOut;
 use crate::systems::area::prop::PropPlacement;
 
 /// How many points a wall's line has at the most.
@@ -22,16 +22,25 @@ pub const MAX_RUN_POINTS: usize = 512;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallRun {
+    /// What it is called in the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Name.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("called by its kind"))]
+    pub name: Option<String>,
+    /// The kind of wall it is.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub wall: WallId,
+    /// The points its line runs through.
     #[schemars(with = "Vec<serial::PosRow>")]
     #[serde(
         serialize_with = "serial::points",
         deserialize_with = "serial::points_from"
     )]
     pub points: Vec<Pos<Meters>>,
-    /// The places it leaves out a piece it works out.
+    /// The pieces it works out by itself that were deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skips: Vec<Skip>,
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    pub left_out: Vec<LeftOut>,
 }
 
 /// A stretch of a wall's line left open, from so far along it to so far.
@@ -73,7 +82,7 @@ impl WallRun {
         let half = def.thick.0 / 2.0;
         for (from, to) in standing(line.length(), gaps) {
             let stretch = line.stretch(from, to);
-            match &def.look {
+            match def.look(content) {
                 WallLook::Faced(faced) => {
                     let pieces = ((to - from) / LONGEST_PIECE).ceil().max(1.0) as usize;
                     for piece in 0..pieces {
@@ -94,11 +103,13 @@ impl WallRun {
                             .collect();
                         let middle = line.at((start + end) / 2.0).0;
                         let mut builder = LaidBuilder::at(middle, on.ground(middle));
-                        builder.wall(faced, (-half, half), &stations);
+                        builder.wall(&faced, (-half, half), &stations);
                         work.pieces.extend(builder.finish(content));
                     }
                 }
-                WallLook::Pieces(pieces) => stand_pieces(on, work, pieces, &stretch, &|_| level),
+                WallLook::Pieces(pieces) => {
+                    stand_pieces(on, work, &pieces, &stretch, &|_| level);
+                }
             }
             if def.stops.stops_feet() {
                 work.blocks.push(strip_outline(&stretch, (-half, half)));

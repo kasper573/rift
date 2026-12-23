@@ -4,7 +4,7 @@
 
 use bevy::math::Vec2;
 
-use super::WallFrame;
+use super::look::FrameLook;
 use super::mesh::{Face, Mesher};
 
 /// The frame of a stretch of wall on `face`, from `low` to `high` along and up it, standing
@@ -12,7 +12,7 @@ use super::mesh::{Face, Mesher};
 /// in the stretch.
 pub(super) fn wall(
     mesher: &mut Mesher,
-    frame: &WallFrame,
+    frame: &FrameLook,
     face: &Face,
     (low, high): (Vec2, Vec2),
     blocked: &[(Vec2, Vec2)],
@@ -113,7 +113,7 @@ pub(super) fn wall(
 /// are, and a rail along its foot where the wall has rails.
 pub(super) fn under_slope(
     mesher: &mut Mesher,
-    frame: &WallFrame,
+    frame: &FrameLook,
     face: &Face,
     wide: f32,
     (near, far): (f32, f32),
@@ -173,7 +173,7 @@ pub(super) fn under_slope(
 /// The frame of a gable on `face`, `span` wide at its foot and rising to `rise` in the middle:
 /// a beam under each slope, a post under the ridge and more either side of it, a collar across
 /// half way up, and a rail along its foot where the wall has rails.
-pub(super) fn gable(mesher: &mut Mesher, frame: &WallFrame, face: &Face, span: f32, rise: f32) {
+pub(super) fn gable(mesher: &mut Mesher, frame: &FrameLook, face: &Face, span: f32, rise: f32) {
     let beam = frame.beam.0 as f32;
     let proud = frame.proud.0 as f32;
     let tile = frame.tile.0 as f32;

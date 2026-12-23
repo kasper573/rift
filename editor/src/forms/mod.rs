@@ -31,9 +31,11 @@ use ui::fold::FoldCard;
 use ui::{controls, face, form, input, menu, sheet, theme};
 
 pub use self::holes::{FieldHole, FormHoles, HoleRequest};
+pub(crate) use self::lists::entry_of;
 pub(crate) use self::several::{SeveralEdits, SeveralThings, plain_pointer, put_at, shared_rows};
-pub(crate) use self::standing::{FieldOf, LaidFields, Standing, name_in, name_of_thing};
-pub(crate) use self::standing::{standing, worded};
+pub(crate) use self::standing::{
+    Beneath, FieldOf, LaidFields, Standing, name_in, name_of_thing, standing, worded,
+};
 pub(crate) use self::starts::StartsFrom;
 pub use self::values::metres;
 pub(crate) use self::values::text_of;
@@ -47,7 +49,7 @@ use crate::thumbs;
 use crate::usages::ContentUsages;
 use crate::views::script::nodes::NodeCatalogue;
 
-/// What a hole a blueprint's owners fill is drawn in.
+/// What a script's variable is drawn in, which each of its owners gives a value.
 pub(crate) const VARIABLE: egui::Color32 = ui::ink::TYRIAN;
 
 pub struct FormCx<'a> {
@@ -87,6 +89,8 @@ pub struct FormCx<'a> {
     follows: Option<String>,
     /// What the field being drawn says while it is empty.
     empty: Option<String>,
+    /// The module of a scene the form is of, and where it is in the scene's file.
+    pub(crate) placed: Option<(String, Value)>,
     report: Option<&'a LoadReport>,
     load_errors: HashMap<String, String>,
 }
@@ -182,6 +186,7 @@ impl<'a> FormCx<'a> {
             within: 0,
             follows: None,
             empty: None,
+            placed: None,
             report: project.report.as_deref(),
             load_errors: HashMap::new(),
         }

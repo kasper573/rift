@@ -1,0 +1,15 @@
+{
+  "title": "Blender",
+  "find": {
+    "names": ["blender"],
+    "places": [
+      "/Applications/Blender.app/Contents/MacOS/Blender",
+      "C:/Program Files/Blender Foundation/Blender 5.3/blender.exe",
+      "C:/Program Files/Blender Foundation/Blender 5.2/blender.exe",
+      "C:/Program Files/Blender Foundation/Blender 5.1/blender.exe",
+      "C:/Program Files/Blender Foundation/Blender 5.0/blender.exe"
+    ]
+  },
+  "script": "open.py",
+  "arguments": ["--python", "{script}", "--", "{model}"]
+}

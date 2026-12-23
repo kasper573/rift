@@ -7,7 +7,6 @@ use engine::core::ground::LaysGroundwork;
 use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
-use engine::systems::area::scene::ModuleNode;
 use engine::systems::area::{AreaModule, AreaModuleKind, LaidModule};
 use engine::systems::liquid::LiquidId;
 use ui::egui;
@@ -25,7 +24,7 @@ use super::select::{
     paste_in_place, select_input, selected_nodes, snapped_delta, start_paste,
 };
 use super::viewport::Ghost;
-use super::{AreaDrag, AreaFrame, AreaOverlay, blueprint, lay, nodes, pins, placement, shapes};
+use super::{AreaDrag, AreaFrame, AreaOverlay, lay, nodes, pins, placement, shapes};
 use crate::app::{Editor, PlacePick};
 use crate::clipboard::Clipboard;
 use crate::keymap::EditorKey;
@@ -66,7 +65,7 @@ pub fn input(
         && let Some(Dragged::Row { table, key }) = response
             .dnd_release_payload::<Dragged>()
             .map(|dragged| (*dragged).clone())
-        && Shelf::of_table(&table).is_some()
+        && Shelf::holds(&table)
     {
         drop_file(editor, view_key, frame, key, ground);
         return;
@@ -234,7 +233,7 @@ pub(super) fn brush_input(
     let response = frame.response;
     let nodes::SceneBundle::Area(_) = frame.doc.bundle() else {
         if response.clicked() || response.drag_started() {
-            editor.warn("A blueprint has no ground to shape or paint; do it in an area");
+            editor.warn("A saved group has no ground to shape or paint; do it in an area");
         }
         return;
     };
@@ -490,7 +489,7 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
         let mut whole: Option<Rect<Meters>> = None;
         let ghosts = nodes::modules(&ghost.nodes);
         for module in &ghosts {
-            let mut placed = module.module().clone();
+            let mut placed = module.module.clone();
             placed.shift(at.x, at.y);
             if let Some(bounds) = shapes::bounds(&placed, None) {
                 let kind = placed.kind();
@@ -502,7 +501,7 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
                     6.0,
                     4.0,
                 );
-                if matches!(kind, AreaModuleKind::Life | AreaModuleKind::Object) {
+                if matches!(kind, AreaModuleKind::Life | AreaModuleKind::Thing) {
                     frame.labels.chip(
                         canvas.rect(bounds).min + Vec2::new(0.0, -4.0),
                         shapes::label(&placed, frame.reader.as_ref()),
@@ -722,7 +721,7 @@ pub(super) fn brush_overlay(
 pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Option<Ghost> {
     let changes = draw::would_lay(editor, view_key, frame)?.ok()?;
     let placed = changes.iter().find_map(|change| match change {
-        DrawnChange::Add(AreaModule::Prop(placed)) => Some(placed),
+        DrawnChange::Add(AreaModule::Thing(thing)) => thing.placed(),
         _ => None,
     })?;
     let area = frame.area();
@@ -730,7 +729,7 @@ pub(super) fn ghost(editor: &Editor, view_key: &str, frame: &AreaFrame) -> Optio
         prop: placed.prop,
         place: area
             .snap_surfaces
-            .stand((&area.heights, &area.liquid), placed),
+            .stand((&area.heights, &area.liquid), &placed),
     })
 }
 
@@ -808,9 +807,7 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
         && let [node] = selected_nodes(editor, frame).as_slice()
     {
         match frame.module(node) {
-            Some(AreaModule::Blueprint(_)) => {
-                placement::edit_in_place(editor, view_key, frame, node)
-            }
+            Some(AreaModule::Group(_)) => placement::edit_in_place(editor, view_key, frame, node),
             Some(AreaModule::Building(_)) => {
                 super::select::go_inside(editor, view_key, frame, node)
             }
@@ -847,8 +844,8 @@ pub fn keys(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame)
     if pressed(EditorKey::SelectAll) {
         super::select::select_all(editor, frame);
     }
-    if pressed(EditorKey::MakeBlueprint) {
-        blueprint::make_blueprint_from_selection(editor, frame);
+    if pressed(EditorKey::SaveForReuse) {
+        super::reuse::ask(editor, frame);
     }
     if editor.selection.parts.is_empty() {
         pan_keys(editor, view_key, &input);
@@ -902,10 +899,10 @@ pub(super) fn top_storey(frame: &AreaFrame) -> Storey {
 pub(super) fn top_storey_of(snapshot: &super::AreaSnapshot) -> Storey {
     let top = nodes::modules(snapshot.doc.bundle().nodes())
         .iter()
-        .map(|module| match module.module() {
+        .map(|module| match &module.module {
             AreaModule::Building(building) => building.storeys.len().saturating_sub(1),
             AreaModule::Floor(floor) => floor.storey.index(),
-            AreaModule::Climb(climb) => climb.to.index(),
+            AreaModule::Way(way) => way.storeys[0].max(way.storeys[1]).index(),
             _ => 0,
         })
         .max()
@@ -943,10 +940,9 @@ fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
         _ => None,
     };
     let (turn, scale) = match &module {
-        Some(AreaModule::Prop(placed)) => (Some(placed.yaw), Some(placed.scale)),
-        Some(AreaModule::Blueprint(placed)) => (Some(placed.yaw), None),
-        Some(AreaModule::Building(building)) => (Some(building.yaw), None),
-        Some(AreaModule::Object(object)) => (Some(object.yaw), None),
+        Some(AreaModule::Thing(thing)) => (Some(thing.turn), Some(thing.scale)),
+        Some(AreaModule::Group(placed)) => (Some(placed.turn), None),
+        Some(AreaModule::Building(building)) => (Some(building.turn), None),
         _ => (None, None),
     };
     super::catalogue::arm(editor, view_key, armed);
@@ -966,8 +962,8 @@ fn arm_under_pointer(editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     }
 }
 
-/// Turns what is laid next by a step while a kind is armed, else the selection: props and
-/// objects by the step, anything else a quarter.
+/// Turns what is laid next by a step while a kind is armed, else the selection: things
+/// by the step, anything else a quarter.
 fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool) {
     let step = Degrees(if clockwise { TURN_STEP.0 } else { -TURN_STEP.0 });
     let view = editor.views.area.view_mut(view_key);
@@ -983,15 +979,10 @@ fn turn(editor: &mut Editor, view_key: &str, frame: &AreaFrame, clockwise: bool)
     nodes::change_scene(editor, &frame.bundle, |scene| {
         for node in &turned {
             match scene.module_mut(node)? {
-                ModuleNode {
-                    module: AreaModule::Prop(prop),
-                    ..
-                } => prop.yaw = Degrees((prop.yaw.0 + step.0).rem_euclid(360.0)),
-                ModuleNode {
-                    module: AreaModule::Object(object),
-                    ..
-                } => object.yaw = Degrees((object.yaw.0 + step.0).rem_euclid(360.0)),
-                node => shapes::turn(&mut node.module, clockwise),
+                AreaModule::Thing(thing) => {
+                    thing.turn = Degrees((thing.turn.0 + step.0).rem_euclid(360.0));
+                }
+                module => shapes::turn(module, clockwise),
             }
         }
         let what = shapes::nodes_label(scene, &turned, reader.as_ref())?;

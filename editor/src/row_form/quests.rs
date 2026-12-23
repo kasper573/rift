@@ -4,7 +4,6 @@ use engine::core::script::ScriptDef;
 use engine::core::script::node::Node;
 use engine::systems::area::AreaModule;
 use engine::systems::area::AreaModuleKind;
-use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::QuestDef;
 use engine::systems::quest::effects::{AcceptQuest, OfferQuest, TurnIn};
@@ -16,9 +15,11 @@ use ui::theme;
 
 use crate::app::Editor;
 use crate::project::files::content_of;
+use crate::project::scene_kept_in;
 use crate::scene_graph;
 use crate::tabs::shown_path;
 use crate::views::area::nodes;
+use crate::views::area::shapes;
 use crate::widgets;
 
 pub(super) fn quest_parties_sections(editor: &mut Editor, ui: &mut Ui, quest: &str) {
@@ -40,7 +41,7 @@ pub(super) fn quest_parties_sections(editor: &mut Editor, ui: &mut Ui, quest: &s
             let name = editor.name_of(&party.key);
             ui.horizontal(|ui| {
                 if party.object.is_some() {
-                    widgets::badge(ui, Badge::of_module(AreaModuleKind::Object));
+                    widgets::badge(ui, Badge::of_module(AreaModuleKind::Thing));
                 } else {
                     widgets::table_mark(ui, &party.table);
                 }
@@ -120,20 +121,14 @@ fn quest_parties(editor: &Editor, quest: &str) -> (Vec<Party>, Vec<Party>) {
                 if table == ScriptDef::TABLE || table == TestCharacterDef::TABLE {
                     continue;
                 }
-                let object = usage
-                    .file
-                    .strip_suffix(&format!("/{SCENE_FILE}"))
+                let object = scene_kept_in(&usage.file)
                     .and_then(|bundle| nodes::bundle_in(project, bundle))
                     .and_then(|bundle| {
                         let node = scene_graph::node_pointer(&usage.pointer);
-                        match &nodes::module_node(bundle.nodes(), &node)?.module {
-                            AreaModule::Object(object) => Some(
-                                object
-                                    .name
-                                    .clone()
-                                    .or(object.title.clone())
-                                    .unwrap_or_else(|| "object".to_owned()),
-                            ),
+                        match nodes::module(bundle.nodes(), &node)? {
+                            module @ AreaModule::Thing(_) => {
+                                Some(shapes::label(module, project.reader().as_ref()))
+                            }
                             _ => None,
                         }
                     });

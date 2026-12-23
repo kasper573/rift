@@ -13,14 +13,16 @@ use editor::schema::SchemaShapes;
 use editor::user::{EditorSettings, UserFolder};
 use editor::views::area::AreaSnapshot;
 use editor::views::area::nodes::SceneTree;
-use engine::core::content::Content;
+use engine::core::content::over::Over;
+use engine::core::content::{Content, ContentScope};
 use engine::core::math::Pos;
-use engine::core::units::{Degrees, Meters};
+use engine::core::units::{Degrees, Meters, Storey};
 use engine::core::work::Work;
 use engine::systems::GameSettings;
 use engine::systems::area::AreaModule;
-use engine::systems::area::object::{ObjectDef, ObjectShape};
-use engine::systems::area::scene::{ModuleNode, SceneFolder, SceneNode};
+use engine::systems::area::scene::{SceneGroup, SceneNode};
+use engine::systems::area::thing::Thing;
+use engine::systems::interact::ThingUse;
 use engine::systems::movement::Bodies;
 use serde_json::json;
 use testkit::{Game, Map};
@@ -100,6 +102,13 @@ pub fn delete(editor: &mut Editor, paths: Vec<String>) -> EditorMessage {
     editor::deletion::delete(editor, paths);
     editor.finish_busy();
     editor.messages.newest().expect("the line tells it").clone()
+}
+
+/// Why the last edit was taken back, where the game didn't load with it.
+pub fn refused(editor: &mut Editor) -> Option<String> {
+    files(editor);
+    let project = editor.project.as_mut().expect("a project");
+    project.take_refused().map(|taken| taken.refusal.sentence())
 }
 
 /// The project open in `editor` once what it is loading settles and the editor waits on nothing,
@@ -193,43 +202,47 @@ pub fn shown(editor: &mut Editor, bundle: &str) -> AreaSnapshot {
     }
 }
 
-/// An object named `name` at a point of the map.
-pub fn object(name: &str) -> SceneNode {
-    SceneNode::module(ModuleNode::new(AreaModule::Object(ObjectDef {
+/// A thing named `name` at a point of the map, seen by nobody.
+pub fn thing(name: &str) -> SceneNode {
+    SceneNode::module(AreaModule::Thing(Thing {
         name: Some(name.to_owned()),
-        title: None,
-        nameplate: false,
-        shape: ObjectShape::Point(Pos::new(1.5, 1.5)),
-        look: None,
-        yaw: Degrees::default(),
-        shown: None,
+        prop: None,
+        at: Pos::new(1.5, 1.5),
+        turn: Degrees(0.0),
+        scale: 1.0,
+        storey: Storey::GROUND,
+        lift: Meters(0.0),
+        light: None,
+        when: None,
+        used: Some(Over::whole(
+            &ContentScope::new(),
+            &ThingUse::titled(name.to_owned()),
+        )),
         scripts: Vec::new(),
-    })))
+    }))
 }
 
-/// A folder labelled `label` holding `children`.
-pub fn folder(label: &str, children: Vec<SceneNode>) -> SceneNode {
-    SceneNode::Folder(SceneFolder {
-        label: label.to_owned(),
-        hidden: false,
-        locked: false,
+/// A group named `name` holding `children`.
+pub fn group(name: &str, children: Vec<SceneNode>) -> SceneNode {
+    SceneNode::Group(SceneGroup {
+        name: Some(name.to_owned()),
         children,
     })
 }
 
-/// How many folders the start area of [`large_game`] holds, and how many objects each.
-pub const LARGE_FOLDERS: usize = 8;
-pub const LARGE_PER_FOLDER: usize = 250;
+/// How many groups the start area of [`large_game`] holds, and how many things each.
+pub const LARGE_GROUPS: usize = 8;
+pub const LARGE_PER_GROUP: usize = 250;
 
-/// A game whose start area holds a scene too large to check on a frame: `LARGE_FOLDERS` folders
-/// of `LARGE_PER_FOLDER` objects each.
+/// A game whose start area holds a scene too large to check on a frame: `LARGE_GROUPS` groups
+/// of `LARGE_PER_GROUP` things each.
 pub fn large_game() -> Game {
-    let scene: Vec<SceneNode> = (0..LARGE_FOLDERS)
-        .map(|f| {
-            folder(
-                &format!("Folder {f}"),
-                (0..LARGE_PER_FOLDER)
-                    .map(|o| object(&format!("object {f}.{o}")))
+    let scene: Vec<SceneNode> = (0..LARGE_GROUPS)
+        .map(|g| {
+            group(
+                &format!("Group {g}"),
+                (0..LARGE_PER_GROUP)
+                    .map(|t| thing(&format!("thing {g}.{t}")))
                     .collect(),
             )
         })
@@ -239,7 +252,7 @@ pub fn large_game() -> Game {
             engine::systems::area::scene::write_nodes(&scene)
         })
         .0
-        .expect("objects of no other file write anywhere");
+        .expect("things of no other file write anywhere");
     Game::new()
         .area(AREA, &Map::open(64, 64), written)
         .hero(AREA, 1.0, 1.0)
@@ -252,26 +265,22 @@ pub fn restructured<R>(scene: &mut Vec<SceneNode>, change: impl FnOnce(&mut Scen
     change(&mut SceneTree::new(&mut SceneEdit::new(scene)))
 }
 
-/// What names each node of `nodes`, depth first: an object's name, a folder's label.
+/// The name of each node of `nodes`, depth first.
 pub fn names(nodes: &[SceneNode]) -> Vec<String> {
     let mut found = Vec::new();
     editor::views::area::nodes::walk(nodes, &mut |_, node| {
-        let name = match node.as_module() {
-            Some(AreaModule::Object(object)) => object.name.clone(),
-            _ => node.label().map(str::to_owned),
-        };
-        found.push(name.unwrap_or_default());
+        found.push(node.name().unwrap_or_default().to_owned());
     });
     found
 }
 
-/// What the project open in `editor` loads once what it is loading settles.
-/// The scene of the area or blueprint at `bundle` as its files read now: empty when it doesn't.
+/// The scene of the area or saved group at `bundle` as its files read now: empty when it doesn't.
 pub fn scene(editor: &Editor, bundle: &str) -> Vec<SceneNode> {
     editor::views::area::nodes::bundle_of(editor, bundle)
         .map_or_else(Vec::new, |read| read.nodes().to_vec())
 }
 
+/// What the project open in `editor` loads once what it is loading settles.
 pub fn content(editor: &mut Editor) -> &Content {
     settled(editor).content.as_ref().expect("the folder loads")
 }
@@ -291,7 +300,7 @@ pub fn residents(editor: &mut Editor) -> Vec<String> {
     let reader = editor.reader().expect("a reader");
     editor::views::area::nodes::modules(&scene(editor, &area()))
         .iter()
-        .filter_map(|module| match module.module() {
+        .filter_map(|module| match &module.module {
             AreaModule::Life(life) => {
                 let (npc, _) = editor::views::area::shapes::standing(life)?;
                 reader.path_of(npc).map(str::to_owned)

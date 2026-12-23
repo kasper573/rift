@@ -17,7 +17,8 @@ use crate::core::content::{RowCheck, SchemaMark, serial};
 use crate::core::geometry::{boxed, corners};
 use crate::core::math::{Pos, Rect, Rgb};
 use crate::core::script::ScriptModule;
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::Meters;
+use crate::systems::interact::ThingUse;
 use crate::systems::region::{self, MapIndicator, RegionDef, RegionInside};
 
 /// How near and how far past its edge a place's sounds may fade out.
@@ -280,13 +281,8 @@ impl AreaPlace {
             );
             laid.push(LaidModule::Object(ObjectDef {
                 name: self.name.clone(),
-                title: sign,
-                nameplate: false,
-                shape,
-                look: None,
-                yaw: Degrees(0.0),
-                shown: None,
-                scripts: self.scripts.clone(),
+                used: sign.map(ThingUse::titled),
+                ..ObjectDef::over(shape, self.scripts.clone())
             }));
         }
         laid

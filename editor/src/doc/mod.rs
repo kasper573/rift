@@ -1,6 +1,6 @@
-//! The scene of an open area or blueprint as the editor reads it: its nodes as the typed bundle
+//! The scene of an open area or saved group as the editor reads it: its nodes as the typed bundle
 //! holds them, read once, each known by a [`NodeId`] and found at once by its pointer, with the
-//! folder holding it, what it holds and how many modules lie under it, and its modules listed in
+//! group holding it, what it holds and how many modules lie under it, and its modules listed in
 //! tree order and by kind. The views read the scene through it, so a frame asks of the nodes it
 //! shows rather than walking the scene, and nothing copies the scene to look at it.
 
@@ -14,8 +14,8 @@ pub mod ops;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use engine::systems::area::AreaModuleKind;
-use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::scene::SceneNode;
+use engine::systems::area::{AreaModule, AreaModuleKind};
 
 use crate::views::area::nodes::SceneBundle;
 
@@ -32,7 +32,7 @@ pub struct SceneDoc {
 /// How a scene's nodes are known: shared by the documents of bundles whose scenes read alike.
 struct DocIndex {
     generation: u32,
-    /// Every node, folders before what they hold, so what a folder holds follows it.
+    /// Every node, groups before what they hold, so what a group holds follows it.
     entries: Vec<Entry>,
     top: Vec<NodeId>,
     by_pointer: HashMap<Arc<str>, NodeId>,
@@ -45,7 +45,7 @@ struct DocIndex {
 pub struct DocModule<'a> {
     pub id: NodeId,
     pub pointer: &'a str,
-    pub node: &'a ModuleNode,
+    pub module: &'a AreaModule,
 }
 
 impl SceneDoc {
@@ -97,11 +97,11 @@ impl SceneDoc {
 
     pub fn node(&self, id: NodeId) -> Option<&SceneNode> {
         let entry = self.entry(id)?;
-        let (last, folders) = entry.path.split_last()?;
+        let (last, groups) = entry.path.split_last()?;
         let mut siblings = self.nodes();
-        for &index in folders {
+        for &index in groups {
             siblings = match siblings.get(index as usize)? {
-                SceneNode::Folder(folder) => &folder.children,
+                SceneNode::Group(group) => &group.children,
                 SceneNode::Module(_) => return None,
             };
         }
@@ -113,11 +113,8 @@ impl SceneDoc {
         self.node(self.id(pointer)?)
     }
 
-    pub fn module(&self, id: NodeId) -> Option<&ModuleNode> {
-        match self.node(id)? {
-            SceneNode::Module(module) => Some(module),
-            SceneNode::Folder(_) => None,
-        }
+    pub fn module(&self, id: NodeId) -> Option<&AreaModule> {
+        self.node(id)?.as_module()
     }
 
     /// Where the scene file holds `id`.
@@ -125,14 +122,14 @@ impl SceneDoc {
         self.entry(id).map(|entry| &*entry.pointer)
     }
 
-    /// The folder holding `id`, none at the top.
+    /// The group holding `id`, none at the top.
     pub fn parent(&self, id: NodeId) -> Option<NodeId> {
         self.entry(id)?.parent
     }
 
-    /// The nodes `folder` holds, the top of the scene for none.
-    pub fn children(&self, folder: Option<NodeId>) -> &[NodeId] {
-        match folder {
+    /// The nodes `group` holds, the top of the scene for none.
+    pub fn children(&self, group: Option<NodeId>) -> &[NodeId] {
+        match group {
             None => &self.index.top,
             Some(id) => self.entry(id).map_or(&[], |entry| &entry.children),
         }
@@ -185,7 +182,7 @@ impl SceneDoc {
         Some(DocModule {
             id,
             pointer: self.pointer(id)?,
-            node: self.module(id)?,
+            module: self.module(id)?,
         })
     }
 
@@ -232,12 +229,12 @@ impl DocIndex {
             match node {
                 SceneNode::Module(module) => {
                     self.modules.push(id);
-                    self.kinds.entry(module.module.kind()).or_default().push(id);
+                    self.kinds.entry(module.kind()).or_default().push(id);
                 }
-                SceneNode::Folder(folder) => {
+                SceneNode::Group(group) => {
                     let modules_before = self.modules.len();
                     let children = self.ingest(
-                        &folder.children,
+                        &group.children,
                         Some(id),
                         &format!("{pointer}/children"),
                         path,
@@ -258,17 +255,11 @@ impl DocIndex {
 
 struct Entry {
     pointer: Arc<str>,
-    /// Its index among its siblings, and those of each folder above it, from the top.
+    /// Its index among its siblings, and those of each group above it, from the top.
     path: Box<[u32]>,
     parent: Option<NodeId>,
     children: Vec<NodeId>,
     /// How many nodes lie under it, however deep: they follow it.
     descendants: u32,
     modules_inside: usize,
-}
-
-impl DocModule<'_> {
-    pub fn module(&self) -> &engine::systems::area::AreaModule {
-        &self.node.module
-    }
 }

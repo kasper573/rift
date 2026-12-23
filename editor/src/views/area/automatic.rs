@@ -1,16 +1,12 @@
 //! The Automatic overlay: everything the engine worked out on the stage drawn dotted, each piece
-//! named by what worked it out, and a click on one to take it over as an ordinary node or to
-//! leave it out where it stands.
+//! named by what worked it out, and a click on one to leave it out where it stands.
 
-use engine::core::content::{ContentScope, rescoped};
 use engine::core::math::Rect;
 use engine::core::units::MeterSize;
 use engine::core::units::Meters;
-use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic, Skip};
+use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic, LeftOut};
 use engine::systems::area::scenery::expand::SceneryChunk;
 use engine::systems::area::{AreaModule, LaidModule};
-use engine::systems::build::{Alongside, Climb, WallRun};
-use engine::systems::way::Way;
 use ui::egui::{self, Color32, Pos2, RichText, Stroke, Ui};
 use ui::menu;
 
@@ -35,36 +31,20 @@ pub enum WorkedBy {
     Ground(usize),
 }
 
-/// How a designer takes over something the engine worked out.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TakeOver {
-    /// It becomes an ordinary node of the scene, and what worked it out stops working it out
-    /// there.
-    Detach,
-    /// It is left out where it stands.
-    RemoveHere,
-}
-
-/// Takes `worked` over as `how` says, as one step: whether the game took it. Something a
-/// blueprint brings is taken over only in the blueprint.
-pub fn take_over(
-    editor: &mut Editor,
-    snapshot: &AreaSnapshot,
-    worked: &Worked,
-    how: TakeOver,
-) -> bool {
-    let changes = match how {
-        TakeOver::Detach => detached(snapshot, worked),
-        TakeOver::RemoveHere => removed(snapshot, worked),
-    };
-    let Some(changes) = changes else {
+/// Leaves `worked` out where it stands, as one step: whether the game took it. What a copy of a
+/// saved group brings is left out only in the group.
+pub fn leave_out(editor: &mut Editor, snapshot: &AreaSnapshot, worked: &Worked) -> bool {
+    let Some(change) = without(snapshot, worked) else {
         return false;
     };
-    let label = match how {
-        TakeOver::Detach => "Detach what was worked out",
-        TakeOver::RemoveHere => "Remove what was worked out here",
-    };
-    draw::apply(editor, &snapshot.bundle, changes, label)
+    let label = "Leave out what was worked out here";
+    draw::apply(editor, &snapshot.bundle, vec![change], label)
+}
+
+/// What was chosen in the menu of something worked out.
+enum Chosen {
+    LeaveOut,
+    Open,
 }
 
 /// Where a click on the stage opened the menu of something worked out, and what it was.
@@ -75,7 +55,7 @@ pub struct WorkedMenu {
 }
 
 /// Draws what the engine worked out within the frame's view dotted, with what the pointer is
-/// over named, and says which is which. A click takes one over only while `selecting`.
+/// over named, and says which is which. A click finds one only while `selecting`.
 pub(super) fn overlay(painter: &egui::Painter, frame: &AreaFrame, selecting: bool) {
     let stroke = Stroke::new(1.5, AUTOMATIC_INK);
     for found in worked_within(frame, told_ground(frame)) {
@@ -88,7 +68,7 @@ pub(super) fn overlay(painter: &egui::Painter, frame: &AreaFrame, selecting: boo
             frame.labels.chip(
                 at + egui::vec2(14.0, -10.0),
                 if selecting {
-                    format!("{said} · click to take it over")
+                    format!("{said} · click to leave it out")
                 } else {
                     said
                 },
@@ -137,8 +117,8 @@ pub(super) fn click(editor: &mut Editor, view_key: &str, frame: &AreaFrame) -> b
     true
 }
 
-/// The menu a click on something worked out opened: take it over, leave it out here, or open
-/// the file that worked it out.
+/// The menu a click on something worked out opened: leave it out here, or open the file that worked
+/// it out.
 pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame: &AreaFrame) {
     let id = menu_id(view_key);
     if !egui::Popup::is_id_open(ui.ctx(), id) {
@@ -148,14 +128,10 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
     else {
         return;
     };
-    let through = through_blueprint(frame, &worked);
-    let can = |how: TakeOver| match how {
-        TakeOver::Detach => detached(frame, &worked).is_some(),
-        TakeOver::RemoveHere => removed(frame, &worked).is_some(),
-    };
-    let (detach, remove) = (can(TakeOver::Detach), can(TakeOver::RemoveHere));
+    let through = through_copy(frame, &worked);
+    let gone = without(frame, &worked);
     let file = file_of(frame, &worked);
-    let mut chosen: Option<Option<TakeOver>> = None;
+    let mut chosen = None;
     egui::Popup::new(
         id,
         ui.ctx().clone(),
@@ -166,34 +142,30 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
     .show(|ui| {
         ui.set_min_width(220.0);
         ui.label(RichText::new(said(frame, &worked)).strong());
-        if let Some(blueprint) = &through {
+        if let Some(group) = &through {
             ui.label(
                 RichText::new(format!(
-                    "It comes through {blueprint}: edit the blueprint in place to change it"
+                    "It comes from {group}: change it on the group's page"
                 ))
                 .weak(),
             );
         }
-        if detach && menu::entry(ui, "Detach").clicked() {
-            chosen = Some(Some(TakeOver::Detach));
-            ui.close();
-        }
-        if remove && menu::entry(ui, "Remove here").clicked() {
-            chosen = Some(Some(TakeOver::RemoveHere));
+        if gone.is_some() && menu::entry(ui, "Leave it out here").clicked() {
+            chosen = Some(Chosen::LeaveOut);
             ui.close();
         }
         if let Some(file) = &file
             && menu::entry(ui, format!("Open {}", file_title(file))).clicked()
         {
-            chosen = Some(None);
+            chosen = Some(Chosen::Open);
             ui.close();
         }
     });
     match chosen {
-        Some(Some(how)) => {
-            take_over(editor, frame, &worked, how);
+        Some(Chosen::LeaveOut) => {
+            leave_out(editor, frame, &worked);
         }
-        Some(None) => {
+        Some(Chosen::Open) => {
             if let Some(file) = file {
                 editor.open_path(&file);
             }
@@ -283,10 +255,7 @@ pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
             }
             let terrain = area.stands.grown()[grown.stand].slot;
             found.push(Worked {
-                laid: LaidAutomatic {
-                    piece: AutomaticPiece::Stand,
-                    ..LaidAutomatic::prop(grown.placed.clone())
-                },
+                laid: LaidAutomatic::prop(grown.placed.clone()),
                 by: WorkedBy::Ground(terrain),
             });
         }
@@ -297,6 +266,7 @@ pub fn worked_within(frame: &AreaSnapshot, rect: Rect<Meters>) -> Vec<Worked> {
 /// What the menu and the pointer's label call `worked`: what it is, and what worked it out.
 fn said(frame: &AreaSnapshot, worked: &Worked) -> String {
     let content = &frame.content;
+    let named = |path: &str| file_title(path).to_owned();
     let Worked { laid, by } = worked;
     let what = match (&laid.prop, laid.piece) {
         (Some(placed), _) => file_title(placed.prop.path(content)).to_owned(),
@@ -313,13 +283,16 @@ fn said(frame: &AreaSnapshot, worked: &Worked) -> String {
         WorkedBy::Module(module) => {
             let placed = frame.picture.placed.get(module);
             placed.and_then(|placed| match &placed.module {
-                LaidModule::Way(way) => Some(format!("from {}", way.way.get(content).name)),
-                LaidModule::Floor(floor) => Some(format!("from {}", floor.floor.get(content).name)),
-                LaidModule::Wall(run) => Some(format!("from {}", run.wall.get(content).name)),
+                LaidModule::Way(way) => Some(format!("from {}", named(way.way.path(content)))),
+                LaidModule::Floor(floor) => {
+                    Some(format!("from {}", named(floor.floor.path(content))))
+                }
+                LaidModule::Wall(run) => Some(format!("from {}", named(run.wall.path(content)))),
                 LaidModule::Strewn(_) => match (placed.dressing, module.checked_sub(1)) {
                     (Some(_), Some(before)) => match &frame.picture.placed[before].module {
                         LaidModule::Building(building) => {
-                            Some(format!("dressing of {}", building.style.get(content).name))
+                            let kind = named(building.building.path(content));
+                            Some(format!("dressing of {kind}"))
                         }
                         _ => None,
                     },
@@ -345,83 +318,31 @@ fn source(frame: &AreaSnapshot, worked: &Worked) -> Option<(usize, String)> {
     Some((*module, placed.origin.clone()))
 }
 
-/// The name of the blueprint `worked` comes through, where it does: what only that blueprint
-/// changes.
-fn through_blueprint(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
+/// The name of the saved group `worked` comes from, where it comes through a copy: what only that
+/// group changes.
+fn through_copy(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
     let (module, _) = source(frame, worked)?;
     let placed = &frame.picture.placed[module];
-    let (blueprint, _) = placed.chain.first()?;
-    Some(file_title(blueprint.path(&frame.content)).to_owned())
+    let (group, _) = placed.chain.first()?;
+    Some(file_title(group.path(&frame.content)).to_owned())
 }
 
-/// The skip that leaves `laid` out, and the node it is written in with that node's module as it
-/// stands with the skip: none for something a blueprint brings, or the ground grows.
-fn skipped(frame: &AreaSnapshot, worked: &Worked) -> Option<DrawnChange> {
+/// What leaves `worked` out: the ground without it, or the node that laid it with that said. None
+/// for something a copy of a saved group brings.
+fn without(frame: &AreaSnapshot, worked: &Worked) -> Option<DrawnChange> {
     let Worked { laid, by } = worked;
-    let skip = Skip {
-        at: laid.middle(),
-        piece: laid.piece,
-    };
+    let gone = LeftOut::new(laid.middle(), laid.piece);
     if let WorkedBy::Ground(_) = by {
-        return Some(DrawnChange::LeaveOut(skip.at));
+        return Some(DrawnChange::LeaveOut(gone.at()));
     }
-    through_blueprint(frame, worked).is_none().then_some(())?;
+    through_copy(frame, worked).is_none().then_some(())?;
     let (_, node) = source(frame, worked)?;
     let mut module = frame.module(&node)?.clone();
     match &mut module {
-        AreaModule::Place(place) => place.left_out.push(skip.at),
-        module => module.skips_mut()?.push(skip),
+        AreaModule::Place(place) => place.left_out.push(gone.at()),
+        module => module.left_out_mut()?.push(gone),
     }
     Some(DrawnChange::Set(node, module))
-}
-
-/// What leaving `worked` out where it stands changes: none where it can't be.
-fn removed(frame: &AreaSnapshot, worked: &Worked) -> Option<Vec<DrawnChange>> {
-    Some(vec![skipped(frame, worked)?])
-}
-
-/// What taking `worked` over as an ordinary node changes: the node it becomes beside what
-/// leaves it out. None where it can't be.
-fn detached(frame: &AreaSnapshot, worked: &Worked) -> Option<Vec<DrawnChange>> {
-    let laid = &worked.laid;
-    let content = &frame.content;
-    let module = match laid.piece {
-        AutomaticPiece::Prop | AutomaticPiece::Stand => AreaModule::Prop(laid.prop.clone()?),
-        AutomaticPiece::Wall => {
-            let (module, _) = source(frame, worked)?;
-            let LaidModule::Floor(floor) = &frame.picture.placed[module].module else {
-                return None;
-            };
-            let edge = floor.floor.get(content).edge.as_ref()?;
-            let wall = edge.wall.or_else(|| {
-                edge.along.iter().find_map(|along| match along {
-                    Alongside::Wall { wall } => Some(*wall),
-                    Alongside::Props { .. } => None,
-                })
-            })?;
-            AreaModule::Wall(WallRun {
-                wall,
-                points: laid.line.clone(),
-                skips: Vec::new(),
-            })
-        }
-        AutomaticPiece::Steps => {
-            let (module, _) = source(frame, worked)?;
-            let LaidModule::Way(Way { way, .. }) = &frame.picture.placed[module].module else {
-                return None;
-            };
-            let (foot, top) = (*laid.line.first()?, *laid.line.last()?);
-            AreaModule::Climb(Climb {
-                climb: way.get(content).steps?,
-                foot,
-                top,
-                from: Default::default(),
-                to: Default::default(),
-            })
-        }
-    };
-    let module = rescoped(&module, &ContentScope::of(content), frame.reader.scope()).ok()?;
-    Some(vec![skipped(frame, worked)?, DrawnChange::Add(module)])
 }
 
 /// The file that worked `worked` out, to open: the kind of the module, or the terrain that grows

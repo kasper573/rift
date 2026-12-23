@@ -5,12 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use engine::core::content::{FolderReader, parent_of};
+use engine::core::content::{FolderReader, gltf, parent_of};
 use walkdir::WalkDir;
 
 use super::files::{DiskFile, FileBytes, OnDisk, ProjectFiles, Written, folder_entry, is_folder};
 use super::history::EditStep;
 use super::journal::HistoryKeeper;
+use super::kept::{KeptModels, is_kept};
 
 /// The files of the game folder at `root`, to be written where they differ from disk, and the
 /// steps of the history to be kept once they are.
@@ -18,6 +19,7 @@ pub(super) struct Writing {
     pub root: PathBuf,
     pub files: ProjectFiles,
     pub history: Option<HistoryKept>,
+    pub models: Option<KeptModels>,
 }
 
 /// The steps that stand as the files are written, for `keeper` to keep.
@@ -54,6 +56,7 @@ impl Writing {
             root,
             files,
             history,
+            models,
         } = self;
         let mut done = WritingDone::default();
         let (changed, alike): (Vec<String>, Vec<String>) = files
@@ -78,6 +81,15 @@ impl Writing {
         if let Err(refused) = write_files(&root, &files, changed, &mut done.written) {
             done.refused = Some(refused);
             return done;
+        }
+        for path in done.written.iter().map(|written| written.path.as_str()) {
+            if let Some(models) = models.as_ref().filter(|_| is_kept(path))
+                && let Some(bytes) = files.get(path)
+                && gltf::is_signed(&bytes)
+            {
+                // What isn't kept is asked about when it changes, so nothing is lost by it.
+                let _ = models.keep(path, &bytes);
+            }
         }
         if let Some(history) = history {
             let mut keeper = history

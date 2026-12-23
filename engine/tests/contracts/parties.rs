@@ -611,20 +611,19 @@ fn game() -> Game {
             "village",
             &Map::open(9, 9),
             json!([{
-                "type": "object",
+                "type": "thing",
                 "name": "lever",
-                "title": "Lever",
-                "shape": { "type": "point", "x": 4.0, "y": 4.0 },
-                "look": path("prop", "lever"),
+                "at": { "x": 4.0, "y": 4.0 }, "use": { "title": "Lever", "reach": 1.5 },
+                "prop": path("prop", "lever"),
                 "scripts": [{ "script": "lever_pulled.script.json" }],
             }]),
         )
-        .prop("lever", json!({ "type": "none" }))
+        .prop("lever", json!([]))
         .script(
             "lever_pulled",
             "object",
             json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "use", "reach": 1.5, "next": "quiet" },
+                "interacted": { "type": "on", "event": "interacted", "next": "quiet" },
                 "quiet": { "type": "complete_task", "quest": "vault.quest.json", "task": "quiet" },
             }),
         )

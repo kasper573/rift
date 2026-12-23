@@ -10,7 +10,6 @@ use crate::core::script::RunnerSpec;
 use crate::core::script::Vocabulary;
 use crate::core::script::module_scripts;
 use crate::systems::area::OBJECT_RUNNER;
-use crate::systems::area::spawnable::SPAWNABLE_RUNNER;
 use crate::systems::class;
 use crate::systems::item::ITEM_RUNNER;
 use crate::systems::npc::NPC_RUNNER;
@@ -46,7 +45,7 @@ use crate::core::script::{
 use crate::core::text::LineText;
 use crate::core::time::{GameDay, UnixMillis, WallClock};
 use crate::systems::GameSettings;
-use crate::systems::area::spawnable::SpawnableDef;
+use crate::systems::area::PropDef;
 use crate::systems::area::{self, AreaDef, AreaId, AreaTag};
 use crate::systems::attention::{AttentionId, AttentionMark};
 use crate::systems::combat::credit::KillCredited;
@@ -880,11 +879,20 @@ fn party_name(content: &Content, owner: OwnerRow) -> Option<QuestParty> {
             }
         }
         OBJECT_RUNNER => {
-            let area: AreaId = owner.id();
-            let (_, object) = area::objects(area::placed(content, area))
-                .find(|(index, _)| Some(*index) == owner.object)?;
+            let name = match owner.object {
+                Some(placed) => {
+                    let area: AreaId = owner.id();
+                    let (_, object) = area::objects(area::placed(content, area))
+                        .find(|(index, _)| *index == placed)?;
+                    object
+                        .title()
+                        .map(str::to_owned)
+                        .or_else(|| object.name.clone())?
+                }
+                None => owner.id::<PropDef>().get(content).title()?.to_owned(),
+            };
             QuestParty {
-                name: object.title.clone().or_else(|| object.name.clone())?,
+                name,
                 item: None,
                 npc: None,
             }
@@ -897,11 +905,6 @@ fn party_name(content: &Content, owner: OwnerRow) -> Option<QuestParty> {
                 npc: None,
             }
         }
-        SPAWNABLE_RUNNER => QuestParty {
-            name: owner.id::<SpawnableDef>().get(content).title.clone(),
-            item: None,
-            npc: None,
-        },
         _ => return None,
     })
 }

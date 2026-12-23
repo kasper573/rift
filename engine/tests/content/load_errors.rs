@@ -341,13 +341,13 @@ fn grey(width: u32, height: u32, depth: png::BitDepth) -> Vec<u8> {
 /// names: a door's leaf.
 #[test]
 fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_its_row() {
-    let rock = format!("{}/model.glb", path("prop", "rock"));
+    let rock = format!("{}.glb", path("prop", "rock"));
     let report = game()
         .file(
             &testkit::part_file("hero"),
             glb_of(MAX_CHARACTER_TRIANGLES + 1, &[]),
         )
-        .prop("rock", json!({ "type": "none" }))
+        .prop("rock", json!([]))
         .file(&rock, glb_of(MAX_PROP_TRIANGLES + 1, &[]))
         .prop_of(
             "door",
@@ -357,8 +357,8 @@ fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_i
                 color: [1.0; 4],
             }]),
             json!({
-                "footprint": { "type": "none" },
-                "opening": { "through": "z", "leaf": "slab" },
+                "footprint": [],
+                "opening": { "leaf": "slab" },
             }),
         )
         .try_load()
@@ -373,15 +373,9 @@ fn a_model_over_the_style_budget_or_short_of_what_its_prop_names_is_refused_at_i
     assert_eq!(
         refused,
         [
-            (
-                "no such node",
-                format!("{}/config.json", path("prop", "door"))
-            ),
+            ("no such node", format!("{}.json", path("prop", "door"))),
             ("out of range", path("model", "hero")),
-            (
-                "out of range",
-                format!("{}/config.json", path("prop", "rock"))
-            ),
+            ("out of range", format!("{}.json", path("prop", "rock"))),
         ]
     );
 }
@@ -629,8 +623,11 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
     let night = json!({ "type": "time_share", "time": "Night" });
     let light = |when: Value| {
         json!([{
-            "type": "light", "at": { "x": 2.0, "y": 2.0 }, "color": [255, 200, 120],
-            "intensity": 4.0, "radius": 3.0, "height": 2.0, "when": when,
+            "type": "thing", "prop": path("prop", "lamp"), "at": { "x": 2.0, "y": 2.0 },
+            "light": {
+                "color": [255, 200, 120], "brightness": 4.0, "radius": 3.0, "height": 2.0,
+                "when": when,
+            },
         }])
     };
     let sound = |when: Value| {
@@ -673,6 +670,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
             .asset("icons/time.png", png(1, 1))
             .file("audio/owls.wav", testkit::wav())
             .file("audio/larks.wav", testkit::wav())
+            .prop("lamp", json!([]))
             .npc("wolf", 20.0, json!([]))
             .edit_settings(|settings| {
                 settings["daylight"] = json!({
@@ -714,7 +712,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
                 "campfire",
                 testkit::glb(&[]),
                 json!({
-                    "footprint": { "type": "none" },
+                    "footprint": [],
                     "effects": [{ "play": { "effect": path("effect", "flames") }, "when": when }],
                 }),
             )
@@ -797,7 +795,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
     ] {
         let loaded = game()
             .asset("icons/time.png", png(1, 1))
-            .prop("board", json!({ "type": "none" }))
+            .prop("board", json!([]))
             .npc("wolf", 20.0, modules.clone())
             .script(
                 "wolf_talk",

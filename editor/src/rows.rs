@@ -12,7 +12,6 @@ use engine::core::script::ScriptDef;
 use engine::core::script::ScriptId;
 use engine::core::script::ScriptModule;
 use engine::core::script::{RunnerKind, Vocabulary};
-use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::registry;
 use serde_json::Value;
 
@@ -23,11 +22,12 @@ use crate::make;
 use crate::moves::{self, PathMove, file_name, fixed_place, free_path, free_path_among};
 use crate::names;
 use crate::project::files::{FolderIndex, folder_entry, holds_fields};
-use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles};
+use crate::project::{ContentEdit, FileBytes, Project, ProjectFiles, scene_kept_in};
 use crate::row_form::DoingList;
 use crate::rules;
 use crate::schema;
 use crate::tabs::{EditorPage, file_title, shown_path};
+use crate::usages::is_model;
 use crate::views::script::nodes as script_nodes;
 
 /// Why `name` can't name a file or folder beside the others in `folder`, leaving out the one at
@@ -114,7 +114,7 @@ pub(crate) fn new_path(files: &ProjectFiles, folder: &str, table: &str, name: &s
     free_path(files, folder, &content_file_path("", name, table), &[])
 }
 
-fn content_file_path(folder: &str, name: &str, table: &str) -> String {
+pub(crate) fn content_file_path(folder: &str, name: &str, table: &str) -> String {
     let shape = registry().shape_of(table).unwrap_or(FileShape::Json);
     content_path(folder, name, table, shape)
 }
@@ -217,35 +217,65 @@ pub(crate) fn new_thing_into(
     places: &[(String, String)],
 ) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let runs = places.first().and_then(|(thing, _)| {
+        Some(ScriptOwner {
+            thing,
+            runs_on: runner_of(thing)?,
+            answered: answered_in(project, thing),
+        })
+    });
     let mut edit = ContentEdit::new(format!("New {name}"));
+    let made = make_thing(&mut edit, project, table, name, runs)?;
+    link(&mut edit, project, places, &made)?;
+    editor.try_apply(edit)?;
+    show_made(editor, table, &made);
+    Ok(made)
+}
+
+/// Who runs a script that is made, and the events its other scripts answer.
+pub(crate) struct ScriptOwner<'a> {
+    pub thing: &'a str,
+    pub runs_on: RunnerKind,
+    pub answered: HashSet<&'a str>,
+}
+
+/// Writes into `edit` a new thing of `table` called `name`, a content file or a row of the rules, a
+/// script as one `owner` runs. Gives what references name it by.
+pub(crate) fn make_thing(
+    edit: &mut ContentEdit,
+    project: &Project,
+    table: &str,
+    name: &str,
+    owner: Option<ScriptOwner>,
+) -> Result<String, String> {
     if rules::lists(table) {
-        let word = rules::new_row(&mut edit, project, table, name)
-            .ok_or_else(|| "The rules don't read".to_owned())?;
-        link(&mut edit, project, places, &word)?;
-        editor.try_apply(edit)?;
-        editor.form.last_used.used(table, &word);
-        editor.open_page_behind(EditorPage::Rules);
-        return Ok(word);
+        return rules::new_row(edit, project, table, name)
+            .ok_or_else(|| "The rules don't read".to_owned());
     }
     let path = place_for(project, table, name)
         .ok_or_else(|| format!("A file can't go by that name: it takes {NAME_RULE}"))?;
-    match places.first().and_then(|(thing, _)| runner_of(thing)) {
-        Some(runs_on) if table == ScriptDef::TABLE => {
-            let (thing, _) = &places[0];
-            let nodes = answering_first(project, thing, runs_on, &answered_in(project, thing))?;
+    match owner.filter(|_| table == ScriptDef::TABLE) {
+        Some(owner) => {
+            let nodes = answering_first(project, owner.thing, owner.runs_on, &owner.answered)?;
             let script = ScriptDef {
                 nodes,
-                ..ScriptDef::running_on(runs_on)
+                ..ScriptDef::running_on(owner.runs_on)
             };
             edit.write_content(project, &path, &script)?;
         }
-        _ => make::content_file(&mut edit, project, table, &path, name)?,
+        None => make::content_file(edit, project, table, &path, name)?,
     }
-    link(&mut edit, project, places, &path)?;
-    editor.try_apply(edit)?;
-    editor.form.last_used.used(table, &path);
-    editor.open_page_behind(EditorPage::for_row(table, &path));
     Ok(path)
+}
+
+/// Opens the page of the thing `made` of `table` in the next tab, now the one used last.
+pub(crate) fn show_made(editor: &mut Editor, table: &str, made: &str) {
+    editor.form.last_used.used(table, made);
+    editor.open_page_behind(if rules::lists(table) {
+        EditorPage::Rules
+    } else {
+        EditorPage::for_row(table, made)
+    });
 }
 
 /// Makes a content file of `table` called `name` and bases the thing at `key` on it, as one step. Its
@@ -280,6 +310,20 @@ pub fn take_file_into(
     places: &[(String, String)],
 ) -> Result<String, String> {
     let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let (mut edit, path) = take_file(project, kind, source)?;
+    link(&mut edit, project, places, &path)?;
+    editor.try_apply(edit)?;
+    editor.form.last_used.used(kind.into(), &path);
+    Ok(path)
+}
+
+/// The edit that brings the file `source`, of `kind`, into the game beside most of its kind, and the
+/// path it lands at.
+pub(crate) fn take_file(
+    project: &Project,
+    kind: AssetKind,
+    source: &std::path::Path,
+) -> Result<(ContentEdit, String), String> {
     let name = import_name(source);
     if AssetKind::of(&name) != Some(kind) {
         let takes = kind.extensions().join(" or ");
@@ -295,10 +339,7 @@ pub fn take_file_into(
     let path = free_path(&project.files, &folder, &name, &[]);
     let mut edit = ContentEdit::new(format!("Take {}", names::title_of_file(&path)));
     edit.write(path.clone(), FileBytes::from(bytes));
-    link(&mut edit, project, places, &path)?;
-    editor.try_apply(edit)?;
-    editor.form.last_used.used(kind.into(), &path);
-    Ok(path)
+    Ok((edit, path))
 }
 
 /// Has each of `places` name the file at `path` in `edit`: the value there, or one more of a list.
@@ -313,11 +354,7 @@ fn link(
             .laid_json(thing)
             .ok_or_else(|| format!("{} doesn't read", names::title_of_file(thing)))?;
         let mut fields = (*laid).clone();
-        let named = Value::String(path.to_owned());
-        match fields.pointer_mut(pointer) {
-            Some(Value::Array(list)) => list.push(named),
-            _ => put_at(&mut fields, pointer, Some(named)),
-        }
+        name_at(&mut fields, pointer, path);
         if registry().default_of(thing).is_some() {
             edit.write_json(thing.clone(), &fields);
         } else {
@@ -325,6 +362,15 @@ fn link(
         }
     }
     Ok(())
+}
+
+/// Names what is at `path` at `pointer` of `fields`: the value there, or one more of a list.
+pub(crate) fn name_at(fields: &mut Value, pointer: &str, path: &str) {
+    let named = Value::String(path.to_owned());
+    match fields.pointer_mut(pointer) {
+        Some(Value::Array(list)) => list.push(named),
+        _ => put_at(fields, pointer, Some(named)),
+    }
 }
 
 /// Gives the row `key` of `table` a script module naming a new script beside it, run by rows of
@@ -563,7 +609,11 @@ fn write_copy(
     let step = PathMove::new(path, copy);
     for file in held {
         if let (Some(to), Some(bytes)) = (step.moved(&file), project.files.get(&file)) {
-            edit.write(to, bytes.clone());
+            let along = |picture: &str| step.moved(picture).unwrap_or_else(|| picture.to_owned());
+            let model = is_model(&file)
+                .then(|| moves::model_moved(&bytes, (&file, &to), along))
+                .flatten();
+            edit.write(to, model.map_or_else(|| bytes.clone(), FileBytes::from));
         }
     }
     Ok(())
@@ -881,7 +931,7 @@ pub(crate) fn field_of(project: &Project, file: &str, pointer: &str) -> String {
     if is_scene(file)
         && let Some(row) = project.files.json(file)
         && let Some(kind) = row
-            .pointer(&crate::scene_graph::node_pointer(pointer))
+            .pointer(&crate::scene_graph::written_node(pointer))
             .and_then(TypeTag::of_json)
     {
         return kind;
@@ -901,9 +951,9 @@ pub(crate) fn field_of(project: &Project, file: &str, pointer: &str) -> String {
         .unwrap_or_default()
 }
 
-/// Whether `file` is a scene graph, whose nodes nest in folders' children.
+/// Whether `file` keeps a scene, whose nodes nest in groups' children.
 pub(crate) fn is_scene(file: &str) -> bool {
-    moves::file_name(file) == SCENE_FILE
+    scene_kept_in(file).is_some()
 }
 
 /// Whether `file` is a part of a thing that names content in a format of its own, not JSON.

@@ -21,6 +21,7 @@ use super::check::RowCheck;
 use super::files::{
     FileShape, FileType, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, bundle_of, default_file,
     default_of, fields_file, fields_text, keeps, name_of, part_file, table_of, with_fields,
+    without_extension,
 };
 use super::id::{
     ContentId, ContentScope, Leaf, LeafKind, ScopeTable, in_scope, nearest, with_content,
@@ -1437,7 +1438,7 @@ pub(super) fn contents_of(
         return Vec::new();
     }
     let mut contents = vec![held.to_owned()];
-    if fields_file(held) == file
+    if (fields_file(held) == file || without_extension(file) == Some(held))
         && let Some(files) = table_of(held).and_then(|table| scope.files_named(table))
     {
         contents.extend(files.based_on(held).map(str::to_owned));
@@ -2072,6 +2073,35 @@ impl Loading {
             .map(|file| (file, false))
             .collect();
         files.extend(self.media.iter().map(|file| (file.clone(), thorough)));
+        let mut hashes = self.hashes_of(files);
+        let pictures: BTreeSet<String> = self.pictures_of_models(&hashes);
+        self.media.extend(pictures.iter().cloned());
+        hashes.extend(self.hashes_of(pictures.into_iter().map(|file| (file, thorough)).collect()));
+        self.built(FileHashes(hashes));
+        self.built(BundlePartLists::of(&self.listing));
+    }
+
+    /// The pictures the models among `hashes` draw with that nothing else of the game names, those
+    /// that are there: what a model misses, the check of it tells.
+    fn pictures_of_models(&self, hashes: &BTreeMap<String, FileHash>) -> BTreeSet<String> {
+        let folder = self.folder.clone();
+        let models: Vec<(String, String)> = (hashes.iter())
+            .filter(|(file, _)| AssetKind::of(file) == Some(AssetKind::Model))
+            .map(|(file, hash)| (file.clone(), hash.hash.clone()))
+            .collect();
+        let named = self.each(models, |(model, hash)| {
+            super::media::pictures_of(&model, &hash, || folder.read(&model))
+        });
+        let named: BTreeSet<String> = named.into_iter().flatten().collect();
+        let apart = named.into_iter().filter(|file| !hashes.contains_key(file));
+        apart
+            .filter(|file| folder.version(file).is_some())
+            .collect()
+    }
+
+    /// The hash of each of `files`, asking the folder whether it is known to be whole of those
+    /// marked.
+    fn hashes_of(&mut self, files: Vec<(String, bool)>) -> BTreeMap<String, FileHash> {
         let root = self.folder.clone();
         let vouched = &self.unvouched.vouched;
         let hashed: Vec<(String, io::Result<(FileHash, bool)>)> =
@@ -2104,8 +2134,7 @@ impl Loading {
                 ),
             }
         }
-        self.built(FileHashes(hashes));
-        self.built(BundlePartLists::of(&self.listing));
+        hashes
     }
 
     fn has_settings(&mut self, registry: &ContentRegistry) -> bool {
@@ -2511,6 +2540,10 @@ impl Reads<'_> {
         if let Some(row) = parsed.row.as_mut() {
             let parts = self.listing.parts.get(path).map_or(&[][..], Vec::as_slice);
             let mut reader = Parts::new(path, parts, self.root, self.scope, thorough);
+            if let Some(base) = &layers.own.header.based_on {
+                let parts = self.listing.parts.get(base).map_or(&[][..], Vec::as_slice);
+                reader = reader.based_on(base, parts);
+            }
             loader.read_parts(row.as_mut(), &mut reader);
             let read = reader.finish();
             let gapped = |error: &LoadError| error.problem.weight == Weight::Gap;
@@ -3485,6 +3518,11 @@ pub fn shape_settings() -> SchemaSettings {
     SchemaSettings::draft2020_12().with(|settings| settings.inline_subschemas = true)
 }
 
+/// The schema of `T` with every subschema written out where it is used.
+pub(super) fn type_schema<T: JsonSchema>() -> Schema {
+    settings_schema::<T>(&shape_settings())
+}
+
 fn shape_of<T: JsonSchema>(settings: &SchemaSettings) -> serde_json::Value {
     settings_schema::<T>(settings).to_value()
 }
@@ -3594,7 +3632,7 @@ impl<Row: ContentFile> Laying for RowLoader<Row> {
     }
 
     fn parse_own(&self, value: &serde_json::Value) -> ParseResult {
-        parse_value::<Row>(value).map(|row| {
+        Row::parse(value).map(|row| {
             row.read_held();
             Box::new(row) as Box<dyn Any + Send + Sync>
         })

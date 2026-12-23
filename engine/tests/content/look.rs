@@ -445,7 +445,7 @@ fn looks_cloaked(cloak: Vec2) -> Game {
                 }
             }
             if spot.is_some() {
-                fields["material"] = json!(path("material", "body"));
+                fields["material"] = json!(path("body_material", "body"));
             }
             meshes
                 .iter()
@@ -454,7 +454,7 @@ fn looks_cloaked(cloak: Vec2) -> Game {
                 })
         });
     let game = game.row(
-        "material",
+        "body_material",
         "body",
         json!({
             "skeleton": frame,

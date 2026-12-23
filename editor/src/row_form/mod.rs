@@ -1,6 +1,7 @@
 //! The page of a thing: what stands at its head, its fields, its modules and what it could have
 //! besides, drawn from its kind over what is laid for it.
 
+mod built;
 mod grounds;
 mod head;
 mod modules;
@@ -20,6 +21,7 @@ use engine::core::content::{AssetKind, ContentFile, ModuleRule, fields_file, nam
 use engine::core::script::{RunnerKind, ScriptDef, ScriptId};
 use engine::core::vfx::{VfxDef, VfxShaderDef};
 use engine::systems::actor::ModelDef;
+use engine::systems::area::prop::PropDef;
 use engine::systems::class::ClassDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::registry;
@@ -71,8 +73,19 @@ pub(crate) fn show_row_tab(editor: &mut Editor, ui: &mut Ui, table: &str, key: &
 /// The page of the thing at `key` down the left of the room there is, the rest left for what
 /// shows it.
 pub(crate) fn page_beside(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    page_after(editor, ui, table, key, |_, _| {});
+}
+
+/// The page as `page_beside` lays it, with `first` between its head and the fields of its form.
+pub(crate) fn page_after(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    table: &str,
+    key: &str,
+    first: impl FnOnce(&mut Editor, &mut Ui),
+) {
     panel::page_column(ui, "thing page", |ui| {
-        padded(ui, |ui| show_row(editor, ui, table, key));
+        padded(ui, |ui| show_row_after(editor, ui, table, key, first));
     });
 }
 
@@ -106,18 +119,39 @@ pub(crate) fn padded(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
 
 /// The page of the thing at `key`: its head, and under it its fields.
 pub fn show_row(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    show_row_after(editor, ui, table, key, |_, _| {});
+}
+
+fn show_row_after(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    table: &str,
+    key: &str,
+    first: impl FnOnce(&mut Editor, &mut Ui),
+) {
     if editor.fields_json(key).is_none() {
         ui.label(theme::muted(format!("{} is gone", fields_file(key))));
         return;
     }
     head::show(editor, ui, table, key);
-    show_fields(editor, ui, table, key);
+    show_fields_after(editor, ui, table, key, first);
 }
 
 /// The fields of the thing at `key`, under a head drawn already.
 pub(crate) fn show_fields(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    show_fields_after(editor, ui, table, key, |_, _| {});
+}
+
+fn show_fields_after(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    table: &str,
+    key: &str,
+    first: impl FnOnce(&mut Editor, &mut Ui),
+) {
     let name = editor.name_of(key);
     with_legend(editor, ui, (key, &name), |editor, ui| {
+        first(editor, ui);
         row_form(editor, ui, table, key);
     });
 }
@@ -479,6 +513,7 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
         SfxDef::TABLE => project.read::<SfxDef>(key).is_ok(),
         ModelDef::TABLE => project.read::<ModelDef>(key).is_ok(),
         NpcDef::TABLE => project.read::<NpcDef>(key).is_ok(),
+        PropDef::TABLE => project.read::<PropDef>(key).is_ok(),
         _ => false,
     };
     let apart: &[&str] = match table {
@@ -489,6 +524,7 @@ fn drawn_apart(project: &Project, table: &str, key: &str) -> Vec<&'static str> {
         SfxDef::TABLE => &["volume", "pitch"],
         ModelDef::TABLE => &["hitbox"],
         NpcDef::TABLE => &["appearance"],
+        PropDef::TABLE => &["materials", "footprint"],
         _ => &[],
     };
     apart.to_vec()
@@ -631,12 +667,16 @@ pub fn act(editor: &mut Editor, action: FormAction, table: &str, key: &str) {
 }
 
 /// Asks for a file of `kind` and has each of `places` name it, brought into the game.
-fn take_file(editor: &mut Editor, kind: AssetKind, places: &[(String, String)]) {
-    let picked = rfd::FileDialog::new()
+/// The file of `kind` its user picks from outside the game.
+pub(crate) fn file_from_outside(kind: AssetKind) -> Option<std::path::PathBuf> {
+    rfd::FileDialog::new()
         .set_title("Take one from a file")
         .add_filter(<&str>::from(kind), kind.extensions())
-        .pick_file();
-    if let Some(source) = picked
+        .pick_file()
+}
+
+fn take_file(editor: &mut Editor, kind: AssetKind, places: &[(String, String)]) {
+    if let Some(source) = file_from_outside(kind)
         && let Err(error) = crate::rows::take_file_into(editor, kind, &source, places)
     {
         editor.warn(error);

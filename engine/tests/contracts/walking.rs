@@ -5,12 +5,15 @@ use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Degrees, MeterPos, Meters, Storey};
 use engine::systems::actor::{Action, Actor};
-use engine::systems::area::prop::{Footprint, ModelHash};
+use engine::systems::area::prop::Footprint;
 use engine::systems::held_ground;
 use engine::systems::movement::{self, Bodies, HeardMove, MoveRequest, MoveSeq, position};
 use engine::systems::player::CommandLock;
 use serde_json::{Value, json};
-use testkit::{BODY, Game, HEIGHTS, Map, POND, RUN_PACE, Sim, WALK_PACE, path, rig_clips};
+use testkit::{
+    BODY, Game, HEIGHTS, Map, POND, RUN_PACE, Sim, WALK_PACE, box_footprint, path, rig_clips,
+    round_footprint,
+};
 
 const TICKS: usize = 240;
 
@@ -148,13 +151,13 @@ fn a_wide_ground_walks_as_one_wherever_a_boulder_or_a_rock_stands() {
         .collect();
     let placed: Vec<Value> = boulders
         .iter()
-        .map(|at| json!({ "type": "prop", "prop": path("prop", "block"), "at": { "x": at.x, "y": at.y } }))
+        .map(|at| json!({ "type": "thing", "prop": path("prop", "block"), "at": { "x": at.x, "y": at.y } }))
         .collect();
     let start = Pos::new(10.0, 125.0);
     let end = Offset::new(480.0, 0.0);
     let strewn = Walk::on(far_walking(
         Game::new()
-            .prop("block", json!({ "type": "circle", "radius": 1.0 }))
+            .prop("block", round_footprint(1.0))
             .area("field", &wide(), Value::Array(placed))
             .hero("field", start.x, start.y),
     ))
@@ -214,25 +217,21 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
     let stands = [
         (
             "a boulder",
-            json!({ "type": "prop", "prop": path("prop", "block"), "at": { "x": 7.0, "y": 7.0 } }),
+            json!({ "type": "thing", "prop": path("prop", "block"), "at": { "x": 7.0, "y": 7.0 } }),
         ),
         (
             "an object that looks like a boulder",
             json!({
-                "type": "object",
-                "shape": { "type": "point", "x": 7.0, "y": 7.0 },
-                "look": path("prop", "block"),
+                "type": "thing",
+                "at": { "x": 7.0, "y": 7.0 },
+                "prop": path("prop", "block"),
             }),
         ),
     ];
     for (what, standing) in stands {
-        let boulder = Walk::among(
-            json!({ "type": "circle", "radius": 1.0 }),
-            json!([standing]),
-            Pos::new(2.0, 7.0),
-        )
-        .toward(Offset::new(10.0, 0.0))
-        .trail();
+        let boulder = Walk::among(round_footprint(1.0), json!([standing]), Pos::new(2.0, 7.0))
+            .toward(Offset::new(10.0, 0.0))
+            .trail();
         assert_arrives(&boulder, Offset::new(10.0, 0.0), what);
         let center = Pos::new(7.0, 7.0);
         for at in &boulder {
@@ -247,12 +246,12 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
     // A shed across the way, and the same shed turned along it, clear of it.
     let shed = |yaw: f32| {
         Walk::among(
-            json!({ "type": "box", "width": 0.5, "depth": 6.0 }),
+            box_footprint(0.5, 6.0),
             json!([{
-                "type": "object",
-                "shape": { "type": "point", "x": 7.0, "y": 9.5 },
-                "look": path("prop", "block"),
-                "yaw": yaw,
+                "type": "thing",
+                "at": { "x": 7.0, "y": 9.5 },
+                "prop": path("prop", "block"),
+                "turn": yaw,
             }]),
             Pos::new(2.0, 7.0),
         )
@@ -274,8 +273,8 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
 
     let edge = Offset::new(5.0 - 1.0 - radius + give, 0.0);
     let hair_off = Walk::among(
-        json!({ "type": "circle", "radius": 1.0 }),
-        json!([{ "type": "prop", "prop": path("prop", "block"), "at": { "x": 7.0, "y": 7.0 } }]),
+        round_footprint(1.0),
+        json!([{ "type": "thing", "prop": path("prop", "block"), "at": { "x": 7.0, "y": 7.0 } }]),
         Pos::new(2.0, 7.0),
     )
     .toward(edge)
@@ -288,10 +287,10 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
 
     let wall = |gap: f64| {
         let width = 6.0 - gap / 2.0;
-        let footprint = json!({ "type": "box", "width": width, "depth": 0.5 });
+        let footprint = box_footprint(width, 0.5);
         let walls = json!([
-            { "type": "prop", "prop": path("prop", "block"), "at": { "x": 1.0 + width / 2.0, "y": 7.0 } },
-            { "type": "prop", "prop": path("prop", "block"), "at": { "x": 13.0 - width / 2.0, "y": 7.0 } },
+            { "type": "thing", "prop": path("prop", "block"), "at": { "x": 1.0 + width / 2.0, "y": 7.0 } },
+            { "type": "thing", "prop": path("prop", "block"), "at": { "x": 13.0 - width / 2.0, "y": 7.0 } },
         ]);
         Walk::among(footprint, walls, Pos::new(7.0, 3.0))
             .toward(Offset::new(0.0, 8.0))
@@ -325,8 +324,8 @@ fn a_walk_goes_round_what_blocks_and_through_a_notch_a_body_fits() {
     ];
     let points: Vec<Value> = cup.iter().map(|(x, y)| json!({ "x": x, "y": y })).collect();
     let round_the_cup = Walk::among(
-        json!({ "type": "polygon", "parts": [points] }),
-        json!([{ "type": "prop", "prop": path("prop", "block"), "at": { "x": 7.0, "y": 7.0 } }]),
+        json!([points]),
+        json!([{ "type": "thing", "prop": path("prop", "block"), "at": { "x": 7.0, "y": 7.0 } }]),
         Pos::new(7.0, 9.5),
     )
     .toward(Offset::new(0.0, -6.0))
@@ -353,11 +352,11 @@ fn a_walk_is_headed_no_farther_than_the_game_lets_one_be_and_winds_no_longer() {
     let walled = |radius: f64, cap: f64| {
         Walk::on(
             Game::new()
-                .prop("block", json!({ "type": "box", "width": 10.0, "depth": 0.5 }))
+                .prop("block", box_footprint(10.0, 0.5))
                 .area(
                     "field",
                     &Map::open(19, 19),
-                    json!([{ "type": "prop", "prop": path("prop", "block"), "at": { "x": 9.0, "y": 9.0 } }]),
+                    json!([{ "type": "thing", "prop": path("prop", "block"), "at": { "x": 9.0, "y": 9.0 } }]),
                 )
                 .hero("field", 9.0, 6.0)
                 .edit_settings(|settings| {
@@ -406,7 +405,7 @@ fn a_footprint_fitted_to_a_model_takes_the_ground_under_all_of_it_a_walker_meets
     ]
     .concat();
     let fitted = |tall: f64| {
-        Footprint::fitted(&boulder, Meters(tall), ModelHash("boulder".to_owned()))
+        Footprint::fitted(&boulder, Meters(tall))
             .expect("a model standing on the ground has a footprint")
     };
     let takes = |footprint: &Footprint, x: f64| {
@@ -433,8 +432,7 @@ fn a_footprint_fitted_to_a_model_takes_the_ground_under_all_of_it_a_walker_meets
     ]
     .concat();
     let arch = |tall: f64| {
-        Footprint::fitted(&archway, Meters(tall), ModelHash("arch".to_owned()))
-            .expect("an archway stands on the ground")
+        Footprint::fitted(&archway, Meters(tall)).expect("an archway stands on the ground")
     };
     let ordinary = arch(1.8);
     assert!(

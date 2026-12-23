@@ -5,18 +5,14 @@
 
 use engine::core::content::{Content, ContentFile, FolderReader, name_of, table_of};
 use engine::core::script::ScriptDef;
-use engine::systems::area::blueprint::BlueprintId;
+use engine::systems::area::group::GroupId;
 use engine::systems::area::prop::{PropDef, PropId, PropStance};
 use engine::systems::area::{
-    AreaDef, AreaModule, BlueprintDef, LifeKind, TerrainDef, TerrainId, WeatherDef, WeatherId,
+    AreaDef, AreaModule, GroupDef, LifeKind, TerrainDef, TerrainId, WeatherDef, WeatherId,
 };
-use engine::systems::build::{
-    BuildingStyleDef, BuildingStyleId, ClimbDef, ClimbId, FloorDef, FloorId, RoofDef, RoofId,
-    WallDef, WallId,
-};
+use engine::systems::build::{BuildingDef, BuildingId, FloorDef, FloorId, WallDef, WallId};
 use engine::systems::liquid::{LiquidDef, LiquidId};
 use engine::systems::npc::NpcDef;
-use engine::systems::resource::ResourceDef;
 use engine::systems::way::{WayDef, WayId};
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, IntoStaticStr, VariantArray};
@@ -68,14 +64,17 @@ impl Armed {
             reader.path_of(id).map(|path| Armed::File(path.to_owned()))
         }
         match module {
-            AreaModule::Prop(placed) => file(reader, placed.prop),
-            AreaModule::Blueprint(placed) => file(reader, placed.blueprint),
+            AreaModule::Thing(thing) => match thing.prop {
+                Some(prop) => file(reader, prop),
+                None => Some(Armed::Plain(PlainKind::Spot)),
+            },
+            AreaModule::Group(placed) => file(reader, placed.based_on),
             AreaModule::Life(life) => {
                 life.shares()
                     .next()
                     .and_then(|(_, share)| match share.what {
                         LifeKind::Npc(npc) => file(reader, npc),
-                        LifeKind::Resource(resource) => file(reader, resource),
+                        LifeKind::Prop(prop) => file(reader, prop),
                     })
             }
             AreaModule::Script(script) => file(reader, script.script),
@@ -83,23 +82,10 @@ impl Armed {
                 Some(_) => PlainKind::Fog,
                 None => PlainKind::Place,
             })),
-            AreaModule::Building(building) => file(reader, building.style),
+            AreaModule::Building(building) => file(reader, building.building),
             AreaModule::Floor(floor) => file(reader, floor.floor),
-            AreaModule::Roof(roof) => file(reader, roof.roof),
             AreaModule::Wall(run) => file(reader, run.wall),
             AreaModule::Way(way) => file(reader, way.way),
-            AreaModule::Climb(climb) => file(reader, climb.climb),
-            AreaModule::Object(_) => Some(Armed::Plain(PlainKind::Object)),
-            AreaModule::Light(_) => Some(Armed::Plain(PlainKind::Light)),
-        }
-    }
-
-    /// The shelf its card sits on, none for a file of a type the stage lays nothing of.
-    pub fn shelf(&self) -> Option<Shelf> {
-        match self {
-            Armed::File(path) => Shelf::of_table(table_of(path)?),
-            Armed::Brush(_) => Some(Shelf::Land),
-            Armed::Plain(plain) => Some(plain.shelf()),
         }
     }
 }
@@ -124,8 +110,7 @@ pub enum GroundBrush {
 pub enum PlainKind {
     Place,
     Fog,
-    Light,
-    Object,
+    Spot,
 }
 
 impl PlainKind {
@@ -133,8 +118,7 @@ impl PlainKind {
         match self {
             PlainKind::Place => "Place",
             PlainKind::Fog => "Fog bank",
-            PlainKind::Light => "Bare light",
-            PlainKind::Object => "Object",
+            PlainKind::Spot => "Spot to click",
         }
     }
 
@@ -143,8 +127,7 @@ impl PlainKind {
         match self {
             PlainKind::Place => "a name, safety, sounds, a scatter or scripts over a patch",
             PlainKind::Fog => "a bank of fog over a box",
-            PlainKind::Light => "a point light no prop carries",
-            PlainKind::Object => "a spot or a box with scripts: a warp, a sign",
+            PlainKind::Spot => "a spot players use, with nothing to see there",
         }
     }
 
@@ -153,15 +136,15 @@ impl PlainKind {
         match self {
             PlainKind::Place => AreaDef::TABLE,
             PlainKind::Fog => WeatherDef::TABLE,
-            PlainKind::Light => PropDef::TABLE,
-            PlainKind::Object => ScriptDef::TABLE,
+            PlainKind::Spot => ScriptDef::TABLE,
         }
     }
 
     pub fn shelf(self) -> Shelf {
         match self {
-            PlainKind::Fog | PlainKind::Light => Shelf::Air,
-            PlainKind::Place | PlainKind::Object => Shelf::Places,
+            PlainKind::Fog => Shelf::Air,
+            PlainKind::Place => Shelf::Places,
+            PlainKind::Spot => Shelf::Things,
         }
     }
 }
@@ -194,6 +177,12 @@ pub enum Shelf {
     Places,
 }
 
+/// Whether an area is built of what `table` holds, which its cards put there.
+pub(crate) fn is_built_of(table: &str) -> bool {
+    let shelves = [Shelf::Build, Shelf::Ways, Shelf::Things];
+    shelves.iter().any(|shelf| shelf.tables().contains(&table))
+}
+
 impl Shelf {
     /// The content types whose files are cards of the shelf, in the order it lists them.
     pub fn tables(self) -> &'static [&'static str] {
@@ -202,24 +191,33 @@ impl Shelf {
             Shelf::Liquid => &[LiquidDef::TABLE],
             Shelf::Ways => &[WayDef::TABLE],
             Shelf::Build => &[
-                BuildingStyleDef::TABLE,
+                PropDef::TABLE,
+                BuildingDef::TABLE,
                 WallDef::TABLE,
                 FloorDef::TABLE,
-                RoofDef::TABLE,
-                ClimbDef::TABLE,
             ],
-            Shelf::Things => &[PropDef::TABLE, BlueprintDef::TABLE],
-            Shelf::Life => &[NpcDef::TABLE, ResourceDef::TABLE],
+            Shelf::Things => &[PropDef::TABLE, GroupDef::TABLE],
+            Shelf::Life => &[NpcDef::TABLE, PropDef::TABLE],
             Shelf::Air => &[WeatherDef::TABLE],
             Shelf::Places => &[ScriptDef::TABLE],
         }
     }
 
-    pub fn of_table(table: &str) -> Option<Shelf> {
-        Shelf::VARIANTS
-            .iter()
-            .copied()
-            .find(|shelf| shelf.tables().contains(&table))
+    /// Whether the stage lays something of the files of `table`.
+    pub fn holds(table: &str) -> bool {
+        (Shelf::VARIANTS.iter()).any(|shelf| shelf.tables().contains(&table))
+    }
+
+    /// The shelf the prop `def` sits on: what goes into a wall with what is built, what is
+    /// harvested with what lives.
+    pub fn of_prop(def: &PropDef) -> Shelf {
+        if def.opening.is_some() {
+            Shelf::Build
+        } else if def.harvest.is_some() {
+            Shelf::Life
+        } else {
+            Shelf::Things
+        }
     }
 
     /// What its kinds are, in the line an empty shelf says.
@@ -227,12 +225,12 @@ impl Shelf {
         match self {
             Shelf::Land => "Brushes that shape the ground, and terrains to paint it.",
             Shelf::Liquid => "Liquids: a click fills a hollow, a drag draws a river.",
-            Shelf::Ways => "Ways: roads, lanes and paths, drawn as lines.",
-            Shelf::Build => "Building styles, walls, floors, roofs, climbs, doors and windows.",
-            Shelf::Things => "Props and blueprints.",
+            Shelf::Ways => "Ways: roads, lanes, paths and steps, drawn as lines.",
+            Shelf::Build => "Buildings, walls, floors, doors and windows.",
+            Shelf::Things => "Props, saved groups and spots to click.",
             Shelf::Life => "Townsfolk, monsters and wildlife, and what is harvested.",
-            Shelf::Air => "Weathers, fog and bare lights.",
-            Shelf::Places => "Places, objects and area-wide scripts.",
+            Shelf::Air => "Weathers and fog.",
+            Shelf::Places => "Places and area-wide scripts.",
         }
     }
 }
@@ -243,17 +241,17 @@ pub enum Kind {
     Prop(PropId),
     /// A prop whose kind says it is an opening: a door or a window, set in a wall.
     Opening(PropId),
-    Blueprint(BlueprintId),
+    Group(GroupId),
     Life(LifeKind),
     Brush(GroundBrush),
     Terrain(TerrainId),
     Liquid(LiquidId),
     Way(WayId),
+    /// A way that is only its steps: stairs or a ladder standing by itself.
+    Steps(WayId),
     Wall(WallId),
     Floor(FloorId),
-    Roof(RoofId),
-    Style(BuildingStyleId),
-    Climb(ClimbId),
+    Building(BuildingId),
     Weather(WeatherId),
     Script(engine::core::script::ScriptId),
     Plain(PlainKind),
@@ -298,22 +296,30 @@ impl Kind {
         Some(match table {
             PropDef::TABLE => {
                 let prop = id::<PropDef>(reader, path)?;
-                match reader.read::<PropDef>(path).ok()?.opening {
-                    Some(_) => Kind::Opening(prop),
-                    None => Kind::Prop(prop),
+                let def = reader.read::<PropDef>(path).ok()?;
+                if def.opening.is_some() {
+                    Kind::Opening(prop)
+                } else if def.harvest.is_some() {
+                    Kind::Life(LifeKind::Prop(prop))
+                } else {
+                    Kind::Prop(prop)
                 }
             }
-            BlueprintDef::TABLE => Kind::Blueprint(id(reader, path)?),
+            GroupDef::TABLE => Kind::Group(id(reader, path)?),
             NpcDef::TABLE => Kind::Life(LifeKind::Npc(id(reader, path)?)),
-            ResourceDef::TABLE => Kind::Life(LifeKind::Resource(id(reader, path)?)),
             TerrainDef::TABLE => Kind::Terrain(id(reader, path)?),
             LiquidDef::TABLE => Kind::Liquid(id(reader, path)?),
-            WayDef::TABLE => Kind::Way(id(reader, path)?),
+            WayDef::TABLE => {
+                let way = id(reader, path)?;
+                if reader.read::<WayDef>(path).ok()?.is_steps() {
+                    Kind::Steps(way)
+                } else {
+                    Kind::Way(way)
+                }
+            }
             WallDef::TABLE => Kind::Wall(id(reader, path)?),
             FloorDef::TABLE => Kind::Floor(id(reader, path)?),
-            RoofDef::TABLE => Kind::Roof(id(reader, path)?),
-            BuildingStyleDef::TABLE => Kind::Style(id(reader, path)?),
-            ClimbDef::TABLE => Kind::Climb(id(reader, path)?),
+            BuildingDef::TABLE => Kind::Building(id(reader, path)?),
             WeatherDef::TABLE => Kind::Weather(id(reader, path)?),
             ScriptDef::TABLE => Kind::Script(id(reader, path)?),
             _ => return None,
@@ -325,17 +331,15 @@ impl Kind {
         let named = |path: Option<&str>| path.map_or("a kind", name_of).to_owned();
         match *self {
             Kind::Prop(id) | Kind::Opening(id) => named(reader.path_of(id)),
-            Kind::Blueprint(id) => named(reader.path_of(id)),
+            Kind::Group(id) => named(reader.path_of(id)),
             Kind::Life(LifeKind::Npc(id)) => named(reader.path_of(id)),
-            Kind::Life(LifeKind::Resource(id)) => named(reader.path_of(id)),
+            Kind::Life(LifeKind::Prop(id)) => named(reader.path_of(id)),
             Kind::Terrain(id) => named(reader.path_of(id)),
             Kind::Liquid(id) => named(reader.path_of(id)),
-            Kind::Way(id) => named(reader.path_of(id)),
+            Kind::Way(id) | Kind::Steps(id) => named(reader.path_of(id)),
             Kind::Wall(id) => named(reader.path_of(id)),
             Kind::Floor(id) => named(reader.path_of(id)),
-            Kind::Roof(id) => named(reader.path_of(id)),
-            Kind::Style(id) => named(reader.path_of(id)),
-            Kind::Climb(id) => named(reader.path_of(id)),
+            Kind::Building(id) => named(reader.path_of(id)),
             Kind::Weather(id) => named(reader.path_of(id)),
             Kind::Script(id) => named(reader.path_of(id)),
             Kind::Brush(brush) => brush.as_ref().to_owned(),
@@ -348,10 +352,10 @@ impl Kind {
         matches!(
             self,
             Kind::Prop(_)
-                | Kind::Blueprint(_)
+                | Kind::Group(_)
                 | Kind::Life(_)
-                | Kind::Style(_)
-                | Kind::Plain(PlainKind::Object)
+                | Kind::Building(_)
+                | Kind::Plain(PlainKind::Spot)
         )
     }
 
@@ -389,17 +393,19 @@ impl Kind {
                 let Some(def) = loaded(content, reader, way) else {
                     return brings;
                 };
-                brings.push(format!("{} laid under it", named(reader, def.terrain)));
+                if let Some(terrain) = def.terrain {
+                    brings.push(format!("{} laid under it", named(reader, terrain)));
+                }
                 brings.push("The ground eased to its steepest slope".to_owned());
-                if !def.edges.is_empty() {
+                if !def.along.is_empty() {
                     brings.push(format!(
                         "{} thing{} set along its sides",
-                        def.edges.len(),
-                        ui::words::plural(def.edges.len())
+                        def.along.len(),
+                        ui::words::plural(def.along.len())
                     ));
                 }
-                if let Some(steps) = def.steps {
-                    brings.push(format!("{} where it is too steep", named(reader, steps)));
+                if def.steps.is_some() {
+                    brings.push("Steps where it is too steep".to_owned());
                 }
                 if let Some(deck) = def.deck {
                     brings.push(format!("{} where it crosses liquid", named(reader, deck)));
@@ -410,7 +416,7 @@ impl Kind {
                     return brings;
                 };
                 brings.push("The ground under it levelled or cut to its height".to_owned());
-                if let Some(wall) = def.edge.as_ref().and_then(|edge| edge.wall) {
+                if let Some(wall) = def.edge {
                     brings.push(format!(
                         "{} along its edge where the ground beside lies lower",
                         named(reader, wall)
@@ -426,17 +432,16 @@ impl Kind {
                     brings.push(format!("{} where a way crosses it", named(reader, gate)));
                 }
             }
-            Kind::Style(style) => {
-                let Some(def) = loaded(content, reader, style) else {
+            Kind::Building(building) => {
+                let Some(def) = loaded(content, reader, building) else {
                     return brings;
                 };
                 brings.push(format!(
-                    "{}, {} and {}",
+                    "{}, {} and a roof",
                     def.walls
                         .first()
                         .map_or_else(|| "walls".to_owned(), |wall| named(reader, *wall)),
-                    named(reader, def.floor),
-                    named(reader, def.roof)
+                    named(reader, def.floor)
                 ));
                 brings.push(format!(
                     "{} in the side facing the nearest way",
@@ -445,10 +450,12 @@ impl Kind {
                 if def.windows.is_some() {
                     brings.push("Windows spaced along its walls".to_owned());
                 }
-                if let Some(flight) = def.flight {
-                    brings.push(format!("{} between its storeys", named(reader, flight)));
+                if def.stairs.is_some() {
+                    brings.push("Stairs between its storeys".to_owned());
                 }
-                brings.push("Its own light and hush indoors".to_owned());
+                if def.indoors.is_some() {
+                    brings.push("Its own light and hush indoors".to_owned());
+                }
             }
             Kind::Liquid(liquid) => {
                 let Some(def) = loaded(content, reader, liquid) else {
@@ -476,10 +483,9 @@ impl Kind {
             Kind::Life(_) => {
                 brings.push("Keeps out of safe places, and of houses it wasn't laid in".to_owned());
             }
-            Kind::Blueprint(_)
+            Kind::Group(_)
             | Kind::Brush(_)
-            | Kind::Roof(_)
-            | Kind::Climb(_)
+            | Kind::Steps(_)
             | Kind::Weather(_)
             | Kind::Script(_)
             | Kind::Plain(_) => {}
@@ -497,15 +503,14 @@ impl Kind {
     pub fn click(&self, whole: bool) -> Click {
         match self {
             Kind::Life(_) if whole => Click::Points(DrawShape::Patch),
-            Kind::Prop(_) | Kind::Opening(_) | Kind::Blueprint(_) | Kind::Life(_) => {
+            Kind::Prop(_) | Kind::Opening(_) | Kind::Group(_) | Kind::Life(_) => {
                 Click::Lays(DrawShape::Spot)
             }
             Kind::Brush(_) | Kind::Terrain(_) => Click::Nothing,
-            Kind::Climb(_) => Click::Lays(DrawShape::Spot),
+            Kind::Steps(_) => Click::Lays(DrawShape::Spot),
             Kind::Liquid(_) | Kind::Floor(_) => Click::Lays(DrawShape::Patch),
-            Kind::Roof(_) => Click::Lays(DrawShape::Spot),
             Kind::Way(_) | Kind::Wall(_) => Click::Points(DrawShape::Line),
-            Kind::Style(_) => Click::Points(DrawShape::Patch),
+            Kind::Building(_) => Click::Points(DrawShape::Patch),
             Kind::Weather(_) | Kind::Script(_) => Click::Lays(DrawShape::Spot),
             Kind::Plain(PlainKind::Place) => Click::Points(DrawShape::Patch),
             Kind::Plain(PlainKind::Fog) => Click::Nothing,
@@ -517,18 +522,14 @@ impl Kind {
     pub fn drag(&self, whole: bool) -> Drag {
         match self {
             Kind::Life(_) if whole => Drag::Boxes,
-            Kind::Prop(_) | Kind::Opening(_) | Kind::Blueprint(_) | Kind::Life(_) => Drag::Aims,
+            Kind::Prop(_) | Kind::Opening(_) | Kind::Group(_) | Kind::Life(_) => Drag::Aims,
             Kind::Liquid(_) | Kind::Way(_) => Drag::Strokes,
             Kind::Wall(_) if whole => Drag::Boxes,
-            Kind::Wall(_) | Kind::Climb(_) => Drag::Draws,
-            Kind::Floor(_) | Kind::Roof(_) | Kind::Style(_) => Drag::Boxes,
+            Kind::Wall(_) | Kind::Steps(_) => Drag::Draws,
+            Kind::Floor(_) | Kind::Building(_) => Drag::Boxes,
             Kind::Plain(PlainKind::Place | PlainKind::Fog) => Drag::Boxes,
-            Kind::Plain(PlainKind::Object) => Drag::Aims,
-            Kind::Brush(_)
-            | Kind::Terrain(_)
-            | Kind::Weather(_)
-            | Kind::Script(_)
-            | Kind::Plain(PlainKind::Light) => Drag::Nothing,
+            Kind::Plain(PlainKind::Spot) => Drag::Aims,
+            Kind::Brush(_) | Kind::Terrain(_) | Kind::Weather(_) | Kind::Script(_) => Drag::Nothing,
         }
     }
 
@@ -563,19 +564,18 @@ impl Kind {
                 (Click::Lays(DrawShape::Patch), _) => Some("click fills what encloses the pointer"),
                 (Click::Lays(_), Kind::Weather(_)) => Some("click sets it for the area"),
                 (Click::Lays(_), Kind::Script(_)) => Some("click runs it area-wide"),
-                (Click::Lays(_), Kind::Climb(_)) => Some("click on a wall stands a ladder"),
-                (Click::Lays(_), Kind::Roof(_)) => Some("click on a building has it wear this"),
+                (Click::Lays(_), Kind::Steps(_)) => Some("click on a wall stands a ladder"),
                 (Click::Lays(_), _) => Some("click puts one"),
             };
             let drag = match (self.drag(whole), self) {
                 (Drag::Nothing, _) => None,
                 (Drag::Aims, Kind::Opening(_)) => Some("drag slides it along the wall"),
                 (Drag::Aims, _) => Some("drag aims it"),
-                (Drag::Boxes, Kind::Style(_)) => Some("drag a box, a house"),
+                (Drag::Boxes, Kind::Building(_)) => Some("drag a box, a house"),
                 (Drag::Boxes, Kind::Wall(_)) => Some("drag a room of it"),
                 (Drag::Boxes, Kind::Life(_)) => Some("drag a box they live in"),
                 (Drag::Boxes, _) => Some("drag a box"),
-                (Drag::Draws, Kind::Climb(_)) => Some("drag from its foot to its top"),
+                (Drag::Draws, Kind::Steps(_)) => Some("drag from its foot to its top"),
                 (Drag::Draws, _) => Some("drag a run"),
                 (Drag::Strokes, _) => Some("drag draws it"),
             };
@@ -615,13 +615,13 @@ impl Drawn for Kind {
         match self {
             Kind::Prop(_)
             | Kind::Opening(_)
-            | Kind::Blueprint(_)
+            | Kind::Group(_)
             | Kind::Weather(_)
             | Kind::Script(_) => &[Spot],
             Kind::Liquid(_) => &[Patch, Line],
-            Kind::Brush(_) | Kind::Terrain(_) | Kind::Way(_) | Kind::Climb(_) => &[Line],
+            Kind::Brush(_) | Kind::Terrain(_) | Kind::Way(_) | Kind::Steps(_) => &[Line],
             Kind::Wall(_) => &[Line, Patch],
-            Kind::Floor(_) | Kind::Roof(_) | Kind::Style(_) => &[Patch],
+            Kind::Floor(_) | Kind::Building(_) => &[Patch],
             Kind::Life(_) => &[Spot, Patch],
             Kind::Plain(PlainKind::Place | PlainKind::Fog) => &[Patch],
             Kind::Plain(_) => &[Spot],
@@ -632,15 +632,14 @@ impl Drawn for Kind {
         match *self {
             Kind::Prop(prop) => lay::prop(prop, gesture, cx),
             Kind::Opening(prop) => lay::opening(prop, gesture, cx),
-            Kind::Blueprint(blueprint) => lay::blueprint(blueprint, gesture, cx),
+            Kind::Group(group) => lay::group(group, gesture, cx),
             Kind::Life(what) => lay::life(what, gesture, cx),
             Kind::Liquid(liquid) => lay::liquid(liquid, gesture, cx),
             Kind::Way(way) => lay::way(way, gesture, cx),
             Kind::Wall(wall) => lay::wall(wall, gesture, cx),
             Kind::Floor(floor) => lay::floor(floor, gesture, cx),
-            Kind::Roof(roof) => lay::roof(roof, gesture, cx),
-            Kind::Style(style) => lay::building(style, gesture, cx),
-            Kind::Climb(climb) => lay::climb(climb, gesture, cx),
+            Kind::Steps(way) => lay::steps(way, gesture, cx),
+            Kind::Building(building) => lay::building(building, gesture, cx),
             Kind::Weather(weather) => Ok(vec![DrawnChange::Weather(weather)]),
             Kind::Script(script) => lay::script(script, cx),
             Kind::Plain(plain) => lay::plain(plain, gesture, cx),
@@ -663,8 +662,8 @@ impl Drawn for Kind {
             Kind::Brush(_) => amount("strength", 0.5, 0.1, 0.1, 1.0),
             Kind::Liquid(_) => amount("m over the ground", 1.0, 0.25, 0.25, 64.0),
             Kind::Way(_) => amount("m wider", 0.0, 0.5, -8.0, 16.0),
-            Kind::Floor(_) | Kind::Roof(_) => amount("m over the ground", 0.0, 0.25, -16.0, 64.0),
-            Kind::Style(_) => amount("storeys", 2.0, 1.0, 1.0, 8.0),
+            Kind::Floor(_) => amount("m over the ground", 0.0, 0.25, -16.0, 64.0),
+            Kind::Building(_) => amount("storeys", 2.0, 1.0, 1.0, 8.0),
             Kind::Life(_) => amount("to live", 4.0, 1.0, 1.0, 64.0),
             _ => None,
         }

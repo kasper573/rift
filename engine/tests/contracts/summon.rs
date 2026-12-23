@@ -427,7 +427,7 @@ fn a_command_spawns_npcs_where_it_names_carrying_the_status_it_names_if_any_and_
 /// An open yard, a wood, and a command to spawn npcs at a place carrying a status: the status put
 /// on every npc around the place once they stand there.
 fn yard() -> Sim {
-    let stone = path("prop_material", "stone");
+    let stone = path("material", "stone");
     let platform = [(12.0, 1.0), (19.0, 1.0), (19.0, 8.0), (12.0, 8.0)]
         .map(|(x, y)| json!({ "x": x, "y": y }));
     let scene = json!([{
@@ -438,17 +438,13 @@ fn yard() -> Sim {
         .area("yard", &Map::open(20, 9), scene)
         .sfx("creak")
         .shader_on("stone", engine::systems::area::stages::PROP)
-        .row("prop_material", "stone", json!({ "shader": path("shader", "stone") }))
+        .row("material", "stone", json!({ "drawn_by": { "shader": path("shader", "stone") }, "footstep": path("sound", "creak") }))
         .row(
             "floor",
             "slab",
             json!({
-                "name": "Slab",
-                "look": {
-                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sound", "creak"),
-                },
-            }),
+                "made_of": stone,
+}),
         )
         .area("wood", &Map::open(6, 6), json!([]))
         .hero("yard", 10.0, 4.0)

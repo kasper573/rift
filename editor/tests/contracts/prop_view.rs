@@ -1,109 +1,96 @@
+use editor::app::Editor;
 use editor::views::prop;
-use engine::core::units::{Meters, Seconds};
+use engine::core::content::gltf;
+use engine::core::math::Pos;
 use engine::systems::area::prop::{Footprint, PropDef};
 use serde_json::json;
-use testkit::path;
+use testkit::{box_footprint, path};
 
 use crate::support;
 
 const STONE: &str = "stone";
 
-/// The loader's hash of the model of the prop at `key`, once the project settles.
-fn model_hash(editor: &mut editor::app::Editor, key: &str) -> String {
+/// The model of the prop at `key`, once the project settles.
+fn model_of(editor: &mut Editor, key: &str) -> Vec<u8> {
     let project = support::settled(editor);
-    let model = project
-        .read::<PropDef>(key)
-        .expect("the prop reads")
-        .model
-        .path();
-    project.files.hash_of(&model).expect("the model is hashed")
+    let model = project.read::<PropDef>(key).expect("the prop reads");
+    let model = model.model.as_ref().expect("it has a model").path();
+    project.files.get(&model).expect("the model").to_vec()
 }
 
-fn prop_of(editor: &editor::app::Editor, key: &str) -> PropDef {
+fn footprint_of(editor: &Editor, key: &str) -> Footprint {
     editor
         .read::<PropDef>(key)
         .expect("the prop is in the project")
         .expect("the prop reads")
-        .as_ref()
+        .footprint
         .clone()
 }
 
 #[test]
-fn a_fitted_footprint_follows_its_model_when_the_model_is_replaced() {
+fn a_fitted_outline_follows_its_model_when_the_model_is_replaced_and_a_drawn_one_stays() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().prop(STONE, json!({ "type": "box", "width": 1.0, "depth": 1.0 }));
+    let game = support::game().prop(STONE, box_footprint(1.0, 1.0));
     let mut editor = support::open(game, &scratch);
     let key = path("prop", STONE);
+    let wide = || testkit::box_glb(bevy::math::Vec3::new(3.0, 1.0, 1.0), "stone", [1.0; 4]);
+
+    assert!(prop::replace_model(&mut editor, &key, wide()));
+    let drawn = support::settled(&mut editor)
+        .read::<PropDef>(&key)
+        .expect("the prop reads")
+        .footprint
+        .clone();
+    assert_eq!(
+        serde_json::to_value(&drawn).expect("json"),
+        box_footprint(1.0, 1.0),
+        "an outline drawn by hand is kept"
+    );
+    assert!(
+        gltf::is_signed(&model_of(&mut editor, &key)),
+        "a model the editor took in is signed"
+    );
 
     assert!(prop::fit_to_mesh(&mut editor, &key));
-    let fitted = model_hash(&mut editor, &key);
-    match prop_of(&editor, &key).footprint {
-        Footprint::Polygon { parts, fitted_to } => {
-            assert!(
-                !parts.is_empty() && parts.iter().all(|points| points.len() >= 3),
-                "polygons round the model's base"
-            );
-            assert_eq!(
-                fitted_to.as_ref().map(|hash| hash.0.as_str()),
-                Some(fitted.as_str())
-            );
-        }
-        other => panic!("fitting gives a polygon, not {other:?}"),
-    }
+    support::settled(&mut editor);
+    let (before, fitted) = (model_of(&mut editor, &key), footprint_of(&editor, &key));
+    let reach = |footprint: &Footprint| footprint.reach().expect("it takes ground").0;
+    assert!(reach(&fitted) > 1.5, "fitted round the model's base");
 
-    assert!(prop::replace_model(
-        &mut editor,
-        &key,
-        testkit::glb(&[("turn", Seconds(1.0))])
-    ));
+    let small = testkit::box_glb(bevy::math::Vec3::splat(1.0), "stone", [1.0; 4]);
+    assert!(prop::replace_model(&mut editor, &key, small));
     support::settled(&mut editor);
-    let refitted = model_hash(&mut editor, &key);
-    assert_ne!(refitted, fitted, "the model changed");
-    match prop_of(&editor, &key).footprint {
-        Footprint::Polygon { fitted_to, .. } => {
-            assert_eq!(
-                fitted_to.as_ref().map(|hash| hash.0.as_str()),
-                Some(refitted.as_str()),
-                "the footprint follows the model it was fitted to"
-            );
-        }
-        other => panic!("the footprint stays a polygon, not {other:?}"),
-    }
-    editor.undo();
-    support::settled(&mut editor);
-    assert_eq!(
-        model_hash(&mut editor, &key),
-        fitted,
-        "undoing brings the old model back"
+    assert!(
+        reach(&footprint_of(&editor, &key)) < 1.0,
+        "the outline follows the model it was fitted to"
     );
+    editor.undo();
     assert_eq!(
-        match prop_of(&editor, &key).footprint {
-            Footprint::Polygon { fitted_to, .. } => fitted_to.map(|hash| hash.0),
-            _ => None,
-        }
-        .as_deref(),
-        Some(fitted.as_str()),
-        "and the footprint fitted to it"
+        (model_of(&mut editor, &key), footprint_of(&editor, &key)),
+        (before, fitted),
+        "undoing brings the old model back, and the outline fitted to it"
     );
 }
 
 #[test]
-fn a_shaped_footprint_lands_in_the_prop_and_undoes() {
+fn an_outline_drawn_lands_in_the_prop_and_undoes() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let game = support::game().prop(STONE, json!({ "type": "none" }));
+    let game = support::game().prop(STONE, json!([]));
     let mut editor = support::open(game, &scratch);
     let key = path("prop", STONE);
-    let circle = Footprint::Circle {
-        radius: Meters(0.75),
-    };
-    assert!(prop::shape(&mut editor, &key, circle.clone()));
+    let drawn = Footprint(vec![vec![
+        Pos::new(-1.0, -1.0),
+        Pos::new(1.0, -1.0),
+        Pos::new(0.0, 1.0),
+    ]]);
+    assert!(prop::shape(&mut editor, &key, drawn.clone()));
     support::settled(&mut editor);
-    assert_eq!(prop_of(&editor, &key).footprint, circle);
+    assert_eq!(footprint_of(&editor, &key), drawn);
     assert!(
-        !prop::shape(&mut editor, &key, circle.clone()),
-        "the same footprint again is no step"
+        !prop::shape(&mut editor, &key, drawn.clone()),
+        "the same outline again is no step"
     );
     editor.undo();
     support::settled(&mut editor);
-    assert_eq!(prop_of(&editor, &key).footprint, Footprint::None);
+    assert_eq!(footprint_of(&editor, &key), Footprint::default());
 }

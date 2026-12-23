@@ -1,14 +1,12 @@
 //! The geometry a gesture reads off the scene: what encloses a point, the side of a building's
 //! wall nearest it, and the lines and outlines a stroke makes.
 
-use bevy::math::DVec2;
 use engine::core::geometry::inside_outline;
 use engine::core::math::Pos;
-use engine::core::units::{Degrees, Meters, Storey};
+use engine::core::units::{Meters, Storey};
 use engine::systems::area::AreaModule;
 use engine::systems::area::prop::MAX_POLYGON_POINTS;
-use engine::systems::build::building::{BuildingPartition, BuildingRoom, LatticeSteps};
-use engine::systems::build::{Building, Lattice, WallId};
+use engine::systems::build::{Building, BuildingPartition, Lattice, WallId};
 use geo::algorithm::buffer::{BufferStyle, LineCap, LineJoin};
 use geo::{Area, Buffer, Coord, LineString};
 
@@ -19,7 +17,7 @@ use super::lay::lattice_at;
 pub enum Enclosure {
     Room {
         pointer: String,
-        building: Building,
+        building: Box<Building>,
         storey: usize,
         room: usize,
         outline: Vec<Pos<Meters>>,
@@ -45,19 +43,11 @@ pub fn around(cx: &DrawCx, at: Pos<Meters>, storey: Storey) -> Option<Enclosure>
         let AreaModule::Building(building) = module else {
             continue;
         };
-        let Some(held) = building.storeys.get(storey.index()) else {
-            continue;
-        };
-        for (room, outline) in held
-            .rooms
-            .iter()
-            .map(|room| placed(building, room))
-            .enumerate()
-        {
+        for (room, outline) in outlines(building, storey).into_iter().enumerate() {
             if inside_outline(&outline, at) {
                 return Some(Enclosure::Room {
                     pointer: pointer.to_owned(),
-                    building: building.clone(),
+                    building: Box::new(building.clone()),
                     storey: storey.index(),
                     room,
                     outline,
@@ -103,24 +93,24 @@ fn area_of(outline: &[Pos<Meters>]) -> f64 {
     twice.abs() / 2.0
 }
 
-/// A room's outline where its building stands.
-fn placed(building: &Building, room: &BuildingRoom) -> Vec<Pos<Meters>> {
-    room.outline
-        .iter()
-        .map(|corner| building.place(corner.meters()))
-        .collect()
+/// The outline of each room of a building's `storey` where the building stands, none of a storey
+/// it doesn't have.
+pub fn outlines(building: &Building, storey: Storey) -> Vec<Vec<Pos<Meters>>> {
+    if building.storeys.len() <= storey.index() {
+        return Vec::new();
+    }
+    let place = |corner: &Lattice| building.place(corner.meters());
+    let rooms = building.rooms(storey.index()).iter();
+    rooms.map(|room| room.iter().map(place).collect()).collect()
 }
 
 /// The building whose ground storey holds `at`, with where it is written.
 pub fn building_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, Building)> {
     cx.modules().find_map(|(pointer, module)| match module {
         AreaModule::Building(building)
-            if building.storeys.first().is_some_and(|ground| {
-                ground
-                    .rooms
-                    .iter()
-                    .any(|room| inside_outline(&placed(building, room), at))
-            }) =>
+            if outlines(building, Storey::GROUND)
+                .iter()
+                .any(|room| inside_outline(room, at)) =>
         {
             Some((pointer.to_owned(), building.clone()))
         }
@@ -128,63 +118,49 @@ pub fn building_at(cx: &DrawCx, at: Pos<Meters>) -> Option<(String, Building)> {
     })
 }
 
-/// A side of a room: the room among its storey's, the corner the side runs from, and how far
-/// along it from that corner.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct WallSide {
-    pub room: u16,
-    pub side: u16,
-    pub along: LatticeSteps,
-}
-
 /// How near a wall the pointer is to mean it, in metres.
 const BY_THE_WALL: f64 = 1.0;
 
-/// The side of a room's wall on `storey` nearest `at`, within reach of it, with the building
-/// and where it is written.
-pub fn wall_side(
+/// The point of a building's lattice on a wall of its `storey` nearest `at`, within reach of it,
+/// with the building and where it is written.
+pub fn on_wall(
     cx: &DrawCx,
     at: Pos<Meters>,
     storey: Storey,
-) -> Option<(String, Building, WallSide)> {
-    let mut nearest: Option<(f64, String, Building, WallSide)> = None;
+) -> Option<(String, Building, Lattice)> {
+    let mut nearest: Option<(f64, &str, &Building, Lattice)> = None;
     for (pointer, module) in cx.modules() {
         let AreaModule::Building(building) = module else {
             continue;
         };
-        let Some(held) = building.storeys.get(storey.index()) else {
+        if building.storeys.len() <= storey.index() {
             continue;
-        };
-        for (room, held_room) in held.rooms.iter().enumerate() {
-            let outline = placed(building, held_room);
+        }
+        for outline in building.rooms(storey.index()) {
             for side in 0..outline.len() {
-                let (from, to) = (outline[side], outline[(side + 1) % outline.len()]);
+                let (start, end) = (outline[side], outline[(side + 1) % outline.len()]);
+                let (from, to) = (building.place(start.meters()), building.place(end.meters()));
                 let length = from.distance_to(to);
                 if length < 1.0 {
                     continue;
                 }
                 let share = ((at - from).dot(to - from) / (length * length)).clamp(0.0, 1.0);
                 let far = (from + (to - from) * share).distance_to(at);
-                if far > BY_THE_WALL || nearest.as_ref().is_some_and(|near| near.0 <= far) {
+                if far > BY_THE_WALL || nearest.is_some_and(|near| near.0 <= far) {
                     continue;
                 }
                 let steps = (length / Lattice::STEP.0).round() as i32;
                 let along =
                     ((share * f64::from(steps)).round() as i32).clamp(1, (steps - 1).max(1));
-                nearest = Some((
-                    far,
-                    pointer.to_owned(),
-                    building.clone(),
-                    WallSide {
-                        room: room as u16,
-                        side: side as u16,
-                        along: LatticeSteps(along),
-                    },
-                ));
+                let on = Lattice(
+                    start.0 + (end.0 - start.0).signum() * along,
+                    start.1 + (end.1 - start.1).signum() * along,
+                );
+                nearest = Some((far, pointer, building, on));
             }
         }
     }
-    nearest.map(|(_, pointer, building, side)| (pointer, building, side))
+    nearest.map(|(_, pointer, building, on)| (pointer.to_owned(), building.clone(), on))
 }
 
 /// How far the nearest way of the scene lies from `at`, none in a scene without ways.
@@ -214,14 +190,12 @@ pub fn in_building(
             "The building the stage is inside of is gone",
         ));
     };
-    let mut building = building.clone();
-    let style = cx
-        .def(building.style)
-        .ok_or_else(|| Refused::because("The building's style doesn't load"))?;
-    let local = |at: Pos<Meters>| {
-        let off = Degrees(-building.yaw.0).rotate(at - building.at);
-        lattice_at(DVec2::new(off.x, off.y))
-    };
+    let stands = building;
+    let mut building = stands.clone();
+    let kind = cx
+        .def(building.building)
+        .ok_or_else(|| Refused::because("The building's kind doesn't load"))?;
+    let local = |at: Pos<Meters>| lattice_at(stands.local(at));
     let Some(storey) = building.storeys.get_mut(gesture.storey.index()) else {
         return Err(Refused::because(
             "The building has no such storey: add one first",
@@ -248,7 +222,7 @@ pub fn in_building(
                 ));
             }
             storey.partitions.push(BuildingPartition {
-                wall: (wall != style.inner).then_some(wall),
+                wall: (wall != kind.inner).then_some(wall),
                 from,
                 to,
             });

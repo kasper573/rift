@@ -13,7 +13,7 @@ use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, hidden};
 use crate::systems::build::laid::{
     LaidBuilder, LaidLine, LaidOn, SUNK, offset_line, stand_along, strip_outline,
 };
-use crate::systems::build::{ClimbLook, FloorLook, LaidFault, LaidWork, WallGap};
+use crate::systems::build::{LaidFault, LaidWork, StepsLook, WallGap};
 
 /// A stretch of a way between two places along its line.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -165,16 +165,15 @@ impl Way {
             if deepest <= def.ford.0 {
                 continue;
             }
-            let slab = def.deck.and_then(|deck| match deck.get(content).look {
-                FloorLook::Slab {
-                    footstep, thick, ..
-                } => Some((footstep, thick.0)),
-                FloorLook::Ground { .. } => None,
-            });
-            let Some((footstep, thick)) = slab else {
-                faults.push(deep_liquid(def, deepest, line.at(along[first]).0));
+            let Some(slab) = def.deck.and_then(|deck| deck.get(content).slab(content)) else {
+                faults.push(deep_liquid(
+                    (self.way.path(content), def),
+                    deepest,
+                    line.at(along[first]).0,
+                ));
                 continue;
             };
+            let thick = slab.thick.0;
             // The deck lands on each bank a metre past where the liquid ends, its slab lying
             // on the ground there.
             let (from, to) = (first.saturating_sub(2), (last + 2).min(along.len() - 1));
@@ -188,16 +187,13 @@ impl Way {
                     (line.at(section.from).0, ground[from] + thick),
                     (line.at(section.to).0, ground[to] + thick),
                 ),
-                footstep: Some(footstep),
+                footstep: slab.footstep,
                 section,
                 built: WayBuilt::Slab,
             });
         }
-        let Some(steps) = def.steps else {
-            return decks;
-        };
-        let climb = steps.get(content);
-        let ClimbLook::Steps { rise, going, .. } = climb.look else {
+        let look = def.steps.as_ref().and_then(|steps| steps.look(content));
+        let Some(StepsLook::Built { rise, going, .. }) = look else {
             return decks;
         };
         let steepest = f64::from(def.steepest.0).to_radians().tan();
@@ -294,7 +290,7 @@ impl Way {
             ));
         }
         let left_out = hidden(
-            &self.skips,
+            &self.left_out,
             AutomaticPiece::Steps,
             (flights.iter()).filter_map(|(flight, _)| flight.steps().map(|steps| steps.middle())),
         );
@@ -329,16 +325,17 @@ impl Way {
                 continue;
             }
             if laid.built == WayBuilt::Flight {
-                let (Some(steps), Some(ramp)) = (def.steps, laid.deck.ramp) else {
-                    continue;
-                };
-                let ClimbLook::Steps {
+                let look = def.steps.as_ref().and_then(|steps| steps.look(content));
+                let Some(StepsLook::Built {
                     material,
                     tile,
                     going,
                     ..
-                } = steps.get(content).look
+                }) = look
                 else {
+                    continue;
+                };
+                let Some(ramp) = laid.deck.ramp else {
                     continue;
                 };
                 work.automatic.extend(laid.steps());
@@ -351,38 +348,34 @@ impl Way {
                     ((run / going.0).round() as u32).max(1),
                 );
             } else if let Some(floor) = def.deck.map(|deck| deck.get(content))
-                && let FloorLook::Slab {
-                    material,
-                    tile,
-                    thick,
-                    posts,
-                    ..
-                } = floor.look
+                && let Some(slab) = floor.slab(content)
             {
-                builder.slab(material, (tile, thick), &laid.deck);
+                builder.slab(slab.material, (slab.tile, slab.thick), &laid.deck);
                 let stretch = line.stretch(from, to);
                 for side in [1.0, -1.0] {
                     let edge = offset_line(&stretch, side * half);
-                    if let Some(posts) = posts {
+                    if let Some(posts) = slab.posts {
                         let inset = side * (half - posts.thick.0 / 2.0);
                         let stood = LaidLine::of(&offset_line(&stretch, inset));
                         let count = (stood.length() / posts.every.0).ceil().max(1.0) as usize;
                         for post in 0..=count {
                             let at = stood.at(stood.length() * post as f64 / count as f64).0;
                             builder.post(
-                                posts.material,
-                                (posts.tile, posts.thick),
+                                &posts,
                                 at,
-                                (on.ground(at) - SUNK, laid.deck.height_at(at).0 - thick.0),
+                                (
+                                    on.ground(at) - SUNK,
+                                    laid.deck.height_at(at).0 - slab.thick.0,
+                                ),
                             );
                         }
                     }
-                    if let Some(held) = &floor.edge {
+                    if !floor.along.is_empty() {
                         let foot = |at: Pos<Meters>| Some(laid.deck.height_at(at).0);
                         stand_along(
                             on,
                             (&mut builder, &mut *work),
-                            &held.along,
+                            &floor.along,
                             &edge,
                             -side,
                             &foot,
@@ -392,7 +385,7 @@ impl Way {
             }
             work.pieces.extend(builder.finish(content));
         }
-        if def.edges.is_empty() {
+        if def.along.is_empty() {
             return;
         }
         let taken = |at: Pos<Meters>| others.iter().any(|other| inside_outline(other, at));
@@ -419,7 +412,7 @@ impl Way {
                 stand_along(
                     on,
                     (&mut builder, &mut *work),
-                    &def.edges,
+                    &def.along,
                     &edge,
                     side,
                     &|_| None,
@@ -491,13 +484,13 @@ fn ramp(outline: Vec<Pos<Meters>>, foot: (Pos<Meters>, f64), top: (Pos<Meters>, 
     }
 }
 
-fn deep_liquid(def: &WayDef, deepest: f64, at: Pos<Meters>) -> LaidFault {
+fn deep_liquid((kind, def): (&str, &WayDef), deepest: f64, at: Pos<Meters>) -> LaidFault {
     LaidFault {
         field: "/points",
         rule: "a way through liquid too deep for it",
         found: format!(
             "{} meets liquid {:.2} m deep at {:.1}, {:.1}",
-            def.name, deepest, at.x, at.y
+            kind, deepest, at.x, at.y
         ),
         expected: format!(
             "liquid no deeper than the {} m its kind fords, a kind that lays a deck, or a way \

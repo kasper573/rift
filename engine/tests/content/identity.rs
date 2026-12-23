@@ -200,7 +200,7 @@ fn a_reader_and_a_load_follow_an_identity_edited_in_place() {
 fn content_names_a_file_by_its_path_and_a_save_by_its_identity_and_each_by_nothing_else() {
     let content = items(&["apple"])
         .rename("item", "apple", "yew")
-        .prop("crate", json!({ "type": "none" }))
+        .prop("crate", json!([]))
         .load();
     let named = |scope: ContentScope, name: &str| -> Option<ItemId> {
         let (read, scope) = with_content(scope, || serde_json::from_value(json!(name)));

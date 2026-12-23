@@ -26,7 +26,7 @@ use engine::systems::player::session::{MyCharacter, MyClient};
 use engine::systems::skill::aim::Aiming;
 use engine::systems::sleep;
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, Sim, path};
+use testkit::{Game, HEIGHTS, Map, Sim, path, round_footprint};
 
 /// How far out in the larger area each scene is set: whole small areas from its corner, so the
 /// scene lies on the levels of both alike.
@@ -109,7 +109,7 @@ fn a_wide_node_of_props_costs_the_same_however_large_its_area_and_far_out_the_no
             height: side,
         };
         let content = Game::new()
-            .prop("pine", json!({ "type": "none" }))
+            .prop("pine", json!([]))
             .area_of_size("forest", size, &Map::open(4, 4), json!([]))
             .edit("terrain", testkit::TURF, |turf| {
                 turf["stands"] = json!([{
@@ -186,7 +186,7 @@ fn walks_asked_the_same_way_cost_the_same_however_large_their_area_and_far_out_t
                     corner + 300.0 + 7.0 * f64::from(rock),
                     corner + 308.0 + 3.0 * f64::from(rock % 4),
                 );
-                json!({ "type": "prop", "prop": path("prop", "boulder"), "at": { "x": at.0, "y": at.1 } })
+                json!({ "type": "thing", "prop": path("prop", "boulder"), "at": { "x": at.0, "y": at.1 } })
             })
             .collect();
         let size = GroundSize {
@@ -194,7 +194,7 @@ fn walks_asked_the_same_way_cost_the_same_however_large_their_area_and_far_out_t
             height: side,
         };
         let content = Game::new()
-            .prop("boulder", json!({ "type": "circle", "radius": 2.5 }))
+            .prop("boulder", round_footprint(2.5))
             .area_of_size("field", size, &Map::open(4, 4), json!(rocks))
             .hero("field", 1.0, 1.0)
             .load_to_play();
@@ -244,7 +244,7 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
                 json!({ "type": "life", "who": [{ "what": path("npc", "warden") }], "at": at(3300.0, 3300.0) }),
             ];
             if boulder {
-                scene.push(json!({ "type": "prop", "prop": path("prop", "boulder"), "at": at(310.0, 300.0) }));
+                scene.push(json!({ "type": "thing", "prop": path("prop", "boulder"), "at": at(310.0, 300.0) }));
             }
             let size = GroundSize {
                 width: side,
@@ -253,7 +253,7 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
             Game::new()
                 .npc("hermit", 10.0, json!([]))
                 .npc("warden", 10.0, json!([]))
-                .prop("boulder", json!({ "type": "circle", "radius": 2.5 }))
+                .prop("boulder", round_footprint(2.5))
                 .area_of_size("field", size, &Map::open(4, 4), json!(scene))
                 .hero("field", 1.0, 1.0)
         };

@@ -1,96 +1,36 @@
-//! The footprint from above: the ground the prop takes up, drawn over its model and shaped by
-//! handles, the grown outline walkers keep off beside it.
+//! A prop's outline from above: the ground nobody walks inside, drawn over its model and shaped by
+//! its corners, the grown outline walkers keep off beside it.
 
-use bevy::math::Vec3;
+use std::sync::Arc;
+
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Degrees, Meters};
-use engine::systems::area::AreaModuleKind;
 use engine::systems::area::prop::{Footprint, MAX_POLYGON_POINTS, MIN_POLYGON_POINTS, PropDef};
+use engine::systems::area::{AreaModuleKind, Picture};
 use ui::egui::{self, Sense, Stroke, Ui, Vec2};
 use ui::theme;
 
-use super::super::area::camera::{self, AreaCanvas};
+use super::super::area::camera::{self, AreaCanvas, OrbitCamera};
 use super::super::area::overlays::module_color;
 use super::super::area::shapes::draw_footprint;
 use super::super::stage;
 use crate::app::Editor;
+use crate::keymap::EditorKey;
 
 /// How close to a handle, in points, the pointer takes it.
 const GRIP: f32 = 10.0;
-const SMALLEST: f64 = 0.05;
 
+/// A corner of one of a prop's outlines.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum FootprintKind {
-    None,
-    Circle,
-    Box,
-    Polygon,
+pub struct Corner {
+    pub part: usize,
+    pub corner: usize,
 }
 
-impl FootprintKind {
-    pub(crate) const ALL: [FootprintKind; 4] = [
-        FootprintKind::None,
-        FootprintKind::Circle,
-        FootprintKind::Box,
-        FootprintKind::Polygon,
-    ];
-
-    pub fn of(footprint: &Footprint) -> FootprintKind {
-        match footprint {
-            Footprint::None => FootprintKind::None,
-            Footprint::Circle { .. } => FootprintKind::Circle,
-            Footprint::Box { .. } => FootprintKind::Box,
-            Footprint::Polygon { .. } => FootprintKind::Polygon,
-        }
-    }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            FootprintKind::None => "no footprint",
-            FootprintKind::Circle => "circle",
-            FootprintKind::Box => "box",
-            FootprintKind::Polygon => "polygon",
-        }
-    }
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Handle {
-    Radius,
-    Width,
-    Depth,
-    Point { part: usize, corner: usize },
-}
-
-/// A handle being dragged, and the footprint as the drag has shaped it so far.
+/// A corner being dragged, and the outline as the drag has shaped it so far.
 pub struct Drag {
-    pub handle: Handle,
+    pub corner: Corner,
     pub footprint: Footprint,
-}
-
-/// `from` as a footprint of `kind`, as big as it was, or as the model's box (`bounds`) when it took
-/// no ground.
-pub fn converted(from: &Footprint, bounds: Option<(Vec3, Vec3)>, kind: FootprintKind) -> Footprint {
-    let (half_width, half_depth) = half_extents(from, bounds);
-    match kind {
-        FootprintKind::None => Footprint::None,
-        FootprintKind::Circle => Footprint::Circle {
-            radius: Meters(half_width.max(half_depth)),
-        },
-        FootprintKind::Box => Footprint::Box {
-            width: Meters(half_width * 2.0),
-            depth: Meters(half_depth * 2.0),
-        },
-        FootprintKind::Polygon => Footprint::Polygon {
-            parts: vec![vec![
-                Pos::new(-half_width, -half_depth),
-                Pos::new(half_width, -half_depth),
-                Pos::new(half_width, half_depth),
-                Pos::new(-half_width, half_depth),
-            ]],
-            fitted_to: None,
-        },
-    }
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Vec2) {
@@ -115,7 +55,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     let camera = view.top;
     let canvas = AreaCanvas::new(rect, camera, picture.area.clone());
     let at = stage::center();
-    let color = module_color(AreaModuleKind::Prop);
+    let color = module_color(AreaModuleKind::Thing);
     if let Some((min, max)) = bounds {
         let corners = [
             (min.x, min.z),
@@ -153,11 +93,31 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
             canvas.to_screen(at + local.to_vector()).distance(pointer) <= GRIP
         })
     };
-    let handles = handles_of(&working);
-    let hot = handles.iter().position(|(_, local)| near(*local));
-    let held = view.drag.as_ref().map(|drag| drag.handle);
-    for (index, (handle, local)) in handles.iter().enumerate() {
-        let lit = hot == Some(index) || held == Some(*handle);
+    let ground = pointer
+        .and_then(|pointer| canvas.to_ground(pointer))
+        .map(|ground| Pos::origin() + (ground - at));
+    if let Some(laid) = &view.drawing {
+        let mut line: Vec<Pos<Meters>> = laid.iter().map(|point| at + point.to_vector()).collect();
+        line.extend(ground.map(|ground| at + ground.to_vector()));
+        let line = canvas.polyline(&line);
+        ui::paint::dashed_line(&painter, &line, Stroke::new(1.5, color), 6.0, 4.0);
+        for point in laid {
+            stage::handle(
+                &painter,
+                canvas.to_screen(at + point.to_vector()),
+                false,
+                color,
+            );
+        }
+        draw_new(editor, ui, key, &response, ground);
+        ask_for_stage(editor, ui, &view_key, rect, camera, picture);
+        return;
+    }
+    let corners = corners_of(&working);
+    let hot = corners.iter().position(|(_, local)| near(*local));
+    let held = view.drag.as_ref().map(|drag| drag.corner);
+    for (index, (corner, local)) in corners.iter().enumerate() {
+        let lit = hot == Some(index) || held == Some(*corner);
         stage::handle(
             &painter,
             canvas.to_screen(at + local.to_vector()),
@@ -166,7 +126,7 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         );
     }
     let midpoints = midpoints_of(&working);
-    for (_, _, midpoint) in &midpoints {
+    for (_, midpoint) in &midpoints {
         painter.circle_stroke(
             canvas.to_screen(at + midpoint.to_vector()),
             3.5,
@@ -176,34 +136,29 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     if response.drag_started_by(egui::PointerButton::Primary) {
         if let Some(index) = hot {
             view.drag = Some(Drag {
-                handle: handles[index].0,
+                corner: corners[index].0,
                 footprint: working.clone(),
             });
-        } else if let Some(&(part, edge, midpoint)) =
-            midpoints.iter().find(|(_, _, midpoint)| near(*midpoint))
-            && let Footprint::Polygon { parts, .. } = &working
-            && parts[part].len() < MAX_POLYGON_POINTS
+        } else if let Some(&(Corner { part, corner }, midpoint)) =
+            midpoints.iter().find(|(_, midpoint)| near(*midpoint))
+            && working.0[part].len() < MAX_POLYGON_POINTS
         {
-            let mut parts = parts.clone();
-            parts[part].insert(edge + 1, midpoint);
+            let mut footprint = working.clone();
+            footprint.0[part].insert(corner + 1, midpoint);
             view.drag = Some(Drag {
-                handle: Handle::Point {
+                corner: Corner {
                     part,
-                    corner: edge + 1,
+                    corner: corner + 1,
                 },
-                footprint: Footprint::Polygon {
-                    parts,
-                    fitted_to: None,
-                },
+                footprint,
             });
         }
     }
     if response.dragged_by(egui::PointerButton::Primary)
-        && let Some(drag) = &mut view.drag
-        && let Some(pointer) = response.interact_pointer_pos()
-        && let Some(ground) = canvas.to_ground(pointer)
+        && let Some(Drag { corner, footprint }) = &mut view.drag
+        && let Some(ground) = ground
     {
-        move_handle(&mut drag.footprint, drag.handle, ground - at);
+        footprint.0[corner.part][corner.corner] = ground;
         ui.ctx().request_repaint();
     }
     let mut landed: Option<Footprint> = None;
@@ -212,18 +167,15 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     {
         landed = Some(drag.footprint);
     }
-    if response.secondary_clicked()
-        && let Some(index) = hot
-        && let (Handle::Point { part, corner }, Footprint::Polygon { parts, .. }) =
-            (handles[index].0, &working)
-        && parts[part].len() > MIN_POLYGON_POINTS
-    {
-        let mut parts = parts.clone();
-        parts[part].remove(corner);
-        landed = Some(Footprint::Polygon {
-            parts,
-            fitted_to: None,
-        });
+    let removes = response.secondary_clicked()
+        || response.hovered() && ui.input(|input| EditorKey::Delete.pressed(input));
+    if removes && let Some(index) = hot {
+        let Corner { part, corner } = corners[index].0;
+        if working.0[part].len() > MIN_POLYGON_POINTS {
+            let mut footprint = working.clone();
+            footprint.0[part].remove(corner);
+            landed = Some(footprint);
+        }
     }
     painter.text(
         rect.left_top() + Vec2::new(8.0, 6.0),
@@ -235,6 +187,17 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
     if let Some(footprint) = landed {
         super::shape(editor, key, footprint);
     }
+    ask_for_stage(editor, ui, &view_key, rect, camera, picture);
+}
+
+fn ask_for_stage(
+    editor: &mut Editor,
+    ui: &Ui,
+    view_key: &str,
+    rect: egui::Rect,
+    camera: OrbitCamera,
+    picture: Arc<Picture>,
+) {
     let shot = stage::StageShot {
         camera,
         picture,
@@ -243,98 +206,66 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef, size: Ve
         prop: None,
         lit: stage::StageLight::default(),
     };
-    stage::request(editor, ui, &view_key, rect, shot);
+    stage::request(editor, ui, view_key, rect, shot);
 }
 
-fn half_extents(from: &Footprint, bounds: Option<(Vec3, Vec3)>) -> (f64, f64) {
-    if let Some(taken) = from.bounds(Pos::origin(), Degrees(0.0), 1.0) {
-        return (
-            (taken.size.width / 2.0).max(SMALLEST),
-            (taken.size.height / 2.0).max(SMALLEST),
-        );
+/// The corners of a new outline laid so far, each at a click, until Enter or Esc ends it.
+fn draw_new(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    key: &str,
+    response: &egui::Response,
+    ground: Option<Pos<Meters>>,
+) {
+    let view = editor.views.prop.views.view_mut(key);
+    let Some(laid) = &mut view.drawing else {
+        return;
+    };
+    if response.clicked()
+        && let Some(ground) = ground
+        && laid.len() < MAX_POLYGON_POINTS
+    {
+        laid.push(ground);
     }
-    match bounds {
-        Some((min, max)) => (
-            (f64::from(max.x - min.x) / 2.0).max(0.1),
-            (f64::from(max.z - min.z) / 2.0).max(0.1),
-        ),
-        None => (0.5, 0.5),
+    let ends =
+        ui.input_mut(|input| EditorKey::Confirm.consume(input) || EditorKey::Cancel.consume(input));
+    if !ends {
+        return;
+    }
+    let laid = view.drawing.take().unwrap_or_default();
+    if laid.len() >= MIN_POLYGON_POINTS {
+        super::shape(editor, key, Footprint(vec![laid]));
     }
 }
 
-fn handles_of(footprint: &Footprint) -> Vec<(Handle, Pos<Meters>)> {
-    match footprint {
-        Footprint::None => Vec::new(),
-        Footprint::Circle { radius } => vec![(Handle::Radius, Pos::new(radius.0, 0.0))],
-        Footprint::Box { width, depth } => vec![
-            (Handle::Width, Pos::new(width.0 / 2.0, 0.0)),
-            (Handle::Depth, Pos::new(0.0, depth.0 / 2.0)),
-        ],
-        Footprint::Polygon { parts, .. } => parts
-            .iter()
-            .enumerate()
-            .flat_map(|(part, points)| {
-                points
-                    .iter()
-                    .enumerate()
-                    .map(move |(corner, point)| (Handle::Point { part, corner }, *point))
+fn corners_of(footprint: &Footprint) -> Vec<(Corner, Pos<Meters>)> {
+    let parts = footprint.0.iter().enumerate();
+    parts
+        .flat_map(|(part, points)| {
+            let points = points.iter().enumerate();
+            points.map(move |(corner, point)| (Corner { part, corner }, *point))
+        })
+        .collect()
+}
+
+/// The middle of every edge, with the corner the edge starts at.
+fn midpoints_of(footprint: &Footprint) -> Vec<(Corner, Pos<Meters>)> {
+    let parts = footprint.0.iter().enumerate();
+    parts
+        .flat_map(|(part, points)| {
+            (0..points.len()).map(move |corner| {
+                let next = points[(corner + 1) % points.len()];
+                (Corner { part, corner }, points[corner].lerp(next, 0.5))
             })
-            .collect(),
-    }
+        })
+        .collect()
 }
 
-/// The middle of every edge, with the part and the corner the edge starts at.
-fn midpoints_of(footprint: &Footprint) -> Vec<(usize, usize, Pos<Meters>)> {
-    match footprint {
-        Footprint::Polygon { parts, .. } => parts
-            .iter()
-            .enumerate()
-            .flat_map(|(part, points)| {
-                (0..points.len()).map(move |corner| {
-                    let next = points[(corner + 1) % points.len()];
-                    (part, corner, points[corner].lerp(next, 0.5))
-                })
-            })
-            .collect(),
-        _ => Vec::new(),
-    }
-}
-
-fn move_handle(footprint: &mut Footprint, handle: Handle, local: Offset<Meters>) {
-    match (footprint, handle) {
-        (Footprint::Circle { radius }, Handle::Radius) => {
-            radius.0 = local.length().max(SMALLEST);
-        }
-        (Footprint::Box { width, .. }, Handle::Width) => {
-            width.0 = (local.x.abs() * 2.0).max(SMALLEST);
-        }
-        (Footprint::Box { depth, .. }, Handle::Depth) => {
-            depth.0 = (local.y.abs() * 2.0).max(SMALLEST);
-        }
-        (Footprint::Polygon { parts, fitted_to }, Handle::Point { part, corner }) => {
-            if let Some(point) = parts
-                .get_mut(part)
-                .and_then(|points| points.get_mut(corner))
-            {
-                *point = Pos::origin() + local;
-                *fitted_to = None;
-            }
-        }
-        _ => {}
-    }
-}
-
-fn describe(footprint: &Footprint) -> String {
-    match footprint {
-        Footprint::None => "no footprint · walkers pass through".to_owned(),
-        Footprint::Circle { radius } => format!("circle · {:.2} m across", radius.0 * 2.0),
-        Footprint::Box { width, depth } => format!("box · {:.2} × {:.2} m", width.0, depth.0),
-        Footprint::Polygon { parts, .. } => {
-            let corners: usize = parts.iter().map(Vec::len).sum();
-            match parts.len() {
-                1 => format!("polygon · {corners} corners"),
-                count => format!("polygon · {count} parts · {corners} corners"),
-            }
-        }
+pub(super) fn describe(footprint: &Footprint) -> String {
+    let corners: usize = footprint.0.iter().map(Vec::len).sum();
+    match footprint.0.len() {
+        0 => "no outline · walkers pass through".to_owned(),
+        1 => format!("outline of {corners} corners"),
+        count => format!("{count} outlines · {corners} corners"),
     }
 }

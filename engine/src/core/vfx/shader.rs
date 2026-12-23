@@ -106,6 +106,12 @@ impl ShaderUse {
         }
     }
 
+    /// How far it moves the shape it draws.
+    pub fn reach(&self, content: &Content) -> Meters {
+        let shader = self.shader.get(content);
+        shader.reach(|name| self.params.get(name).copied())
+    }
+
     /// What it fills the shader's parameters with.
     pub fn uniform(&self, content: &Content) -> ParamsUniform {
         ParamsUniform::pack(self.shader.get(content), |name| {

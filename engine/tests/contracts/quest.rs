@@ -418,11 +418,10 @@ fn harbour() -> Sim {
                 resident("trader", 2.0, 12.0),
                 resident("shaman", 7.0, 12.0),
                 {
-                    "type": "object",
+                    "type": "thing",
                     "name": "stone",
-                    "title": "Standing stone",
-                    "shape": { "type": "point", "x": 12.0, "y": 12.0 },
-                    "look": path("prop", "stone"),
+                    "at": { "x": 12.0, "y": 12.0 }, "use": { "title": "Standing stone", "reach": 1.5 },
+                    "prop": path("prop", "stone"),
                     "scripts": [{ "script": "stone_look.script.json" }],
                 },
             ]),
@@ -431,7 +430,7 @@ fn harbour() -> Sim {
             "stone_look",
             "object",
             json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "use", "reach": 1.5, "next": "on_quest" },
+                "interacted": { "type": "on", "event": "interacted", "next": "on_quest" },
                 "on_quest": { "type": "if", "test": on_quest("x_marks"), "yes": "found", "no": "look" },
                 "found": { "type": "complete_task", "quest": "x_marks.quest.json", "task": "find_stone", "next": "matches" },
                 "matches": said("The stone matches the drawing.", "turn_in"),
@@ -439,7 +438,7 @@ fn harbour() -> Sim {
                 "look": dialogue("Moss covers the runes.", json!([{ "label": "Step away." }])),
             }),
         )
-        .prop("stone", json!({ "type": "none" }))
+        .prop("stone", json!([]))
         .hero("harbour", 7.0, 7.0)
         .slots(BODY, &["head"])
         .edit("class", "hero", |hero| {

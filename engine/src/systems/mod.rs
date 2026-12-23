@@ -541,7 +541,7 @@ pub fn server_app(
                         status::expire,
                         area::vfx::expire,
                         area::vfx::follow,
-                        area::spawnable::expire,
+                        area::spawned::expire,
                         movement::displace::land,
                         actor::held::unwield,
                     )
@@ -971,9 +971,6 @@ pub fn tables() -> ContentRegistry {
         .file::<quest::QuestDef>()
         .named::<quest::QuestDef>()
         .modules::<quest::QuestDef>()
-        .file::<resource::ResourceDef>()
-        .named::<resource::ResourceDef>()
-        .modules::<resource::ResourceDef>()
         .file::<crate::core::script::ScriptDef>()
         .file::<command::TerminalCommandDef>()
         .file::<shop::ShopDef>()
@@ -1006,9 +1003,10 @@ pub fn tables() -> ContentRegistry {
         .hook(LoadStep::Settings, command::check_all)
         .hook(LoadStep::Across, area::script::check_places)
         .hook(LoadStep::Across, area::object::check_watched)
+        .hook(LoadStep::Across, area::meant::check_said)
         .hook(LoadStep::Across, area::sky::check_times)
         .hook(LoadStep::Across, spawner::check_heard)
-        .hook(LoadStep::Across, interact::check_titled)
+        .hook(LoadStep::Across, interact::check_used)
         .hook(LoadStep::Across, item::check_all)
         .hook(LoadStep::Across, quest::build_parties)
         .hook(LoadStep::Across, class::check_all)

@@ -12,7 +12,7 @@ use editor::views::area::AreaSnapshot;
 use engine::core::content::ContentFile;
 use engine::systems::area::AreaDef;
 use serde_json::{Value, json};
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, box_footprint, path};
 use ui::egui;
 
 use crate::support::{self, Frames, area};
@@ -39,23 +39,20 @@ fn selecting_or_hovering_in_a_large_scene_costs_a_frame_no_more_than_in_a_small_
     }
 }
 
-/// How many more times the main thread allocates in a frame of a scene of `FOLDERS` folders of
-/// `per_folder` modules each than in a frame where nothing is selected and the pointer rests: with
+/// How many more times the main thread allocates in a frame of a scene of `GROUPS` groups of
+/// `per_group` modules each than in a frame where nothing is selected and the pointer rests: with
 /// a module selected, and with the pointer moving over the stage, the most of a few frames each.
 struct Costs {
     selected: usize,
     hovering: usize,
 }
 
-fn costs(per_folder: usize) -> Costs {
+fn costs(per_group: usize) -> Costs {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let game = Game::new()
-        .area(support::AREA, &Map::open(SIDE, SIDE), scene(per_folder))
+        .area(support::AREA, &Map::open(SIDE, SIDE), scene(per_group))
         .hero(support::AREA, 1.0, 1.0)
-        .prop(
-            "plank",
-            json!({ "type": "box", "width": 0.4, "depth": 0.4 }),
-        )
+        .prop("plank", box_footprint(0.4, 0.4))
         .npc("wren", 10.0, json!([]))
         .file("audio/wind.wav", testkit::wav())
         .engine_rows()
@@ -88,7 +85,7 @@ fn costs(per_folder: usize) -> Costs {
             .unwrap_or_default()
     };
     let resting = still(&mut editor, &mut frame);
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![format!("/{FOLDERS}")]);
+    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec![format!("/{GROUPS}")]);
     let selected = (0..4)
         .map(|_| frame(&mut editor, vec![egui::Event::PointerMoved(rest)]))
         .skip(1)
@@ -110,22 +107,22 @@ fn costs(per_folder: usize) -> Costs {
     }
 }
 
-/// The top-level folders of every scene, each holding objects and sounding places among its props, and
-/// the first a resident; the well, an object, follows them.
-const FOLDERS: usize = 20;
-/// How many modules each folder of the small scene and of the large one holds: the large one
+/// The top-level groups of every scene, each holding things and sounding places among its props, and
+/// the first a resident; the well, a thing, follows them.
+const GROUPS: usize = 20;
+/// How many modules each group of the small scene and of the large one holds: the large one
 /// enough that a frame walking or copying it would allocate past the margin allowed.
 const SMALL: usize = 5;
 const LARGE: usize = 250;
 /// The side of the area, in metres.
 const SIDE: usize = 1280;
 
-/// How many nodes the scene of `per_folder` modules a folder holds.
-fn nodes(per_folder: usize) -> usize {
-    FOLDERS * (per_folder + 1) + 1
+/// How many nodes the scene of `per_group` modules a group holds.
+fn nodes(per_group: usize) -> usize {
+    GROUPS * (per_group + 1) + 1
 }
 
-fn scene(per_folder: usize) -> Value {
+fn scene(per_group: usize) -> Value {
     let place = |index: usize, off: f32| {
         json!({
             "x": 2.0 + off + (index * 7 % (SIDE - 4)) as f32,
@@ -139,9 +136,9 @@ fn scene(per_folder: usize) -> Value {
             json!({ "type": "life", "who": [{ "what": path("npc", "wren") }], "at": between(index) })
         }
         1 => json!({
-            "type": "object",
+            "type": "thing",
             "name": format!("post-{index}"),
-            "shape": { "type": "point", "x": between(index)["x"], "y": between(index)["y"] },
+            "at": { "x": between(index)["x"], "y": between(index)["y"] }, "use": {},
         }),
         2 => {
             let corner = |east: f32, south: f32| {
@@ -156,35 +153,30 @@ fn scene(per_folder: usize) -> Value {
                 "sounds": [{ "sound": "audio/wind.wav", "reach": 2.0, "layer": "music" }],
             })
         }
-        _ => json!({ "type": "prop", "prop": path("prop", "plank"), "at": at(index) }),
+        _ => json!({ "type": "thing", "prop": path("prop", "plank"), "at": at(index) }),
     };
-    let labelled = |index: usize| {
+    let named = |index: usize| {
         let mut node = module(index);
         if index.is_multiple_of(4) {
-            let called = if node["type"] == "place" || node["type"] == "life" {
-                "name"
-            } else {
-                "label"
-            };
-            node[called] = json!(format!("plank {index}"));
+            node["name"] = json!(format!("plank {index}"));
         }
         node
     };
-    let folders = (0..FOLDERS).map(|folder| {
+    let groups = (0..GROUPS).map(|group| {
         json!({
-            "type": "folder",
-            "label": format!("quarter {folder}"),
-            "children": (0..per_folder)
-                .map(|index| labelled(folder * per_folder + index))
+            "type": "group",
+            "name": format!("quarter {group}"),
+            "children": (0..per_group)
+                .map(|index| named(group * per_group + index))
                 .collect::<Vec<_>>(),
         })
     });
     let well = json!({
-        "type": "object",
+        "type": "thing",
         "name": "well",
-        "shape": { "type": "point", "x": 1.5, "y": 1.5 },
+        "at": { "x": 1.5, "y": 1.5 }, "use": {},
     });
-    Value::Array(folders.chain([well]).collect())
+    Value::Array(groups.chain([well]).collect())
 }
 
 /// How many times `run` allocates on this thread.

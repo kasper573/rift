@@ -11,14 +11,13 @@ use engine::core::vfx::shader::VfxShaderDef;
 use engine::systems::actor::preset::ModelPresetDef;
 use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
-use engine::systems::actor::{MaterialDef, ModelDef, ModelPartDef};
-use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::actor::{BodyMaterialDef, ModelDef, ModelPartDef};
+use engine::systems::area::group::GroupDef;
+use engine::systems::area::material::MaterialDef;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::prop_material::PropMaterialDef;
-use engine::systems::area::spawnable::SpawnableDef;
 use engine::systems::area::terrain::TerrainDef;
 use engine::systems::area::{AreaDef, WeatherDef};
-use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
+use engine::systems::build::{BuildingDef, FloorDef, WallDef};
 use engine::systems::class::ClassDef;
 use engine::systems::combat::damage_type::DamageTypeDef;
 use engine::systems::command::TerminalCommandDef;
@@ -35,7 +34,6 @@ use engine::systems::mount::MountDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
 use engine::systems::quest::QuestDef;
-use engine::systems::resource::ResourceDef;
 use engine::systems::resource::work::WorkDef;
 use engine::systems::shop::ShopDef;
 use engine::systems::skill::{SkillDef, SkillTypeDef};
@@ -166,26 +164,22 @@ impl KindFamily {
         Some(match table {
             AreaDef::TABLE
             | WeatherDef::TABLE
-            | BlueprintDef::TABLE
+            | GroupDef::TABLE
             | PropDef::TABLE
-            | PropMaterialDef::TABLE
+            | MaterialDef::TABLE
             | WallDef::TABLE
             | FloorDef::TABLE
-            | RoofDef::TABLE
-            | ClimbDef::TABLE
             | WayDef::TABLE
-            | BuildingStyleDef::TABLE
+            | BuildingDef::TABLE
             | TerrainDef::TABLE
-            | LiquidDef::TABLE
-            | ResourceDef::TABLE
-            | SpawnableDef::TABLE => KindFamily::World,
+            | LiquidDef::TABLE => KindFamily::World,
             NpcDef::TABLE
             | TestCharacterDef::TABLE
             | ClassDef::TABLE
             | ModelDef::TABLE
             | ModelPresetDef::TABLE
             | ModelPartDef::TABLE
-            | MaterialDef::TABLE
+            | BodyMaterialDef::TABLE
             | SkeletonDef::TABLE
             | EmoteDef::TABLE => KindFamily::Characters,
             ItemDef::TABLE
@@ -231,15 +225,13 @@ pub fn of_table(table: &str) -> KindIcon {
     let icon = match table {
         AreaDef::TABLE => KindIcon::plain(phosphor::MAP_TRIFOLD),
         WeatherDef::TABLE => KindIcon::plain(phosphor::CLOUD_SUN),
-        BlueprintDef::TABLE => KindIcon::plain(phosphor::STAMP),
+        GroupDef::TABLE => KindIcon::plain(phosphor::STAMP),
         PropDef::TABLE => KindIcon::plain(phosphor::TREE).unpictured(),
-        PropMaterialDef::TABLE => KindIcon::plain(phosphor::PAINT_BRUSH),
+        MaterialDef::TABLE => KindIcon::plain(phosphor::PAINT_BRUSH),
         WallDef::TABLE => KindIcon::plain(phosphor::WALL),
         FloorDef::TABLE => KindIcon::plain(phosphor::CHECKERBOARD),
-        RoofDef::TABLE => KindIcon::plain(phosphor::TRIANGLE),
-        ClimbDef::TABLE => KindIcon::plain(phosphor::STAIRS),
         WayDef::TABLE => KindIcon::plain(phosphor::ROAD_HORIZON),
-        BuildingStyleDef::TABLE => KindIcon::plain(phosphor::HOUSE_LINE),
+        BuildingDef::TABLE => KindIcon::plain(phosphor::HOUSE_LINE),
         TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR).unpictured(),
         LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
@@ -248,7 +240,7 @@ pub fn of_table(table: &str) -> KindIcon {
         ModelDef::TABLE => KindIcon::plain(phosphor::PERSON_ARMS_SPREAD).unpictured(),
         ModelPresetDef::TABLE => KindIcon::plain(phosphor::COAT_HANGER).unpictured(),
         ModelPartDef::TABLE => KindIcon::plain(phosphor::PUZZLE_PIECE).unpictured(),
-        MaterialDef::TABLE => KindIcon::plain(phosphor::PALETTE).unpictured(),
+        BodyMaterialDef::TABLE => KindIcon::plain(phosphor::PALETTE).unpictured(),
         SkeletonDef::TABLE => KindIcon::plain(phosphor::BONE).unpictured(),
         StanceDef::TABLE => KindIcon::plain(phosphor::HAND_FIST),
         EmoteDef::TABLE => KindIcon::plain(phosphor::HAND_WAVING),
@@ -258,8 +250,6 @@ pub fn of_table(table: &str) -> KindIcon {
         EquipmentCategoryDef::TABLE => KindIcon::plain(phosphor::SWORD),
         ItemRarityDef::TABLE => KindIcon::plain(phosphor::SPARKLE).unpictured(),
         CardStyleRow::TABLE => KindIcon::plain(phosphor::CARDS).unpictured(),
-        ResourceDef::TABLE => KindIcon::plain(phosphor::DIAMOND).unpictured(),
-        SpawnableDef::TABLE => KindIcon::plain(phosphor::TENT),
         SkillDef::TABLE => KindIcon::plain(phosphor::LIGHTNING),
         SkillTypeDef::TABLE => KindIcon::badged(phosphor::LIGHTNING, phosphor::TAG),
         DamageTypeDef::TABLE => KindIcon::plain(phosphor::FIRE),

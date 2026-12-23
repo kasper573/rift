@@ -244,7 +244,7 @@ const USES_WIDTH: f32 = 380.0;
 fn speaks_at_foot(page: &EditorPage) -> bool {
     match page {
         EditorPage::Area { .. }
-        | EditorPage::Blueprint { .. }
+        | EditorPage::Group { .. }
         | EditorPage::Script(_)
         | EditorPage::Spreadsheet { .. }
         | EditorPage::Model { .. }
@@ -327,7 +327,7 @@ fn lays_itself_out(page: &EditorPage) -> bool {
     match page {
         page if page.is_default() => true,
         EditorPage::Area { .. }
-        | EditorPage::Blueprint { .. }
+        | EditorPage::Group { .. }
         | EditorPage::Script(_)
         | EditorPage::Model { .. }
         | EditorPage::ModelPart { .. }
@@ -346,7 +346,7 @@ fn lays_itself_out(page: &EditorPage) -> bool {
 
 fn body(editor: &mut Editor, ui: &mut Ui, page: &EditorPage) {
     match page {
-        EditorPage::Area { key } | EditorPage::Blueprint { key } => area::show(editor, ui, key),
+        EditorPage::Area { key } | EditorPage::Group { key } => area::show(editor, ui, key),
         EditorPage::Script(owner) => script::show(editor, ui, owner),
         EditorPage::Model { key } => model::show(editor, ui, key),
         EditorPage::ModelPart { key } => model_part::show(editor, ui, key),

@@ -3,11 +3,13 @@
 //! over the ground as it lies: decks and floors to stand on, climbs between them, shapes the
 //! engine builds, props stood, outlines that block.
 
+use std::collections::HashMap;
+
 use rayon::prelude::*;
 
-use super::blueprint::Flattened;
+use super::group::Flattened;
 use super::terrain::TerrainId;
-use super::{Ground, LaidModule};
+use super::{Ground, LaidModule, read_side_by_side};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::ground::{
@@ -16,7 +18,8 @@ use crate::core::ground::{
 };
 use crate::core::math::{Pos, Rect};
 use crate::core::units::{Meters, Storey};
-use crate::systems::build::{ClimbLook, LaidClimb, LaidFault, LaidOn, LaidWork, WallGap, WallRun};
+use crate::systems::build::{Climb, LaidClimb, LaidFault, LaidOn, LaidWork, WallGap};
+use crate::systems::liquid::Footing;
 use crate::systems::way::{Way, WayDeck, WaySection};
 
 /// What the scene lays for bodies to stand on over the ground.
@@ -34,6 +37,9 @@ pub(super) struct LaidDecks {
     /// The climbs, in the order of the lines `stood` tells, each with the place among the
     /// modules of what lays it.
     pub climbs: Vec<(usize, LaidClimb)>,
+    /// The steps standing by themselves, each foot the lower of its ends, by the place among the
+    /// modules of what lays them.
+    risen: HashMap<usize, Climb>,
 }
 
 /// The ground `modules` shape under themselves besides the beds of their liquids: level under
@@ -73,13 +79,15 @@ pub(super) fn terrains(
             .into_iter()
             .collect(),
         LaidModule::Way(way) => {
-            let def = way.way.get(content);
+            let Some(terrain) = way.way.get(content).terrain else {
+                return Vec::new();
+            };
             let half = Meters(way.width(content).0 / 2.0);
             way.dry(depth)
                 .into_iter()
                 .map(|section| {
                     let path = way.stretch(section);
-                    (def.terrain, PaintedOver::Along { path, half })
+                    (terrain, PaintedOver::Along { path, half })
                 })
                 .collect()
         }
@@ -97,7 +105,6 @@ pub(super) fn places<'a>(modules: impl IntoIterator<Item = &'a LaidModule>) -> V
                 module,
                 LaidModule::Building(_)
                     | LaidModule::Floor(_)
-                    | LaidModule::Roof(_)
                     | LaidModule::Wall(_)
                     | LaidModule::Way(_)
                     | LaidModule::Climb(_)
@@ -130,14 +137,24 @@ pub(super) fn paint(
 }
 
 impl LaidDecks {
-    /// What `modules` lay for bodies to stand on over `ground`, beside the liquids `walked` on
-    /// as ground is.
-    pub(super) fn of(
-        content: &Content,
-        ground: &Ground,
-        modules: &[Flattened],
-        walked: Option<WalkedLiquids>,
-    ) -> LaidDecks {
+    /// What `modules` lay for bodies to stand on over `ground`, beside the liquids walked on as
+    /// ground is.
+    pub(super) fn of(content: &Content, ground: &Ground, modules: &[Flattened]) -> LaidDecks {
+        let walked = WalkedLiquids::of(
+            &ground.liquid_map,
+            ground
+                .liquids
+                .iter()
+                .map(|liquid| liquid.get(content).footing() == Footing::Solid)
+                .collect(),
+        );
+        // What is said under the modules laid is worked out side by side before they read it.
+        let lies = places(modules.iter().map(|placed| &placed.module));
+        read_side_by_side(&[
+            &|| ground.heights.read_said_at(lies.iter().copied()),
+            &|| ground.liquid.read_said_at(lies.iter().copied()),
+            &|| ground.liquid_map.read_said_at(lies.iter().copied()),
+        ]);
         let bare = StoodOn::default();
         let on = LaidOn {
             content,
@@ -162,23 +179,15 @@ impl LaidDecks {
             .zip(&nth_buildings)
             .map(|(placed, &nth_building)| match &placed.module {
                 LaidModule::Floor(floor) => ModuleDecks {
-                    floors: (floor.upper(content).into_iter())
-                        .map(|(upper, step)| (upper, Some(step)))
-                        .collect(),
-                    decks: (floor.deck(content).into_iter())
-                        .map(|(deck, step)| (deck, Some(step)))
-                        .collect(),
+                    floors: floor.upper(content).into_iter().collect(),
+                    decks: floor.deck(content).into_iter().collect(),
                     ..Default::default()
                 },
                 LaidModule::Building(building) => {
                     let foot = building.foot(built_on);
                     ModuleDecks {
-                        floors: (building.upper_floors(content, foot, nth_building))
-                            .into_iter()
-                            .collect(),
-                        decks: (building.decks(content, foot).into_iter())
-                            .map(|(deck, step)| (deck, Some(step)))
-                            .collect(),
+                        floors: building.upper_floors(content, foot, nth_building),
+                        decks: building.decks(content, foot),
                         ..Default::default()
                     }
                 }
@@ -221,6 +230,12 @@ impl LaidDecks {
         let stood_at = |at: Pos<Meters>, storey: Storey| {
             floored.height_on(&ground.heights, &ground.liquid, at, storey)
         };
+        let risen: HashMap<usize, Climb> = (modules.iter().enumerate())
+            .filter_map(|(index, placed)| match &placed.module {
+                LaidModule::Climb(climb) => Some((index, climb.clone().rising(stood_at))),
+                _ => None,
+            })
+            .collect();
         let climbs: Vec<(usize, LaidClimb)> = modules
             .iter()
             .enumerate()
@@ -229,7 +244,7 @@ impl LaidDecks {
                     LaidModule::Building(building) => {
                         building.climbs(content, building.foot(built_on))
                     }
-                    LaidModule::Climb(climb) => vec![climb.laid(content, stood_at)],
+                    LaidModule::Climb(_) => vec![risen[&index].laid(content, stood_at)],
                     _ => Vec::new(),
                 };
                 laid.into_iter().map(move |laid| (index, laid))
@@ -243,32 +258,30 @@ impl LaidDecks {
             let Some((_, laid)) = laid else {
                 continue;
             };
-            let def = laid.climb.get(content);
             let climbed = laid.line.top.height.0 - laid.line.foot.height.0;
-            if let ClimbLook::Steps { rise, .. } = def.look
-                && def.walked()
+            if let Some(rise) = laid.rise.filter(|_| laid.climbed.is_none())
                 && climbed < rise.0
             {
                 faults.push((
                     index,
                     LaidFault {
-                        field: "/top",
-                        rule: "a flight that leads up to nothing",
+                        field: "/points",
+                        rule: "steps that lead up to nothing",
                         found: format!("{climbed:.2} m climbed"),
                         expected: format!(
-                            "a top on a floor of the storey above, or on ground at least a \
-                             step of {:.2} m higher than its foot",
+                            "an end on a floor of the storey above, or on ground at least a \
+                             step of {:.2} m higher than the other",
                             rise.0
                         ),
                     },
                 ));
             }
-            for (field, end) in [("/from", laid.line.foot), ("/to", laid.line.top)] {
+            for end in [laid.line.foot, laid.line.top] {
                 if !end.storey.is_ground() && floored.floor_at(end.at, end.storey).is_none() {
                     faults.push((
                         index,
                         LaidFault {
-                            field,
+                            field: "/storeys",
                             rule: "a climb to a storey with no floor where it ends",
                             found: format!(
                                 "storey {} at {:.1}, {:.1}",
@@ -300,6 +313,7 @@ impl LaidDecks {
             faults,
             floor_steps,
             climbs,
+            risen,
         }
     }
 }
@@ -378,15 +392,14 @@ impl<'a> LaidWays<'a> {
 pub(super) fn lay(
     on: &LaidOn,
     (index, module): (usize, &LaidModule),
-    (ways, decks, nth_way, walls): (&LaidWays, &LaidDecks, usize, &[&WallRun]),
+    (ways, decks, nth_way): (&LaidWays, &LaidDecks, usize),
 ) -> Option<LaidWork> {
     let mut work = LaidWork::default();
     match module {
         LaidModule::Floor(floor) => floor.lay(on, &mut work),
-        LaidModule::Roof(roof) => roof.lay(on, walls, &mut work),
-        LaidModule::Climb(climb) => {
+        LaidModule::Climb(_) => {
             let laid = decks.climbs.iter().find(|(module, _)| *module == index);
-            climb.lay(on, &laid?.1, &mut work);
+            decks.risen.get(&index)?.lay(on, &laid?.1, &mut work);
         }
         LaidModule::Wall(run) => run.lay(on, &ways.gaps_in(&run.points), &mut work),
         LaidModule::Way(way) => {

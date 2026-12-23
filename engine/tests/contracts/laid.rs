@@ -6,7 +6,7 @@ use engine::core::units::Meters;
 use engine::systems::area::automatic::AutomaticPiece;
 use engine::systems::area::{self, Area, AreaDef, LaidModule};
 use serde_json::{Value, json};
-use testkit::{Game, HEIGHTS, Map, POND, TURF, box_glb, path};
+use testkit::{Game, HEIGHTS, Map, POND, TURF, box_footprint, box_glb, path};
 
 const SIZE: GroundSize = GroundSize {
     width: 48,
@@ -154,7 +154,7 @@ fn a_slab_is_stood_on_over_whatever_lies_under_it() {
             "outline": outline(shore - 2.0, 14.0, shore + 10.0, 18.0),
             "height": deck,
         },
-        { "type": "prop", "prop": path("prop", "crate"), "at": { "x": 25.0, "y": 16.0 } },
+        { "type": "thing", "prop": path("prop", "crate"), "at": { "x": 25.0, "y": 16.0 } },
     ]))
     .ground("yard", &heights);
     let content = flooded(content, &liquid).load();
@@ -411,11 +411,11 @@ fn a_way_gets_over_liquid_up_steep_ground_and_through_walls() {
 }
 
 /// What a module's kind works out and lays with it (a wall's gates, the wall down a floor's edge
-/// and what stands along it, a way's steps) is left out where a skip of the module says: only
-/// the piece of that sort lying nearest the skip, and all of that piece, so a flight left out is
+/// and what stands along it, a way's steps) is left out where the module says so: only the
+/// piece of that sort lying nearest the spot it names, and all of that piece, so a flight left out is
 /// climbed by nobody.
 #[test]
-fn a_skip_leaves_out_the_piece_its_module_worked_out_nearest_it() {
+fn what_is_left_out_of_a_module_is_the_piece_it_worked_out_nearest_there() {
     let scene = |terrace: Value, fence: Value, lane: Value| {
         json!([
             {
@@ -423,19 +423,19 @@ fn a_skip_leaves_out_the_piece_its_module_worked_out_nearest_it() {
                 "floor": path("floor", "terrace"),
                 "outline": outline(36.0, 10.0, 46.0, 22.0),
                 "height": 2.0,
-                "skips": terrace,
+                "left_out": terrace,
             },
             {
                 "type": "wall",
                 "wall": path("wall", "fence"),
                 "points": [{ "x": 14.0, "y": 3.0 }, { "x": 14.0, "y": 29.0 }],
-                "skips": fence,
+                "left_out": fence,
             },
             {
                 "type": "way",
                 "way": path("way", "lane"),
                 "points": [{ "x": 6.0, "y": 16.0 }, { "x": 45.0, "y": 16.0 }],
-                "skips": lane,
+                "left_out": lane,
             },
             {
                 "type": "way",
@@ -462,9 +462,9 @@ fn a_skip_leaves_out_the_piece_its_module_worked_out_nearest_it() {
         "what the kinds work out is told apart from what was drawn: the terrace's edge, the \
          fence's two gates, the lane's steps"
     );
-    let skips = |piece: &str, at: &[Pos<Meters>]| -> Value {
+    let left_out = |piece: &str, at: &[Pos<Meters>]| -> Value {
         at.iter()
-            .map(|at| json!({ "at": { "x": at.x + 0.5, "y": at.y }, "piece": piece }))
+            .map(|at| json!({ "x": at.x + 0.5, "y": at.y, "piece": piece }))
             .collect()
     };
     let gate_left_out = *gates
@@ -475,13 +475,13 @@ fn a_skip_leaves_out_the_piece_its_module_worked_out_nearest_it() {
     let stepless = |terrace: Value| {
         yard(scene(
             terrace,
-            skips("prop", &[gate_left_out]),
-            skips("steps", &steps),
+            left_out("prop", &[gate_left_out]),
+            left_out("steps", &steps),
         ))
         .load()
     };
     let edge = worked(&stepless(json!([])), 0, AutomaticPiece::Wall);
-    let skipped = stepless(skips("wall", &edge));
+    let skipped = stepless(left_out("wall", &edge));
     let left = standing(&skipped);
     let standing_gates: Vec<Pos<Meters>> = left
         .placed_props()
@@ -491,7 +491,7 @@ fn a_skip_leaves_out_the_piece_its_module_worked_out_nearest_it() {
     assert_eq!(
         standing_gates,
         [Pos::new(14.0, 16.0)],
-        "a skip leaves out only the gate nearest it"
+        "only the gate nearest what is left out goes"
     );
     let (_, high) = world_bounds(&skipped, left);
     assert!(
@@ -522,13 +522,8 @@ fn a_floor_under_liquid_and_a_way_something_closes_are_flaws_the_game_loads_with
         "way": path("way", "lane"),
         "points": [{ "x": 4.0, "y": 16.0 }, { "x": 20.0, "y": 16.0 }],
     });
-    let wagon = |x: f64, y: f64| json!({ "type": "prop", "prop": path("prop", "wagon"), "at": { "x": x, "y": y } });
-    let with_wagon = |scene: Value| {
-        yard(scene).prop(
-            "wagon",
-            json!({ "type": "box", "width": 4.0, "depth": 4.0 }),
-        )
-    };
+    let wagon = |x: f64, y: f64| json!({ "type": "thing", "prop": path("prop", "wagon"), "at": { "x": x, "y": y } });
+    let with_wagon = |scene: Value| yard(scene).prop("wagon", box_footprint(4.0, 4.0));
     assert_eq!(
         with_wagon(json!([lane, wagon(12.0, 16.0)])).flaws(),
         ["a way something closes"]
@@ -627,16 +622,8 @@ fn flooded(game: Game, liquid: &LiquidSurface) -> Game {
 /// A yard whose scene holds `scene`, with the kinds its floors, walls and ways are of.
 fn yard(scene: Value) -> Game {
     let grey = [0.5, 0.5, 0.5, 1.0];
-    let stone = path("prop_material", "stone");
-    let faced = |name: &str, height: f64, thick: f64, stops: &str| {
-        json!({
-            "name": name,
-            "height": height,
-            "thick": thick,
-            "look": { "type": "faced", "material": stone, "tile": 2.0 },
-            "stops": stops,
-        })
-    };
+    let stone = path("material", "stone");
+    let faced = |height: f64, thick: f64, stops: &str| json!({ "made_of": stone, "height": height, "thick": thick, "stops": stops });
     Game::new()
         .terrains()
         .sfx("creak")
@@ -650,19 +637,18 @@ fn yard(scene: Value) -> Game {
         )
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
-            "prop_material",
+            "material",
             "stone",
-            json!({ "shader": path("shader", "stone") }),
+            json!({
+                "drawn_by": { "shader": path("shader", "stone") },
+                "footstep": path("sound", "creak"),
+            }),
         )
-        .row(
-            "wall",
-            "retaining",
-            faced("Retaining wall", 1.0, 0.5, "everything"),
-        )
-        .row("wall", "parapet", faced("Parapet", 1.0, 0.5, "on_foot"))
-        .row("wall", "kerb", faced("Kerb", 0.15, 0.2, "nobody"))
+        .row("wall", "retaining", faced(1.0, 0.5, "everything"))
+        .row("wall", "parapet", faced(1.0, 0.5, "on_foot"))
+        .row("wall", "kerb", faced(0.15, 0.2, "nobody"))
         .row("wall", "fence", {
-            let mut fence = faced("Fence", 1.5, 0.2, "on_foot");
+            let mut fence = faced(1.5, 0.2, "on_foot");
             fence["gate"] = json!(path("prop", "gate"));
             fence
         })
@@ -670,15 +656,11 @@ fn yard(scene: Value) -> Game {
             "wall",
             "rail",
             json!({
-                "name": "Rail",
+                "made_of": path("prop", "rail"),
+                "apart": 2.0,
+                "post": path("prop", "post"),
                 "height": 1.0,
                 "thick": 0.2,
-                "look": {
-                    "type": "pieces",
-                    "piece": path("prop", "rail"),
-                    "every": 2.0,
-                    "post": path("prop", "post"),
-                },
                 "stops": "on_foot",
             }),
         )
@@ -686,67 +668,36 @@ fn yard(scene: Value) -> Game {
             "floor",
             "terrace",
             json!({
-                "name": "Terrace",
-                "look": { "type": "ground", "terrain": path("terrain", "setts") },
-                "edge": {
-                    "wall": path("wall", "retaining"),
-                    "along": [{ "type": "wall", "wall": path("wall", "parapet") }],
-                },
+                "made_of": path("terrain", "setts"),
+                "edge": path("wall", "retaining"),
+                "along": [{ "stands": path("wall", "parapet") }],
                 "skirt": 2.0,
             }),
         )
-        .row(
-            "floor",
-            "bare",
-            json!({ "name": "Bare terrace", "look": { "type": "ground" } }),
-        )
+        .row("floor", "bare", json!({}))
         .row(
             "floor",
             "boards",
-            json!({
-                "name": "Boards",
-                "look": {
-                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sound", "creak"),
-                    "ground": path("terrain", "setts"),
-                },
-            }),
+            json!({ "made_of": stone, "ground": path("terrain", "setts") }),
         )
         .row(
             "floor",
             "pier",
             json!({
-                "name": "Pier",
-                "look": {
-                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sound", "creak"),
-                    "posts": { "material": stone, "tile": 2.0, "thick": 0.3, "every": 3.0 },
-                },
-            }),
-        )
-        .row(
-            "climb",
-            "stairs",
-            json!({
-                "name": "Stairs",
-                "gait": { "type": "walked" },
-                "look": {
-                    "type": "steps", "material": stone, "tile": 2.0,
-                    "rise": 0.2, "going": 0.4, "width": 1.5,
-                },
+                "made_of": stone,
+                "posts": { "material": stone, "thick": 0.3, "apart": 3.0 },
             }),
         )
         .row(
             "way",
             "lane",
             json!({
-                "name": "Lane",
                 "width": 3.0,
                 "terrain": path("terrain", "setts"),
                 "steepest": 8.0,
                 "shoulder": 2.0,
-                "edges": [{ "type": "wall", "wall": path("wall", "kerb") }],
-                "steps": path("climb", "stairs"),
+                "along": [{ "stands": path("wall", "kerb") }],
+                "steps": { "made_of": stone, "rise": 0.2, "going": 0.4 },
                 "deck": path("floor", "pier"),
                 "ford": 0.3,
             }),
@@ -754,26 +705,23 @@ fn yard(scene: Value) -> Game {
         .prop_of(
             "rail",
             box_glb(Vec3::new(2.0, 1.0, 0.1), "wood", grey),
-            json!({ "footprint": { "type": "none" }, "carvable": true }),
+            json!({ "footprint": [], "carvable": true }),
         )
-        .prop("post", json!({ "type": "none" }))
-        .prop(
-            "kerb_stone",
-            json!({ "type": "box", "width": 2.0, "depth": 0.4 }),
-        )
+        .prop("post", json!([]))
+        .prop("kerb_stone", box_footprint(2.0, 0.4))
         .row(
             "wall",
             "kerb_stones",
             json!({
-                "name": "Kerb stones",
+                "made_of": path("prop", "kerb_stone"),
+                "apart": 2.0,
                 "height": 0.3,
                 "thick": 0.4,
-                "look": { "type": "pieces", "piece": path("prop", "kerb_stone"), "every": 2.0 },
                 "stops": "nobody",
             }),
         )
-        .prop("gate", json!({ "type": "none" }))
-        .prop("crate", json!({ "type": "none" }))
+        .prop("gate", json!([]))
+        .prop("crate", json!([]))
         .area(
             "yard",
             &Map::open(SIZE.width as usize, SIZE.height as usize),

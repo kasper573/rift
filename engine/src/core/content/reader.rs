@@ -10,7 +10,7 @@ use serde_json::{Map, Value};
 use super::MODULES;
 use super::based::{Laid, Layer, Sources};
 use super::files::{
-    FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
+    DATA_PART, FileShape, Listing, RULES_FILE, SETTINGS, SETTINGS_FILE, default_file, fields_file,
     files_beside, list_files, may_be_left_out, parent_of, part_file, relist_bundles, shape_of,
     table_of, with_fields, without_extension,
 };
@@ -375,8 +375,7 @@ impl FolderReader {
         let files = self.write_own(loader, FileWriter::in_memory(), |states, writer| {
             loader.write_row(row, path, states, writer)
         })?;
-        let removed = self.parts_left(loader, path, &files);
-        Ok(WrittenFiles { files, removed })
+        Ok(self.all_of(loader, path, files))
     }
 
     /// The files of [`Self::write`] that `wanted` takes, by their paths from the game folder,
@@ -450,8 +449,7 @@ impl FolderReader {
             loader.write_row(row.as_ref(), path, &States::Own(&stated), writer)
         })
         .map_err(|error| error.to_string())?;
-        let removed = self.parts_left(loader, path, &files);
-        Ok(WrittenFiles { files, removed })
+        Ok(self.all_of(loader, path, files))
     }
 
     /// [`FolderReader::rewritten`] of what no type reads whole, a default file or a thing that
@@ -484,27 +482,29 @@ impl FolderReader {
         }
     }
 
-    /// The bytes `file` has once it is written as the game writes it, all it holds in the order its
+    /// What becomes of `file` once it is written as the game writes it, all it holds in the order its
     /// type has it: the fields of a content file, the settings, the rules or a default file. None
     /// where it is none of them or doesn't read whole.
-    pub fn as_written(&self, file: &str) -> Option<Vec<u8>> {
+    pub fn as_written(&self, file: &str) -> Option<FieldsFile> {
         if file == SETTINGS_FILE {
-            return self.rewritten_settings(&BTreeMap::new()).ok()?.remove(file);
+            let written = self.rewritten_settings(&BTreeMap::new()).ok()?.remove(file);
+            return written.map(FieldsFile::Holds);
         }
         let scope = &self.listed.scope;
         if file == RULES_FILE {
             let rules = arranged_rules(self.registry, self.folder.as_ref(), scope)?;
-            return json_bytes(&Value::Object(rules));
+            return json_bytes(&Value::Object(rules)).map(FieldsFile::Holds);
         }
         if let Some(table) = self.registry.default_of(file) {
             let default = LayerFile::read(self.folder.as_ref(), file, Heads::default());
             let lays = self.registry.laying(table)?.lays();
-            return json_bytes(&Value::Object(lays.in_order(default.fields()?.clone())));
+            let ordered = Value::Object(lays.in_order(default.fields()?.clone()));
+            return json_bytes(&ordered).map(FieldsFile::Holds);
         }
         let whole = table_of(file).is_some_and(|table| self.registry.loader_named(table).is_some());
         let path = match without_extension(file) {
-            _ if whole => file,
             Some(path) => path,
+            None if whole => file,
             None => parent_of(file),
         };
         if fields_file(path) != file {
@@ -520,7 +520,11 @@ impl FolderReader {
         let written = write_in(scope, FileWriter::in_memory(), |writer| {
             loader.write_fields(row.as_ref(), path, &States::Own(&stated), writer)
         });
-        written.ok()?.remove(file)
+        Some(match written.ok()?.remove(file) {
+            Some(bytes) => FieldsFile::Holds(bytes),
+            None if self.is_fields_alone(path) => FieldsFile::Holds(NO_FIELDS.to_vec()),
+            None => FieldsFile::Gone,
+        })
     }
 
     /// The default file at `path`, or the rules, once every path `renames` names as a key is written
@@ -878,21 +882,8 @@ impl FolderReader {
         let text = text.and_then(Result::ok).unwrap_or_default();
         Some(match with_fields(&file, &text, &fields) {
             Some(bytes) => FieldsFile::Holds(bytes),
-            // A thing whose media isn't there yet has nothing but this file to be there by.
-            None if !self.has_media(path) => FieldsFile::Holds(fields),
+            None if self.is_fields_alone(path) => FieldsFile::Holds(fields),
             None => FieldsFile::Gone,
-        })
-    }
-
-    fn has_media(&self, path: &str) -> bool {
-        let name = path.rsplit('/').next().unwrap_or(path);
-        let entries = self.folder.entries(parent_of(path));
-        entries.iter().any(|entry| {
-            entry
-                .name
-                .strip_prefix(name)
-                .is_some_and(|rest| rest.starts_with('.'))
-                && !may_be_left_out(&entry.name)
         })
     }
 
@@ -949,6 +940,30 @@ impl FolderReader {
         write_in(scope, writer, |writer| write(&States::Own(&stated), writer))
     }
 
+    /// `files`, all that is written of the thing at `path`, and what the folder holds for it that
+    /// is written no more.
+    fn all_of(
+        &self,
+        loader: &dyn TableLoader,
+        path: &str,
+        mut files: BTreeMap<String, Vec<u8>>,
+    ) -> WrittenFiles {
+        if self.is_fields_alone(path) {
+            files
+                .entry(fields_file(path))
+                .or_insert_with(|| NO_FIELDS.to_vec());
+        }
+        let removed = self.parts_left(loader, path, &files);
+        WrittenFiles { files, removed }
+    }
+
+    /// Whether the thing at `path` is its fields and no other file, so without theirs it would be
+    /// gone.
+    fn is_fields_alone(&self, path: &str) -> bool {
+        let parts = self.listed.listing.parts.get(path);
+        parts.is_some_and(|parts| parts.iter().all(|part| part == DATA_PART))
+    }
+
     /// The parts the folder holds for the content file at `path` that `files` no longer writes.
     fn parts_left(
         &self,
@@ -972,6 +987,9 @@ impl FolderReader {
             .collect()
     }
 }
+
+/// The file of a thing that states nothing.
+const NO_FIELDS: &[u8] = b"{}\n";
 
 /// What becomes of the file that holds a thing's fields once they change.
 #[derive(Clone, Debug, PartialEq, Eq)]

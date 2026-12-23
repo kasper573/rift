@@ -1,103 +1,69 @@
-//! What a game builds from: walls, floors, roofs and climbs as files of their own, each saying
-//! what it is made of and how it is shaped, and the styles that put them together into
-//! buildings. The engine builds the meshes from them, so a house needs no model of its own, and
-//! a wall or a floor is laid on an area as a line or an outline.
+//! What a game builds from: walls, floors and buildings as files of their own, each saying what
+//! it is made of and how it is shaped, and the steps, the roofs and the posts they have. The
+//! engine builds the meshes from them, so a house needs no model of its own, and a wall or a
+//! floor is laid on an area as a line or an outline.
+
+use std::collections::BTreeSet;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use std::collections::BTreeSet;
-
-use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading,
-    NamedContent, RowCheck, SchemaMark, serial,
+    Content, ContentFile, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading, RowCheck,
+    SchemaMark, serial,
 };
+use crate::core::ground::GROUNDWORK_REACH;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::actor::skeleton::{Declared, MoveName};
-use crate::systems::area::prop::PropId;
-use crate::systems::area::prop_material::PropMaterialId;
-use crate::systems::area::terrain::TerrainId;
+use crate::systems::area::material::{MaterialDef, MaterialId};
+use crate::systems::area::prop::{PropDef, PropId};
+use crate::systems::area::terrain::{TerrainDef, TerrainId};
+use crate::systems::way::WayDef;
 
 pub mod building;
-mod canopy;
 mod climb;
 mod floor;
 mod frame;
 pub mod laid;
+mod look;
 pub mod mesh;
 mod outline;
 pub mod pieces;
 mod roof;
 mod rooms;
 mod run;
+pub mod stood;
 mod storey;
 
 pub use building::{
-    Building, BuildingFlight, BuildingOpening, BuildingRoom, BuildingStorey, BuildingStyleDef,
-    BuildingStyleId, BuiltKey, BuiltPiece, BuiltShape, FlightHeading, Indoors, Lattice,
-    SpacedOpenings, StoodBuilding, StoreySight, TimedDoor,
+    Building, BuildingDef, BuildingId, BuildingOpening, BuildingPartition, BuildingStairs,
+    BuildingStorey, Indoors, Lattice, LatticeSteps, RisesTo, RoomFloor, SpacedWindows,
 };
-pub use canopy::Roof;
-pub use climb::{Climb, LaidClimb, clear_of_wall, lead as climb_lead};
+pub use climb::{
+    Climb, LONGEST_CLIMB, LaidClimb, SHORTEST_CLIMB, clear_of_wall, lead as climb_lead,
+};
 pub use floor::Floor;
 pub use laid::{LaidFault, LaidOn, LaidProp, LaidShape, LaidWork};
+pub use look::{FacedWall, FloorLook, PostsLook, StepsLook, WallLook};
 pub use mesh::{BuiltModel, BuiltPart};
 pub use pieces::BuiltPieces;
 pub use run::{WallGap, WallRun};
+pub use stood::{
+    BuiltKey, BuiltPiece, BuiltShape, DoorLeaf, LaidBuilding, LaidRoom, StoodBuilding, StoreySight,
+    TimedDoor,
+};
 
 pub type WallId = ContentId<WallDef>;
 pub type FloorId = ContentId<FloorDef>;
-pub type RoofId = ContentId<RoofDef>;
-pub type ClimbId = ContentId<ClimbDef>;
 
 pub fn content(registry: &mut ContentRegistry) {
     registry
         .file::<WallDef>()
-        .named::<WallDef>()
         .file::<FloorDef>()
-        .named::<FloorDef>()
-        .file::<RoofDef>()
-        .named::<RoofDef>()
-        .file::<ClimbDef>()
-        .named::<ClimbDef>()
-        .file::<BuildingStyleDef>()
-        .named::<BuildingStyleDef>()
-        .hook(LoadStep::Across, building::check_styles)
-        .hook(LoadStep::Across, check_climbs);
-}
-
-/// The moves `climbs` have a body make over and over for as long as it is on one that is
-/// climbed, where any other move is made once and lands.
-pub fn climbed_moves<'a>(climbs: impl IntoIterator<Item = &'a ClimbDef>) -> BTreeSet<MoveName> {
-    climbs
-        .into_iter()
-        .filter_map(|climb| match &climb.gait {
-            ClimbGait::Climbed { cue, .. } => Some(cue.clone()),
-            ClimbGait::Walked => None,
-        })
-        .collect()
-}
-
-/// Every climb that is climbed is gone up with a move some skeleton declares.
-fn check_climbs(loading: &mut Loading) {
-    let content = loading.content();
-    let declared = content.built::<Declared>();
-    for (id, climb) in loading.rows::<ClimbDef>(&content) {
-        if let ClimbGait::Climbed { cue, .. } = &climb.gait
-            && !declared.moves.contains(cue)
-        {
-            loading.row_error(
-                id,
-                "/gait/cue",
-                ContentProblem::new(
-                    "undeclared move",
-                    cue.as_str(),
-                    "a move some skeleton's set declares",
-                ),
-            );
-        }
-    }
+        .file::<BuildingDef>()
+        .hook(LoadStep::Across, check_pieces)
+        .hook(LoadStep::Across, building::check_all)
+        .hook(LoadStep::Across, check_climbed);
 }
 
 /// The highest storey anything is laid on: an area's storeys are counted in a byte.
@@ -108,50 +74,81 @@ pub const THINNEST_WALL: Meters = Meters(0.05);
 pub const THICKEST_WALL: Meters = Meters(4.0);
 /// The highest a wall may stand.
 pub const HIGHEST_WALL: Meters = Meters(32.0);
-/// The finest and the coarsest a picture may repeat over what is built.
-pub const FINEST_TILE: Meters = Meters(0.05);
-pub const COARSEST_TILE: Meters = Meters(64.0);
 
 /// The closest and the farthest apart the pieces of a wall, the props along an edge and the
 /// posts under a floor stand.
 pub const CLOSEST_SPACING: Meters = Meters(0.1);
 pub const FARTHEST_SPACING: Meters = Meters(256.0);
 
-/// A wall an area or a building stands: how high and thick it is, what it looks like, and what
-/// it stops.
+crate::named_by_kind! {
+    /// What something is made of: a material the engine builds it in, or a prop stood over and
+    /// over.
+    pub enum MadeOf { Material(MaterialDef), Prop(PropDef) }
+}
+
+crate::named_by_kind! {
+    /// What a floor is made of: the ground, levelled and laid with a terrain, or a slab of a
+    /// material.
+    pub enum FloorMadeOf { Terrain(TerrainDef), Material(MaterialDef) }
+}
+
+crate::named_by_kind! {
+    /// What stands along a line: a wall all along it, or a prop every so many metres.
+    pub enum StandsAlong { Wall(WallDef), Prop(PropDef) }
+}
+
+/// What stands along a line: a house wall, a fence, a hedge.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallDef {
-    /// What the wall is called.
+    /// What it is made of: a material the engine builds its faces in, or a prop stood over and
+    /// over.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub name: String,
-    /// How high it stands.
+    pub made_of: MadeOf,
+    /// How high it stands, and how high it blocks where it is made of a prop.
     pub height: Meters,
     /// How thick it is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub thick: Meters,
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub look: WallLook,
-    #[schemars(extend("default" = WallStops::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
+    /// Whom and what it stops.
     pub stops: WallStops,
-    /// The prop it stands where a way passes through it. It just opens there without.
+    /// How far it is from one piece to the next, where it is made of a prop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("just an opening"))]
+    #[schemars(transform = SchemaMark::Blank.with("as long as the prop"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub apart: Option<Meters>,
+    /// The coping along its top, where it is made of a material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub cap: Option<WallCap>,
+    /// The timber standing out of its face, where it is made of a material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub frame: Option<WallFrame>,
+    /// The prop it stands where a way goes through it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("just a gap"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub gate: Option<PropId>,
+    /// How its top runs over ground that rises and falls.
     #[schemars(extend("default" = WallCrest::default()))]
     #[serde(default, skip_serializing_if = "serial::is_default")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub top: WallCrest,
+    /// The prop stood at each corner and end, where it is made of a prop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no posts"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub post: Option<PropId>,
 }
 
-/// What a wall stops: a kerb nobody, a fence everyone on foot, a house wall everything.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// What a wall stops: a house wall everything, a fence everyone on foot, a kerb nobody.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WallStops {
-    Nobody,
-    OnFoot,
-    #[default]
     Everything,
+    OnFoot,
+    Nobody,
 }
 
 impl WallStops {
@@ -171,87 +168,46 @@ pub enum WallCrest {
     Level,
 }
 
-/// What a wall looks like.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum WallLook {
-    Faced(FacedWall),
-    Pieces(WallPieces),
-}
-
-/// Faces the engine builds and draws in a material, its picture repeating every `tile`: under a
-/// coping along its top with a `cap`, and behind beams standing proud of it with a `frame`. A
-/// wall standing along a line in an area is built without its frame.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct FacedWall {
-    /// What the wall's faces are made of.
-    pub material: PropMaterialId,
-    /// How far the material's picture runs before it repeats.
-    pub tile: Meters,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cap: Option<WallCap>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub frame: Option<WallFrame>,
-}
-
-/// A model repeated along the wall's line, one every `every`, its length along its own x and
-/// the last cut to fit, with a `post` at each corner and end: a fence, a drystone wall.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WallPieces {
-    /// The model repeated along the wall.
-    pub piece: PropId,
-    /// How far along the wall each copy takes.
-    pub every: Meters,
-    /// The model stood at each corner and end.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("no posts"))]
-    pub post: Option<PropId>,
-}
-
-/// Whether the model of `prop` is ever cut: a prop gates stand in, or the piece of a wall kind,
-/// the last of which along a run is cut to fit.
+/// Whether the model of `prop` is ever cut: a prop gates stand in, or the piece of a wall, the
+/// last of which along a line is cut to fit.
 pub fn cut_ever(content: &Content, prop: PropId) -> bool {
     prop.get(content).carvable
         || content
             .table::<WallDef>()
             .rows()
-            .any(|wall| matches!(&wall.look, WallLook::Pieces(pieces) if pieces.piece == prop))
+            .any(|wall| wall.made_of == MadeOf::Prop(prop))
 }
 
-/// A coping along the top of a wall, `thick` high and standing `proud` of its faces: the ledge
-/// of a footing, the stones along a parapet.
+/// A coping along the top of a wall: the ledge of a footing, the stones along a parapet.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct WallCap {
     /// What the coping is made of.
-    pub material: PropMaterialId,
-    /// How far the material's picture runs before it repeats.
-    pub tile: Meters,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub material: MaterialId,
     /// How high the coping is.
     pub thick: Meters,
-    /// How far it sticks out from the wall's faces.
+    /// How far it stands out from the wall's faces.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub proud: Meters,
 }
 
-/// Beams standing `proud` of a wall's outer face, each `beam` across, as a timber frame does: a
-/// post at each of its corners and ends and between them no farther apart than `posts`, a rail
-/// along its foot and its head when it has `rails`, and a brace from each end post up to the
-/// head when it `braces`. A gable under a roof is framed with it too: a beam under each slope,
-/// a post under the ridge and a collar across.
+/// Beams standing out of a wall's face, as a timber frame does. A gable under a roof is framed
+/// with it too, and a wall drawn along a line in an area is built without it.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct WallFrame {
     /// What the beams are made of.
-    pub material: PropMaterialId,
-    /// How far the material's picture runs before it repeats.
-    pub tile: Meters,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub material: MaterialId,
     /// How wide each beam is.
     pub beam: Meters,
-    /// How far the beams stick out from the wall's face.
+    /// How far the beams stand out from the wall's face.
     pub proud: Meters,
-    /// The farthest apart two upright posts stand.
+    /// How far apart two upright posts stand at the most.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub posts: Meters,
     /// Whether a beam runs along the wall's foot and head.
     #[schemars(extend("default" = false))]
@@ -263,35 +219,12 @@ pub struct WallFrame {
     pub braces: bool,
 }
 
-impl WallLook {
-    /// Every material the wall is drawn in.
-    pub fn materials(&self) -> impl Iterator<Item = PropMaterialId> + use<> {
-        let faced = self.faced();
-        [
-            faced.map(|faced| faced.material),
-            faced.and_then(|faced| faced.cap.map(|cap| cap.material)),
-            faced.and_then(|faced| faced.frame.map(|frame| frame.material)),
-        ]
-        .into_iter()
-        .flatten()
-    }
-
-    /// The faces the engine builds of it: none for a wall of pieces.
-    pub fn faced(&self) -> Option<&FacedWall> {
-        match self {
-            WallLook::Faced(faced) => Some(faced),
-            WallLook::Pieces(_) => None,
-        }
-    }
-}
-
 impl ContentFile for WallDef {
     const TABLE: &'static str = "wall";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
         cx.range("/height", self.height.0, 0.05, HIGHEST_WALL.0, "m high");
         cx.range(
             "/thick",
@@ -300,45 +233,46 @@ impl ContentFile for WallDef {
             THICKEST_WALL.0,
             "m thick",
         );
-        let FacedWall {
-            tile, cap, frame, ..
-        } = match &self.look {
-            WallLook::Faced(faced) => faced,
-            WallLook::Pieces(pieces) => {
-                check_spacing("/look/every", pieces.every, cx);
-                return;
-            }
+        let misplaced = match self.made_of {
+            MadeOf::Material(_) => [
+                ("/apart", self.apart.is_some(), "pieces stand apart"),
+                ("/post", self.post.is_some(), "a post stands between pieces"),
+            ],
+            MadeOf::Prop(_) => [
+                ("/cap", self.cap.is_some(), "a coping lies"),
+                ("/frame", self.frame.is_some(), "a timber frame stands"),
+            ],
         };
-        check_tile("/look/tile", *tile, cx);
-        if let Some(cap) = cap {
-            check_tile("/look/cap/tile", cap.tile, cx);
-            cx.range("/look/cap/thick", cap.thick.0, 0.01, 2.0, "m high");
-            cx.range(
-                "/look/cap/proud",
-                cap.proud.0,
-                0.0,
-                2.0,
-                "m out of the faces",
+        for (pointer, _, what) in misplaced.into_iter().filter(|(_, stated, _)| *stated) {
+            let (of, other) = match self.made_of {
+                MadeOf::Material(_) => ("a prop", "a material"),
+                MadeOf::Prop(_) => ("a material", "a prop"),
+            };
+            cx.error(
+                pointer,
+                "not of this wall",
+                format!("a wall made of {other}"),
+                format!("none here: {what} on a wall made of {of}"),
             );
         }
-        if let Some(frame) = frame {
-            check_tile("/look/frame/tile", frame.tile, cx);
+        if let Some(apart) = self.apart {
+            check_spacing("/apart", apart, cx);
+        }
+        if let Some(cap) = &self.cap {
+            cx.range("/cap/thick", cap.thick.0, 0.01, 2.0, "m high");
+            cx.range("/cap/proud", cap.proud.0, 0.0, 2.0, "m out of the faces");
+        }
+        if let Some(frame) = &self.frame {
             cx.range(
-                "/look/frame/beam",
+                "/frame/beam",
                 frame.beam.0,
                 0.02,
                 self.height.0 / 2.0,
                 "m across, no more than half the wall's height,",
             );
-            cx.range(
-                "/look/frame/proud",
-                frame.proud.0,
-                0.0,
-                1.0,
-                "m out of the face",
-            );
+            cx.range("/frame/proud", frame.proud.0, 0.0, 1.0, "m out of the face");
             cx.at_least(
-                "/look/frame/posts",
+                "/frame/posts",
                 frame.posts.0,
                 frame.beam.0 * 2.0,
                 "m between posts, at least two beams,",
@@ -347,159 +281,132 @@ impl ContentFile for WallDef {
     }
 }
 
-impl NamedContent for WallDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-/// A floor laid on an area or in a building: what it looks like, what stands along its edge
-/// where the ground beside it lies lower, and how the ground it levels comes back to the ground
-/// as it lay.
+/// Ground levelled inside an outline, or a slab over it: a terrace, a pier, a house's floor.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FloorDef {
-    /// What the floor is called.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub name: String,
-    /// What the floor is made of.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub look: FloorLook,
-    /// What holds its edge. The edge hangs free without.
+    /// What it is made of: a terrain laid on the ground it levels, or a material for a slab over
+    /// what lies there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub edge: Option<FloorEdge>,
-    /// How far out from it the ground it levels comes back to the ground as it lay, where that
-    /// lay higher. The ground is cut sheer at its edge without.
+    #[schemars(transform = SchemaMark::Blank.with("the ground, levelled as it is painted"))]
+    pub made_of: Option<FloorMadeOf>,
+    /// How thick a slab is.
+    pub thick: Meters,
+    /// The terrain laid on the ground under a slab.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the ground as it is painted"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub ground: Option<TerrainId>,
+    /// The posts a slab stands on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub posts: Option<Posts>,
+    /// The wall built from its edge down to lower ground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("an open edge"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub edge: Option<WallId>,
+    /// What stands on its rim wherever the drop is too high to step down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Blank.with("a bare rim"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub along: Vec<Along>,
+    /// How far out from it the ground it levels comes back to the ground as it lay.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
+    #[schemars(transform = SchemaMark::Blank.with("cut sheer"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub skirt: Meters,
 }
 
-/// What a floor looks like.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum FloorLook {
-    /// The ground itself, levelled: a terrace, a market place, a barn's earth floor.
-    Ground {
-        /// The terrain laid on the levelled ground.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = SchemaMark::Blank.with("keeps the painted ground"))]
-        terrain: Option<TerrainId>,
-    },
-    /// A raised or solid slab of a material: a pier, a deck, a house floor.
-    Slab {
-        /// What the slab is made of.
-        material: PropMaterialId,
-        /// How far the material's picture runs before it repeats.
-        tile: Meters,
-        /// How thick the slab is.
-        thick: Meters,
-        /// What a step on it sounds like.
-        footstep: SfxId,
-        /// The posts it stands on.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        posts: Option<FloorPosts>,
-        /// The terrain laid on the ground under a slab on the ground storey.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = SchemaMark::Blank.with("ground left as is"))]
-        ground: Option<TerrainId>,
-    },
-}
-
-/// The posts a slab stands on, each `thick` across and reaching down to the ground, one under
-/// each corner of the slab and along its edges no farther apart than `every`.
+/// The posts something stands on, one at each corner and more along each side.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct FloorPosts {
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct Posts {
     /// What the posts are made of.
-    pub material: PropMaterialId,
-    /// How far the material's picture runs before it repeats.
-    pub tile: Meters,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub material: MaterialId,
     /// How thick each post is.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub thick: Meters,
-    /// The farthest apart two posts stand along an edge.
-    pub every: Meters,
+    /// How far apart two posts stand at the most.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub apart: Meters,
 }
 
-/// What holds the edge of a floor wherever the ground beside it lies lower: a `wall` built down
-/// from the edge to that ground, as deep as the drop is at each point, and what stands `along`
-/// the edge where the drop is too high to step down.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+impl Posts {
+    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.range(
+            format!("{pointer}/thick"),
+            self.thick.0,
+            0.02,
+            4.0,
+            "m across",
+        );
+        check_spacing(&format!("{pointer}/apart"), self.apart, cx);
+    }
+}
+
+/// One row of what stands along a way or on a floor's rim: a parapet, a kerb, lamp posts.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
-pub struct FloorEdge {
-    /// The wall built from the floor's edge down to lower ground.
+pub struct Along {
+    /// The wall that runs all along it, or the prop stood over and over.
+    pub stands: StandsAlong,
+    /// How far apart the props stand.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("no wall"))]
-    pub wall: Option<WallId>,
-    /// What stands along the edge where the drop is too high to step down.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub along: Vec<Alongside>,
-}
-
-/// What stands along a line: a wall, or a prop every so many metres.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Alongside {
-    /// A wall all along it: a parapet, a kerb, a fence.
-    Wall {
-        /// The wall that runs along the line.
-        wall: WallId,
-    },
-    /// A prop repeated along the line: bollards, lamp posts.
-    Props {
-        /// The prop repeated along the line.
-        prop: PropId,
-        /// How far apart the props stand.
-        every: Meters,
-    },
-}
-
-impl Alongside {
-    fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        if let Alongside::Props { every, .. } = self {
-            check_spacing(&format!("{pointer}/every"), *every, cx);
-        }
-    }
+    #[schemars(transform = SchemaMark::Blank.with("a wall runs on"))]
+    pub apart: Option<Meters>,
 }
 
 /// Holds each of `along`, written at `pointer`, to its rules.
-pub fn check_along(pointer: &str, along: &[Alongside], cx: &mut RowCheck) {
+pub fn check_along(pointer: &str, along: &[Along], cx: &mut RowCheck) {
     for (index, along) in along.iter().enumerate() {
-        along.check(&format!("{pointer}/{index}"), cx);
-    }
-}
-
-impl FloorLook {
-    /// The material the floor is drawn in: none for the ground itself.
-    pub fn material(&self) -> Option<PropMaterialId> {
-        match self {
-            FloorLook::Slab { material, .. } => Some(*material),
-            FloorLook::Ground { .. } => None,
-        }
-    }
-
-    /// The terrain the ground under the floor is laid with on the ground's storey.
-    pub fn ground(&self) -> Option<TerrainId> {
-        match self {
-            FloorLook::Ground { terrain } => *terrain,
-            FloorLook::Slab { ground, .. } => *ground,
-        }
-    }
-
-    /// How deep the floor is: nothing for the ground itself.
-    pub fn thick(&self) -> Meters {
-        match self {
-            FloorLook::Slab { thick, .. } => *thick,
-            FloorLook::Ground { .. } => Meters(0.0),
+        let at = format!("{pointer}/{index}/apart");
+        match (along.stands, along.apart) {
+            (StandsAlong::Prop(_), None) => {
+                cx.gap(
+                    at,
+                    "props with nothing between them",
+                    "how far apart they stand",
+                );
+            }
+            (StandsAlong::Prop(_), Some(apart)) => check_spacing(&at, apart, cx),
+            (StandsAlong::Wall(_), Some(apart)) => cx.error(
+                at,
+                "a wall with gaps",
+                format!("{} m apart", apart.0),
+                "nothing: a wall runs on without a gap",
+            ),
+            (StandsAlong::Wall(_), None) => {}
         }
     }
 }
 
 impl FloorDef {
-    /// The wall built down from its edge.
-    pub fn edge_wall(&self) -> Option<WallId> {
-        self.edge.as_ref()?.wall
+    /// Whether it lies over the ground rather than being the ground levelled.
+    pub fn is_slab(&self) -> bool {
+        matches!(self.made_of, Some(FloorMadeOf::Material(_)))
+    }
+
+    /// The terrain the ground under it is laid with on the ground's storey.
+    pub fn terrain(&self) -> Option<TerrainId> {
+        match self.made_of {
+            Some(FloorMadeOf::Terrain(terrain)) => Some(terrain),
+            Some(FloorMadeOf::Material(_)) => self.ground,
+            None => None,
+        }
+    }
+
+    /// How deep it is: nothing for the ground itself.
+    pub fn depth(&self) -> Meters {
+        if self.is_slab() {
+            self.thick
+        } else {
+            Meters(0.0)
+        }
     }
 }
 
@@ -509,120 +416,88 @@ impl ContentFile for FloorDef {
     const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
-        if let FloorLook::Slab {
-            tile, thick, posts, ..
-        } = &self.look
+        cx.range("/thick", self.thick.0, 0.01, 2.0, "m deep");
+        let of_a_slab = [
+            ("/ground", self.ground.is_some(), "ground under it"),
+            ("/posts", self.posts.is_some(), "posts"),
+        ];
+        for (pointer, _, what) in of_a_slab
+            .into_iter()
+            .filter(|(_, stated, _)| *stated && !self.is_slab())
         {
-            check_tile("/look/tile", *tile, cx);
-            cx.range("/look/thick", thick.0, 0.01, 2.0, "m deep");
-            if let Some(posts) = posts {
-                check_tile("/look/posts/tile", posts.tile, cx);
-                cx.range("/look/posts/thick", posts.thick.0, 0.02, 4.0, "m across");
-                check_spacing("/look/posts/every", posts.every, cx);
-            }
+            cx.error(
+                pointer,
+                "not of this floor",
+                "a floor that is the ground itself",
+                format!("none here: only a slab has {what}"),
+            );
+        }
+        if let Some(posts) = &self.posts {
+            posts.check("/posts", cx);
         }
         cx.range(
             "/skirt",
             self.skirt.0,
             0.0,
-            crate::core::ground::GROUNDWORK_REACH.0,
+            GROUNDWORK_REACH.0,
             "m out from its edge",
         );
-        if let Some(edge) = &self.edge {
-            check_along("/edge/along", &edge.along, cx);
-            if edge.wall.is_none() && edge.along.is_empty() {
-                cx.error(
-                    "/edge",
-                    "an edge held by nothing",
-                    "neither a wall nor anything along it",
-                    "a wall built down from the edge, something standing along it, or no edge",
-                );
-            }
-        }
+        check_along("/along", &self.along, cx);
     }
 }
 
-impl NamedContent for FloorDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-/// A way up: what it is to go up it and what it looks like.
+/// The steps of a way or a building: a stair the engine builds, or lengths of a ladder, a rope or
+/// a vine, one over the other.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ClimbDef {
-    /// What the climb is called.
-    pub name: String,
-    pub gait: ClimbGait,
-    pub look: ClimbLook,
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct StepsOf {
+    /// What they are made of: a material the engine builds steps in, or a prop stood one length
+    /// over the other.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub made_of: MadeOf,
+    /// How high each step is, of steps made of a material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("lengths of a prop have none"))]
+    pub rise: Option<Meters>,
+    /// How deep each step is, of steps made of a material.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("lengths of a prop have none"))]
+    pub going: Option<Meters>,
+    /// How far up it is from one length of a prop to the next.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("as high as the prop"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub apart: Option<Meters>,
+    /// How wide they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("as wide as the way"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub width: Option<Meters>,
+    /// How they are climbed, as a ladder is, doing nothing else until one steps off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("walked, as stairs are"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub climbed: Option<Climbed>,
 }
 
-/// How a climb is gone up.
+/// How steps are climbed rather than walked.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ClimbGait {
-    /// Walked up like stairs, at the walker's own pace.
-    Walked,
-    /// Climbed like a ladder or rope, doing nothing else until they step off.
-    Climbed {
-        /// The move a body makes over and over while climbing.
-        cue: MoveName,
-        /// The share of their usual pace a climber keeps.
-        pace: f32,
-    },
+#[serde(deny_unknown_fields)]
+#[schemars(inline)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct Climbed {
+    /// The move a body makes over and over on them.
+    #[serde(rename = "move")]
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub cue: MoveName,
+    /// The share of their pace a climber keeps.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    #[schemars(transform = SchemaMark::Start.with(0.5))]
+    pub pace: f32,
 }
 
-/// What a climb looks like.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum ClimbLook {
-    /// Steps built in a material.
-    Steps {
-        /// What the steps are made of.
-        material: PropMaterialId,
-        /// How far the material's picture runs before it repeats.
-        tile: Meters,
-        /// How high each step is.
-        rise: Meters,
-        /// How deep each step is.
-        going: Meters,
-        /// How wide the steps are, unless whatever lays them says.
-        width: Meters,
-    },
-    /// A model stacked one above the other: a ladder, a rope, a vine.
-    Pieces {
-        /// The model that is stacked.
-        piece: PropId,
-        /// How high up each copy of the model starts above the last.
-        every: Meters,
-        /// How wide the climb is.
-        width: Meters,
-    },
-}
-
-impl ClimbDef {
-    /// Whether it is walked, as a floor is.
-    pub fn walked(&self) -> bool {
-        self.gait == ClimbGait::Walked
-    }
-
-    /// The share of one's pace kept along its rise where it is climbed, none where it is walked.
-    pub fn climbed_pace(&self) -> Option<f32> {
-        match self.gait {
-            ClimbGait::Walked => None,
-            ClimbGait::Climbed { pace, .. } => Some(pace),
-        }
-    }
-
-    /// How wide it is.
-    pub fn width(&self) -> Meters {
-        match self.look {
-            ClimbLook::Steps { width, .. } | ClimbLook::Pieces { width, .. } => width,
-        }
-    }
-
+impl StepsOf {
     /// How many treads steps of `rise` and `going` take up a rise of `height`, and how far
     /// they run to do it: one riser more than treads, none of them higher than `rise`.
     pub fn flight_of(rise: Meters, going: Meters, height: f64) -> (u32, f64) {
@@ -630,192 +505,256 @@ impl ClimbDef {
         let treads = risers.saturating_sub(1).max(1);
         (treads, f64::from(treads) * going.0)
     }
-}
 
-impl ContentFile for ClimbDef {
-    const TABLE: &'static str = "climb";
-
-    fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
-        if let ClimbGait::Climbed { pace, .. } = self.gait {
-            cx.above_up_to("/gait/pace", pace, 0.0, 1.0, "of one's pace");
-        }
-        match &self.look {
-            ClimbLook::Steps {
-                tile, rise, going, ..
-            } => {
-                check_tile("/look/tile", *tile, cx);
-                cx.range("/look/rise", rise.0, 0.02, 1.0, "m up a step");
-                cx.range("/look/going", going.0, 0.05, 4.0, "m deep a step");
+    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        match self.made_of {
+            MadeOf::Material(_) => {
+                for (field, value, how) in
+                    [("rise", self.rise, "high"), ("going", self.going, "deep")]
+                {
+                    if value.is_none() {
+                        cx.gap(
+                            format!("{pointer}/{field}"),
+                            "steps of a material without it",
+                            format!("how {how} a step is"),
+                        );
+                    }
+                }
+                if self.apart.is_some() {
+                    cx.error(
+                        format!("{pointer}/apart"),
+                        "not of these steps",
+                        "steps made of a material",
+                        "none here: only lengths of a prop stand apart",
+                    );
+                }
             }
-            ClimbLook::Pieces { every, .. } => check_spacing("/look/every", *every, cx),
+            MadeOf::Prop(_) => {
+                for (field, stated) in [
+                    ("rise", self.rise.is_some()),
+                    ("going", self.going.is_some()),
+                ] {
+                    if stated {
+                        cx.error(
+                            format!("{pointer}/{field}"),
+                            "not of these steps",
+                            "lengths of a prop",
+                            "none here: only steps made of a material have one",
+                        );
+                    }
+                }
+            }
         }
-        cx.range("/look/width", self.width().0, 0.2, 64.0, "m across");
+        if let Some(rise) = self.rise {
+            cx.range(format!("{pointer}/rise"), rise.0, 0.02, 1.0, "m up a step");
+        }
+        if let Some(going) = self.going {
+            cx.range(
+                format!("{pointer}/going"),
+                going.0,
+                0.05,
+                4.0,
+                "m deep a step",
+            );
+        }
+        if let Some(apart) = self.apart {
+            check_spacing(&format!("{pointer}/apart"), apart, cx);
+        }
+        if let Some(width) = self.width {
+            cx.range(format!("{pointer}/width"), width.0, 0.2, 64.0, "m across");
+        }
+        if let Some(climbed) = &self.climbed {
+            cx.above_up_to(
+                format!("{pointer}/climbed/pace"),
+                climbed.pace,
+                0.0,
+                1.0,
+                "of one's pace",
+            );
+        }
+    }
+
+    /// Holds what the steps name in `content` to what a body and a model can do: `declared` has
+    /// every move a body has.
+    pub fn check_made(
+        &self,
+        content: &Content,
+        declared: &Declared,
+        pointer: &str,
+        cx: &mut RowCheck,
+    ) {
+        if let MadeOf::Prop(piece) = self.made_of {
+            check_piece(content, piece, &format!("{pointer}/made_of"), cx);
+        }
+        if let Some(climbed) = &self.climbed
+            && !declared.moves.contains(&climbed.cue)
+        {
+            cx.problem(
+                format!("{pointer}/climbed/move"),
+                ContentProblem::new(
+                    "undeclared move",
+                    climbed.cue.as_str(),
+                    "a move some skeleton's set declares",
+                ),
+            );
+        }
     }
 }
 
-impl NamedContent for ClimbDef {
-    fn shown_name(&self) -> &str {
-        &self.name
+/// The moves the steps of `content`'s ways and buildings have a body make over and over for as
+/// long as it is on them, where any other move is made once and lands.
+pub fn climbed_moves(steps: impl IntoIterator<Item = Option<Climbed>>) -> BTreeSet<MoveName> {
+    let climbed = steps.into_iter().flatten();
+    climbed.map(|climbed| climbed.cue).collect()
+}
+
+/// How the steps of every way and building in `ways` and `buildings` are climbed.
+pub fn climbed_in<'a>(
+    ways: impl IntoIterator<Item = &'a WayDef>,
+    buildings: impl IntoIterator<Item = &'a BuildingDef>,
+) -> impl Iterator<Item = Option<Climbed>> {
+    let of_ways = ways.into_iter().map(|way| way.steps.as_ref());
+    let of_buildings = buildings
+        .into_iter()
+        .map(|building| building.stairs.as_ref());
+    of_ways
+        .chain(of_buildings)
+        .map(|steps| steps.and_then(|steps| steps.climbed.clone()))
+}
+
+/// Every wall and every wall's gate, post and length is a prop with a model.
+fn check_pieces(loading: &mut Loading) {
+    let content = loading.content();
+    for (id, wall) in loading.rows::<WallDef>(&content) {
+        let mut check = RowCheck::default();
+        if let MadeOf::Prop(piece) = wall.made_of {
+            check_piece(&content, piece, "/made_of", &mut check);
+        }
+        loading.row_errors(id, check);
     }
 }
 
-/// A roof over an outline: its shape, how far it hangs over the walls under its `eaves` and
-/// past its gables' at its `verge`, what covers it, the boards along its edges, and the wall
-/// its gables are built as.
+/// A prop stood over and over is as long and as high as its model, so it has one.
+fn check_piece(content: &Content, piece: PropId, pointer: &str, cx: &mut RowCheck) {
+    if piece.get(content).model.is_none() {
+        cx.error(
+            pointer,
+            "a piece with no model",
+            piece.path(content),
+            "a prop with a model",
+        );
+    }
+}
+
+/// Every way's and every building's steps are climbed with a move some skeleton declares.
+fn check_climbed(loading: &mut Loading) {
+    let content = loading.content();
+    let declared = content.built::<Declared>();
+    for (id, way) in loading.rows::<WayDef>(&content) {
+        if let Some(steps) = &way.steps {
+            let mut check = RowCheck::default();
+            steps.check_made(&content, declared, "/steps", &mut check);
+            loading.row_errors(id, check);
+        }
+    }
+    for (id, building) in loading.rows::<BuildingDef>(&content) {
+        if let Some(stairs) = &building.stairs {
+            let mut check = RowCheck::default();
+            stairs.check_made(&content, declared, "/stairs", &mut check);
+            loading.row_errors(id, check);
+        }
+    }
+}
+
+/// A roof over a building: its shape, how far it hangs over the walls, what covers it, the
+/// boards along its edges, and the wall its gables are built as.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct RoofDef {
-    /// What the roof is called.
-    pub name: String,
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct Roof {
     /// How the roof rises over the walls.
     pub shape: RoofShape,
-    /// How far it hangs out over the walls below.
+    /// How high it rises over the walls. A flat roof has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("it lies flat"))]
+    pub height: Option<Meters>,
+    /// The widest ground one ridge of a gable spans. A second is set beside it over wider ground.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("one row of roof, however wide"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub span: Option<Meters>,
+    /// How far it hangs out past the walls at the foot of its slopes.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub eaves: Meters,
-    /// How far it sticks out past the gable walls.
+    /// How far it hangs out past the gables.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Meters::is_zero")]
     pub verge: Meters,
-    /// What the roof is covered with.
-    pub cover: RoofCover,
-    /// How its foot kicks out. Its slopes run straight to the eaves without.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub flare: Option<RoofFlare>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trim: Option<RoofTrim>,
-    /// The wall under each end of its ridge, as thick and framed as that wall is. The wall of
-    /// the storey under it carries on up without.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("wall below carries up"))]
-    pub gable: Option<WallId>,
-    /// What it stands on, laid by itself, where no wall runs under its edge.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub posts: Option<RoofPosts>,
-}
-
-/// The posts a roof laid by itself stands on wherever no wall runs under its edge, each `thick`
-/// across, one under each corner and along its edges no farther apart than `every`, its eaves
-/// resting `height` over the ground unless the roof says otherwise.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RoofPosts {
-    /// What the posts are made of.
-    pub material: PropMaterialId,
-    /// How far the material's picture runs before it repeats.
-    pub tile: Meters,
-    /// How thick each post is.
+    /// What it is covered with: rows of tiles in a material rolled as tiles, else a sheet.
+    pub material: MaterialId,
+    /// How thick a sheet is.
     pub thick: Meters,
-    /// The farthest apart two posts stand along an edge.
-    pub every: Meters,
-    /// How high over the ground the eaves rest.
-    pub height: Meters,
+    /// How the foot of its slopes lies flatter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("straight slopes"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub flare: Option<RoofFlare>,
+    /// The timber it lies on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("no boards"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub trim: Option<RoofTrim>,
+    /// The wall that fills its gables.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("the wall below goes on up"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub gable: Option<WallId>,
 }
 
-/// The shape of a roof, worked out from the outline it lies over. One that rises does so by
-/// its `height` over the widest part of the building's top storey, and as steeply over the rest
-/// of the building, so the height sets how steep the roof is.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+/// The shape of a roof, worked out from the rooms it lies over.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum RoofShape {
-    /// Two slopes meeting at a ridge, with a gable wall under each end.
-    Gable {
-        /// How high the ridge stands over the walls.
-        height: Meters,
-        /// The widest ground one ridge covers. Wider ground gets rows of roofs side by side.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = SchemaMark::Blank.with("one ridge"))]
-        span: Option<Meters>,
-    },
+    /// Two slopes meeting at a ridge, with a wall under each end.
+    Gable,
     /// A slope on every side, meeting at the top.
-    Hip {
-        /// How high the slopes meet over the walls.
-        height: Meters,
-    },
+    Hip,
     /// One slope over the whole roof, one side higher than the other.
-    MonoPitch {
-        /// How high the high side stands over the low one.
-        height: Meters,
-    },
-    /// A level roof that doesn't rise.
+    LeanTo,
+    /// A level roof.
     Flat,
 }
 
-impl RoofShape {
-    /// How high the roof rises, none for one that lies flat.
-    pub fn height(self) -> Option<Meters> {
-        match self {
-            RoofShape::Gable { height, .. }
-            | RoofShape::Hip { height }
-            | RoofShape::MonoPitch { height } => Some(height),
-            RoofShape::Flat => None,
-        }
-    }
-}
-
-/// What covers a roof.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum RoofCover {
-    /// Smooth slopes of one material: thatch, lead, boards.
-    Sheet {
-        /// What the roof is made of.
-        material: PropMaterialId,
-        /// How far the material's picture runs before it repeats.
-        tile: Meters,
-        /// How thick the roof is.
-        thick: Meters,
-    },
-    /// Rows of rounded tiles running down the slope, each course lapping the one below.
-    Rolls {
-        /// What the tiles are made of.
-        material: PropMaterialId,
-        /// How far the material's picture runs before it repeats.
-        tile: Meters,
-        /// How many rows of tiles the picture shows across.
-        rolls: u32,
-        /// How many courses of tiles the picture shows down.
-        courses: u32,
-        /// How far each rounded row stands out of the roof.
-        proud: Meters,
-    },
-}
-
-impl RoofCover {
-    pub fn material(&self) -> PropMaterialId {
-        match self {
-            RoofCover::Sheet { material, .. } | RoofCover::Rolls { material, .. } => *material,
-        }
-    }
-}
-
-/// The foot of a roof kicking out: the lowest `over` of each slope, measured level, eases from
-/// `flatter` than the roof by so much to as steep as the roof is.
+/// The foot of a roof lying flatter than the rest of it.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct RoofFlare {
-    /// How much of the foot of each slope kicks out, measured level.
+    /// How much of the foot of each slope lies flatter, measured level.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub over: Meters,
     /// How much flatter than the roof the slope is at its very edge.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub flatter: Degrees,
 }
 
-/// The timber of a roof, in a material whose picture repeats every `tile`: the roof is `board`
-/// deep, lined below, with a board closing each of its edges, and the ends of the beams it lies
-/// on show under its verges, one every `purlins` up each slope, when that is given.
+/// The timber of a roof: the boards closing its edges and the beams it lies on.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct RoofTrim {
     /// What the timber is made of.
-    pub material: PropMaterialId,
-    /// How far the material's picture runs before it repeats.
-    pub tile: Meters,
-    /// How deep the boards closing the roof's edges are.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub material: MaterialId,
+    /// How wide the boards closing the roof's edges are.
     pub board: Meters,
-    /// How far apart the beam ends showing under the verges sit, up each slope.
+    /// How far apart the beams whose ends show under the gables lie, up each slope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("no beam ends"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub purlins: Option<Meters>,
 }
 
@@ -826,88 +765,85 @@ pub const STEEPEST_ROOF: Degrees = Degrees(75.0);
 pub const LOWEST_ROOF: Meters = Meters(0.1);
 pub const HIGHEST_ROOF: Meters = Meters(32.0);
 
-impl RoofDef {
+impl Roof {
     /// Every material the roof is drawn in.
-    pub fn materials(&self) -> impl Iterator<Item = PropMaterialId> {
-        let (RoofCover::Sheet { material, .. } | RoofCover::Rolls { material, .. }) = self.cover;
-        [
-            Some(material),
-            self.trim.map(|trim| trim.material),
-            self.posts.map(|posts| posts.material),
-        ]
-        .into_iter()
-        .flatten()
+    pub fn materials(&self) -> impl Iterator<Item = MaterialId> + use<> {
+        [Some(self.material), self.trim.map(|trim| trim.material)]
+            .into_iter()
+            .flatten()
     }
-}
 
-impl ContentFile for RoofDef {
-    const TABLE: &'static str = "roof";
-
-    fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
-        if let Some(height) = self.shape.height() {
-            cx.range(
-                "/shape/height",
+    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        match (self.shape, self.height) {
+            (RoofShape::Flat, Some(height)) => cx.error(
+                format!("{pointer}/height"),
+                "a height for a roof that lies flat",
+                format!("{} m", height.0),
+                "a roof that rises, or no height",
+            ),
+            (RoofShape::Flat, None) => {}
+            (_, None) => cx.gap(
+                format!("{pointer}/height"),
+                "a roof that rises",
+                "how high it rises",
+            ),
+            (_, Some(height)) => cx.range(
+                format!("{pointer}/height"),
                 height.0,
                 LOWEST_ROOF.0,
                 HIGHEST_ROOF.0,
                 "m over the walls",
-            );
+            ),
         }
-        if let RoofShape::Gable {
-            span: Some(span), ..
-        } = self.shape
-        {
-            cx.range("/shape/span", span.0, 2.0, 64.0, "m across under one ridge");
-        }
-        if let Some(posts) = &self.posts {
-            check_tile("/posts/tile", posts.tile, cx);
-            cx.range("/posts/thick", posts.thick.0, 0.02, 4.0, "m across");
-            check_spacing("/posts/every", posts.every, cx);
-            cx.range(
-                "/posts/height",
-                posts.height.0,
-                LOWEST_ROOF.0,
-                HIGHEST_ROOF.0,
-                "m over the ground",
-            );
-        }
-        cx.range("/eaves", self.eaves.0, 0.0, 4.0, "m over the walls");
-        cx.range("/verge", self.verge.0, 0.0, 4.0, "m past the gables");
-        match &self.cover {
-            RoofCover::Sheet { tile, thick, .. } => {
-                check_tile("/cover/tile", *tile, cx);
-                cx.range("/cover/thick", thick.0, 0.01, 2.0, "m deep");
-            }
-            RoofCover::Rolls {
-                tile,
-                rolls,
-                courses,
-                proud,
-                ..
-            } => {
-                check_tile("/cover/tile", *tile, cx);
+        if let Some(span) = self.span {
+            if self.shape == RoofShape::Gable {
                 cx.range(
-                    "/cover/rolls",
-                    *rolls,
-                    1,
-                    64,
-                    "rows of tiles in the picture",
+                    format!("{pointer}/span"),
+                    span.0,
+                    2.0,
+                    64.0,
+                    "m across under one ridge",
                 );
-                cx.range("/cover/courses", *courses, 1, 64, "courses in the picture");
-                cx.range(
-                    "/cover/proud",
-                    proud.0,
-                    0.0,
-                    tile.0 / f64::from((*rolls).max(1)),
-                    "m, no more than a row is wide,",
+            } else {
+                cx.error(
+                    format!("{pointer}/span"),
+                    "not of this roof",
+                    "a roof with no ridge between gables",
+                    "none here: only a gable has a span",
                 );
             }
         }
+        cx.range(
+            format!("{pointer}/eaves"),
+            self.eaves.0,
+            0.0,
+            4.0,
+            "m over the walls",
+        );
+        cx.range(
+            format!("{pointer}/verge"),
+            self.verge.0,
+            0.0,
+            4.0,
+            "m past the gables",
+        );
+        cx.range(
+            format!("{pointer}/thick"),
+            self.thick.0,
+            0.01,
+            2.0,
+            "m deep",
+        );
         if let Some(flare) = &self.flare {
-            cx.range("/flare/over", flare.over.0, 0.05, 8.0, "m");
             cx.range(
-                "/flare/flatter",
+                format!("{pointer}/flare/over"),
+                flare.over.0,
+                0.05,
+                8.0,
+                "m",
+            );
+            cx.range(
+                format!("{pointer}/flare/flatter"),
                 flare.flatter.0,
                 0.0,
                 STEEPEST_ROOF.0,
@@ -915,11 +851,16 @@ impl ContentFile for RoofDef {
             );
         }
         if let Some(trim) = &self.trim {
-            check_tile("/trim/tile", trim.tile, cx);
-            cx.range("/trim/board", trim.board.0, 0.01, 2.0, "m deep");
+            cx.range(
+                format!("{pointer}/trim/board"),
+                trim.board.0,
+                0.01,
+                2.0,
+                "m deep",
+            );
             if let Some(purlins) = trim.purlins {
                 cx.range(
-                    "/trim/purlins",
+                    format!("{pointer}/trim/purlins"),
                     purlins.0,
                     trim.board.0 * 2.0,
                     16.0,
@@ -930,28 +871,12 @@ impl ContentFile for RoofDef {
     }
 }
 
-impl NamedContent for RoofDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-fn check_spacing(pointer: &str, every: Meters, cx: &mut RowCheck) {
+fn check_spacing(pointer: &str, apart: Meters, cx: &mut RowCheck) {
     cx.range(
         pointer,
-        every.0,
+        apart.0,
         CLOSEST_SPACING.0,
         FARTHEST_SPACING.0,
         "m apart",
-    );
-}
-
-fn check_tile(pointer: &str, tile: Meters, cx: &mut RowCheck) {
-    cx.range(
-        pointer,
-        tile.0,
-        FINEST_TILE.0,
-        COARSEST_TILE.0,
-        "m between repeats",
     );
 }

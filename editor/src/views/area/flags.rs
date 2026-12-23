@@ -3,6 +3,7 @@ use std::collections::{HashMap, HashSet};
 use engine::systems::area::scene::SceneNode;
 
 use super::nodes;
+use crate::user::SceneRows;
 
 /// A row's hide or lock: off, set on the row itself, or set by a folder above it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -39,11 +40,13 @@ pub struct SceneLevel<'a> {
     /// The row the scene opens under, "" for the bundle's own.
     pub under: String,
     pub scene: &'a [SceneNode],
+    /// What is hidden and locked in it.
+    pub flagged: SceneRows,
 }
 
 /// Which rows of a scene graph are hidden or locked, through the folders above them and a passing
 /// Show only. A row's id is its node's pointer in the bundle's scene, or, inside a placement edited
-/// in place, the placement's id, `/in`, and the pointer in its blueprint's scene.
+/// in place, the placement's id, `/in`, and the pointer in its saved group's scene.
 #[derive(Clone, Debug, Default)]
 pub struct SceneFlags {
     /// The rows hidden or locked, themselves or through a folder above them: a scene of
@@ -66,8 +69,8 @@ impl SceneFlags {
                 "" => String::new(),
                 under => format!("{under}/in"),
             };
-            if above != RowFlags::default() || any_flagged(level.scene) {
-                flags.add(level.scene, &prefix, above, level.under.is_empty());
+            if above != RowFlags::default() || !level.flagged.is_empty() {
+                flags.add(level, &prefix, above, level.under.is_empty());
             }
         }
         flags.only = show_only.map(str::to_owned);
@@ -94,7 +97,7 @@ impl SceneFlags {
     }
 
     /// Whether the map draws the module a placement brings by `path`: its node's pointer in the
-    /// bundle's scene, then its pointer in each blueprint on the way to it. A blueprint's own flags
+    /// bundle's scene, then its pointer in each saved group on the way to it. A saved group's own flags
     /// count only where it is edited in place.
     pub fn keep(&self, path: &[&str]) -> bool {
         let Some((top, inner)) = path.split_first() else {
@@ -137,9 +140,9 @@ impl SceneFlags {
         self.only.is_some() || self.rows.values().any(|row| row.hidden.on())
     }
 
-    fn add(&mut self, scene: &[SceneNode], prefix: &str, above: RowFlags, own_scene: bool) {
+    fn add(&mut self, level: &SceneLevel, prefix: &str, above: RowFlags, own_scene: bool) {
         let mut stack: Vec<(String, RowFlags)> = Vec::new();
-        nodes::walk(scene, &mut |pointer, node| {
+        nodes::walk(level.scene, &mut |pointer, node| {
             while let Some((folder, _)) = stack.last() {
                 if under(pointer, folder) && pointer.len() > folder.len() {
                     break;
@@ -148,14 +151,20 @@ impl SceneFlags {
             }
             let inherited = stack.last().map_or(above, |(_, flags)| *flags);
             let row = RowFlags {
-                hidden: Flag::of(node.hidden(), inherited.hidden.on()),
-                locked: Flag::of(node.locked(), inherited.locked.on()),
+                hidden: Flag::of(
+                    level.flagged.hidden.contains(pointer),
+                    inherited.hidden.on(),
+                ),
+                locked: Flag::of(
+                    level.flagged.locked.contains(pointer),
+                    inherited.locked.on(),
+                ),
             };
-            if own_scene && !nodes::is_folder(node) {
+            if own_scene && !nodes::is_group(node) {
                 self.hidden += usize::from(row.hidden.on());
                 self.locked += usize::from(row.locked.on());
             }
-            if nodes::is_folder(node) {
+            if nodes::is_group(node) {
                 stack.push((pointer.to_owned(), row));
             }
             if row != RowFlags::default() {
@@ -169,13 +178,4 @@ impl SceneFlags {
 fn under(id: &str, folder: &str) -> bool {
     id.strip_prefix(folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-}
-
-/// Whether any node of `scene` is hidden or locked itself.
-fn any_flagged(scene: &[SceneNode]) -> bool {
-    scene.iter().any(|node| {
-        node.hidden()
-            || node.locked()
-            || matches!(node, SceneNode::Folder(folder) if any_flagged(&folder.children))
-    })
 }

@@ -6,13 +6,12 @@ use engine::core::content::{ContentFile, ErrorPlace, LoadError, RULES_FILE, tabl
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::AreaDef;
-use engine::systems::area::scene::scene_file;
 
 use super::nodes;
 use crate::app::Editor;
 use crate::landing::PagePlace;
-use crate::project::RowSelection;
 use crate::project::files::bundle_of;
+use crate::project::{RowSelection, scene_kept_in};
 use crate::scene_graph;
 use crate::tabs::EditorPage;
 
@@ -38,8 +37,7 @@ impl Problem {
             file: error.file.clone(),
             pointer,
             text: error.problem.to_string(),
-            node: (!node.is_empty() && error.file.ends_with(&format!("/{}", scene_name())))
-                .then_some(node),
+            node: (!node.is_empty() && scene_kept_in(&error.file).is_some()).then_some(node),
             suggested: error.problem.spot,
         }
     }
@@ -58,21 +56,17 @@ impl Problem {
             .unwrap_or_default()
     }
 
-    /// The bundle the problem is in, when it is in an area's or a blueprint's files.
+    /// The bundle the problem is in, when it is in an area's or a saved group's files.
     pub fn bundle(&self) -> Option<&str> {
         bundle_of(&self.file)
             .map(|(bundle, _)| bundle)
             .filter(|bundle| {
                 engine::core::content::table_of(bundle).is_some_and(|table| {
                     table == AreaDef::TABLE
-                        || table == engine::systems::area::blueprint::BlueprintDef::TABLE
+                        || table == engine::systems::area::group::GroupDef::TABLE
                 })
             })
     }
-}
-
-fn scene_name() -> String {
-    scene_file("").trim_start_matches('/').to_owned()
 }
 
 /// Every problem the last load found: what the folder doesn't load for, and what is wrong
@@ -128,8 +122,8 @@ pub(crate) fn select_node(editor: &mut Editor, bundle: &str, node: &str) {
         return;
     };
     let bounds = nodes::bundle_of(editor, bundle).and_then(|read| {
-        let module = nodes::module_node(read.nodes(), node)?;
-        super::shapes::bounds(&module.module, None)
+        let module = nodes::module(read.nodes(), node)?;
+        super::shapes::bounds(module, None)
     });
     if let Some(bounds) = bounds {
         let center = bounds.center();
@@ -148,7 +142,7 @@ pub(crate) fn move_there(editor: &mut Editor, problem: &Problem) {
     };
     let reader = editor.reader();
     nodes::change_scene(editor, bundle, |scene| {
-        let module = &mut scene.module_mut(node)?.module;
+        let module = scene.module_mut(node)?;
         let from = super::shapes::bounds(module, None)?.center();
         module.shift(to.x - from.x, to.y - from.y);
         Some(format!(

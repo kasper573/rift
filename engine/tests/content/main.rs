@@ -1,10 +1,10 @@
 mod areas;
 mod based;
-mod blueprints;
 mod card_style;
 mod character_select;
 mod class;
 mod files;
+mod groups;
 mod identity;
 mod image;
 mod load_errors;

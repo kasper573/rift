@@ -21,17 +21,17 @@ use crate::core::script::{
     self, Answer, BoxEnding, ChoiceOffer, ChoiceState, DialogueView, ScriptFault,
 };
 use crate::core::script::{
-    ChoiceReveal, DialogueCamera, DialogueHost, EventKind, FlowKey, Instances, Value, ValueType,
-    Vocabulary, WordsDef, condition,
+    ChoiceReveal, DialogueCamera, DialogueHost, FlowKey, Instances, Value, ValueType, Vocabulary,
+    WordsDef, condition,
 };
 use crate::core::text::LineText;
-use crate::core::units::{MeterPos, Meters};
+use crate::core::units::MeterPos;
 use crate::systems::actor::Name;
 use crate::systems::actor::skeleton::GestureName;
 use crate::systems::attention::{AttentionId, AttentionMark};
 use crate::systems::combat::Attitude;
 use crate::systems::history::{self, HistoryEntry, HistoryMark, HistoryTopic};
-use crate::systems::interact::Interacted;
+use crate::systems::interact::Interactive;
 use crate::systems::interface::InterfaceSound;
 use crate::systems::item::effects::Items;
 use crate::systems::item::{Inventory, ItemId, ItemStack};
@@ -607,13 +607,9 @@ fn begin(world: &mut World, flow: FlowKey, subject: Entity) -> bool {
         return false;
     }
     let with = flow.owner.entity();
-    let reach = world
-        .resource::<Instances>()
-        .entries(flow.owner, EventKind::of::<Interacted>())
-        .filter_map(|event| event.downcast_ref::<Interacted>())
-        .map(|event| event.reach.0)
-        .reduce(f64::max)
-        .map_or_else(|| visibility::sight(world), Meters);
+    let reach = with
+        .and_then(|with| world.get::<Interactive>(with))
+        .map_or_else(|| visibility::sight(world), |interactive| interactive.reach);
     let tether = with.and_then(|to| Tether::around(world, subject, to, reach));
     reach::forget(world, subject);
     let step = world.resource_mut::<WindowSteps>().deal();

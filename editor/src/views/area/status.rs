@@ -24,9 +24,9 @@ pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame)
         left.push(format!("{} × {} m", size.width, size.height));
     }
     if let Some(place) = frame.in_place.last() {
-        let parts = part_count(frame, &place.blueprint);
-        let picked = placement::selected_in_place(editor, &place.blueprint).len();
-        let title = file_title(&place.blueprint);
+        let parts = part_count(frame, &place.group);
+        let picked = placement::selected_in_place(editor, &place.group).len();
+        let title = file_title(&place.group);
         match picked {
             0 => left.push(format!("{title} · {parts} parts")),
             picked => left.push(format!("{title} · {picked} of {parts} parts selected")),
@@ -35,16 +35,16 @@ pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame)
             "double-click a part to open it · {} goes up one level",
             EditorKey::Cancel.name()
         ));
-    } else if let Pictured::Blueprint(_) = frame.pictured {
-        let blueprint = &frame.bundle;
-        let parts = part_count(frame, blueprint);
+    } else if let Pictured::Group(_) = frame.pictured {
+        let group = &frame.bundle;
+        let parts = part_count(frame, group);
         left.push(format!(
             "{} · {parts} part{}",
-            file_title(blueprint),
+            file_title(group),
             words::plural(parts)
         ));
         left.push(
-            placement::placement_count(&frame.content, blueprint)
+            placement::copy_count(&frame.content, group)
                 .trim_end_matches('.')
                 .to_lowercase(),
         );
@@ -52,7 +52,7 @@ pub(super) fn status_bar(editor: &mut Editor, view_key: &str, frame: &AreaFrame)
     if let Some(said) = frame.flags.said() {
         let name = match frame.doc.bundle() {
             super::nodes::SceneBundle::Area(area) => area.name.clone(),
-            super::nodes::SceneBundle::Blueprint(_) => file_title(&frame.bundle).to_owned(),
+            super::nodes::SceneBundle::Group(_) => file_title(&frame.bundle).to_owned(),
         };
         left.push(format!("{said} in {name}"));
     }
@@ -163,11 +163,11 @@ fn told_of(area: &Area, content: &Content, ground: Pos<Meters>) -> String {
     what
 }
 
-fn part_count(frame: &AreaFrame, blueprint: &str) -> usize {
+fn part_count(frame: &AreaFrame, group: &str) -> usize {
     frame
         .content
-        .by_path::<area::blueprint::BlueprintDef>(blueprint)
+        .by_path::<area::group::GroupDef>(group)
         .map_or(0, |id| {
-            super::nodes::modules(&id.get(&frame.content).scene).len()
+            super::nodes::modules(&id.get(&frame.content).children).len()
         })
 }

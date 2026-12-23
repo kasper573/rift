@@ -127,7 +127,7 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
     let model_hash = |prop: &str| -> Option<String> {
         let def = content.by_path::<PropDef>(prop)?.get(&content);
         files
-            .stamp_of(&def.model.path())
+            .stamp_of(&def.model.as_ref()?.path())
             .map(|stamp| stamp.to_string())
     };
     let freed = editor.form.renders.props.forget_stale(&model_hash);
@@ -203,7 +203,9 @@ pub fn sync(editor: &mut Editor, world: &mut World) {
             .by_path::<PropDef>(&prop)
             .expect("a prop with a model hash");
         let def = id.get(&content);
-        let path = def.model.path();
+        let Some(path) = def.model.as_ref().map(|model| model.path()) else {
+            continue;
+        };
         let bounds = content
             .built::<GltfInfos>()
             .0

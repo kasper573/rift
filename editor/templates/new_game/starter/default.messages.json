@@ -1394,6 +1394,7 @@
   },
   "movement": {
     "no_room": "There's no room to land there",
+    "climb": "Climbing",
     "held_fast": "{status}: you can't be moved",
     "target_lost": "You lost sight of your target"
   },

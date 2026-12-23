@@ -898,6 +898,45 @@ fn as_declared<'a>(
     }
 }
 
+/// The entry called `name`, shown as `label`, of a map whose names something else lists: a row
+/// whether it is set or not, saying `empty` while it isn't.
+pub(crate) fn entry_of(
+    ui: &mut Ui,
+    cx: &mut FormCx,
+    values: &Value,
+    (name, label): (&str, &str),
+    empty: &str,
+    held: &mut Map<String, Value>,
+    path: &str,
+) -> FormChange {
+    let mut changed = FormChange::default();
+    let mut entry = held.get(name).cloned().unwrap_or(Value::Null);
+    cx.empty = Some(empty.to_owned());
+    let refused = cx.wrong_at(path).map(str::to_owned);
+    let shown = FieldRow {
+        label,
+        about: None,
+        state: match entry {
+            Value::Null => FieldState::Empty,
+            _ => FieldState::Set { off: true },
+        },
+        refused: refused.as_deref(),
+        width: values::width_of(cx.root, values),
+        room: cx.room,
+    }
+    .show(ui, |ui| changed |= value(ui, cx, values, &mut entry, path));
+    cx.empty = None;
+    if changed.is_some() {
+        super::put(held, name, entry);
+    }
+    if shown.beside.act == Some(FieldAct::TakeOff) {
+        held.remove(name);
+        changed = FormChange::at(path);
+    }
+    cx.drawn(ui, path, shown.rect);
+    changed
+}
+
 /// The values of the parameters another file declares, that file named by the field beside this
 /// one: every one of them there already, set or empty, and any it no longer declares said so.
 pub(super) fn given(
@@ -951,30 +990,18 @@ pub(super) fn given(
             error_line(ui, cx, &at);
             continue;
         }
-        let mut entry = held.get(&spec.name).cloned().unwrap_or(Value::Null);
-        let values = as_declared(cx.root, values, spec, &entry);
-        cx.empty = Some("as it has it".to_owned());
-        let refused = cx.wrong_at(&at).map(str::to_owned);
-        let shown = FieldRow {
-            label: &schema::title(&spec.name),
-            about: None,
-            state: match entry {
-                Value::Null => FieldState::Empty,
-                _ => FieldState::Set { off: true },
-            },
-            refused: refused.as_deref(),
-            width: values::width_of(cx.root, values),
-            room: cx.room,
-        }
-        .show(ui, |ui| changed |= value(ui, cx, values, &mut entry, &at));
-        cx.empty = None;
-        if changed.is_some() {
-            super::put(held, &spec.name, entry);
-        }
-        if shown.beside.act == Some(FieldAct::TakeOff) {
-            held.remove(&spec.name);
-            changed = FormChange::at(&at);
-        }
+        let label = schema::title(&spec.name);
+        let entry = held.get(&spec.name).unwrap_or(&Value::Null);
+        let values = as_declared(cx.root, values, spec, entry);
+        changed |= entry_of(
+            ui,
+            cx,
+            values,
+            (&spec.name, &label),
+            "as it has it",
+            held,
+            &at,
+        );
     }
     let stale: Vec<String> = held
         .keys()

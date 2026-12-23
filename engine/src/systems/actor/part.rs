@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::material::MaterialId;
+use super::material::BodyMaterialId;
 use super::skeleton::{BodyRegion, BuildName, SkeletonId};
 use crate::core::content::SchemaMark;
 use crate::core::content::{ContentFile, ContentId};
@@ -43,7 +43,7 @@ pub struct ModelPartDef {
     /// material, untinted.
     #[schemars(transform = SchemaMark::Blank.with("its own, untinted"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub material: Option<MaterialId>,
+    pub material: Option<BodyMaterialId>,
 }
 
 // A part is downloaded by every client that sees a body wearing it.

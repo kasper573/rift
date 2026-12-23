@@ -6,8 +6,7 @@ use engine::field;
 use engine::systems::GameSettings;
 use engine::systems::area;
 use engine::systems::area::Place;
-use engine::systems::area::scene::SCENE_FILE;
-use engine::systems::area::{AreaDef, AreaId, AreaModule, check_place};
+use engine::systems::area::{AreaDef, AreaId, check_place};
 use ui::egui;
 use ui::egui::{Color32, Pos2, Sense, Stroke as EStroke, Ui, Vec2};
 use ui::theme;
@@ -18,7 +17,7 @@ use crate::app::{Editor, PlacePick};
 use crate::forms;
 use crate::keymap::EditorKey;
 use crate::project::files::content_of;
-use crate::project::{ContentEdit, Project};
+use crate::project::{ContentEdit, Project, scene_kept_in};
 use crate::scene_graph;
 use crate::tabs::shown_path;
 use crate::views::navigation::{self, PX_PER_METER};
@@ -89,16 +88,13 @@ impl ArrivalPin {
             .map(|(_, key)| name_of(key))
             .unwrap_or_else(|| shown_path(&self.file))
             .to_owned();
-        let spot = self
-            .file
-            .strip_suffix(&format!("/{SCENE_FILE}"))
+        let spot = scene_kept_in(&self.file)
             .and_then(|bundle| nodes::bundle_of(editor, bundle))
             .and_then(|bundle| {
                 let node = scene_graph::node_pointer(&self.pointer);
-                match &nodes::module_node(bundle.nodes(), &node)?.module {
-                    AreaModule::Object(object) => object.name.clone(),
-                    _ => None,
-                }
+                nodes::module(bundle.nodes(), &node)?
+                    .name()
+                    .map(str::to_owned)
             });
         (owner, spot)
     }

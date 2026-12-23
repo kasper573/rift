@@ -25,7 +25,7 @@ use engine::systems::area::sky::SkyOver;
 use engine::systems::area::stages::RAIN;
 use engine::systems::area::vfx::Delivery;
 use engine::systems::area::{self, Area, AreaDef, LaidModule, Place, ReachEnd};
-use engine::systems::build::BuildingStyleDef;
+use engine::systems::build::BuildingDef;
 use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::input::claims::{self, ClickClaim};
 use engine::systems::interface::InterfaceSound;
@@ -45,7 +45,7 @@ use engine::systems::stat::{self, StatKind};
 use engine::systems::status::{self, StatusEffectDef};
 use engine::systems::{actor, held_ground, reward};
 use serde_json::{Value, json};
-use testkit::{BODY, Game, Map, Sim, box_glb, hunting, path, rig_clips};
+use testkit::{BODY, Game, Map, Sim, box_footprint, box_glb, hunting, path, rig_clips};
 
 /// Where the house stands: 8 m east and 5 m south from here, two storeys, a flight up from its
 /// west end and a door in its south wall.
@@ -205,7 +205,7 @@ fn a_body_goes_from_storey_to_storey_by_the_climbs_between_them() {
 /// stands only along what drops away.
 #[test]
 fn a_balcony_is_walked_onto_through_a_door_upstairs_and_railed_where_it_drops() {
-    let stone = path("prop_material", "stone");
+    let stone = path("material", "stone");
     let balcony = [(11.0, 13.0), (15.0, 13.0), (15.0, 15.0), (11.0, 15.0)]
         .map(|(x, y)| json!({ "x": x, "y": y }));
     let railed = || {
@@ -214,32 +214,23 @@ fn a_balcony_is_walked_onto_through_a_door_upstairs_and_railed_where_it_drops() 
                 "wall",
                 "rail",
                 json!({
-                    "name": "Rail",
-                    "height": 1.0,
-                    "thick": 0.1,
-                    "look": { "type": "faced", "material": stone, "tile": 2.0 },
-                    "stops": "on_foot",
+                    "made_of": stone, "height": 1.0, "thick": 0.1, "stops": "on_foot",
                 }),
             )
             .row(
                 "floor",
                 "balcony",
                 json!({
-                    "name": "Balcony",
-                    "look": {
-                        "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                        "footstep": path("sound", "creak"),
-                    },
-                    "edge": { "along": [{ "type": "wall", "wall": path("wall", "rail") }] },
+                    "made_of": stone, "along": [{ "stands": path("wall", "rail") }],
                 }),
             )
     };
     let on_the_balcony = StoreyPos::new(Pos::new(13.0, 14.5), UP);
     let laid = |door_upstairs: bool| {
-        railed().edit_scene("area", "town", |scene| {
+        railed().edit_scene("town", |scene| {
             if door_upstairs {
                 scene[0]["storeys"][1]["openings"] =
-                    json!([{ "prop": path("prop", "door"), "side": 2, "along": 6, "passes": "open" }]);
+                    json!([{ "prop": path("prop", "door"), "at": [10, 10], "passes": "open" }]);
             }
             scene.as_array_mut().expect("a scene").push(json!({
                 "type": "floor", "floor": path("floor", "balcony"), "outline": balcony,
@@ -333,11 +324,8 @@ fn what_a_creature_drops_lies_on_the_floor_it_fell_on() {
 fn nothing_strewn_stands_in_the_way_of_a_climb() {
     let room = testkit::box_border([HOUSE.x, HOUSE.y, 8.0, 5.0]);
     let game = town(house(true, "open", false))
-        .prop(
-            "crate",
-            json!({ "type": "box", "width": 0.4, "depth": 0.4 }),
-        )
-        .edit_scene("area", "town", |scene| {
+        .prop("crate", box_footprint(0.4, 0.4))
+        .edit_scene("town", |scene| {
             scene.as_array_mut().expect("a scene").push(json!({
                 "type": "place",
             "outlines": [room],
@@ -426,13 +414,13 @@ fn nobody_reaches_a_storey_but_over_a_climb_they_may_take() {
     );
 }
 
-/// A building's style names the kinds of mount its rooms bar. Nobody calls one of those inside
+/// A kind of building names the ways of riding its rooms allow. Nobody calls any other inside
 /// it, whoever rides one in is on foot from its door on, and nobody on a mount that flies
 /// steps off it through a roof.
 #[test]
-fn a_house_takes_in_no_mount_its_style_bars_and_nobody_through_its_roof() {
-    let barring = town(house(true, "open", false)).edit("building_style", "house", |style| {
-        style["bars_mounts"] = json!(["riding", "flying"]);
+fn a_house_takes_in_no_mount_its_kind_bars_and_nobody_through_its_roof() {
+    let barring = town(house(true, "open", false)).edit("building", "house", |house| {
+        house["mounts"] = json!(["floating"]);
     });
     let (mut sim, player) = play(barring);
     let (mare, crow) = (sim.id::<MountDef>("mare"), sim.id::<MountDef>("crow"));
@@ -678,20 +666,19 @@ fn a_creature_struck_from_where_it_cannot_answer_gives_up_and_recovers() {
 }
 
 /// A house keeps the weather out, hushes what sounds outside it and lights whoever is in it
-/// as its style says, and shows them no more of itself than the storey they are on and those
+/// as its kind says, and shows them no more of itself than the storey they are on and those
 /// under it: its roof, its storeys above and all that stands on them are lifted off their
 /// picture, and what they point at is the floor they see. Nobody outside sees into it, and a
 /// floor under the open sky is seen by all.
 #[test]
 fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_those_under_it() {
     let warm = json!({
+        "heard": 0.25,
         "ambient": [200, 150, 90],
         "grade": { "color": [255, 220, 180], "strength": 0.4, "warmth": 0.5 },
     });
     let game = town(house(true, "open", true))
-        .edit("building_style", "house", |style| {
-            style["indoors"] = json!({ "heard": 0.25, "light": warm });
-        })
+        .edit("building", "house", |house| house["indoors"] = warm)
         .shader_on("falling", RAIN)
         .weather(
             "town",
@@ -853,14 +840,15 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
         "pointing at their own floor means it"
     );
 
-    let style = content
-        .by_path::<BuildingStyleDef>(&path("building_style", "house"))
-        .expect("the style")
+    let kind = content
+        .by_path::<BuildingDef>(&path("building", "house"))
+        .expect("the kind of house")
         .get(&content);
+    let indoors = kind.indoors.expect("what its inside is");
     let inside = hall.inside.expect("a viewer in the hall");
     let hush = Hush(Some(HushedRooms {
         rooms: inside.rooms,
-        heard: style.indoors.heard,
+        heard: indoors.heard,
     }));
     let all_over = town.size.bounds();
     let in_the_hall = Rect::from_points([HALL, UPSTAIRS]);
@@ -873,35 +861,38 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
             hush.heard_afar(),
         ),
         (0.25, 1.0, 0.25, 1.0, 0.25),
-        "what sounds outside the house is hushed as far as its style says, what sounds in it \
+        "what sounds outside the house is hushed as far as its kind says, what sounds in it \
          isn't"
     );
     assert_eq!(Hush::default().heard_from(LANE), 1.0);
 
-    let light = style.indoors.light.expect("its light");
+    let lit = (
+        indoors.ambient.expect("its light in the shade"),
+        indoors.grade.expect("its finish"),
+    );
     let outdoors = IndoorLight::default();
     assert_eq!(
         outdoors.over(&town.light),
         (town.light.ambient, town.light.grade),
         "under the sky the view is lit as the area is"
     );
-    let entering = outdoors.nearer(Some(light), 0.5);
-    let indoors = entering.nearer(Some(light), 0.5);
+    let entering = outdoors.nearer(Some(indoors), 0.5);
+    let entered = entering.nearer(Some(indoors), 0.5);
     assert_eq!(
-        indoors.over(&town.light),
-        (light.ambient, light.grade),
-        "indoors it comes to the ambient light and the finish the style names"
+        entered.over(&town.light),
+        lit,
+        "indoors it comes to the ambient light and the finish its kind names"
     );
     let (ambient, grade) = entering.over(&town.light);
     assert!(
         ambient != town.light.ambient
-            && ambient != light.ambient
+            && ambient != lit.0
             && grade.strength > town.light.grade.strength
-            && grade.strength < light.grade.strength,
+            && grade.strength < lit.1.strength,
         "by way of what lies between: {ambient:?}, {grade:?}"
     );
     assert_eq!(
-        indoors.nearer(None, 0.5).nearer(None, 0.5),
+        entered.nearer(None, 0.5).nearer(None, 0.5),
         outdoors,
         "and goes back to the area's own out of the door"
     );
@@ -1084,12 +1075,9 @@ fn a_floor_or_a_climb_laid_where_nobody_could_stand_is_refused() {
             .row(
                 "floor",
                 "turf",
-                json!({
-                    "name": "Turf",
-                    "look": { "type": "ground", "terrain": path("terrain", testkit::TURF) },
-                }),
+                json!({ "made_of": path("terrain", testkit::TURF) }),
             )
-            .edit_scene("area", "town", |scene| change(scene))
+            .edit_scene("town", |scene| change(scene))
     };
     assert_eq!(
         rules(laid(
@@ -1102,25 +1090,65 @@ fn a_floor_or_a_climb_laid_where_nobody_could_stand_is_refused() {
         "which leaves the ladder up to it leading nowhere"
     );
     assert_eq!(
-        rules(laid(&|scene| scene[2]["to"] = json!(2))),
+        rules(laid(&|scene| scene[2]["storeys"] = json!([0, 2]))),
         ["a climb to a storey with no floor where it ends"]
     );
     assert_eq!(
         rules(laid(&|scene| {
             scene.as_array_mut().expect("a scene").push(json!({
-                "type": "climb", "climb": path("climb", "stairs"),
-                "foot": { "x": 20.0, "y": 20.0 }, "top": { "x": 24.0, "y": 20.0 },
+                "type": "way", "way": path("way", "stairs"),
+                "points": [{ "x": 20.0, "y": 20.0 }, { "x": 24.0, "y": 20.0 }],
             }));
         })),
-        ["a flight that leads up to nothing"],
+        ["steps that lead up to nothing"],
         "a flight standing on level ground"
     );
     assert_eq!(
         rules(laid(&|scene| {
-            scene[0]["storeys"][0]["flights"][0]["foot"] = json!([2, 2]);
+            scene[0]["storeys"][0]["stairs"][0]["at"] = json!([2, 2]);
         })),
-        ["a flight with no room for it"],
+        ["stairs with no room for them"],
         "a flight whose foot leaves no room to stand clear of the wall behind it"
+    );
+}
+
+/// The stairs of a house may be lengths of a prop climbed as a ladder is, and a thing set on a
+/// storey stands on the floor there, as far over it as it is lifted.
+#[test]
+fn a_house_takes_a_ladder_for_its_stairs_and_what_is_set_upstairs_stands_on_the_floor_there() {
+    let laddered = town(house(true, "open", false))
+        .edit("building", "house", |house| {
+            house["stairs"] = json!({
+                "made_of": path("prop", "rung"), "apart": 1.0, "width": 0.6,
+                "climbed": { "move": "climb", "pace": 0.5 },
+            });
+        })
+        .edit_scene("town", |scene| {
+            let set = |lift: f64| {
+                json!({
+                    "type": "thing", "prop": path("prop", "rung"), "storey": 1, "lift": lift,
+                    "at": { "x": UPSTAIRS.x, "y": UPSTAIRS.y },
+                })
+            };
+            let scene = scene.as_array_mut().expect("a scene");
+            scene.extend([set(0.0), set(0.25)]);
+        });
+    let (mut sim, player) = play(laddered);
+    let content = sim.content().clone();
+    let town = standing_in(&content);
+    let floor = town.height_at(UPSTAIRS, UP).0 - town.heights.height_at(UPSTAIRS).0;
+    let set: Vec<f64> = (town.placed_props())
+        .filter(|prop| prop.at == UPSTAIRS)
+        .map(|prop| prop.rise.0)
+        .collect();
+    assert_eq!(set.len(), 2);
+    for (rise, lift) in set.iter().zip([0.0, 0.25]) {
+        assert!((rise - floor - lift).abs() < 1e-6, "{rise} over {floor}");
+    }
+    assert!(
+        walks(&mut sim, player, StoreyPos::new(UPSTAIRS, UP)),
+        "the ladder is climbed: at {:?}",
+        standing(&sim.world, player)
     );
 }
 
@@ -1196,7 +1224,7 @@ fn standing_in(content: &Content) -> &Area {
 #[test]
 fn a_population_lives_in_no_house_but_the_one_it_is_laid_in() {
     let dummies = json!([{ "what": path("npc", "dummy") }]);
-    let game = town(house(true, "open", false)).edit_scene("area", "town", |scene| {
+    let game = town(house(true, "open", false)).edit_scene("town", |scene| {
         let laid = scene.as_array_mut().expect("the town's scene");
         laid.push(json!({
             "type": "life", "who": dummies,
@@ -1279,22 +1307,20 @@ fn bows(game: Game) -> Game {
 /// door in the middle of its south wall that passes what `door` says, and a window upstairs
 /// over the door when `window`.
 fn house(flight: bool, door: &str, window: bool) -> Value {
-    let room = json!({ "outline": [[0, 0], [16, 0], [16, 10], [0, 10]] });
     let mut ground = json!({
-        "rooms": [room],
-        "openings": [{ "prop": path("prop", "door"), "side": 2, "along": 6, "passes": door }],
+        "rooms": [[[0, 0], [16, 0], [16, 10], [0, 10]]],
+        "openings": [{ "at": [10, 10], "passes": door }],
     });
     if flight {
-        ground["flights"] = json!([{ "foot": [3, 2], "rises": "east" }]);
+        ground["stairs"] = json!([{ "at": [3, 2], "rises": "east" }]);
     }
-    let mut upper = json!({ "rooms": [room] });
+    let mut upper = json!({});
     if window {
-        upper["openings"] =
-            json!([{ "prop": path("prop", "window"), "side": 2, "along": 6, "up": 1.0 }]);
+        upper["openings"] = json!([{ "at": [10, 10], "prop": path("prop", "window"), "up": 1.0 }]);
     }
     json!({
         "type": "building",
-        "style": path("building_style", "house"),
+        "building": path("building", "house"),
         "at": { "x": HOUSE.x, "y": HOUSE.y },
         "storeys": [ground, upper],
     })
@@ -1306,7 +1332,7 @@ fn house(flight: bool, door: &str, window: bool) -> Value {
 /// a slinger that strikes from afar.
 fn town(house: Value) -> Game {
     let grey = [0.5, 0.5, 0.5, 1.0];
-    let stone = path("prop_material", "stone");
+    let stone = path("material", "stone");
     let mut rows = vec![".".repeat(48); 32];
     for row in &mut rows {
         row.replace_range(40..41, "#");
@@ -1331,13 +1357,13 @@ fn town(house: Value) -> Game {
             "height": TOP_HIGH, "storey": 1,
         },
         {
-            "type": "climb", "climb": path("climb", "ladder"),
-            "foot": point(Pos::new(TOWER.x - 0.1, 10.0)), "top": point(Pos::new(TOWER.x, 10.0)),
-            "to": 1,
+            "type": "way", "way": path("way", "ladder"),
+            "points": [point(Pos::new(TOWER.x - 0.1, 10.0)), point(Pos::new(TOWER.x, 10.0))],
+            "storeys": [0, 1],
         },
         {
-            "type": "climb", "climb": path("climb", "ladder"),
-            "foot": point(Pos::new(39.3, 10.0)), "top": point(Pos::new(41.7, 10.0)),
+            "type": "way", "way": path("way", "ladder"),
+            "points": [point(Pos::new(39.3, 10.0)), point(Pos::new(41.7, 10.0))],
         },
     ]);
     let mut clips = rig_clips();
@@ -1355,90 +1381,66 @@ fn town(house: Value) -> Game {
         .sfx("creak")
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
-            "prop_material",
+            "material",
             "stone",
-            json!({ "shader": path("shader", "stone") }),
+            json!({
+                "drawn_by": { "shader": path("shader", "stone") },
+                "footstep": path("sound", "creak"),
+            }),
         )
         .row(
             "wall",
             "plain",
-            json!({
-                "name": "Plain wall",
-                "height": STOREY_HIGH,
-                "thick": 0.2,
-                "look": { "type": "faced", "material": stone, "tile": 2.0 },
-            }),
+            json!({ "made_of": stone, "height": STOREY_HIGH, "thick": 0.2 }),
         )
         .row(
             "floor",
             "slab",
-            json!({
-                "name": "Slab",
-                "look": {
-                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sound", "creak"),
-                },
-            }),
+            json!({ "made_of": stone }),
         )
         .row(
-            "roof",
-            "flat",
-            json!({
-                "name": "Flat",
-                "shape": { "type": "flat" },
-                "eaves": 0.2,
-                "verge": 0.2,
-                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
-            }),
-        )
-        .row(
-            "climb",
+            "way",
             "stairs",
-            json!({
-                "name": "Stairs",
-                "gait": { "type": "walked" },
-                "look": {
-                    "type": "steps", "material": stone, "tile": 2.0,
-                    "rise": 0.25, "going": 0.3, "width": 1.0,
-                },
-            }),
+            json!({ "width": 1.0, "steps": { "made_of": stone, "rise": 0.25, "going": 0.3 } }),
         )
         .row(
-            "climb",
+            "way",
             "ladder",
             json!({
-                "name": "Ladder",
-                "gait": { "type": "climbed", "cue": "climb", "pace": 0.5 },
-                "look": { "type": "pieces", "piece": path("prop", "rung"), "every": 1.0, "width": 0.6 },
+                "width": 0.6,
+                "steps": {
+                    "made_of": path("prop", "rung"), "apart": 1.0,
+                    "climbed": { "move": "climb", "pace": 0.5 },
+                },
             }),
         )
         .row(
-            "building_style",
+            "building",
             "house",
             json!({
-                "name": "House",
                 "walls": [path("wall", "plain")],
                 "inner": path("wall", "plain"),
                 "floor": path("floor", "slab"),
-                "roof": path("roof", "flat"),
                 "door": path("prop", "door"),
-                "flight": path("climb", "stairs"),
+                "stairs": { "made_of": stone, "rise": 0.25, "going": 0.3 },
+                "mounts": true,
+                "roof": { "shape": "flat", "eaves": 0.2, "verge": 0.2, "material": stone, "thick": 0.1 },
             }),
         )
         .prop_of(
             "door",
             box_glb(Vec3::new(1.0, 2.0, 0.4), "wood", grey),
-            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+            json!({ "footprint": [], "opening": { "passes": "shut" } }),
         )
         .prop_of(
             "window",
             box_glb(Vec3::new(0.6, 0.8, 0.3), "wood", grey),
             json!({
-                "footprint": { "type": "none" },
-                "opening": { "through": "z", "passes": "sight" },
+                "footprint": [],
+                "opening": { "passes": "sight" },
             }),
         )
-        .prop("rung", json!({ "type": "none" }))
+        .prop("rung", json!([]))
         .area("town", &Map::of(&rows), scene)
         .hero("town", LANE.x, LANE.y)
         .sword()

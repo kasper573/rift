@@ -20,6 +20,7 @@ use crate::project::{ContentEdit, FileBytes};
 use crate::shown::{self, ShownBasedOn};
 use crate::tabs::{EditorPage, shown_path};
 use crate::thing_menu::{self, MenuOn, ThingMenu};
+use crate::views::area::{catalogue, kinds};
 use crate::{lists, naming, schema};
 
 const PICTURE: f32 = 58.0;
@@ -63,6 +64,7 @@ pub(crate) fn show(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
                 based_on(editor, ui, table, key);
                 used_by(editor, ui, key);
                 based_on_this(editor, ui, table, key);
+                put_in_the_world(editor, ui, table, key);
             });
         });
     });
@@ -199,6 +201,18 @@ fn used_by(editor: &mut Editor, ui: &mut Ui, key: &str) {
                     usages::show_usages_grouped(editor, ui, key);
                 });
         });
+}
+
+/// The button that opens the area worked in last with the thing in hand, for a kind an area is
+/// built of.
+fn put_in_the_world(editor: &mut Editor, ui: &mut Ui, table: &str, key: &str) {
+    if !kinds::is_built_of(table) {
+        return;
+    }
+    let button = controls::button(ui, "Put it in the world");
+    if button.clicked() {
+        catalogue::put_in_the_world(editor, key);
+    }
 }
 
 /// The things based on the one at `key`.

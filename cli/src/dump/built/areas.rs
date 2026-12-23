@@ -163,7 +163,6 @@ struct PieceSurface {
 
 #[derive(Serialize)]
 struct Climb {
-    climb: Option<String>,
     foot: ClimbEnd,
     top: ClimbEnd,
     lead: Exact,
@@ -384,7 +383,6 @@ impl Laid {
                 .climbs
                 .iter()
                 .map(|climb| Climb {
-                    climb: climb.made().map(|climb| climb.path(content).to_owned()),
                     foot: ClimbEnd {
                         at: climb.line.foot.at.into(),
                         storey: climb.line.foot.storey,
@@ -397,7 +395,7 @@ impl Laid {
                     },
                     lead: climb.line.lead.into(),
                     half_width: climb.line.half_width.into(),
-                    climbed_at: climb.climbed.map(Exact::from),
+                    climbed_at: climb.climbed().map(|climbed| Exact::from(climbed.pace)),
                 })
                 .collect(),
             lights: area
@@ -600,11 +598,11 @@ fn borders_of(regions: &Regions) -> Vec<Vec<Border>> {
 /// Where the `module` of `area` is written, as the file of its scene and the place in it.
 fn written_at(content: &Content, area: AreaId, module: u32) -> String {
     let Flattened { origin, chain, .. } = &area::placed(content, area)[module as usize];
-    let (thing, node) = match chain.last() {
-        Some((blueprint, node)) => (blueprint.path(content), node),
-        None => (area.path(content), origin),
+    let (file, node) = match chain.last() {
+        Some((group, node)) => (group.path(content).to_owned(), node),
+        None => (format!("{}/{SCENE_FILE}", area.path(content)), origin),
     };
-    format!("{thing}/{SCENE_FILE}#{}", node.trim_start_matches('/'))
+    format!("{file}#{}", node.trim_start_matches('/'))
 }
 
 /// A condition or another value the engine reads from content, as written.
@@ -649,8 +647,8 @@ impl Object {
     fn of(content: &Content, object: &ObjectDef) -> io::Result<Object> {
         Ok(Object {
             name: object.name.clone(),
-            title: object.title.clone(),
-            nameplate: object.nameplate,
+            title: object.used.as_ref().and_then(|used| used.title.clone()),
+            nameplate: object.used.as_ref().is_some_and(|used| used.plate),
             stands: match &object.shape {
                 ObjectShape::Point(at) => Ground::Point((*at).into()),
                 ObjectShape::Rect(rect) => Ground::Over((*rect).into()),

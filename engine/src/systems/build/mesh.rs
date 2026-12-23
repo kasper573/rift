@@ -5,7 +5,7 @@ use bevy::math::{Vec2, Vec3};
 use geo::{Coord, LineString, Polygon, TriangulateEarcut};
 
 use crate::core::render::world::gpu::arena::ModelVertex;
-use crate::systems::area::prop_material::PropMaterialId;
+use crate::systems::area::material::MaterialId;
 
 /// A piece of a building as it is drawn: a part for each material, in the piece's own space,
 /// east, up and south of where the building stands.
@@ -17,7 +17,7 @@ pub struct BuiltModel {
 /// What a built piece draws in one material.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuiltPart {
-    pub material: PropMaterialId,
+    pub material: MaterialId,
     pub vertices: Vec<ModelVertex>,
     pub indices: Vec<u32>,
 }
@@ -122,7 +122,7 @@ impl Mesher {
         self.model
     }
 
-    fn part(&mut self, material: PropMaterialId) -> &mut BuiltPart {
+    fn part(&mut self, material: MaterialId) -> &mut BuiltPart {
         let at = match self
             .model
             .parts
@@ -145,7 +145,7 @@ impl Mesher {
     /// The stretch of `face` within `outline`, less `holes`, each going round its corners.
     pub fn polygon(
         &mut self,
-        material: PropMaterialId,
+        material: MaterialId,
         face: &Face,
         outline: &[Vec2],
         holes: &[Vec<Vec2>],
@@ -197,14 +197,7 @@ impl Mesher {
     }
 
     /// The stretch of `face` from `low` to `high` along and up it.
-    pub fn rect(
-        &mut self,
-        material: PropMaterialId,
-        face: &Face,
-        low: Vec2,
-        high: Vec2,
-        lay: &Lay,
-    ) {
+    pub fn rect(&mut self, material: MaterialId, face: &Face, low: Vec2, high: Vec2, lay: &Lay) {
         if high.x - low.x <= 0.0 || high.y - low.y <= 0.0 {
             return;
         }
@@ -229,7 +222,7 @@ impl Mesher {
     }
 
     /// Four corners going round to the left as seen from outside, each as given.
-    pub fn quad(&mut self, material: PropMaterialId, corners: [ModelVertex; 4]) {
+    pub fn quad(&mut self, material: MaterialId, corners: [ModelVertex; 4]) {
         let part = self.part(material);
         let first = part.vertices.len() as u32;
         part.vertices.extend(corners);
@@ -238,7 +231,7 @@ impl Mesher {
     }
 
     /// Three corners going round to the left as seen from outside, each as given.
-    pub fn triangle(&mut self, material: PropMaterialId, corners: [ModelVertex; 3]) {
+    pub fn triangle(&mut self, material: MaterialId, corners: [ModelVertex; 3]) {
         let part = self.part(material);
         let first = part.vertices.len() as u32;
         part.vertices.extend(corners);
@@ -249,7 +242,7 @@ impl Mesher {
     /// and sunk `sunk` into it, the picture running along it and repeating every `tile`.
     pub fn beam(
         &mut self,
-        material: PropMaterialId,
+        material: MaterialId,
         face: &Face,
         (from, to): (Vec2, Vec2),
         (across, proud, sunk): (f32, f32, f32),

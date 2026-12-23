@@ -325,15 +325,15 @@ const GROVE_HUE: f32 = 60.0;
 fn grove(varies: bool) -> Game {
     let rows: Vec<String> = (0..32).map(|_| ".".repeat(32)).collect();
     let rows: Vec<&str> = rows.iter().map(String::as_str).collect();
-    let mut fields = json!({ "footprint": { "type": "none" } });
+    let mut fields = json!({ "footprint": [] });
     if varies {
-        fields["varies"] = json!({ "hue": GROVE_HUE });
+        fields["varies"] = json!({ "hue": GROVE_HUE, "brightness": 0.0 });
     }
     let blocks: Vec<serde_json::Value> = (0..5)
         .flat_map(|row| (0..5).map(move |column| (row, column)))
         .map(|(row, column)| {
             json!({
-                "type": "prop",
+                "type": "thing",
                 "prop": path("prop", "block"),
                 "at": {
                     "x": BLOCK.x + 2.5 * (f64::from(column) - 2.0),
@@ -564,29 +564,29 @@ fn field() -> Game {
             ),
         )
         .row(
-            "prop_material",
+            "material",
             "red",
-            json!({ "shader": path("shader", "red") }),
+            json!({ "drawn_by": { "shader": path("shader", "red") } }),
         )
         .prop_of(
             "block",
             box_glb(BLOCK_SIZE, "paint", [0.1, 0.2, 1.0, 1.0]),
             json!({
-                "footprint": { "type": "none" },
-                "materials": { "paint": path("prop_material", "red") },
+                "footprint": [],
+                "materials": { "paint": path("material", "red") },
             }),
         )
         .prop_of(
             "plain",
             box_glb(PLAIN_SIZE, "paint", [1.0, 0.0, 1.0, 1.0]),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .area(
             "field",
             &Map::of(&rows),
             json!([
-                { "type": "prop", "prop": path("prop", "block"), "at": { "x": BLOCK.x, "y": BLOCK.y } },
-                { "type": "prop", "prop": path("prop", "plain"), "at": { "x": PLAIN.x, "y": PLAIN.y } },
+                { "type": "thing", "prop": path("prop", "block"), "at": { "x": BLOCK.x, "y": BLOCK.y } },
+                { "type": "thing", "prop": path("prop", "plain"), "at": { "x": PLAIN.x, "y": PLAIN.y } },
             ]),
         )
         .hero("field", 2.0, 2.0)

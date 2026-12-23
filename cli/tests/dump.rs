@@ -81,7 +81,7 @@ fn a_change_to_a_game_shows_in_its_place_alone() {
 #[test]
 fn every_file_of_a_game_that_is_no_definition_is_told_by_its_bytes() {
     let held = game()
-        .prop("crate", json!({ "type": "none" }))
+        .prop("crate", json!([]))
         .file("tools/export.json", "{}")
         .file("notes/.draft.png", "hidden")
         .file(".cache/kept.png", "hidden");
@@ -90,8 +90,8 @@ fn every_file_of_a_game_that_is_no_definition_is_told_by_its_bytes() {
 
     assert_eq!(told["tools/export.json"], json!(FileHash::of(b"{}")));
     assert!(told.contains_key(SPARE));
-    let model = format!("{}/", path("prop", "crate"));
-    assert!(told.keys().any(|file| file.starts_with(&model)));
+    let model = format!("{}.glb", path("prop", "crate"));
+    assert!(told.contains_key(&model));
     for file in told.keys() {
         assert!(!file.contains("/.") && !file.starts_with('.'), "{file}");
         assert!(
@@ -360,7 +360,7 @@ impl Yard {
         let lands =
             |name: &str| json!({ "clip": clip(name), "cues": [{ "at": APEX.0, "apex": true }] });
         let scene = json!([
-            { "type": "prop", "prop": path("prop", "crate"), "at": { "x": self.crate_at, "y": 3.0 } },
+            { "type": "thing", "prop": path("prop", "crate"), "at": { "x": self.crate_at, "y": 3.0 } },
             strewn_over(
                 json!({ "props": [path("prop", "tuft")], "per_square_meter": 0.5 }),
                 [-0.5, -0.5, 8.0, 8.0],
@@ -380,8 +380,8 @@ impl Yard {
                     "cues": [lands("attack"), lands(self.lunge)],
                 }),
             )
-            .prop("crate", json!({ "type": "none" }))
-            .prop("tuft", json!({ "type": "none" }))
+            .prop("crate", json!([]))
+            .prop("tuft", json!([]))
             .area("start", &Map::open(8, 8), scene)
             .hero("start", 1.0, 1.0)
             .engine_rows()

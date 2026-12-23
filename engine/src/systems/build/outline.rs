@@ -144,6 +144,31 @@ pub(super) fn edges(corners: &[DVec2]) -> impl Iterator<Item = (DVec2, DVec2)> +
     (0..count).map(move |at| (corners[at], corners[(at + 1) % count]))
 }
 
+/// Whether no two edges of an outline whose edges run east or south cross or touch, but for
+/// each meeting the next at their corner.
+pub(super) fn simple(corners: &[DVec2]) -> bool {
+    let sides: Vec<(DVec2, DVec2)> = edges(corners).collect();
+    let count = sides.len();
+    (0..count).all(|a| {
+        (a + 1..count).all(|b| {
+            let adjacent = b == a + 1 || (a == 0 && b == count - 1);
+            let (low_a, high_a) = (sides[a].0.min(sides[a].1), sides[a].0.max(sides[a].1));
+            let (low_b, high_b) = (sides[b].0.min(sides[b].1), sides[b].0.max(sides[b].1));
+            let apart = high_a.x < low_b.x
+                || high_b.x < low_a.x
+                || high_a.y < low_b.y
+                || high_b.y < low_a.y;
+            if !adjacent {
+                return apart;
+            }
+            // Two edges round a corner share it alone: one running back over the other
+            // shares more.
+            let shared = (high_a.min(high_b) - low_a.max(low_b)).max(DVec2::ZERO);
+            shared == DVec2::ZERO
+        })
+    })
+}
+
 /// The way out of what is built across an edge running along `way`.
 pub(super) fn outward(way: DVec2) -> DVec2 {
     DVec2::new(way.y, -way.x)

@@ -4,27 +4,23 @@
 use std::collections::{BTreeMap, HashSet};
 
 use bevy::math::DVec2;
-use engine::core::content::{Content, ContentFile, table_of};
+use engine::core::content::{Content, ContentFile, ContentScope, Over, table_of};
 use engine::core::ground::Hollow;
-use engine::core::math::{Offset, Pos, Rect, Rgb, Size};
+use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::script::{ScriptId, ScriptModule};
 use engine::core::units::{Degrees, Meters, Radians, Storey};
-use engine::systems::area::blueprint::Placement;
-use engine::systems::area::blueprint::{BlueprintDef, BlueprintId};
-use engine::systems::area::lighting::PointLightDef;
-use engine::systems::area::object::{ObjectDef, ObjectShape};
-use engine::systems::area::prop::{PropId, PropPlacement, PropStance};
+use engine::systems::area::group::{GroupCopy, GroupDef, GroupId};
+use engine::systems::area::prop::{PropId, PropStance};
 use engine::systems::area::scene;
 use engine::systems::area::{
     AreaDef, AreaModule, AreaPlace, FogShafts, Life, LifeKind, LifeShare, PlaceFog, ShowsName,
-};
-use engine::systems::build::building::{
-    BuildingFlight, BuildingOpening, FlightHeading, LatticeSteps,
+    Thing,
 };
 use engine::systems::build::{
-    Building, BuildingStyleId, Climb, ClimbDef, ClimbGait, ClimbId, ClimbLook, Floor, FloorId,
-    Lattice, Roof, RoofId, WallId, WallRun, clear_of_wall, climb_lead,
+    Building, BuildingId, BuildingOpening, BuildingStairs, Floor, FloorId, Lattice, MadeOf,
+    RisesTo, StepsOf, WallId, WallRun, clear_of_wall, climb_lead,
 };
+use engine::systems::interact::ThingUse;
 use engine::systems::liquid::LiquidId;
 use engine::systems::way::{Way, WayId};
 
@@ -42,7 +38,7 @@ pub fn prop(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if gesture.take_away {
         return nearest(cx, at, |module| match module {
-            AreaModule::Prop(placed) if placed.prop == prop => Some(placed.at),
+            AreaModule::Thing(thing) if thing.prop == Some(prop) => Some(thing.at),
             _ => None,
         })
         .map(|pointer| vec![DrawnChange::Remove(pointer)])
@@ -58,12 +54,11 @@ pub fn prop(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let scale = Kind::Prop(prop)
         .amount()
         .map_or(1.0, |amount| amount.at(gesture.amount)) as f32;
-    Ok(vec![DrawnChange::Add(AreaModule::Prop(PropPlacement {
-        prop,
-        at,
-        yaw: aimed(gesture).map_or(cx.turn, model_yaw),
+    Ok(vec![DrawnChange::Add(AreaModule::Thing(Thing {
+        turn: aimed(gesture).map_or(cx.turn, model_yaw),
         scale,
-        rise: Meters::default(),
+        storey: gesture.storey,
+        ..Thing::of(prop, at)
     }))])
 }
 
@@ -71,8 +66,8 @@ pub fn prop(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
 /// room nearest it, or slid along that wall to where a drag ends.
 pub fn opening(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = *gesture.points.last().ok_or_else(nothing)?;
-    let (pointer, mut building, side) =
-        enclose::wall_side(cx, at, gesture.storey).ok_or_else(|| {
+    let (pointer, mut building, on) =
+        enclose::on_wall(cx, at, gesture.storey).ok_or_else(|| {
             Refused::because("A door or a window is set in a building's wall: none stands here")
         })?;
     let storey = &mut building.storeys[gesture.storey.index()];
@@ -81,20 +76,18 @@ pub fn opening(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
             .openings
             .iter()
             .position(|opening| {
-                opening.room == side.room
-                    && opening.side == side.side
-                    && (opening.along.0 - side.along.0).abs() <= 3
+                let off = Lattice(opening.at.0 - on.0, opening.at.1 - on.1);
+                (off.0 == 0 || off.1 == 0) && off.meters().length() <= NEAR
             })
             .ok_or_else(|| Refused::because("No door or window is set here to take away"))?;
         storey.openings.remove(set);
     } else {
         storey.openings.push(BuildingOpening {
-            prop,
-            room: side.room,
-            side: side.side,
-            along: side.along,
+            at: on,
+            prop: Some(prop),
             up: Meters(0.0),
             passes: None,
+            when: None,
         });
     }
     Ok(vec![DrawnChange::Set(
@@ -103,28 +96,29 @@ pub fn opening(prop: PropId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     )])
 }
 
-pub fn blueprint(blueprint: BlueprintId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+pub fn group(group: GroupId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if gesture.take_away {
         return nearest(cx, at, |module| match module {
-            AreaModule::Blueprint(placed) if placed.blueprint == blueprint => Some(placed.at),
+            AreaModule::Group(placed) if placed.based_on == group => Some(placed.at),
             _ => None,
         })
         .map(|pointer| vec![DrawnChange::Remove(pointer)])
         .ok_or_else(|| Refused::because("None of these is placed here to take away"));
     }
-    if let Some(laid) = cx.reader.path_of(blueprint)
+    if let Some(laid) = cx.reader.path_of(group)
         && places(cx.content, laid, cx.bundle)
     {
         return Err(Refused::because(
-            "A blueprint can't hold itself: this one is, or places, the blueprint drawn in",
+            "A saved group can't hold itself: this one is, or has a copy of, the group drawn in",
         ));
     }
-    Ok(vec![DrawnChange::Add(AreaModule::Blueprint(Placement {
-        blueprint,
+    Ok(vec![DrawnChange::Add(AreaModule::Group(GroupCopy {
+        name: None,
+        based_on: group,
         at,
-        yaw: aimed(gesture).map_or(cx.turn, model_yaw),
-        values: BTreeMap::new(),
+        turn: aimed(gesture).map_or(cx.turn, model_yaw),
+        own: BTreeMap::new(),
     }))])
 }
 
@@ -151,7 +145,7 @@ pub fn life(what: LifeKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         share: 1,
         when: None,
     }];
-    let harvested = matches!(what, LifeKind::Resource(_));
+    let harvested = matches!(what, LifeKind::Prop(_));
     let life = if gesture.shape == DrawShape::Patch {
         let outline = patch_of(gesture)?;
         let count = Kind::Life(what)
@@ -172,7 +166,7 @@ pub fn life(what: LifeKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             storey: gesture.storey,
             facing: match what {
                 LifeKind::Npc(_) => aimed(gesture).map_or(cx.turn, faced),
-                LifeKind::Resource(_) => Degrees::default(),
+                LifeKind::Prop(_) => Degrees::default(),
             },
             on_water: harvested && cx.area.lying_at(at).is_some(),
             ..Life::default()
@@ -195,7 +189,7 @@ pub fn liquid(liquid: LiquidId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if table_of(cx.bundle) != Some(AreaDef::TABLE) {
         return Err(Refused::because(
-            "A blueprint has no ground for liquid to lie on: lay it in an area",
+            "A saved group has no ground for liquid to lie on: lay it in an area",
         ));
     }
     let pour = |pour: Pour, points: Vec<Pos<Meters>>| Ok(vec![DrawnChange::Pour(pour, points)]);
@@ -284,10 +278,12 @@ pub fn way(way: WayId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         .amount()
         .map_or(0.0, |amount| amount.at(gesture.amount));
     Ok(vec![DrawnChange::Add(AreaModule::Way(Way {
+        name: None,
         way,
         points,
         width: (wider != 0.0).then(|| Meters((def.width.0 + wider).max(0.5))),
-        skips: Vec::new(),
+        storeys: [Storey::GROUND; 2],
+        left_out: Vec::new(),
     }))])
 }
 
@@ -327,9 +323,10 @@ pub fn wall(wall: WallId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         return Err(Refused::because("A wall takes two points apart or more"));
     }
     Ok(vec![DrawnChange::Add(AreaModule::Wall(WallRun {
+        name: None,
         wall,
         points,
-        skips: Vec::new(),
+        left_out: Vec::new(),
     }))])
 }
 
@@ -360,10 +357,12 @@ pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
                 room,
                 ..
             }) => {
-                building.storeys[storey].rooms[room].floor = Some(floor);
+                building
+                    .lay_floor(storey, room, Some(floor))
+                    .map_err(Refused::because)?;
                 return Ok(vec![DrawnChange::Set(
                     pointer,
-                    AreaModule::Building(building),
+                    AreaModule::Building(*building),
                 )]);
             }
             Some(enclosure) => enclosure.outline(),
@@ -389,153 +388,90 @@ pub fn floor(floor: FloorId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         .unwrap_or_else(|| cx.area.heights.height_at(at))
         .0;
     Ok(vec![DrawnChange::Add(AreaModule::Floor(Floor {
+        name: None,
         floor,
         outline,
         height: Meters(((ground + over) * 4.0).round() / 4.0),
         storey: gesture.storey,
-        skips: Vec::new(),
+        left_out: Vec::new(),
     }))])
 }
 
-/// A roof: the building under the pointer wears it in place of its style's, its ridge turned a
-/// quarter by each press of the turn key.
-pub fn roof(roof: RoofId, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = first(gesture)?;
-    let turns = ((cx.turn.0 / TURN_A_SIDE).round() as i32).rem_euclid(4) as u8;
-    let lone = || {
-        cx.modules().find_map(|(pointer, module)| match module {
-            AreaModule::Roof(laid)
-                if engine::core::geometry::inside_outline(&laid.corners(), at) =>
-            {
-                Some((pointer.to_owned(), laid.clone()))
-            }
-            _ => None,
-        })
-    };
-    if gesture.points.len() < 2 {
-        if let Some((pointer, mut building)) = enclose::building_at(cx, at) {
-            building.roof = (!gesture.take_away).then_some(roof);
-            if !gesture.take_away {
-                building.roof_turns = turns;
-            }
-            return Ok(vec![DrawnChange::Set(
-                pointer,
-                AreaModule::Building(building),
-            )]);
-        }
-        let (pointer, mut laid) = lone().ok_or_else(|| {
-            Refused::because("Drag a box to lay a roof, or click a building to have it wear this")
-        })?;
-        if gesture.take_away {
-            return Ok(vec![DrawnChange::Remove(pointer)]);
-        }
-        laid.roof = roof;
-        laid.turns = turns;
-        return Ok(vec![DrawnChange::Set(pointer, AreaModule::Roof(laid))]);
-    }
-    if gesture.take_away {
-        return lone()
-            .map(|(pointer, _)| vec![DrawnChange::Remove(pointer)])
-            .ok_or_else(|| Refused::because("No roof laid by itself stands here to take away"));
-    }
-    let (corner, across, yaw) = house_box(gesture, cx);
-    let steps = |meters: f64| (meters / Lattice::STEP.0).round() as i32;
-    let across = Lattice(steps(across.width), steps(across.height));
-    if across.0.min(across.1) < LEAST_ROOF {
-        return Err(Refused::because(format!(
-            "A roof is {:.1} m across at the least",
-            f64::from(LEAST_ROOF) * Lattice::STEP.0
-        )));
-    }
-    let height = Kind::Roof(roof)
-        .amount()
-        .map(|amount| amount.at(gesture.amount))
-        .filter(|_| gesture.amount != 0)
-        .map(Meters);
-    Ok(vec![DrawnChange::Add(AreaModule::Roof(Roof {
-        roof,
-        at: corner,
-        yaw,
-        across,
-        height,
-        turns,
-    }))])
-}
-
-/// The fewest half metres a roof laid by itself reaches each way.
-const LEAST_ROOF: i32 = 2;
-
-/// A house: a box of the style's walls, a floor, a roof, the style's door on the side that
-/// faces the nearest way, turned on by the turn key, and its flight between the storeys.
-pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// A house: a box of the kind's walls, a floor, a roof, the kind's door on the side that
+/// faces the nearest way, turned on by the turn key, and its stairs between the storeys.
+pub fn building(kind: BuildingId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if gesture.take_away {
         return enclose::building_at(cx, at)
-            .filter(|(_, building)| building.style == style)
+            .filter(|(_, building)| building.building == kind)
             .map(|(pointer, _)| vec![DrawnChange::Remove(pointer)])
-            .ok_or_else(|| Refused::because("No building of this style stands here"));
+            .ok_or_else(|| Refused::because("No building of this kind stands here"));
     }
-    let (corner, across, yaw) = house_box(gesture, cx);
+    let (corner, across, turn) = house_box(gesture, cx);
     let steps = |meters: f64| (meters / Lattice::STEP.0).round() as i32;
     let size = Lattice(steps(across.width), steps(across.height));
-    let def = cx.def(style).ok_or_else(unloaded)?;
-    let storeys = Kind::Style(style)
+    let def = cx.def(kind).ok_or_else(unloaded)?;
+    let storeys = Kind::Building(kind)
         .amount()
         .map_or(1.0, |amount| amount.at(gesture.amount)) as usize;
-    let stand = flight_stand(cx, style).ok_or_else(unloaded)?;
-    let least = LEAST_ROOM.max(flight_run(cx, style, storeys).map_or(0, |run| run + 2 * stand));
+    let stand = flight_stand(cx, kind).ok_or_else(unloaded)?;
+    let least = LEAST_ROOM.max(flight_run(cx, kind, storeys).map_or(0, |run| run + 2 * stand));
     if size.0.max(size.1) < least || size.0.min(size.1) < LEAST_ROOM {
         return Err(Refused::because(format!(
-            "A house of {} is {:.1} m by {:.1} m at the least",
-            def.name,
+            "{} is {:.1} m by {:.1} m at the least",
+            Kind::Building(kind).name(cx.reader),
             f64::from(least) * Lattice::STEP.0,
             f64::from(LEAST_ROOM) * Lattice::STEP.0
         )));
     }
-    let mut house = Building::boxed(style, corner, size, storeys);
-    house.yaw = yaw;
+    let half = Lattice(size.0 / 2, size.1 / 2).meters();
+    let middle = corner + turn.rotate(Offset::new(half.x, half.y));
+    let mut house = Building {
+        turn,
+        ..Building::boxed(kind, middle, size, storeys)
+    };
+    let [low, _, high, _] = house.rooms(0)[0][..] else {
+        return Err(unloaded());
+    };
     let sides = [
-        (Lattice(size.0 / 2, 0), size.0),
-        (Lattice(size.0, size.1 / 2), size.1),
-        (Lattice(size.0 / 2, size.1), size.0),
-        (Lattice(0, size.1 / 2), size.1),
+        Lattice(0, low.1),
+        Lattice(high.0, 0),
+        Lattice(0, high.1),
+        Lattice(low.0, 0),
     ];
-    let facing = (0..4u16)
+    let facing = (0..4usize)
         .min_by(|a, b| {
-            let off = |side: &u16| {
-                let middle = house.place(sides[usize::from(*side)].0.meters());
+            let off = |side: &usize| {
+                let middle = house.place(sides[*side].meters());
                 enclose::nearest_way(cx, middle).unwrap_or(f64::MAX)
             };
             off(a).total_cmp(&off(b))
         })
-        .filter(|side| {
-            enclose::nearest_way(cx, house.place(sides[usize::from(*side)].0.meters())).is_some()
-        })
+        .filter(|side| enclose::nearest_way(cx, house.place(sides[*side].meters())).is_some())
         .unwrap_or(2);
     let turned = (cx.turn.0 / TURN_A_SIDE).round() as i32;
-    let door = (i32::from(facing) + turned).rem_euclid(4) as u16;
+    let door = (facing as i32 + turned).rem_euclid(4) as usize;
     house.storeys[0].openings.push(BuildingOpening {
-        prop: def.door,
-        room: 0,
-        side: door,
-        along: LatticeSteps(sides[usize::from(door)].1 / 2),
+        at: sides[door],
+        prop: None,
         up: Meters(0.0),
         passes: None,
+        when: None,
     });
-    if def.flight.is_some() {
+    if def.stairs.is_some() {
         let long_east = size.0 >= size.1;
         for (storey, held) in house.storeys.iter_mut().enumerate().take(storeys - 1) {
             let near = storey % 2 == 0;
             let (foot, rises) = match (long_east, near) {
-                (true, true) => (Lattice(stand, 2), FlightHeading::East),
-                (true, false) => (Lattice(size.0 - stand, size.1 - 2), FlightHeading::West),
-                (false, true) => (Lattice(2, stand), FlightHeading::South),
-                (false, false) => (Lattice(size.0 - 2, size.1 - stand), FlightHeading::North),
+                (true, true) => (Lattice(low.0 + stand, low.1 + 2), RisesTo::East),
+                (true, false) => (Lattice(high.0 - stand, high.1 - 2), RisesTo::West),
+                (false, true) => (Lattice(low.0 + 2, low.1 + stand), RisesTo::South),
+                (false, false) => (Lattice(high.0 - 2, high.1 - stand), RisesTo::North),
             };
-            held.flights.push(BuildingFlight {
-                climb: None,
-                foot,
+            held.stairs.push(BuildingStairs {
+                at: foot,
                 rises,
+                steps: None,
             });
         }
     }
@@ -545,7 +481,7 @@ pub fn building(style: BuildingStyleId, gesture: &Gesture, cx: &DrawCx) -> Laid 
 /// The fewest steps of the lattice a room is across.
 const LEAST_ROOM: i32 = 4;
 
-/// How far the turn key turns a house's door to the next side, or a roof's ridge a quarter.
+/// How far the turn key turns a house's door to the next side.
 const TURN_A_SIDE: f32 = 15.0;
 
 /// The house a box drag lays: its corner, its size and its turn. On the snap it stands square to
@@ -615,8 +551,8 @@ fn flush_with(
         let AreaModule::Building(other) = module else {
             continue;
         };
-        if ((other.yaw.0 - yaw.0).rem_euclid(90.0))
-            .min(90.0 - (other.yaw.0 - yaw.0).rem_euclid(90.0))
+        if ((other.turn.0 - yaw.0).rem_euclid(90.0))
+            .min(90.0 - (other.turn.0 - yaw.0).rem_euclid(90.0))
             > 0.5
         {
             continue;
@@ -672,9 +608,9 @@ const FLUSH_REACH: Meters = Meters(1.5);
 
 /// How many steps of the lattice a flight's foot, or its top, lies from the wall before it,
 /// so that whoever takes it stands clear of the wall at either end: what a body stands off a
-/// climb, and off the thickest of the style's walls.
-fn flight_stand(cx: &DrawCx, style: BuildingStyleId) -> Option<i32> {
-    let def = cx.def(style)?;
+/// climb, and off the thickest of the kind's walls.
+fn flight_stand(cx: &DrawCx, kind: BuildingId) -> Option<i32> {
+    let def = cx.def(kind)?;
     let thick = def
         .walls
         .iter()
@@ -686,40 +622,38 @@ fn flight_stand(cx: &DrawCx, style: BuildingStyleId) -> Option<i32> {
     Some((stood_off / Lattice::STEP.0).ceil() as i32)
 }
 
-/// How many steps of the lattice the style's flight runs between two storeys, when a building
+/// How many steps of the lattice the kind's stairs run between two storeys, when a building
 /// of `storeys` storeys has one.
-fn flight_run(cx: &DrawCx, style: BuildingStyleId, storeys: usize) -> Option<i32> {
-    let def = cx.def(style)?;
-    let flight = cx.def(def.flight.filter(|_| storeys > 1)?)?;
-    let ClimbLook::Steps { rise, going, .. } = flight.look else {
-        return None;
-    };
+fn flight_run(cx: &DrawCx, kind: BuildingId, storeys: usize) -> Option<i32> {
+    let def = cx.def(kind)?;
+    let stairs = def.stairs.as_ref().filter(|_| storeys > 1)?;
     let high = cx.def(*def.walls.first()?)?.height.0;
-    let (_, run) = ClimbDef::flight_of(rise, going, high);
+    let (_, run) = StepsOf::flight_of(stairs.rise?, stairs.going?, high);
     Some((run / Lattice::STEP.0).ceil() as i32)
 }
 
-/// A climb: from its foot to its top, up to the storey over the one worked on where a floor
-/// of it lies at its top.
-pub fn climb(climb: ClimbId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// Steps standing by themselves: from their foot to their top, up to the storey over the one
+/// worked on where a floor of it lies at their top.
+pub fn steps(way: WayId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let foot = first(gesture)?;
     if gesture.take_away {
         return nearest(cx, foot, |module| match module {
-            AreaModule::Climb(laid) if laid.climb == climb => Some(laid.foot),
+            AreaModule::Way(laid) if laid.way == way => laid.points.first().copied(),
             _ => None,
         })
         .map(|pointer| vec![DrawnChange::Remove(pointer)])
-        .ok_or_else(|| Refused::because("No climb of this kind has its foot here"));
+        .ok_or_else(|| Refused::because("No steps of this kind have their foot here"));
     }
+    let def = cx.def(way).ok_or_else(unloaded)?;
+    let steps = def.steps.as_ref().ok_or_else(unloaded)?;
     let top = *gesture.points.last().ok_or_else(nothing)?;
     if foot.distance_to(top) < 0.25 {
-        let def = cx.def(climb).ok_or_else(unloaded)?;
-        if !matches!(def.gait, ClimbGait::Climbed { .. }) {
+        if steps.climbed.is_none() {
             return Err(Refused::because(
-                "A flight is walked: drag from its foot to its top",
+                "Stairs are walked: drag from their foot to their top",
             ));
         }
-        return ladder(climb, foot, gesture.storey, cx);
+        return ladder(way, foot, gesture.storey, cx);
     }
     let above = Storey(gesture.storey.0 + 1);
     let floored = cx.modules().any(|(_, module)| match module {
@@ -728,30 +662,35 @@ pub fn climb(climb: ClimbId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         }
         _ => false,
     });
-    let def = cx.def(climb).ok_or_else(unloaded)?;
-    if let ClimbLook::Steps { rise, .. } = def.look
-        && def.walked()
+    if let (MadeOf::Material(_), Some(rise), None) = (&steps.made_of, steps.rise, &steps.climbed)
         && !floored
     {
         let height = |at: Pos<Meters>| cx.area.height_at(at, gesture.storey).0;
         if height(top) - height(foot) < rise.0 {
             return Err(Refused::because(
-                "A flight leads up: end its top on a floor of the storey above, or on higher ground",
+                "Stairs lead up: end their top on a floor of the storey above, or on higher ground",
             ));
         }
     }
-    Ok(vec![DrawnChange::Add(AreaModule::Climb(Climb {
-        climb,
-        foot,
-        top,
-        from: gesture.storey,
-        to: if floored { above } else { gesture.storey },
-    }))])
+    let to = if floored { above } else { gesture.storey };
+    Ok(flight(way, [foot, top], [gesture.storey, to]))
 }
 
-/// A climb climbed, stood by a click on a wall: from the ground on the pointer's side of the wall
+/// Steps of the kind `way` from the first of `points` to the last, on the storeys `storeys`.
+fn flight(way: WayId, points: [Pos<Meters>; 2], storeys: [Storey; 2]) -> Vec<DrawnChange> {
+    vec![DrawnChange::Add(AreaModule::Way(Way {
+        name: None,
+        way,
+        points: points.to_vec(),
+        width: None,
+        storeys,
+        left_out: Vec::new(),
+    }))]
+}
+
+/// Steps that are climbed, stood by a click on a wall: from the ground on the pointer's side of the wall
 /// nearest it, over the wall, to the highest floor that lies on the far side.
-fn ladder(climb: ClimbId, at: Pos<Meters>, storey: Storey, cx: &DrawCx) -> Laid {
+fn ladder(way: WayId, at: Pos<Meters>, storey: Storey, cx: &DrawCx) -> Laid {
     let mut walls: Vec<[Pos<Meters>; 2]> = Vec::new();
     for (_, module) in cx.modules() {
         match module {
@@ -762,18 +701,8 @@ fn ladder(climb: ClimbId, at: Pos<Meters>, storey: Storey, cx: &DrawCx) -> Laid 
                 walls.extend(closed_sides(&floor.outline));
             }
             AreaModule::Building(building) => {
-                for room in building
-                    .storeys
-                    .first()
-                    .into_iter()
-                    .flat_map(|storey| &storey.rooms)
-                {
-                    let corners: Vec<Pos<Meters>> = room
-                        .outline
-                        .iter()
-                        .map(|corner| building.place(corner.meters()))
-                        .collect();
-                    walls.extend(closed_sides(&corners));
+                for room in enclose::outlines(building, Storey::GROUND) {
+                    walls.extend(closed_sides(&room));
                 }
             }
             _ => {}
@@ -803,13 +732,8 @@ fn ladder(climb: ClimbId, at: Pos<Meters>, storey: Storey, cx: &DrawCx) -> Laid 
             _ => None,
         })
         .max();
-    Ok(vec![DrawnChange::Add(AreaModule::Climb(Climb {
-        climb,
-        foot,
-        top,
-        from: storey,
-        to: floored.unwrap_or(storey).max(storey),
-    }))])
+    let to = floored.unwrap_or(storey).max(storey);
+    Ok(flight(way, [foot, top], [storey, to]))
 }
 
 /// The sides of the closed outline through `corners`.
@@ -848,7 +772,7 @@ pub fn script(script: ScriptId, cx: &DrawCx) -> Laid {
 }
 
 /// A name no place of the scene goes by yet, beginning with `name`.
-fn free_name(cx: &DrawCx, name: &str) -> String {
+fn unused_name(cx: &DrawCx, name: &str) -> String {
     let taken: HashSet<&str> = cx
         .modules()
         .filter_map(|(_, module)| module.name())
@@ -880,8 +804,7 @@ pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
         let lays = |module: &AreaModule| match (plain, module) {
             (PlainKind::Place, AreaModule::Place(place)) => place.fog.is_none(),
             (PlainKind::Fog, AreaModule::Place(place)) => place.fog.is_some(),
-            (PlainKind::Light, AreaModule::Light(_)) => true,
-            (PlainKind::Object, AreaModule::Object(_)) => true,
+            (PlainKind::Spot, AreaModule::Thing(thing)) => thing.prop.is_none(),
             _ => false,
         };
         return cx
@@ -902,7 +825,7 @@ pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     }
     let module = match plain {
         PlainKind::Place => AreaModule::Place(AreaPlace {
-            name: Some(free_name(cx, "Place")),
+            name: Some(unused_name(cx, "Place")),
             shows_name: Some(ShowsName::Border),
             outlines: vec![patch_of(gesture)?],
             ..AreaPlace::default()
@@ -912,25 +835,22 @@ pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             fog: Some(LIGHT_FOG),
             ..AreaPlace::default()
         }),
-        PlainKind::Light => AreaModule::Light(PointLightDef {
-            at,
-            color: Rgb::WHITE,
-            intensity: 20.0,
-            radius: Meters(6.0),
-            height: Meters(2.0),
-            flicker: 0.0,
-            when: None,
-        }),
-        PlainKind::Object => AreaModule::Object(ObjectDef {
-            name: None,
-            title: None,
-            nameplate: false,
-            shape: ObjectShape::Point(at),
-            look: None,
-            yaw: aimed(gesture).map_or(cx.turn, model_yaw),
-            shown: None,
-            scripts: Vec::new(),
-        }),
+        PlainKind::Spot => {
+            let scope = ContentScope::of(cx.content);
+            AreaModule::Thing(Thing {
+                name: None,
+                prop: None,
+                at,
+                turn: aimed(gesture).map_or(cx.turn, model_yaw),
+                scale: 1.0,
+                storey: gesture.storey,
+                lift: Meters(0.0),
+                light: None,
+                when: None,
+                used: Some(Over::whole(&scope, &ThingUse::default())),
+                scripts: Vec::new(),
+            })
+        }
     };
     Ok(vec![DrawnChange::Add(module)])
 }
@@ -1054,7 +974,7 @@ pub(super) fn lattice_at(local: DVec2) -> Lattice {
     )
 }
 
-/// Whether the blueprint at `path` is the one at `inside` or places it, at any depth.
+/// Whether the saved group at `path` is the one at `inside` or has a copy of it, at any depth.
 fn places(content: &Content, path: &str, inside: &str) -> bool {
     let mut seen = HashSet::new();
     let mut open = vec![path.to_owned()];
@@ -1066,14 +986,14 @@ fn places(content: &Content, path: &str, inside: &str) -> bool {
             continue;
         }
         let Some(def) = content
-            .by_path::<BlueprintDef>(&path)
-            .and_then(|id| content.table::<BlueprintDef>().get(id))
+            .by_path::<GroupDef>(&path)
+            .and_then(|id| content.table::<GroupDef>().get(id))
         else {
             continue;
         };
-        scene::walk(&def.scene, &mut |_, node, _| {
-            if let Some(AreaModule::Blueprint(placed)) = node.as_module() {
-                open.push(placed.blueprint.path(content).to_owned());
+        scene::walk(&def.children, &mut |_, node, _| {
+            if let Some(AreaModule::Group(placed)) = node.as_module() {
+                open.push(placed.based_on.path(content).to_owned());
             }
         });
     }

@@ -1,28 +1,33 @@
 //! The prop view: the prop turning on a stage of the game's first terrain, the ground it takes up
 //! shaped from above with handles or fitted to its model, and what the loader makes of its model.
 
+mod cards;
 pub mod footprint;
-pub mod inspect;
 pub mod turntable;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use engine::core::content::Content;
 use engine::core::content::ContentFile;
+use engine::core::content::files::part_file;
 use engine::core::content::gltf::{self, Triangle};
 use engine::core::content::media::GltfInfos;
+use engine::core::math::Pos;
 use engine::core::units::{Meters, Radians};
-use engine::systems::area::prop::{Footprint, ModelHash, PROP_TEXTURES, PropDef};
+use engine::systems::area::prop::{EffectPoint, Footprint, PropDef};
 use engine::systems::area::{Picture, Pictured};
 use engine::systems::player;
+use ui::chip;
 use ui::egui::{self, Ui};
-use ui::{chip, controls};
 
 use super::area::camera::OrbitCamera;
 use super::stage::{self, StageState, StageToggle};
 use crate::app::Editor;
-use crate::project::files::{bundle_of, folder_entry};
+use crate::import::model::{Face, Fit, Model};
+use crate::import::returning::ReturnedModel;
+use crate::import::taking::{not_a_prop, taken_in};
 use crate::project::{ContentEdit, FileStamp};
 use crate::row_form;
 use crate::tabs::shown_path;
@@ -32,12 +37,21 @@ use crate::views::ViewMap;
 pub struct PropViews {
     pub views: ViewMap<PropView>,
     pub drops: Vec<PathBuf>,
+    /// The models that came back from another program, by their path, with what changed in each.
+    pub returned: HashMap<String, ReturnedModel>,
 }
 
 pub struct PropView {
     pub stage: StageState,
     pub top: OrbitCamera,
     pub drag: Option<footprint::Drag>,
+    /// The corners of the outline being drawn anew.
+    pub drawing: Option<Vec<Pos<Meters>>>,
+    /// Whether a click on a piece of the model has it give off light, or stops it.
+    pub glowing: bool,
+    /// The effect whose point is being dragged, by its place in the prop's list, and where the
+    /// drag has it so far.
+    effect_point: Option<(usize, EffectPoint)>,
     geometry: Option<Arc<Geometry>>,
 }
 
@@ -45,27 +59,36 @@ pub struct PropView {
 pub struct Geometry {
     /// The version of the model's file it was read from.
     pub stamp: FileStamp,
-    /// The hash of the model's bytes, as a footprint fitted to it records.
-    pub hash: String,
     pub triangles: Vec<Triangle>,
-    pub flat_shaded: bool,
+    /// How it is set right, and the names of its materials.
+    pub fit: Fit,
+    pub materials: Vec<String>,
+    model: Model,
 }
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
-    row_form::page_beside(editor, ui, PropDef::TABLE, key);
+    row_form::page_after(editor, ui, PropDef::TABLE, key, |editor, ui| {
+        ensure_view(editor, key);
+        if let Some(Ok(row)) = editor.read::<PropDef>(key) {
+            cards::show(editor, ui, key, &row);
+        }
+    });
     let Some(row) = super::read_beside::<PropDef>(editor, ui, key) else {
         return;
     };
     ensure_view(editor, key);
     take_drops(editor, key);
-    ui::panel::told_below(ui, editor, "prop", |editor, ui| {
-        inspect::show(editor, ui, key, &row);
-    });
     egui::Frame::new()
         .inner_margin(crate::widgets::VIEW_PADDING)
         .show(ui, |ui| {
             ui.set_min_size(ui.available_size());
-            header(editor, ui, key, &row);
+            stage::bar(
+                ui,
+                key,
+                &mut editor.views.toggles,
+                &[StageToggle::Turning, StageToggle::Person],
+                |_| {},
+            );
             ui.add_space(4.0);
             let height = ui.available_height();
             let turntable = egui::Vec2::new(ui.available_width(), (height * 0.55).max(120.0));
@@ -76,10 +99,11 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, key: &str) {
     editor.foot.left.push(format!(
         "{} · {}",
         shown_path(key),
-        footprint::FootprintKind::of(&row.footprint).label()
+        footprint::describe(&row.footprint)
     ));
     editor.foot.left.push(
-        "right drag turns · wheel zooms · drag the handles from above · drop a .glb to replace the \
+        "right drag turns · wheel zooms · drag the handles from above, and the point of an effect \
+         on the model · drop a .glb to replace the \
          model"
             .to_owned(),
     );
@@ -90,7 +114,10 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
     if editor.views.prop.views.contains(key) {
         return;
     }
-    let radius = model_bounds(editor, key).map_or(1.0, |(min, max)| (max - min).length() / 2.0);
+    // The camera looks at the foot, so all of the model is seen from as far off as its farthest
+    // corner asks for.
+    let radius =
+        model_bounds(editor, key).map_or(1.0, |(min, max)| min.abs().max(max.abs()).length());
     let stage = StageState::framing(f64::from(radius));
     let mut top = OrbitCamera {
         yaw: Radians(0.0),
@@ -103,13 +130,15 @@ pub fn ensure_view(editor: &mut Editor, key: &str) {
             stage,
             top,
             drag: None,
+            drawing: None,
+            glowing: false,
+            effect_point: None,
             geometry: None,
         },
     );
 }
 
-/// Shapes the footprint of the prop at `key` as a polygon round its model's base, remembering the
-/// model it was fitted to.
+/// Fits the outline of the prop at `key` round its model's base.
 pub fn fit_to_mesh(editor: &mut Editor, key: &str) -> bool {
     let Some(Ok(row)) = editor.read::<PropDef>(key) else {
         return false;
@@ -122,12 +151,10 @@ pub fn fit_to_mesh(editor: &mut Editor, key: &str) -> bool {
         return false;
     };
     let Some(tall) = walker(editor) else {
-        editor.warn("The game must load before a footprint is fitted to its character's height");
+        editor.warn("The game must load before an outline is fitted to its character's height");
         return false;
     };
-    let Some(footprint) =
-        Footprint::fitted(&geometry.triangles, tall, ModelHash(geometry.hash.clone()))
-    else {
+    let Some(footprint) = Footprint::fitted(&geometry.triangles, tall) else {
         editor.warn(format!(
             "{}'s model has no ground to stand on",
             shown_path(key)
@@ -137,14 +164,14 @@ pub fn fit_to_mesh(editor: &mut Editor, key: &str) -> bool {
     let mut prop = (*row).clone();
     prop.footprint = footprint;
     let named = editor.name_of(key);
-    editor.write_content(&format!("Fit {named}'s footprint to its model"), key, &prop)
+    editor.write_content(&format!("Fit {named}'s outline to its model"), key, &prop)
 }
 
-/// Gives the prop at `key` the footprint `footprint`, as one step.
+/// Gives the prop at `key` the outline `footprint`, as one step.
 pub fn shape(editor: &mut Editor, key: &str, footprint: Footprint) -> bool {
     let named = editor.name_of(key);
     editor.change(
-        ContentEdit::new(format!("Shape {named}'s footprint")),
+        ContentEdit::new(format!("Shape {named}'s outline")),
         key,
         |prop: &mut PropDef| {
             prop.footprint = footprint;
@@ -153,88 +180,128 @@ pub fn shape(editor: &mut Editor, key: &str, footprint: Footprint) -> bool {
     )
 }
 
-/// Replaces the model of the prop at `key` with the glTF binary `bytes`, when it reads as one. A
-/// footprint fitted to the old model is fitted to the new one in the same step, so the prop never
-/// stands on a footprint the loader calls stale.
+/// Has the effect at `index` of the prop at `key` play at `point` of its model, as one step.
+pub fn play_at(editor: &mut Editor, key: &str, index: usize, point: EffectPoint) -> bool {
+    let named = editor.name_of(key);
+    editor.change(
+        ContentEdit::new(format!("Move an effect of {named}")),
+        key,
+        |prop: &mut PropDef| {
+            if let Some(effect) = prop.effects.get_mut(index) {
+                effect.at = Some(point);
+            }
+            Ok(())
+        },
+    )
+}
+
+/// Gives the prop at `key` the model `bytes`, a glTF binary, set right as the one it had was. An
+/// outline fitted to the old model is fitted to the new one in the same step.
 pub fn replace_model(editor: &mut Editor, key: &str, bytes: Vec<u8>) -> bool {
-    let Some(Ok(row)) = editor.read::<PropDef>(key) else {
-        return false;
-    };
-    let taken = match gltf::externalize(&bytes, PROP_TEXTURES) {
-        Ok(taken) => taken,
-        Err(error) => {
-            editor.warn(format!("Not a glTF binary: {error}"));
+    let read = Model::read(&bytes).and_then(|model| match not_a_prop(&model) {
+        Some(why) => Err(why),
+        None => Ok(model),
+    });
+    let mut model = match read {
+        Ok(model) => model,
+        Err(why) => {
+            editor.warn(format!("It can't be the model: {why}"));
             return false;
         }
     };
-    let mut edit = ContentEdit::new(format!("Replace {}'s model", editor.name_of(key)));
-    let mut refitted = None;
-    if let Footprint::Polygon {
-        fitted_to: Some(_), ..
-    } = &row.footprint
-    {
-        let fitted = gltf::triangles(&taken.glb)
-            .ok()
-            .zip(walker(editor))
-            .and_then(|(triangles, tall)| {
-                let model = ModelHash(crate::project::files::hash(&taken.glb));
-                Footprint::fitted(&triangles, tall, model)
-            });
-        let mut prop = (*row).clone();
-        prop.footprint = fitted.unwrap_or_else(|| {
-            editor.warn(format!(
-                "{}'s new model has no ground to stand on: its footprint is now shaped by hand",
-                shown_path(key)
-            ));
-            let Footprint::Polygon { parts, .. } = &row.footprint else {
-                unreachable!("matched a polygon above")
-            };
-            Footprint::Polygon {
-                parts: parts.clone(),
-                fitted_to: None,
-            }
-        });
-        refitted = Some(prop);
+    if let Some(geometry) = geometry(editor, key) {
+        model.set_fit(geometry.fit);
     }
+    let edit = ContentEdit::new(format!("Replace {}'s model", editor.name_of(key)));
+    write_model(editor, key, model, edit)
+}
+
+/// Turns, sizes and lifts the model of the prop at `key` as `fit` says.
+pub fn set_right(editor: &mut Editor, key: &str, fit: Fit) -> bool {
+    let Some(geometry) = geometry(editor, key) else {
+        return false;
+    };
+    let mut model = geometry.model.clone();
+    model.set_fit(fit);
+    let label = format!("Set {}'s model right", editor.name_of(key));
+    write_model(editor, key, model, ContentEdit::new(label).merging())
+}
+
+/// Has the piece of the model of the prop at `key` that `face` is of give off light, or no more
+/// where all of it does.
+pub fn glow(editor: &mut Editor, key: &str, face: Face) -> bool {
+    let Some(geometry) = geometry(editor, key) else {
+        return false;
+    };
+    let mut model = geometry.model.clone();
+    let piece = model.piece_of(face);
+    let mut glowing = model.glowing();
+    if piece.is_subset(&glowing) {
+        glowing.retain(|face| !piece.contains(face));
+    } else {
+        glowing.extend(piece);
+    }
+    model.set_glowing(&glowing);
+    let label = format!("Change what of {} glows", editor.name_of(key));
+    write_model(editor, key, model, ContentEdit::new(label))
+}
+
+/// The file the model of the prop at `key` lies in.
+pub(crate) fn model_file(key: &str) -> String {
+    part_file(key, ".glb")
+}
+
+/// Writes `model` as that of the prop at `key` in `edit`. The outline follows it while it is the
+/// one fitted to the model there was, or there was no model.
+fn write_model(editor: &mut Editor, key: &str, model: Model, mut edit: ContentEdit) -> bool {
+    let Some(Ok(row)) = editor.read::<PropDef>(key) else {
+        return false;
+    };
+    let path = model_file(key);
+    let follows = walker(editor)
+        .filter(|tall| row.model.is_none() || is_fitted(editor, key, &row.footprint, *tall));
     let Some(project) = editor.project.as_ref() else {
         return false;
     };
-    if let Some(prop) = &refitted
-        && let Err(reason) = edit.write_content(project, key, prop)
-    {
-        editor.warn(reason);
-        return false;
-    }
-    let model = row.model.path();
-    let Some((bundle, _)) = bundle_of(&model) else {
-        editor.warn(format!("{model} is not a part of a prop's folder"));
-        return false;
+    let taken = match taken_in(&project.files, &path, model) {
+        Ok(taken) => taken,
+        Err(why) => {
+            editor.warn(format!("It can't be the model: {why}"));
+            return false;
+        }
     };
-    let bundle = folder_entry(bundle);
-    let old_textures: Vec<String> = project
-        .files
-        .paths_under(&bundle)
-        .filter(|path| {
-            path.strip_prefix(&bundle)
-                .is_some_and(|part| PROP_TEXTURES.matches(part))
-        })
-        .cloned()
-        .collect();
-    for path in old_textures {
-        edit.remove(path);
+    let triangles = gltf::triangles(&taken.glb).unwrap_or_default();
+    match follows.map(|tall| Footprint::fitted(&triangles, tall)) {
+        Some(Some(footprint)) => {
+            let mut prop = (*row).clone();
+            prop.footprint = footprint;
+            if let Err(reason) = edit.write_content(project, key, &prop) {
+                editor.warn(reason);
+                return false;
+            }
+        }
+        Some(None) => editor.warn(format!(
+            "{}'s new model has no ground to stand on: its outline is kept as it was",
+            shown_path(key)
+        )),
+        None => {}
     }
-    for (part, image) in taken.images {
-        edit.write(format!("{bundle}{part}"), image.into());
-    }
-    edit.write(model, taken.glb.into());
+    taken.write(&mut edit, &path);
     editor.apply(edit)
+}
+
+/// Whether `footprint` is the outline fitted to the model the prop at `key` has now.
+fn is_fitted(editor: &mut Editor, key: &str, footprint: &Footprint, tall: Meters) -> bool {
+    let geometry = geometry(editor, key);
+    let fitted = geometry.and_then(|geometry| Footprint::fitted(&geometry.triangles, tall));
+    fitted.is_some_and(|fitted| fitted == *footprint)
 }
 
 /// The triangles of the model of the prop at `key`, read again when the model changes.
 pub fn geometry(editor: &mut Editor, key: &str) -> Option<Arc<Geometry>> {
     let project = editor.project.as_ref()?;
     let row = project.read::<PropDef>(key).ok()?;
-    let path = row.model.path();
+    let path = row.model.as_ref()?.path();
     let stamp = project.files.stamp_of(&path)?;
     ensure_view(editor, key);
     if let Some(known) = &editor.views.prop.views.view(key).geometry
@@ -245,11 +312,13 @@ pub fn geometry(editor: &mut Editor, key: &str) -> Option<Arc<Geometry>> {
     let files = &editor.project.as_ref()?.files;
     let bytes = files.get(&path)?;
     let triangles = gltf::triangles(&bytes).ok()?;
+    let model = Model::read(&bytes).ok()?;
     let geometry = Arc::new(Geometry {
         stamp,
-        hash: files.hash_of(&path)?,
-        flat_shaded: gltf::is_flat_shaded(&triangles),
         triangles,
+        fit: model.fit().unwrap_or_default(),
+        materials: model.materials(),
+        model,
     });
     editor.views.prop.views.view_mut(key).geometry = Some(geometry.clone());
     Some(geometry)
@@ -257,7 +326,7 @@ pub fn geometry(editor: &mut Editor, key: &str) -> Option<Arc<Geometry>> {
 
 /// How tall the game's player stands, once the game has loaded: what of a model a footprint is
 /// fitted round.
-fn walker(editor: &Editor) -> Option<Meters> {
+pub(crate) fn walker(editor: &Editor) -> Option<Meters> {
     let content = editor.project.as_ref()?.content.as_ref()?;
     Some(player::stature(content))
 }
@@ -270,7 +339,10 @@ pub(crate) fn model_bounds(
     let project = editor.project.as_ref()?;
     let content = project.content.as_ref()?;
     let row = project.read::<PropDef>(key).ok()?;
-    let info = content.built::<GltfInfos>().0.get(&row.model.path())?;
+    let info = content
+        .built::<GltfInfos>()
+        .0
+        .get(&row.model.as_ref()?.path())?;
     Some((info.bounds.min, info.bounds.max))
 }
 
@@ -295,46 +367,30 @@ pub(super) fn pictured(content: &Content, key: &str) -> Option<Pictured> {
     content.by_path::<PropDef>(key).map(Pictured::Prop)
 }
 
-enum HeaderAction {
-    Convert(footprint::FootprintKind),
+enum OutlineAct {
     Fit,
+    Draw,
+    None,
 }
 
-fn header(editor: &mut Editor, ui: &mut Ui, key: &str, row: &PropDef) {
-    let current = footprint::FootprintKind::of(&row.footprint);
-    let action = stage::bar(
-        ui,
-        key,
-        &mut editor.views.toggles,
-        &[StageToggle::Turning],
-        |ui| {
-            let converted = footprint::FootprintKind::ALL
-                .into_iter()
-                .filter(|kind| chip::mode(ui, kind.label(), *kind == current).clicked())
-                .last()
-                .filter(|kind| *kind != current)
-                .map(HeaderAction::Convert);
-            ui.add_space(8.0);
-            let fit = controls::button(ui, "Fit to mesh")
-                .on_hover_text("A polygon round the model's base, remembering the model it fits")
-                .clicked();
-            converted.or(fit.then_some(HeaderAction::Fit))
-        },
-    );
-    match action {
-        Some(HeaderAction::Convert(kind)) => {
-            let bounds = model_bounds(editor, key);
-            shape(
-                editor,
-                key,
-                footprint::converted(&row.footprint, bounds, kind),
-            );
-        }
-        Some(HeaderAction::Fit) => {
-            fit_to_mesh(editor, key);
-        }
-        None => {}
-    }
+fn outline_act(ui: &mut Ui, row: &PropDef, drawing: bool, fitted: bool) -> Option<OutlineAct> {
+    let fit = ui
+        .add_enabled_ui(row.model.is_some(), |ui| {
+            chip::mode(ui, "Fit", fitted && !drawing)
+        })
+        .inner
+        .on_hover_text("round the model's base, so nobody walks through it");
+    let draw =
+        chip::mode(ui, "Draw", drawing).on_hover_text("click to lay its corners, Esc to end");
+    let none = chip::mode(ui, "None", row.footprint.is_none() && !drawing)
+        .on_hover_text("nobody is stopped, as by a rug");
+    let acts = [
+        (fit, OutlineAct::Fit),
+        (draw, OutlineAct::Draw),
+        (none, OutlineAct::None),
+    ];
+    let mut acts = acts.into_iter();
+    acts.find_map(|(button, act)| button.clicked().then_some(act))
 }
 
 /// Takes the files dropped on the view: a glTF binary replaces the model.

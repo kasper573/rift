@@ -148,6 +148,10 @@ pub struct PosRow {
     y: f64,
 }
 
+impl PosRow {
+    pub const ORIGIN: PosRow = PosRow { x: 0.0, y: 0.0 };
+}
+
 pub fn pos<S: Serializer>(pos: &Pos<Meters>, serializer: S) -> Result<S::Ok, S::Error> {
     PosRow { x: pos.x, y: pos.y }.serialize(serializer)
 }

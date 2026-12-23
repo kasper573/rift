@@ -11,7 +11,7 @@ use engine::systems::build::Lattice;
 use ui::egui::{self, Color32, Pos2, Stroke as EStroke};
 
 use super::select::selected_nodes;
-use super::{AreaFrame, enclose, nodes, shapes};
+use super::{AreaFrame, draw, enclose, nodes, shapes};
 use crate::app::Editor;
 use crate::views::snap;
 
@@ -39,7 +39,6 @@ fn points_of(module: &AreaModule) -> Option<(Vec<Pos<Meters>>, bool)> {
     Some(match module {
         AreaModule::Wall(run) => (run.points.clone(), false),
         AreaModule::Way(way) => (way.points.clone(), false),
-        AreaModule::Climb(climb) => (vec![climb.foot, climb.top], false),
         AreaModule::Floor(floor) => (floor.outline.clone(), true),
         AreaModule::Life(life) if !life.outline.is_empty() => (life.outline.clone(), true),
         AreaModule::Place(place) => match place.outlines.as_slice() {
@@ -55,16 +54,19 @@ fn set_points(module: &mut AreaModule, points: Vec<Pos<Meters>>) {
     match module {
         AreaModule::Wall(run) => run.points = points,
         AreaModule::Way(way) => way.points = points,
-        AreaModule::Climb(climb) => {
-            if let [foot, top] = points[..] {
-                (climb.foot, climb.top) = (foot, top);
-            }
-        }
         AreaModule::Floor(floor) => floor.outline = points,
         AreaModule::Life(life) => life.outline = points,
         AreaModule::Place(place) => place.outlines = vec![points],
         _ => {}
     }
+}
+
+/// Whether `module` is only steps, which run straight from one point to another.
+fn is_steps(frame: &AreaFrame, module: &AreaModule) -> bool {
+    let AreaModule::Way(way) = module else {
+        return false;
+    };
+    draw::loaded(&frame.content, &frame.reader, way.way).is_some_and(|def| def.is_steps())
 }
 
 /// The module selected alone in the area, with where it is written.
@@ -104,13 +106,8 @@ pub(super) fn room_under(
         return None;
     };
     let storey = view.storey.index();
-    let rooms = &building.storeys.get(storey)?.rooms;
-    rooms.iter().enumerate().find_map(|(room, held)| {
-        let outline: Vec<Pos<Meters>> = held
-            .outline
-            .iter()
-            .map(|corner| building.place(corner.meters()))
-            .collect();
+    let rooms = enclose::outlines(building, view.storey);
+    rooms.into_iter().enumerate().find_map(|(room, outline)| {
         inside_outline(&outline, ground).then(|| (inside.to_owned(), storey, room, outline))
     })
 }
@@ -178,12 +175,8 @@ fn dragged(
             let AreaModule::Building(building) = &mut changed else {
                 return Err("The building is gone".to_owned());
             };
-            let outline: Vec<Pos<Meters>> = building
-                .storeys
-                .get(storey)
-                .and_then(|storey| storey.rooms.get(room))
+            let outline: Vec<Pos<Meters>> = (building.rooms(storey).get(room))
                 .ok_or("The room is gone")?
-                .outline
                 .iter()
                 .map(|corner| building.place(corner.meters()))
                 .collect();
@@ -214,7 +207,7 @@ pub(super) fn finish(
         Ok(changed) => {
             let label = format!("Reshape {}", shapes::label(&changed, frame.reader.as_ref()));
             nodes::change_scene(editor, &frame.bundle, |scene| {
-                scene.module_mut(node)?.module = changed;
+                *scene.module_mut(node)? = changed;
                 Some(label)
             });
         }
@@ -236,7 +229,7 @@ pub(super) fn add_point(
     let Some((points, false)) = points_of(&module) else {
         return false;
     };
-    if matches!(module, AreaModule::Climb(_)) || enclose::distance_to_line(&points, ground) > 0.75 {
+    if is_steps(frame, &module) || enclose::distance_to_line(&points, ground) > 0.75 {
         return false;
     }
     let along = enclose::along(&points, ground);
@@ -254,7 +247,7 @@ pub(super) fn add_point(
     let mut changed = module;
     set_points(&mut changed, points);
     nodes::change_scene(editor, &frame.bundle, |scene| {
-        scene.module_mut(&node)?.module = changed;
+        *scene.module_mut(&node)? = changed;
         Some("Add a point".to_owned())
     });
     editor
@@ -276,7 +269,7 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
     let Some((mut points, false)) = points_of(&module) else {
         return false;
     };
-    if picked >= points.len() || matches!(module, AreaModule::Climb(_)) {
+    if picked >= points.len() || is_steps(frame, &module) {
         return false;
     }
     if points.len() <= 2 {
@@ -287,7 +280,7 @@ pub(super) fn remove_point(editor: &mut Editor, view_key: &str, frame: &AreaFram
     let mut changed = module;
     set_points(&mut changed, points);
     nodes::change_scene(editor, &frame.bundle, |scene| {
-        scene.module_mut(&node)?.module = changed;
+        *scene.module_mut(&node)? = changed;
         Some("Remove a point".to_owned())
     });
     true
@@ -325,14 +318,8 @@ pub(super) fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, 
         match dragged(module, handle, from, to, fine) {
             Ok(AreaModule::Building(building)) => {
                 if let Handle::RoomSide { storey, .. } = handle {
-                    for room in building
-                        .storeys
-                        .get(storey)
-                        .into_iter()
-                        .flat_map(|s| &s.rooms)
-                    {
+                    for room in building.rooms(storey) {
                         let mut outline: Vec<Pos2> = room
-                            .outline
                             .iter()
                             .map(|corner| canvas.to_screen(building.place(corner.meters())))
                             .collect();

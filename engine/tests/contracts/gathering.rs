@@ -11,6 +11,7 @@ use engine::systems::actor::Hitbox;
 use engine::systems::actor::held::Held;
 use engine::systems::actor::skeleton::MoveName;
 use engine::systems::actor::{Motion, Playing};
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::chat::{self, ChatChannel};
 use engine::systems::command;
@@ -19,13 +20,13 @@ use engine::systems::movement::{self, MoveRequest, Position, position};
 use engine::systems::notification::SoundPlayed;
 use engine::systems::population::Inhabits;
 use engine::systems::resource::{
-    self, GatherRequest, Left, ResourceAfloat, ResourceDef, StopGathering, Working,
+    self, GatherRequest, Left, ResourceAfloat, StopGathering, Working,
 };
 use engine::systems::spawner::Spawned;
 use engine::systems::stat::{self, StatKind, Stats};
 use engine::systems::{actor, held_ground, player};
 use serde_json::{Value, json};
-use testkit::{APEX, BODY, Game, HEIGHTS, Map, Sim, path, rig_clips};
+use testkit::{APEX, BODY, Game, HEIGHTS, Map, Sim, path, rig_clips, round_footprint};
 
 const TAKES: f32 = 2.0;
 /// How wide a vein stands round its middle, where it takes room.
@@ -39,7 +40,7 @@ const SHORE: f32 = 10.0;
 #[test]
 fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_tool_room_or_bag_room()
  {
-    let (mut sim, vein) = quarry(json!({ "quantity": 3 }), |game| game);
+    let (mut sim, vein) = quarry(json!({ "holds": 3 }), |game| game);
     let miner = sim.join(1);
     sim.equip(miner, "pickaxe");
     ask(&mut sim, 1, vein);
@@ -93,7 +94,7 @@ fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_to
     assert!(sim.world.get::<Working>(miner).is_none());
     assert_eq!(sim.errors(1), Vec::<String>::new());
 
-    let (mut sim, vein) = quarry(json!({ "quantity": 3 }), |game| game);
+    let (mut sim, vein) = quarry(json!({ "holds": 3 }), |game| game);
     let miner = sim.join(1);
     for worn in ["pickaxe", "blade", "buckler"] {
         sim.equip(miner, worn);
@@ -128,7 +129,7 @@ fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_to
     assert_eq!(left(&sim, vein), Some(3), "work stopped under way took one");
     assert_eq!(sim.count(miner, "ore"), 0);
 
-    let (mut sim, vein) = quarry(json!({ "quantity": 3 }), |game| game);
+    let (mut sim, vein) = quarry(json!({ "holds": 3 }), |game| game);
     let miner = sim.join(1);
     let start = position(&sim.world, miner).expect("it stands");
     ask(&mut sim, 1, vein);
@@ -153,7 +154,7 @@ fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_to
     assert_eq!(sim.errors(2), ["No room"]);
     assert!(sim.world.get::<Working>(other).is_none());
 
-    let (mut sim, vein) = quarry(json!({ "quantity": 3 }), |game| {
+    let (mut sim, vein) = quarry(json!({ "holds": 3 }), |game| {
         game.edit_settings(|settings| settings["slots"]["bag"] = json!(1))
     });
     let miner = sim.join(1);
@@ -164,7 +165,7 @@ fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_to
     assert_eq!(sim.errors(1), ["No room in your bag"]);
     assert!(sim.world.get::<Working>(miner).is_none());
 
-    let (mut sim, vein) = quarry(json!({ "quantity": 3 }), |game| game);
+    let (mut sim, vein) = quarry(json!({ "holds": 3 }), |game| game);
     let miner = sim.join(1);
     sim.equip(miner, "pickaxe");
     set(&mut sim, miner, StatKind::GatheringEfficiency, 150.0);
@@ -188,9 +189,7 @@ fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_to
         "work by hand makes the move it names"
     );
 
-    let (mut sim, vein) = quarry(json!({}), |game| {
-        game.prop("rock", json!({ "type": "circle", "radius": 1.5 }))
-    });
+    let (mut sim, vein) = quarry(json!({}), |game| widened(game, 1.5));
     let miner = sim.join(1);
     sim.equip(miner, "pickaxe");
     ask(&mut sim, 1, vein);
@@ -205,7 +204,7 @@ fn an_extraction_takes_one_rolls_once_and_pays_out_and_is_refused_without_the_to
 
 #[test]
 fn two_workers_never_both_get_the_last_one() {
-    let (mut sim, vein) = quarry(json!({ "quantity": 1, "max_occupants": 2 }), |game| game);
+    let (mut sim, vein) = quarry(json!({ "holds": 1, "at_once": 2 }), |game| game);
     let miners = [sim.join(1), sim.join(2)];
     for miner in miners {
         sim.equip(miner, "pickaxe");
@@ -236,7 +235,7 @@ fn two_workers_never_both_get_the_last_one() {
 /// going on without them, and the resource to whoever comes next.
 #[test]
 fn a_worker_who_leaves_the_world_mid_work_leaves_the_resource_to_the_next() {
-    let (mut sim, vein) = quarry(json!({ "quantity": 2, "max_occupants": 1 }), |game| game);
+    let (mut sim, vein) = quarry(json!({ "holds": 2, "at_once": 1 }), |game| game);
     let first = sim.join(1);
     sim.equip(first, "pickaxe");
     ask(&mut sim, 1, vein);
@@ -263,8 +262,8 @@ fn a_worker_who_leaves_the_world_mid_work_leaves_the_resource_to_the_next() {
 #[test]
 fn a_resource_takes_what_it_spends_with_every_extraction_and_is_worked_from_as_far_as_it_reaches() {
     let blasted = json!({
-        "quantity": 5,
-        "spends": [{ "item": path("item", "powder") }],
+        "holds": 5,
+        "uses_up": [{ "item": path("item", "powder") }],
         "reach": 3.0,
     });
     let (mut sim, vein) = quarry(blasted, |game| game);
@@ -325,8 +324,8 @@ fn a_resource_takes_what_it_spends_with_every_extraction_and_is_worked_from_as_f
     );
 
     let barren = json!({
-        "quantity": 5,
-        "spends": [{ "item": path("item", "powder"), "count": 2 }],
+        "holds": 5,
+        "uses_up": [{ "item": path("item", "powder"), "count": 2 }],
         "drops": [{ "item": path("item", "ore"), "chance": 0.0 }],
     });
     let (mut sim, vein) = quarry(barren, |game| game);
@@ -361,9 +360,9 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
             .extend(afloat.as_object().expect("fields").clone());
         shoals
     };
-    let vein = || path("resource", "vein");
+    let vein = || path("prop", "vein");
     let meadow = [0.0, 0.0, 19.0, 9.0];
-    let far = json!({ "reach": 8.0, "max_occupants": 8 });
+    let far = json!({ "reach": 8.0, "at_once": 8 });
     let on_pond = json!({ "lives_on": [path("liquid", "pond")] });
     let (mut sim, on_land) = quarry(far.clone(), |game| {
         lake(game, shoals(vein(), meadow, on_pond))
@@ -419,7 +418,7 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
 fn a_population_that_lives_on_a_liquid_lies_afloat_wherever_it_stands() {
     let everywhere = json!({
         "type": "life",
-        "who": [{ "what": path("resource", "vein") }],
+        "who": [{ "what": path("prop", "vein") }],
         "on_water": true,
         "per_square_km": 200_000.0,
     });
@@ -447,13 +446,12 @@ fn a_population_that_lives_on_a_liquid_lies_afloat_wherever_it_stands() {
 fn a_spawner_stands_its_resources_clear_of_each_other() {
     let crowded = json!({
         "type": "life",
-        "who": [{ "what": path("resource", "vein") }],
+        "who": [{ "what": path("prop", "vein") }],
         "count": 24,
         "outline": testkit::box_border([8.0, 3.0, 2.0, 2.0]),
     });
     let (mut sim, _) = quarry(json!({}), |game| {
-        game.prop("rock", json!({ "type": "circle", "radius": VEIN_ROOM }))
-            .area("meadow", &Map::open(20, 10), json!([crowded]))
+        widened(game, VEIN_ROOM).area("meadow", &Map::open(20, 10), json!([crowded]))
     });
     held_ground::hold_whole(&mut sim.world);
     let mut spawned = sim
@@ -482,9 +480,11 @@ fn a_spawner_stands_its_resources_clear_of_each_other() {
 #[test]
 fn a_script_finds_the_resources_near_a_place_and_sets_what_they_hold() {
     let mut sim = deposits();
-    let def = sim.id::<ResourceDef>("vein");
+    let def = sim.id::<PropDef>("vein");
     let area = sim.id::<AreaDef>("meadow");
-    let mut vein = |x: f64, y: f64| resource::spawn(&mut sim.world, def, Pos::new(x, y), area);
+    let mut vein = |x: f64, y: f64| {
+        resource::spawn(&mut sim.world, def, Pos::new(x, y), area).expect("a vein stands")
+    };
     let (struck, beside, far) = (vein(6.0, 5.0), vein(6.5, 5.5), vein(18.0, 5.0));
     sim.join(1);
 
@@ -513,7 +513,7 @@ fn a_script_finds_the_resources_near_a_place_and_sets_what_they_hold() {
 /// A meadow and a cave, veins holding five each, and a command that sets what the veins near a
 /// place hold.
 fn deposits() -> Sim {
-    let content = game(json!({ "quantity": 5 }))
+    let content = game(json!({ "holds": 5 }))
         .area("cave", &Map::open(20, 10), json!([]))
         .row(
             "script",
@@ -521,7 +521,7 @@ fn deposits() -> Sim {
             json!({
                 "runs_on": "command",
                 "variables": {
-                    "resource": { "type": "row", "table": "resource" },
+                    "resource": { "type": "row", "table": "prop" },
                     "left": { "type": "integer" },
                     "at": { "type": "place" },
                 },
@@ -572,6 +572,13 @@ fn command(sim: &mut Sim, line: &str) {
     sim.tick();
 }
 
+/// `game` with its vein taking up the ground `radius` metres round it.
+fn widened(game: Game, radius: f64) -> Game {
+    game.edit("prop", "vein", |vein| {
+        vein["footprint"] = round_footprint(radius)
+    })
+}
+
 fn quarry(fields: Value, more: impl FnOnce(Game) -> Game) -> (Sim, Entity) {
     let mut sim = Sim::new(more(game(fields)).load());
     sim.serve("meadow")
@@ -592,9 +599,9 @@ fn quarry(fields: Value, more: impl FnOnce(Game) -> Game) -> (Sim, Entity) {
         .plan(actor::SettleActions::default());
     engine::systems::spawn_scripts(&mut sim.world);
     let area = sim.id::<AreaDef>("meadow");
-    let def = sim.id::<ResourceDef>("vein");
+    let def = sim.id::<PropDef>("vein");
     let at = Pos::<Meters>::new(2.0, 5.0) + Offset::new(AWAY, 0.0);
-    let vein = resource::spawn(&mut sim.world, def, at, area);
+    let vein = resource::spawn(&mut sim.world, def, at, area).expect("a vein stands");
     (sim, vein)
 }
 
@@ -603,9 +610,7 @@ fn quarry(fields: Value, more: impl FnOnce(Game) -> Game) -> (Sim, Entity) {
 fn game(fields: Value) -> Game {
     let mut vein = json!({
         "name": "Vein",
-        "look": path("prop", "rock"),
-        "quantity": 1,
-        "max_occupants": 1,
+        "holds": 1,
         "work": "mine",
         "takes": TAKES,
         "drops": [{ "item": path("item", "ore"), "count": 2 }],
@@ -654,12 +659,11 @@ fn game(fields: Value) -> Game {
         .equipment("blade", held("swing"))
         .equipment("buckler", held("guard"))
         .resource("ore", 20)
-        .prop("rock", json!({ "type": "none" }))
         .sfx("crack")
         .sfx("crumble")
         .sfx("ui_refuse")
         .resource("powder", 20)
-        .row("resource", "vein", vein)
+        .prop_of("vein", testkit::glb(&[]), json!({ "harvest": vein }))
 }
 
 /// The meadow of `game` with a lake over its eastern half, `spawner` placed in it.

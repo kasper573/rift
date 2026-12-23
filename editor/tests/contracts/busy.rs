@@ -3,9 +3,7 @@ use std::sync::mpsc;
 use editor::app::Editor;
 use editor::busy::SHOWN_AFTER;
 use editor::project::{ContentEdit, FileBytes};
-use editor::tree::RowToggle;
-use editor::views::area::nodes::NodeFlag;
-use editor::views::area::scene_tree;
+use editor::views::area::nodes;
 use engine::systems::area::scene::scene_file;
 use ui::egui::{self, Key, Modifiers};
 
@@ -76,17 +74,22 @@ fn an_edit_never_waits_and_the_load_after_it_takes_back_one_the_folder_does_not_
     let mut editor = support::open(support::large_game(), &scratch);
     let scene = scene_file(&support::area());
 
-    scene_tree::toggle(
+    assert!(nodes::change_scene(
         &mut editor,
         &support::area(),
-        &["/0".to_owned()],
-        RowToggle::Hide,
-    );
+        |scene| {
+            scene.rename("/0", Some("Yard".to_owned()))?;
+            Some("Name the yard".to_owned())
+        }
+    ));
     assert!(
         !editor.busy.is_busy(),
         "a scene's change applies on the frame"
     );
-    assert!(NodeFlag::Hidden.of(&support::scene(&editor, &support::area())[0]));
+    assert_eq!(
+        support::scene(&editor, &support::area())[0].name(),
+        Some("Yard")
+    );
 
     let before = support::settled(&mut editor).files.get(&scene);
     let mut broken = before.as_deref().expect("the scene file").to_vec();

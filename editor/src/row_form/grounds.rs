@@ -224,7 +224,7 @@ fn patch(
 
 /// The stage `view_key` keeps, `size` large, drawing `pictured`: first looked down on at `at`
 /// from far enough to take in `across` of it.
-fn turntable(
+pub(super) fn turntable(
     editor: &mut Editor,
     ui: &mut Ui,
     view_key: String,
@@ -244,7 +244,7 @@ fn turntable(
 }
 
 /// Stands the ground of `turntable` bare, in the light the previews are set to on a fair day.
-fn stand(editor: &mut Editor, ui: &Ui, turntable: Turntable) {
+pub(super) fn stand(editor: &mut Editor, ui: &Ui, turntable: Turntable) {
     let fair = turntable.canvas.area().weather.first();
     let lit = editor.views.preview.light.lit(fair);
     turntable.stand(editor, ui, Vec::new(), lit);
@@ -254,7 +254,7 @@ fn stand(editor: &mut Editor, ui: &Ui, turntable: Turntable) {
 const PATCH_SEEN: f64 = 5.0;
 
 /// The chips picking the light the previews are drawn under.
-fn lights(editor: &mut Editor, ui: &mut Ui) {
+pub(super) fn lights(editor: &mut Editor, ui: &mut Ui) {
     let picked = &mut editor.views.preview.light;
     ui.horizontal(|ui| {
         for light in PreviewLight::VARIANTS {

@@ -35,7 +35,7 @@
     }
   },
   {
-    "type": "prop",
+    "type": "thing",
     "prop": "oak.prop",
     "at": {
       "x": 10.5,
@@ -43,7 +43,7 @@
     }
   },
   {
-    "type": "prop",
+    "type": "thing",
     "prop": "crate.prop",
     "at": {
       "x": 5.5,

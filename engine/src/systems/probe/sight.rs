@@ -20,6 +20,7 @@ use crate::systems::actor::stance::{HandIndex, StanceId};
 use crate::systems::actor::{
     self, Action, Actor, ActorModel, Appearance, Hitbox, Motion, Playing, Pose,
 };
+use crate::systems::area::PropId;
 use crate::systems::area::{self, AreaId, AreaObject, AreaTag, TimeOfDayName};
 use crate::systems::area_instance::entrance::ShownInstanceEntrance;
 use crate::systems::area_instance::{self, ShownAreaInstance, ShownInstanceCall};
@@ -47,7 +48,7 @@ use crate::systems::player::{Away, PlayedBy, commands_locked, session};
 use crate::systems::prompt::{self, PromptKind, PromptView};
 use crate::systems::quest::{Parties, QuestId, QuestLog, QuestResult};
 use crate::systems::reach::Engaged;
-use crate::systems::resource::{self, Left, Resource, ResourceId, Working};
+use crate::systems::resource::{self, Left, Resource, Working};
 use crate::systems::shield::Shielded;
 use crate::systems::shop::{self, ShopId};
 use crate::systems::skill::client::ShownCast;
@@ -263,7 +264,8 @@ pub struct ProbeResource {
     #[entities]
     #[schemars(with = "u64")]
     pub id: Entity,
-    pub resource: ResourceId,
+    /// The prop it is.
+    pub resource: PropId,
     pub name: String,
     #[schemars(with = "PosSchema")]
     pub at: Pos<Meters>,
@@ -728,7 +730,7 @@ fn items(world: &mut World, area: Option<AreaId>) -> Vec<ProbeGroundItem> {
 /// The resources that stand in `area`: one that ran out and is fading from view is not among them.
 fn resources(world: &mut World, area: Option<AreaId>) -> Vec<ProbeResource> {
     let content = world.resource::<Content>().clone();
-    let standing: Vec<(Entity, ResourceId, u32, Pos<Meters>, Capsule)> = world
+    let standing: Vec<(Entity, PropId, u32, Pos<Meters>, Capsule)> = world
         .query_filtered::<(Entity, &Resource, &Left, &Position, &Hitbox, &AreaTag), Without<Lingering>>()
         .iter(world)
         .filter(|(.., tag)| area.is_none_or(|area| tag.area == area))
@@ -743,19 +745,22 @@ fn resources(world: &mut World, area: Option<AreaId>) -> Vec<ProbeResource> {
         .collect();
     standing
         .into_iter()
-        .map(|(entity, def, left, at, capsule)| ProbeResource {
-            id: entity,
-            resource: def,
-            name: def.get(&content).name.clone(),
-            at,
-            capsule,
-            left,
-            room: def.get(&content).max_occupants,
-            workers: working
-                .iter()
-                .filter(|(_, resource)| *resource == entity)
-                .map(|(worker, _)| *worker)
-                .collect(),
+        .filter_map(|(entity, def, left, at, capsule)| {
+            let harvest = resource::harvest(&content, def)?;
+            Some(ProbeResource {
+                id: entity,
+                resource: def,
+                name: harvest.name.clone(),
+                at,
+                capsule,
+                left,
+                room: harvest.at_once,
+                workers: working
+                    .iter()
+                    .filter(|(_, resource)| *resource == entity)
+                    .map(|(worker, _)| *worker)
+                    .collect(),
+            })
         })
         .collect()
 }

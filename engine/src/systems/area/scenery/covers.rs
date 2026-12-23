@@ -9,7 +9,6 @@ use bevy::prelude::*;
 
 use super::expand::StrewnCover;
 use crate::core::content::Content;
-use crate::core::content::media::GltfInfos;
 use crate::core::geometry::{PlacedShape, Shape};
 use crate::core::ground::ClumpField;
 use crate::core::math::Pos;
@@ -117,9 +116,8 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
             height: Meters(bounds.size.height),
         },
     };
-    let models = content.built::<GltfInfos>();
     let measures = |prop: PropId| {
-        let bounds = models.0.get(&prop.get(content).model.path())?.bounds;
+        let bounds = prop.get(content).info(content)?.bounds;
         Some((
             Meters(f64::from((bounds.max - bounds.min).max_element())),
             Meters(f64::from(bounds.max.y)),

@@ -91,7 +91,7 @@ pub fn check_all(loading: &mut Loading) {
                 absence.check(
                     &format!("/modules/{index}"),
                     content.try_built::<GameSettings>(),
-                    Interactive::of(scripts.of(OwnerRow::of_row(id))).is_some(),
+                    Interactive::of(&content, scripts.of(OwnerRow::of_row(id))).is_some(),
                     &mut check,
                 );
             }
@@ -753,7 +753,7 @@ fn start_scripts(world: &mut World, entity: Entity, def: NpcId) {
         .of(OwnerRow::of_row(def))
         .to_vec();
     let owner = Owner::Entity(NPC_RUNNER, entity);
-    let interactive = Interactive::of(&procedures);
+    let interactive = Interactive::of(world.resource::<Content>(), &procedures);
     match interactive {
         Some(interactive) => {
             world.entity_mut(entity).insert(interactive);

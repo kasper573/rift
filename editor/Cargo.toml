@@ -49,7 +49,7 @@ clap.workspace = true
 jiff = "0.2"
 ufbx = "0.11.5"
 zip.workspace = true
-gltf = { version = "1.4", default-features = false, features = ["names", "utils"] }
+gltf = { version = "1.4", default-features = false, features = ["KHR_lights_punctual", "extensions", "extras", "names", "utils"] }
 
 [dev-dependencies]
 testkit = { path = "../testkit" }

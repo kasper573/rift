@@ -11,7 +11,7 @@ pub enum Clipboard {
     Modules(ModuleClip),
 }
 
-/// Nodes copied out of the scene of the area or blueprint `from`, moved so what they cover starts
+/// Nodes copied out of the scene of the area or saved group `from`, moved so what they cover starts
 /// at the map's top-left; `origin` is where it started.
 #[derive(Clone)]
 pub struct SceneClip {

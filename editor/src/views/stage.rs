@@ -18,12 +18,14 @@ use crate::tabs::shown_path;
 
 use std::collections::BTreeMap;
 
+use engine::systems::actor::appearance;
 use engine::systems::actor::model::{ActorModel, ModelId};
 use engine::systems::actor::render;
 use engine::systems::actor::skeleton::{Cue, Hand};
 use engine::systems::actor::stance::{HandIndex, StanceId};
 use engine::systems::actor::{Action, Motion, Pose};
 use engine::systems::item::{Grip, ItemId, Wear};
+use engine::systems::player;
 
 use ui::egui::{Response, Sense, Vec2};
 
@@ -86,6 +88,8 @@ pub struct StageToggles {
     pub grips: bool,
     /// Whether a rig's joints and the lines between them are drawn over its body.
     pub skeleton: bool,
+    /// Whether the game's player stands beside a prop, for its size.
+    pub person: bool,
 }
 
 impl Default for StageToggles {
@@ -95,6 +99,7 @@ impl Default for StageToggles {
             hitbox: true,
             grips: true,
             skeleton: true,
+            person: true,
         }
     }
 }
@@ -113,6 +118,7 @@ pub enum StageToggle {
     Hitbox,
     Grips,
     Skeleton,
+    Person,
 }
 
 /// The bar over a stage view: the file's path, cut to the room there is, and at the far end what
@@ -139,6 +145,7 @@ pub fn bar<T>(
                         StageToggle::Turning => toggle(ui, "turning", &mut toggles.turning),
                         StageToggle::Hitbox => toggle(ui, "hitbox", &mut toggles.hitbox),
                         StageToggle::Grips => toggle(ui, "grips", &mut toggles.grips),
+                        StageToggle::Person => toggle(ui, "person", &mut toggles.person),
                         StageToggle::Skeleton => toggle(ui, "skeleton", &mut toggles.skeleton),
                     }
                 }
@@ -315,6 +322,20 @@ pub fn standing(
         crossed,
         props,
         layers: None,
+    }
+}
+
+/// The game's player idling `aside` metres east of the middle of the stage, for the size of what
+/// stands there to be told by.
+pub fn person(content: &Content, aside: Meters) -> StandingActor {
+    let class = player::def(content).first_class().get(content);
+    let look = class.look.resolve(content);
+    let model = ActorModel::get(content, look.model);
+    let body = model.dressed(content, &appearance::look(content, look, &BTreeMap::new()));
+    let idle = Some(model_idle_clip(model));
+    StandingActor {
+        place: WorldPlace::at(center() + Offset::new(aside.0, 0.0), Meters(0.0)),
+        ..standing(body, idle, None, Vec::new(), Vec::new())
     }
 }
 

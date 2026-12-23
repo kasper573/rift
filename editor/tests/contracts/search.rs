@@ -51,8 +51,8 @@ fn village() -> Game {
         .edit("npc", "baker", |npc| {
             npc["name"] = json!("Old Tom");
         })
-        .edit_scene("area", support::AREA, |scene| {
-            let oven = json!({ "type": "prop", "prop": path("prop", "oven") });
+        .edit_scene(support::AREA, |scene| {
+            let oven = json!({ "type": "thing", "prop": path("prop", "oven") });
             let at = |x: f64| {
                 let mut oven = oven.clone();
                 oven["at"] = json!({ "x": x, "y": 2.0 });
@@ -60,7 +60,7 @@ fn village() -> Game {
             };
             scene.as_array_mut().expect("a scene").extend([at(2.0), at(5.0)]);
         })
-        .prop("oven", json!({ "type": "none" }))
+        .prop("oven", json!([]))
         .edit_messages(|messages| {
             messages["interface"] = json!({ "cancel": "Nevermind" });
         })
@@ -259,12 +259,12 @@ fn every_use_of_a_named_value_is_listed_in_words_and_opens_where_it_is() {
     );
     assert_eq!(editor.selection.parts, ["node:burn"]);
 
-    let stands = of_sort(&mut editor, AnswerSort::Rows, "oven prop");
+    let stands = of_sort(&mut editor, AnswerSort::Rows, "oven thing");
     let scene = scene_file(&support::area());
     let [stands] = &stands[..] else {
         panic!("{:?}", names(&stands));
     };
-    assert_eq!(stands.said.as_deref(), Some("Prop: Oven × 2"));
+    assert_eq!(stands.said.as_deref(), Some("Thing: Oven × 2"));
     assert_eq!(place(stands).file, scene);
     search::follow(&mut editor, stands.clone(), false);
     assert_eq!(

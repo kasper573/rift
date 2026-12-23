@@ -411,7 +411,7 @@ pub fn panel(editor: &mut Editor, ui: &mut Ui) {
     }
     match picked {
         Some(SourcePick::Node(node)) => {
-            if let Some(EditorPage::Area { key } | EditorPage::Blueprint { key }) =
+            if let Some(EditorPage::Area { key } | EditorPage::Group { key }) =
                 crate::tabs::page_in_front(editor)
             {
                 let table = engine::core::content::table_of(&key)

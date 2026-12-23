@@ -642,15 +642,13 @@ pub struct DressedProp {
 /// colour wheel.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct ColorVariety {
     /// How far one copy may be lighter or darker than another, from 0 to 1.
-    #[serde(default)]
-    #[schemars(transform = SchemaMark::Blank.with("not at all"))]
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub brightness: f32,
     /// How far one copy's hue may turn from another's.
-    #[serde(default)]
-    #[schemars(transform = SchemaMark::Blank.with("not at all"))]
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub hue: Degrees,
 }
 

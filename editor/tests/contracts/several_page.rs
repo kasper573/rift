@@ -120,11 +120,11 @@ fn an_edit_of_several_reaches_every_one_as_one_step_and_a_change_of_a_number_wor
 #[test]
 fn the_page_of_several_says_only_what_their_kind_has_and_leaves_a_choice_held_apart_alone() {
     let scratch = tempfile::tempdir().expect("scratch");
-    let round = json!({ "type": "circle", "radius": 0.5 });
+    let round = testkit::round_footprint(0.5);
     let game = support::game()
         .sfx("bell")
         .sfx("horn")
-        .prop("lamp", json!({ "type": "none" }))
+        .prop("lamp", json!([]))
         .prop("post", round);
     let mut editor = support::open(game, &scratch);
     let sounds = paths("sound", &["bell", "horn"]);
@@ -193,12 +193,12 @@ fn a_list_they_hold_apart_is_only_replaced_whole_and_a_row_added_to_one_they_sha
 
 #[test]
 fn what_only_some_have_is_added_to_all_as_the_first_has_it_and_its_cross_takes_it_from_all() {
-    let light = json!({ "color": [255, 0, 0], "radius": 3.0, "intensity": 1.0 });
+    let light = json!({ "color": [255, 0, 0], "radius": 3.0, "brightness": 1.0, "height": 0.5 });
     let plate = json!([{ "type": "nameplate", "shown": "always" }]);
     let game = || {
         support::game()
-            .prop("lamp", json!({ "type": "none" }))
-            .prop("post", json!({ "type": "none" }))
+            .prop("lamp", json!([]))
+            .prop("post", json!([]))
             .edit("prop", "lamp", |lamp| lamp["light"] = light.clone())
             .npc("crier", 10.0, plate.clone())
             .npc("mute", 10.0, json!([]))

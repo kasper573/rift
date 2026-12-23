@@ -1,7 +1,7 @@
 //! What the view draws over the viewport's picture: the area's edge, its modules as outlines on
 //! the ground, where bodies walk, the height contours and every prop's footprint, each bent over the
 //! terrain the way the picture shows it: the modules shaped as rectangles as lines the viewport
-//! draws in its picture, the rest over it. Scatters and blueprint placements, which can tile a
+//! draws in its picture, the rest over it. Scatters and copies of saved groups, which can tile a
 //! whole area, are outlined only when selected or hovered, and a module is named only when
 //! hovered, on the map or in the scene tree.
 
@@ -21,13 +21,13 @@ use engine::core::content::{Content, FolderReader};
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{MeterPos, MeterSize, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::prop::{Footprint, PropDef, PropId};
-use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement};
+use engine::systems::area::group::GroupDef;
+use engine::systems::area::prop::{PropDef, PropId};
+use engine::systems::area::{Area, AreaModule, AreaModuleKind, Pictured, PropPlacement, Thing};
 use ui::egui::{Color32, Pos2, Rect as ERect, Stroke as EStroke, Vec2};
 
 use super::camera::AreaCanvas;
-use super::{AreaFrame, AreaSnapshot, selected_parts, shapes};
+use super::{AreaFrame, AreaSnapshot, draw, selected_parts, shapes};
 use crate::app::Editor;
 use crate::doc::{DocModule, NodeId};
 use crate::forms;
@@ -41,12 +41,12 @@ const LABEL_TEXT: f32 = 11.5;
 /// The room the shortest label takes on the screen.
 const LABEL_SPOT: Vec2 = Vec2::new(48.0, 20.0);
 
-/// The edge of the area's ground, or a blueprint's canvas with its size.
+/// The edge of the area's ground, or a saved group's canvas with its size.
 pub(super) fn overlay_bounds(painter: &egui::Painter, frame: &AreaFrame) {
     let canvas = &frame.canvas;
     let area = frame.area();
     let bounds = area.size.bounds();
-    if matches!(frame.pictured, Pictured::Blueprint(_)) {
+    if matches!(frame.pictured, Pictured::Group(_)) {
         ui::paint::dashed_line(
             painter,
             &canvas.outline(bounds),
@@ -281,7 +281,7 @@ fn draw_contour(
 /// the view comes close enough to tell them apart, as its footprint and the outline walkers
 /// keep clear of.
 pub(super) fn overlay_footprints(painter: &egui::Painter, frame: &AreaFrame) {
-    let color = ink::wash(module_color(AreaModuleKind::Prop), 0.6);
+    let color = ink::wash(module_color(AreaModuleKind::Thing), 0.6);
     let mut dots = shapes::Dots::default();
     let area = frame.area();
     let size = area.ground_size();
@@ -331,19 +331,15 @@ pub(crate) fn color_of(module: &AreaModule) -> Color32 {
 
 pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
     match kind {
-        AreaModuleKind::Object => Color32::from_rgb(255, 200, 80),
-        AreaModuleKind::Prop => Color32::from_rgb(140, 220, 140),
-        AreaModuleKind::Light => Color32::from_rgb(255, 240, 160),
-        AreaModuleKind::Blueprint => Color32::from_rgb(90, 220, 220),
+        AreaModuleKind::Thing => Color32::from_rgb(140, 220, 140),
+        AreaModuleKind::Group => Color32::from_rgb(90, 220, 220),
         AreaModuleKind::Life => Color32::from_rgb(255, 120, 120),
         AreaModuleKind::Script => Color32::from_gray(200),
         AreaModuleKind::Place => Color32::from_rgb(0, 220, 240),
         AreaModuleKind::Building => Color32::from_rgb(220, 170, 120),
         AreaModuleKind::Floor => Color32::from_rgb(190, 190, 170),
-        AreaModuleKind::Roof => Color32::from_rgb(200, 110, 90),
         AreaModuleKind::Wall => Color32::from_rgb(170, 150, 140),
         AreaModuleKind::Way => Color32::from_rgb(210, 190, 140),
-        AreaModuleKind::Climb => Color32::from_rgb(200, 170, 130),
     }
 }
 
@@ -365,14 +361,10 @@ impl Footing {
         bounds: Rect<Meters>,
     ) -> Footing {
         let glanced = match module {
-            AreaModule::Prop(prop) => reader
-                .path_of(prop.prop)
-                .and_then(|path| content.by_path::<PropDef>(path))
-                .and_then(|id| {
-                    id.get(content)
-                        .footprint
-                        .bounds(prop.at, prop.yaw, prop.scale)
-                })
+            AreaModule::Thing(thing) => thing
+                .prop
+                .and_then(|prop| draw::loaded(content, reader, prop))
+                .and_then(|def| def.footprint.bounds(thing.at, thing.turn, thing.scale))
                 .unwrap_or(bounds),
             _ => bounds,
         };
@@ -660,7 +652,7 @@ pub(super) fn overlay_modules(
             outlined.into_iter(),
             &|pointer| Some(held_still(pointer)),
             &wash,
-            module_color(AreaModuleKind::Prop),
+            module_color(AreaModuleKind::Thing),
         )
     });
     view.outlines.hovered.lay(&work, hovered_key, || {
@@ -678,7 +670,7 @@ pub(super) fn overlay_modules(
         )
     });
     let mut dots = shapes::Dots::default();
-    let mut footprints: HashMap<PropId, Option<&Footprint>> = HashMap::new();
+    let mut kinds: HashMap<PropId, Option<&PropDef>> = HashMap::new();
     let asked = hovered_modules(frame, pointed.as_deref(), row.as_deref(), &seen)
         .into_iter()
         .chain(
@@ -695,7 +687,7 @@ pub(super) fn overlay_modules(
         let Some(footing) = frame.footing(node).filter(|_| frame.shown(node)) else {
             continue;
         };
-        let module = node.module();
+        let module = node.module;
         let held = held(node.pointer);
         let on_ground = outlined_on_ground(frame, module);
         if on_ground && !held.hovered && !held.part {
@@ -733,14 +725,12 @@ pub(super) fn overlay_modules(
         }
         if !on_ground {
             if shapes::shows_shape(across) {
-                let footprint = match module {
-                    AreaModule::Prop(prop) => *footprints.entry(prop.prop).or_insert_with(|| {
-                        frame
-                            .reader
-                            .path_of(prop.prop)
-                            .and_then(|path| frame.content.by_path::<PropDef>(path))
-                            .map(|id| &id.get(&frame.content).footprint)
-                    }),
+                let kind = match module {
+                    AreaModule::Thing(Thing {
+                        prop: Some(prop), ..
+                    }) => *kinds
+                        .entry(*prop)
+                        .or_insert_with(|| draw::loaded(&frame.content, &frame.reader, *prop)),
                     _ => None,
                 };
                 draw_shape(
@@ -748,7 +738,7 @@ pub(super) fn overlay_modules(
                     canvas,
                     module,
                     bounds,
-                    footprint,
+                    kind,
                     EStroke::new(width, color),
                 );
             } else {
@@ -794,38 +784,34 @@ pub(super) fn drawn_unasked(snapshot: &AreaSnapshot, module: &AreaModule) -> boo
 }
 
 /// Whether a module shows on the map when nothing asks for it: a place with a scatter or a
-/// blueprint placement, which can tile a whole area, only when selected or hovered.
+/// copy of a saved group, which can tile a whole area, only when selected or hovered.
 fn shown_unasked(module: &AreaModule) -> bool {
-    !scatters(module) && !matches!(module, AreaModule::Blueprint(_))
+    !scatters(module) && !matches!(module, AreaModule::Group(_))
 }
 
 /// Whether a module is outlined on the ground by the rectangle it takes, as a line the viewport
 /// draws: every module shaped as its rectangle, rather than as a point, a circle or a footprint.
 fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
     match module {
-        AreaModule::Object(_) => !shapes::is_point(module),
-        AreaModule::Blueprint(_) => loads(snapshot, module),
+        AreaModule::Group(_) => loads(snapshot, module),
         AreaModule::Life(life) => !life.outline.is_empty(),
         AreaModule::Place(place) => place.scatter.is_some() || place.fog.is_some(),
-        AreaModule::Prop(_)
-        | AreaModule::Light(_)
+        AreaModule::Thing(_)
         | AreaModule::Script(_)
         | AreaModule::Building(_)
         | AreaModule::Floor(_)
-        | AreaModule::Roof(_)
         | AreaModule::Wall(_)
-        | AreaModule::Way(_)
-        | AreaModule::Climb(_) => false,
+        | AreaModule::Way(_) => false,
     }
 }
 
-/// Whether a module loads: a blueprint placement whose blueprint does; every other module.
+/// Whether a module loads: a copy of a saved group whose group does; every other module.
 fn loads(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
     match module {
-        AreaModule::Blueprint(placement) => snapshot
+        AreaModule::Group(placement) => snapshot
             .reader
-            .path_of(placement.blueprint)
-            .and_then(|path| snapshot.content.by_path::<BlueprintDef>(path))
+            .path_of(placement.based_on)
+            .and_then(|path| snapshot.content.by_path::<GroupDef>(path))
             .is_some(),
         _ => true,
     }
@@ -874,7 +860,7 @@ fn pick_outlines<'a>(
             if !frame.shown(node) {
                 return None;
             }
-            let module = node.module();
+            let module = node.module;
             let held = held(node.pointer)?;
             if held.asked() && stands_props(module) {
                 standing.insert(node.pointer.to_owned());
@@ -899,10 +885,10 @@ fn pick_outlines<'a>(
     }
 }
 
-/// Whether a module stands props the picture shows: a prop, a place with a scatter, or a blueprint
-/// placement.
+/// Whether a module stands props the picture shows: a thing, a place with a scatter, or a copy of a
+/// saved group.
 fn stands_props(module: &AreaModule) -> bool {
-    scatters(module) || matches!(module, AreaModule::Prop(_) | AreaModule::Blueprint(_))
+    scatters(module) || matches!(module, AreaModule::Thing(_) | AreaModule::Group(_))
 }
 
 fn scatters(module: &AreaModule) -> bool {
@@ -915,37 +901,45 @@ fn draw_shape(
     canvas: &AreaCanvas,
     module: &AreaModule,
     bounds: Rect<Meters>,
-    footprint: Option<&Footprint>,
+    kind: Option<&PropDef>,
     stroke: EStroke,
 ) {
     match module {
-        AreaModule::Prop(prop) => match footprint {
-            Some(footprint) => shapes::draw_footprint(
-                painter, canvas, footprint, prop.at, prop.yaw, prop.scale, stroke,
+        AreaModule::Thing(thing) => match kind {
+            Some(def) if def.model.is_some() => shapes::draw_footprint(
+                painter,
+                canvas,
+                &def.footprint,
+                thing.at,
+                thing.turn,
+                thing.scale,
+                stroke,
             ),
-            None => {
+            Some(PropDef {
+                light: Some(light), ..
+            }) => {
+                let foot = canvas.to_screen(thing.at);
+                let bulb = canvas.lifted(thing.at, light.height);
+                painter.line_segment(
+                    [foot, bulb],
+                    EStroke::new(stroke.width, ink::wash(stroke.color, 0.6)),
+                );
+                painter.circle_stroke(bulb, 5.0, stroke);
+                ui::paint::dashed_line(
+                    painter,
+                    &canvas.circle(thing.at, light.radius.0),
+                    EStroke::new(1.0, ink::wash(stroke.color, 0.5)),
+                    6.0,
+                    6.0,
+                );
+            }
+            _ => {
                 painter.add(egui::Shape::closed_line(
-                    canvas.circle(prop.at, 0.25),
+                    canvas.circle(thing.at, 0.25),
                     stroke,
                 ));
             }
         },
-        AreaModule::Light(light) => {
-            let foot = canvas.to_screen(light.at);
-            let bulb = canvas.lifted(light.at, light.height);
-            painter.line_segment(
-                [foot, bulb],
-                EStroke::new(stroke.width, ink::wash(stroke.color, 0.6)),
-            );
-            painter.circle_stroke(bulb, 5.0, stroke);
-            ui::paint::dashed_line(
-                painter,
-                &canvas.circle(light.at, light.radius.0),
-                EStroke::new(1.0, ink::wash(stroke.color, 0.5)),
-                6.0,
-                6.0,
-            );
-        }
         AreaModule::Place(place) => {
             for outline in &place.outlines {
                 painter.add(egui::Shape::closed_line(canvas.polyline(outline), stroke));

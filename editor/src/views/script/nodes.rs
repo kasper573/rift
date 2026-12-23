@@ -633,8 +633,8 @@ pub(crate) fn fresh_event(
     let template = schema::variant_template(node_root(), &variant, nearby);
     let mut event = reader.from_json::<ScriptEvent>(&template).ok()?;
     if let Some(interacted) = event.downcast_mut::<Interacted>() {
-        interacted.verb = Verb::Talk;
-        interacted.reach = Meters(1.5);
+        interacted.verb = Some(Verb::Talk);
+        interacted.reach = Some(Meters(1.5));
     }
     if let Some(came) = event.downcast_mut::<CameNear>() {
         came.within = Meters(4.0);
@@ -1172,6 +1172,9 @@ fn event_pieces(text: &NodeText, event: &ScriptEvent) -> Vec<SummaryPiece> {
         Who::Anyone => "anyone",
     };
     if let Some(Interacted { verb, reach, .. }) = event.downcast_ref() {
+        let (Some(verb), Some(reach)) = (verb, reach) else {
+            return vec![muted("as it is used")];
+        };
         return vec![
             muted("verb "),
             strong(verb.label().to_lowercase()),

@@ -192,7 +192,7 @@ fn boosts_told(
 
 fn sourced(content: &Content, messages: &Messages, held: &HeldTrait, said: String) -> LineText {
     let (source, _) = held.source.named(content);
-    LineText::plain(messages.combat.sourced(said, source))
+    LineText::plain(messages.combat.sourced(said, &*source))
 }
 
 /// What the player's character holds against one damage type, or against all of them.
@@ -358,7 +358,7 @@ fn wards(ui: &mut Ui, world: &World, content: &Content, messages: &Messages, hel
                 ui.spacing_mut().item_spacing.x = 5.0;
                 ui.label(face::body(said));
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(TextRole::Small.rich(source).color(ink::INK3));
+                    ui.label(TextRole::Small.rich(&*source).color(ink::INK3));
                     if let Some(icon) = &icon {
                         ui.add(icon.widget(Vec2::splat(ICON)));
                     }

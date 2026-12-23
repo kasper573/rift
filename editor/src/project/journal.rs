@@ -13,7 +13,6 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use engine::core::content::{FolderReader, SETTINGS_FILE, table_of};
 use engine::core::time::UnixMillis;
-use engine::systems::area::scene::SCENE_FILE;
 use serde::{Deserialize, Serialize};
 
 use super::files::{FileBytes, FileChange, LaterHash, ProjectFiles, content_of};
@@ -21,7 +20,7 @@ use super::history::{
     EditStep, FileAfter, HeldAfter, MAX_BYTES, MAX_STEPS, RowSelection, StepVersion,
 };
 use super::save::{WriteRefusal, leads_outside, write_whole};
-use super::scene_files::{self, scene_file};
+use super::scene_files::{self, scene_file, scene_kept_in};
 use crate::doc::history::{SceneOps, SceneStep};
 use crate::doc::ops::NodePath;
 use crate::moves::PathMove;
@@ -90,11 +89,9 @@ pub enum JournalOp {
         at: NodePath,
         node: serde_json::Value,
     },
-    SetHead {
+    Rename {
         at: NodePath,
-        label: Option<String>,
-        hidden: bool,
-        locked: bool,
+        name: Option<String>,
     },
 }
 
@@ -202,7 +199,7 @@ fn lines_of(text: &[u8], root: &Path) -> Option<Vec<LineRead>> {
         if line
             .scene
             .iter()
-            .any(|scene| bundle_of(&scene.path).is_none())
+            .any(|scene| scene_kept_in(&scene.path).is_none())
         {
             return None;
         }
@@ -223,11 +220,6 @@ fn lines_of(text: &[u8], root: &Path) -> Option<Vec<LineRead>> {
     Some(lines)
 }
 
-/// The bundle whose scene file is at `path`.
-fn bundle_of(path: &str) -> Option<&str> {
-    path.strip_suffix(SCENE_FILE)?.strip_suffix('/')
-}
-
 impl LineRead {
     fn step(self) -> EditStep {
         let LineRead { line, before, .. } = self;
@@ -235,7 +227,11 @@ impl LineRead {
             .files
             .iter()
             .map(|file| file.path.as_str())
-            .chain(line.scene.iter().filter_map(|scene| bundle_of(&scene.path)))
+            .chain(
+                line.scene
+                    .iter()
+                    .filter_map(|scene| scene_kept_in(&scene.path)),
+            )
             .find_map(selecting)
             .unwrap_or_default();
         let (before, after) = line
@@ -259,7 +255,7 @@ impl LineRead {
             .into_iter()
             .filter_map(|scene| {
                 Some(SceneStep {
-                    bundle: bundle_of(&scene.path)?.to_owned(),
+                    bundle: scene_kept_in(&scene.path)?.to_owned(),
                     ops: SceneOps::Kept(scene.ops),
                     before: None,
                     after: None,

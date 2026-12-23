@@ -26,7 +26,6 @@ use crate::core::audio::soundscape::{
 };
 use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
-use crate::core::content::media::GltfInfos;
 use crate::core::jobs::Handoff;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
 use crate::core::render::WorldPlace;
@@ -581,7 +580,6 @@ const SHELTER_CHUNKS: usize = 1024;
 
 impl Shelters {
     fn of(content: &Content, area: &Arc<Area>) -> Shelters {
-        let models = content.built::<GltfInfos>();
         let kinds: HashMap<PropId, ShelterModel> = area
             .prop_kinds
             .iter()
@@ -590,7 +588,7 @@ impl Shelters {
                 if !def.shelter {
                     return None;
                 }
-                let model = models.0.get(&def.model.path())?;
+                let model = def.info(content)?;
                 Some((
                     prop,
                     ShelterModel {

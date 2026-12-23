@@ -9,7 +9,7 @@ use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
 use engine::core::ground::Hollow;
 use engine::core::math::{Pos, Rect};
 use engine::core::units::{Degrees, Meters, Storey};
-use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{Area, AreaModule, AreaPlace, WeatherId};
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
@@ -19,7 +19,7 @@ use super::brush::HeldStroke;
 use super::kinds::{Armed, Click, Drag, Kind};
 use super::nodes::{self, SceneModule};
 use super::pour::Pour;
-use super::{AreaFrame, AreaSnapshot, overlays, shapes};
+use super::{AreaFrame, AreaSnapshot, enclose, overlays, shapes};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 use crate::tabs::file_title;
@@ -155,7 +155,7 @@ impl<'a> DrawCx<'a> {
     pub fn modules(&self) -> impl Iterator<Item = (&str, &AreaModule)> {
         self.scene
             .iter()
-            .map(|module| (module.pointer.as_str(), module.module()))
+            .map(|module| (module.pointer.as_str(), &module.module))
     }
 }
 
@@ -481,16 +481,16 @@ pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label
             for change in scene_changes {
                 match change {
                     DrawnChange::Add(module) => {
-                        new.push(SceneNode::module(ModuleNode::new(module)));
+                        new.push(SceneNode::module(module));
                     }
                     DrawnChange::Set(pointer, module) => {
-                        scene.module_mut(&pointer)?.module = module;
+                        *scene.module_mut(&pointer)? = module;
                     }
                     DrawnChange::Remove(pointer) => removed.push(pointer),
                     DrawnChange::Weather(_) | DrawnChange::LeaveOut(_) | DrawnChange::Pour(..) => {}
                 }
             }
-            nodes::label_placements(scene.nodes(), &folder, &mut new, &reader);
+            nodes::name_copies(scene.nodes(), &folder, &mut new, &reader);
             let mut tree = nodes::SceneTree::new(scene);
             if !new.is_empty() {
                 added = tree.append(&folder, new);
@@ -512,7 +512,7 @@ pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label
                 _ => {}
             }
         }
-        applied &= editor.write_fields(label, bundle, nodes::SceneBundle::Area(Arc::new(area)));
+        applied &= editor.write_area_fields(label, bundle, Arc::new(area));
     }
     if applied && !added.is_empty() {
         nodes::select(editor, bundle, added);
@@ -748,7 +748,6 @@ fn ghost_of(painter: &egui::Painter, frame: &AreaFrame, module: &AreaModule, ink
     let stroke = EStroke::new(1.5, ink);
     let outline = match module {
         AreaModule::Floor(floor) => Some((canvas.closed(&floor.outline), true)),
-        AreaModule::Roof(roof) => Some((canvas.closed(&roof.corners()), true)),
         AreaModule::Place(AreaPlace { outlines, .. }) if outlines.len() == 1 => {
             Some((canvas.closed(&outlines[0]), true))
         }
@@ -757,33 +756,14 @@ fn ghost_of(painter: &egui::Painter, frame: &AreaFrame, module: &AreaModule, ink
         }
         AreaModule::Wall(run) => Some((canvas.polyline(&run.points), false)),
         AreaModule::Way(way) => Some((canvas.polyline(&way.points), false)),
-        AreaModule::Climb(climb) => Some((canvas.polyline(&[climb.foot, climb.top]), false)),
         AreaModule::Building(building) => {
-            let corners: Vec<Pos<Meters>> = building
-                .storeys
-                .first()
-                .into_iter()
-                .flat_map(|storey| &storey.rooms)
-                .flat_map(|room| &room.outline)
-                .map(|corner| building.place(corner.meters()))
-                .collect();
-            for room in building
-                .storeys
-                .first()
-                .into_iter()
-                .flat_map(|storey| &storey.rooms)
-            {
-                let mut outline: Vec<egui::Pos2> = room
-                    .outline
-                    .iter()
-                    .map(|corner| canvas.to_screen(building.place(corner.meters())))
-                    .collect();
-                if let Some(first) = outline.first().copied() {
-                    outline.push(first);
-                }
+            let rooms = enclose::outlines(building, Storey::GROUND);
+            for room in &rooms {
+                let mut outline = canvas.closed(room);
+                outline.extend(outline.first().copied());
                 ui::paint::dashed_line(painter, &outline, stroke, 6.0, 4.0);
             }
-            (!corners.is_empty()).then(|| (Vec::new(), false))
+            (!rooms.is_empty()).then(|| (Vec::new(), false))
         }
         _ => None,
     };
@@ -802,16 +782,16 @@ fn ghost_of(painter: &egui::Painter, frame: &AreaFrame, module: &AreaModule, ink
             }
         }
     }
-    if let AreaModule::Prop(placed) = module
-        && let Some(def) = loaded(&frame.content, &frame.reader, placed.prop)
+    if let AreaModule::Thing(thing) = module
+        && let Some(def) = (thing.prop).and_then(|prop| loaded(&frame.content, &frame.reader, prop))
     {
         shapes::draw_footprint(
             painter,
             canvas,
             &def.footprint,
-            placed.at,
-            placed.yaw,
-            placed.scale,
+            thing.at,
+            thing.turn,
+            thing.scale,
             EStroke::new(1.5, overlays::module_color(module.kind())),
         );
     }

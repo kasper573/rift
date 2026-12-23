@@ -29,7 +29,7 @@ use engine::core::vfx::render::VfxMaterialsPlugin;
 use engine::systems::area::scenery::{Eyes, Restood, Sight};
 use engine::systems::area::{self, Area, AreaDef, PropDef, scenery};
 use serde_json::json;
-use testkit::{Game, Map, box_glb, path, plain_png};
+use testkit::{Game, Map, box_footprint, box_glb, path, plain_png};
 
 /// How many pebbles and blades a square metre of the field's turf holds.
 const SOWN: [f32; 2] = [7.0, 0.64];
@@ -39,8 +39,8 @@ const SOWN: [f32; 2] = [7.0, 0.64];
 fn strewn_field([pebbles, blades]: [f32; 2], map: &Map, scene: serde_json::Value) -> Game {
     Game::new()
         .shader_on("meadow", COVER)
-        .prop("pebble", json!({ "type": "none" }))
-        .prop("tuft", json!({ "type": "none" }))
+        .prop("pebble", json!([]))
+        .prop("tuft", json!([]))
         .area("field", map, scene)
         .hero("field", 1.0, 1.0)
         .edit("terrain", testkit::TURF, |row| {
@@ -62,57 +62,38 @@ fn strewn_field([pebbles, blades]: [f32; 2], map: &Map, scene: serde_json::Value
         })
 }
 
-/// A field holding `scene`, with a style of houses of stone to lay, their doors boxes.
+/// A field holding `scene`, with a kind of house of stone to lay, their doors boxes.
 fn housed(scene: serde_json::Value) -> Game {
-    let stone = path("prop_material", "stone");
+    let stone = path("material", "stone");
     strewn_field(SOWN, &Map::open(128, 16), scene)
         .shader_on("stone", PROP)
         .row(
-            "prop_material",
+            "material",
             "stone",
-            json!({ "shader": path("shader", "stone") }),
+            json!({ "drawn_by": { "shader": path("shader", "stone") }, "footstep": path("sound", testkit::STEP) }),
         )
         .row(
             "wall",
             "plain",
             json!({
-                "name": "Plain wall",
-                "height": 3.0,
-                "thick": 0.2,
-                "look": { "type": "faced", "material": stone, "tile": 2.0 },
+                "made_of": stone, "thick": 0.2,
             }),
         )
         .row(
             "floor",
             "slab",
             json!({
-                "name": "Slab",
-                "look": {
-                    "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "footstep": path("sound", testkit::STEP),
-                },
-            }),
+                "made_of": stone,
+}),
         )
         .row(
-            "roof",
-            "flat",
-            json!({
-                "name": "Flat",
-                "shape": { "type": "flat" },
-                "eaves": 0.2,
-                "verge": 0.2,
-                "cover": { "type": "sheet", "material": stone, "tile": 2.0, "thick": 0.1 },
-            }),
-        )
-        .row(
-            "building_style",
+            "building",
             "house",
             json!({
-                "name": "House",
                 "walls": [path("wall", "plain")],
                 "inner": path("wall", "plain"),
                 "floor": path("floor", "slab"),
-                "roof": path("roof", "flat"),
+                "roof": { "shape": "flat", "eaves": 0.2, "verge": 0.2, "material": stone, "thick": 0.1 },
                 "door": path("prop", "door"),
             }),
         )
@@ -120,8 +101,8 @@ fn housed(scene: serde_json::Value) -> Game {
             "door",
             box_glb(Vec3::new(2.0, 2.2, 0.1), "paint", [1.0, 0.0, 0.0, 1.0]),
             json!({
-                "footprint": { "type": "none" },
-                "opening": { "through": "z", "passes": "open" },
+                "footprint": [],
+                "opening": {},
             }),
         )
 }
@@ -249,7 +230,7 @@ fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves(
     let game = strewn_field(
         SOWN,
         &Map::open(512, 16),
-        json!((0..8).map(|index| json!({ "type": "prop", "prop": path("prop", "tuft"), "at": { "x": 488.0 + index as f32, "y": 8.0 } })).collect::<Vec<_>>()),
+        json!((0..8).map(|index| json!({ "type": "thing", "prop": path("prop", "tuft"), "at": { "x": 488.0 + index as f32, "y": 8.0 } })).collect::<Vec<_>>()),
     );
     let (mut app, area) = client(game, folder.path());
     let content = app.world().resource::<Content>().clone();
@@ -367,12 +348,10 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     let tufts = |at: &[f32]| {
         json!(at
             .iter()
-            .map(|x| json!({ "type": "prop", "prop": path("prop", "tuft"), "at": { "x": x, "y": 8.0 } }))
+            .map(|x| json!({ "type": "thing", "prop": path("prop", "tuft"), "at": { "x": x, "y": 8.0 } }))
             .collect::<Vec<_>>())
     };
-    let field = |scene| {
-        strewn_field(SOWN, &Map::open(128, 16), scene).prop("stone", json!({ "type": "none" }))
-    };
+    let field = |scene| strewn_field(SOWN, &Map::open(128, 16), scene).prop("stone", json!([]));
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, area) = client(field(tufts(&[41.0, 8.0, 9.0, 40.0])), folder.path());
     let stood = stand(&mut app, &area);
@@ -387,7 +366,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
     let mut edited_scene = tufts(&[100.0, 8.0, 9.0]);
     if let serde_json::Value::Array(nodes) = &mut edited_scene {
         nodes.push(
-            json!({ "type": "prop", "prop": path("prop", "stone"), "at": { "x": 60.0, "y": 8.0 } }),
+            json!({ "type": "thing", "prop": path("prop", "stone"), "at": { "x": 60.0, "y": 8.0 } }),
         );
     }
     let (content, edited) = picture(field(edited_scene), edited_folder.path());
@@ -448,12 +427,12 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
         })];
         if shed {
             scene.push(json!({
-                "type": "object",
-                "shape": { "type": "point", "x": 64.0, "y": 8.0 },
-                "look": path("prop", "shed"),
+                "type": "thing",
+                "at": { "x": 64.0, "y": 8.0 },
+                "prop": path("prop", "shed"),
             }));
         }
-        field(json!(scene)).prop("shed", json!({ "type": "box", "width": 8.0, "depth": 8.0 }))
+        field(json!(scene)).prop("shed", box_footprint(8.0, 8.0))
     };
     let open_folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, open) = client(strewn(false), open_folder.path());
@@ -491,11 +470,11 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
 
     let house = json!([{
         "type": "building",
-        "style": path("building_style", "house"),
+        "building": path("building", "house"),
         "at": { "x": 24.0, "y": 4.0 },
         "storeys": [{
-            "rooms": [{ "outline": [[0, 0], [32, 0], [32, 12], [0, 12]] }],
-            "openings": [{ "prop": path("prop", "door"), "side": 0, "along": 28 }],
+            "rooms": [[[0, 0], [32, 0], [32, 12], [0, 12]]],
+            "openings": [{ "at": [28, 0] }],
         }],
     }]);
     let unbuilt_folder = tempfile::tempdir().expect("a scratch folder");
@@ -527,7 +506,7 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
     let folder = tempfile::tempdir().expect("a scratch folder");
     let leaf = [0.2, 0.6, 0.2, 1.0];
     let mut scene: Vec<serde_json::Value> = vec![json!({
-        "type": "prop", "prop": path("prop", "landmark"), "at": { "x": 4.0, "y": 4.0 },
+        "type": "thing", "prop": path("prop", "landmark"), "at": { "x": 4.0, "y": 4.0 },
     })];
     for &off in BANDS.iter().chain([&TOO_FAR]) {
         scene.push(json!({
@@ -540,12 +519,12 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
         .prop_of(
             "shrub",
             testkit::box_glb(bevy::math::Vec3::splat(SHRUB as f32), "leaf", leaf),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .prop_of(
             "landmark",
             testkit::box_glb(bevy::math::Vec3::new(4.0, LANDMARK, 4.0), "leaf", leaf),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .area(
             "field",
@@ -609,7 +588,7 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
         .prop_of(
             "pine",
             testkit::box_glb(bevy::math::Vec3::new(2.0, 10.0, 2.0), "leaf", leaf),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .area(
             "field",
@@ -695,7 +674,7 @@ fn the_far_field_out_of_a_view_stands_ahead_of_it() {
                 "leaf",
                 [0.2, 0.6, 0.2, 1.0],
             ),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .area(
             "field",
@@ -972,16 +951,16 @@ fn a_props_materials_are_drawn_in_pictures_as_sharp_as_the_prop_detail_picked() 
         plain_png(1024, 1024, [90, 60, 30, 255]),
     )
     .row(
-        "prop_material",
+        "material",
         "bark",
-        json!({ "color": "pictures/bark.png" }),
+        json!({ "picture": "pictures/bark.png" }),
     )
     .prop_of(
         "trunk",
         box_glb(Vec3::ONE, "bark", [1.0; 4]),
         json!({
-            "footprint": { "type": "none" },
-            "materials": { "bark": path("prop_material", "bark") },
+            "footprint": [],
+            "materials": { "bark": path("material", "bark") },
         }),
     );
     let (mut app, _) = client(game, folder.path());

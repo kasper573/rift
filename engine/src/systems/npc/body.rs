@@ -20,6 +20,7 @@ use crate::core::units::{MeterPos, Meters, Storey};
 use crate::systems::actor::{self, Actor};
 use crate::systems::aim;
 use crate::systems::area::Place;
+use crate::systems::area::meant::SaysThing;
 use crate::systems::area::{self, AreaTag, WalkReach, object};
 use crate::systems::combat::{self, Attackers};
 use crate::systems::dialogue::ConversationSession;
@@ -732,10 +733,11 @@ impl EffectDef for WalkTo {
                 Box::new(move |_, _| Some(Destination::Place(at)))
             }
             WalkTarget::Object(name) => {
+                cx.reaching(Reach::new(SaysThing(name.clone())));
                 let name = name.clone();
                 Box::new(move |world, cx| {
                     let area = cx.owner.and_then(|npc| world.get::<AreaTag>(npc))?.area;
-                    object::named(world, area, &name).map(Destination::Object)
+                    object::named(world, area, &name, cx.owner).map(Destination::Object)
                 })
             }
             WalkTarget::Actor(actor) => {

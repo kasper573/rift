@@ -4,7 +4,7 @@ use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::{self, AreaDef, PropPlacement};
 use serde_json::json;
-use testkit::{Game, Map, box_glb, path};
+use testkit::{Game, Map, box_glb, path, round_footprint};
 
 /// The ground the wood grows on: two tiles side by side, the western turf and the eastern wood.
 const WIDE: u32 = 512;
@@ -317,7 +317,7 @@ fn copse() -> Game {
                 "leaves",
                 green,
             ),
-            json!({ "footprint": { "type": "circle", "radius": OAK_TRUNK } }),
+            json!({ "footprint": round_footprint(OAK_TRUNK) }),
         )
         .prop_of(
             "pine",
@@ -326,7 +326,7 @@ fn copse() -> Game {
                 "leaves",
                 green,
             ),
-            json!({ "footprint": { "type": "circle", "radius": PINE_TRUNK } }),
+            json!({ "footprint": round_footprint(PINE_TRUNK) }),
         )
         .prop_of(
             "birch",
@@ -335,7 +335,7 @@ fn copse() -> Game {
                 "leaves",
                 green,
             ),
-            json!({ "footprint": { "type": "circle", "radius": BIRCH_TRUNK } }),
+            json!({ "footprint": round_footprint(BIRCH_TRUNK) }),
         )
         .prop_of(
             "bush",
@@ -344,17 +344,17 @@ fn copse() -> Game {
                 "leaves",
                 green,
             ),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .prop_of(
             "crag",
             box_glb(Vec3::new(3.0, 3.0, 3.0), "stone", [0.5, 0.5, 0.5, 1.0]),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .prop_of(
             "stone",
             box_glb(Vec3::new(0.8, 0.5, 0.8), "stone", [0.5, 0.5, 0.5, 1.0]),
-            json!({ "footprint": { "type": "none" } }),
+            json!({ "footprint": [] }),
         )
         .area(
             "copse",
@@ -437,8 +437,8 @@ fn woodland() -> Game {
     });
     Game::new()
         .terrains()
-        .prop("tree", json!({ "type": "circle", "radius": 0.5 }))
-        .prop("rock", json!({ "type": "circle", "radius": ROCK_RADIUS }))
+        .prop("tree", round_footprint(0.5))
+        .prop("rock", round_footprint(ROCK_RADIUS))
         .row(
             "terrain",
             "woodland",
@@ -456,7 +456,6 @@ fn woodland() -> Game {
             "way",
             "track",
             json!({
-                "name": "Track",
                 "width": TRACK_WIDTH,
                 "terrain": path("terrain", "woodland"),
                 "steepest": 8.0,
@@ -468,7 +467,7 @@ fn woodland() -> Game {
             &Map::open(WIDE as usize, DEEP as usize),
             json!([
                 {
-                    "type": "prop",
+                    "type": "thing",
                     "prop": path("prop", "rock"),
                     "at": { "x": ROCK.x, "y": ROCK.y },
                 },

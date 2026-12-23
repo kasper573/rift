@@ -18,7 +18,7 @@ use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::build::laid::LaidLine;
 use crate::systems::build::{
-    Building, BuildingStyleId, ClimbId, LaidClimb, LaidOn, StoreySight, TimedDoor, WallCrest,
+    BuildingId, Climbed, LaidBuilding, LaidClimb, LaidOn, StoreySight, TimedDoor, WallCrest,
     WallGap, WallRun, WallStops,
 };
 
@@ -30,16 +30,13 @@ pub struct ReachEnd {
     pub over: Meters,
 }
 
-/// A climb of an area: the line a body goes up it by, and what its kind makes of going up it.
+/// A climb of an area: the line a body goes up it by, and how it goes up it.
 /// The way through a door that stands open only under a condition of the sky is one too, which
 /// lies level through the wall the door is set in.
 #[derive(Clone, Debug, PartialEq)]
 pub struct AreaClimb {
     pub line: ClimbLine,
     pub kind: AreaClimbKind,
-    /// The share of its pace a body keeps on its rise where it is climbed, none where it is
-    /// walked as a floor is.
-    pub climbed: Option<f32>,
     /// The ground its line lies over.
     pub bounds: Rect<Meters>,
 }
@@ -47,19 +44,17 @@ pub struct AreaClimb {
 /// What a climb of an area is.
 #[derive(Clone, Debug, PartialEq)]
 pub enum AreaClimbKind {
-    /// A climb of a kind the game makes: steps, a ladder, a vine.
-    Made(ClimbId),
+    /// Steps, a ladder, a vine: climbed as it says, or without that walked as a floor is.
+    Made(Option<Climbed>),
     /// The way through a door, taken only while the sky holds its condition.
     Door(SkyCondition),
 }
 
 impl AreaClimb {
-    fn of(content: &Content, laid: &LaidClimb) -> AreaClimb {
-        let def = laid.climb.get(content);
+    fn of(laid: &LaidClimb) -> AreaClimb {
         AreaClimb {
             line: laid.line,
-            kind: AreaClimbKind::Made(laid.climb),
-            climbed: def.climbed_pace(),
+            kind: AreaClimbKind::Made(laid.climbed.clone()),
             bounds: bounds_of(&laid.line),
         }
     }
@@ -69,14 +64,13 @@ impl AreaClimb {
             bounds: bounds_of(&door.line),
             line: door.line,
             kind: AreaClimbKind::Door(door.when),
-            climbed: None,
         }
     }
 
-    /// The kind of climb it is made as: none for the way through a door.
-    pub fn made(&self) -> Option<ClimbId> {
+    /// How it is climbed: none where it is walked as a floor is.
+    pub fn climbed(&self) -> Option<&Climbed> {
         match &self.kind {
-            AreaClimbKind::Made(climb) => Some(*climb),
+            AreaClimbKind::Made(climbed) => climbed.as_ref(),
             AreaClimbKind::Door(_) => None,
         }
     }
@@ -91,15 +85,17 @@ impl AreaClimb {
 
     /// Whether it is walked as a floor is, rather than climbed.
     pub fn walked(&self) -> bool {
-        self.climbed.is_none()
+        self.climbed().is_none()
     }
 
     /// The share of its pace over the ground a body going along the climb makes at `at`: all
     /// of it where it is walked and on the level ends, and on the rise of one climbed what the
     /// climb keeps of it, less the steeper it rises.
     pub fn pace_at(&self, at: Pos<Meters>) -> f64 {
-        match self.climbed {
-            Some(pace) if self.line.rising_at(at) => f64::from(pace) * self.line.ground_share(at),
+        match self.climbed() {
+            Some(climbed) if self.line.rising_at(at) => {
+                f64::from(climbed.pace) * self.line.ground_share(at)
+            }
             _ => 1.0,
         }
     }
@@ -129,12 +125,12 @@ impl AreaClimb {
         let line = &self.line;
         let (from, to) = (line.along(from), line.along(to));
         let (low, high) = (from.min(to), from.max(to));
-        let Some(pace) = self.climbed else {
+        let Some(climbed) = self.climbed() else {
             return high - low;
         };
         let risen = (high.min(line.run().0 - line.lead.0) - low.max(line.lead.0)).max(0.0);
         let steepness = line.climbed().0 / line.rising().max(f64::EPSILON);
-        (high - low - risen) + risen * steepness / f64::from(pace).max(f64::EPSILON)
+        (high - low - risen) + risen * steepness / f64::from(climbed.pace).max(f64::EPSILON)
     }
 }
 
@@ -151,7 +147,7 @@ const SHORTEST_STRETCH: f64 = 1e-4;
 pub struct AreaBuilding {
     /// Its place among the area's placed modules.
     pub module: u32,
-    pub style: BuildingStyleId,
+    pub building: BuildingId,
     pub at: Pos<Meters>,
     pub yaw: Degrees,
     /// The box round its rooms, in its own metres east and south of where it stands.
@@ -167,7 +163,7 @@ impl AreaBuilding {
     /// `foot` high.
     pub(super) fn of(
         content: &Content,
-        (module, building): (u32, &Building),
+        (module, building): (u32, &LaidBuilding),
         foot: Meters,
     ) -> AreaBuilding {
         let storeys = building.sight(content, foot);
@@ -182,7 +178,7 @@ impl AreaBuilding {
         );
         AreaBuilding {
             module,
-            style: building.style,
+            building: building.building,
             at: building.at,
             yaw: building.yaw,
             low,
@@ -265,8 +261,6 @@ pub struct Storeys {
     block_index: Option<SpatialIndex>,
     walls: Vec<SightWall>,
     wall_index: Option<SpatialIndex>,
-    /// The ground roofs laid by themselves cover, each outline with how high its roof rests.
-    covers: Vec<(Vec<Pos<Meters>>, Meters)>,
 }
 
 /// What an area's scene lays over its ground, gathered as the area is built.
@@ -277,18 +271,12 @@ pub(super) struct StoreysLaid {
     pub footsteps: Vec<Option<SfxId>>,
     pub blocks: Vec<(Storey, Vec<Pos<Meters>>)>,
     pub walls: Vec<SightWall>,
-    pub covers: Vec<(Vec<Pos<Meters>>, Meters)>,
 }
 
 impl Storeys {
     /// The storeys `laid` makes over what `stood` tells is stood on, whose climbs are `climbs`
     /// in the order of its lines.
-    pub(super) fn of(
-        content: &Content,
-        stood: &StoodOn,
-        climbs: &[LaidClimb],
-        laid: StoreysLaid,
-    ) -> Storeys {
+    pub(super) fn of(stood: &StoodOn, climbs: &[LaidClimb], laid: StoreysLaid) -> Storeys {
         let index = |rects: Vec<Rect<Meters>>| {
             (!rects.is_empty()).then(|| {
                 let mut index = SpatialIndex::new(INDEX_CELL);
@@ -302,7 +290,7 @@ impl Storeys {
             buildings: laid.buildings,
             climbs: climbs
                 .iter()
-                .map(|climb| AreaClimb::of(content, climb))
+                .map(AreaClimb::of)
                 .chain(laid.doors.into_iter().map(AreaClimb::through))
                 .collect(),
             footsteps: laid.footsteps,
@@ -323,7 +311,6 @@ impl Storeys {
                     .collect(),
             ),
             walls: laid.walls,
-            covers: laid.covers,
         }
     }
 
@@ -471,13 +458,13 @@ impl Area {
     }
 
     /// What a listener `inside` a building of the area hears hushed: what sounds from outside
-    /// its rooms, as far as its style says. Nothing under the open sky.
+    /// its rooms, as far as its kind says. Nothing under the open sky.
     pub fn hush(&self, content: &Content, inside: Option<SeenInside>) -> Hush {
         Hush(inside.and_then(|inside| {
-            let style = self.building(inside.building)?.style;
+            let building = self.building(inside.building)?.building;
             Some(HushedRooms {
                 rooms: inside.rooms,
-                heard: style.get(content).indoors.heard,
+                heard: (building.get(content).indoors).map_or(1.0, |indoors| indoors.heard),
             })
         }))
     }
@@ -497,11 +484,8 @@ impl Area {
     /// building whose rooms lie there, or the highest floor laid over the ground. None under
     /// the open sky.
     pub fn built_over(&self, at: Pos<Meters>) -> Option<Meters> {
-        let covered = (self.storeys.covers.iter())
-            .filter(|(outline, _)| inside_outline(outline, at))
-            .map(|(_, rests)| *rests);
         if self.storeys.is_empty() {
-            return covered.max_by(|a, b| a.0.total_cmp(&b.0));
+            return None;
         }
         let roofed = self
             .building_at(at, Storey::GROUND)
@@ -514,7 +498,6 @@ impl Area {
         roofed
             .into_iter()
             .chain(floored)
-            .chain(covered)
             .max_by(|a, b| a.0.total_cmp(&b.0))
     }
 

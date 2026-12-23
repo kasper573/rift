@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use super::blueprint::Flattened;
+use super::group::Flattened;
 use super::object::ObjectDef;
 use super::prop::PropPlacement;
 use super::scene::scene_file;
@@ -249,7 +249,7 @@ fn written(content: &Content, objects: Vec<(u32, &ObjectDef)>) -> Vec<String> {
 }
 
 /// The ground the rules of an area read `module` on: none for a module they read on no ground.
-fn covered(content: &Content, module: &LaidModule) -> Option<Rect<Meters>> {
+pub(super) fn covered(content: &Content, module: &LaidModule) -> Option<Rect<Meters>> {
     let stood = |placed: &PropPlacement| {
         placed
             .prop

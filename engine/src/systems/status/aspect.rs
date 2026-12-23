@@ -5,6 +5,7 @@ use crate::systems::item::ITEM_RUNNER;
 use crate::systems::mount::MOUNT_RUNNER;
 use crate::systems::skill::SKILL_RUNNER;
 use crate::systems::status::STATUS_EFFECT_RUNNER;
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use bevy_ecs::prelude::*;
@@ -25,7 +26,6 @@ use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::Seconds;
 use crate::systems::actor::Actor;
 use crate::systems::area::vfx;
-use crate::systems::build::ClimbId;
 use crate::systems::combat::damage_type::DamageTypeId;
 use crate::systems::equipment::Equipment;
 use crate::systems::item::{Inventory, ItemId, ItemKind};
@@ -46,7 +46,7 @@ pub enum AspectSource {
     Item(ItemId),
     Skill(SkillId),
     Mount(MountId),
-    Climb(ClimbId),
+    Climb,
     /// What an npc holds of its own, from its first tick until it falls.
     Npc(NpcId),
 }
@@ -62,23 +62,29 @@ impl AspectSource {
     }
 
     /// What the aspect is called, and the picture it is known by where it has one.
-    pub fn named(self, content: &Content) -> (&str, Option<&ImageRef>) {
+    pub fn named(self, content: &Content) -> (Cow<'_, str>, Option<&ImageRef>) {
         match self {
             AspectSource::Status(id) => {
                 let def = id.get(content);
-                (&def.name, Some(&def.icon))
+                ((&def.name).into(), Some(&def.icon))
             }
             AspectSource::Item(id) => {
                 let def = id.get(content);
-                (&def.name, Some(&def.icon))
+                ((&def.name).into(), Some(&def.icon))
             }
             AspectSource::Skill(id) => {
                 let def = id.get(content);
-                (&def.name, Some(&def.icon))
+                ((&def.name).into(), Some(&def.icon))
             }
-            AspectSource::Mount(id) => (&id.get(content).name, None),
-            AspectSource::Climb(id) => (&id.get(content).name, None),
-            AspectSource::Npc(id) => (&id.get(content).name, None),
+            AspectSource::Mount(id) => ((&id.get(content).name).into(), None),
+            AspectSource::Climb => (
+                crate::systems::messages::of(content)
+                    .movement
+                    .climb()
+                    .into(),
+                None,
+            ),
+            AspectSource::Npc(id) => ((&id.get(content).name).into(), None),
         }
     }
 
@@ -89,7 +95,7 @@ impl AspectSource {
             AspectSource::Skill(id) => Some(OwnerRow::of_row(id)),
             AspectSource::Mount(id) => Some(OwnerRow::of_row(id)),
             AspectSource::Npc(id) => Some(OwnerRow::of_row(id)),
-            AspectSource::Climb(_) => None,
+            AspectSource::Climb => None,
         }
     }
 
@@ -374,25 +380,24 @@ fn desired(world: &World, actor: Entity) -> Vec<Wanted> {
     if let Some(riding) = world.get::<Riding>(actor) {
         wanted.push(held(AspectSource::Mount(riding.mount)));
     }
-    if let Some(climb) = movement::climbed_by(world, actor) {
-        wanted.push(held(AspectSource::Climb(climb)));
+    if movement::climbing(world, actor) {
+        wanted.push(held(AspectSource::Climb));
     }
     wanted.retain(|aspect| {
         matches!(
             aspect.source,
-            AspectSource::Status(_) | AspectSource::Mount(_) | AspectSource::Climb(_)
+            AspectSource::Status(_) | AspectSource::Mount(_) | AspectSource::Climb
         ) || !aspect.source.scripts(scripts).is_empty()
     });
     wanted
 }
 
-/// The climb that is climbed whose aspect is active on `actor`.
-pub fn climbing(world: &World, actor: Entity) -> Option<ClimbId> {
-    let aspects = world.get::<ActiveAspects>(actor)?;
-    aspects.0.iter().find_map(|aspect| match aspect.source {
-        AspectSource::Climb(climb) => Some(climb),
-        _ => None,
-    })
+/// Whether `actor` is held to the climb that is climbed it is on.
+pub fn climbing(world: &World, actor: Entity) -> bool {
+    let climb = |aspects: &ActiveAspects| {
+        (aspects.0.iter()).any(|aspect| matches!(aspect.source, AspectSource::Climb))
+    };
+    world.get::<ActiveAspects>(actor).is_some_and(climb)
 }
 
 /// What whoever is on a climb that is climbed does nothing of until they step off it: all
@@ -423,7 +428,7 @@ fn activate(world: &mut World, actor: Entity, Wanted { source, since }: Wanted) 
             }
         }
     }
-    if let AspectSource::Climb(_) = source {
+    if let AspectSource::Climb = source {
         for ban in kept_from_on_a_climb() {
             traits::hold(world, actor, source, Trait::Ban(ban));
         }

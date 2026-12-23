@@ -394,9 +394,9 @@ fn game() -> Content {
         { "type": "script", "script": "island_intro.script.json" },
         { "type": "life", "who": [{ "what": "talker.npc.json" }], "at": { "x": 2.0, "y": 2.0 } },
         {
-            "type": "object",
+            "type": "place",
             "name": "pier",
-            "shape": { "type": "rect", "x": 9.5, "y": 5.5, "w": 2.0, "h": 2.0 },
+            "outlines": [testkit::box_border([9.5, 5.5, 2.0, 2.0])],
             "scripts": [{ "script": "pier_gulls.script.json" }],
         },
     ]);

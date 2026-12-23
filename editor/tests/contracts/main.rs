@@ -1,5 +1,6 @@
 mod acts;
 mod area_actions;
+mod built_kinds;
 mod busy;
 mod content_integrity;
 mod day;
@@ -17,6 +18,7 @@ mod lists;
 mod look_views;
 mod messages;
 mod model_view;
+mod models;
 mod new_game;
 mod opening;
 mod page;

@@ -1,4 +1,4 @@
-//! How areas, their objects and their placed blueprints own scripts, and what scripts may do with
+//! How areas and their objects own scripts, and what scripts may do with
 //! places.
 
 use std::collections::HashSet;
@@ -7,11 +7,13 @@ use bevy_ecs::prelude::*;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::group::SceneOf;
+use super::prop::{self, PropDef};
 use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
 use super::{AreaDef, AreaId, AreaObject, LaidModule};
-use crate::core::content::{Content, ContentProblem, Loading, SchemaMark};
+use crate::core::content::{Content, ContentProblem, Loading, SchemaMark, fields_file};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::script::{
     Bind, EventDef, EventKind, Instances, Owner, OwnerRow, PlaceDef, ReachDef, RunnerKind,
@@ -24,17 +26,12 @@ use crate::systems::area_instance::EntersInstance;
 use crate::systems::npc::{NPC_RUNNER, Npc};
 
 pub const AREA_RUNNER: RunnerKind = RunnerKind::new("area");
+/// Runs the scripts of a thing: one an area places, or a prop a script stood in the world, whose
+/// row is then the prop itself.
 pub const OBJECT_RUNNER: RunnerKind = RunnerKind::new("object");
-pub const BLUEPRINT_RUNNER: RunnerKind = RunnerKind::new("blueprint");
 
 /// The owners something is placed as: they start as the ground they stand on is reached.
-pub const PLACED_RUNNERS: &[RunnerKind] = &[
-    OBJECT_RUNNER,
-    super::spawnable::SPAWNABLE_RUNNER,
-    NPC_RUNNER,
-    AREA_RUNNER,
-    BLUEPRINT_RUNNER,
-];
+pub const PLACED_RUNNERS: &[RunnerKind] = &[OBJECT_RUNNER, NPC_RUNNER, AREA_RUNNER];
 
 /// The start of a world, or of what is placed in it: raised once, as the owner begins.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
@@ -175,14 +172,6 @@ impl OwnerRow {
             object: Some(index),
         }
     }
-
-    pub fn of_placement(area: AreaId, ordinal: u32) -> OwnerRow {
-        OwnerRow {
-            kind: BLUEPRINT_RUNNER,
-            row: area.raw(),
-            object: Some(ordinal),
-        }
-    }
 }
 
 /// Registers the owners of the area's scripts, and what scripts say of places.
@@ -190,15 +179,15 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
     query::scripting(vocabulary);
     vocabulary
         .runner(AREA_RUNNER, RunnerSpec::at(area_site, area_name))
-        .runner(OBJECT_RUNNER, RunnerSpec::at(area_site, area_name))
-        .runner(BLUEPRINT_RUNNER, RunnerSpec::at(blueprint_site, area_name))
+        .runner(OBJECT_RUNNER, RunnerSpec::at(object_site, object_name))
         .event::<Started>("started")
         .place::<Place>()
         .binder(bind);
     super::object::scripting(vocabulary);
     super::warp::scripting(vocabulary);
     super::transition::scripting(vocabulary);
-    super::spawnable::scripting(vocabulary);
+    super::prop::scripting(vocabulary);
+    super::spawned::scripting(vocabulary);
     super::sky::script(vocabulary);
     super::vfx::scripting(vocabulary);
 }
@@ -232,31 +221,6 @@ pub fn spawn_area(world: &mut World) {
     instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
         true
     });
-}
-
-/// Starts the scripts of the blueprint placed at `placement` among the area's: each placement
-/// owns its scripts, and they start as the ground it stands on comes to be held.
-pub fn spawn_placed(world: &mut World, placement: u32) {
-    let scripts = world.resource::<Scripts>().clone();
-    let area = world.resource::<WorldArea>().0;
-    let procedures = scripts.of(OwnerRow::of_placement(area, placement));
-    if procedures.is_empty() {
-        return;
-    }
-    let owner = Owner::Row(BLUEPRINT_RUNNER, placement);
-    let mut instances = world.resource_mut::<Instances>();
-    instances.spawn_owner(owner, procedures.to_vec());
-    instances.raise(owner, EventKind::of::<Started>(), None, Vec::new(), |_| {
-        true
-    });
-}
-
-/// Ends the scripts of the blueprint placed at `placement` among the area's, as the ground it
-/// stands on is let go.
-pub fn remove_placed(world: &mut World, placement: u32) {
-    world
-        .resource_mut::<Instances>()
-        .remove_owner(Owner::Row(BLUEPRINT_RUNNER, placement));
 }
 
 /// Checks that every place a script may send someone to is somewhere they can stand: each place
@@ -370,7 +334,8 @@ fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {
     let area: AreaId = row.id();
     match row.object {
         Some(index) => {
-            let (file, pointer) = super::placed(content, area)[index as usize].site(content, area);
+            let (file, pointer) =
+                super::placed(content, area)[index as usize].site(content, SceneOf::Area(area));
             ScriptSite { file, pointer }
         }
         None => ScriptSite {
@@ -380,22 +345,23 @@ fn area_site(content: &Content, row: OwnerRow) -> ScriptSite {
     }
 }
 
+fn object_site(content: &Content, row: OwnerRow) -> ScriptSite {
+    match row.object {
+        Some(_) => area_site(content, row),
+        None => prop::scripts_site(content, row),
+    }
+}
+
+fn object_name(content: &Content, row: OwnerRow) -> Option<String> {
+    match row.object {
+        Some(_) => area_name(content, row),
+        None => row.id::<PropDef>().get(content).title().map(str::to_owned),
+    }
+}
+
 fn area_name(content: &Content, row: OwnerRow) -> Option<String> {
     let area: AreaId = row.id();
     Some(area.get(content).name.clone())
-}
-
-fn blueprint_site(content: &Content, row: OwnerRow) -> ScriptSite {
-    let area: AreaId = row.id();
-    let placement = row
-        .object
-        .and_then(|ordinal| super::placements(content, area).get(ordinal as usize));
-    ScriptSite {
-        file: placement.map_or_else(String::new, |placement| {
-            scene_file(placement.blueprint.path(content))
-        }),
-        pointer: String::new(),
-    }
 }
 
 fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
@@ -421,9 +387,12 @@ fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
             let name = object
                 .name
                 .as_deref()
-                .or(object.title.as_deref())
+                .or(object.title())
                 .unwrap_or("object");
-            let (file, pointer) = placed[index as usize].site(content, id);
+            let (file, pointer) = match object.look.filter(|_| !object.runs_its_own) {
+                Some(prop) => (fields_file(prop.path(content)), String::new()),
+                None => placed[index as usize].site(content, SceneOf::Area(id)),
+            };
             let modules = object
                 .scripts
                 .iter()
@@ -442,28 +411,6 @@ fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
                 content,
                 OwnerRow::of_object(id, index),
                 owner_label(key, Some(name)),
-                modules,
-            );
-        }
-        for (ordinal, placement) in super::placements(content, id).iter().enumerate() {
-            let blueprint = placement.blueprint.path(content);
-            let modules = placement
-                .scripts
-                .iter()
-                .map(|(pointer, module)| {
-                    (
-                        ScriptSite {
-                            file: scene_file(blueprint),
-                            pointer: pointer.clone(),
-                        },
-                        module,
-                    )
-                })
-                .collect();
-            bind.bind(
-                content,
-                OwnerRow::of_placement(id, ordinal as u32),
-                owner_label(blueprint, Some(&format!("{key} {ordinal}"))),
                 modules,
             );
         }

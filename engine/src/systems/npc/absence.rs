@@ -181,9 +181,16 @@ pub fn leave_sign(world: &mut World, resident: &Resident, span: AbsenceSpanAt) -
         shape: ObjectShape::Point(resident.at),
         look: Some(sign.path(&content).to_owned()),
         yaw: sign_yaw(resident.facing),
+        scale: 1.0,
+        rise: Meters(0.0),
         warp: None,
     };
-    let stood = object::stand(world, standing, OwnerRow::of_notice(resident.npc, span));
+    let stood = object::stand(
+        world,
+        standing,
+        OwnerRow::of_notice(resident.npc, span),
+        None,
+    );
     if let Some(shown) = &resident.shown {
         world
             .entity_mut(stood)
@@ -219,6 +226,7 @@ pub fn notice_pointer(def: &NpcDef, span: AbsenceSpanAt) -> String {
 /// The script each notice of `npc` is read through, as the nodes of a script file would say it:
 /// read from `reach` away, its sign says the notice as the npc.
 pub fn notice_scripts(
+    content: &Content,
     npc: NpcId,
     def: &NpcDef,
     own: &[Arc<Procedure>],
@@ -227,7 +235,7 @@ pub fn notice_scripts(
     let reach = settings
         .and_then(|settings| settings.absence_sign)
         .map(|sign| sign.reach)
-        .or_else(|| Interactive::of(own).map(|interactive| interactive.reach));
+        .or_else(|| Interactive::of(content, own).map(|interactive| interactive.reach));
     let (Some(absence), Some(reach)) = (def.absence(), reach) else {
         return Vec::new();
     };
@@ -244,8 +252,8 @@ pub fn notice_scripts(
                     READ.to_owned(),
                     Node::On {
                         event: ScriptEvent::new(Interacted {
-                            verb: Verb::Read,
-                            reach,
+                            verb: Some(Verb::Read),
+                            reach: Some(reach),
                             marks: Vec::new(),
                             news: false,
                         }),
@@ -303,7 +311,7 @@ pub fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
     let settings = content.try_built::<GameSettings>();
     for (id, def) in loading.rows::<NpcDef>(content) {
         let key = id.path(content);
-        let notices = notice_scripts(id, def, bind.of(OwnerRow::of_row(id)), settings);
+        let notices = notice_scripts(content, id, def, bind.of(OwnerRow::of_row(id)), settings);
         for (span, nodes) in &notices {
             bind.bind_nodes(
                 content,

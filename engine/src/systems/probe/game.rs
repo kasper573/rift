@@ -9,7 +9,6 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::core::content::ContentId;
-use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::geometry::Shape;
 use crate::core::math::{Pos, PosSchema, Rect, RectSchema, Size, SizeSchema};
@@ -693,15 +692,11 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
             })
         })
         .collect();
-    let models = content.built::<GltfInfos>();
     let props = area
         .placed_props()
         .map(|placement| {
             let prop = placement.prop.get(content);
-            let top = models
-                .0
-                .get(&prop.model.path())
-                .map_or(0.0, |model| model.bounds.max.y);
+            let top = prop.info(content).map_or(0.0, |model| model.bounds.max.y);
             ProbeProp {
                 prop: placement.prop,
                 at: placement.at,
@@ -798,7 +793,6 @@ fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<P
         return None;
     }
     let area = area::load(content, id);
-    let models = content.built::<GltfInfos>();
     let grown = area.stands.props_within(
         area.laid(),
         &area.strew_clearing,
@@ -811,11 +805,15 @@ fn standing(content: &Content, id: AreaId, within: Rect<Meters>) -> Option<Vec<P
         .chain(grown)
         .filter(|placed| within.contains(placed.at))
         .map(|placed| {
-            let model = placed.prop.get(content).model.path();
-            let (across, top) = models.0.get(&model).map_or((0.0, 0.0), |model| {
-                let spread = model.bounds.max - model.bounds.min;
-                (spread.x.max(spread.z), model.bounds.max.y)
-            });
+            let (across, top) =
+                placed
+                    .prop
+                    .get(content)
+                    .info(content)
+                    .map_or((0.0, 0.0), |model| {
+                        let spread = model.bounds.max - model.bounds.min;
+                        (spread.x.max(spread.z), model.bounds.max.y)
+                    });
             let scale = f64::from(placed.scale);
             ProbeStanding {
                 prop: placed.prop,

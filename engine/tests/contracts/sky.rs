@@ -326,14 +326,14 @@ fn hills(times: Value) -> Sim {
                 "still": { "type": "stop", "priority": 1, "next": "rest" },
             }),
         )
-        .prop("signboard", json!({ "type": "none" }))
+        .prop("signboard", json!([]))
         .vfx("flames")
         .vfx("butterflies")
         .prop_of(
             "campfire",
             testkit::glb(&[]),
             json!({
-                "footprint": { "type": "none" },
+                "footprint": [],
                 "effects": if night {
                     json!([
                         { "play": { "effect": path("effect", "flames") }, "when": { "type": "time_share", "time": "Night" } },

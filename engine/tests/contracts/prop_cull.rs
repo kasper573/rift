@@ -163,7 +163,7 @@ fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props
     const MOST: u32 = 8;
     const PINE: f32 = 4.0;
     let content = Game::new()
-        .prop("pine", json!({ "type": "none" }))
+        .prop("pine", json!([]))
         .area(
             "forest",
             &Map::open(GROUND.width as usize, GROUND.height as usize),

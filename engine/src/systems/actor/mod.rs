@@ -25,7 +25,7 @@ pub mod stance;
 
 pub use appearance::Appearance;
 pub use held::{HandsAtWork, Held};
-pub use material::{MaterialDef, MaterialId};
+pub use material::{BodyMaterialDef, BodyMaterialId};
 pub use model::{ActorModel, ModelDef, ModelId, Timing};
 pub use part::{ModelPartDef, ModelPartId};
 pub use playing::{Animate, LastAction, Motion, Playing, Wait};
@@ -82,7 +82,7 @@ pub fn content(registry: &mut ContentRegistry) {
         .modules::<SkeletonDef>()
         .file::<StanceDef>()
         .named::<StanceDef>()
-        .file::<MaterialDef>()
+        .file::<BodyMaterialDef>()
         .file::<ModelPartDef>()
         .file::<ModelDef>()
         .modules::<ModelDef>()

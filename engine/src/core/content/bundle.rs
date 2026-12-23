@@ -6,7 +6,7 @@ use schemars::generate::SchemaSettings;
 use serde::de::DeserializeOwned;
 
 use super::check::RowCheck;
-use super::files::{CONFIG_FILE, FileShape, fields_file, part_file, valid_name};
+use super::files::{CONFIG_FILE, DATA_PART, FileShape, fields_file, part_file, valid_name};
 use super::gltf::GltfInfo;
 use super::id::{ContentScope, with_content};
 use super::load::{
@@ -147,6 +147,7 @@ pub struct Parts<'a> {
     folder: &'a Arc<dyn ContentFolder>,
     scope: &'a ContentScope,
     thorough: bool,
+    base: Option<(&'a str, &'a [String])>,
     errors: Vec<LoadError>,
     indexes: Vec<(String, Arc<JsonIndex>)>,
     media: Vec<String>,
@@ -168,12 +169,34 @@ impl<'a> Parts<'a> {
             folder,
             scope,
             thorough,
+            base: None,
             errors: Vec::new(),
             indexes: Vec::new(),
             media: Vec::new(),
             names: Vec::new(),
             whole: true,
         }
+    }
+
+    /// The parts of a thing based on the one at `base`, which keeps the parts `files`.
+    pub fn based_on(self, base: &'a str, files: &'a [String]) -> Parts<'a> {
+        Parts {
+            base: Some((base, files)),
+            ..self
+        }
+    }
+
+    /// The parts of what the thing is based on, where it is based on another: what is wrong with
+    /// them is told at that thing alone.
+    pub fn of_base(&self) -> Option<Parts<'a>> {
+        let (base, files) = self.base?;
+        Some(Parts::new(
+            base,
+            files,
+            self.folder,
+            self.scope,
+            self.thorough,
+        ))
     }
 
     pub fn bundle(&self) -> &str {
@@ -250,8 +273,10 @@ impl<'a> Parts<'a> {
 
     /// The problems `check` found in the bundle's config, each at its place there.
     pub fn config_errors(&mut self, check: RowCheck) {
+        let beside = self.path(DATA_PART) == fields_file(self.bundle);
+        let own = if beside { DATA_PART } else { CONFIG_FILE };
         for error in check.into_errors() {
-            self.json_error(CONFIG_FILE, &error.pointer, error.problem);
+            self.json_error(own, &error.pointer, error.problem);
         }
     }
 

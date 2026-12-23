@@ -9,13 +9,10 @@ use bevy::prelude::*;
 use bevy::tasks::Task;
 use bevy::tasks::futures::check_ready;
 
-use super::scenery::{
-    self, Eyes, IndoorLight, Scenery, SceneryPlugin, ShowsProp, Sight, SkyEffects,
-};
+use super::scenery::{self, Eyes, IndoorLight, Scenery, SceneryPlugin, ShowsProp, Sight};
 use super::shown_weather::ShownWeather;
-use super::{AreaId, AreaObject, AreaTag, PropDef, PropId, character_select};
+use super::{AreaId, AreaObject, AreaTag, PropDef, PropId, PropPlacement, character_select};
 use crate::core::content::Content;
-use crate::core::content::media::GltfInfos;
 use crate::core::geometry::Capsule;
 use crate::core::math::Pos;
 use crate::core::render::transition::WorldPlaceSystems;
@@ -29,7 +26,6 @@ use crate::core::timeline;
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterSize, Meters};
 use crate::core::vfx::render::SiteExtent;
-use crate::core::vfx::standing::StandingVfx;
 use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::actor::plate::{self, PlateLabel};
 use crate::systems::actor::{Actor, Hitbox};
@@ -319,7 +315,7 @@ fn follow_daylight(world: &mut World) {
 }
 
 /// Brings the view a step nearer the light inside the building its viewer stands in, where its
-/// style names one, or back to `area`'s own under the open sky, as fast as the building's top
+/// kind names one, or back to `area`'s own under the open sky, as fast as the building's top
 /// lifts off.
 fn come_indoors(world: &mut World, area: &super::Area) {
     let content = world.resource::<Content>();
@@ -327,7 +323,7 @@ fn come_indoors(world: &mut World, area: &super::Area) {
         .resource::<ShownStoreys>()
         .inside
         .and_then(|inside| area.building(inside.building))
-        .and_then(|building| building.style.get(content).indoors.light);
+        .and_then(|building| building.building.get(content).indoors);
     let fades = world.resource::<Look>().clearing.fades;
     let step = world.resource::<Time>().delta_secs() / fades.0.max(f32::EPSILON);
     let light = world
@@ -466,14 +462,14 @@ fn place_objects(world: &mut World) {
     for (entity, object) in objects {
         let (center, bounds) = (object.shape.center(), object.shape.bounds());
         let ground = ground_height(world, center);
-        let look = object.look.and_then(|look| {
-            let content = world.get_resource::<Content>()?;
-            content.by_path::<PropDef>(&look)
-        });
+        let content = world.resource::<Content>().clone();
+        let look = (object.look.as_deref()).and_then(|look| content.by_path::<PropDef>(look));
+        let own = object.of_its_own(&content, shown);
         let mut placed = world.entity_mut(entity);
         placed.insert((
-            Transform::from_translation(origin.world_point(center, ground))
-                .with_rotation(Quat::from_rotation_y(-object.yaw.radians().0)),
+            Transform::from_translation(origin.world_point(center, ground + object.rise))
+                .with_rotation(Quat::from_rotation_y(-object.yaw.radians().0))
+                .with_scale(Vec3::splat(object.scale)),
             Visibility::default(),
             SiteExtent {
                 footprint: Vec2::new(
@@ -486,8 +482,20 @@ fn place_objects(world: &mut World) {
         if let Some(look) = look {
             placed.insert(ShowsProp(look));
         }
+        if let Some((stands, light)) = own {
+            if stands.prop.get(&content).sound.is_some() {
+                placed.insert(SoundingObject(stands));
+            }
+            if let Some(light) = light {
+                scenery::light_on(world, &light, entity);
+            }
+        }
     }
 }
+
+/// An object that sounds where it stands though its area doesn't know of it.
+#[derive(Component)]
+pub struct SoundingObject(pub PropPlacement);
 
 /// A model whose prop's own vfx have been looked for.
 #[derive(Component)]
@@ -507,7 +515,6 @@ fn play_prop_effects(world: &mut World) {
         let mut shown = world.entity_mut(entity);
         shown.insert(EffectsSought);
         let prop = prop.get(&content);
-        let model = prop.model.as_str();
         if let Some(ripples) = prop.ripples {
             shown.insert(RippleSpot(ripples));
         }
@@ -515,11 +522,11 @@ fn play_prop_effects(world: &mut World) {
             continue;
         }
         if !shown.contains::<SiteExtent>()
-            && let Some(info) = content.built::<GltfInfos>().0.get(model)
+            && let Some(info) = prop.info(&content)
         {
             shown.insert(scenery::extent_of(info, 1.0));
         }
-        shown.insert((StandingVfx::default(), SkyEffects(prop.effects.clone())));
+        scenery::play_effects(world, &prop.effects, entity);
     }
 }
 

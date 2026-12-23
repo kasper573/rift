@@ -20,11 +20,12 @@ use crate::core::geometry::inside_outline;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
 use crate::core::units::{Meters, PerSquareKm, Seconds, Storey};
+use crate::systems::area::PropId;
 use crate::systems::area::sky::{self, SkyCondition};
 use crate::systems::area::{self, Area, AreaId, TerrainId, Wild};
 use crate::systems::liquid::LiquidId;
 use crate::systems::npc::{self, Npc, NpcId, Roams};
-use crate::systems::resource::{self, ResourceAfloat, ResourceId};
+use crate::systems::resource::{self, ResourceAfloat};
 use crate::systems::spawner::{self, Watching};
 use crate::systems::{WorldArea, combat, held_ground, stat};
 
@@ -78,7 +79,7 @@ pub enum Spawns {
     /// A kind of resource.
     Resource {
         /// The resource that lies here.
-        resource: ResourceId,
+        resource: PropId,
     },
 }
 
@@ -109,7 +110,7 @@ impl Population {
         })
     }
 
-    pub fn resources(&self) -> impl Iterator<Item = ResourceId> + '_ {
+    pub fn resources(&self) -> impl Iterator<Item = PropId> + '_ {
         self.spawns.iter().filter_map(|share| match share.what {
             Spawns::Resource { resource } => Some(resource),
             Spawns::Npc { .. } => None,
@@ -843,7 +844,9 @@ fn live(world: &mut World, area: &Area, chunk: Chunk, place: u32, watching: &[Po
             entity
         }
         Spawns::Resource { resource } => {
-            let entity = resource::spawn(world, resource, at, area_id);
+            let Some(entity) = resource::spawn(world, resource, at, area_id) else {
+                return;
+            };
             if population.afloat() {
                 world.entity_mut(entity).insert(ResourceAfloat);
             }

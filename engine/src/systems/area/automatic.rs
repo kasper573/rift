@@ -1,6 +1,5 @@
 //! What a module works out by itself and lays with it (a way's lamp posts, a wall's gates, a
-//! floor's edge wall, a house's dressing, a strew's props), what the ground grows by its
-//! terrains, and the places either is told to leave one out.
+//! floor's edge wall, a house's dressing), and the places it is told to leave one out.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -10,44 +9,61 @@ use crate::core::math::Pos;
 use crate::core::units::Meters;
 use crate::systems::area::prop::PropPlacement;
 
-/// A place a module leaves out a piece it works out: the piece of that sort nearest it.
+/// A piece a module works out that was deleted: the piece of that sort nearest where it stood.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Skip {
-    /// Where the piece that is left out would stand.
-    #[schemars(with = "serial::PosRow")]
-    #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
-    pub at: Pos<Meters>,
+pub struct LeftOut {
+    /// How far east the piece stood.
+    pub x: Meters,
+    /// How far south the piece stood.
+    pub y: Meters,
+    /// Which sort of piece it was.
+    #[schemars(extend("default" = AutomaticPiece::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub piece: AutomaticPiece,
 }
 
+impl LeftOut {
+    pub fn new(at: Pos<Meters>, piece: AutomaticPiece) -> LeftOut {
+        LeftOut {
+            x: Meters(at.x),
+            y: Meters(at.y),
+            piece,
+        }
+    }
+
+    /// Where the piece stood.
+    pub fn at(&self) -> Pos<Meters> {
+        Pos::new(self.x.0, self.y.0)
+    }
+}
+
 /// The sorts of piece a module works out by itself.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutomaticPiece {
     /// A prop: a lamp post along a way, a wall's gate, what stands along a floor's edge, a
-    /// house's dressing, a strew's.
+    /// house's dressing.
+    #[default]
     Prop,
     /// A stretch of the wall a floor builds down its edge.
     Wall,
     /// A flight of steps a way builds where it climbs an edge.
     Steps,
-    /// A prop the ground grows by its terrain: a tree, a bush, a tuft.
-    Stand,
 }
 
-/// The farthest from a skip the piece it leaves out may lie.
+/// The farthest from where a piece stood the piece left out may lie.
 pub const SKIP_REACH: Meters = Meters(2.0);
 
-/// `pieces` but those `skips` leave out, each the piece of the sort `piece` nearest it, within
+/// `pieces` but those `gone` leaves out, each the piece of the sort `piece` nearest it, within
 /// [`SKIP_REACH`], that lies `at` where `at` says.
 pub fn left_out<T>(
-    skips: &[Skip],
+    gone: &[LeftOut],
     piece: AutomaticPiece,
     pieces: Vec<T>,
     at: impl Fn(&T) -> Pos<Meters>,
 ) -> Vec<T> {
-    let hidden = hidden(skips, piece, pieces.iter().map(&at));
+    let hidden = hidden(gone, piece, pieces.iter().map(&at));
     if hidden.is_empty() {
         return pieces;
     }
@@ -59,19 +75,19 @@ pub fn left_out<T>(
         .collect()
 }
 
-/// Which of the pieces lying at `places` `skips` of the sort `piece` leave out, by their place
+/// Which of the pieces lying at `places` `gone` of the sort `piece` leaves out, by their place
 /// among them.
 pub fn hidden(
-    skips: &[Skip],
+    gone: &[LeftOut],
     piece: AutomaticPiece,
     places: impl Iterator<Item = Pos<Meters>>,
 ) -> Vec<usize> {
-    let skips: Vec<Pos<Meters>> = skips
+    let stood: Vec<Pos<Meters>> = gone
         .iter()
-        .filter(|skip| skip.piece == piece)
-        .map(|skip| skip.at)
+        .filter(|gone| gone.piece == piece)
+        .map(LeftOut::at)
         .collect();
-    nearest_pieces(&skips, places)
+    nearest_pieces(&stood, places)
 }
 
 /// Which of the pieces lying at `places` lie nearest each of `left_out`, within [`SKIP_REACH`],
@@ -117,7 +133,7 @@ impl LaidAutomatic {
         }
     }
 
-    /// Where a skip that leaves it out stands: halfway along its line.
+    /// Where what leaves it out says it stood: halfway along its line.
     pub fn middle(&self) -> Pos<Meters> {
         let length: f64 = self
             .line

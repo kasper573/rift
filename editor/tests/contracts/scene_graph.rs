@@ -4,9 +4,9 @@ use std::collections::HashSet;
 use editor::app::Editor;
 use editor::project::RowSelection;
 use editor::tree::{DropAt, RowToggle, TreeDrop, TreeSource};
-use editor::user::TreeView;
+use editor::user::{SceneRows, TreeView};
 use editor::views::area::flags::{SceneFlags, SceneLevel};
-use editor::views::area::nodes::{self, Landing, NodeFlag, SceneTree};
+use editor::views::area::nodes::{self, Landing, SceneTree};
 use editor::views::area::scene_tree::{self, SceneNarrowing, SceneSource};
 use editor::views::area::{AreaSnapshot, drop_gone, placement};
 use engine::core::content::{ContentFile, write};
@@ -14,30 +14,22 @@ use engine::systems::area::AreaDef;
 use engine::systems::area::scene::{self, SceneNode, scene_file};
 use engine::systems::registry;
 use serde_json::{Value, json};
-use testkit::{Game, path};
+use testkit::{Game, box_footprint, path};
 
-use crate::support::{self, area, folder, names, object};
+use crate::support::{self, area, group, names, thing};
 
-fn object_json(name: &str) -> Value {
-    json!({ "type": "object", "name": name, "shape": { "type": "point", "x": 1.5, "y": 1.5 } })
+fn thing_json(name: &str) -> Value {
+    json!({ "type": "thing", "name": name, "at": { "x": 1.5, "y": 1.5 }, "use": {} })
 }
 
-fn folder_json(label: &str, children: Vec<Value>) -> Value {
-    json!({ "type": "folder", "label": label, "children": children })
-}
-
-fn flagged(node: SceneNode, flag: NodeFlag) -> SceneNode {
-    let mut nodes = vec![node];
-    support::restructured(&mut nodes, |tree| {
-        tree.set_flag(&["/0".to_owned()], flag, true);
-    });
-    nodes.remove(0)
+fn group_json(name: &str, children: Vec<Value>) -> Value {
+    json!({ "type": "group", "name": name, "children": children })
 }
 
 #[test]
 fn restructuring_a_scene_lands_each_row_where_asked() {
     {
-        let mut scene = vec![object("a"), object("b"), object("c"), object("d")];
+        let mut scene = vec![thing("a"), thing("b"), thing("c"), thing("d")];
 
         let made = support::restructured(&mut scene, |tree| {
             tree.group(&["/2".to_owned(), "/1".to_owned()], "Storage")
@@ -45,12 +37,12 @@ fn restructuring_a_scene_lands_each_row_where_asked() {
 
         assert_eq!(made.as_deref(), Some("/1"));
         assert_eq!(names(&scene), ["a", "Storage", "b", "c", "d"]);
-        assert_eq!(nodes::children_of(&scene[1]).len(), 2);
+        assert_eq!(scene[1].children().len(), 2);
 
         let mut scene = vec![
-            folder("Hall", vec![object("a"), object("b")]),
-            folder("Altar", vec![object("c")]),
-            object("d"),
+            group("Hall", vec![thing("a"), thing("b")]),
+            group("Altar", vec![thing("c")]),
+            thing("d"),
         ];
         let made = support::restructured(&mut scene, |tree| {
             tree.group(
@@ -63,15 +55,15 @@ fn restructuring_a_scene_lands_each_row_where_asked() {
             Some("/0"),
             "rows of several folders group in the one holding them all"
         );
-        assert_eq!(scene[0].label(), Some("Picked"));
-        assert_eq!(names(nodes::children_of(&scene[0])), ["b", "c"]);
-        assert_eq!(names(nodes::children_of(&scene[1])), ["a"]);
+        assert_eq!(scene[0].name(), Some("Picked"));
+        assert_eq!(names(scene[0].children()), ["b", "c"]);
+        assert_eq!(names(scene[1].children()), ["a"]);
     }
     {
         let mut scene = vec![
-            object("a"),
-            folder("Hall", vec![object("b"), object("c")]),
-            object("d"),
+            thing("a"),
+            group("Hall", vec![thing("b"), thing("c")]),
+            thing("d"),
         ];
 
         support::restructured(&mut scene, |tree| tree.ungroup(&["/1".to_owned()]));
@@ -79,7 +71,7 @@ fn restructuring_a_scene_lands_each_row_where_asked() {
         assert_eq!(names(&scene), ["a", "b", "c", "d"]);
     }
     {
-        let mut scene = vec![object("a"), object("b"), folder("Hall", vec![object("c")])];
+        let mut scene = vec![thing("a"), thing("b"), group("Hall", vec![thing("c")])];
 
         let landed = support::restructured(&mut scene, |tree| {
             tree.move_nodes(&["/0".to_owned()], "/2", &Landing::First)
@@ -93,7 +85,7 @@ fn restructuring_a_scene_lands_each_row_where_asked() {
         assert_eq!(names(&scene), ["Hall", "a", "c", "b"]);
     }
     {
-        let mut scene = vec![folder("Hall", vec![folder("Nave", vec![])])];
+        let mut scene = vec![group("Hall", vec![group("Nave", vec![])])];
         let before = scene::write_nodes(&scene).expect("written");
 
         let moved = support::restructured(&mut scene, |tree| {
@@ -105,9 +97,9 @@ fn restructuring_a_scene_lands_each_row_where_asked() {
     }
     {
         let mut scene = vec![
-            object("a"),
-            folder("Hall", vec![object("b"), object("c")]),
-            object("d"),
+            thing("a"),
+            group("Hall", vec![thing("b"), thing("c")]),
+            thing("d"),
         ];
 
         support::restructured(&mut scene, |tree| {
@@ -118,11 +110,11 @@ fn restructuring_a_scene_lands_each_row_where_asked() {
     }
     {
         let mut scene = vec![
-            folder(
+            group(
                 "Pews",
-                vec![folder("Pew", Vec::new()), folder("Pew (1)", Vec::new())],
+                vec![group("Pew", Vec::new()), group("Pew (1)", Vec::new())],
             ),
-            object("door"),
+            thing("door"),
         ];
 
         let made = support::restructured(&mut scene, |tree| {
@@ -133,49 +125,42 @@ fn restructuring_a_scene_lands_each_row_where_asked() {
         });
 
         assert_eq!(made, ["/0/children/1", "/2"]);
-        assert_eq!(
-            names(nodes::children_of(&scene[0])),
-            ["Pew", "Pew (2)", "Pew (1)"]
-        );
-        assert_eq!(names(&scene[2..]), ["door"]);
+        assert_eq!(names(scene[0].children()), ["Pew", "Pew (2)", "Pew (1)"]);
+        assert_eq!(names(&scene[2..]), ["door (1)"]);
     }
 }
 
 #[test]
-fn a_folders_hide_and_lock_reach_what_it_holds_and_each_row_keeps_its_own() {
+fn a_groups_hide_and_lock_reach_what_it_holds_and_each_row_keeps_its_own() {
+    let rows = |pointers: &[&str]| pointers.iter().map(|&row| row.to_owned()).collect();
     {
-        let mut scene = vec![
-            flagged(
-                folder(
-                    "Pews",
-                    vec![flagged(object("a"), NodeFlag::Hidden), object("b")],
-                ),
-                NodeFlag::Hidden,
-            ),
-            flagged(folder("Guards", vec![object("c")]), NodeFlag::Locked),
-            object("d"),
+        let scene = vec![
+            group("Pews", vec![thing("a"), thing("b")]),
+            group("Guards", vec![thing("c")]),
+            thing("d"),
         ];
-        let flags_of = |scene: &[SceneNode]| {
+        let flags_of = |hidden: &[&str]| {
             SceneFlags::of(
                 &[SceneLevel {
                     under: String::new(),
-                    scene,
+                    scene: &scene,
+                    flagged: SceneRows {
+                        hidden: rows(hidden),
+                        locked: rows(&["/1"]),
+                    },
                 }],
                 None,
             )
         };
 
-        let flags = flags_of(&scene);
+        let flags = flags_of(&["/0", "/0/children/0"]);
         assert!(flags.hidden("/0/children/0") && flags.hidden("/0/children/1"));
         assert!(flags.locked("/1/children/0"));
         assert!(!flags.hidden("/2") && !flags.locked("/2"));
         assert!(!flags.keep(&["/0/children/1"]));
         assert!(flags.keep(&["/2"]));
 
-        support::restructured(&mut scene, |tree| {
-            tree.set_flag(&["/0".to_owned()], NodeFlag::Hidden, false);
-        });
-        let flags = flags_of(&scene);
+        let flags = flags_of(&["/0/children/0"]);
         assert!(
             flags.hidden("/0/children/0"),
             "a row hidden of its own stays hidden"
@@ -183,12 +168,13 @@ fn a_folders_hide_and_lock_reach_what_it_holds_and_each_row_keeps_its_own() {
         assert!(!flags.hidden("/0/children/1"));
     }
     {
-        let scene = vec![folder("Pews", vec![object("a")]), object("b")];
+        let scene = vec![group("Pews", vec![thing("a")]), thing("b")];
 
         let flags = SceneFlags::of(
             &[SceneLevel {
                 under: String::new(),
                 scene: &scene,
+                flagged: SceneRows::default(),
             }],
             Some("/0"),
         );
@@ -208,8 +194,8 @@ fn hiding_a_row_shows_in_the_open_view_before_the_folder_loads_again() {
     let shown = support::shown(&mut editor, &area());
     let rug = nodes::modules(shown.nodes())
         .into_iter()
-        .find(|module| module.node.label.as_deref() == Some("rug"))
-        .expect("the rug's placement")
+        .find(|module| module.module.name() == Some("rug"))
+        .expect("the copy of the rug")
         .pointer;
 
     scene_tree::toggle(
@@ -232,9 +218,9 @@ fn hiding_a_row_shows_in_the_open_view_before_the_folder_loads_again() {
 }
 
 #[test]
-fn grouping_naming_deleting_and_making_folders_are_each_one_undo_step() {
+fn grouping_naming_deleting_and_making_groups_are_each_one_undo_step() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = open(objects_game(), &scratch);
+    let mut editor = open(things_game(), &scratch);
     let rows = ["/0".to_owned(), "/1".to_owned()];
     let scene = |editor: &Editor| support::scene(editor, &area());
 
@@ -242,8 +228,8 @@ fn grouping_naming_deleting_and_making_folders_are_each_one_undo_step() {
     let (id, step) = scene_tree::group(&mut editor, &snapshot, &rows).expect("grouped");
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
     scene_tree::rename_grouped(&mut editor, &snapshot, &id, "Storage", &step);
-    assert_eq!(scene(&editor)[0].label(), Some("Storage"));
-    assert_eq!(names(nodes::children_of(&scene(&editor)[0])), ["a", "b"]);
+    assert_eq!(scene(&editor)[0].name(), Some("Storage"));
+    assert_eq!(names(scene(&editor)[0].children()), ["a", "b"]);
     editor.undo();
     assert_eq!(names(&scene(&editor)), ["a", "b", "c"]);
 
@@ -254,40 +240,39 @@ fn grouping_naming_deleting_and_making_folders_are_each_one_undo_step() {
     assert_eq!(
         names(&scene(&editor)),
         ["c"],
-        "a folder goes with all it holds"
+        "a group goes with all it holds"
     );
     editor.undo();
-    assert_eq!(names(&scene(&editor)), ["New folder", "a", "b", "c"]);
+    assert_eq!(names(&scene(&editor)), ["New group", "a", "b", "c"]);
     editor.undo();
 
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
-    let first = scene_tree::new_folder(&mut editor, &snapshot, "").expect("a folder");
+    let first = scene_tree::new_folder(&mut editor, &snapshot, "").expect("a group");
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
-    let inside = scene_tree::new_folder(&mut editor, &snapshot, &first).expect("a folder");
+    let inside = scene_tree::new_folder(&mut editor, &snapshot, &first).expect("a group");
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
-    let beside = scene_tree::new_folder(&mut editor, &snapshot, "").expect("a folder");
+    let beside = scene_tree::new_folder(&mut editor, &snapshot, "").expect("a group");
     assert!(
         inside.starts_with(&format!("{first}/children/")),
-        "a new folder lands in the insertion folder: {inside}"
+        "a new group lands in the insertion group: {inside}"
     );
     let made = scene(&editor);
-    let label = |id: &str| nodes::node(&made, id).and_then(SceneNode::label);
+    let name = |id: &str| nodes::node(&made, id).and_then(SceneNode::name);
     assert_ne!(
-        label(&first),
-        label(&beside),
-        "a new folder never shares a label"
+        name(&first),
+        name(&beside),
+        "a new group never shares a name"
     );
 }
 
 #[test]
 fn a_scene_the_editor_saves_reads_as_the_engine_writes_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = open(objects_game(), &scratch);
+    let mut editor = open(things_game(), &scratch);
     nodes::change_scene(&mut editor, &area(), |scene| {
         let mut tree = SceneTree::new(scene);
-        let made = tree.group(&["/0".to_owned(), "/1".to_owned()], "Guards")?;
-        tree.set_flag(&[made], NodeFlag::Locked, true);
-        Some("Lock the guards".to_owned())
+        tree.group(&["/0".to_owned(), "/1".to_owned()], "Guards")?;
+        Some("Group the guards".to_owned())
     });
     support::written(&mut editor);
 
@@ -300,17 +285,17 @@ fn a_scene_the_editor_saves_reads_as_the_engine_writes_it() {
 }
 
 #[test]
-fn a_selected_folder_moves_what_it_holds_that_is_shown_and_unlocked() {
+fn a_selected_group_moves_what_it_holds_that_is_shown_and_unlocked() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let game = support::game().edit_scene("area", support::AREA, |scene| {
-        let mut locked = object_json("b");
-        locked["locked"] = Value::Bool(true);
+    let game = support::game().edit_scene(support::AREA, |scene| {
         scene
             .as_array_mut()
             .expect("a scene")
-            .push(folder_json("Pews", vec![object_json("a"), locked]));
+            .push(group_json("Pews", vec![thing_json("a"), thing_json("b")]));
     });
     let mut editor = open(game, &scratch);
+    let second = ["/0/children/1".to_owned()];
+    scene_tree::toggle(&mut editor, &area(), &second, RowToggle::Lock);
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
 
     let moved = snapshot.selected_modules(&HashSet::from(["/0".to_owned()]));
@@ -324,17 +309,17 @@ fn a_selected_folder_moves_what_it_holds_that_is_shown_and_unlocked() {
 }
 
 #[test]
-fn rows_never_drop_onto_a_placement_or_into_themselves() {
+fn rows_never_drop_onto_a_copy_or_into_themselves() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let game = support::game()
-        .blueprint("pew", (1, 1), json!({}), json!([]))
-        .edit_scene("area", support::AREA, |scene| {
+        .group("pew", json!([thing_json("seat")]))
+        .edit_scene(support::AREA, |scene| {
             let rows = scene.as_array_mut().expect("a scene");
-            rows.push(folder_json("Hall", vec![folder_json("Nave", vec![])]));
+            rows.push(group_json("Hall", vec![group_json("Nave", vec![])]));
             rows.push(json!({
-                "type": "blueprint",
-                "label": "pew",
-                "blueprint": path("blueprint", "pew"),
+                "type": "group",
+                "name": "pew",
+                "based_on": path("group", "pew"),
                 "at": { "x": 1.0, "y": 1.0 }
             }));
         });
@@ -365,21 +350,17 @@ fn rows_never_drop_onto_a_placement_or_into_themselves() {
             .drop_tip(&["/0".to_owned()], &into("/0/children/0"))
             .is_err()
     );
-    let onto_a_placement = TreeDrop {
+    let onto_a_copy = TreeDrop {
         onto: Some("/1".to_owned()),
         ..into("")
     };
-    assert!(
-        source
-            .drop_tip(&["/0".to_owned()], &onto_a_placement)
-            .is_err()
-    );
+    assert!(source.drop_tip(&["/0".to_owned()], &onto_a_copy).is_err());
 }
 
-/// A folder holding many scatters lists them under one row of their own, where the first of them
-/// was, which opens on them all, selects them all from its menu, and takes a drop as the folder.
+/// A group holding many scatters lists them under one row of their own, where the first of them
+/// was, which opens on them all, selects them all from its menu, and takes a drop as the group.
 #[test]
-fn many_strewn_patches_in_a_folder_fold_into_one_row() {
+fn many_strewn_patches_in_a_group_fold_into_one_row() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let scatter = |seed: u32| {
         testkit::strewn_over(
@@ -389,14 +370,14 @@ fn many_strewn_patches_in_a_folder_fold_into_one_row() {
         )
     };
     let game = support::game()
-        .prop("tuft", json!({ "type": "box", "width": 0.2, "depth": 0.2 }))
-        .edit_scene("area", support::AREA, |scene| {
+        .prop("tuft", box_footprint(0.2, 0.2))
+        .edit_scene(support::AREA, |scene| {
             let rows = scene.as_array_mut().expect("a scene");
-            let few = folder_json("Few", (0..3).map(scatter).collect());
-            let mut many: Vec<Value> = vec![object_json("well")];
+            let few = group_json("Few", (0..3).map(scatter).collect());
+            let mut many: Vec<Value> = vec![thing_json("well")];
             many.extend((0..40).map(scatter));
-            many.push(object_json("gate"));
-            rows.extend([few, folder_json("Many", many)]);
+            many.push(thing_json("gate"));
+            rows.extend([few, group_json("Many", many)]);
         });
     let mut editor = open(game, &scratch);
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
@@ -445,23 +426,21 @@ fn many_strewn_patches_in_a_folder_fold_into_one_row() {
     };
     let tip = source
         .drop_tip(&[format!("{few}/children/0")], &into)
-        .expect("a drop on the folded row lands in its folder");
+        .expect("a drop on the folded row lands in its group");
     assert!(tip.ends_with("into Many"), "{tip}");
 }
 
 #[test]
-fn a_blueprint_that_would_hold_itself_is_refused_with_the_chain() {
+fn a_saved_group_that_would_hold_itself_is_refused_with_the_chain() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let game = painted_game().blueprint(
+    let game = painted_game().group(
         "dais",
-        (2, 2),
-        json!({}),
-        json!([{ "type": "blueprint", "label": "rug", "blueprint": path("blueprint", "rug"), "at": { "x": 0.0, "y": 0.0 } }]),
+        json!([{ "type": "group", "name": "rug", "based_on": path("group", "rug"), "at": { "x": 0.0, "y": 0.0 } }]),
     );
     let editor = open(game, &scratch);
     let files = editor.project.as_ref().expect("a project");
-    let rug = path("blueprint", "rug");
-    let dais = path("blueprint", "dais");
+    let rug = path("group", "rug");
+    let dais = path("group", "dais");
 
     assert!(placement::holds_itself(files, &rug, &rug).is_some());
     let reason = placement::holds_itself(files, &rug, &dais).expect("refused");
@@ -473,7 +452,7 @@ fn a_blueprint_that_would_hold_itself_is_refused_with_the_chain() {
 #[test]
 fn a_change_on_disk_drops_only_the_selected_nodes_it_took_away() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = open(objects_game(), &scratch);
+    let mut editor = open(things_game(), &scratch);
     editor.selection = RowSelection::parts(
         AreaDef::TABLE,
         &area(),
@@ -487,29 +466,27 @@ fn a_change_on_disk_drops_only_the_selected_nodes_it_took_away() {
     assert!(drop_gone(&mut editor).is_none());
 }
 
-/// An area of three objects.
-fn objects_game() -> Game {
-    support::game().edit_scene("area", support::AREA, |scene| {
+/// An area of three things.
+fn things_game() -> Game {
+    support::game().edit_scene(support::AREA, |scene| {
         let rows = scene.as_array_mut().expect("a scene");
-        rows.extend([object_json("a"), object_json("b"), object_json("c")]);
+        rows.extend([thing_json("a"), thing_json("b"), thing_json("c")]);
     })
 }
 
-/// An area with a rug, a blueprint of one mat prop, placed in it.
+/// An area with a copy of a rug, a saved group of one mat.
 fn painted_game() -> Game {
     support::game()
-        .prop("mat", json!({ "type": "box", "width": 1.0, "depth": 1.0 }))
-        .blueprint(
+        .prop("mat", box_footprint(1.0, 1.0))
+        .group(
             "rug",
-            (1, 1),
-            json!({}),
-            json!([{ "type": "prop", "prop": path("prop", "mat"), "at": { "x": 0.0, "y": 0.0 } }]),
+            json!([{ "type": "thing", "prop": path("prop", "mat"), "at": { "x": 0.0, "y": 0.0 } }]),
         )
-        .edit_scene("area", support::AREA, |scene| {
+        .edit_scene(support::AREA, |scene| {
             scene.as_array_mut().expect("a scene").push(json!({
-                "type": "blueprint",
-                "label": "rug",
-                "blueprint": path("blueprint", "rug"),
+                "type": "group",
+                "name": "rug",
+                "based_on": path("group", "rug"),
                 "at": { "x": 3.0, "y": 3.0 }
             }));
         })

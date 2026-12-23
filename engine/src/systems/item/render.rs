@@ -12,7 +12,6 @@ use ui::motion;
 use crate::core::audio::playback::{PlaySfx, SfxId, SfxPlace};
 use crate::core::content::Content;
 use crate::core::content::gltf::MeshBounds;
-use crate::core::content::media::GltfInfos;
 use crate::core::render::transition::WorldViewSystems;
 use crate::core::render::world::decal::{DecalLook, GroundDecal};
 use crate::core::render::{RenderOrigin, stood_height};
@@ -138,11 +137,7 @@ fn dress_drop(
     };
     let look = shown.get(&content);
     let least = content.built::<GameSettings>().drops.least_size;
-    let bounds = content
-        .built::<GltfInfos>()
-        .0
-        .get(look.model.as_str())
-        .map(|info| info.bounds);
+    let bounds = look.info(&content).map(|info| info.bounds);
     let scale = bounds.map_or(1.0, |bounds| enlarged(bounds, least));
     let extent = bounds.map_or(
         SiteExtent {

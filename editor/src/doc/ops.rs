@@ -4,9 +4,10 @@
 
 use std::collections::HashMap;
 
-use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::systems::area::AreaModule;
+use engine::systems::area::scene::SceneNode;
 
-/// Where a node stands in a scene: its index among its siblings, and those of each folder above
+/// Where a node stands in a scene: its index among its siblings, and those of each group above
 /// it, from the top.
 pub type NodePath = Vec<usize>;
 
@@ -22,57 +23,14 @@ pub enum SceneOp {
     /// Puts the node held as `held` down at `at`.
     Land { at: NodePath, held: Held },
     /// Puts `node` in place of the module at `at`.
-    Replace { at: NodePath, node: Box<ModuleNode> },
-    /// Sets the label and flags of the node at `at`, keeping what a folder holds.
-    SetHead { at: NodePath, head: NodeHead },
+    Replace { at: NodePath, node: Box<AreaModule> },
+    /// Calls the node at `at` by `name`, keeping what a group holds.
+    Rename { at: NodePath, name: Option<String> },
 }
 
 /// A node a step holds between lifting it and landing it elsewhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Held(pub u32);
-
-/// What a node is called and how it is flagged, apart from what it is.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct NodeHead {
-    pub label: Option<String>,
-    pub hidden: bool,
-    pub locked: bool,
-}
-
-impl NodeHead {
-    pub fn of(node: &SceneNode) -> NodeHead {
-        match node {
-            SceneNode::Folder(folder) => NodeHead {
-                label: Some(folder.label.clone()),
-                hidden: folder.hidden,
-                locked: folder.locked,
-            },
-            SceneNode::Module(module) => NodeHead {
-                label: node.label().map(str::to_owned),
-                hidden: module.hidden,
-                locked: module.locked,
-            },
-        }
-    }
-
-    /// Sets `node`'s label and flags to these: a folder keeps its label when this has none.
-    fn set(self, node: &mut SceneNode) {
-        match node {
-            SceneNode::Folder(folder) => {
-                if let Some(label) = self.label {
-                    folder.label = label;
-                }
-                folder.hidden = self.hidden;
-                folder.locked = self.locked;
-            }
-            SceneNode::Module(module) => {
-                module.set_label(self.label);
-                module.hidden = self.hidden;
-                module.locked = self.locked;
-            }
-        }
-    }
-}
 
 /// Why a change could not be made to a scene: the place it names is not there.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -125,20 +83,14 @@ impl SceneOp {
                 }
                 _ => Err(OpMissed { at }),
             },
-            SceneOp::SetHead { at, head } => {
-                let node = node_at_mut(nodes, &at).ok_or(OpMissed { at: at.clone() })?;
-                let was = NodeHead::of(node);
-                head.set(node);
-                Ok(SceneOp::SetHead { at, head: was })
+            SceneOp::Rename { at, name } => {
+                let named = node_at_mut(nodes, &at).and_then(SceneNode::name_mut);
+                let was = named.ok_or(OpMissed { at: at.clone() })?;
+                let name = std::mem::replace(was, name);
+                Ok(SceneOp::Rename { at, name })
             }
         }
     }
-}
-
-/// Whether `ops` change only nodes' labels and flags, which the game never reads: a scene changed
-/// so builds the same game.
-pub fn editor_only(ops: &[SceneOp]) -> bool {
-    ops.iter().all(|op| matches!(op, SceneOp::SetHead { .. }))
 }
 
 /// Makes `ops` to `nodes` in order; answers the changes that take them back, in the order they
@@ -170,6 +122,21 @@ pub enum NodeMove {
     Removed(NodePath),
     Lifted(NodePath, Held),
     Landed(NodePath, Held),
+}
+
+impl NodeMove {
+    /// How `ops` move nodes about, made in order.
+    pub fn of(ops: &[SceneOp]) -> Vec<NodeMove> {
+        ops.iter()
+            .filter_map(|op| match op {
+                SceneOp::Insert { at, .. } => Some(NodeMove::Inserted(at.clone())),
+                SceneOp::Remove { at } => Some(NodeMove::Removed(at.clone())),
+                SceneOp::Lift { at, held } => Some(NodeMove::Lifted(at.clone(), *held)),
+                SceneOp::Land { at, held } => Some(NodeMove::Landed(at.clone(), *held)),
+                SceneOp::Replace { .. } | SceneOp::Rename { .. } => None,
+            })
+            .collect()
+    }
 }
 
 /// Where the node standing at `path` before `moves` stands after them, none once they took it
@@ -257,7 +224,7 @@ pub(crate) fn node_at_mut<'a>(
         return Some(node);
     }
     match node {
-        SceneNode::Folder(folder) => node_at_mut(&mut folder.children, rest),
+        SceneNode::Group(group) => node_at_mut(&mut group.children, rest),
         SceneNode::Module(_) => None,
     }
 }
@@ -270,7 +237,7 @@ pub(crate) fn siblings_at_mut<'a>(
         return Some(nodes);
     };
     match nodes.get_mut(first)? {
-        SceneNode::Folder(folder) => siblings_at_mut(&mut folder.children, rest),
+        SceneNode::Group(group) => siblings_at_mut(&mut group.children, rest),
         SceneNode::Module(_) => None,
     }
 }

@@ -1,6 +1,5 @@
 use engine::systems::area::AREA_RUNNER;
 use engine::systems::area::OBJECT_RUNNER;
-use engine::systems::area::spawnable::SPAWNABLE_RUNNER;
 use engine::systems::command::COMMAND_RUNNER;
 use engine::systems::crafting::RECIPE_BOOK_RUNNER;
 use engine::systems::item::ITEM_RUNNER;
@@ -288,7 +287,7 @@ fn compile_in(
 
 fn entry(owner: RunnerKind, next: &str) -> Value {
     match owner {
-        OBJECT_RUNNER | SPAWNABLE_RUNNER | NPC_RUNNER => json!({
+        OBJECT_RUNNER | NPC_RUNNER => json!({
             "type": "on", "event": "interacted", "verb": "talk", "reach": 2.0, "next": next
         }),
         ITEM_RUNNER | SKILL_RUNNER => {

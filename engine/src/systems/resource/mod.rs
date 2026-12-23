@@ -17,21 +17,17 @@ use bevy_replication::Replicated;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{
-    Content, ContentFile, ContentId, ContentProblem, Loading, ModuleRule, ModuleSet, NamedContent,
-    RowCheck, SchemaMark,
-};
+use crate::core::content::{Content, ContentProblem, Loading, RowCheck, SchemaMark, serial};
 use crate::core::math::{Pos, Rng};
 use crate::core::script::Value;
-use crate::core::script::{
-    EventKind, Instances, Owner, RunnerKind, ScriptModule, ScriptedRow, module_scripts,
-};
+use crate::core::script::{EventKind, Instances, Owner, RunnerKind};
 use crate::core::text::LineText;
 use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{MeterPos, Meters, Percent, PlaybackRate, Seconds, Storey};
 use crate::systems::actor::playing::{self, Motion};
 use crate::systems::actor::{self, Hitbox, Hurt};
-use crate::systems::area::{AreaId, AreaTag, LaidModule, PropId};
+use crate::systems::area::prop::scripts_site;
+use crate::systems::area::{AreaId, AreaTag, LaidModule, PropDef, PropId};
 use crate::systems::equipment::category::EquipmentCategoryDef;
 use crate::systems::equipment::{self, EquipmentPlace};
 use crate::systems::item::{
@@ -72,8 +68,6 @@ messages! {
     }
 }
 
-pub type ResourceId = ContentId<ResourceDef>;
-
 pub fn register(app: &mut App) {
     use bevy_replication::{AppMessageExt, AppReplicationExt};
     app.replicate_once::<Resource>()
@@ -84,105 +78,75 @@ pub fn register(app: &mut App) {
         .add_client_message::<StopGathering>();
 }
 
-/// Something standing in the world that is worked until nothing is left of it: a prop to look at,
-/// how much it holds, how many may work it at once, how long an extraction takes and what it gives.
-/// How the work looks and sounds is its labour's to say, and what must be worn for it that of the
-/// tools that do it. Its worker's gathering speed is how many times faster than stated an extraction goes,
-/// and its gathering efficiency the chance that an extraction rolls its drops again: every whole
-/// hundred percent is one more roll every time, and what is left over the chance of another.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-pub struct ResourceDef {
-    /// The resource's name, as players see it.
+/// What a prop gives to whoever works it until nothing is left: how much it holds, how many may work
+/// it at once, how long an extraction takes and what it gives. How the work looks and sounds is its
+/// labour's to say, and what must be worn for it that of the tools that do it. Its worker's gathering
+/// speed is how many times faster than stated an extraction goes, and its gathering efficiency the
+/// chance that an extraction rolls its drops again: every whole hundred percent is one more roll
+/// every time, and what is left over the chance of another.
+#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct Harvest {
+    /// What players read over it.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
-    /// The prop it is seen as in the world.
-    pub look: PropId,
-    /// How many extractions it holds.
+    /// The labour it is worked by, with a tool that does it in the tool slot unless none does.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub work: WorkId,
+    /// How often it can be harvested before nothing is left.
     #[schemars(transform = SchemaMark::Count.with(true))]
-    pub quantity: u32,
+    pub holds: u32,
+    /// How long one harvest takes at a gathering speed of one.
+    pub takes: Seconds,
     /// How many may work it at once.
     #[schemars(transform = SchemaMark::Count.with(true))]
-    pub max_occupants: u32,
-    /// The labour it is worked by, with a tool that does it in the tool slot unless none does.
-    pub work: WorkId,
-    /// Taken from the worker each time an extraction ends, in the exchange that gives the drops,
-    /// whatever the drops come to. Work needs them in the bag.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub spends: Vec<ItemStack>,
-    /// How far off it is worked from. Without one, from beside it.
+    #[schemars(extend("default" = serial::one()))]
+    #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
+    pub at_once: u32,
+    /// How far off it is worked from.
     #[schemars(transform = SchemaMark::Blank.with("from beside it"))]
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Part.with(true))]
     pub reach: Option<Meters>,
-    /// How long one extraction takes at a gathering speed of one.
-    pub takes: Seconds,
-    /// Rolled once per extraction, every row. Work needs room in the bag for the most every row
-    /// can drop.
+    /// Taken from the worker each time a harvest ends, in the exchange that gives the drops,
+    /// whatever the drops come to. Work needs them in the bag.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Blank.with("nothing"))]
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub uses_up: Vec<ItemStack>,
+    /// Rolled once per harvest, every row. Work needs room in the bag for the most every row can
+    /// drop.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub drops: Vec<DropRow>,
-    /// Scripts that run on the resource.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub modules: Vec<ResourceModule>,
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum ResourceModule {
-    Script(ScriptModule),
-}
-
-impl ContentFile for ResourceDef {
-    const TABLE: &'static str = "resource";
-
-    fn check(&self, check: &mut RowCheck) {
-        check.at_least("/quantity", self.quantity, 1, "extractions");
-        check.at_least("/max_occupants", self.max_occupants, 1, "workers");
-        check.at_least("/drops", self.drops.len(), 1, "drops");
+impl Harvest {
+    pub fn check(&self, pointer: &str, check: &mut RowCheck) {
+        let at = |field: &str| format!("{pointer}/{field}");
+        check.text(at("name"), &self.name, 1, 60);
+        check.at_least(at("holds"), self.holds, 1, "harvests");
+        check.at_least(at("at_once"), self.at_once, 1, "workers");
+        check.at_least(at("drops"), self.drops.len(), 1, "drops");
         for (index, drop) in self.drops.iter().enumerate() {
-            check.at_least(format!("/drops/{index}/count"), drop.count, 1, "items");
+            check.at_least(at(&format!("drops/{index}/count")), drop.count, 1, "items");
         }
-        check.at_least("/takes", self.takes.0, 0.0, "seconds");
-        for (index, spent) in self.spends.iter().enumerate() {
-            check.at_least(format!("/spends/{index}/count"), spent.count, 1, "items");
+        check.at_least(at("takes"), self.takes.0, 0.0, "seconds");
+        for (index, spent) in self.uses_up.iter().enumerate() {
+            check.at_least(
+                at(&format!("uses_up/{index}/count")),
+                spent.count,
+                1,
+                "items",
+            );
         }
         if let Some(reach) = self.reach {
-            check.at_least("/reach", reach.0, 0.0, "meters");
+            check.at_least(at("reach"), reach.0, 0.0, "meters");
         }
     }
-}
 
-impl NamedContent for ResourceDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl ModuleSet for ResourceDef {
-    type Module = ResourceModule;
-
-    fn modules(&self) -> &[ResourceModule] {
-        &self.modules
-    }
-
-    fn modules_mut(&mut self) -> &mut Vec<ResourceModule> {
-        &mut self.modules
-    }
-
-    fn rule(_: &ResourceModule) -> ModuleRule {
-        ModuleRule::AnyNumber
-    }
-}
-
-impl ScriptedRow for ResourceDef {
-    const OWNER: RunnerKind = RESOURCE_RUNNER;
-
-    fn scripts(&self) -> Vec<(String, &ScriptModule)> {
-        module_scripts(&self.modules, |module| match module {
-            ResourceModule::Script(script) => Some(script),
-        })
-    }
-}
-
-impl ResourceDef {
     /// How long one extraction takes a worker of gathering speed `speed`.
     pub fn takes_at(&self, speed: f32) -> Seconds {
         Seconds(self.takes.0 / speed.max(f32::EPSILON))
@@ -215,14 +179,14 @@ impl ResourceDef {
     }
 }
 
-/// Every resource is spawned somewhere, a labour that takes a tool has an item that does it, and
+/// Every prop that is harvested lives somewhere, a labour that takes a tool has an item that does it, and
 /// every labour's tools have something to work.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
-    let spawned: Vec<ResourceId> = content
+    let spawned: Vec<PropId> = content
         .ids::<area::AreaDef>()
         .flat_map(|area| area::modules(&content, area))
-        .flat_map(|module| -> Box<dyn Iterator<Item = ResourceId> + '_> {
+        .flat_map(|module| -> Box<dyn Iterator<Item = PropId> + '_> {
             match module {
                 LaidModule::Spawner(spawner) => Box::new(spawner.resources()),
                 LaidModule::Population(lives) => Box::new(lives.population.resources()),
@@ -236,15 +200,18 @@ pub fn check_all(loading: &mut Loading) {
         .filter_map(|item| item.wear(&content)?.work())
         .collect();
     let mut needed: Vec<WorkId> = Vec::new();
-    for (id, def) in loading.rows::<ResourceDef>(&content) {
+    for (id, def) in loading.rows::<PropDef>(&content) {
+        let Some(def) = &def.harvest else {
+            continue;
+        };
         if !spawned.contains(&id) {
             loading.row_warning(
                 id,
-                "",
+                "/harvest",
                 ContentProblem::new(
                     "never spawned",
                     id.path(&content),
-                    "a spawner or a population that spawns it",
+                    "a life of some area that brings it",
                 ),
             );
         }
@@ -252,7 +219,7 @@ pub fn check_all(loading: &mut Loading) {
         if !def.work.by_hand(&content) && !made.contains(&def.work) {
             loading.row_warning(
                 id,
-                "/work",
+                "/harvest/work",
                 ContentProblem::new(
                     "no such tool",
                     def.work.path(&content),
@@ -281,7 +248,12 @@ pub fn check_all(loading: &mut Loading) {
 /// A resource standing in the world.
 #[derive(Component, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct Resource {
-    pub def: ResourceId,
+    pub def: PropId,
+}
+
+/// What `prop` gives to whoever works it, where it gives anything.
+pub fn harvest(content: &Content, prop: PropId) -> Option<&Harvest> {
+    prop.get(content).harvest.as_ref()
 }
 
 /// How many extractions a standing resource still holds.
@@ -324,39 +296,39 @@ pub struct GatherRequest {
 #[derive(JsonSchema, Message, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub struct StopGathering;
 
-/// Stands a resource of `def` at `at`, holding all it holds.
-pub fn spawn(world: &mut World, def: ResourceId, at: Pos<Meters>, area: AreaId) -> Entity {
+/// Stands a resource of `def` at `at`, holding all it holds; nothing where it gives nothing.
+pub fn spawn(world: &mut World, def: PropId, at: Pos<Meters>, area: AreaId) -> Option<Entity> {
     let content = world.resource::<Content>().clone();
-    let row = def.get(&content);
-    world
-        .spawn((
-            Replicated,
-            Position::at(at),
-            AreaTag { area },
-            Resource { def },
-            Left(row.quantity),
-            Spot {
-                area,
-                at,
-                storey: Storey::GROUND,
-            },
-            Hitbox(row.look.get(&content).body(&content)),
-            actor::Name {
-                name: row.name.clone(),
-            },
-        ))
-        .id()
+    let row = harvest(&content, def)?;
+    let standing = (
+        Replicated,
+        Position::at(at),
+        AreaTag { area },
+        Resource { def },
+        Left(row.holds),
+        Spot {
+            area,
+            at,
+            storey: Storey::GROUND,
+        },
+        Hitbox(def.get(&content).body(&content)),
+        actor::Name {
+            name: row.name.clone(),
+        },
+    );
+    Some(world.spawn(standing).id())
 }
 
 /// Whether a resource of `def` has room to stand at `at` in `area`: clear of every resource
 /// standing there, by the room each takes.
-pub fn room_at(world: &World, def: ResourceId, at: Pos<Meters>, area: AreaId) -> bool {
+pub fn room_at(world: &World, def: PropId, at: Pos<Meters>, area: AreaId) -> bool {
     let content = world.resource::<Content>();
-    let room = |def: ResourceId| def.get(content).look.get(content).body(content).radius;
+    let room = |def: PropId| def.get(content).body(content).radius;
     let own = room(def);
     let widest = content
-        .table::<ResourceDef>()
+        .table::<PropDef>()
         .iter()
+        .filter(|(_, other)| other.harvest.is_some())
         .map(|(other, _)| room(other))
         .fold(Meters(0.0), |widest, other| Meters(widest.0.max(other.0)));
     world
@@ -393,10 +365,9 @@ pub fn workable(
         .zip(world.get::<Left>(resource))
         .filter(|(_, left)| left.0 > 0)
         .map(|(resource, _)| resource.def);
-    let Some(def) = standing else {
+    let Some(row) = standing.and_then(|def| harvest(&content, def)) else {
         return Err(messages.ran_out().into());
     };
-    let row = def.get(&content);
     let tool = if row.work.by_hand(&content) {
         None
     } else {
@@ -410,13 +381,13 @@ pub fn workable(
         Some(worn)
     };
     let bag = Inventory::of(world, worker);
-    if let Err(missing) = bag.clone().exchange(&content, &row.spends, &[]) {
+    if let Err(missing) = bag.clone().exchange(&content, &row.uses_up, &[]) {
         return Err(unpaid(&content, missing));
     }
     let working_it = world
         .get::<Working>(worker)
         .is_some_and(|working| working.resource == resource);
-    if !working_it && workers(world, resource) >= row.max_occupants {
+    if !working_it && workers(world, resource) >= row.at_once {
         return Err(messages.no_room().into());
     }
     let efficiency = Percent(stat::effective(
@@ -425,7 +396,7 @@ pub fn workable(
         StatKind::GatheringEfficiency,
     ));
     let mut bag = bag;
-    match bag.exchange(&content, &row.spends, &row.most_at(efficiency)) {
+    match bag.exchange(&content, &row.uses_up, &row.most_at(efficiency)) {
         Ok(()) => Ok(tool),
         Err(refusal) => Err(unpaid(&content, refusal)),
     }
@@ -553,7 +524,8 @@ fn work_reach(world: &World, resource: Entity) -> Option<Meters> {
     let def = world.get::<Resource>(resource)?.def;
     let body = world.get::<Hitbox>(resource)?.0;
     let beside = Meters(body.radius.0 + world.resource::<Bodies>().spacing().0);
-    Some(def.get(world.resource::<Content>()).reach.unwrap_or(beside))
+    let row = harvest(world.resource::<Content>(), def)?;
+    Some(row.reach.unwrap_or(beside))
 }
 
 /// Why an extraction cannot be paid for out of a bag, as the game words it.
@@ -572,10 +544,10 @@ fn start(world: &mut World, worker: Entity, resource: Entity) {
     if let Some(at) = position(world, resource) {
         actor::face_toward(world, worker, at);
     }
-    let Some(def) = world.get::<Resource>(resource).map(|resource| resource.def) else {
+    let content = world.resource::<Content>().clone();
+    let Some(work) = worked(world, &content, resource).map(|harvest| harvest.work) else {
         return;
     };
-    let work = def.get(world.resource::<Content>()).work;
     let since = world.resource::<WallClock>().now;
     let blows = world.get::<Hurt>(worker).map_or(0, |hurt| hurt.0);
     world
@@ -583,6 +555,11 @@ fn start(world: &mut World, worker: Entity, resource: Entity) {
         .insert((Unhurt(blows), Swing(work)));
     begin(world, worker, resource, tool, since);
     swing(world, worker);
+}
+
+/// What the resource standing as `resource` gives.
+fn worked<'c>(world: &World, content: &'c Content, resource: Entity) -> Option<&'c Harvest> {
+    harvest(content, world.get::<Resource>(resource)?.def)
 }
 
 /// Begins an extraction of `resource` at `since`, due as soon as the worker's gathering speed makes
@@ -594,11 +571,12 @@ fn begin(
     tool: Option<ItemId>,
     since: UnixMillis,
 ) {
-    let Some(def) = world.get::<Resource>(resource).map(|resource| resource.def) else {
+    let content = world.resource::<Content>().clone();
+    let Some(harvest) = worked(world, &content, resource) else {
         return;
     };
     let speed = stat::effective(world, worker, StatKind::GatheringSpeed);
-    let takes = def.get(world.resource::<Content>()).takes_at(speed);
+    let takes = harvest.takes_at(speed);
     world.entity_mut(worker).insert(Working {
         resource,
         tool,
@@ -646,13 +624,12 @@ fn extract(world: &mut World, content: &Content, worker: Entity, done: UnixMilli
         .get::<Resource>(resource)
         .zip(world.get::<Left>(resource))
         .filter(|(_, left)| left.0 > 0)
-        .map(|(resource, left)| (resource.def, left.0));
-    let Some((def, left)) = standing else {
+        .and_then(|(resource, left)| Some((resource.def, harvest(content, resource.def)?, left.0)));
+    let Some((def, row, left)) = standing else {
         stop(world, worker);
         let ran_out = messages::of(content).resource.ran_out().to_owned();
         return notification::error(world, worker, ran_out);
     };
-    let row = def.get(content);
     let efficiency = Percent(stat::effective(
         world,
         worker,
@@ -660,7 +637,7 @@ fn extract(world: &mut World, content: &Content, worker: Entity, done: UnixMilli
     ));
     let dropped = world.resource_scope(|_, mut rng: Mut<Rng>| row.rolled_at(efficiency, &mut rng));
     let paid = match world.get_mut::<Inventory>(worker) {
-        Some(mut bag) => bag.exchange(content, &row.spends, &dropped),
+        Some(mut bag) => bag.exchange(content, &row.uses_up, &dropped),
         None => return stop(world, worker),
     };
     if let Err(refusal) = paid {
@@ -697,10 +674,11 @@ fn run_out(
     world: &mut World,
     content: &Content,
     resource: Entity,
-    def: ResourceId,
+    def: PropId,
     by: Option<Entity>,
 ) {
-    if let Some(sound) = def.get(content).work.get(content).ran_out_sound {
+    let work = harvest(content, def).map(|harvest| harvest.work.get(content));
+    if let Some(sound) = work.and_then(|work| work.ran_out_sound) {
         notification::play_sound(world, Some(resource), by, sound, Audience::Everyone);
     }
     raise(world, def, EventKind::of::<RanOut>(), by, None);
@@ -709,7 +687,7 @@ fn run_out(
 
 fn raise(
     world: &mut World,
-    def: ResourceId,
+    def: PropId,
     kind: EventKind,
     worker: Option<Entity>,
     stack: Option<ItemStack>,
@@ -739,7 +717,7 @@ fn raise(
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 pub struct Resources {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resource: Option<Fill<ResourceId>>,
+    pub resource: Option<Fill<PropId>>,
     pub within: Box<Expr>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Box<Expr>>,
@@ -875,11 +853,12 @@ pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
         .runner(
             RESOURCE_RUNNER,
-            RunnerSpec::named_row::<ResourceDef>()
-                .stateless()
-                .starting_with_world(),
+            RunnerSpec::at(scripts_site, |content, row| {
+                Some(harvest(content, row.id::<PropDef>())?.name.clone())
+            })
+            .stateless()
+            .starting_with_world(),
         )
-        .binder(|loading, content, bind| bind.bind_table::<ResourceDef>(loading, content))
         .event::<Extracted>("extracted")
         .event::<RanOut>("ran_out")
         .query::<Resources>("resources")

@@ -18,7 +18,7 @@ use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::par::{self, BesideJob};
 use crate::core::units::Meters;
-use crate::systems::area::spawnable::SpawnedObject;
+use crate::systems::area::spawned::SpawnedObject;
 use crate::systems::area::{Area, LaidModule};
 use crate::systems::movement::WalkLimits;
 use crate::systems::npc::{self, Npc};
@@ -198,8 +198,6 @@ const HELD_A_HOLD: usize = 256;
 /// What a chunk brings to life as it comes to be held.
 #[derive(Clone, Copy)]
 enum Thing {
-    /// The scripts of a blueprint placed on it, by the placement's place among the area's.
-    Scripts(u32),
     /// An object standing on it, by its place among the area's modules.
     Object(u32),
     /// A spawner whose ground it holds some of, or a resident whose home it holds.
@@ -211,7 +209,7 @@ enum Thing {
 impl Thing {
     fn work(self) -> u32 {
         match self {
-            Thing::Scripts(_) | Thing::Object(_) => STANDING,
+            Thing::Object(_) => STANDING,
             Thing::Spawner(_) | Thing::Wildlife => 1,
         }
     }
@@ -452,18 +450,13 @@ fn hold_at_once(world: &mut World) {
     population::fill_owed(world);
 }
 
-/// What `chunk` brings to life, in the order it comes to life in: its placements' scripts, its
+/// What `chunk` brings to life, in the order it comes to life in: its
 /// objects and residents, the spawners that reach it and its wildlife.
 fn things(area: &Area, chunk: Chunk) -> Vec<Thing> {
-    let scripts = area
-        .placements_in(chunk)
-        .iter()
-        .copied()
-        .map(Thing::Scripts);
     let modules = area.modules_in(chunk).iter().copied();
     let spawners = area.spawners_reaching(chunk).into_iter();
-    scripts
-        .chain(modules.map(Thing::Object))
+    modules
+        .map(Thing::Object)
         .chain(spawners.map(|spawner| Thing::Spawner(SpawnerAt(spawner))))
         .chain(area.thick_populations().next().map(|_| Thing::Wildlife))
         .collect()
@@ -471,7 +464,6 @@ fn things(area: &Area, chunk: Chunk) -> Vec<Thing> {
 
 fn wake(world: &mut World, content: &Content, chunk: Chunk, thing: Thing) {
     match thing {
-        Thing::Scripts(placement) => area::script::spawn_placed(world, placement),
         Thing::Object(index) => match module(world, content, index) {
             LaidModule::Resident(_) => spawner::hold(world, SpawnerAt(index), chunk),
             _ => area::object::spawn_placed(world, index),
@@ -491,7 +483,6 @@ fn wake(world: &mut World, content: &Content, chunk: Chunk, thing: Thing) {
 fn take_away(world: &mut World, chunk: Chunk, thing: Thing) {
     let content = world.resource::<Content>().clone();
     match thing {
-        Thing::Scripts(placement) => area::script::remove_placed(world, placement),
         Thing::Object(index) => match module(world, &content, index) {
             LaidModule::Resident(_) => spawner::let_go(world, SpawnerAt(index), chunk),
             _ => area::object::remove_placed(world, index),

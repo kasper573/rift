@@ -16,25 +16,25 @@ use engine::systems::npc::NpcDef;
 use engine::systems::registry;
 use serde_json::json;
 use strum::VariantArray;
-use testkit::{Game, path, png};
+use testkit::{Game, box_footprint, path, png};
 use ui::egui::{self, Key, Modifiers, PointerButton};
 
 use crate::support::{self, Window, area};
 
-/// A game with an orc living in the start, a pew blueprint and the plank prop it places, a note,
+/// A game with an orc living in the start, a pew saved for reuse and the plank prop in it, a note,
 /// and an icon kept in a folder of its own.
 fn camp() -> Game {
     let pew = json!([
-        { "type": "prop", "prop": path("prop", "plank"), "at": { "x": 0.0, "y": 0.0 } }
+        { "type": "thing", "prop": path("prop", "plank"), "at": { "x": 0.0, "y": 0.0 } }
     ]);
     support::game()
         .npc("orc", 10.0, json!([]))
-        .prop("plank", json!({ "type": "box", "width": 1.0, "depth": 1.0 }))
-        .blueprint("pew", (1, 1), json!({}), pew)
+        .prop("plank", box_footprint(1.0, 1.0))
+        .group("pew", pew)
         .asset("icons/cap.png", png(32, 32))
         .asset("art/badge_card.png", png(256, 180))
         .file("README.md", b"# Camp".to_vec())
-        .edit_scene("area", support::AREA, |scene| {
+        .edit_scene(support::AREA, |scene| {
             scene.as_array_mut().expect("a scene").push(
                 json!({ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 2.0, "y": 2.0 } }),
             );
@@ -308,18 +308,17 @@ fn moving_or_renaming_a_file_rewrites_what_names_it_in_one_undo_step() {
     rows::rename(&mut editor, &path("prop", "plank"), "board").expect("renamed");
     support::settled(&mut editor);
     let reader = editor.reader().expect("a reader");
-    let props: Vec<Option<&str>> =
-        nodes::modules(&support::scene(&editor, &path("blueprint", "pew")))
-            .iter()
-            .filter_map(|module| match module.module() {
-                AreaModule::Prop(prop) => Some(reader.path_of(prop.prop)),
-                _ => None,
-            })
-            .collect();
+    let props: Vec<Option<&str>> = nodes::modules(&support::scene(&editor, &path("group", "pew")))
+        .iter()
+        .filter_map(|module| match &module.module {
+            AreaModule::Thing(thing) => Some(reader.path_of(thing.prop?)),
+            _ => None,
+        })
+        .collect();
     assert_eq!(
         props,
         [Some(path("prop", "board").as_str())],
-        "renaming a prop rewrites the blueprint scenes that name it"
+        "renaming a prop rewrites the saved groups that name it"
     );
 }
 

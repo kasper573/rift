@@ -4,7 +4,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use engine::core::content::id::LeafKind;
 use engine::core::content::locate::unescape;
-use engine::core::content::{FolderReader, Reference};
+use engine::core::content::media;
+use engine::core::content::{AssetKind, FolderReader, Reference};
 use engine::systems::registry;
 use rayon::prelude::*;
 use serde_json::Value;
@@ -76,7 +77,7 @@ impl ContentUsages {
         let last = last.filter(|last| last.paths_revision == files.paths_revision());
         let naming: Vec<&String> = files
             .paths()
-            .filter(|path| registry.names_content(path))
+            .filter(|path| registry.names_content(path) || is_model(path))
             .collect();
         let parsed: Vec<ReadFile> = naming
             .par_iter()
@@ -90,8 +91,12 @@ impl ContentUsages {
                     Some((references, held)) => (references.clone(), held.clone(), true),
                     None => {
                         let held = files.get(path)?;
-                        let text = std::str::from_utf8(&held).ok()?;
-                        let read: Arc<[Reference]> = registry.references(reader, path, text).into();
+                        let read: Arc<[Reference]> = if is_model(path) {
+                            pictures_of(path, &held, files).into()
+                        } else {
+                            let text = std::str::from_utf8(&held).ok()?;
+                            registry.references(reader, path, text).into()
+                        };
                         let alike = before.is_some_and(|before| named(before) == named(&read));
                         (read, held, alike)
                     }
@@ -187,6 +192,26 @@ impl ContentUsages {
         }
         by_file
     }
+}
+
+/// Whether the file at `path` is a model, which names its pictures inside it.
+pub(crate) fn is_model(path: &str) -> bool {
+    AssetKind::of(path) == Some(AssetKind::Model)
+}
+
+fn pictures_of(model: &str, bytes: &[u8], files: &ProjectFiles) -> Vec<Reference> {
+    let images = media::images_named(model, bytes).into_iter();
+    images
+        .map(|(index, picture)| Reference {
+            kind: LeafKind::Asset,
+            known: files.contains(&picture),
+            value: picture,
+            pointer: format!("/images/{index}/uri"),
+            key: false,
+            line: 0,
+            column: 0,
+        })
+        .collect()
 }
 
 /// What `references` name: each file or media path, once however often.

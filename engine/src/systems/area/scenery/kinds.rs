@@ -70,9 +70,9 @@ impl PropKinds {
     pub fn key(content: &Content, prop: PropId) -> DerivedKey {
         let def = prop.get(content);
         let hashes = content.built::<FileHashes>();
-        let model = hashes
-            .0
-            .get(def.model.as_str())
+        let model = def
+            .model_file()
+            .and_then(|file| hashes.0.get(file))
             .map_or("", |hash| hash.hash.as_str());
         let overhang = props::overhang(content, def).0.to_le_bytes();
         let looks: Vec<(&[u8], [u8; blake3::OUT_LEN])> = def
@@ -139,10 +139,14 @@ impl PropKinds {
             && let Some(asked) = self.waiting.pop_front()
         {
             let def = asked.prop.get(&asked.content);
+            let Some(file) = def.model_file() else {
+                self.learn(asked.key, None);
+                continue;
+            };
             let model = assets::model(
                 world.resource::<crate::core::work::Work>(),
                 world.resource::<AssetServer>(),
-                def.model.path(),
+                file.to_owned(),
             );
             if let Some(mut models) = world.get_resource_mut::<PropModels>() {
                 models.want(

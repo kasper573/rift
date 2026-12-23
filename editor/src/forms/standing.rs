@@ -3,10 +3,10 @@
 
 use std::collections::HashSet;
 
-use engine::core::content::based::{Layer, Sources};
+use engine::core::content::based::{Layer, Lays, Sources};
 use engine::core::content::{ErrorPlace, SETTINGS_FILE, SchemaMark};
 use engine::systems::messages::MESSAGES_FILE;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use ui::field::FieldState;
 use ui::words;
 
@@ -20,8 +20,10 @@ use crate::schema::{self, SchemaKind};
 /// Which of a thing's files states each of its values.
 pub struct LaidFields {
     pub base: Option<LaidBase>,
+    /// Where in the form the thing stands, "" where the form is the thing's own.
+    at: String,
     /// What a value of its kind's default file is said to come from.
-    starts_as: &'static str,
+    starts_as: String,
     from: Sources,
     under: Value,
     under_from: Sources,
@@ -53,9 +55,11 @@ impl LaidFields {
             "the starter"
         } else {
             "the default"
-        };
+        }
+        .to_owned();
         Some(LaidFields {
             base,
+            at: String::new(),
             starts_as,
             from: laid.from,
             under: laid.under,
@@ -69,6 +73,42 @@ impl LaidFields {
     /// Whether the thing itself states the value at `pointer`.
     pub(crate) fn is_own(&self, pointer: &str) -> bool {
         self.from.of(pointer) == Layer::Own
+    }
+
+    /// The fields of a part that says `own` over what lies `beneath` it, the lowest first, drawn at
+    /// `at` of a form: they laid, what lies under them, and which states each value.
+    pub fn over(
+        lays: &Lays,
+        own: &Map<String, Value>,
+        beneath: &[Beneath],
+        at: &str,
+    ) -> (Map<String, Value>, Map<String, Value>, LaidFields) {
+        let (nearest, lowest) = match beneath {
+            [] => (None, None),
+            [only] => (Some(only), None),
+            [lowest, .., nearest] => (Some(nearest), Some(lowest)),
+        };
+        let mut layers = Vec::new();
+        layers.extend(lowest.map(|lowest| (Layer::Default, &lowest.fields)));
+        layers.extend(nearest.map(|nearest| (Layer::Base, &nearest.fields)));
+        let under = lays.lay(layers.clone());
+        layers.push((Layer::Own, own));
+        let laid = lays.lay(layers);
+        let fields = LaidFields {
+            base: nearest.map(|nearest| LaidBase {
+                path: String::new(),
+                name: nearest.whose.clone(),
+            }),
+            at: at.to_owned(),
+            starts_as: lowest.map_or_else(String::new, |lowest| lowest.whose.clone()),
+            values: lays.values(&laid.value),
+            groups: lays.groups_in(&laid.value).into_iter().collect(),
+            from: laid.from,
+            under: Value::Object(under.value.clone()),
+            under_from: under.from,
+            needs: Vec::new(),
+        };
+        (laid.value, under.value, fields)
     }
 
     /// How many of the thing's values its base states, and how many it has.
@@ -85,16 +125,18 @@ impl LaidFields {
         self.from.of(pointer)
     }
 
-    /// Whether the value at `pointer` is laid by itself: it stands in the thing or a group of it.
-    fn lays(&self, pointer: &str) -> bool {
+    /// Where in the thing the field at `path` of the form is, when it is laid by itself: it stands
+    /// in the thing or a group of it.
+    fn laid_at<'p>(&self, path: &'p str) -> Option<&'p str> {
+        let pointer = path.strip_prefix(self.at.as_str())?;
         let around = pointer.rsplit_once('/').map_or("", |(around, _)| around);
-        around.is_empty() || self.groups.contains(around)
+        (around.is_empty() || self.groups.contains(around)).then_some(pointer)
     }
 
     fn whose(&self, layer: Layer) -> &str {
         match (layer, &self.base) {
             (Layer::Base, Some(base)) => &base.name,
-            _ => self.starts_as,
+            _ => &self.starts_as,
         }
     }
 
@@ -106,6 +148,12 @@ impl LaidFields {
             .filter(|value| !value.is_null())?;
         Some((value, self.whose(self.under_from.of(pointer))))
     }
+}
+
+/// What lies under a part of a form, and whose it is.
+pub struct Beneath {
+    pub whose: String,
+    pub fields: Map<String, Value>,
 }
 
 /// How a field's value stands, in the words the form says it in.
@@ -232,7 +280,7 @@ pub(super) fn stands(
     } else {
         Standing::Needed
     };
-    let Some(laid) = laid.filter(|laid| laid.lays(path)) else {
+    let Some((laid, path)) = laid.and_then(|laid| Some((laid, laid.laid_at(path)?))) else {
         return match value {
             Some(_) => Standing::Set { off },
             None => missing,

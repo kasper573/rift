@@ -1,8 +1,8 @@
 use super::nodes::{NodeText, Nodes};
 use crate::app::Editor;
 use crate::forms::{FormAction, FormCx};
-use crate::project::Project;
 use crate::project::files::content_of;
+use crate::project::{Project, scene_kept_in};
 use crate::scene_graph;
 use engine::core::content::{ContentFile, FolderReader, fields_file};
 use engine::core::script::ListedScriptModule;
@@ -11,7 +11,7 @@ use engine::core::script::ScriptDef;
 use engine::core::script::ScriptModule;
 use engine::systems::area::AreaModule;
 use engine::systems::area::OBJECT_RUNNER;
-use engine::systems::area::scene::{SCENE_FILE, SceneNode};
+use engine::systems::area::scene::SceneNode;
 use engine::systems::dialogue::Speaker;
 use engine::systems::npc::NPC_RUNNER;
 use engine::systems::npc::NpcDef;
@@ -54,7 +54,7 @@ impl ScriptPath {
     /// The script module at this place of `file`, as the file holds it now: one of a row's
     /// modules, a script module of a scene, or one of the scripts of a scene's object.
     pub(crate) fn module_in(&self, project: &Project, file: &str) -> Option<ScriptModule> {
-        let Some(bundle) = file.strip_suffix(&format!("/{SCENE_FILE}")) else {
+        let Some(bundle) = scene_kept_in(file) else {
             return match self {
                 ScriptPath::Module(pointer) => project
                     .value_at::<ListedScriptModule>(file, pointer)
@@ -72,10 +72,10 @@ impl ScriptPath {
         else {
             return None;
         };
-        match (&node.module, self) {
+        match (&**node, self) {
             (AreaModule::Script(module), ScriptPath::Module(_)) => Some(module.clone()),
-            (AreaModule::Object(object), ScriptPath::ObjectScript { script, .. }) => {
-                object.scripts.get(*script).cloned()
+            (module, ScriptPath::ObjectScript { script, .. }) => {
+                module.scripts()?.get(*script).cloned()
             }
             _ => None,
         }

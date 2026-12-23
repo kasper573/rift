@@ -1,5 +1,4 @@
 {
-  "footprint": {
-    "type": "none"
-  }
+  "shadow": true,
+  "stands": "ground"
 }

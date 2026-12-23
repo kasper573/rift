@@ -293,9 +293,9 @@ fn harbour() -> Sim {
                 { "type": "life", "who": [{ "what": "warden.npc.json" }], "at": { "x": 11.0, "y": 3.0 } },
                 { "type": "life", "who": [{ "what": "ferryman.npc.json" }], "at": { "x": 4.0, "y": 9.0 } },
                 {
-                    "type": "object",
+                    "type": "place",
                     "name": "road",
-                    "shape": { "type": "rect", "x": 12.5, "y": 5.5, "w": 1.0, "h": 1.0 },
+                    "outlines": [testkit::box_border([12.5, 5.5, 1.0, 1.0])],
                     "scripts": [{ "script": "road_pass.script.json" }],
                 },
             ]),

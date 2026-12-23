@@ -6,7 +6,7 @@
 //! framed, and another area opened and left; and on the area of the game's home place, which may
 //! be far larger, the stage drawn back over all it takes in. Every target comes from what the
 //! editor's probe reports, and what a scenario arms from the game (a prop, a creature, a terrain, a
-//! liquid, a floor, a way, a building style, another area) from the game's own content, so a
+//! liquid, a floor, a way, a building, another area) from the game's own content, so a
 //! scenario names nothing of any game.
 
 use std::cell::Cell;
@@ -16,9 +16,9 @@ use engine::core::content::{Content, ContentFile, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, WindowPx};
 use engine::systems::GameSettings;
-use engine::systems::area::prop::{Footprint, PropDef};
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::{AreaDef, AreaId};
-use engine::systems::build::{BuildingStyleDef, FloorDef};
+use engine::systems::build::{BuildingDef, FloorDef};
 use engine::systems::input::map::KeyModifiers;
 use engine::systems::npc::NpcDef;
 use engine::systems::probe::{
@@ -56,14 +56,14 @@ struct Picks {
     liquid: Option<String>,
     floor: Option<String>,
     way: Option<String>,
-    style: Option<String>,
+    building: Option<String>,
     other_area: Option<String>,
 }
 
 impl Picks {
     /// The first prop of the game nobody walks around, so that placing it anywhere changes no
     /// walk the game checks; the first terrain and the first liquid the area the game starts in
-    /// lays; the game's first creature, floor, way and building style; and the widest other area of
+    /// lays; the game's first creature, floor, way and building; and the widest other area of
     /// the game.
     fn of(content: &Content) -> Picks {
         let start = content.built::<GameSettings>().start.area;
@@ -81,7 +81,7 @@ impl Picks {
             prop: content
                 .table::<PropDef>()
                 .iter()
-                .filter(|(_, prop)| prop.footprint == Footprint::None)
+                .filter(|(_, prop)| prop.footprint.is_none())
                 .map(|(id, _)| id.path(content))
                 .min()
                 .map(str::to_owned),
@@ -98,7 +98,7 @@ impl Picks {
                 .map(|id| id.path(content).to_owned()),
             floor: first::<FloorDef>(content),
             way: first::<WayDef>(content),
-            style: first::<BuildingStyleDef>(content),
+            building: first::<BuildingDef>(content),
             other_area: content
                 .table::<AreaDef>()
                 .iter()
@@ -193,7 +193,7 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
     let drawn: Vec<Drawn> = [
         (picks.floor, FLOOR_BOX),
         (picks.way, WAY_RUN),
-        (picks.style.clone(), HOUSE_BOX),
+        (picks.building.clone(), HOUSE_BOX),
     ]
     .into_iter()
     .filter_map(|(kind, span)| Some(Drawn { kind: kind?, span }))
@@ -206,12 +206,12 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
             ..scenario("editor-draw", Class::Busy, |_| Ok(()))
         });
     }
-    if let Some(style) = picks.style {
+    if let Some(building) = picks.building {
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
                 take_in(driver, BUILT_ACROSS)?;
                 let house = Drawn {
-                    kind: style.clone(),
+                    kind: building.clone(),
                     span: HOUSE_BOX,
                 };
                 draw_on_dry_land(driver, &land, &house)?;
@@ -1233,7 +1233,7 @@ const PACK_BOX: Offset<WindowPx> = Offset::new(90.0, 60.0);
 /// How much ground the stage takes in for the packs: each then has a few metres to live in.
 const PACK_ACROSS: Meters = Meters(24.0);
 /// How much ground the stage takes in for what is built, and how far the drags of a floor, a way
-/// and a house go over it: a house roomy enough for any style's flight of stairs.
+/// and a house go over it: a house roomy enough for any kind's flight of stairs.
 const BUILT_ACROSS: Meters = Meters(90.0);
 const FLOOR_BOX: Offset<Meters> = Offset::new(8.0, 6.0);
 const WAY_RUN: Offset<Meters> = Offset::new(16.0, 6.0);

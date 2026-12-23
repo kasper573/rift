@@ -10,7 +10,7 @@ use engine::systems::actor::model::Skeletons;
 use engine::systems::actor::preset::ModelPresetDef;
 pub use engine::systems::actor::skeleton::NameKind;
 use engine::systems::actor::skeleton::{ClipSet, MoveName, Rung, SkeletonDef, SkeletonId};
-use engine::systems::actor::{MaterialDef, ModelDef, ModelId, ModelPartDef};
+use engine::systems::actor::{BodyMaterialDef, ModelDef, ModelId, ModelPartDef};
 use engine::systems::actor::{Motion, Pose};
 use engine::systems::class::ClassDef;
 use engine::systems::item::{ItemDef, Wear};
@@ -279,7 +279,12 @@ fn skeleton_of(content: &Content, (table, key): (&str, &str), path: &str) -> Opt
         SkeletonDef::TABLE => content.by_path::<SkeletonDef>(key),
         ModelDef::TABLE => Some(content.by_path::<ModelDef>(key)?.get(content).skeleton),
         ModelPartDef::TABLE => Some(content.by_path::<ModelPartDef>(key)?.get(content).skeleton),
-        MaterialDef::TABLE => Some(content.by_path::<MaterialDef>(key)?.get(content).skeleton),
+        BodyMaterialDef::TABLE => Some(
+            content
+                .by_path::<BodyMaterialDef>(key)?
+                .get(content)
+                .skeleton,
+        ),
         NpcDef::TABLE => Some(model_skeleton(
             content
                 .by_path::<NpcDef>(key)?

@@ -704,17 +704,14 @@ fn welcome_at(content: &Content, place: Place, travels: Travels) -> bool {
     welcome_in(content, place.area, travels) && !barred_indoors(content, place, travels)
 }
 
-/// Whether `place` lies in a room of a building whose style bars mounts that travel as
+/// Whether `place` lies in a room of a building whose kind bars mounts that travel as
 /// `travels`.
 fn barred_indoors(content: &Content, place: Place, travels: Travels) -> bool {
     area::load(content, place.area)
         .building_at(place.at, place.storey)
         .is_some_and(|(_, building)| {
-            building
-                .style
-                .get(content)
-                .bars_mounts
-                .contains(&MountKind::from(travels))
+            let mounts = &building.building.get(content).mounts;
+            !mounts.allow(MountKind::from(travels))
         })
 }
 
@@ -736,7 +733,14 @@ impl Default for MountsAllowed {
 }
 
 impl MountsAllowed {
-    fn allow(&self, kind: MountKind) -> bool {
+    /// None at all.
+    pub const NONE: MountsAllowed = MountsAllowed::All(false);
+
+    pub fn is_none(&self) -> bool {
+        *self == MountsAllowed::NONE
+    }
+
+    pub fn allow(&self, kind: MountKind) -> bool {
         match self {
             MountsAllowed::All(allowed) => *allowed,
             MountsAllowed::Listed(kinds) => kinds.contains(&kind),

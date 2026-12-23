@@ -7,7 +7,7 @@ use engine::core::render::world::gpu::arena::ModelVertex;
 use engine::core::units::Meters;
 use engine::systems::area::{self, AreaDef};
 use serde_json::{Value, json};
-use testkit::{Game, Map, box_glb, path};
+use testkit::{Game, Map, box_footprint, box_glb, path};
 
 const LONG: f32 = 4.0;
 const TALL: f32 = 4.0;
@@ -125,12 +125,12 @@ const WALL_AT: Pos<Meters> = Pos::new(8.0, 8.0);
 /// A yard with a wall running east and west across it, and a gate standing at `gate`.
 fn walled(gate: Option<Pos<Meters>>) -> Game {
     let mut scene = vec![json!({
-        "type": "prop",
+        "type": "thing",
         "prop": path("prop", "wall"),
         "at": { "x": WALL_AT.x, "y": WALL_AT.y },
     })];
     scene.extend(gate.map(|at| {
-        json!({ "type": "prop", "prop": path("prop", "gate"), "at": { "x": at.x, "y": at.y } })
+        json!({ "type": "thing", "prop": path("prop", "gate"), "at": { "x": at.x, "y": at.y } })
     }));
     let grey = [0.5, 0.5, 0.5, 1.0];
     Game::new()
@@ -139,7 +139,7 @@ fn walled(gate: Option<Pos<Meters>>) -> Game {
             "wall",
             box_glb(Vec3::new(LONG * 2.0, TALL, THICK), "stone", grey),
             json!({
-                "footprint": { "type": "box", "width": LONG * 2.0, "depth": THICK },
+                "footprint": box_footprint(f64::from(LONG) * 2.0, f64::from(THICK)),
                 "carvable": true,
             }),
         )
@@ -150,7 +150,7 @@ fn walled(gate: Option<Pos<Meters>>) -> Game {
                 "wood",
                 grey,
             ),
-            json!({ "footprint": { "type": "none" }, "opening": { "through": "z" } }),
+            json!({ "footprint": [], "opening": { "passes": "shut" } }),
         )
         .area("yard", &Map::open(16, 16), Value::Array(scene))
         .hero("yard", 2.0, 2.0)

@@ -165,8 +165,9 @@ pub(super) fn without_shape(segment: &str) -> &str {
     }
 }
 
-/// `values`, each what `schema` describes, as one: what the first that has a value states, the
-/// rows of a list kept in no order told apart by what they say but for their numbers.
+/// `values`, each what `schema` describes, as one: what the first that has a value states, an empty
+/// list only where none holds more, as a form leaves out a field that holds nothing, the rows of a
+/// list kept in no order told apart by what they say but for their numbers.
 fn together(
     root: &Value,
     schema: &Value,
@@ -175,7 +176,10 @@ fn together(
     rows: &mut HashMap<String, Vec<Vec<Option<usize>>>>,
 ) -> Value {
     let there = |value: &Option<&Value>| value.is_some_and(|value| !value.is_null());
-    let Some(first) = values.iter().find(|value| there(value)).copied().flatten() else {
+    let holds = |value: &Option<&Value>| there(value) && *value != Some(&Value::Array(Vec::new()));
+    let first = values.iter().find(|value| holds(value));
+    let first = first.or_else(|| values.iter().find(|value| there(value)));
+    let Some(first) = first.copied().flatten() else {
         return Value::Null;
     };
     let shape = schema::non_null(root, schema);

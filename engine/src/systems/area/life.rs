@@ -15,12 +15,12 @@ use crate::core::math::Pos;
 use crate::core::script::Expr;
 use crate::core::units::{Degrees, Meters, PerSquareKm, Seconds, Storey};
 use crate::systems::actor::Pose;
+use crate::systems::area::prop::PropDef;
 use crate::systems::liquid::{LiquidDef, LiquidId};
 use crate::systems::npc::NpcDef;
 use crate::systems::population::{
     Lives, LivesIn, LivesOn, MOST_COUNTED, Population, SpawnShare, Spawns,
 };
-use crate::systems::resource::ResourceDef;
 use crate::systems::spawner::{Schedule, Spawner, SpawnerWave};
 
 /// What a share under a condition that asks about whoever looks is told.
@@ -127,7 +127,7 @@ pub struct LifeShare {
 
 crate::named_by_kind! {
     /// What lives: a creature, or what is harvested and grows again.
-    pub enum LifeKind { Npc(NpcDef), Resource(ResourceDef) }
+    pub enum LifeKind { Npc(NpcDef), Prop(PropDef) }
 }
 
 crate::named_by_kind! {
@@ -375,7 +375,7 @@ impl Life {
                 .map(|share| SpawnShare {
                     what: match share.what {
                         LifeKind::Npc(npc) => Spawns::Npc { npc },
-                        LifeKind::Resource(resource) => Spawns::Resource { resource },
+                        LifeKind::Prop(resource) => Spawns::Resource { resource },
                     },
                     share: share.share,
                     when: share.when.clone(),

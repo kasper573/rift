@@ -62,7 +62,7 @@ pub enum EditorKey {
     TopDown,
     SelectAtCursor,
     PasteInPlace,
-    MakeBlueprint,
+    SaveForReuse,
     Listen,
     HourEarlier,
     HourLater,
@@ -71,7 +71,7 @@ pub enum EditorKey {
     AsAuthored,
     PlayDay,
     FilterScene,
-    OpenBlueprint,
+    OpenSavedGroup,
     Group,
     Ungroup,
     NewFolder,
@@ -247,9 +247,9 @@ impl EditorKey {
             SelectTool | ArmUnderPointer | SearchCatalogue | TakeBack | StoreyUp | StoreyDown
             | TurnClockwise | TurnCounter | WalkOverlay | ContoursOverlay | FootprintsOverlay
             | AutomaticOverlay | FlowOverlay | BrushSmaller | BrushLarger | FrameSelection
-            | TopDown | SelectAtCursor | PasteInPlace | MakeBlueprint | Listen | HourEarlier
+            | TopDown | SelectAtCursor | PasteInPlace | SaveForReuse | Listen | HourEarlier
             | HourLater | TurnEarlier | TurnLater | AsAuthored | PlayDay => KeyScope::Area,
-            FilterScene | OpenBlueprint | Group | Ungroup | NewFolder | Cut | Hide | Lock
+            FilterScene | OpenSavedGroup | Group | Ungroup | NewFolder | Cut | Hide | Lock
             | ShowOnly | ShowEverything | UnlockEverything => KeyScope::SceneGraph,
             PlayPause | StepBack | StepOn | ApexCue | StepCue | GripMove | GripTurn | AxisX
             | AxisY | AxisZ => KeyScope::Model,
@@ -316,7 +316,7 @@ impl EditorKey {
             TopDown => "look straight down",
             SelectAtCursor => "select what is under the keyboard cursor",
             PasteInPlace => "paste at the same spot",
-            MakeBlueprint => "make a blueprint of the selection",
+            SaveForReuse => "save the selection for reuse",
             Listen => "held while clicking: listen at a spot",
             HourEarlier => "show the area an hour earlier",
             HourLater => "show the area an hour later",
@@ -325,12 +325,12 @@ impl EditorKey {
             AsAuthored => "show the area in its authored light",
             PlayDay => "over the hour: play or pause the day",
             FilterScene => "filter the scene",
-            OpenBlueprint => "open a placement's blueprint",
-            Group => "group into a new folder",
+            OpenSavedGroup => "open the page of a copy's saved group",
+            Group => "put into a new group",
             Ungroup => "ungroup",
-            NewFolder => "new folder here",
+            NewFolder => "new group here",
             Reorder => "move the row marked in a list, or in the scene, up or down",
-            Cut => "cut, to paste into the selected folder",
+            Cut => "cut, to paste into the selected group",
             Hide => "hide or show",
             Lock => "lock or unlock",
             ShowOnly => "held clicking an eye: show only this; again to restore",
@@ -390,7 +390,7 @@ impl EditorKey {
             ]),
             Confirm => Binding::Press(vec![ui::keys::CONFIRM]),
             NewLine => press(Modifiers::SHIFT, Key::Enter),
-            OpenInNewTab | AddChoice | OpenBlueprint => press(command, Key::Enter),
+            OpenInNewTab | AddChoice | OpenSavedGroup => press(command, Key::Enter),
             Cancel => Binding::Press(vec![ui::keys::CANCEL]),
             Move => Binding::Arrows(plain),
             MoveUnmarked => Binding::Arrows(command),
@@ -434,7 +434,7 @@ impl EditorKey {
             UnlockEverything => press(Modifiers::ALT | Modifiers::SHIFT, Key::L),
             SelectAtCursor | PlayPause | PlayDay => press(plain, Key::Space),
             PasteInPlace => press(command | Modifiers::SHIFT, Key::V),
-            MakeBlueprint => press(command | Modifiers::ALT, Key::B),
+            SaveForReuse => press(command | Modifiers::ALT, Key::B),
             HourEarlier => press(plain, Key::Comma),
             HourLater => press(plain, Key::Period),
             TurnEarlier => press(Modifiers::SHIFT, Key::Comma),

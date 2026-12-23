@@ -14,7 +14,6 @@ use bevy::platform::collections::HashMap;
 
 use crate::core::aged::{Aged, Kept};
 use crate::core::content::Content;
-use crate::core::content::media::GltfInfos;
 use crate::core::ground::{ClumpField, Clumps, LaidGround, RankedNoise, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Rng};
 use crate::core::units::{Bytes, Degrees, Meters};
@@ -98,7 +97,6 @@ impl StandsShown for AllShown {
 
 impl Stands {
     pub fn of(content: &Content, terrains: &[TerrainId]) -> Stands {
-        let models = content.built::<GltfInfos>();
         let grown: Vec<GrownStand> = terrains
             .iter()
             .enumerate()
@@ -114,8 +112,7 @@ impl Stands {
                     .props
                     .iter()
                     .map(|kind| {
-                        let model = kind.prop.get(content).model.path();
-                        models.0.get(&model).map_or(0.0, |model| {
+                        kind.prop.get(content).info(content).map_or(0.0, |model| {
                             let spread = model.bounds.max - model.bounds.min;
                             f64::from(spread.x.max(spread.z))
                         })

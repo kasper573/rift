@@ -9,8 +9,8 @@ use std::time::SystemTime;
 
 use engine::core::content::files;
 use engine::core::content::{
-    BundlePartLists, ContentFolder, FileHash, FileHashes, FileVersion, FolderEntry, RULES_FILE,
-    SETTINGS_FILE, entries_in, table_of,
+    BundlePartLists, ContentFolder, FileHash, FileHashes, FileShape, FileVersion, FolderEntry,
+    RULES_FILE, SETTINGS_FILE, entries_in, table_of,
 };
 use engine::core::par;
 use engine::core::work::{Work, WorkKind, WorkStep};
@@ -420,8 +420,8 @@ impl ProjectFiles {
         String::from_utf8(self.get(path)?.to_vec()).ok()
     }
 
-    /// The fields the file at `path` states as JSON: none stated for a clip's own file while the
-    /// clip goes without one.
+    /// The fields the file at `path` states as JSON: none stated for the file beside a media file
+    /// that goes without one.
     pub fn json(&self, path: &str) -> Option<Arc<serde_json::Value>> {
         let Some(entry) = self.entries.get(path) else {
             let states_nothing = files::may_be_left_out(path)
@@ -491,13 +491,17 @@ impl ProjectFiles {
         files
     }
 
-    /// Every file that makes up what is at `path`: a file itself, or a bundle's every part.
+    /// Every file that makes up what is at `path`: a file itself, a bundle's every part, or a media
+    /// file with the one beside it.
     pub fn files_of(&self, path: &str) -> Vec<String> {
         if self.entries.contains_key(path) {
-            vec![path.to_owned()]
-        } else {
-            self.paths_under(&folder_entry(path)).cloned().collect()
+            return vec![path.to_owned()];
         }
+        let parts = match files::shape_of(path) {
+            Some(FileShape::Media(_)) => format!("{path}."),
+            _ => folder_entry(path),
+        };
+        self.paths_under(&parts).cloned().collect()
     }
 
     pub(crate) fn paths_under(&self, prefix: &str) -> impl Iterator<Item = &String> {

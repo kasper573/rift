@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use super::building::{BuiltPiece, BuiltShape};
+use super::stood::{BuiltPiece, BuiltShape};
 use crate::core::math::Rect;
 use crate::core::units::Meters;
 use crate::systems::area::scenery::expand::{ChunkSpan, SceneryChunk};

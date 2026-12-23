@@ -15,7 +15,6 @@ use super::survey::{PropPlans, Survey};
 use crate::core::content::Content;
 use crate::core::derived::{self, DerivedKey};
 use crate::core::render::world::gpu::impostor::PlanFromAbove;
-use crate::systems::area::prop::Footprint;
 use crate::systems::area::scenery::{PropKindAsked, PropKinds};
 use crate::systems::area::{self, AreaId, PropId};
 
@@ -151,7 +150,7 @@ fn drawn_props(content: &Content, area: AreaId) -> Vec<PropId> {
                 .copied()
                 .chain(area.stood.iter().map(|placed| placed.prop))
         })
-        .filter(|prop| !matches!(prop.get(content).footprint, Footprint::None))
+        .filter(|prop| !prop.get(content).footprint.is_none())
         .collect();
     props.sort_unstable();
     props.dedup();

@@ -94,9 +94,8 @@ fn ground_that_comes_to_be_held_comes_to_life_a_little_each_tick_and_an_arrival_
     let things: Vec<serde_json::Value> = (0..THINGS)
         .map(|nth| {
             json!({
-                "type": "object",
-                "shape": { "type": "point", "x": 530.0 + (nth % 20) as f64, "y": 3.0 + (nth / 20) as f64 },
-                "title": "Crate",
+                "type": "thing",
+                "at": { "x": 530.0 + (nth % 20) as f64, "y": 3.0 + (nth / 20) as f64 }, "use": { "title": "Crate" },
             })
         })
         .collect();

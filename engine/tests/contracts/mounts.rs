@@ -5,6 +5,7 @@ use engine::core::math::Pos;
 use engine::core::script::Value as Recalled;
 use engine::core::units::{MeterPos, Meters, Seconds, Storey};
 use engine::systems::area::Place;
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::item::{self, UseItemRequest};
@@ -16,7 +17,7 @@ use engine::systems::npc::{self, NpcDef};
 use engine::systems::player::snapshot::{CharacterSnapshot, JoinAs, JoinOrigin, SnapshotSpot};
 use engine::systems::player::{self, AreaDrawn};
 use engine::systems::probe::{GameAnswers, ProbeGame, ProbeGameQuestion};
-use engine::systems::resource::{self, GatherRequest, ResourceDef, StopGathering, Working};
+use engine::systems::resource::{self, GatherRequest, StopGathering, Working};
 use engine::systems::skill::{self, CastAim, SkillDef, UseSkillRequest};
 use engine::systems::stat::{self, StatKind};
 use engine::systems::{actor, reach, request_sources, status};
@@ -366,9 +367,11 @@ fn a_rider_works_what_is_in_reach_of_their_mount_until_it_moves_on() {
     launch(&mut server, 2, hale);
     server.village.give(hale, "lure", 2);
     let village = server.village.id::<AreaDef>("village");
-    let shoal = server.village.id::<ResourceDef>("shoal");
-    let [near, far] = [18.5, 23.0]
-        .map(|x| resource::spawn(&mut server.village.world, shoal, Pos::new(x, 6.0), village));
+    let shoal = server.village.id::<PropDef>("shoal");
+    let [near, far] = [18.5, 23.0].map(|x| {
+        resource::spawn(&mut server.village.world, shoal, Pos::new(x, 6.0), village)
+            .expect("a shoal stands")
+    });
     let working = |server: &Server| {
         server
             .village
@@ -663,7 +666,7 @@ fn someone_flying_past_comes_near_only_an_npc_watching_for_fliers_and_landing_ne
     let game = [("lookout", true), ("fisher", false)]
         .into_iter()
         .fold(game(), watching)
-        .edit_scene("area", "village", |scene| {
+        .edit_scene("village", |scene| {
             *scene = json!([
                 { "type": "life", "who": [{ "what": path("npc", "lookout") }], "at": { "x": 6.0, "y": 10.0 } },
                 { "type": "life", "who": [{ "what": path("npc", "fisher") }], "at": { "x": 6.0, "y": 8.0 } },
@@ -913,23 +916,21 @@ fn game() -> Game {
         )
         .asset("hook.png", testkit::png(1, 1))
         .sfx("plop")
-        .prop("ripples", json!({ "type": "none" }))
         .resource("lure", 20)
         .resource("trout", 20)
-        .row(
-            "resource",
+        .prop_of(
             "shoal",
-            json!({
+            testkit::glb(&[]),
+            json!({ "harvest": {
                 "name": "Shoal",
-                "look": path("prop", "ripples"),
-                "quantity": 9,
-                "max_occupants": 3,
+                "holds": 9,
+                "at_once": 3,
                 "work": "line",
-                "spends": [{ "item": path("item", "lure") }],
+                "uses_up": [{ "item": path("item", "lure") }],
                 "reach": 4.0,
                 "takes": ANGLING,
                 "drops": [{ "item": path("item", "trout") }],
-            }),
+            } }),
         )
         .item("bridle", casts("call_mare"))
         .item("feather", casts("call_crow"))

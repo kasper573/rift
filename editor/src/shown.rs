@@ -41,6 +41,7 @@ pub struct ShownPass {
     pub covers: Vec<Rect>,
     pub trees: Vec<ShownTree>,
     pub stage: Option<ShownStage>,
+    pub preview: Option<ShownPreview>,
     pub catalogue: Option<ShownCatalogue>,
     pub timelines: Vec<ShownTimeline>,
     pub tree_time: Duration,
@@ -295,6 +296,16 @@ pub struct ShownRow {
     pub open: bool,
 }
 
+/// The preview of a prop, with what of it takes a click or a drag.
+#[derive(Clone)]
+pub struct ShownPreview {
+    pub rect: Rect,
+    /// The handles on the model, by what each moves.
+    pub handles: Vec<(String, Pos2)>,
+    /// The pieces of the model a click changes, where a probe asked.
+    pub pieces: Vec<Pos2>,
+}
+
 #[derive(Clone)]
 pub struct ShownStage {
     pub rect: Rect,
@@ -531,6 +542,10 @@ pub fn tree(ctx: &Context, tree: ShownTree, took: Duration) {
 
 pub fn stage(ctx: &Context, stage: ShownStage) {
     with_pass(ctx, |pass| pass.stage = Some(stage));
+}
+
+pub fn preview(ctx: &Context, preview: ShownPreview) {
+    with_pass(ctx, |pass| pass.preview = Some(preview));
 }
 
 /// Tells the pass of the catalogue it draws, where a probe asked for it.

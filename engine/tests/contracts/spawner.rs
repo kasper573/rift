@@ -379,7 +379,7 @@ fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
     let mut sim = served(game(json!({ "waits": true })), "vault", NOON);
     sim.run(2.0);
     assert_eq!(named(&mut sim), [""; 0], "a life that waits brings nothing");
-    spawner::wake(&mut sim.world, "waves");
+    spawner::wake(&mut sim.world, "waves", None);
     sim.run(0.5);
     assert_eq!(
         named(&mut sim),
@@ -448,11 +448,10 @@ fn a_round_whose_last_two_fall_in_one_tick_is_cleared_once() {
             { "type": "life", "name": "reward", "waves": rewarded },
         ]),
     ))
-    .prop("chest", json!({ "type": "none" }))
-    .row(
-        "spawnable",
+    .prop_of(
         "chest",
-        json!({ "title": "Chest", "look": path("prop", "chest") }),
+        testkit::glb(&[]),
+        json!({ "use": { "title": "Chest" } }),
     )
     .script(
         "vault_rounds",
@@ -461,7 +460,7 @@ fn a_round_whose_last_two_fall_in_one_tick_is_cleared_once() {
             "cleared": { "type": "on", "event": "round_cleared", "life": "waves", "next": "give" },
             "give": {
                 "type": "spawn_object",
-                "spawnable": path("spawnable", "chest"),
+                "prop": path("prop", "chest"),
                 "at": { "type": "event", "event": "at" },
             },
         }),

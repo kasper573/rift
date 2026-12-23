@@ -1,16 +1,23 @@
 //! Bringing files from anywhere on disk into a folder of the game as they come: folders whole,
 //! archives unpacked, FBX files converted to glTF binaries. They are read in the background, then
 //! listed to pick from before anything is written: a file already in the game is replaced only
-//! when picked, and one the game would read as content or settings is never imported.
+//! when picked, and one the game would read as content or settings is never imported. A model of a
+//! thing that moves by no joints comes in as a prop, and one alone without being asked about.
 
 mod fbx;
 mod gather;
+pub mod model;
+pub mod programs;
+pub mod repair;
+pub mod returning;
+pub(crate) mod taking;
 
 use std::path::PathBuf;
 
 use engine::core::audio::playback::SfxDef;
-use engine::core::content::files::{GameFile, classify, without_extension};
-use engine::core::content::{AssetKind, ContentFile};
+use engine::core::content::files::{GameFile, classify, part_file, without_extension};
+use engine::core::content::{AssetKind, ContentFile, fields_file, table_of};
+use engine::systems::area::prop::PropDef;
 use engine::systems::registry;
 use ui::egui::{self, Context, Ui};
 use ui::{controls, dialog, form, theme, words};
@@ -18,12 +25,16 @@ use ui::{controls, dialog, form, theme, words};
 pub use fbx::glb_of_fbx;
 pub use gather::{Came, GatherFailure, Gathered, GatheredFile, gather};
 
+use self::model::Model;
+use self::taking::{make_prop, not_a_prop, prop_path};
 use crate::app::Editor;
 use crate::lists;
+use crate::messages::MessageAction;
 use crate::modal::ModalDialog;
 use crate::moves::file_name;
 use crate::project::{ContentEdit, FileBytes, ProjectFiles, clip_of, files};
 use crate::rows::name_from;
+use crate::views::prop;
 use crate::views::sound::put_clip;
 
 pub struct ImportDialog {
@@ -42,6 +53,8 @@ pub struct Incoming {
     pub take: bool,
     pub replaces: bool,
     pub refused: Option<String>,
+    /// The model it holds, where it comes in as a prop.
+    prop: Option<Model>,
 }
 
 /// Reads `sources`, the editor waiting for it, then opens the list of what they hold to import into
@@ -63,7 +76,9 @@ pub fn begin(editor: &mut Editor, folder: String, sources: Vec<PathBuf>) {
             };
             let (files, failed) = review(&project.files, &folder, gathered);
             let plain = |file: &Incoming| file.take && without_extension(&file.path).is_some();
-            if failed.is_empty() && !files.is_empty() && files.iter().all(plain) {
+            let plain = failed.is_empty() && !files.is_empty() && files.iter().all(plain);
+            let one_or_sounds = files.len() == 1 || files.iter().all(|file| file.prop.is_none());
+            if plain && one_or_sounds {
                 match import(editor, files) {
                     Ok(made) => came_in(editor, &made),
                     Err(error) => editor.warn(error),
@@ -99,7 +114,20 @@ pub fn review(
             } else {
                 format!("{folder}/{named}")
             };
-            let refused = refusal(&path, &types);
+            let model = path.ends_with(".glb").then(|| Model::read(&found.bytes));
+            let (path, prop, broken) = match model {
+                Some(Ok(model)) if is_prop(&model) => {
+                    let prop = prop_path(&path);
+                    let heavy = not_a_prop(&model);
+                    (part_file(&prop, ".glb"), Some(model), heavy)
+                }
+                Some(Err(why)) => (path, None, Some(format!("the model doesn't read: {why}"))),
+                _ => (path, None, None),
+            };
+            let refused = broken.or_else(|| match &prop {
+                Some(_) => None,
+                None => refusal(&path, &types),
+            });
             let sound = without_extension(&path);
             let replaces =
                 files.contains(&path) || sound.is_some_and(|sound| clip_of(files, sound).is_some());
@@ -110,6 +138,7 @@ pub fn review(
                 came: found.came,
                 replaces,
                 refused,
+                prop,
             }
         })
         .collect();
@@ -126,18 +155,72 @@ pub fn import(editor: &mut Editor, incoming: Vec<Incoming>) -> Result<Vec<String
         return Err("no file is picked to import".to_owned());
     }
     let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let tall = prop::walker(editor);
     let mut edit = ContentEdit::new(match &taken[..] {
         [one] => format!("Import {}", crate::tabs::shown_path(&one.path)),
         many => format!("Import {}", words::counted(many.len(), "file")),
     });
     let mut made = Vec::with_capacity(taken.len());
     for file in taken {
-        let bytes = FileBytes::from(file.bytes);
-        put_clip(&mut edit, &project.files, &file.path, bytes);
+        match file.prop {
+            Some(model) => {
+                let prop = files::content_holding(&file.path).unwrap_or(&file.path);
+                make_prop(&mut edit, project, prop, model, tall)
+                    .map_err(|why| format!("{}: {why}", crate::tabs::shown_path(prop)))?;
+            }
+            None => {
+                let bytes = FileBytes::from(file.bytes);
+                put_clip(&mut edit, &project.files, &file.path, bytes);
+            }
+        }
         made.push(file.path);
     }
     editor.try_apply(edit)?;
     Ok(made)
+}
+
+/// Opens the page of the prop at `prop`, just brought in, and offers to have its model alone.
+fn prop_came_in(editor: &mut Editor, prop: &str) {
+    editor.open_row(PropDef::TABLE, prop);
+    let Some(project) = &editor.project else {
+        return;
+    };
+    let applied = project.history.applied();
+    let text = format!("Imported {} as a prop", editor.name_of(prop));
+    editor.tell_with(
+        text,
+        false,
+        vec![
+            MessageAction::OnlyTheModel { applied },
+            MessageAction::Undo { applied },
+        ],
+    );
+}
+
+/// Has the prop the last import made be a model file alone, beside where it was.
+pub(crate) fn only_the_model(editor: &mut Editor) -> Result<(), String> {
+    let project = editor.project.as_ref().ok_or("no folder is open")?;
+    let step = project.history.steps().get(project.history.applied() - 1);
+    let step = step.ok_or("the import is gone")?;
+    let made = step.after.iter().find(|after| after.file.ends_with(".glb"));
+    let model = &made.ok_or("the import made no model")?.file;
+    let prop = files::content_holding(model).unwrap_or(model);
+    let alone = format!("{}.glb", prop.trim_end_matches(".prop"));
+    if project.files.contains(&alone) {
+        return Err(format!("{alone} is there already"));
+    }
+    let bytes = project.files.get(model).ok_or("the model is gone")?;
+    let label = step.label.clone();
+    let mut edit = ContentEdit::new(label.clone()).amending(&label);
+    edit.write(alone.clone(), bytes);
+    edit.remove(model.clone());
+    edit.remove(fields_file(prop));
+    editor.try_apply(edit)?;
+    lists::reveal(editor, &alone);
+    editor.tell(format!(
+        "{alone} is a model file, and nothing of the game yet"
+    ));
+    Ok(())
 }
 
 pub fn dialog(editor: &mut Editor, ctx: &Context, mut dialog: ImportDialog) -> Option<ModalDialog> {
@@ -189,6 +272,7 @@ fn came_in(editor: &mut Editor, made: &[String]) {
         return;
     };
     match without_extension(first) {
+        Some(prop) if table_of(prop) == Some(PropDef::TABLE) => prop_came_in(editor, prop),
         Some(sound) => {
             lists::reveal(editor, sound);
             editor.open_path(sound);
@@ -287,6 +371,9 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
                         (Some(why), _) => {
                             ui.colored_label(theme::DANGER, why);
                         }
+                        (None, _) if file.prop.is_some() => {
+                            ui.label(theme::faint("becomes a prop"));
+                        }
                         (None, Came::Converted { from }) => {
                             ui.label(theme::faint(format!("from {}", file_name(from))));
                         }
@@ -316,6 +403,11 @@ fn listing(ui: &mut Ui, dialog: &mut ImportDialog) {
                 }
             });
     }
+}
+
+/// Whether `model` is a thing that stands there: a mesh that moves by no joints.
+fn is_prop(model: &Model) -> bool {
+    !model.has_joints() && !model.faces().is_empty()
 }
 
 /// Why the file at `path` is never imported: the game would read it as content or settings, or

@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use engine::core::content::{ContentFile, FolderReader, parent_of, table_of};
 use engine::core::script::ScriptDef;
+use engine::systems::GameSettings;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{BlueprintDef, TerrainDef, WeatherDef};
-use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
+use engine::systems::area::{AreaDef, GroupDef, TerrainDef, WeatherDef};
+use engine::systems::build::{BuildingDef, FloorDef, WallDef};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
-use engine::systems::resource::ResourceDef;
 use engine::systems::way::WayDef;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -20,8 +20,8 @@ use ui::egui::{Rect as ERect, Stroke as EStroke, Ui, Vec2};
 use ui::input;
 use ui::theme;
 
-use super::AreaSnapshot;
 use super::kinds::{Armed, GroundBrush, PlainKind, Shelf};
+use super::{AreaSnapshot, view_key};
 use crate::app::Editor;
 use crate::icons::{self, IconTone};
 use crate::keymap::EditorKey;
@@ -156,13 +156,32 @@ pub fn arm(editor: &mut Editor, view_key: &str, kind: Armed) {
     view.drawing.arm(kind);
 }
 
+/// Opens the area worked in last, or the one the game starts in, with the thing at `path` in hand.
+pub(crate) fn put_in_the_world(editor: &mut Editor, path: &str) {
+    let worked_in = editor.views.area.active.clone();
+    let worked_in = worked_in.filter(|bundle| table_of(bundle) == Some(AreaDef::TABLE));
+    let starts_in = || {
+        let project = editor.project.as_ref()?;
+        let content = project.content.as_ref()?;
+        let start = &content.try_built::<GameSettings>()?.start;
+        project.reader().path_of(start.area).map(str::to_owned)
+    };
+    let Some(area) = worked_in.or_else(starts_in) else {
+        editor.warn("There is no area to put it in yet");
+        return;
+    };
+    editor.open_row(AreaDef::TABLE, &area);
+    editor.views.area.ensure_view(&area);
+    arm(editor, &view_key(&area), Armed::File(path.to_owned()));
+}
+
 /// How many of its cards' pictures the catalogue decodes in one frame: each is decoded whole,
 /// which takes a picture the size of a terrain's several milliseconds.
 const PICTURES_DECODED_PER_FRAME: u32 = 1;
 
 pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSnapshot) {
     let armed = editor.views.area.view(view_key).drawing.armed().cloned();
-    let (shelf, needle, confirmed) = bar(editor, ui, view_key);
+    let (shelf, needle, confirmed) = bar(editor, ui, view_key, snapshot);
     let cards = listed(editor, view_key, snapshot, shelf, &needle);
     let mut decodes = PICTURES_DECODED_PER_FRAME;
     ui.add_space(4.0);
@@ -240,14 +259,14 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: &AreaSna
 
 /// The shelves as chips and the search across them: the shelf picked, what is searched for, and
 /// whether the search was just confirmed.
-fn bar(editor: &mut Editor, ui: &mut Ui, view_key: &str) -> (Shelf, String, bool) {
-    let armed_shelf = editor
-        .views
-        .area
-        .view(view_key)
-        .drawing
-        .armed()
-        .and_then(Armed::shelf);
+fn bar(
+    editor: &mut Editor,
+    ui: &mut Ui,
+    view_key: &str,
+    snapshot: &AreaSnapshot,
+) -> (Shelf, String, bool) {
+    let armed = editor.views.area.view(view_key).drawing.armed();
+    let armed_shelf = armed.map(|armed| shelf_of(snapshot, armed));
     let catalogue = &mut editor.views.area.view_mut(view_key).catalogue;
     let mut confirmed = false;
     ui.add_space(4.0);
@@ -368,17 +387,31 @@ fn listed(
     cards
 }
 
-/// Whether the file at `path` sits on `shelf`: a prop that is an opening sits with what is
-/// built, every other with the things.
+/// The shelf the card of `armed` lies on.
+fn shelf_of(snapshot: &AreaSnapshot, armed: &Armed) -> Shelf {
+    match armed {
+        Armed::Brush(_) => Shelf::Land,
+        Armed::Plain(plain) => plain.shelf(),
+        Armed::File(path) => (Shelf::VARIANTS.iter().copied())
+            .find(|&shelf| {
+                table_of(path).is_some_and(|table| shelf.tables().contains(&table))
+                    && on_shelf(snapshot, shelf, path)
+            })
+            .unwrap_or(Shelf::Things),
+    }
+}
+
+/// Whether the file at `path` sits on `shelf`: a prop that goes into a wall sits with what is
+/// built, one that is harvested with what lives, every other with the things.
 fn on_shelf(snapshot: &AreaSnapshot, shelf: Shelf, path: &str) -> bool {
     if table_of(path) != Some(PropDef::TABLE) {
         return true;
     }
-    let opening = snapshot
-        .content
-        .by_path::<PropDef>(path)
-        .is_some_and(|prop| prop.get(&snapshot.content).opening.is_some());
-    opening == (shelf == Shelf::Build)
+    let prop = snapshot.content.by_path::<PropDef>(path);
+    shelf
+        == prop.map_or(Shelf::Things, |prop| {
+            Shelf::of_prop(prop.get(&snapshot.content))
+        })
 }
 
 /// Whether the file at `path` loads in the game the snapshot shows.
@@ -387,16 +420,13 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
     let loaded = |table: &str| -> bool {
         match table {
             PropDef::TABLE => content.by_path::<PropDef>(path).is_some(),
-            BlueprintDef::TABLE => content.by_path::<BlueprintDef>(path).is_some(),
+            GroupDef::TABLE => content.by_path::<GroupDef>(path).is_some(),
             TerrainDef::TABLE => content.by_path::<TerrainDef>(path).is_some(),
             LiquidDef::TABLE => content.by_path::<LiquidDef>(path).is_some(),
             WayDef::TABLE => content.by_path::<WayDef>(path).is_some(),
             WallDef::TABLE => content.by_path::<WallDef>(path).is_some(),
             FloorDef::TABLE => content.by_path::<FloorDef>(path).is_some(),
-            RoofDef::TABLE => content.by_path::<RoofDef>(path).is_some(),
-            BuildingStyleDef::TABLE => content.by_path::<BuildingStyleDef>(path).is_some(),
-            ClimbDef::TABLE => content.by_path::<ClimbDef>(path).is_some(),
-            ResourceDef::TABLE => content.by_path::<ResourceDef>(path).is_some(),
+            BuildingDef::TABLE => content.by_path::<BuildingDef>(path).is_some(),
             NpcDef::TABLE => content.by_path::<NpcDef>(path).is_some(),
             WeatherDef::TABLE => content.by_path::<WeatherDef>(path).is_some(),
             ScriptDef::TABLE => content.by_path::<ScriptDef>(path).is_some(),
@@ -410,16 +440,13 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
 fn paths_of<'r>(reader: &'r FolderReader, table: &str) -> &'r [String] {
     match table {
         PropDef::TABLE => reader.paths_of::<PropDef>(),
-        BlueprintDef::TABLE => reader.paths_of::<BlueprintDef>(),
+        GroupDef::TABLE => reader.paths_of::<GroupDef>(),
         TerrainDef::TABLE => reader.paths_of::<TerrainDef>(),
         LiquidDef::TABLE => reader.paths_of::<LiquidDef>(),
         WayDef::TABLE => reader.paths_of::<WayDef>(),
         WallDef::TABLE => reader.paths_of::<WallDef>(),
         FloorDef::TABLE => reader.paths_of::<FloorDef>(),
-        RoofDef::TABLE => reader.paths_of::<RoofDef>(),
-        BuildingStyleDef::TABLE => reader.paths_of::<BuildingStyleDef>(),
-        ClimbDef::TABLE => reader.paths_of::<ClimbDef>(),
-        ResourceDef::TABLE => reader.paths_of::<ResourceDef>(),
+        BuildingDef::TABLE => reader.paths_of::<BuildingDef>(),
         NpcDef::TABLE => reader.paths_of::<NpcDef>(),
         WeatherDef::TABLE => reader.paths_of::<WeatherDef>(),
         ScriptDef::TABLE => reader.paths_of::<ScriptDef>(),

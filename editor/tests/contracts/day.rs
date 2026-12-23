@@ -60,7 +60,7 @@ fn named(editor: &Editor) -> [String; 2] {
         .clone();
     let scene = support::scene(editor, &support::area());
     let wolves = editor::views::area::nodes::modules(&scene);
-    let AreaModule::Life(wolves) = wolves[0].module() else {
+    let AreaModule::Life(wolves) = &wolves[0].module else {
         panic!("the wolves live in the area");
     };
     let when = wolves.who[0]

@@ -16,19 +16,21 @@ use engine::core::work::WorkUnderWay;
 use engine::systems::probe::socket::ProbeSocket;
 use engine::systems::probe::{
     self, DrawnUi, EditorBasedOn, EditorCard, EditorCatalogue, EditorDefaultUse, EditorDragged,
-    EditorDrawing, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
-    EditorFrameQuestion, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry, EditorLine,
-    EditorLineButton, EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow, EditorNaming,
-    EditorPicker, EditorPickerRow, EditorPlace, EditorProblem, EditorRegionShown, EditorScenery,
-    EditorSearch, EditorSearchAnswer, EditorSearchBox, EditorSearchGroup, EditorSectionShown,
-    EditorSeveral, EditorShelf, EditorSnapshot, EditorSounding, EditorStage, EditorStageGlance,
-    EditorStageMark, EditorTab, EditorThing, EditorTimeline, EditorTimelineBar, EditorTimelineKey,
-    EditorTimelineRow, EditorTree, EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance,
-    ProbeInput, ProbeInputSeen, ProbeInterfacePlugin, ReadsUi,
+    EditorDrawing, EditorDrop, EditorField, EditorFieldList, EditorFieldListRow, EditorFieldState,
+    EditorFrameQuestion, EditorHandle, EditorHotbarSlot, EditorKeyboard, EditorLegendEntry,
+    EditorLine, EditorLineButton, EditorLinePlace, EditorMarkedPlace, EditorMenu, EditorMenuRow,
+    EditorNaming, EditorPicker, EditorPickerRow, EditorPlace, EditorPreview, EditorProblem,
+    EditorRegionShown, EditorScenery, EditorSearch, EditorSearchAnswer, EditorSearchBox,
+    EditorSearchGroup, EditorSectionShown, EditorSeveral, EditorShelf, EditorSnapshot,
+    EditorSounding, EditorStage, EditorStageGlance, EditorStageMark, EditorTab, EditorThing,
+    EditorTimeline, EditorTimelineBar, EditorTimelineKey, EditorTimelineRow, EditorTree,
+    EditorTreeRow, EditorTrees, FrameSamples, ProbeGlance, ProbeInput, ProbeInputSeen,
+    ProbeInterfacePlugin, ReadsUi,
 };
 use ui::egui::{self, accesskit};
 
 use crate::app::{DrawnPasses, Editor, keep_pass, primary_context};
+use crate::drops::FileDrop;
 use crate::forms::Standing;
 use crate::landing::PagePlace;
 use crate::shown::{ShownField, ShownPicker, ShownPickerRow, ShownThing, ShownTimeline};
@@ -212,7 +214,11 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
     let sounding = editor.views.sound.told();
     let dragged = drops::dragged(ctx).map(|files| EditorDragged {
         files,
-        drop: drops::FileDrop::on(editor).said(editor),
+        drop: match FileDrop::on(editor) {
+            FileDrop::Model { prop } => EditorDrop::ReplacesModel { prop },
+            FileDrop::Letters { creature } => EditorDrop::FillsLetters { creature },
+            FileDrop::Import { folder } => EditorDrop::ComesIn { folder },
+        },
     });
     let top_bar = shell::top_bar::told(editor);
     let game = shell::top_bar::game_name(editor);
@@ -386,6 +392,18 @@ fn snapshot(world: &mut World, ctx: &egui::Context) -> EditorSnapshot {
             }),
         keyboard,
         stage: shown.stage.map(|stage| editor_stage(ctx, stage)),
+        preview: shown.preview.map(|preview| EditorPreview {
+            viewport: at(preview.rect),
+            handles: (preview.handles.into_iter())
+                .map(|(moves, at)| EditorHandle {
+                    moves,
+                    at: window_pos(ctx, at),
+                })
+                .collect(),
+            pieces: (preview.pieces.into_iter())
+                .map(|at| window_pos(ctx, at))
+                .collect(),
+        }),
         catalogue: shown
             .catalogue
             .map(|catalogue| editor_catalogue(ctx, catalogue)),

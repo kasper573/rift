@@ -2,7 +2,7 @@ use engine::core::math::Pos;
 use engine::core::units::StoreyPos;
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::LaidModule;
-use engine::systems::area::blueprint::Flattened;
+use engine::systems::area::group::Flattened;
 use engine::systems::area::soundscape::ZoneSource;
 
 use super::{AreaFrame, StagePart};

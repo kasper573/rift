@@ -65,7 +65,7 @@ folder, and starts the other binaries from its own binaries folder when a comman
 | [`rift check <game>`](#checking-a-game) | Checks that the game loads whole and reads as the editor writes it. |
 | [`rift format <game>`](#checking-a-game) | Rewrites the files that don't. |
 | [`rift dump <game> <out>`](#comparing-games) | Writes what the game holds once loaded, for two games to be compared value for value. |
-| [`rift fit <game> <prop>…`](#fitting-footprints) | Shapes props' footprints to their models. |
+| [`rift fit <game> <prop>…`](#fitting-outlines) | Draws props' outlines round their models, and signs the models. |
 | [`rift ask <game>`](#asking-about-a-game) | Answers the probe's questions about the game, without a client. |
 | [`rift render area <game> <shot> <out>`](#rendering-an-area) | Draws a picture of an area off screen. |
 | [`rift render dialogue <game> <out>`](#rendering-the-dialogue) | Draws the dialogue in every style it sets, over many grounds. |
@@ -148,17 +148,25 @@ The file `--allowed` names is a list of `{"definition", "field", "before", "afte
 letting through one difference of exactly those two values, `null` standing for none. An entry that
 matches nothing fails, as do two things that went to one place with no `fields` to keep them apart.
 
-### Fitting footprints
+### Fitting outlines
 
 ```sh
 rift fit <game> [--tall <meters>] <prop>…
+rift fit <game> --as-is <prop>…
 ```
 
-Shapes the footprint of each prop named, by its path in the game folder, to the ground its model
-takes from whoever walks up to it, as the editor's fit does one prop at a time. The footprint goes
-round all of the model a walker would meet, not only what touches the ground: a boulder that bulges
-over a narrow foot blocks as far as it bulges, and a crown overhead is walked under. A walker is as
-tall as the game's player unless `--tall` says otherwise; a low height fits a tree to its trunk alone.
+Draws the outline of each prop named, by its path in the game folder, round the ground its model
+takes from whoever walks up to it, as the editor's fit does one prop at a time, and writes it into the
+prop's `.prop.json`. The outline goes round all of the model a walker would meet, not only what touches
+the ground: a boulder that bulges over a narrow foot blocks as far as it bulges, and a crown overhead is
+walked under. A walker is as tall as the game's player unless `--tall` says otherwise; a low height fits
+a tree to its trunk alone.
+
+It then signs the model: `asset.generator` in the `.prop.glb` holds a hash of the rest of the file. The
+editor signs each model it takes in. When another program saves the model the hash no longer fits, and
+`rift check` notes that the model is not taken in yet and that its outline may not fit it. That is never
+a failure: the game loads as it is. `--as-is` signs the models alone, for outlines that are right
+already.
 
 ### What the binaries work out for themselves
 
@@ -309,7 +317,7 @@ A scenario the game has nothing to play with is left out: `walk` without open gr
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
 `journey` without walkable ground, `ride` and `fly` without such a mount, `editor-paint` and
 `editor-liquid` without a terrain or a liquid, `editor-pack` without a creature, `editor-draw`
-without a floor, a way or a building style, `editor-drag-built` without a building style,
+without a floor, a way or a building, `editor-drag-built` without a building,
 `editor-switch` without another area.
 
 These flags choose what runs:
@@ -569,11 +577,13 @@ players read and the folders things lie in are their groups. `Ctrl P` searches e
 things are called, every setting and field, every text a player reads, every row and step that names
 something, and what the window can do, each opened right where it stands. `F1` lists every key.
 Several things of one kind marked together are one page, whose edits reach every one of them in one
-undo step, a change like `+20%` working out each by its own number. What every thing of a kind starts
-from has a page of its own under *Game › Defaults*, which counts how many take each value. Whatever
-names another thing is picked from one list, whose first line makes a new one there and then. Art comes in as glTF: drop a
-`.glb` onto a model or a prop, and the editor keeps the cues and footprint that still fit the new rig,
-and watches the file for changes.
+undo step, a change like `+20%` working out each by its own number. What every thing of a kind
+starts from has a page of its own under *Game › Defaults*, which counts how many take each value.
+Whatever names another thing is picked from one list, whose first line makes a new one there and
+then. Art comes in as glTF: a `.glb` with no joints dropped on the window becomes a prop beside its
+pictures, and one dropped onto a model keeps the cues that still fit the new rig. When another
+program saves the model of a prop, the editor puts back what that program lost, says what changed,
+and signs the model as its own again.
 
 A file holds only what is special about its thing. What every npc starts from is stated once, in
 `starter/default.npc.json`, and so for each kind that has such a default file, and for the settings and

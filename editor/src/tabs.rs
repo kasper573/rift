@@ -8,7 +8,7 @@ use engine::core::script::ScriptDef;
 use engine::systems::actor::model::ModelDef;
 use engine::systems::actor::part::ModelPartDef;
 use engine::systems::area::AreaDef;
-use engine::systems::area::blueprint::BlueprintDef;
+use engine::systems::area::group::GroupDef;
 use engine::systems::area::prop::PropDef;
 use engine::systems::class::ClassDef;
 use engine::systems::messages::Messages;
@@ -47,7 +47,7 @@ pub enum EditorPage {
     Area {
         key: String,
     },
-    Blueprint {
+    Group {
         key: String,
     },
     Script(ScriptRow),
@@ -87,7 +87,7 @@ impl EditorPage {
     pub(crate) fn takes_keys(&self) -> bool {
         match self {
             EditorPage::Area { .. }
-            | EditorPage::Blueprint { .. }
+            | EditorPage::Group { .. }
             | EditorPage::Script(_)
             | EditorPage::New { .. } => false,
             EditorPage::Row { table, .. } => table != ClassDef::TABLE && !self.is_default(),
@@ -107,7 +107,7 @@ impl EditorPage {
             }
             EditorPage::Row { key, .. }
             | EditorPage::Area { key }
-            | EditorPage::Blueprint { key }
+            | EditorPage::Group { key }
             | EditorPage::Model { key }
             | EditorPage::ModelPart { key }
             | EditorPage::Prop { key } => file_title(key).to_owned(),
@@ -166,7 +166,7 @@ impl EditorPage {
         match self {
             EditorPage::Row { table, key } => Some((table.clone(), key.clone())),
             EditorPage::Area { key } => Some((AreaDef::TABLE.to_owned(), key.clone())),
-            EditorPage::Blueprint { key } => Some((BlueprintDef::TABLE.to_owned(), key.clone())),
+            EditorPage::Group { key } => Some((GroupDef::TABLE.to_owned(), key.clone())),
             EditorPage::Script(owner) => Some(owner.row()),
             EditorPage::Model { key } => Some((ModelDef::TABLE.to_owned(), key.clone())),
             EditorPage::ModelPart { key } => Some((ModelPartDef::TABLE.to_owned(), key.clone())),
@@ -245,7 +245,7 @@ impl EditorPage {
     /// The bundle whose scene the page lets a designer work in.
     pub fn scene(&self) -> Option<&str> {
         match self {
-            EditorPage::Area { key } | EditorPage::Blueprint { key } => Some(key),
+            EditorPage::Area { key } | EditorPage::Group { key } => Some(key),
             _ => None,
         }
     }
@@ -258,7 +258,7 @@ impl EditorPage {
             AreaDef::TABLE => EditorPage::Area {
                 key: key.to_owned(),
             },
-            BlueprintDef::TABLE => EditorPage::Blueprint {
+            GroupDef::TABLE => EditorPage::Group {
                 key: key.to_owned(),
             },
             ModelDef::TABLE => EditorPage::Model {

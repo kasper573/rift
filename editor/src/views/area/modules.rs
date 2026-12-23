@@ -157,21 +157,21 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
             }
             if ui
                 .add(widgets::shortcut_button(
-                    "Make blueprint",
-                    EditorKey::MakeBlueprint,
+                    "Save for reuse…",
+                    EditorKey::SaveForReuse,
                 ))
                 .clicked()
             {
-                action = Some(MenuAction::Area(AreaAction::MakeBlueprint));
+                action = Some(MenuAction::Area(AreaAction::SaveForReuse));
                 ui.close();
             }
             if selected.len() == 1 {
                 let node = selected.iter().next().cloned().unwrap_or_default();
                 if let Some(module) = frame.module(&node) {
-                    if let AreaModule::Blueprint(_) = module {
+                    if let AreaModule::Group(_) = module {
                         if ui
                             .add(widgets::shortcut_button(
-                                "Edit blueprint in place",
+                                "Change the group in place",
                                 EditorKey::Confirm,
                             ))
                             .clicked()
@@ -179,7 +179,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
                             action = Some(MenuAction::EditInPlace(node.clone()));
                             ui.close();
                         }
-                        if menu::entry(ui, "Unpack").clicked() {
+                        if menu::entry(ui, "Make it stand alone").clicked() {
                             action = Some(MenuAction::Area(AreaAction::Unpack(node.clone())));
                             ui.close();
                         }
@@ -188,7 +188,7 @@ pub(super) fn show_menu(ui: &mut Ui, editor: &mut Editor, view_key: &str, frame:
                             ui.close();
                         }
                     }
-                    if matches!(module, AreaModule::Object(_))
+                    if matches!(module, AreaModule::Thing(_))
                         && menu::entry(ui, "Return door…").clicked()
                     {
                         action = Some(MenuAction::Area(AreaAction::ReturnDoor(node.clone())));

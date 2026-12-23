@@ -14,6 +14,7 @@ pub mod mark;
 pub mod media;
 pub mod needed;
 pub mod ordered;
+pub mod over;
 pub mod reader;
 pub mod report;
 pub mod retarget;
@@ -29,12 +30,12 @@ pub mod version;
 pub use asset::{AssetKind, AudioRef, ClipFolder, FileSize, ImageRef, ModelRef};
 pub use based::{DefaultFor, How, Laid, Layer, Lays, Sources, laid_as_group, laid_as_value};
 pub use bundle::{Bundle, PartSpec, Parts, StoredPart};
-pub use check::RowCheck;
+pub use check::{RowCheck, RowError};
 pub use files::{
-    CONFIG_FILE, FileShape, FileType, GameFile, GameFiles, Listing, NOTE_EXTENSION, RULES_FILE,
-    SETTINGS, SETTINGS_FILE, STARTER_DIR, bundle_of, bundle_tables, content_path, default_file,
-    fields_file, fields_text, is_device, list_files, name_of, numbered, opening_comment, parent_of,
-    part_file, shape_of, table_of, valid_name, without_extension,
+    CONFIG_FILE, DATA_PART, FileShape, FileType, GameFile, GameFiles, Listing, NOTE_EXTENSION,
+    RULES_FILE, SETTINGS, SETTINGS_FILE, STARTER_DIR, bundle_of, bundle_tables, content_path,
+    default_file, fields_file, fields_text, is_device, list_files, name_of, numbered,
+    opening_comment, parent_of, part_file, shape_of, table_of, valid_name, without_extension,
 };
 pub use id::{
     ContentId, ContentScope, EnteredContent, enter_content, nearest, rescoped, with_content,
@@ -50,6 +51,7 @@ pub use making::{SpareDefault, load_making};
 pub use mark::{SchemaMark, keyed_by};
 pub use needed::NEEDED;
 pub use ordered::InOrder;
+pub use over::{Over, OverError, Said};
 pub use reader::{DefaultUse, FieldsFile, FolderReader, LaidThing, Unreadable, WrittenFiles};
 pub use report::{ContentProblem, ErrorPlace, LoadError, LoadReport, MISSING_FILE, Weight};
 pub use rows::{Worded, row_pointer, word_for};

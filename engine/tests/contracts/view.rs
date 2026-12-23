@@ -792,7 +792,7 @@ fn a_body_wears_the_paint_its_material_bakes_from_the_games_images() {
             body["tints"] = json!([{ "name": "cloth", "colour": CLOTH }])
         })
         .row(
-            "material",
+            "body_material",
             "cloth",
             json!({
                 "skeleton": path("skeleton", BODY),
@@ -803,7 +803,7 @@ fn a_body_wears_the_paint_its_material_bakes_from_the_games_images() {
         .asset("materials/base.png", png(4, 4))
         .asset("materials/mask.png", png(4, 4))
         .edit("model_part", "hero", |part| {
-            part["material"] = json!(path("material", "cloth"))
+            part["material"] = json!(path("body_material", "cloth"))
         });
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, content) = viewer(game, folder.path());
@@ -1372,7 +1372,7 @@ fn boat_game() -> Game {
         .area("field", &Map::open(5, 5), json!([]))
         .hero("field", 2.0, 2.0)
         .sword()
-        .prop("rod", json!({ "type": "none" }))
+        .prop("rod", json!([]))
         .asset("cast.png", testkit::png(1, 1))
         .sfx("reel")
         .row(

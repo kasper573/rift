@@ -76,11 +76,7 @@ pub fn check_media(loading: &mut Loading) {
         let read = || match folder.read(&path) {
             Ok(bytes) if trusted => measure(&path, &bytes),
             Ok(bytes) => decode(&path, &bytes),
-            Err(error) => Err(MediaProblem {
-                rule: "unreadable file",
-                found: error.to_string(),
-                expected: "a readable file",
-            }),
+            Err(error) => Err(unreadable_file(error)),
         };
         let check = match hashes.get(&path) {
             Some(hashed) if trusted => measured(&hashed.hash, read),
@@ -127,14 +123,13 @@ pub fn check_media(loading: &mut Loading) {
 /// The loudest a clip may be without its waves being cut, with room for how a sample rounds.
 const FULL: f32 = 1.001;
 
-/// What a model's images must be: PNG files beside it that the game holds, never kept inside it,
+/// What a model's images must be: PNG files that the game holds, never kept inside it,
 /// so each is read at its own pace and only when the model is drawn.
 fn image_problems(
     model: &str,
     info: &GltfInfo,
     held: &BTreeMap<String, FileHash>,
 ) -> Vec<ContentProblem> {
-    let folder = model.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut problems = Vec::new();
     let embedded = info
         .images
@@ -148,30 +143,84 @@ fn image_problems(
                 "{embedded} {} kept inside the model",
                 if embedded == 1 { "image" } else { "images" }
             ),
-            "the model's images as PNG files beside it, each named by its path from the model's folder",
+            "the model's images as PNG files of the game, each named by its path from the model's folder",
         ));
     }
     for image in &info.images {
         let GltfImage::File(uri) = image else {
             continue;
         };
-        let path = if folder.is_empty() {
-            uri.clone()
-        } else {
-            format!("{folder}/{uri}")
-        };
-        let held = !uri.contains("..")
-            && AssetKind::of(uri) == Some(AssetKind::Image)
-            && held.contains_key(&path);
+        let held = AssetKind::of(uri) == Some(AssetKind::Image)
+            && path_from(model, uri).is_some_and(|path| held.contains_key(&path));
         if !held {
             problems.push(ContentProblem::new(
                 "missing image",
                 format!("the model names {uri}"),
-                "a PNG file beside the model that the game holds, as a part of its bundle",
+                "a PNG file of the game, by its path from the model's folder",
             ));
         }
     }
     problems
+}
+
+/// The file of the game that `uri`, a path from the folder of the file at `from`, names: none where
+/// it leads out of the game's folder.
+pub fn path_from(from: &str, uri: &str) -> Option<String> {
+    let mut path: Vec<&str> = from.split('/').collect();
+    path.pop();
+    for part in uri.split('/') {
+        match part {
+            "" => return None,
+            "." => {}
+            ".." => {
+                path.pop()?;
+            }
+            part => path.push(part),
+        }
+    }
+    Some(path.join("/"))
+}
+
+/// The files of the game the model at `path`, whose bytes hash to `hash`, draws with.
+pub(super) fn pictures_of(
+    path: &str,
+    hash: &str,
+    read: impl FnOnce() -> std::io::Result<Vec<u8>>,
+) -> Vec<String> {
+    let model = measured(hash, || match read() {
+        Ok(bytes) => measure(path, &bytes),
+        Err(error) => Err(unreadable_file(error)),
+    });
+    let Ok(Decoded::Model(info)) = model else {
+        return Vec::new();
+    };
+    let files = info.images.iter().filter_map(|image| match image {
+        GltfImage::Embedded => None,
+        GltfImage::File(uri) => path_from(path, uri),
+    });
+    files.collect()
+}
+
+/// How the file at `from` names the file at `to`: its path from the folder of the first.
+pub fn uri_from(from: &str, to: &str) -> String {
+    let from: Vec<&str> = from.split('/').collect();
+    let to: Vec<&str> = to.split('/').collect();
+    let folder = &from[..from.len() - 1];
+    let shared = (folder.iter().zip(&to[..to.len() - 1]))
+        .take_while(|(from, to)| from == to)
+        .count();
+    let up = folder[shared..].iter().map(|_| "..");
+    let parts: Vec<&str> = up.chain(to[shared..].iter().copied()).collect();
+    parts.join("/")
+}
+
+/// The files of the game the model at `model`, a glTF binary, draws with, each with its place among
+/// the model's images: none for one that names no file of the game.
+pub fn images_named(model: &str, bytes: &[u8]) -> Vec<(usize, String)> {
+    let images = gltf::image_uris(bytes).into_iter().enumerate();
+    images
+        .filter_map(|(index, uri)| Some((index, path_from(model, &uri?)?)))
+        .collect()
 }
 
 /// Decoding the same bytes again finds the same, so each is decoded once per process however often
@@ -273,6 +322,14 @@ fn measure(path: &str, bytes: &[u8]) -> MediaCheck {
             .map_err(unreadable_sound),
         Some(AssetKind::Model) => decode(path, bytes),
         None => Ok(Decoded::Plain),
+    }
+}
+
+fn unreadable_file(error: std::io::Error) -> MediaProblem {
+    MediaProblem {
+        rule: "unreadable file",
+        found: error.to_string(),
+        expected: "a readable file",
     }
 }
 

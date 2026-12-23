@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use crate::deletion::Deletion;
-use crate::views::area::ResizeDialog;
+use crate::views::area::{ResizeDialog, SaveForReuseDialog};
 use crate::views::script::{LinkNodeDialog, RenameNodeDialog, ScriptRow};
 
 /// The words of the button that backs out of a dialog.
@@ -13,6 +13,7 @@ pub enum ModalDialog {
     NewGame(NewGameDialog),
     Confirm(ConfirmDialog),
     Resize(ResizeDialog),
+    SaveForReuse(SaveForReuseDialog),
     PickRow(PickRowDialog),
     RenameNode(RenameNodeDialog),
     LinkNode(LinkNodeDialog),
@@ -29,7 +30,7 @@ pub struct PickRowDialog {
 }
 
 pub enum PickRowThen {
-    ReplaceBlueprint {
+    ReplaceGroup {
         area: String,
         node: String,
     },
@@ -58,7 +59,7 @@ impl PickRowThen {
     /// The file the picked row is written into, when it is one.
     pub(crate) fn editing(&self) -> Option<&str> {
         match self {
-            PickRowThen::ReplaceBlueprint { area, .. } => Some(area),
+            PickRowThen::ReplaceGroup { area, .. } => Some(area),
             _ => None,
         }
     }

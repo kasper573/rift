@@ -6,7 +6,6 @@ use engine::core::content::{ContentFile, RULES_FILE, SETTINGS_FILE, fields_file,
 use engine::core::script::ScriptDef;
 use engine::field;
 use engine::systems::GameSettings;
-use engine::systems::area::scene::scene_file;
 use engine::systems::class::ClassDef;
 use engine::systems::registry;
 use ui::egui::{self, Align, Rect, StrokeKind, Ui, Vec2};
@@ -15,6 +14,7 @@ use ui::ink;
 use crate::app::Editor;
 use crate::project::RowSelection;
 use crate::project::files::content_holding;
+use crate::project::scene_file;
 use crate::row_form;
 use crate::scene_graph;
 use crate::tabs::EditorPage;

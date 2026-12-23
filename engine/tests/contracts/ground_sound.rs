@@ -104,14 +104,14 @@ fn a_liquid_is_heard_from_its_nearest_shore_and_a_prop_from_where_it_stands() {
     let content = Game::new()
         .file(LAPS, testkit::wav())
         .file(HAMMER, testkit::wav())
-        .prop("forge", json!({ "type": "none" }))
+        .prop("forge", json!([]))
         .edit("prop", "forge", |forge| {
-            forge["sound"] = json!({ "file": HAMMER, "volume": 0.7, "reach": 8.0 });
+            forge["sound"] = json!({ "sound": HAMMER, "volume": 0.7, "reach": 8.0 });
         })
         .area(
             "meadow",
             &Map::open(100, 40),
-            json!([{ "type": "prop", "prop": path("prop", "forge"), "at": { "x": FORGE.x, "y": FORGE.y } }]),
+            json!([{ "type": "thing", "prop": path("prop", "forge"), "at": { "x": FORGE.x, "y": FORGE.y } }]),
         )
         .liquid("meadow", &lake)
         .edit("liquid", POND, |pond| {

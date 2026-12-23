@@ -186,13 +186,13 @@ fn a_script_lists_every_module_running_it_with_the_values_it_gives() {
                 json!({ "type": "on", "event": "entered", "by": "characters", "next": "check" }),
             ),
         )
-        .edit_scene("area", support::AREA, |scene| {
+        .edit_scene(support::AREA, |scene| {
             let scene = scene.as_array_mut().expect("a scene");
-            scene.push(json!({ "type": "script", "label": "Bells", "script": path("script", "chime"), "values": { "times": 5 } }));
+            scene.push(json!({ "type": "script", "script": path("script", "chime"), "values": { "times": 5 } }));
             scene.push(json!({
-                "type": "object",
+                "type": "place",
                 "name": "door",
-                "shape": { "type": "rect", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 },
+                "outlines": [testkit::box_border([0.0, 0.0, 1.0, 1.0])],
                 "scripts": [{ "script": path("script", "door"), "values": { "times": 2 } }],
             }));
         });

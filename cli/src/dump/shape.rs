@@ -5,8 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use engine::core::content::locate::escape;
 use engine::core::content::serial::json_of;
-use engine::systems::area::blueprint::HoleMark;
+use engine::core::script::Fill;
 use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
 
 /// The shape of the values of one type.
@@ -57,6 +58,9 @@ struct Rules {
     one_of: Vec<Schema>,
     any_of: Vec<Schema>,
     all_of: Vec<Schema>,
+    /// Whether its values hold only what differs from what they lie over, which says the rest.
+    #[serde(rename = "x-over")]
+    over: bool,
 }
 
 #[derive(Deserialize)]
@@ -120,6 +124,9 @@ impl Shape {
                     .try_for_each(|schema| self.applying_of(schema, value, &mut rules))
             });
         applying.map_err(misshapen)?;
+        if rules.iter().any(|rules| rules.over) {
+            return Ok(value.clone());
+        }
         match value {
             Value::Object(fields) => self.whole_object(&rules, fields, pointer),
             Value::Array(entries) => self.whole_list(&rules, entries, pointer),
@@ -368,6 +375,9 @@ impl Shape {
     }
 
     fn unsaid_in(&self, rules: &Rules, pointer: &str, found: &mut Vec<Misshapen>) {
+        if rules.over {
+            return;
+        }
         for (name, schema) in &rules.properties {
             let at = format!("{pointer}/{}", escape(name));
             if rules.property_names.is_none() && !rules.required.contains(name) {
@@ -452,11 +462,11 @@ impl Types {
     }
 }
 
-/// Whether `value` stands for one a blueprint leaves to whoever places it, or a script to one of
-/// its variables, which every shape takes in the place of a value of its own.
+/// Whether `value` stands for one a script leaves to one of its variables, which every shape takes
+/// in the place of a value of its own.
 fn is_hole(value: &Value) -> bool {
     value.as_object().is_some_and(|fields| fields.len() == 1)
-        && HoleMark::deserialize(value).is_ok()
+        && matches!(Fill::<IgnoredAny>::deserialize(value), Ok(Fill::Var { .. }))
 }
 
 const NO_DEFAULT: &str = "may be left out, but its type states no default";

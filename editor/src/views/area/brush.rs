@@ -1073,12 +1073,15 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
             for file in written.removed {
                 edit.remove(file);
             }
-            edit.change_scene(
+            if let Err(error) = edit.change_scene(
                 &scope,
                 &bundle,
                 nodes::SceneBundle::Area(Arc::new(area)),
                 SceneChanges::default(),
-            );
+            ) {
+                editor.warn(format!("{shown} does not write: {error}"));
+                return;
+            }
             editor.apply(edit);
         },
     );

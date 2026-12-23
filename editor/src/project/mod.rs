@@ -4,6 +4,7 @@ mod gltfs;
 pub mod history;
 mod index;
 pub mod journal;
+mod kept;
 pub mod lock;
 pub mod save;
 mod scene_files;
@@ -18,8 +19,9 @@ pub use files::{
 };
 pub use gltfs::GltfCache;
 pub use history::{EditHistory, EditStep, RowSelection};
+pub use kept::KeptModels;
 pub use scene_files::SceneChange;
-pub(crate) use scene_files::scene_file;
+pub(crate) use scene_files::{file_pointer, scene_file, scene_kept_in};
 pub use typed::IdPaths;
 
 use rayon::prelude::*;
@@ -32,7 +34,6 @@ use std::time::{Duration, Instant, SystemTime};
 use engine::core::content::ErrorPlace::WholeFile;
 use engine::core::content::check::RowError;
 use engine::core::content::files::with_fields;
-use engine::core::content::media;
 use engine::core::content::sync::AssetCopies;
 use engine::core::content::{
     BundlePartLists, CheckedFiles, Content, ContentFile, ContentId, ContentNames, ContentProblem,
@@ -40,6 +41,7 @@ use engine::core::content::{
     NamedContent, ReadRow, SETTINGS, SETTINGS_FILE, Unreadable, Weight, fields_file, identified,
     parent_of, table_of,
 };
+use engine::core::content::{gltf, media};
 use engine::core::par;
 use engine::core::script::Expr;
 use engine::core::text::LineText;
@@ -63,7 +65,7 @@ use self::watch::FolderChange;
 use crate::busy::Progress;
 use crate::doc::SceneChanges;
 use crate::doc::history::{SceneOps, SceneStep};
-use crate::doc::ops::apply_all;
+use crate::doc::ops::{NodeMove, apply_all};
 use crate::inbox::ChannelInbox;
 use crate::moves::PathMove;
 use crate::schema::SchemaShapes;
@@ -105,22 +107,18 @@ impl ContentEdit {
     }
 
     /// Changes the scene of the bundle at `bundle` as `changes` did, leaving it as `scene` holds
-    /// it, its ids among `reader`'s paths.
+    /// it, its ids among `reader`'s paths; or says why it doesn't write.
     pub fn change_scene(
         &mut self,
         reader: &FolderReader,
         bundle: &str,
         scene: SceneBundle,
         changes: SceneChanges,
-    ) -> &mut ContentEdit {
+    ) -> Result<&mut ContentEdit, String> {
+        let change = SceneChange::of(reader, bundle, scene, changes)?;
         self.scenes.retain(|known| known.bundle != bundle);
-        self.scenes.push(SceneChange {
-            bundle: bundle.to_owned(),
-            scene,
-            changes,
-            scope: reader.scope().clone(),
-        });
-        self
+        self.scenes.push(change);
+        Ok(self)
     }
 
     pub fn merging(mut self) -> ContentEdit {
@@ -245,14 +243,6 @@ impl ContentEdit {
         }
     }
 
-    /// Has the file of the thing at `path` hold what `stated` says, or be gone.
-    pub(crate) fn hold(&mut self, path: &str, stated: FieldsFile) -> &mut ContentEdit {
-        match stated {
-            FieldsFile::Holds(bytes) => self.write_loose(fields_file(path), FileBytes::from(bytes)),
-            FieldsFile::Gone => self.remove(fields_file(path)),
-        }
-    }
-
     /// Writes `value` as the fields `file` holds, whatever else it holds staying as it is.
     pub(crate) fn write_fields(
         &mut self,
@@ -262,9 +252,17 @@ impl ContentEdit {
     ) -> &mut ContentEdit {
         let held = self.pending_bytes(files, file);
         let text = held.map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-        match with_fields(file, &text.unwrap_or_default(), &json_bytes(value)) {
-            Some(bytes) => self.write_loose(file.to_owned(), FileBytes::from(bytes)),
-            None => self.remove(file),
+        let fields = json_bytes(value);
+        let stated = with_fields(file, &text.unwrap_or_default(), &fields);
+        // Whether a file that states nothing goes is known once the whole edit is laid out.
+        self.write_loose(file.to_owned(), stated.map_or(fields, FileBytes::from))
+    }
+
+    /// Has the file of the thing at `path` hold what `stated` says, or be gone.
+    pub(crate) fn hold(&mut self, path: &str, stated: FieldsFile) -> &mut ContentEdit {
+        match stated {
+            FieldsFile::Holds(bytes) => self.write_loose(fields_file(path), FileBytes::from(bytes)),
+            FieldsFile::Gone => self.remove(fields_file(path)),
         }
     }
 
@@ -297,24 +295,24 @@ impl ContentEdit {
         Ok(self)
     }
 
-    /// Writes the fields of `scene`, the bundle at `path`, its ids among `reader`'s paths: its
-    /// parts stay as they stand, and its row is kept as read.
-    pub fn write_fields_in(
+    /// Writes the fields of `area`, the one at `path`, its ids among `reader`'s paths: its parts
+    /// stay as they stand, and its row is kept as read.
+    pub fn write_area_fields(
         &mut self,
         reader: &FolderReader,
         path: &str,
-        scene: SceneBundle,
+        area: Arc<AreaDef>,
     ) -> Result<&mut ContentEdit, String> {
-        let written = match &scene {
-            SceneBundle::Area(area) => reader.write_fields(path, &**area),
-            SceneBundle::Blueprint(blueprint) => reader.write_fields(path, &**blueprint),
-        };
-        let (file, bytes) = written.map_err(|error| {
+        let (file, bytes) = reader.write_fields(path, &*area).map_err(|error| {
             format!("{} does not write: {error}", crate::tabs::shown_path(path))
         })?;
         self.write(file, FileBytes::from(bytes));
-        self.change_scene(reader, path, scene, SceneChanges::default());
-        Ok(self)
+        self.change_scene(
+            reader,
+            path,
+            SceneBundle::Area(area),
+            SceneChanges::default(),
+        )
     }
 
     pub fn write_settings(
@@ -334,6 +332,7 @@ impl ContentEdit {
 
     pub fn remove(&mut self, file: impl Into<String>) -> &mut ContentEdit {
         let file = file.into();
+        self.loose.remove(&file);
         self.changes.retain(|change| change.file != file);
         self.changes.push(FileChange { file, bytes: None });
         self
@@ -397,7 +396,7 @@ pub struct EditViewpoint {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct AreaCameraState {
-    /// The area or blueprint bundle the camera looks at.
+    /// The area or saved group bundle the camera looks at.
     pub bundle: String,
     pub camera: crate::views::area::camera::OrbitCamera,
 }
@@ -460,6 +459,7 @@ impl AppliedStep {
 
 pub struct Project {
     pub root: PathBuf,
+    nodes_moved: Vec<(String, Vec<NodeMove>)>,
     /// Where the work on the game off the frame is counted.
     pub work: Work,
     pub files: ProjectFiles,
@@ -505,6 +505,10 @@ pub struct Project {
     moved_on: BTreeSet<String>,
     /// Whether the disk is being read, so what is on it must stay as it is read.
     reading_disk: bool,
+    /// The versions kept of the game's models, where this editor is the one that keeps them.
+    pub kept_models: Option<KeptModels>,
+    /// The models looked over for those another program saved while the editor was closed.
+    looked_over: Option<ChannelInbox<Vec<String>>>,
     /// What keeps the history on disk, where this editor is the one that may.
     keeper: Option<Arc<Mutex<HistoryKeeper>>>,
     /// Which change of the history the history file holds.
@@ -623,6 +627,7 @@ impl Project {
         progress.doing("Loading the game", None);
         let catalogue = NodeCatalogue::build();
         let mut project = Project {
+            nodes_moved: Vec::new(),
             work,
             root: root.to_path_buf(),
             loaded_from: None,
@@ -655,6 +660,8 @@ impl Project {
             not_written: None,
             moved_on: BTreeSet::new(),
             reading_disk: false,
+            kept_models: None,
+            looked_over: None,
             keeper: None,
             history_kept: 0,
         };
@@ -1085,7 +1092,7 @@ impl Project {
         };
         let mut next = self.files.with(&changes);
         for scene in scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-            scene_files::put_scene(&mut next, &scene.bundle, &scene.scene, &scene.scope, None);
+            scene_files::put_scene(&mut next, scene, None);
         }
         Ok(Some(PreparedEdit {
             label,
@@ -1112,8 +1119,10 @@ impl Project {
             .iter_mut()
             .filter(|change| loose.contains(&change.file))
         {
-            if let Some(bytes) = reader.as_written(&change.file) {
-                change.bytes = Some(FileBytes::from(bytes));
+            match reader.as_written(&change.file) {
+                Some(FieldsFile::Holds(bytes)) => change.bytes = Some(FileBytes::from(bytes)),
+                Some(FieldsFile::Gone) => change.bytes = None,
+                None => {}
             }
         }
     }
@@ -1202,8 +1211,6 @@ impl Project {
             ..
         } = checked;
         let continues = merge || amends.is_some();
-        let editor_only =
-            changes.is_empty() && scenes.iter().all(|scene| scene.changes.editor_only());
         self.checked = checked;
         let before: Vec<FileChange> = changes
             .iter()
@@ -1216,7 +1223,7 @@ impl Project {
         match &mut self.unverified {
             Some(unverified) if !continues => unverified.later += 1,
             Some(_) => {}
-            None if loads && !editor_only => {
+            None if loads => {
                 self.unverified = Some(Unverified {
                     label: label.clone(),
                     later: 0,
@@ -1246,13 +1253,12 @@ impl Project {
                 }
             })
             .collect();
-        if editor_only {
-            self.files = next;
-        } else {
-            self.adopt(next);
-        }
+        self.adopt(next);
         self.typed.keep(&self.files, read);
         self.keep_scenes(&scenes);
+        for scene in &scenes {
+            self.moved(&scene.bundle, scene.changes.moves.clone());
+        }
         let later = || LaterEdit {
             after: changes.clone(),
             before: &before,
@@ -1372,15 +1378,23 @@ impl Project {
             let ops = match &scene.ops {
                 SceneOps::Held { ops, scope } if scope.same_ids(reader.scope()) => ops.clone(),
                 SceneOps::Held { ops, scope } => {
-                    scene_files::rescoped_ops(ops, scope, reader.scope(), read.variables())?
+                    scene_files::rescoped_ops(ops, scope, reader.scope())?
                 }
-                SceneOps::Kept(ops) => {
-                    scene_files::ops_journaled(ops, reader.scope(), read.variables())?
-                }
+                SceneOps::Kept(ops) => scene_files::ops_journaled(ops, reader.scope())?,
             };
+            let moves = NodeMove::of(&ops);
             let mut nodes = read.nodes().to_vec();
             let back = apply_all(&mut nodes, ops).ok()?;
-            let changed = read.with_nodes(nodes);
+            let changed = SceneChange::of(
+                &reader,
+                &scene.bundle,
+                read.with_nodes(nodes),
+                SceneChanges {
+                    moves,
+                    ..SceneChanges::default()
+                },
+            )
+            .ok()?;
             let file = scene_file(&scene.bundle);
             let stood = self.files.same_as(&file);
             let same_as = match side {
@@ -1392,13 +1406,7 @@ impl Project {
                     next.restore(file.clone(), original.clone(), same_as);
                 }
                 _ => {
-                    scene_files::put_scene(
-                        &mut next,
-                        &scene.bundle,
-                        &changed,
-                        reader.scope(),
-                        same_as,
-                    );
+                    scene_files::put_scene(&mut next, &changed, same_as);
                 }
             }
             let stands = next.same_as(&file);
@@ -1408,30 +1416,34 @@ impl Project {
             };
             made.push((scene, back, changed));
         }
-        let editor_only = changes.is_empty()
-            && made
-                .iter()
-                .all(|(_, back, _)| crate::doc::ops::editor_only(back));
         let mut kept = Vec::new();
         for (scene, back, changed) in made {
             scene.ops = SceneOps::Held {
                 ops: back,
                 scope: reader.scope().clone(),
             };
-            kept.push(SceneChange {
-                bundle: scene.bundle.clone(),
-                scene: changed,
-                changes: SceneChanges::default(),
-                scope: reader.scope().clone(),
-            });
+            kept.push(changed);
         }
-        if editor_only {
-            self.files = next;
-        } else {
-            self.adopt(next);
-        }
+        self.adopt(next);
         self.keep_scenes(&kept);
+        for scene in kept {
+            self.moved(&scene.bundle, scene.changes.moves);
+        }
         Some(())
+    }
+
+    /// Notes how an edit moved the nodes of `bundle`'s scene about, for whatever knows them by
+    /// where they are.
+    fn moved(&mut self, bundle: &str, moves: Vec<NodeMove>) {
+        if !moves.is_empty() {
+            self.nodes_moved.push((bundle.to_owned(), moves));
+        }
+    }
+
+    /// How the edits since this was last asked moved the nodes of scenes about, each by its bundle,
+    /// in the order they were made.
+    pub(crate) fn take_nodes_moved(&mut self) -> Vec<(String, Vec<NodeMove>)> {
+        std::mem::take(&mut self.nodes_moved)
     }
 
     /// Keeps each scene of `scenes` as the read of its bundle, so no view reads again what an edit
@@ -1530,6 +1542,31 @@ impl Project {
         aside
     }
 
+    /// Keeps the versions of the game's models in `kept` from here on, those that stand now in the
+    /// background.
+    pub(crate) fn keep_models(&mut self, kept: KeptModels) {
+        self.kept_models = Some(kept.clone());
+        let files = self.files.clone();
+        let (sender, receiver) = mpsc::channel();
+        self.looked_over = Some(ChannelInbox::new(receiver));
+        self.work.thread(&KEEPING_MODELS, move || {
+            let _ = sender.send(kept.look_over(&files));
+        });
+    }
+
+    /// The models found saved by another program while the editor was closed, once they are looked
+    /// over: each is then a step of the history, which takes it back.
+    pub(crate) fn take_looked_over(&mut self) -> Vec<String> {
+        let looked_over = self.looked_over.as_ref().map(ChannelInbox::try_recv);
+        let Some(Ok(found)) = looked_over else {
+            return Vec::new();
+        };
+        self.looked_over = None;
+        let (saved, _) = self.saved_over(&found.iter().cloned().collect());
+        self.saved_outside(saved);
+        found
+    }
+
     /// Whether every edit is on disk.
     pub fn saved(&self) -> EditorSaved {
         if self.read_only.is_some() {
@@ -1607,6 +1644,7 @@ impl Project {
             root: self.root.clone(),
             files: self.files.clone(),
             history,
+            models: self.kept_models.clone(),
         };
         let (sender, receiver) = mpsc::channel();
         self.writing = Some(ChannelInbox::new(receiver));
@@ -1731,16 +1769,14 @@ impl Project {
         if !taken.is_empty() {
             let (saved, rest) = self.saved_over(&taken);
             self.history.forget(&rest);
-            if !saved.is_empty() {
-                self.saved_outside(saved);
-            }
+            self.saved_outside(saved);
             self.reload();
         }
         taken.into_iter().collect()
     }
 
-    /// The clips among `taken` another program saved over what the editor still has a copy of, each
-    /// as it was and as it is, and the rest of `taken`.
+    /// The models and clips among `taken` another program saved over what the editor still has a copy
+    /// of, each as it was and as it is, and the rest of `taken`.
     fn saved_over(
         &self,
         taken: &BTreeSet<String>,
@@ -1748,8 +1784,14 @@ impl Project {
         let mut saved = Vec::new();
         let mut rest = BTreeSet::new();
         for file in taken {
-            let both = self.clips.get(file).zip(self.files.get(file));
-            let Some((was, now)) = both else {
+            let kept = self.kept_models.as_ref().filter(|_| kept::is_kept(file));
+            let was = match kept {
+                Some(kept) => kept.of(file).map(FileBytes::from),
+                None => self.clips.get(file),
+            };
+            let both = was.zip(self.files.get(file));
+            let unfinished = both.filter(|(_, now)| !kept::is_kept(file) || !gltf::is_signed(now));
+            let Some((was, now)) = unfinished else {
                 rest.insert(file.clone());
                 continue;
             };
@@ -1762,18 +1804,30 @@ impl Project {
         (saved, rest)
     }
 
-    /// Makes what another program saved over clips a step of the history, which takes them back.
+    /// Makes what another program saved over models and clips steps of the history, which take it
+    /// back: each model its own, and the clips one.
     fn saved_outside(&mut self, saved: Vec<(FileChange, FileAfter)>) {
-        let called = match saved.as_slice() {
+        let (models, clips): (Vec<_>, Vec<_>) = saved
+            .into_iter()
+            .partition(|(was, _)| kept::is_kept(&was.file));
+        for model in models {
+            self.saved_step(saved_label(&model.0.file), vec![model]);
+        }
+        let called = match clips.as_slice() {
+            [] => return,
             [(one, _)] => {
                 let thing = content_holding(&one.file).unwrap_or(&one.file);
                 file_title(thing).to_owned()
             }
             many => words::counted(many.len(), "clip"),
         };
+        self.saved_step(format!("Save {called} in another program"), clips);
+    }
+
+    fn saved_step(&mut self, label: String, saved: Vec<(FileChange, FileAfter)>) {
         let (before, after): (Vec<_>, Vec<_>) = saved.into_iter().unzip();
         let step = EditStep {
-            label: format!("Save {called} in another program"),
+            label,
             words: String::new(),
             before,
             after,
@@ -1816,6 +1870,12 @@ impl Project {
             None => Vec::new(),
         };
     }
+}
+
+/// What the step that takes in the model `file` another program saved is labelled.
+pub(crate) fn saved_label(file: &str) -> String {
+    let thing = content_holding(file).unwrap_or(file);
+    format!("Save {} in another program", file_title(thing))
 }
 
 /// Names files as they stand now; a file that doesn't read is named by its path.
@@ -2205,7 +2265,7 @@ fn laid_path(file: &str) -> Option<&str> {
 fn files_after(files: &ProjectFiles, edit: &ContentEdit) -> ProjectFiles {
     let mut after = files.with(&edit.changes);
     for scene in edit.scenes.iter().filter(|scene| !scene.changes.is_empty()) {
-        scene_files::put_scene(&mut after, &scene.bundle, &scene.scene, &scene.scope, None);
+        scene_files::put_scene(&mut after, scene, None);
     }
     after
 }
@@ -2330,6 +2390,7 @@ fn holds_alike(root: &Path, files: &ProjectFiles, path: &str) -> bool {
 }
 
 static CHECKING: WorkKind = WorkKind::new("Checking the game", WorkStep::Loading);
+static KEEPING_MODELS: WorkKind = WorkKind::new("Keeping the models", WorkStep::Refining);
 static WRITING: WorkKind = WorkKind::new("Writing files", WorkStep::Refining);
 /// How long a write the disk refused waits before it is tried again.
 const WRITE_AGAIN_AFTER: Duration = Duration::from_secs(2);

@@ -7,13 +7,13 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::laid::{LaidBuilder, LaidLine, LaidOn, LaidWork, SUNK, WallStation, stand_along};
-use super::{Alongside, FloorDef, FloorId, FloorLook, HIGHEST_STOREY};
+use super::{FloorDef, FloorId, FloorLook, HIGHEST_STOREY, StandsAlong};
 use crate::core::audio::playback::SfxId;
-use crate::core::content::{Content, RowCheck, serial};
+use crate::core::content::{Content, RowCheck, SchemaMark, serial};
 use crate::core::ground::{Deck, Groundwork, Heightfield, LaysGroundwork, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::{Meters, Storey};
-use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, Skip, hidden};
+use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, LeftOut, hidden};
 use crate::systems::area::sixteenth;
 use crate::systems::area::terrain::TerrainId;
 
@@ -24,22 +24,32 @@ pub const MAX_FLOOR_CORNERS: usize = 256;
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Floor {
+    /// What it is called in the scene.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Name.with(true))]
+    #[schemars(transform = SchemaMark::Blank.with("called by its kind"))]
+    pub name: Option<String>,
+    /// The kind of floor it is.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub floor: FloorId,
+    /// The corners round it.
     #[schemars(with = "Vec<serial::PosRow>")]
     #[serde(
         serialize_with = "serial::points",
         deserialize_with = "serial::points_from"
     )]
     pub outline: Vec<Pos<Meters>>,
+    /// How high its top lies. In a saved group it counts from the ground under the group's foot.
     pub height: Meters,
     /// The storey it is walked on: the ground's, or one over it, as a balcony, a wall-walk and
     /// the top of a tower are.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "Storey::is_ground")]
     pub storey: Storey,
-    /// The places it leaves out a piece it works out.
+    /// The pieces it works out by itself that were deleted.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skips: Vec<Skip>,
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    pub left_out: Vec<LeftOut>,
 }
 
 impl Floor {
@@ -62,14 +72,12 @@ impl Floor {
 
     /// What is wrong with the floor by the kind it names: the ground laid over the ground.
     pub fn check_made(&self, content: &Content, pointer: &str, cx: &mut RowCheck) {
-        if !self.storey.is_ground()
-            && matches!(self.floor.get(content).look, FloorLook::Ground { .. })
-        {
+        if !self.storey.is_ground() && !self.floor.get(content).is_slab() {
             cx.error(
                 format!("{pointer}/floor"),
                 "a floor of ground above the ground",
                 self.floor.path(content),
-                "a floor whose look is a slab",
+                "a floor made of a material",
             );
         }
     }
@@ -84,26 +92,28 @@ impl Floor {
     pub fn terrain(&self, content: &Content) -> Option<TerrainId> {
         self.storey
             .is_ground()
-            .then(|| self.floor.get(content).look.ground())
+            .then(|| self.floor.get(content).terrain())
             .flatten()
     }
 
     /// What a body stands on inside it and what a step on it sounds like: none for a floor that
     /// is the ground.
-    pub fn deck(&self, content: &Content) -> Option<(Deck, SfxId)> {
-        match self.floor.get(content).look {
-            FloorLook::Slab { footstep, .. } if self.storey.is_ground() => {
-                Some((Deck::level(self.outline.clone(), self.height), footstep))
-            }
-            _ => None,
-        }
+    pub fn deck(&self, content: &Content) -> Option<(Deck, Option<SfxId>)> {
+        let slab = self.floor.get(content).slab(content)?;
+        self.storey.is_ground().then(|| {
+            (
+                Deck::level(self.outline.clone(), self.height),
+                slab.footstep,
+            )
+        })
     }
 
     /// What a body of its storey stands on inside it and what a step on it sounds like, for a
     /// slab laid over the ground's storey: open to the sky, with no well in it yet.
-    pub fn upper(&self, content: &Content) -> Option<(UpperFloor, SfxId)> {
-        match self.floor.get(content).look {
-            FloorLook::Slab { footstep, .. } if !self.storey.is_ground() => Some((
+    pub fn upper(&self, content: &Content) -> Option<(UpperFloor, Option<SfxId>)> {
+        let slab = self.floor.get(content).slab(content)?;
+        (!self.storey.is_ground()).then(|| {
+            (
                 UpperFloor {
                     storey: self.storey,
                     outline: self.outline.clone(),
@@ -111,10 +121,9 @@ impl Floor {
                     wells: Vec::new(),
                     under: None,
                 },
-                footstep,
-            )),
-            _ => None,
-        }
+                slab.footstep,
+            )
+        })
     }
 
     /// Builds what the floor is on `on`: its slab on its posts, the wall under its edge and
@@ -124,31 +133,24 @@ impl Floor {
         let def = self.floor.get(content);
         let mut builder = LaidBuilder::at(snapped(self.middle()), self.height.0);
         let ring = self.ring();
-        let slab = match def.look {
-            FloorLook::Slab {
-                material,
-                tile,
-                thick,
-                posts,
-                ..
-            } => {
+        let slab = match def.look(content) {
+            FloorLook::Slab(slab) => {
                 let deck = Deck::level(self.outline.clone(), self.height);
-                builder.slab(material, (tile, thick), &deck);
-                if let Some(posts) = posts {
+                builder.slab(slab.material, (slab.tile, slab.thick), &deck);
+                if let Some(posts) = slab.posts {
                     let line = LaidLine::of(&ring);
                     let inset = posts.thick.0 / 2.0;
                     for along in spaced_corners(&line, posts.every.0) {
                         let (at, way) = line.at(along);
                         let at = at + inward(way) * inset;
                         builder.post(
-                            posts.material,
-                            (posts.tile, posts.thick),
+                            &posts,
                             at,
-                            (on.ground(at) - SUNK, self.height.0 - thick.0),
+                            (on.ground(at) - SUNK, self.height.0 - slab.thick.0),
                         );
                     }
                 }
-                Some(thick.0)
+                Some(slab.thick.0)
             }
             FloorLook::Ground { .. } => None,
         };
@@ -166,11 +168,11 @@ impl Floor {
         builder: &mut LaidBuilder,
         work: &mut LaidWork,
     ) {
-        let Some(edge) = &def.edge else {
+        if def.edge.is_none() && def.along.is_empty() {
             return;
-        };
+        }
         let content = on.content;
-        let wall = edge.wall.map(|wall| wall.get(content));
+        let wall = def.edge.map(|wall| wall.get(content));
         let height = self.height.0;
         // The wall under a slab hangs within its edge; one holding ground stands outside it,
         // over the bank the ground's samples leave between the floor and what lies beside it.
@@ -227,7 +229,7 @@ impl Floor {
         };
         let held = dropped(LEAST_DROP);
         let walled = wall.is_some()
-            || (edge.along.iter()).any(|along| matches!(along, Alongside::Wall { .. }));
+            || (def.along.iter()).any(|along| matches!(along.stands, StandsAlong::Wall(_)));
         let pieces: Vec<LaidAutomatic> = held
             .iter()
             .map(|stretch| LaidAutomatic {
@@ -238,7 +240,7 @@ impl Floor {
             .collect();
         let left_out = if walled {
             hidden(
-                &self.skips,
+                &self.left_out,
                 AutomaticPiece::Wall,
                 pieces.iter().map(LaidAutomatic::middle),
             )
@@ -259,7 +261,7 @@ impl Floor {
                     .map(|(_, piece)| piece),
             );
         }
-        if let Some(faced) = wall.and_then(|wall| wall.look.faced()) {
+        if let Some(faced) = wall.and_then(|wall| wall.faced(content)) {
             for stretch in held.iter().filter(|stretch| kept(stretch)) {
                 let stations: Vec<WallStation> = stretch
                     .iter()
@@ -269,7 +271,7 @@ impl Floor {
                         top: height - slab.unwrap_or(0.0),
                     })
                     .collect();
-                builder.wall(faced, across, &stations);
+                builder.wall(&faced, across, &stations);
             }
         }
         let toward = if slab.is_some() { 1.0 } else { -1.0 };
@@ -278,7 +280,7 @@ impl Floor {
             stand_along(
                 on,
                 (&mut *builder, &mut *work),
-                &edge.along,
+                &def.along,
                 &points,
                 toward,
                 &|_| Some(height),
@@ -310,15 +312,15 @@ impl Floor {
 impl LaysGroundwork for Floor {
     fn groundwork(&self, content: &Content, _floored: &Heightfield) -> Vec<Groundwork> {
         let def = self.floor.get(content);
-        match def.look {
-            FloorLook::Ground { .. } if self.storey.is_ground() => vec![Groundwork::Level {
-                outline: self.outline.clone(),
-                height: self.height,
-                skirt: def.skirt,
-                drops: true,
-            }],
-            _ => Vec::new(),
+        if def.is_slab() || !self.storey.is_ground() {
+            return Vec::new();
         }
+        vec![Groundwork::Level {
+            outline: self.outline.clone(),
+            height: self.height,
+            skirt: def.skirt,
+            drops: true,
+        }]
     }
 }
 

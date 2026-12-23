@@ -49,6 +49,8 @@ messages! {
         /// What a player is told when a skill of theirs would move them while a status,
         /// `{status}`, keeps them from moving.
         held_fast(status: Text),
+        /// What a climb someone goes up is called where something keeps them from doing it there.
+        climb,
         /// What a player is told when the target of what they were doing is no longer there for
         /// them to see.
         target_lost,
@@ -555,7 +557,7 @@ impl Taking {
                 let content = world.resource::<Content>().clone();
                 let said = messages::of(&content)
                     .movement
-                    .held_fast(holds.named(&content).0);
+                    .held_fast(&*holds.named(&content).0);
                 if is_character(world, mover) {
                     notification::error(world, mover, said);
                 }

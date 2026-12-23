@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use engine::core::content::{
@@ -6,37 +6,106 @@ use engine::core::content::{
     with_content,
 };
 use engine::core::ground::GroundSize;
-use engine::core::script::Variable;
-use engine::systems::area::blueprint::{BlueprintDef, Placement};
-use engine::systems::area::scene::{self, ModuleNode, SceneFolder, SceneNode};
-use engine::systems::area::{AreaDef, AreaModule};
+use engine::core::math::{Offset, Pos};
+use engine::core::units::Meters;
+use engine::systems::area::group::{GroupCopy, GroupDef};
+use engine::systems::area::scene::{self, SceneGroup, SceneNode};
+use engine::systems::area::{AreaDef, AreaModule, AreaModuleKind, GROUP_FOOT, GROUP_STAGE};
 
+use super::copy_names::Renamed;
 use crate::app::Editor;
-use crate::doc::ops::{Held, NodeHead, NodeMove, NodePath, follow_through};
+use crate::doc::ops::{Held, NodeMove, NodePath, follow_through};
 use crate::doc::{SceneEdit, node_at, path_of, pointer_of};
 use crate::project::{ContentEdit, Project, RowSelection};
 
-/// An area or a blueprint as the files hold it now, read as the game reads it: a scene graph on a
-/// stretch of ground.
+/// An area or a saved group as the files hold it now, read as the game reads it: a scene graph on
+/// a stretch of ground.
 #[derive(Clone)]
 pub enum SceneBundle {
     Area(Arc<AreaDef>),
-    Blueprint(Arc<BlueprintDef>),
+    Group(StagedGroup),
+}
+
+/// A saved group with its things standing on the ground it is worked on: its file counts them from
+/// its foot, which stands in the middle of that ground.
+#[derive(Clone)]
+pub struct StagedGroup {
+    file: Arc<GroupDef>,
+    nodes: Arc<Vec<SceneNode>>,
+}
+
+impl StagedGroup {
+    pub fn of(file: Arc<GroupDef>) -> StagedGroup {
+        let mut nodes = file.children.clone();
+        move_by(&mut nodes, GROUP_FOOT.to_vector());
+        StagedGroup {
+            file,
+            nodes: Arc::new(nodes),
+        }
+    }
+
+    fn holding(nodes: Vec<SceneNode>) -> StagedGroup {
+        let mut children = nodes.clone();
+        move_by(&mut children, -GROUP_FOOT.to_vector());
+        StagedGroup {
+            file: Arc::new(GroupDef { children }),
+            nodes: Arc::new(nodes),
+        }
+    }
+
+    /// The group as its file holds it.
+    pub fn file(&self) -> &Arc<GroupDef> {
+        &self.file
+    }
+
+    pub fn nodes(&self) -> &[SceneNode] {
+        &self.nodes
+    }
+}
+
+/// Puts `part`, a thing as a saved group's file counts it, on the ground the group is worked on.
+pub(crate) fn stand_on_stage(part: &mut AreaModule) {
+    part.land(|at| exact(at + GROUP_FOOT.to_vector()));
+}
+
+/// Moves every thing of `nodes`, however deep, by `by`.
+pub(crate) fn move_by(nodes: &mut [SceneNode], by: Offset<Meters>) {
+    for node in nodes {
+        match node {
+            SceneNode::Group(group) => move_by(&mut group.children, by),
+            SceneNode::Module(module) => module.land(|at| exact(at + by)),
+        }
+    }
+}
+
+/// `at` without what adding and taking away wears off a place: a billionth of a metre is far finer
+/// than anything is placed.
+fn exact(at: Pos<Meters>) -> Pos<Meters> {
+    let kept = |length: f64| (length * 1e9).round() / 1e9;
+    Pos::new(kept(at.x), kept(at.y))
+}
+
+/// Raises by `by` the floors and buildings of `nodes`, however deep, that say how high they lie.
+pub(crate) fn raise(nodes: &mut [SceneNode], by: Meters) {
+    for node in nodes {
+        match node {
+            SceneNode::Group(group) => raise(&mut group.children, by),
+            SceneNode::Module(module) => match &mut **module {
+                AreaModule::Floor(floor) => floor.height = floor.height + by,
+                AreaModule::Building(building) => {
+                    building.base = building.base.map(|base| base + by);
+                }
+                _ => {}
+            },
+        }
+    }
 }
 
 impl SceneBundle {
     pub fn nodes(&self) -> &[SceneNode] {
         match self {
             SceneBundle::Area(area) => &area.scene,
-            SceneBundle::Blueprint(blueprint) => &blueprint.scene,
-        }
-    }
-
-    pub fn variables(&self) -> &BTreeMap<String, Variable> {
-        static NONE: BTreeMap<String, Variable> = BTreeMap::new();
-        match self {
-            SceneBundle::Area(_) => &NONE,
-            SceneBundle::Blueprint(blueprint) => &blueprint.variables,
+            SceneBundle::Group(group) => group.nodes(),
         }
     }
 
@@ -44,7 +113,7 @@ impl SceneBundle {
     pub fn size(&self) -> GroundSize {
         match self {
             SceneBundle::Area(area) => area.size,
-            SceneBundle::Blueprint(blueprint) => blueprint.size,
+            SceneBundle::Group(_) => GROUP_STAGE,
         }
     }
 
@@ -55,18 +124,28 @@ impl SceneBundle {
                 scene: Arc::new(nodes),
                 ..(**area).clone()
             })),
-            SceneBundle::Blueprint(blueprint) => SceneBundle::Blueprint(Arc::new(BlueprintDef {
-                scene: Arc::new(nodes),
-                ..(**blueprint).clone()
-            })),
+            SceneBundle::Group(_) => SceneBundle::Group(StagedGroup::holding(nodes)),
         }
+    }
+
+    /// This bundle, read by `reader`, with its scene read anew among the paths of `after`: a file an
+    /// edit makes or takes away moves the ids of the files listed after it.
+    pub fn read_among(
+        &self,
+        reader: &FolderReader,
+        after: &FolderReader,
+    ) -> Result<SceneBundle, String> {
+        let copied = CopiedNodes::of(reader, self.nodes());
+        let nodes = copied.and_then(|copied| copied.read(after).ok());
+        let nodes = nodes.ok_or("The scene names what the edit takes away")?;
+        Ok(self.with_nodes(nodes))
     }
 
     /// Whether this is `other` as the same read of its files made it.
     pub fn same(&self, other: &SceneBundle) -> bool {
         match (self, other) {
             (SceneBundle::Area(a), SceneBundle::Area(b)) => Arc::ptr_eq(a, b),
-            (SceneBundle::Blueprint(a), SceneBundle::Blueprint(b)) => Arc::ptr_eq(a, b),
+            (SceneBundle::Group(a), SceneBundle::Group(b)) => Arc::ptr_eq(&a.file, &b.file),
             _ => false,
         }
     }
@@ -75,67 +154,50 @@ impl SceneBundle {
     pub fn same_scene(&self, other: &SceneBundle) -> bool {
         match (self, other) {
             (SceneBundle::Area(a), SceneBundle::Area(b)) => Arc::ptr_eq(&a.scene, &b.scene),
-            (SceneBundle::Blueprint(a), SceneBundle::Blueprint(b)) => {
-                Arc::ptr_eq(&a.scene, &b.scene)
-            }
-            _ => false,
+            _ => self.same(other),
         }
     }
 
-    /// Writes this bundle at `path` with its scene's nodes and the variables a blueprint's holes
-    /// name changed by `change`, as part of `edit`. An area has no variables; an edit that gives
-    /// it some is refused.
+    /// Writes this bundle at `path` with its scene's nodes changed by `change`, as part of `edit`.
+    /// What copies of a saved group say of its things follows the names it gives them.
     pub fn write(
         &self,
         edit: &mut ContentEdit,
         project: &Project,
         path: &str,
-        change: impl FnOnce(&mut SceneEdit, &mut BTreeMap<String, Variable>),
+        change: impl FnOnce(&mut SceneEdit),
     ) -> Result<(), String> {
-        self.write_in(edit, &project.reader(), path, change)
+        let mut renamed = Renamed::default();
+        self.write_in(edit, &project.reader(), path, |scene| {
+            change(scene);
+            if let SceneBundle::Group(_) = self {
+                renamed = Renamed::between(self.nodes(), scene.nodes(), scene.moves());
+            }
+        })?;
+        renamed.follow(edit, project, path, None)
     }
 
     /// Writes the bundle changed by `change`, its ids those of `reader`'s paths, so it may name
-    /// files the same edit makes. The scene goes in as the changes made to it, its file written
-    /// only once something reads it.
+    /// files the same edit makes. The scene goes in as the changes made to it.
     pub fn write_in(
         &self,
         edit: &mut ContentEdit,
         reader: &FolderReader,
         path: &str,
-        change: impl FnOnce(&mut SceneEdit, &mut BTreeMap<String, Variable>),
+        change: impl FnOnce(&mut SceneEdit),
     ) -> Result<(), String> {
-        let mut variables = self.variables().clone();
-        let (scene, changes) = match self {
-            SceneBundle::Area(area) => {
-                let mut area = (**area).clone();
-                let mut scene = SceneEdit::new(Arc::make_mut(&mut area.scene));
-                change(&mut scene, &mut variables);
-                let changes = scene.finish(reader.scope());
-                if !variables.is_empty() {
-                    return Err("an area has no variables to fill holes with".to_owned());
-                }
-                (SceneBundle::Area(Arc::new(area)), changes)
-            }
-            SceneBundle::Blueprint(blueprint) => {
-                let mut blueprint = (**blueprint).clone();
-                let mut scene = SceneEdit::new(Arc::make_mut(&mut blueprint.scene));
-                change(&mut scene, &mut variables);
-                let changes = scene.finish(reader.scope());
-                blueprint.variables = variables;
-                let blueprint = SceneBundle::Blueprint(Arc::new(blueprint));
-                edit.write_fields_in(reader, path, blueprint.clone())?;
-                (blueprint, changes)
-            }
-        };
+        let mut nodes = self.nodes().to_vec();
+        let mut scene = SceneEdit::new(&mut nodes);
+        change(&mut scene);
+        let changes = scene.finish(reader.scope());
         if !changes.is_empty() {
-            edit.change_scene(reader, path, scene, changes);
+            edit.change_scene(reader, path, self.with_nodes(nodes), changes)?;
         }
         Ok(())
     }
 }
 
-/// The area or blueprint at `bundle` as its files read now; `None` when there is no project or no
+/// The area or saved group at `bundle` as its files read now; `None` when there is no project or no
 /// such bundle.
 pub(crate) fn read_bundle(
     editor: &Editor,
@@ -144,34 +206,33 @@ pub(crate) fn read_bundle(
     read_bundle_in(editor.project.as_ref()?, bundle)
 }
 
-/// The area or blueprint at `bundle` of `project` as its files read now; `None` when it names no
-/// area or blueprint.
+/// The area or saved group at `bundle` of `project` as its files read now; `None` when it names
+/// neither.
 fn read_bundle_in(project: &Project, bundle: &str) -> Option<Result<SceneBundle, Arc<Unreadable>>> {
     Some(match table_of(bundle)? {
         AreaDef::TABLE => project.read::<AreaDef>(bundle).map(SceneBundle::Area),
-        BlueprintDef::TABLE => project
-            .read::<BlueprintDef>(bundle)
-            .map(SceneBundle::Blueprint),
+        GroupDef::TABLE => (project.read::<GroupDef>(bundle))
+            .map(|group| SceneBundle::Group(StagedGroup::of(group))),
         _ => return None,
     })
 }
 
-/// Whether the area or blueprint at `bundle` of `project` has been read: the first ask starts
+/// Whether the area or saved group at `bundle` of `project` has been read: the first ask starts
 /// reading it in the background.
 pub(crate) fn read_yet(project: &Project, bundle: &str) -> bool {
     match table_of(bundle) {
         Some(AreaDef::TABLE) => project.read_soon::<AreaDef>(bundle).is_some(),
-        Some(BlueprintDef::TABLE) => project.read_soon::<BlueprintDef>(bundle).is_some(),
+        Some(GroupDef::TABLE) => project.read_soon::<GroupDef>(bundle).is_some(),
         _ => true,
     }
 }
 
-/// The area or blueprint at `bundle`, when it reads.
+/// The area or saved group at `bundle`, when it reads.
 pub fn bundle_of(editor: &Editor, bundle: &str) -> Option<SceneBundle> {
     read_bundle(editor, bundle)?.ok()
 }
 
-/// The area or blueprint at `bundle` of `project`, when it reads.
+/// The area or saved group at `bundle` of `project`, when it reads.
 pub(crate) fn bundle_in(project: &Project, bundle: &str) -> Option<SceneBundle> {
     read_bundle_in(project, bundle)?.ok()
 }
@@ -189,16 +250,12 @@ impl CopiedNodes {
             .map(CopiedNodes)
     }
 
-    /// The nodes among `reader`'s paths, read as a scene declaring `variables` reads them.
+    /// The nodes among `reader`'s paths.
     pub fn read(
         &self,
         reader: &FolderReader,
-        variables: &BTreeMap<String, Variable>,
     ) -> Result<Vec<SceneNode>, Vec<(String, ContentProblem)>> {
-        with_content(reader.scope().clone(), || {
-            scene::read_nodes(&self.0, variables)
-        })
-        .0
+        with_content(reader.scope().clone(), || scene::read_nodes(&self.0)).0
     }
 
     /// The nodes as a scene file holds them.
@@ -216,42 +273,25 @@ impl CopiedNodes {
 #[derive(Clone)]
 pub struct SceneModule {
     pub pointer: String,
-    pub node: ModuleNode,
+    pub module: AreaModule,
 }
 
-impl SceneModule {
-    pub fn module(&self) -> &AreaModule {
-        &self.node.module
-    }
-}
-
-/// The tag a node is badged and filtered by: its module's kind, or a folder's.
+/// The tag a node is badged and filtered by.
 pub(crate) fn kind_tag(node: &SceneNode) -> &'static str {
     match node {
-        SceneNode::Folder(_) => FOLDER,
-        SceneNode::Module(module) => module.module.kind().tag(),
+        SceneNode::Group(_) => AreaModuleKind::Group.tag(),
+        SceneNode::Module(module) => module.kind().tag(),
     }
 }
 
-/// The placement a node is, when it is one.
-pub fn placement_of(node: &SceneNode) -> Option<&Placement> {
+/// The copy of a saved group a node is, when it is one.
+pub fn copy_of(node: &SceneNode) -> Option<&GroupCopy> {
     match node.as_module() {
-        Some(AreaModule::Blueprint(placement)) => Some(placement),
+        Some(AreaModule::Group(copy)) => Some(copy),
         _ => None,
     }
 }
 
-/// The nodes a folder holds.
-pub fn children_of(node: &SceneNode) -> &[SceneNode] {
-    match node {
-        SceneNode::Folder(folder) => &folder.children,
-        _ => &[],
-    }
-}
-
-pub const FOLDER: &str = "folder";
-
-/// Every module node of `nodes` in tree order, through its folders.
 /// A bundle's own modules in tree order, each also found at once by its pointer.
 pub struct SceneModules {
     listed: Vec<SceneModule>,
@@ -281,23 +321,24 @@ impl SceneModules {
 pub fn modules(nodes: &[SceneNode]) -> Vec<SceneModule> {
     let mut found = Vec::new();
     walk(nodes, &mut |pointer, node| {
-        if let SceneNode::Module(node) = node {
+        if let SceneNode::Module(module) = node {
             found.push(SceneModule {
                 pointer: pointer.to_owned(),
-                node: (**node).clone(),
+                module: (**module).clone(),
             });
         }
     });
     found
 }
 
-/// Every node of `nodes` in tree order with its pointer, folders before what they hold.
+/// Every node of `nodes` in tree order with its pointer, groups before what they hold.
 pub fn walk<'a>(nodes: &'a [SceneNode], visit: &mut impl FnMut(&str, &'a SceneNode)) {
     engine::systems::area::scene::walk(nodes, &mut |pointer, node, _| visit(pointer, node));
 }
 
-pub fn is_folder(node: &SceneNode) -> bool {
-    matches!(node, SceneNode::Folder(_))
+/// Whether `node` is a group of the scene's own, which holds its things itself.
+pub fn is_group(node: &SceneNode) -> bool {
+    matches!(node, SceneNode::Group(_))
 }
 
 /// The node of `nodes` at `pointer`.
@@ -307,7 +348,7 @@ pub fn node<'a>(nodes: &'a [SceneNode], pointer: &str) -> Option<&'a SceneNode> 
     let mut siblings = nodes;
     for &index in folders {
         siblings = match siblings.get(index)? {
-            SceneNode::Folder(folder) => &folder.children,
+            SceneNode::Group(group) => &group.children,
             _ => return None,
         };
     }
@@ -315,11 +356,8 @@ pub fn node<'a>(nodes: &'a [SceneNode], pointer: &str) -> Option<&'a SceneNode> 
 }
 
 /// The module node of `nodes` at `pointer`.
-pub(crate) fn module_node<'a>(nodes: &'a [SceneNode], pointer: &str) -> Option<&'a ModuleNode> {
-    match node(nodes, pointer)? {
-        SceneNode::Module(node) => Some(node),
-        _ => None,
-    }
+pub(crate) fn module<'a>(nodes: &'a [SceneNode], pointer: &str) -> Option<&'a AreaModule> {
+    node(nodes, pointer)?.as_module()
 }
 
 /// The folder holding the node at `pointer`, `""` for the top level, and the node's index in it.
@@ -336,30 +374,26 @@ pub(crate) fn children_in<'a>(nodes: &'a [SceneNode], folder: &str) -> Option<&'
         return Some(nodes);
     }
     match node(nodes, folder)? {
-        SceneNode::Folder(folder) => Some(&folder.children),
+        SceneNode::Group(group) => Some(&group.children),
         SceneNode::Module(_) => None,
     }
 }
 
-pub fn label_of(node: &SceneNode) -> Option<&str> {
-    node.label()
-}
-
-pub(crate) fn set_label(node: &mut SceneNode, label: String) {
-    match node {
-        SceneNode::Folder(folder) => folder.label = label,
-        SceneNode::Module(module) => module.set_label(Some(label)),
+/// Calls `node` by `name`, where it is of a kind that has one.
+pub(crate) fn set_name(node: &mut SceneNode, name: String) {
+    if let Some(known) = node.name_mut() {
+        *known = Some(name);
     }
 }
 
-/// A label for a new node among `siblings`: `base`, or `base (1)`, `base (2)`, the next free
+/// A name for a new node among `siblings`: `base`, or `base (1)`, `base (2)`, the next free
 /// number, when a sibling has it already.
-pub(crate) fn free_label(base: &str, siblings: &[SceneNode]) -> String {
-    let taken = |label: &str| {
+pub(crate) fn free_name(base: &str, siblings: &[SceneNode]) -> String {
+    let taken = |name: &str| {
         siblings
             .iter()
-            .filter_map(SceneNode::label)
-            .any(|known| known.eq_ignore_ascii_case(label))
+            .filter_map(SceneNode::name)
+            .any(|known| known.eq_ignore_ascii_case(name))
     };
     let base = numbered(base).map_or(base, |(base, _)| base);
     if !taken(base) {
@@ -367,47 +401,36 @@ pub(crate) fn free_label(base: &str, siblings: &[SceneNode]) -> String {
     }
     (1..)
         .map(|n| format!("{base} ({n})"))
-        .find(|label| !taken(label))
+        .find(|name| !taken(name))
         .expect("a free number")
 }
 
-/// A folder labelled `label`, holding nothing.
-pub fn folder(label: String) -> SceneNode {
-    SceneNode::Folder(SceneFolder {
-        label,
-        hidden: false,
-        locked: false,
+/// A group called `name`, holding nothing.
+pub fn group(name: String) -> SceneNode {
+    SceneNode::Group(SceneGroup {
+        name: Some(name),
         children: Vec::new(),
     })
 }
 
-/// Labels each placement among `new` that has none with its blueprint's name, numbered past what
-/// `folder` of `nodes` holds, as a new placement is labelled.
-pub(crate) fn label_placements(
+/// Names each copy among `new` that has no name after its group's file, numbered past what
+/// `holder` of `nodes` holds.
+pub(crate) fn name_copies(
     nodes: &[SceneNode],
-    folder: &str,
+    holder: &str,
     new: &mut [SceneNode],
     reader: &FolderReader,
 ) {
-    let mut siblings: Vec<SceneNode> = match folder {
-        "" => nodes.to_vec(),
-        folder => match node(nodes, folder) {
-            Some(SceneNode::Folder(folder)) => folder.children.clone(),
-            _ => Vec::new(),
-        },
-    };
+    let mut siblings = children_in(nodes, holder).unwrap_or_default().to_vec();
     for node in new {
-        let SceneNode::Module(module) = node else {
+        let Some(AreaModule::Group(copy)) = node.as_module_mut() else {
             continue;
         };
-        let AreaModule::Blueprint(placement) = &module.module else {
-            continue;
-        };
-        if module.label.is_some() {
+        if copy.name.is_some() {
             continue;
         }
-        let name = name_of(reader.path_of(placement.blueprint).unwrap_or_default()).to_owned();
-        module.label = Some(free_label(&name, &siblings));
+        let name = name_of(reader.path_of(copy.based_on).unwrap_or_default());
+        copy.name = Some(free_name(name, &siblings));
         siblings.push(node.clone());
     }
 }
@@ -424,7 +447,7 @@ pub fn insertion_folder(editor: &Editor, bundle: &str) -> String {
         return String::new();
     };
     match node(read.nodes(), pointer) {
-        Some(node) if is_folder(node) => pointer.clone(),
+        Some(node) if is_group(node) => pointer.clone(),
         Some(_) => place_of(pointer).map_or_else(String::new, |(folder, _)| folder.to_owned()),
         None => String::new(),
     }
@@ -441,7 +464,7 @@ pub(crate) fn scene_edit(
     let read = bundle_of(editor, bundle)?;
     let mut label = None;
     let mut edit = ContentEdit::new(String::new());
-    read.write(&mut edit, project, bundle, |nodes, _| {
+    read.write(&mut edit, project, bundle, |nodes| {
         label = change(nodes);
     })
     .ok()?;
@@ -466,7 +489,7 @@ pub fn add(editor: &mut Editor, bundle: &str, new: Vec<SceneNode>, label: &str) 
     let mut added = Vec::new();
     let applied = change_scene(editor, bundle, |scene| {
         let mut new = new;
-        label_placements(scene.nodes(), &folder, &mut new, &reader);
+        name_copies(scene.nodes(), &folder, &mut new, &reader);
         added = SceneTree::new(scene).append(&folder, new);
         Some(label.to_owned())
     });
@@ -511,29 +534,6 @@ pub fn remapped(remap: &Remap, pointer: &str) -> Option<String> {
     Some(pointer_of(&follow_through(&remap.0, &path_of(pointer)?)?))
 }
 
-/// Which flag of a node a change sets.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum NodeFlag {
-    Hidden,
-    Locked,
-}
-
-impl NodeFlag {
-    pub fn of(self, node: &SceneNode) -> bool {
-        match self {
-            NodeFlag::Hidden => node.hidden(),
-            NodeFlag::Locked => node.locked(),
-        }
-    }
-
-    fn set(self, head: &mut NodeHead, on: bool) {
-        match self {
-            NodeFlag::Hidden => head.hidden = on,
-            NodeFlag::Locked => head.locked = on,
-        }
-    }
-}
-
 /// A scene being restructured through its edit, following where each node it is asked about,
 /// and each node it adds, goes.
 pub struct SceneTree<'e, 'n> {
@@ -574,7 +574,7 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         }
     }
 
-    /// Puts a copy of each node at `pointers` right after it, made by `copy` and labelled apart
+    /// Puts a copy of each node at `pointers` right after it, made by `copy` and named apart
     /// from its siblings. Answers where the copies landed, in tree order.
     pub fn duplicate(
         &mut self,
@@ -594,9 +594,9 @@ impl<'e, 'n> SceneTree<'e, 'n> {
                 continue;
             };
             let mut node = copy(original);
-            if let Some(label) = original.label() {
+            if let Some(name) = original.name() {
                 let siblings = siblings_at(self.edit.nodes(), folder).unwrap_or_default();
-                set_label(&mut node, free_label(label, siblings));
+                set_name(&mut node, free_name(name, siblings));
             }
             if let Some(copy) = self.insert(folder, index + 1, node) {
                 made.push(copy);
@@ -605,7 +605,7 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         self.pointers_in_order(made)
     }
 
-    /// Adds `new` at the end of `folder`, answering where each landed; a label a sibling there
+    /// Adds `new` at the end of `folder`, answering where each landed; a name a sibling there
     /// has already gets the next free number.
     pub fn append(&mut self, folder: &str, new: Vec<SceneNode>) -> Vec<String> {
         let Some(folder) = self.folder_path(folder) else {
@@ -614,8 +614,8 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         let mut made = Vec::new();
         for mut node in new {
             let siblings = siblings_at(self.edit.nodes(), &folder).unwrap_or_default();
-            if let Some(label) = node.label().map(str::to_owned) {
-                set_label(&mut node, free_label(&label, siblings));
+            if let Some(name) = node.name().map(str::to_owned) {
+                set_name(&mut node, free_name(&name, siblings));
             }
             let end = siblings.len();
             made.extend(self.insert(&folder, end, node));
@@ -624,7 +624,7 @@ impl<'e, 'n> SceneTree<'e, 'n> {
     }
 
     /// Moves the nodes at `pointers` into `folder`, "" for the top level, landing as `at` says, in
-    /// tree order; a label a sibling there has already gets the next free number. Answers where
+    /// tree order; a name a sibling there has already gets the next free number. Answers where
     /// they landed, or `None` when the folder or the node it lands beside is among those moved.
     pub fn move_nodes(
         &mut self,
@@ -678,7 +678,7 @@ impl<'e, 'n> SceneTree<'e, 'n> {
             _ => siblings,
         };
         for (index, lifted) in (start..).zip(lifted) {
-            self.land_labelled(&folder, index, lifted);
+            self.land_named(&folder, index, lifted);
         }
         Some(
             marks
@@ -688,9 +688,9 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         )
     }
 
-    /// Puts the nodes at `pointers` into a new folder labelled `label`, in the deepest folder
+    /// Puts the nodes at `pointers` into a new group called `name`, in the deepest group
     /// holding them all, where the first of them is. Answers the new folder's pointer.
-    pub fn group(&mut self, pointers: &[String], label: &str) -> Option<String> {
+    pub fn group(&mut self, pointers: &[String], name: &str) -> Option<String> {
         let mut ordered: Vec<String> = pointers.to_vec();
         ordered.sort_by_key(|pointer| indices(pointer));
         let first = ordered.first()?.clone();
@@ -699,8 +699,8 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         let (_, index) = place_of(&anchor)?;
         let moved: Vec<Followed> = ordered.iter().filter_map(|p| self.follow(p)).collect();
         let holder_path = self.folder_path(&holder)?;
-        let made = folder(free_label(
-            label,
+        let made = group(free_name(
+            name,
             siblings_at(self.edit.nodes(), &holder_path)?,
         ));
         let made = self.insert(&holder_path, index, made)?;
@@ -717,7 +717,7 @@ impl<'e, 'n> SceneTree<'e, 'n> {
     pub fn ungroup(&mut self, pointers: &[String]) {
         let folders: Vec<&String> = pointers
             .iter()
-            .filter(|pointer| node(self.edit.nodes(), pointer).is_some_and(is_folder))
+            .filter(|pointer| node(self.edit.nodes(), pointer).is_some_and(is_group))
             .collect();
         let marks: Vec<Followed> = folders
             .into_iter()
@@ -732,7 +732,7 @@ impl<'e, 'n> SceneTree<'e, 'n> {
             };
             let holder = holder.to_vec();
             let held: Vec<Followed> = match node_at(self.edit.nodes(), &path) {
-                Some(SceneNode::Folder(folder)) => (0..folder.children.len())
+                Some(SceneNode::Group(group)) => (0..group.children.len())
                     .filter_map(|child| {
                         let mut at = path.clone();
                         at.push(child);
@@ -745,7 +745,7 @@ impl<'e, 'n> SceneTree<'e, 'n> {
                 let Some(lifted) = self.path(child).and_then(|at| self.lift(&at)) else {
                     continue;
                 };
-                self.land_labelled(&holder, index + offset, lifted);
+                self.land_named(&holder, index + offset, lifted);
             }
             if let Some(path) = self.path(mark) {
                 self.take(&path);
@@ -790,25 +790,6 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         }
     }
 
-    /// Sets `flag` of every node at `pointers`.
-    pub fn set_flag(&mut self, pointers: &[String], flag: NodeFlag, on: bool) {
-        for pointer in pointers {
-            self.edit.change_head(pointer, |head| flag.set(head, on));
-        }
-    }
-
-    /// Clears `flag` on every node; answers how many had it.
-    pub(crate) fn clear_flag(&mut self, flag: NodeFlag) -> usize {
-        let mut set = Vec::new();
-        walk(self.edit.nodes(), &mut |pointer, node| {
-            if flag.of(node) {
-                set.push(pointer.to_owned());
-            }
-        });
-        self.set_flag(&set, flag, false);
-        set.len()
-    }
-
     fn follow(&mut self, pointer: &str) -> Option<Followed> {
         let path = path_of(pointer)?;
         node_at(self.edit.nodes(), &path)?;
@@ -840,7 +821,7 @@ impl<'e, 'n> SceneTree<'e, 'n> {
             "" => Some(Vec::new()),
             folder => {
                 let path = path_of(folder)?;
-                matches!(node_at(self.edit.nodes(), &path)?, SceneNode::Folder(_)).then_some(path)
+                matches!(node_at(self.edit.nodes(), &path)?, SceneNode::Group(_)).then_some(path)
             }
         }
     }
@@ -890,23 +871,22 @@ impl<'e, 'n> SceneTree<'e, 'n> {
         Some(Lifted { held, followers })
     }
 
-    /// Puts a lifted node at `index` of the folder at `holder`, its followers with it, labelled
+    /// Puts a lifted node at `index` of the folder at `holder`, its followers with it, named
     /// apart from its siblings there.
-    fn land_labelled(&mut self, holder: &[usize], index: usize, lifted: Lifted) {
-        let label = self
+    fn land_named(&mut self, holder: &[usize], index: usize, lifted: Lifted) {
+        let name = self
             .edit
             .held(lifted.held)
-            .and_then(SceneNode::label)
+            .and_then(SceneNode::name)
             .zip(siblings_at(self.edit.nodes(), holder))
-            .map(|(label, siblings)| free_label(label, siblings));
+            .map(|(name, siblings)| free_name(name, siblings));
         let Some(index) = self.land(holder, index, lifted) else {
             return;
         };
-        if let Some(label) = label {
+        if name.is_some() {
             let mut at = holder.to_vec();
             at.push(index);
-            self.edit
-                .change_head_at(&at, |head| head.label = Some(label));
+            self.edit.rename_at(&at, name);
         }
     }
 
@@ -960,12 +940,12 @@ pub fn restructure<R>(
     (out, Remap(scene.moves()[from..].to_vec()))
 }
 
-/// How many folders hold the node at `pointer`.
 /// Sorts `pointers` into the order their nodes stand in the scene, depth first.
 pub(crate) fn sort_in_scene_order(pointers: &mut [String]) {
     pointers.sort_by_key(|pointer| indices(pointer));
 }
 
+/// How many groups hold the node at `pointer`.
 pub fn depth(pointer: &str) -> usize {
     pointer.matches("/children/").count()
 }
@@ -973,10 +953,10 @@ pub fn depth(pointer: &str) -> usize {
 /// How deep the folders inside `node` go, 0 when it holds none.
 pub(crate) fn folders_inside(node: &SceneNode) -> usize {
     match node {
-        SceneNode::Folder(folder) => folder
+        SceneNode::Group(group) => group
             .children
             .iter()
-            .filter(|child| is_folder(child))
+            .filter(|child| is_group(child))
             .map(|child| 1 + folders_inside(child))
             .max()
             .unwrap_or(0),
@@ -1018,7 +998,7 @@ fn siblings_at<'a>(nodes: &'a [SceneNode], holder: &[usize]) -> Option<&'a [Scen
     let mut siblings = nodes;
     for &index in holder {
         siblings = match siblings.get(index)? {
-            SceneNode::Folder(folder) => &folder.children,
+            SceneNode::Group(group) => &group.children,
             _ => return None,
         };
     }

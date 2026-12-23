@@ -103,7 +103,7 @@ fn tiles_of_ground_that_do_not_meet_are_told() {
 fn what_a_life_says_wrong_is_told_where_it_says_it() {
     let all = box_border([1.0, 1.0, 5.0, 5.0]);
     let wolf = json!([{ "what": path("npc", "wolf") }]);
-    let ore = json!([{ "what": path("resource", "vein") }]);
+    let ore = json!([{ "what": path("prop", "vein") }]);
     let spot = json!({ "x": 3.0, "y": 3.0 });
     let sunny = json!({ "type": "during", "time": "Day" });
     let cases = [
@@ -358,7 +358,7 @@ fn yard(scene: Value) -> Game {
         .hero(YARD, 1.0, 1.0)
         .npc("wolf", 5.0, json!([]))
         .npc("bear", 5.0, json!([]))
-        .prop("pebble", json!({ "type": "none" }))
+        .prop("pebble", json!([]))
         .memory("met", "never")
 }
 
@@ -380,14 +380,13 @@ fn assert_node_told(kind: &str, mut node: Value, field: &str, sentence: &str) {
             body["base"]["moves"] = json!({ "attack": testkit::clip("attack") });
         })
         .row("work", "dig", json!({ "move": "attack" }))
-        .row(
-            "resource",
+        .prop_of(
             "vein",
-            json!({
-                "name": "Vein", "look": path("prop", "pebble"), "quantity": 1, "max_occupants": 1,
-                "work": "dig", "takes": 1.0,
+            testkit::glb(&[]),
+            json!({ "harvest": {
+                "name": "Vein", "work": "dig", "holds": 1, "takes": 1.0,
                 "drops": [{ "item": path("item", "ore") }],
-            }),
+            } }),
         );
     let scene = format!("{}/{}", path("area", YARD), area::scene::SCENE_FILE);
     assert_told_at(game, &scene, &format!("/0{field}"), sentence);

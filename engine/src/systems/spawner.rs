@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use bevy_ecs::lifecycle::HookContext;
 use bevy_ecs::prelude::*;
 use bevy_ecs::world::DeferredWorld;
-use bevy_platform::collections::HashMap;
+use bevy_platform::collections::{HashMap, HashSet};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,9 @@ use crate::core::time;
 use crate::core::units::StoreyPos;
 use crate::core::units::{MeterPos, Meters, Seconds};
 use crate::systems::area::AREA_RUNNER;
+use crate::systems::area::PropId;
+use crate::systems::area::group::CopyKey;
+use crate::systems::area::meant;
 use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::warp::Landing;
@@ -33,7 +36,7 @@ use crate::systems::player::{ArrivalHold, PlayedBy};
 use crate::systems::population::{
     self, LivedGround, LivesIn, Population, ShareAt, SpawnShare, Spawns,
 };
-use crate::systems::resource::{self, ResourceAfloat, ResourceId};
+use crate::systems::resource::{self, ResourceAfloat};
 use crate::systems::visibility::Viewers;
 use crate::systems::{WorldArea, combat, dialogue, held_ground, stat, visibility};
 
@@ -79,8 +82,8 @@ impl EffectDef for WakeLife {
             return Err(ScriptFault::new("no life", "the name of a life to wake"));
         }
         let name = self.life.clone();
-        Ok(Box::new(move |world, _, _| {
-            wake(world, &name);
+        Ok(Box::new(move |world, _, cx| {
+            wake(world, &name, cx.owner);
             EffectStep::Done
         }))
     }
@@ -161,7 +164,7 @@ impl Spawner {
         self.waves().flat_map(Population::npcs)
     }
 
-    pub fn resources(&self) -> impl Iterator<Item = ResourceId> + '_ {
+    pub fn resources(&self) -> impl Iterator<Item = PropId> + '_ {
         self.waves().flat_map(Population::resources)
     }
 
@@ -229,8 +232,8 @@ pub struct SpawnerEntries {
     /// Those the world holds ground of whose course may still move on from the population it is
     /// at: those with a finite population, or one that waits.
     moving: BTreeSet<SpawnerAt>,
-    /// The names scripts have woken, so a dormant spawner reached after its waking wakes too.
-    woken: BTreeSet<String>,
+    /// The names scripts have woken, each everywhere or in one copy of a saved group alone, so a dormant spawner reached after its waking wakes too.
+    woken: HashSet<(Option<CopyKey>, String)>,
     /// Whether entries may be due that no tick has filled yet: ground came to be held, or the
     /// last tick had more to fill than a tick fills.
     owing: bool,
@@ -573,10 +576,12 @@ pub fn hold(world: &mut World, at: SpawnerAt, chunk: Chunk) {
             .resource_mut::<SpawnerEntries>()
             .keep(at, pack, kept_by.stocked(), now);
         if let Keeper::Stocked(Stocked { spawner, .. }) = kept_by {
-            let woken = spawner
-                .name
-                .as_ref()
-                .is_some_and(|name| world.resource::<SpawnerEntries>().woken.contains(name));
+            let copy = area::placed(&content, area_id)[at.0 as usize].copy();
+            let woken = spawner.name.as_ref().is_some_and(|name| {
+                let woken = &world.resource::<SpawnerEntries>().woken;
+                (woken.iter())
+                    .any(|(within, known)| known == name && (within.is_none() || *within == copy))
+            });
             if !spawner.dormant || woken {
                 begin(world, &content, area_id, at);
             }
@@ -705,23 +710,24 @@ pub fn fill_owed(world: &mut World) {
     refill(world, &mut characters, false, usize::MAX);
 }
 
-/// Wakes every dormant spawner named `name`: its first population takes its turn at once, and
-/// one the world reaches later wakes as it is reached.
-pub fn wake(world: &mut World, name: &str) {
+/// Wakes every dormant spawner named `name`, or only that of the copy of a saved group `asker` came
+/// in, where it holds one so named: its first population takes its turn at once, and one the world
+/// reaches later wakes as it is reached.
+pub fn wake(world: &mut World, name: &str, asker: Option<Entity>) {
+    let is_named = |module: &LaidModule| matches!(module, LaidModule::Spawner(spawner) if spawner.name.as_deref() == Some(name));
+    let within = meant::own_copy(world, asker, is_named);
     let content = world.resource::<Content>().clone();
     let area_id = world.resource::<WorldArea>().0;
     let placed = area::placed(&content, area_id);
     let mut spawners = world.resource_mut::<SpawnerEntries>();
-    spawners.woken.insert(name.to_owned());
+    spawners.woken.insert((within.clone(), name.to_owned()));
     let dormant: Vec<SpawnerAt> = spawners
         .kept
         .iter()
         .filter(|(at, kept)| {
-            let named = matches!(
-                &placed[at.0 as usize].module,
-                LaidModule::Spawner(spawner) if spawner.name.as_deref() == Some(name)
-            );
-            named
+            let placed = &placed[at.0 as usize];
+            is_named(&placed.module)
+                && (within.is_none() || placed.copy() == within)
                 && kept
                     .course
                     .as_ref()
@@ -1406,12 +1412,12 @@ fn spawn_drawn(
                     .standing_liquid()
                     .expect("an area that spawns on liquid keeps a field of its liquid");
                 let at = point(world, &liquid, &room)?;
-                let afloat = resource::spawn(world, def, at, area_id);
+                let afloat = resource::spawn(world, def, at, area_id)?;
                 world.entity_mut(afloat).insert(ResourceAfloat);
                 Some(afloat)
             } else {
                 let at = point(world, &area.walk(), &room)?;
-                Some(resource::spawn(world, def, at, area_id))
+                resource::spawn(world, def, at, area_id)
             }
         }
     }

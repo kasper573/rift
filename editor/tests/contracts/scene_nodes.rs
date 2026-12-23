@@ -1,21 +1,21 @@
 use editor::app::Editor;
 use editor::project::RowSelection;
-use editor::schema::{self, SchemaShapes};
+use editor::schema::SchemaShapes;
 use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, Kind, PlainKind};
-use editor::views::area::{AreaAction, AreaSnapshot, nodes, placement, run_action, view_key};
+use editor::views::area::reuse::save_for_reuse;
+use editor::views::area::{AreaAction, AreaSnapshot, nodes, run_action, view_key};
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Pos, Rect, Size};
-use engine::core::script::VariableType;
-use engine::core::units::{MeterSize, Storey};
-use engine::systems::area::blueprint::{self, BlueprintDef, Placement};
-use engine::systems::area::scene::{ModuleNode, SceneNode};
+use engine::core::units::{Degrees, MeterSize, Storey};
+use engine::systems::area::group::{GroupCopy, GroupDef};
+use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
-use serde_json::json;
+use serde_json::{Value, json};
 use strum::VariantArray;
-use testkit::{Game, Map, path};
+use testkit::{Game, Map, box_footprint, path};
 
-use crate::support::{self, area, names, object};
+use crate::support::{self, area, names, thing};
 
 #[test]
 fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
@@ -57,8 +57,7 @@ fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
     ];
     let wolf = Armed::File(path("npc", "wolf"));
     let drawn = [
-        (Armed::Plain(PlainKind::Object), DrawShape::Spot, &spot),
-        (Armed::Plain(PlainKind::Light), DrawShape::Spot, &spot),
+        (Armed::Plain(PlainKind::Spot), DrawShape::Spot, &spot),
         (Armed::Plain(PlainKind::Fog), DrawShape::Patch, &boxed),
         (Armed::Plain(PlainKind::Place), DrawShape::Patch, &boxed),
         (Armed::Plain(PlainKind::Place), DrawShape::Patch, &inner),
@@ -103,22 +102,19 @@ fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
 }
 
 #[test]
-fn a_blueprint_is_never_laid_inside_itself() {
+fn a_saved_group_is_never_laid_inside_itself() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
-    let pew = path("blueprint", "pew");
+    let pew = path("group", "pew");
     let pews = json!([
-        { "type": "prop", "prop": path("prop", "plank"), "at": { "x": 0.5, "y": 0.5 } }
+        { "type": "thing", "prop": path("prop", "plank"), "at": { "x": 0.5, "y": 0.5 } }
     ]);
     let game = Game::new()
         .area(support::AREA, &Map::open(64, 64), json!([]))
         .hero(support::AREA, 10.0, 10.0)
         .engine_rows()
         .whole()
-        .prop(
-            "plank",
-            json!({ "type": "box", "width": 1.0, "depth": 1.0 }),
-        )
-        .blueprint("pew", (1, 1), json!({}), pews);
+        .prop("plank", box_footprint(1.0, 1.0))
+        .group("pew", pews);
     let mut editor = open(game, &scratch);
     let armed = Armed::File(pew.clone());
     for (bundle, laid) in [(area(), true), (pew.clone(), false)] {
@@ -154,14 +150,14 @@ fn a_blueprint_is_never_laid_inside_itself() {
 }
 
 #[test]
-fn new_nodes_land_in_the_selected_folder_or_beside_the_selected_node() {
+fn new_nodes_land_in_the_selected_group_or_beside_the_selected_node() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = open(chapel(), &scratch);
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
     assert_eq!(
         snapshot.module_bounds("/0/children/1"),
         Some(Rect::new(Pos::new(2.0, 4.0), Size::new(2.0, 1.0))),
-        "a placement covers on the map what it places"
+        "a copy covers on the map what it brings"
     );
     assert_eq!(
         snapshot.hit(Pos::new(3.5, 4.5)).as_deref(),
@@ -179,7 +175,7 @@ fn new_nodes_land_in_the_selected_folder_or_beside_the_selected_node() {
     assert!(nodes::add(
         &mut editor,
         &area(),
-        vec![object("door")],
+        vec![thing("door")],
         "Add a door"
     ));
     let scene = support::scene(&editor, &area());
@@ -188,99 +184,60 @@ fn new_nodes_land_in_the_selected_folder_or_beside_the_selected_node() {
     assert_eq!(editor.selection.parts, ["/0/children/2"]);
 
     let reader = editor.reader().expect("a reader");
-    let pew = SceneNode::module(ModuleNode::new(AreaModule::Blueprint(Placement {
-        blueprint: reader
-            .id_of(&path("blueprint", "pew"))
-            .expect("the pew blueprint"),
+    let pew = SceneNode::from(GroupCopy {
+        name: None,
+        based_on: reader.id_of(&path("group", "pew")).expect("the pew"),
         at: Pos::new(5.0, 5.0),
-        yaw: Default::default(),
-        values: Default::default(),
-    })));
+        turn: Degrees(0.0),
+        own: Default::default(),
+    });
     nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
     nodes::add(&mut editor, &area(), vec![pew.clone(), pew], "Add pews");
     let scene = support::scene(&editor, &area());
-    let label = |pointer: &str| nodes::node(&scene, pointer).and_then(SceneNode::label);
+    let name = |pointer: &str| nodes::node(&scene, pointer).and_then(SceneNode::name);
     assert_eq!(
-        (label("/0/children/3"), label("/0/children/4")),
+        (name("/0/children/3"), name("/0/children/4")),
         (Some("pew (2)"), Some("pew (3)")),
-        "a new placement takes its blueprint's name numbered past its siblings"
+        "a new copy takes its group's name numbered past its siblings"
     );
 }
 
 #[test]
-fn a_blueprint_made_of_modules_with_holes_takes_their_variables_and_its_placement_fills_them() {
-    let scratch = tempfile::tempdir().expect("a scratch folder");
-    let mut editor = open(signposted(), &scratch);
-    let signpost = path("blueprint", "signpost");
-    let read = editor
-        .read::<BlueprintDef>(&signpost)
-        .and_then(Result::ok)
-        .expect("the signpost reads");
-    let reader = editor.reader().expect("a reader");
-    assert_eq!(
-        placement::variable_default(&reader, &read.variables["spot"]),
-        Some(spot()),
-        "a variable left unset takes its default, even one naming content"
-    );
-
-    let door = "/0".to_owned();
-    editor.selection = RowSelection::parts(BlueprintDef::TABLE, &signpost, vec![door.clone()]);
-    let snapshot = AreaSnapshot::for_bundle(&mut editor, &signpost).expect("the signpost is open");
-    run_action(&mut editor, &snapshot, AreaAction::MakeBlueprint);
-
-    let content = support::content(&mut editor);
-    let made = content
-        .by_path::<BlueprintDef>(&path("blueprint", "door"))
-        .expect("the new blueprint loads");
-    assert!(made.get(content).variables.contains_key("spot"));
-    let scene = support::scene(&editor, &signpost);
-    let Some(SceneNode::Module(placed)) = nodes::node(&scene, &door) else {
-        panic!("a placement where the door was");
-    };
-    assert!(matches!(placed.module, AreaModule::Blueprint(_)));
-    assert_eq!(
-        blueprint::variables_of(&placed.holes).collect::<Vec<_>>(),
-        ["spot"],
-        "the placement fills the new blueprint's variable from the signpost's"
-    );
-}
-
-#[test]
-fn making_a_blueprint_of_a_folder_leaves_one_placement_and_the_area_as_it_was() {
+fn saving_a_group_for_reuse_leaves_one_copy_and_the_area_as_it_was() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = open(chapel(), &scratch);
     let before = shown(support::content(&mut editor));
 
     nodes::select(&mut editor, &area(), vec!["/0".to_owned()]);
     let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
-    run_action(&mut editor, &snapshot, AreaAction::MakeBlueprint);
+    save_for_reuse(&mut editor, &snapshot, "Pews").expect("the pews are saved");
 
-    let made = path("blueprint", "pews");
+    let made = path("group", "pews");
     let scene = support::scene(&editor, &area());
     let reader = editor.reader().expect("a reader");
-    let placed = nodes::placement_of(&scene[0]).expect("a placement");
-    assert_eq!(scene[0].label(), Some("Pews"));
-    assert_eq!(reader.path_of(placed.blueprint), Some(made.as_str()));
+    let copy = nodes::copy_of(&scene[0]).expect("a copy");
+    assert_eq!(copy.name.as_deref(), Some("Pews"));
+    assert_eq!(reader.path_of(copy.based_on), Some(made.as_str()));
     assert_eq!(editor.selection.parts, ["/0"]);
     let content = support::content(&mut editor);
-    let blueprint = content
-        .by_path::<BlueprintDef>(&made)
-        .expect("the new blueprint loads");
-    let kinds: Vec<&str> = nodes::modules(&blueprint.get(content).scene)
+    let saved = content
+        .by_path::<GroupDef>(&made)
+        .expect("the saved group loads");
+    let kinds: Vec<&str> = nodes::modules(&saved.get(content).children)
         .iter()
-        .map(|module| module.module().kind().tag())
+        .map(|module| module.module.kind().tag())
         .collect();
-    assert_eq!(kinds, ["blueprint", "blueprint"]);
+    assert_eq!(kinds, ["group", "group"]);
     assert_eq!(shown(content), before);
 
     editor.undo();
     let content = support::content(&mut editor);
-    assert!(content.by_path::<BlueprintDef>(&made).is_none());
-    assert!(nodes::is_folder(&support::scene(&editor, &area())[0]));
+    assert!(content.by_path::<GroupDef>(&made).is_none());
+    assert!(nodes::is_group(&support::scene(&editor, &area())[0]));
 }
 
 #[test]
-fn unpacking_a_placement_leaves_a_folder_of_what_it_placed_and_the_area_as_it_was() {
+fn a_copy_made_to_stand_alone_is_a_group_of_what_it_brought_and_the_area_as_it_was() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
     let mut editor = open(chapel(), &scratch);
     let before = shown(support::content(&mut editor));
@@ -293,61 +250,87 @@ fn unpacking_a_placement_leaves_a_folder_of_what_it_placed_and_the_area_as_it_wa
     );
 
     let scene = support::scene(&editor, &area());
-    let unpacked = nodes::node(&scene, "/0/children/1").expect("the folder");
-    assert!(nodes::is_folder(unpacked));
-    assert_eq!(unpacked.label(), Some("pew (1)"));
-    let unpacked: Vec<Option<&AreaModule>> = nodes::children_of(unpacked)
+    let unpacked = nodes::node(&scene, "/0/children/1").expect("the group");
+    assert!(nodes::is_group(unpacked));
+    assert_eq!(unpacked.name(), Some("pew (1)"));
+    let unpacked: Vec<Option<&AreaModule>> = unpacked
+        .children()
         .iter()
         .map(SceneNode::as_module)
         .collect();
     assert!(matches!(
         unpacked[..],
-        [Some(AreaModule::Prop(_)), Some(AreaModule::Prop(_))]
+        [Some(AreaModule::Thing(_)), Some(AreaModule::Thing(_))]
     ));
     assert_eq!(shown(support::content(&mut editor)), before);
 }
 
-fn spot() -> serde_json::Value {
-    json!({ "area": area(), "x": 3.0, "y": 4.0 })
+/// What a copy says of its own put into its group is had by every copy but one that says something
+/// else there itself, and a thing renamed in the group keeps what each copy says of it.
+#[test]
+fn a_change_for_every_copy_leaves_what_another_says_and_a_new_name_is_followed() {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let copy = |y: f32, own: Value| json!({ "type": "group", "based_on": path("group", "cart"), "at": { "x": 2.0, "y": y }, "own": own });
+    let wheel = json!({ "type": "thing", "name": "wheel", "prop": path("prop", "plank"), "at": { "x": 0.5, "y": 0.5 } });
+    let game = support::game()
+        .prop("plank", box_footprint(1.0, 1.0))
+        .group("cart", json!([wheel]))
+        .edit_scene(support::AREA, |scene| {
+            *scene = json!([
+                copy(1.0, json!({ "wheel": { "turn": 30.0 } })),
+                copy(3.0, json!({ "wheel": { "turn": 90.0 } })),
+                copy(5.0, json!({})),
+            ]);
+        });
+    let mut editor = open(game, &scratch);
+    let turned = |editor: &mut Editor| {
+        let content = support::content(editor);
+        let id = content.by_path::<AreaDef>(&area()).expect("the area");
+        let loaded = area::load(content, id);
+        let mut turned: Vec<(f64, f32)> = loaded
+            .props_within(loaded.size.bounds())
+            .iter()
+            .map(|prop| (prop.at.y, prop.yaw.0))
+            .collect();
+        turned.sort_by(|a, b| a.partial_cmp(b).expect("finite"));
+        turned
+    };
+
+    let snapshot = AreaSnapshot::for_bundle(&mut editor, &area()).expect("the area is open");
+    let every = AreaAction::ChangeForEveryCopy("/0".to_owned());
+    run_action(&mut editor, &snapshot, every);
+    let changed = [(1.5, 30.0), (3.5, 90.0), (5.5, 30.0)];
+    assert_eq!(turned(&mut editor), changed);
+    let scene = support::scene(&editor, &area());
+    assert!(
+        nodes::copy_of(&scene[0]).expect("a copy").own.is_empty(),
+        "it follows the group from there"
+    );
+
+    let cart = path("group", "cart");
+    assert!(nodes::change_scene(&mut editor, &cart, |scene| {
+        scene.rename("/0", Some("hub".to_owned()))?;
+        Some("Rename".to_owned())
+    }));
+    assert_eq!(turned(&mut editor), changed, "under the new name");
+    let scene = support::scene(&editor, &area());
+    let says = &nodes::copy_of(&scene[1]).expect("a copy").own;
+    assert_eq!(says.keys().collect::<Vec<_>>(), ["hub"]);
 }
 
-/// The chapel with a signpost blueprint, whose door warps to the place its `spot` variable holds.
-fn signposted() -> Game {
-    let warp = json!({
-        "runs_on": "object",
-        "variables": { "to": { "type": "place" } },
-        "nodes": {
-            "entered": { "type": "on", "event": "entered", "by": "characters", "next": "warp" },
-            "warp": { "type": "warp", "to": { "var": "to" } }
-        }
-    });
-    let door = json!([{
-        "type": "object",
-        "name": "door",
-        "shape": { "type": "rect", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 },
-        "scripts": [{ "script": path("script", "warp"), "values": { "to": { "var": "spot" } } }]
-    }]);
-    chapel().row("script", "warp", warp).blueprint(
-        "signpost",
-        (1, 1),
-        json!({ "spot": { "type": "place", "default": spot() } }),
-        door,
-    )
-}
-
-/// A chapel: a folder of two pews placed from a blueprint of two planks side by side.
+/// A chapel: a group of two pews, copies of a saved group of two planks side by side.
 fn chapel() -> Game {
     let pew = json!([
-        { "type": "prop", "prop": path("prop", "plank"), "at": { "x": 0.5, "y": 0.5 } },
-        { "type": "prop", "prop": path("prop", "plank"), "at": { "x": 1.5, "y": 0.5 } }
+        { "type": "thing", "prop": path("prop", "plank"), "at": { "x": 0.5, "y": 0.5 } },
+        { "type": "thing", "prop": path("prop", "plank"), "at": { "x": 1.5, "y": 0.5 } }
     ]);
     support::game()
-        .prop("plank", json!({ "type": "box", "width": 1.0, "depth": 1.0 }))
-        .blueprint("pew", (2, 1), json!({}), pew)
-        .edit_scene("area", support::AREA, |scene| {
-            let pews = json!({ "type": "folder", "label": "Pews", "children": [
-                { "type": "blueprint", "label": "pew", "blueprint": path("blueprint", "pew"), "at": { "x": 2.0, "y": 2.0 } },
-                { "type": "blueprint", "label": "pew (1)", "blueprint": path("blueprint", "pew"), "at": { "x": 2.0, "y": 4.0 } }
+        .prop("plank", box_footprint(1.0, 1.0))
+        .group("pew", pew)
+        .edit_scene(support::AREA, |scene| {
+            let pews = json!({ "type": "group", "name": "Pews", "children": [
+                { "type": "group", "name": "pew", "based_on": path("group", "pew"), "at": { "x": 2.0, "y": 2.0 } },
+                { "type": "group", "name": "pew (1)", "based_on": path("group", "pew"), "at": { "x": 2.0, "y": 4.0 } }
             ] });
             scene.as_array_mut().expect("a scene").push(pews);
         })
@@ -377,35 +360,4 @@ fn open(game: Game, scratch: &tempfile::TempDir) -> Editor {
     let mut editor = support::open(game, scratch);
     editor.selection = RowSelection::row(AreaDef::TABLE, &area());
     editor
-}
-
-#[test]
-fn every_field_of_a_module_a_variable_could_fill_is_offered_as_a_hole() {
-    let door = json!({
-        "type": "object",
-        "name": "door",
-        "title": "Chapel door",
-        "shape": { "type": "rect", "x": 0.0, "y": 0.0, "w": 1.0, "h": 1.0 },
-        "scripts": [{ "script": path("script", "warp") }],
-    });
-
-    let offered: Vec<(String, VariableType)> =
-        schema::holeable_fields(schema::of_type::<AreaModule>(), &door)
-            .into_iter()
-            .map(|field| (field.pointer, field.kind))
-            .collect();
-
-    for wanted in [
-        ("/name", VariableType::Name),
-        ("/title", VariableType::Text),
-        ("/scripts/0/script", VariableType::Row),
-    ] {
-        assert!(
-            offered
-                .iter()
-                .any(|(pointer, kind)| (pointer.as_str(), *kind) == wanted),
-            "{wanted:?} in {offered:?}"
-        );
-    }
-    assert!(!offered.iter().any(|(pointer, _)| pointer == "/type"));
 }

@@ -8,19 +8,19 @@ use std::sync::Arc;
 use bevy::math::{DVec3, Vec2, Vec3};
 use serde::Serialize;
 
-use super::building::{BuiltKey, BuiltPiece, BuiltShape};
+use super::look::{CapLook, FacedWall, PostsLook, WallLook, WallPieces};
 use super::mesh::{BuiltModel, Face, Lay, Mesher, vertex};
-use super::{Alongside, FacedWall, WallCap, WallCrest, WallLook, WallPieces};
+use super::stood::{BuiltKey, BuiltPiece, BuiltShape};
+use super::{Along, StandsAlong, WallCrest};
 use crate::core::carve::Opening;
-use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::ground::{Deck, Heightfield, LiquidSurface, StoodOn, TileKey};
 use crate::core::math::{Offset, Pos};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters};
 use crate::systems::area::automatic::LaidAutomatic;
+use crate::systems::area::material::MaterialId;
 use crate::systems::area::prop::PropPlacement;
-use crate::systems::area::prop_material::PropMaterialId;
 
 /// The ground something is laid on, as it is played.
 #[derive(Clone, Copy)]
@@ -78,8 +78,6 @@ pub struct LaidWork {
     pub props: Vec<LaidProp>,
     /// Outlines no body on foot stands within.
     pub blocks: Vec<Vec<Pos<Meters>>>,
-    /// The ground roofed over, each outline with how high its roof rests.
-    pub covers: Vec<(Vec<Pos<Meters>>, Meters)>,
     /// What it worked out by itself and laid but for its props, which are among `props`.
     pub automatic: Vec<LaidAutomatic>,
     pub faults: Vec<LaidFault>,
@@ -152,14 +150,14 @@ enum LaidPart {
     /// A slab within `outline`, its top in `plane`: how high where east and south are nothing,
     /// and what it gains a metre east and south.
     Slab {
-        material: PropMaterialId,
+        material: MaterialId,
         tile: f32,
         thick: f32,
         outline: Vec<[f32; 2]>,
         plane: [f32; 3],
     },
     Post {
-        material: PropMaterialId,
+        material: MaterialId,
         tile: f32,
         thick: f32,
         at: [f32; 2],
@@ -168,7 +166,7 @@ enum LaidPart {
     },
     /// Steps from `foot`, `low` high, up to `top`, `high` high.
     Flight {
-        material: PropMaterialId,
+        material: MaterialId,
         tile: f32,
         foot: [f32; 2],
         top: [f32; 2],
@@ -234,7 +232,7 @@ impl LaidBuilder {
     }
 
     /// A slab `thick` deep within `outline`, its top lying as `deck` does.
-    pub fn slab(&mut self, material: PropMaterialId, (tile, thick): (Meters, Meters), deck: &Deck) {
+    pub fn slab(&mut self, material: MaterialId, (tile, thick): (Meters, Meters), deck: &Deck) {
         let outline: Vec<[f32; 2]> = deck
             .outline
             .iter()
@@ -263,14 +261,14 @@ impl LaidBuilder {
         });
     }
 
-    /// A post `thick` across standing at `at` from `low` up to `high`.
-    pub fn post(
-        &mut self,
-        material: PropMaterialId,
-        (tile, thick): (Meters, Meters),
-        at: Pos<Meters>,
-        (low, high): (f64, f64),
-    ) {
+    /// One of `posts` standing at `at` from `low` up to `high`.
+    pub fn post(&mut self, posts: &PostsLook, at: Pos<Meters>, (low, high): (f64, f64)) {
+        let PostsLook {
+            material,
+            tile,
+            thick,
+            ..
+        } = *posts;
         if high - low <= f64::from(NO_LENGTH) {
             return;
         }
@@ -293,7 +291,7 @@ impl LaidBuilder {
     /// `treads`.
     pub fn flight(
         &mut self,
-        material: PropMaterialId,
+        material: MaterialId,
         (tile, width): (Meters, Meters),
         (foot, low): (Pos<Meters>, f64),
         (top, high): (Pos<Meters>, f64),
@@ -569,8 +567,8 @@ fn wall(mesher: &mut Mesher, look: &FacedWall, (lo, hi): (f32, f32), line: &[[f3
 /// and how high the wall's top is there. An end that stands `free` is closed.
 fn coping(
     mesher: &mut Mesher,
-    cap: &WallCap,
-    band: impl Fn(&mut Mesher, PropMaterialId, f32, (f32, f32), f32),
+    cap: &CapLook,
+    band: impl Fn(&mut Mesher, MaterialId, f32, (f32, f32), f32),
     (lo, hi): (f32, f32),
     ends: [(Vec2, Vec2, f32); 2],
     free: (bool, bool),
@@ -639,7 +637,7 @@ fn coping(
 
 /// Four corners of a flat stretch going round it, seen from above when it looks `up` and from
 /// below otherwise, its picture laid over the ground.
-fn flat(mesher: &mut Mesher, material: PropMaterialId, tile: f32, corners: [Vec3; 4], up: bool) {
+fn flat(mesher: &mut Mesher, material: MaterialId, tile: f32, corners: [Vec3; 4], up: bool) {
     let mut corners = corners;
     let facing = (corners[1] - corners[0]).cross(corners[3] - corners[0]);
     if (facing.y > 0.0) != up {
@@ -660,7 +658,7 @@ fn flat(mesher: &mut Mesher, material: PropMaterialId, tile: f32, corners: [Vec3
 /// A slab `thick` deep within `outline`, its top lying in `plane`.
 fn slab(
     mesher: &mut Mesher,
-    material: PropMaterialId,
+    material: MaterialId,
     (tile, thick): (f32, f32),
     outline: &[[f32; 2]],
     plane: [f32; 3],
@@ -722,9 +720,9 @@ fn slab(
 }
 
 /// A post `thick` across standing at `at` from `low` to `high`.
-fn post(
+pub(super) fn post(
     mesher: &mut Mesher,
-    material: PropMaterialId,
+    material: MaterialId,
     (tile, thick): (f32, f32),
     at: Vec2,
     (low, high): (f32, f32),
@@ -754,7 +752,7 @@ fn post(
 /// riser before each and one more up to the top, closed down both sides and under the top.
 pub(super) fn flight(
     mesher: &mut Mesher,
-    material: PropMaterialId,
+    material: MaterialId,
     (tile, width): (f32, f32),
     (foot, low): (Vec2, f32),
     (top, high): (Vec2, f32),
@@ -979,7 +977,7 @@ pub fn strip_outline(line: &[Pos<Meters>], (lo, hi): (f64, f64)) -> Vec<Pos<Mete
 pub fn stand_along(
     on: &LaidOn,
     (builder, work): (&mut LaidBuilder, &mut LaidWork),
-    along: &[Alongside],
+    along: &[Along],
     line: &[Pos<Meters>],
     toward: f64,
     foot: &dyn Fn(Pos<Meters>) -> Option<f64>,
@@ -990,15 +988,15 @@ pub fn stand_along(
         return;
     }
     for along in along {
-        match along {
-            Alongside::Wall { wall } => {
+        match along.stands {
+            StandsAlong::Wall(wall) => {
                 let wall = wall.get(content);
                 let across = if toward < 0.0 {
                     (-wall.thick.0, 0.0)
                 } else {
                     (0.0, wall.thick.0)
                 };
-                match &wall.look {
+                match wall.look(content) {
                     WallLook::Faced(faced) => {
                         let level = on.ground(measured.at(0.0).0);
                         let stations: Vec<WallStation> = measured
@@ -1027,23 +1025,26 @@ pub fn stand_along(
                                 }
                             })
                             .collect();
-                        builder.wall(faced, across, &stations);
+                        builder.wall(&faced, across, &stations);
                     }
                     WallLook::Pieces(pieces) => {
                         let middle = offset_line(line, (across.0 + across.1) / 2.0);
-                        stand_pieces(on, work, pieces, &middle, foot);
+                        stand_pieces(on, work, &pieces, &middle, foot);
                     }
                 }
                 if wall.stops.stops_feet() {
                     work.blocks.push(strip_outline(line, across));
                 }
             }
-            Alongside::Props { prop, every } => {
+            StandsAlong::Prop(prop) => {
+                let Some(every) = along.apart else {
+                    continue;
+                };
                 let mut along = every.0 / 2.0;
                 while along < measured.length() {
                     let (at, way) = measured.at(along);
                     work.props.push(LaidProp::worked_out(PropPlacement {
-                        prop: *prop,
+                        prop,
                         at,
                         yaw: yaw_along(way),
                         scale: 1.0,
@@ -1068,13 +1069,9 @@ pub fn stand_pieces(
 ) {
     let content = on.content;
     let rise = |at: Pos<Meters>| foot(at).map_or(Meters(0.0), |foot| on.rise_to(at, foot));
-    let model = pieces.piece.get(content).model.as_str();
     // Where the piece's model begins along its own x: half a piece back from its middle for a
     // model nothing is known of.
-    let begins = content
-        .built::<GltfInfos>()
-        .0
-        .get(model)
+    let begins = (pieces.piece.get(content).info(content))
         .map_or(-pieces.every.0 / 2.0, |info| f64::from(info.bounds.min.x));
     for ends in line.windows(2) {
         let run = ends[0].distance_to(ends[1]);

@@ -107,6 +107,8 @@ pub(super) struct Field {
     says_none: bool,
     /// Which things the default's value reaches, where it isn't all of them.
     default_for: Option<DefaultFor>,
+    /// Whether it is itself said over something else's, so a `null` in it is said on to that.
+    over: bool,
     pub holds: Holds,
 }
 
@@ -340,6 +342,7 @@ impl Lays {
             kept: marked(SchemaMark::Kept),
             required,
             nullable: seen.nullable,
+            over: marked(SchemaMark::Over),
             says_none: marked(SchemaMark::NoneSaid),
             default_for: seen
                 .marks
@@ -484,7 +487,7 @@ impl Lays {
     /// `layers`, the fields each states, the lowest first, laid over one another.
     pub fn lay(&self, layers: Layered) -> Laid {
         let mut from = Sources::default();
-        let value = self.lay_group(&layers, "", Layer::Own, &mut from);
+        let value = self.lay_group(&layers, "", (Layer::Own, false), &mut from);
         Laid { value, from }
     }
 
@@ -492,7 +495,7 @@ impl Lays {
         &self,
         layers: &[(Layer, &Map<String, Value>)],
         pointer: &str,
-        around: Layer,
+        (around, over): (Layer, bool),
         from: &mut Sources,
     ) -> Map<String, Value> {
         let mut laid = Map::new();
@@ -515,7 +518,8 @@ impl Lays {
                 let over_none = stated[1..].iter().all(|(_, under)| under.is_null());
                 field.may_go() || field.kept && over_none
             });
-            if top.is_null() && goes {
+            let over = over || field.is_some_and(|field| field.over);
+            if top.is_null() && goes && !over {
                 from.taken.insert(at, layer);
                 continue;
             }
@@ -533,7 +537,7 @@ impl Lays {
                 .collect();
             inner.reverse();
             let asked = inner.iter().any(|(layer, _)| *layer != Layer::Default);
-            let value = group.lay_group(&inner, &at, layer, from);
+            let value = group.lay_group(&inner, &at, (layer, over), from);
             if !asked && field.may_go() && group.lacks_essential(&value) {
                 from.waiting.push(at);
             } else {

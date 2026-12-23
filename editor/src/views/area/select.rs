@@ -1,20 +1,17 @@
 use engine::core::content::table_of;
 use engine::core::math::{Offset, Pos, Rect};
-use engine::core::script::Variable;
 use engine::core::units::{Meters, Storey};
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaModule, sixteenth};
-use std::collections::BTreeMap;
 use ui::egui;
 use ui::egui::{Pos2, Ui};
-use ui::words;
 
 use super::flags::RowFlags;
 use super::kinds::Armed;
-use super::placement::{self, AreaPlacement, PartView};
+use super::placement::{self, PartView, PlacedCopy};
 use super::{
     AreaDrag, AreaFrame, AreaSnapshot, AreaViewState, PasteGhost, ResizeCorner, StagePress,
-    automatic, blueprint, draw, handles, nodes, pick, pins, scene_tree, shapes,
+    automatic, draw, handles, nodes, pick, pins, reuse, scene_tree, shapes,
 };
 use crate::app::Editor;
 use crate::clipboard::{Clipboard, SceneClip};
@@ -36,7 +33,7 @@ pub(super) fn select_input(
     modifiers: egui::Modifiers,
 ) {
     let scope = match frame.in_place.last() {
-        Some(place) => SelectScope::Blueprint {
+        Some(place) => SelectScope::Group {
             place,
             parts: placement::parts_in_place(frame, place),
         },
@@ -161,8 +158,8 @@ pub(super) fn select_input(
 
 enum SelectScope<'a> {
     Area,
-    Blueprint {
-        place: &'a AreaPlacement,
+    Group {
+        place: &'a PlacedCopy,
         parts: Vec<PartView>,
     },
 }
@@ -175,7 +172,7 @@ impl SelectScope<'_> {
     fn ground(&self, frame: &AreaFrame) -> Option<Pos<Meters>> {
         match self {
             SelectScope::Area => frame.pointer_ground,
-            SelectScope::Blueprint { .. } => frame.drag_ground(),
+            SelectScope::Group { .. } => frame.drag_ground(),
         }
     }
 
@@ -186,16 +183,14 @@ impl SelectScope<'_> {
     fn key<'a>(&'a self, frame: &'a AreaFrame) -> &'a str {
         match self {
             SelectScope::Area => &frame.bundle,
-            SelectScope::Blueprint { place, .. } => &place.blueprint,
+            SelectScope::Group { place, .. } => &place.group,
         }
     }
 
     fn selected(&self, editor: &Editor, frame: &AreaFrame) -> Vec<String> {
         match self {
             SelectScope::Area => selected_nodes(editor, frame),
-            SelectScope::Blueprint { place, .. } => {
-                placement::selected_in_place(editor, &place.blueprint)
-            }
+            SelectScope::Group { place, .. } => placement::selected_in_place(editor, &place.group),
         }
     }
 
@@ -205,7 +200,7 @@ impl SelectScope<'_> {
                 .pointer
                 .and_then(|pointer| frame.hit_screen(pointer))
                 .or_else(|| frame.hit(ground)),
-            SelectScope::Blueprint { parts, .. } => part_at(parts, ground),
+            SelectScope::Group { parts, .. } => part_at(parts, ground),
         }
     }
 
@@ -213,7 +208,7 @@ impl SelectScope<'_> {
     fn hit_at(&self, frame: &AreaFrame, screen: Pos2, ground: Pos<Meters>) -> Option<String> {
         match self {
             SelectScope::Area => frame.hit_screen(screen).or_else(|| frame.hit(ground)),
-            SelectScope::Blueprint { parts, .. } => part_at(parts, ground),
+            SelectScope::Group { parts, .. } => part_at(parts, ground),
         }
     }
 
@@ -225,7 +220,7 @@ impl SelectScope<'_> {
                 let mut taken: Vec<DocModule> = frame
                     .placed_within(rect)
                     .filter(|module| {
-                        super::is_selectable(module.module())
+                        super::is_selectable(module.module)
                             && frame
                                 .bounds_of(*module)
                                 .is_some_and(|bounds| rect.contains_rect(&bounds))
@@ -238,7 +233,7 @@ impl SelectScope<'_> {
                     .map(|module| module.pointer.to_owned())
                     .collect()
             }
-            SelectScope::Blueprint { parts, .. } => parts
+            SelectScope::Group { parts, .. } => parts
                 .iter()
                 .filter(|part| part.bounds.is_some_and(|b| rect.contains_rect(&b)))
                 .filter(|part| {
@@ -254,7 +249,7 @@ impl SelectScope<'_> {
     fn move_selected(&self, editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
         match self {
             SelectScope::Area => move_selection(editor, frame, dx, dy),
-            SelectScope::Blueprint { place, .. } => {
+            SelectScope::Group { place, .. } => {
                 let parts = self.selected(editor, frame);
                 if !parts.is_empty() {
                     placement::move_parts_in_place(editor, frame, place, &parts, dx, dy);
@@ -268,7 +263,7 @@ impl SelectScope<'_> {
             SelectScope::Area => {
                 editor.selection = RowSelection::row(self.table(frame), &frame.bundle)
             }
-            SelectScope::Blueprint { .. } => editor.selection.parts.clear(),
+            SelectScope::Group { .. } => editor.selection.parts.clear(),
         }
     }
 
@@ -282,7 +277,7 @@ impl SelectScope<'_> {
         match (self, hit) {
             (SelectScope::Area, Some(node)) => {
                 match frame.module(&node) {
-                    Some(AreaModule::Blueprint(_)) => {
+                    Some(AreaModule::Group(_)) => {
                         placement::edit_in_place(editor, view_key, frame, &node);
                     }
                     Some(AreaModule::Building(_)) => go_inside(editor, view_key, frame, &node),
@@ -290,14 +285,14 @@ impl SelectScope<'_> {
                 }
                 true
             }
-            (SelectScope::Blueprint { parts, .. }, Some(node)) => {
+            (SelectScope::Group { parts, .. }, Some(node)) => {
                 let nested = parts
                     .iter()
                     .find(|part| part.part == node)
                     .and_then(|part| part.nested.as_deref());
                 match nested {
-                    Some(blueprint) => {
-                        placement::enter_nested(editor, view_key, &node, blueprint);
+                    Some(group) => {
+                        placement::enter_nested(editor, view_key, &node, group);
                         true
                     }
                     None => false,
@@ -309,13 +304,13 @@ impl SelectScope<'_> {
 }
 
 /// Goes inside the building at `node`: the stage works on its rooms, with the inner wall of
-/// its style armed to draw them.
+/// its kind armed to draw them.
 pub(super) fn go_inside(editor: &mut Editor, view_key: &str, frame: &AreaFrame, node: &str) {
     let Some(AreaModule::Building(building)) = frame.module(node) else {
         return;
     };
-    let inner = draw::loaded(&frame.content, &frame.reader, building.style)
-        .and_then(|style| frame.reader.path_of(style.inner))
+    let inner = draw::loaded(&frame.content, &frame.reader, building.building)
+        .and_then(|kind| frame.reader.path_of(kind.inner))
         .map(str::to_owned);
     let view = editor.views.area.view_mut(view_key);
     view.inside = Some(node.to_owned());
@@ -563,7 +558,7 @@ fn finish_select_drag(
             let h = (new_max.y - new_min.y).max(1.0);
             let reader = frame.reader.clone();
             nodes::change_scene(editor, &frame.bundle, |scene| {
-                let module = &mut scene.module_mut(&part)?.module;
+                let module = scene.module_mut(&part)?;
                 module.shift(new_min.x - min.x, new_min.y - min.y);
                 shapes::resize(module, w, h);
                 Some(format!(
@@ -594,7 +589,7 @@ pub(super) fn snapped_delta(from: Pos<Meters>, to: Pos<Meters>, fine: bool) -> (
 
 pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy: f64) {
     if let Some(place) = frame.in_place.last().cloned() {
-        let parts = placement::selected_in_place(editor, &place.blueprint);
+        let parts = placement::selected_in_place(editor, &place.group);
         if !parts.is_empty() {
             placement::move_parts_in_place(editor, frame, &place, &parts, dx, dy);
         }
@@ -607,7 +602,7 @@ pub(crate) fn move_selection(editor: &mut Editor, frame: &AreaFrame, dx: f64, dy
     let reader = frame.reader.clone();
     nodes::change_scene(editor, &frame.bundle, |scene| {
         for node in &moved {
-            scene.module_mut(node)?.module.shift(dx, dy);
+            scene.module_mut(node)?.shift(dx, dy);
         }
         let what = shapes::nodes_label(scene, &moved, reader.as_ref())?;
         Some(format!("{what} moved"))
@@ -629,8 +624,7 @@ pub(crate) fn start_paste(editor: &mut Editor, view_key: &str) {
         editor.warn("Nothing copied");
         return;
     };
-    let bundle = editor.views.area.view(view_key).bundle.clone();
-    let Some((nodes, _)) = pasted(editor, &clip, &bundle) else {
+    let Some(nodes) = pasted(editor, &clip) else {
         return;
     };
     let view = editor.views.area.view_mut(view_key);
@@ -666,14 +660,14 @@ pub(super) fn paste_anchor(ground: Pos<Meters>) -> Pos<Meters> {
 }
 
 pub(super) fn paste_at(editor: &mut Editor, frame: &AreaFrame, clip: &SceneClip, at: Pos<Meters>) {
-    let Some((pasted, open)) = pasted(editor, clip, &frame.bundle) else {
+    let Some(pasted) = pasted(editor, clip) else {
         return;
     };
     let mut taken = frame.object_names();
     let placed: Vec<SceneNode> = pasted
         .into_iter()
         .map(|mut node| {
-            blueprint::shift_tree(&mut node, at.x, at.y);
+            reuse::shift_tree(&mut node, at.x, at.y);
             scene_tree::rename_objects(&mut node, &mut taken);
             node
         })
@@ -683,69 +677,23 @@ pub(super) fn paste_at(editor: &mut Editor, frame: &AreaFrame, clip: &SceneClip,
         "{} added",
         shapes::counted_label(&pasted, frame.reader.as_ref())
     );
-    if nodes::add(editor, &frame.bundle, placed, &label) && open > 0 {
-        tell_opened(editor, open);
-    }
+    nodes::add(editor, &frame.bundle, placed, &label);
 }
 
-/// The nodes of `clip` as they paste into `bundle`, read among the files there are now, and how
-/// many holes of the blueprint they were copied from came along without a default. Pasted into
-/// another bundle, a hole keeps the value it was read with: its variable's default, or else a
-/// stand-in to fill in.
-pub(super) fn pasted(
-    editor: &mut Editor,
-    clip: &SceneClip,
-    bundle: &str,
-) -> Option<(Vec<SceneNode>, usize)> {
+/// The nodes of `clip` read among the files there are now.
+pub(super) fn pasted(editor: &mut Editor, clip: &SceneClip) -> Option<Vec<SceneNode>> {
     let reader = editor.reader()?;
-    let variables = nodes::bundle_of(editor, &clip.from)
-        .map(|from| from.variables().clone())
-        .unwrap_or_default();
-    let mut read = match clip.nodes.read(&reader, &variables) {
-        Ok(read) => read,
+    match clip.nodes.read(&reader) {
+        Ok(read) => Some(read),
         Err(problems) => {
             let said = problems
                 .first()
                 .map(|(pointer, problem)| format!("{pointer}: {problem}"))
                 .unwrap_or_default();
             editor.warn(format!("What was copied doesn't read any more: {said}"));
-            return None;
-        }
-    };
-    let open = if clip.from == bundle {
-        0
-    } else {
-        settle_holes(&mut read, &variables)
-    };
-    Some((read, open))
-}
-
-pub(super) fn tell_opened(editor: &mut Editor, open: usize) {
-    editor.tell(format!(
-        "{open} value{} the blueprint left open came along as a stand-in: fill {} in",
-        words::plural(open),
-        if open == 1 { "it" } else { "them" }
-    ));
-}
-
-/// Fixes every hole of `nodes` to the value it was read with; answers how many had no default.
-fn settle_holes(nodes: &mut [SceneNode], variables: &BTreeMap<String, Variable>) -> usize {
-    let mut open = 0;
-    for node in nodes {
-        match node {
-            SceneNode::Folder(folder) => open += settle_holes(&mut folder.children, variables),
-            SceneNode::Module(module) => {
-                open += module
-                    .holes
-                    .0
-                    .values()
-                    .filter(|name| variables.get(*name).is_none_or(|v| v.default.is_none()))
-                    .count();
-                module.holes.0.clear();
-            }
+            None
         }
     }
-    open
 }
 
 pub(crate) fn duplicate_selection(editor: &mut Editor, frame: &AreaSnapshot) {
@@ -764,7 +712,7 @@ pub(crate) fn select_all(editor: &mut Editor, frame: &AreaFrame) {
     let mut skipped = Skipped::default();
     let (bundle, parts): (String, Vec<String>) = match frame.in_place.last() {
         Some(place) => (
-            place.blueprint.clone(),
+            place.group.clone(),
             placement::parts_in_place(frame, place)
                 .into_iter()
                 .filter(|part| {
@@ -779,7 +727,7 @@ pub(crate) fn select_all(editor: &mut Editor, frame: &AreaFrame) {
             frame
                 .doc
                 .modules()
-                .filter(|module| super::is_selectable(module.module()))
+                .filter(|module| super::is_selectable(module.module))
                 .filter(|module| skipped.passes(&frame.flags.row(module.pointer)))
                 .map(|module| module.pointer.to_owned())
                 .collect(),

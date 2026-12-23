@@ -14,7 +14,7 @@ use crate::views::letters;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FileDrop {
     /// The model of the prop whose page is in front.
-    Model,
+    Model { prop: String },
     /// The clips of the letters the creature in front speaks with.
     Letters { creature: String },
     /// Files of the game, in the folder of what the open list holds.
@@ -24,7 +24,7 @@ pub enum FileDrop {
 impl FileDrop {
     pub fn on(editor: &Editor) -> FileDrop {
         match page_in_front(editor) {
-            Some(EditorPage::Prop { .. }) => FileDrop::Model,
+            Some(EditorPage::Prop { key }) => FileDrop::Model { prop: key },
             Some(EditorPage::Row { key, .. }) if letters::spoken_by(editor, &key).is_some() => {
                 FileDrop::Letters { creature: key }
             }
@@ -36,7 +36,7 @@ impl FileDrop {
 
     pub fn said(&self, editor: &Editor) -> String {
         match self {
-            FileDrop::Model => "becomes the model of this thing".to_owned(),
+            FileDrop::Model { .. } => "becomes the model of this thing".to_owned(),
             FileDrop::Letters { creature } => {
                 format!("fills the letters of {}", file_title(creature))
             }
@@ -74,7 +74,7 @@ pub(crate) fn take(editor: &mut Editor, ctx: &Context) {
         return;
     }
     match FileDrop::on(editor) {
-        FileDrop::Model => editor.views.prop.drops = dropped,
+        FileDrop::Model { .. } => editor.views.prop.drops = dropped,
         FileDrop::Letters { creature } => letters::take(editor, &creature, &dropped),
         FileDrop::Import { folder } => import::begin(editor, folder, dropped),
     }

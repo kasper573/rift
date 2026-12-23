@@ -56,27 +56,22 @@ fn a_file_the_loader_cannot_place_by_its_name_or_where_it_lies_is_refused() {
             "unknown type",
         ),
         (
-            "lamp.prop.json".to_owned(),
-            game().file("lamp.prop.json", "{}"),
+            "lamp.area.json".to_owned(),
+            game().file("lamp.area.json", "{}"),
             "bundle kept as one file",
         ),
         (
             "hero.class.json".to_owned(),
             game()
-                .prop("rock", json!({ "type": "none" }))
+                .prop("rock", json!([]))
                 .edit("class", "hero", |hero| {
-                    hero["icon"] = json!(format!("{}/model.glb", path("prop", "rock")))
+                    hero["icon"] = json!(format!("{}.glb", path("prop", "rock")))
                 }),
             "part of a bundle",
         ),
         (
-            format!("{}/notes.txt", path("prop", "rock")),
-            game().prop("rock", json!({ "type": "none" })).part(
-                "prop",
-                "rock",
-                "notes.txt",
-                "a stray file",
-            ),
+            format!("{}/notes.txt", path("area", "start")),
+            game().part("area", "start", "notes.txt", "a stray file"),
             "unknown part",
         ),
     ];

@@ -7,9 +7,9 @@ use bevy::world_serialization::WorldAssetRoot;
 use super::SkyLit;
 use crate::core::assets;
 use crate::core::content::gltf::GltfInfo;
-use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, FileHashes, ImageRef};
 use crate::core::ground::{Heightfield, LiquidSurface};
+use crate::core::math::Pos;
 use crate::core::render::video::{PropDetail, VideoPreferences};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::render::world::gpu::clearing::{self, ClearedAway, Clearing, ClearingAim};
@@ -21,10 +21,9 @@ use crate::core::render::{Look, RenderOrigin, ShownStoreys};
 use crate::core::units::Meters;
 use crate::core::vfx::render::{self as vfx_render, DrawnElsewhere, SiteExtent};
 use crate::core::vfx::standing::StandingVfx;
-use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::systems::area::PropPlacement;
+use crate::systems::area::material::MaterialDef;
 use crate::systems::area::prop::{PropDef, PropEffect, PropId};
-use crate::systems::area::prop_material::PropMaterialDef;
 use crate::systems::area::sky::SkyNow;
 use crate::systems::area::snap::SnapSurfaces;
 use crate::systems::liquid::ripples::RippleSpot;
@@ -58,6 +57,9 @@ pub(super) fn show_props(world: &mut World) {
     let content = world.resource::<Content>().clone();
     for (entity, prop) in waiting {
         let def = prop.get(&content);
+        let Some(file) = def.model_file() else {
+            continue;
+        };
         let Some(looks) = compiled_looks(world, &content, def) else {
             continue;
         };
@@ -74,7 +76,7 @@ pub(super) fn show_props(world: &mut World) {
         let model = assets::model_scene(
             world.resource::<crate::core::work::Work>(),
             world.resource::<AssetServer>(),
-            def.model.path(),
+            file.to_owned(),
         );
         if let Ok(mut shown) = world.get_entity_mut(entity) {
             shown.insert((WorldAssetRoot(model), SceneLooks(looks)));
@@ -124,7 +126,7 @@ pub(super) fn stand_acting(
     root: Entity,
 ) -> Entity {
     let def = placed.prop.get(content);
-    let info = content.built::<GltfInfos>().0.get(def.model.as_str());
+    let info = def.info(content);
     let stands = surfaces
         .stand(ground, placed)
         .transform(world.resource::<RenderOrigin>());
@@ -146,11 +148,7 @@ pub(super) fn stand_acting(
             ChildOf(root),
         ))
         .id();
-    if !def.effects.is_empty() {
-        world
-            .entity_mut(stood)
-            .insert(SkyEffects(def.effects.clone()));
-    }
+    play_effects(world, &def.effects, stood);
     if let Some(ripples) = def.ripples {
         world.entity_mut(stood).insert(RippleSpot(ripples));
     }
@@ -223,7 +221,7 @@ pub fn compiled_look(
     world: &mut World,
     content: &Content,
     name: &str,
-    material: &PropMaterialDef,
+    material: &MaterialDef,
 ) -> Option<MaterialLook> {
     let hashes = content.built::<FileHashes>();
     let largest = world
@@ -247,8 +245,8 @@ pub fn compiled_look(
             PictureRead::Unreadable => Some(None),
         }
     };
-    let color = picture(&material.color, PictureKind::Color);
-    let normal = picture(&material.normal, PictureKind::Relief);
+    let color = picture(&material.picture, PictureKind::Color);
+    let normal = picture(&material.relief, PictureKind::Relief);
     let wear = match &material.wear {
         Some(wear) => {
             let mask = picture(&Some(wear.mask.clone()), PictureKind::Mask)?;
@@ -256,17 +254,15 @@ pub fn compiled_look(
             mask.zip(mottle).map(|(mask, mottle)| LookWear {
                 mask,
                 mottle,
-                colors: [wear.colors.from, wear.colors.to].map(|color| color.color().to_linear()),
+                colors: [wear.from, wear.to].map(|color| color.color().to_linear()),
             })
         }
         None => None,
     };
-    let shader = match material.shader {
-        Some(shader) => Some((
-            vfx_render::compiled_shader(world, shader)?,
-            ParamsUniform::pack(shader.get(content), |param| {
-                material.params.get(param).copied().map(ShaderValue::from)
-            }),
+    let shader = match &material.drawn_by {
+        Some(drawn_by) => Some((
+            vfx_render::compiled_shader(world, drawn_by.shader)?,
+            drawn_by.uniform(content),
         )),
         None => None,
     };
@@ -285,9 +281,44 @@ pub fn compiled_look(
     })
 }
 
+/// Has what `prop` shows play `effects`: each at the point of the prop it names, and those that
+/// name none on the prop itself, which finds the points of its model they are made for.
+pub fn play_effects(world: &mut World, effects: &[PropEffect], prop: Entity) {
+    let (at_points, on_prop): (Vec<_>, Vec<_>) = effects
+        .iter()
+        .cloned()
+        .partition(|effect| effect.at.is_some());
+    let extent = world.get::<SiteExtent>(prop).copied();
+    let housed = world.get::<Housed>(prop).copied();
+    for effect in at_points {
+        let Some(at) = effect.at else {
+            continue;
+        };
+        let point = super::model_point(Pos::new(at.x.0, at.y.0), at.height);
+        let mut plays = world.spawn((
+            Transform::from_translation(point),
+            Visibility::default(),
+            StandingVfx::default(),
+            SkyEffects(vec![effect]),
+            ChildOf(prop),
+        ));
+        if let Some(extent) = extent {
+            plays.insert(extent);
+        }
+        if let Some(housed) = housed {
+            plays.insert(housed);
+        }
+    }
+    if !on_prop.is_empty() {
+        world
+            .entity_mut(prop)
+            .insert((StandingVfx::default(), SkyEffects(on_prop)));
+    }
+}
+
 /// The vfx a shown prop plays, each under the sky it follows.
 #[derive(Component)]
-pub struct SkyEffects(pub Vec<PropEffect>);
+pub(super) struct SkyEffects(Vec<PropEffect>);
 
 /// Has every shown prop play the vfx the sky holds now, starting and ending them as it turns.
 pub(super) fn play_by_sky(now: Res<SkyNow>, mut shown: Query<(&SkyEffects, &mut StandingVfx)>) {
@@ -335,7 +366,7 @@ fn cleared(
     at: &GlobalTransform,
 ) -> ClearedAway {
     let def = prop.get(content);
-    let info = content.built::<GltfInfos>().0.get(def.model.as_str());
+    let info = def.info(content);
     let Some(info) = info.filter(|_| def.fade || aim.everything) else {
         return ClearedAway::default();
     };

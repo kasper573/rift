@@ -183,11 +183,10 @@ fn changing_room() -> Sim {
             "room",
             &Map::open(9, 9),
             json!([{
-                "type": "object",
+                "type": "thing",
                 "name": "stand",
-                "title": "Stand",
-                "shape": { "type": "point", "x": 4.0, "y": 4.0 },
-                "look": path("prop", "stand"),
+                "at": { "x": 4.0, "y": 4.0 }, "use": { "title": "Stand", "reach": 2.0 },
+                "prop": path("prop", "stand"),
                 "scripts": [{ "script": path("script", "stand_use") }],
             }]),
         )
@@ -195,11 +194,11 @@ fn changing_room() -> Sim {
             "stand_use",
             "object",
             json!({
-                "interacted": { "type": "on", "event": "interacted", "verb": "use", "reach": 2.0, "next": "open" },
+                "interacted": { "type": "on", "event": "interacted", "next": "open" },
                 "open": { "type": "open_look_change", "opens": ["hair"], "first": "hair" },
             }),
         )
-        .prop("stand", json!({ "type": "none" }))
+        .prop("stand", json!([]))
         .hero("room", 4.0, 3.0)
         .skeleton_of(
             "frame",

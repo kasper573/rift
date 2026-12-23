@@ -13,7 +13,7 @@ use engine::core::time::UnixMillis;
 use engine::core::units::StoreyPos;
 use engine::systems::GameSettings;
 use engine::systems::actor;
-use engine::systems::area::spawnable::SpawnedObject;
+use engine::systems::area::spawned::SpawnedObject;
 use engine::systems::area::{AreaDef, AreaId};
 use engine::systems::item::{DroppedItem, Inventory};
 use engine::systems::movement::Position;
@@ -197,9 +197,14 @@ fn named(world: &World, content: &Content, thing: Entity, made: StoreyPos) -> St
     let name = if let Some(item) = world.get::<DroppedItem>(thing) {
         Some(item.item.get(content).name.clone())
     } else if let Some(resource) = world.get::<resource::Resource>(thing) {
-        Some(resource.def.get(content).name.clone())
+        resource::harvest(content, resource.def).map(|harvest| harvest.name.clone())
     } else if let Some(object) = world.get::<SpawnedObject>(thing) {
-        Some(object.spawnable.get(content).title.clone())
+        object
+            .prop
+            .get(content)
+            .used
+            .as_ref()
+            .and_then(|used| used.title.clone())
     } else {
         actor::called(world, thing)
     };

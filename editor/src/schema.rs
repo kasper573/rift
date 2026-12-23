@@ -34,7 +34,7 @@ pub struct SchemaShapes {
     pub settings: Value,
     /// The shape of the file listing every row of the types too small for files of their own.
     pub rules: Value,
-    /// The shape of one module of an area's or a blueprint's scene.
+    /// The shape of one module of an area's or a saved group's scene.
     pub scene_module: Value,
     /// The shape of a script as a list of modules holds it.
     pub script_module: Value,
@@ -456,6 +456,9 @@ pub(crate) fn is_one_value(schema: &Value) -> bool {
 pub fn told_as(schema: &Value) -> String {
     if let Some(title) = schema.get("title").and_then(Value::as_str) {
         return title.to_owned();
+    }
+    if let Some(table) = SchemaMark::Table.text_on(schema) {
+        return title(table);
     }
     match marker(schema) {
         Some(SchemaMark::Condition) => return "Expression".to_owned(),
@@ -1360,19 +1363,12 @@ fn collect_marked(
     }
 }
 
-/// A field of a value a blueprint can leave to a variable: where it is in the value, the type of
-/// variable that fills it, and the table it names when it names a file.
+/// A field a variable can fill: where it is in the value holding it, the type of variable that
+/// fills it, and the table it names when it names a file.
 pub struct HoleableField {
     pub pointer: String,
     pub kind: VariableType,
     pub table: Option<String>,
-}
-
-/// Every field of `value`, a value of the type whose schema is `root`, a variable could fill.
-pub fn holeable_fields(root: &Value, value: &Value) -> Vec<HoleableField> {
-    let mut out = Vec::new();
-    collect_holeable(root, root, value, "", &mut out);
-    out
 }
 
 /// A field of a script node that holds its value or a variable of the script, as `Fill` does.
@@ -1420,11 +1416,13 @@ fn collect_var_fields(
                 return;
             };
             let fixed = resolve(root, fixed);
-            let mut kinds = Vec::new();
-            collect_holeable(root, fixed, &Value::Null, pointer, &mut kinds);
-            if let Some(field) = kinds.pop() {
+            if let Some(kind) = variable_filling(root, fixed) {
                 out.push(VarField {
-                    field,
+                    field: HoleableField {
+                        pointer: pointer.to_owned(),
+                        kind,
+                        table: table_of(fixed).map(str::to_owned),
+                    },
                     fixed: fixed.clone(),
                 });
             }
@@ -1446,15 +1444,9 @@ fn collect_var_fields(
     }
 }
 
-fn collect_holeable(
-    root: &Value,
-    schema: &Value,
-    value: &Value,
-    pointer: &str,
-    out: &mut Vec<HoleableField>,
-) {
-    let schema = settle(root, schema, value);
-    let kind = match marker(schema) {
+/// The type of variable that fills a value of the type `schema` states, when one can.
+fn variable_filling(root: &Value, schema: &Value) -> Option<VariableType> {
+    match marker(schema) {
         Some(SchemaMark::Name) => Some(VariableType::Name),
         Some(SchemaMark::Condition) => Some(VariableType::Condition),
         Some(SchemaMark::Place) => Some(VariableType::Place),
@@ -1462,57 +1454,13 @@ fn collect_holeable(
         Some(SchemaMark::Asset) => {
             (SchemaMark::Asset.text_on(schema) == Some("audio")).then_some(VariableType::Audio)
         }
-        Some(_) => return,
+        Some(_) => None,
         None => match kind(root, schema) {
-            SchemaKind::Text => Some(VariableType::Text),
+            SchemaKind::Text | SchemaKind::Choice(_) | SchemaKind::Any => Some(VariableType::Text),
             SchemaKind::Integer => Some(VariableType::Integer),
             SchemaKind::Number => Some(VariableType::Number),
             SchemaKind::Boolean => Some(VariableType::Boolean),
-            SchemaKind::Choice(_) | SchemaKind::Any => Some(value_kind(value)),
-            SchemaKind::Object => {
-                for (name, field) in properties(schema) {
-                    if let Some(child) = value.get(name) {
-                        let at = format!("{pointer}/{}", locate::escape(name));
-                        collect_holeable(root, field, child, &at, out);
-                    }
-                }
-                return;
-            }
-            SchemaKind::Array(items) => {
-                for (index, child) in value.as_array().into_iter().flatten().enumerate() {
-                    collect_holeable(root, items, child, &format!("{pointer}/{index}"), out);
-                }
-                return;
-            }
-            SchemaKind::Map(values) => {
-                for (name, child) in value.as_object().into_iter().flatten() {
-                    let at = format!("{pointer}/{}", locate::escape(name));
-                    collect_holeable(root, values, child, &at, out);
-                }
-                return;
-            }
             _ => None,
         },
-    };
-    if let Some(kind) = kind
-        && !pointer.is_empty()
-    {
-        out.push(HoleableField {
-            pointer: pointer.to_owned(),
-            kind,
-            table: table_of(schema).map(str::to_owned),
-        });
-    }
-}
-
-/// The type of variable a value of no one schema reads as, by what it holds now.
-fn value_kind(value: &Value) -> VariableType {
-    match value {
-        Value::Number(n) if n.is_i64() => VariableType::Integer,
-        Value::Number(_) => VariableType::Number,
-        Value::Bool(_) => VariableType::Boolean,
-        Value::Object(o) if o.contains_key("area") => VariableType::Place,
-        Value::Object(_) => VariableType::Condition,
-        _ => VariableType::Text,
     }
 }

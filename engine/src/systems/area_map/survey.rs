@@ -19,7 +19,6 @@ use tiny_skia::{FillRule, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 use super::drawn::MapTileKey;
 use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
-use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
     ClumpField, GROUND_BLOCK_AGES, GroundGrid, GroundSize, GroundValue as Value, Heightfield,
@@ -93,9 +92,9 @@ impl Survey {
         let placements: Vec<_> = area
             .placed_props()
             .chain(&area.stood)
-            .filter(|placed| !matches!(placed.prop.get(content).footprint, Footprint::None))
+            .filter(|placed| !placed.prop.get(content).footprint.is_none())
             .collect();
-        let drawn = |prop: &PropId| !matches!(prop.get(content).footprint, Footprint::None);
+        let drawn = |prop: &PropId| !prop.get(content).footprint.is_none();
         let strewn: Vec<&Strewn> = area
             .prop_sources
             .iter()
@@ -215,7 +214,7 @@ impl Survey {
                 let def = prop.get(content);
                 let mut files = blake3::Hasher::new();
                 files.update(hash_of(prop.path(content)).as_bytes());
-                files.update(hash_of(def.model.as_str()).as_bytes());
+                files.update(def.model_file().map_or("", hash_of).as_bytes());
                 for material in def.materials.values() {
                     files.update(hash_of(material.path(content)).as_bytes());
                 }
@@ -1476,17 +1475,13 @@ fn reach_of(content: &Content, prop: PropId) -> f32 {
         .values()
         .map(|material| material.get(content).reach(content).0 as f32)
         .fold(0.0, f32::max);
-    let model = content
-        .built::<GltfInfos>()
-        .0
-        .get(def.model.as_str())
-        .map(|info| {
-            let (low, high) = (info.bounds.min, info.bounds.max);
-            [low.x, high.x]
-                .into_iter()
-                .flat_map(|x| [low.z, high.z].map(|z| Vec2::new(x, z).length()))
-                .fold(0.0, f32::max)
-        });
+    let model = def.info(content).map(|info| {
+        let (low, high) = (info.bounds.min, info.bounds.max);
+        [low.x, high.x]
+            .into_iter()
+            .flat_map(|x| [low.z, high.z].map(|z| Vec2::new(x, z).length()))
+            .fold(0.0, f32::max)
+    });
     let footprint = def.footprint.reach().map(|reach| reach.0 as f32);
     model.or(footprint).unwrap_or(0.0) + overhang
 }

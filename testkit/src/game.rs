@@ -7,7 +7,7 @@ use engine::core::content::files::{may_be_left_out, with_fields};
 use engine::core::content::{
     Content, ContentFile, ContentFolder, ContentId, ContentRegistry, FileHash, FileShape,
     FileVersion, FolderEntry, LoadReport, MemoryFolder, PartSpec, RULES_FILE, SETTINGS,
-    SETTINGS_FILE, content_path, default_file, fields_file, fields_text, name_of, table_of,
+    SETTINGS_FILE, content_path, default_file, fields_file, fields_text, gltf, name_of, table_of,
     version, without_extension,
 };
 use engine::core::ground::{
@@ -169,6 +169,20 @@ pub fn letters(name: &str) -> String {
     format!("letters/{name}")
 }
 
+/// The outline of a prop `width` × `depth` metres about its middle.
+pub fn box_footprint(width: f64, depth: f64) -> Value {
+    json!([box_border([-width / 2.0, -depth / 2.0, width, depth])])
+}
+
+/// The outline of a round prop `radius` metres about its middle.
+pub fn round_footprint(radius: f64) -> Value {
+    let corners = (0..24).map(|corner| {
+        let angle = f64::from(corner) / 24.0 * std::f64::consts::TAU;
+        json!({ "x": radius * angle.cos(), "y": radius * angle.sin() })
+    });
+    json!([corners.collect::<Vec<_>>()])
+}
+
 /// What names the content of type `table` a test declares as `name`: a row of the rules its word,
 /// and a file its path, `<name>.<table>.json`, or `<name>.<table>` where its files' extensions are
 /// left out or it is a bundle, at the top of the game folder.
@@ -177,7 +191,10 @@ pub fn path(table: &str, name: &str) -> String {
     let shape = registry
         .shape_of(table)
         .unwrap_or_else(|| panic!("no content type `{table}`"));
-    content_path("", name, table, shape)
+    match shape {
+        FileShape::Row => name.to_owned(),
+        _ => content_path("", name, table, shape),
+    }
 }
 
 /// Where every test game keeps the catalog of what it says.
@@ -233,7 +250,8 @@ impl Game {
 
     /// A part of the bundle of type `table` named `name`, at `part` inside it.
     pub fn part(mut self, table: &str, name: &str, part: &str, bytes: impl Into<Vec<u8>>) -> Game {
-        self.put(&format!("{}/{part}", path(table, name)), bytes.into());
+        let file = engine::core::content::part_file(&path(table, name), part);
+        self.put(&file, bytes.into());
         self
     }
 
@@ -466,7 +484,7 @@ impl Game {
             row[field] = value.clone();
         }
         self.sounds()
-            .prop(DROP, json!({ "type": "none" }))
+            .prop(DROP, json!([]))
             .plain_rarity()
             .row("item", name, row)
             .asset(&icon, png(item::ICON_SIZE.0, item::ICON_SIZE.1))
@@ -609,7 +627,7 @@ impl Game {
         let (from, to) = (path(table, from), path(table, to));
         let quoted = |path: &str| format!("\"{path}\"");
         let repointed = |json: &str| json.replace(&quoted(&from), &quoted(&to));
-        let inside = format!("{from}/");
+        let (inside, beside) = (format!("{from}/"), format!("{from}."));
         self.files = std::mem::take(&mut self.files)
             .into_iter()
             .map(|(file, bytes)| {
@@ -617,8 +635,12 @@ impl Game {
                     Ok(json) if file.ends_with(".json") => repointed(json).into_bytes().into(),
                     _ => bytes,
                 };
-                match file.strip_prefix(&inside) {
-                    Some(part) => (format!("{to}/{part}"), bytes),
+                let part = [&inside, &beside]
+                    .into_iter()
+                    .find(|start| file.starts_with(*start))
+                    .map(|start| file[start.len() - 1..].to_owned());
+                match part {
+                    Some(part) => (format!("{to}{part}"), bytes),
                     None if file == from => (to.clone(), bytes),
                     None => (file, bytes),
                 }
@@ -765,44 +787,25 @@ impl Game {
         self.prop_of(name, glb(&[]), json!({ "footprint": footprint }))
     }
 
-    /// A prop of the model `model`, its row `fields`.
+    /// A prop of the model `model`, signed as one taken in, its row `fields`.
     pub fn prop_of(self, name: &str, model: Vec<u8>, fields: Value) -> Game {
+        let signed = gltf::sign(&model).unwrap_or(model);
         self.row("prop", name, fields)
-            .part("prop", name, &PROP_GLB.named("", "glb"), model)
+            .part("prop", name, &PROP_GLB.named("", "glb"), signed)
     }
 
-    /// A blueprint `width` × `height` metres, of `variables`, whose scene holds `nodes`.
-    pub fn blueprint(
-        self,
-        name: &str,
-        (width, height): (u32, u32),
-        variables: Value,
-        nodes: Value,
-    ) -> Game {
-        let mut fields = json!({
-            "size": { "width": width, "height": height },
-        });
-        if variables
-            .as_object()
-            .is_some_and(|variables| !variables.is_empty())
-        {
-            fields["variables"] = variables;
-        }
-        self.row("blueprint", name, fields).part(
-            "blueprint",
-            name,
-            &SCENE.named("", "json"),
-            json_bytes(&nodes),
-        )
+    /// A saved group of the nodes `children`.
+    pub fn group(self, name: &str, children: Value) -> Game {
+        self.row("group", name, json!({ "children": children }))
     }
 
-    /// Changes the scene of the area or blueprint named `name`, declared before.
-    pub fn edit_scene(mut self, table: &str, name: &str, change: impl FnOnce(&mut Value)) -> Game {
-        let file = format!("{}/{}", path(table, name), SCENE.named("", "json"));
+    /// Changes the scene of the area named `name`, declared before.
+    pub fn edit_scene(mut self, name: &str, change: impl FnOnce(&mut Value)) -> Game {
+        let file = engine::systems::area::scene::scene_file(&path("area", name));
         let bytes = self
             .files
             .get(&file)
-            .unwrap_or_else(|| panic!("no {table} `{name}` declared"));
+            .unwrap_or_else(|| panic!("no area `{name}` declared"));
         let mut scene: Value = serde_json::from_slice(bytes).expect("a declared scene is json");
         change(&mut scene);
         self.put(&file, json_bytes(&scene));

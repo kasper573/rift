@@ -521,21 +521,17 @@ fn game() -> Game {
         )
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
-            "prop_material",
+            "material",
             "stone",
-            json!({ "shader": path("shader", "stone") }),
+            json!({ "drawn_by": { "shader": path("shader", "stone") }, "footstep": path("sound", "creak") }),
         )
         .sfx("creak")
         .row(
             "floor",
             "loft",
             json!({
-                "name": "Loft",
-                "look": {
-                    "type": "slab", "material": path("prop_material", "stone"), "tile": 2.0,
-                    "thick": 0.2, "footstep": path("sound", "creak"),
-                },
-            }),
+                "made_of": path("material", "stone"),
+}),
         )
         .area("wood", &Map::open(6, 6), json!([]))
         .hero("camp", 2.0, 2.0)

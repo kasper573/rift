@@ -9,9 +9,10 @@ use std::sync::Arc;
 use bevy::math::{Mat4, Quat, Vec2, Vec3, Vec3Swizzles};
 use gltf::json;
 use gltf::json::validation::{Checked, USize64};
+use serde_json::value::RawValue;
 
-use super::bundle::PartSpec;
 use super::files::valid_name;
+use super::load::FileHash;
 use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters, Seconds};
 
@@ -39,6 +40,8 @@ pub struct GltfInfo {
     pub clips: Vec<GltfClip>,
     /// Every image the model draws with, as the file holds it.
     pub images: Vec<GltfImage>,
+    /// Whether it says it was taken in as it is.
+    pub signed: bool,
 }
 
 /// An image of a glTF binary: kept inside the file, or a file beside it, by its path from the
@@ -79,10 +82,19 @@ pub fn with_images_renamed(
     })
 }
 
-/// Takes every image kept inside `bytes` out into a PNG file of its own, kept as `images` keeps
-/// files and named after the image, so the model reads them from beside it; a model keeping none
-/// comes back as it is.
-pub fn externalize(bytes: &[u8], images: PartSpec) -> Result<Externalized, String> {
+/// What the glTF binary `bytes` names each of its images by, none for one kept inside it.
+pub fn image_uris(bytes: &[u8]) -> Vec<Option<String>> {
+    let binary = gltf::binary::Glb::from_slice(bytes).ok();
+    let root = binary.and_then(|binary| json::Root::from_slice(&binary.json).ok());
+    root.map_or_else(Vec::new, |root| {
+        root.images.into_iter().map(|image| image.uri).collect()
+    })
+}
+
+/// Takes every image kept inside `bytes` out into a PNG file of its own, in the folder `folder`
+/// beside the model and named after the image, so the model reads them from there; a model keeping
+/// none comes back as it is.
+pub fn externalize(bytes: &[u8], folder: &str) -> Result<Externalized, String> {
     let gltf = gltf::Gltf::from_slice(bytes).map_err(|error| error.to_string())?;
     let blob = gltf.blob.unwrap_or_default();
     let mut root = gltf.document.into_json();
@@ -102,7 +114,7 @@ pub fn externalize(bytes: &[u8], images: PartSpec) -> Result<Externalized, Strin
             .get(offset..offset + length)
             .ok_or_else(|| format!("image {index} lies outside the binary"))?;
         let name = image_file_name(image.name.as_deref(), index, &names);
-        let path = images.named(&name, "png");
+        let path = format!("{folder}/{name}.png");
         names.push(name);
         image.uri = Some(path.clone());
         image.mime_type = None;
@@ -644,6 +656,7 @@ pub fn inspect(bytes: &[u8]) -> Result<GltfInfo, String> {
         }
     }
     Ok(GltfInfo {
+        signed: is_signed(bytes),
         bounds: bounds.unwrap_or(MeshBounds {
             min: Vec3::ZERO,
             max: Vec3::ZERO,
@@ -1724,6 +1737,116 @@ pub fn push_accessor(
         normalized: false,
         sparse: None,
     })
+}
+
+/// The word before the hash in the field of a model that says it was taken in.
+const TAKEN_IN: &str = "taken-in";
+
+/// The glTF binary `bytes` signed as taken in as it is: its field `asset.generator` holds a hash of
+/// everything else in it. None where `bytes` isn't a glTF binary.
+pub fn sign(bytes: &[u8]) -> Option<Vec<u8>> {
+    let unsigned = Unsigned::of(bytes)?;
+    let generator = format!("\"{}\"", unsigned.signature());
+    let mut document = unsigned.around(&generator).into_bytes();
+    while !document.len().is_multiple_of(4) {
+        document.push(b' ');
+    }
+    let total = GLB_HEADER + CHUNK_HEADER + document.len() + unsigned.after.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(&bytes[..8]);
+    out.extend_from_slice(&u32::try_from(total).ok()?.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(document.len()).ok()?.to_le_bytes());
+    out.extend_from_slice(b"JSON");
+    out.extend_from_slice(&document);
+    out.extend_from_slice(unsigned.after);
+    Some(out)
+}
+
+/// The signature `bytes` would carry as they are: what [`sign`] writes into them. None where they
+/// aren't a glTF binary.
+pub fn signature(bytes: &[u8]) -> Option<String> {
+    Unsigned::of(bytes).map(|unsigned| unsigned.signature())
+}
+
+/// Whether the glTF binary `bytes` says it was taken in as it is here.
+pub fn is_signed(bytes: &[u8]) -> bool {
+    Unsigned::of(bytes).is_some_and(|unsigned| {
+        let stated = unsigned.stated.as_deref();
+        stated.is_some_and(|stated| stated == unsigned.signature())
+    })
+}
+
+const GLB_HEADER: usize = 12;
+const CHUNK_HEADER: usize = 8;
+
+/// A glTF binary with the value of its `asset.generator` cut out. It is cut out of the bytes as
+/// they are rather than out of a document written anew, which another version of the writer could
+/// order or print otherwise.
+struct Unsigned<'b> {
+    before: &'b str,
+    /// What stands round the value where the file names no generator at all.
+    key: (&'static str, &'static str),
+    stated: Option<String>,
+    rest: &'b str,
+    /// The chunks after the document.
+    after: &'b [u8],
+}
+
+#[derive(serde::Deserialize)]
+struct DocumentAsset<'b> {
+    #[serde(borrow)]
+    asset: &'b RawValue,
+}
+
+#[derive(serde::Deserialize)]
+struct AssetGenerator<'b> {
+    #[serde(borrow)]
+    generator: Option<&'b RawValue>,
+}
+
+impl Unsigned<'_> {
+    fn of(bytes: &[u8]) -> Option<Unsigned<'_>> {
+        if bytes.get(..4)? != b"glTF" || bytes.get(16..20)? != b"JSON" {
+            return None;
+        }
+        let length = u32::from_le_bytes(bytes.get(12..16)?.try_into().ok()?) as usize;
+        let start = GLB_HEADER + CHUNK_HEADER;
+        let end = start.checked_add(length)?;
+        let document = std::str::from_utf8(bytes.get(start..end)?).ok()?.trim_end();
+        let asset = serde_json::from_str::<DocumentAsset>(document).ok()?.asset;
+        let generator = serde_json::from_str::<AssetGenerator>(asset.get())
+            .ok()?
+            .generator;
+        let offset = |part: &str| part.as_ptr() as usize - document.as_ptr() as usize;
+        let (cut, key) = match generator {
+            Some(value) => {
+                let at = offset(value.get());
+                (at..at + value.get().len(), ("", ""))
+            }
+            None => {
+                let at = offset(asset.get()) + 1;
+                (at..at, ("\"generator\":", ","))
+            }
+        };
+        Some(Unsigned {
+            before: &document[..cut.start],
+            key,
+            stated: generator.and_then(|value| serde_json::from_str(value.get()).ok()),
+            rest: &document[cut.end..],
+            after: &bytes[end..],
+        })
+    }
+
+    fn around(&self, generator: &str) -> String {
+        let (before, after) = self.key;
+        [self.before, before, generator, after, self.rest].concat()
+    }
+
+    fn signature(&self) -> String {
+        let mut covered = self.around("\"\"").into_bytes();
+        covered.extend_from_slice(self.after);
+        format!("{TAKEN_IN} {}", FileHash::of(&covered).hash)
+    }
 }
 
 /// The glTF binary of `root` over the buffer `bin`.

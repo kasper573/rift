@@ -31,9 +31,10 @@ use crate::core::render::world::body::{Figure, Skin};
 use crate::core::units::{MetersPerSec, Millis, PlaybackRate, Seconds};
 use crate::core::vfx::{SiteKind, VfxPlay, check_play, check_played};
 use crate::systems::area::prop::MAX_EFFECTS;
-use crate::systems::build::{self, ClimbDef};
+use crate::systems::build::{self, BuildingDef, Climbed};
 use crate::systems::mount::{self, MountDef};
 use crate::systems::skill::{self, SkillDef};
+use crate::systems::way::WayDef;
 
 pub type ModelId = ContentId<ModelDef>;
 
@@ -356,11 +357,11 @@ fn check_meshes(
 pub fn repeated_moves<'a>(
     mounts: impl IntoIterator<Item = &'a MountDef>,
     skills: impl IntoIterator<Item = &'a SkillDef>,
-    climbs: impl IntoIterator<Item = &'a ClimbDef>,
+    climbed: impl IntoIterator<Item = Option<Climbed>>,
 ) -> BTreeSet<MoveName> {
     let mut moves = mount::sat_moves(mounts);
     moves.extend(skill::cast_moves(skills));
-    moves.extend(build::climbed_moves(climbs));
+    moves.extend(build::climbed_moves(climbed));
     moves
 }
 
@@ -369,7 +370,10 @@ pub fn repeated_in(content: &Content) -> BTreeSet<MoveName> {
     repeated_moves(
         content.table::<MountDef>().rows(),
         content.table::<SkillDef>().rows(),
-        content.table::<ClimbDef>().rows(),
+        build::climbed_in(
+            content.table::<WayDef>().rows(),
+            content.table::<BuildingDef>().rows(),
+        ),
     )
 }
 

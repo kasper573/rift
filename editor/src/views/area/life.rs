@@ -1,5 +1,6 @@
 use engine::core::content::ContentFile;
 use engine::core::math::{Pos, Rng};
+use engine::core::script::VarValue;
 use engine::core::units::Meters;
 use engine::systems::area::life::{Life, LifeShare};
 use engine::systems::area::{self};
@@ -13,8 +14,8 @@ use ui::form;
 use ui::sheet;
 use ui::theme;
 
-use super::placement::short_value;
 use crate::forms::{FormAction, FormCx};
+use crate::project::Project;
 use crate::tabs::shown_path;
 
 /// What the npc at `npc` brings to every module placing it: its scripts and its health, and a way
@@ -137,4 +138,29 @@ pub(crate) fn preview_places(
             Some(PreviewPlace { what, at })
         })
         .collect()
+}
+
+/// A value in a line: text as it is, a place by its area and ground, a condition as it reads.
+fn short_value(value: &VarValue, project: &Project) -> String {
+    let text = match value {
+        VarValue::Str(text) => return text.clone(),
+        VarValue::Place(place) => {
+            let place = crate::views::script::nodes::place_of(place);
+            return format!(
+                "{} {}, {}",
+                project.reader().path_of(place.area).unwrap_or_default(),
+                place.at.x,
+                place.at.y
+            );
+        }
+        VarValue::Integer(number) => number.to_string(),
+        VarValue::Number(number) => number.to_string(),
+        VarValue::Boolean(on) => on.to_string(),
+        VarValue::Condition(held) => project.describe(held),
+    };
+    if text.chars().count() > 40 {
+        format!("{}…", text.chars().take(40).collect::<String>())
+    } else {
+        text
+    }
 }

@@ -43,7 +43,6 @@ use crate::core::vfx::render::{SiteExtent, VfxHand};
 use crate::core::vfx::standing::StandingVfx;
 use crate::systems::area::scenery::ShowsProp;
 use crate::systems::area::{self, Area, PropId};
-use crate::systems::build::ClimbGait;
 use crate::systems::equipment::{self, Equipment};
 use crate::systems::item::{Grip, ItemId, PropAxis, PropHold, Steady, Wear};
 use crate::systems::mount;
@@ -627,9 +626,7 @@ fn climbing(
     at: RenderPosition,
 ) -> Option<(MoveName, Radians)> {
     let climb = area::of_in(content, world, actor)?.climbed_at(at.stands())?;
-    let ClimbGait::Climbed { cue, .. } = &climb.made()?.get(content).gait else {
-        return None;
-    };
+    let cue = &climb.climbed()?.cue;
     Some((
         cue.clone(),
         Radians::of(climb.line.top.at - climb.line.foot.at),
