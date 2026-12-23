@@ -19,9 +19,9 @@ use crate::core::render::camera::Lens;
 use crate::core::render::world::gpu::arena::ModelSize;
 use crate::core::render::world::lod::{self, GRAIN_PIXELS, SPLIT_SHARE};
 use crate::core::units::Meters;
-use crate::systems::area::prop::{PropId, ScaleRange};
+use crate::systems::area::prop::{PropId, SizeRange};
 use crate::systems::area::stand::{GrownProp, GrownStand, PaintBlock, StandsShown};
-use crate::systems::area::{Area, AreaModule, PropPlacement};
+use crate::systems::area::{Area, LaidModule, PropPlacement};
 
 /// A node of the tree over an area's ground: at level 0 a chunk, and at each level above the
 /// four nodes under it, by its place among the nodes of its level across and down from the
@@ -319,7 +319,7 @@ impl Thinning {
     /// strews all of it. None for a source whose largest prop is too small for a view to draw
     /// any of where the node is nearest shown: the node stands nothing of it, and the canopy
     /// over the ground shows it.
-    pub fn least(self, per_square_meter: f64, extents: &[f64], scale: ScaleRange) -> Option<f64> {
+    pub fn least(self, per_square_meter: f64, extents: &[f64], scale: SizeRange) -> Option<f64> {
         let largest = extents.iter().copied().fold(0.0, f64::max) * f64::from(scale.max);
         self.least_keeping(per_square_meter, largest, |least| {
             strewn_shown(extents, scale, least)
@@ -379,7 +379,7 @@ impl Thinning {
 
 /// The share of a scatter's props that show at least as large as `least`, each one of those
 /// `extents` across at a scale within `scale`, drawing shares alike.
-fn strewn_shown(extents: &[f64], scale: ScaleRange, least: f64) -> f64 {
+fn strewn_shown(extents: &[f64], scale: SizeRange, least: f64) -> f64 {
     extents
         .iter()
         .flat_map(|extent| {
@@ -493,15 +493,15 @@ impl<'a> Crowds<'a> {
     pub fn sourced(&self, source: u32, placed: PropPlacement) -> ShownProp {
         let share = share_at(placed.at);
         let crowd = match self.filed.module(source) {
-            AreaModule::Strewn(strewn) => {
-                let mix = &strewn.mix;
+            LaidModule::Strewn(strewn) => {
+                let mix = &strewn.scatter;
                 let extents = self.strewn[source as usize].get_or_init(|| {
                     (mix.props.iter())
                         .map(|&prop| self.extent_of(prop))
                         .collect()
                 });
                 let shows = shown_as(&placed, share, self.extent_of(placed.prop));
-                f64::from(mix.per_square_meter) * strewn_shown(extents, mix.scale, shows)
+                f64::from(mix.per_square_meter) * strewn_shown(extents, mix.size, shows)
             }
             _ => 0.0,
         };
@@ -605,11 +605,11 @@ pub fn node_props(
             &span,
             spacing,
             |module| match module {
-                AreaModule::Prop(_) => Some(thinning.least_placed()),
-                AreaModule::Strewn(strewn) => thinning.least(
-                    f64::from(strewn.mix.per_square_meter),
-                    &extents_of(&strewn.mix.props),
-                    strewn.mix.scale,
+                LaidModule::Prop(_) => Some(thinning.least_placed()),
+                LaidModule::Strewn(strewn) => thinning.least(
+                    f64::from(strewn.scatter.per_square_meter),
+                    &extents_of(&strewn.scatter.props),
+                    strewn.scatter.size,
                 ),
                 _ => None,
             },

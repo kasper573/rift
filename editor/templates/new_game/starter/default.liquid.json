@@ -1,9 +1,21 @@
 {
-  "surface": "grass.surface.json",
-  "footing": {
-    "type": "waded",
-    "slowest": 0.5,
+  "drawn_by": {
+    "shader": "starter/water.vfx_shader"
+  },
+  "footstep": "starter/splash.sfx",
+  "wading": {
+    "slowest": 0.45,
     "deepest": 1.0,
-    "too_deep": 1.5
+    "too_deep": 1.4
+  },
+  "ripples": {
+    "speed": 1.2,
+    "lasts": 3.5,
+    "lasts_in_gale": 1.5,
+    "froth": 2.6,
+    "froths_at": 4.0
+  },
+  "freezes": {
+    "below": -4.0
   }
 }

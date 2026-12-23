@@ -16,7 +16,7 @@ use engine::core::vfx::VfxInstance;
 use engine::systems::actor::plate;
 use engine::systems::actor::{Action, Actor, Appearance, ModelId};
 use engine::systems::area::Place;
-use engine::systems::area::{self, AreaId, AreaModule};
+use engine::systems::area::{self, AreaId, LaidModule};
 use engine::systems::class::ClassDef;
 use engine::systems::combat::Attitude;
 use engine::systems::equipment::query::Equipped;
@@ -526,8 +526,8 @@ fn carry(snapshot: &mut CharacterSnapshot, content: &Content, item: ItemId) {
 fn enemy_model(content: &Content, zone: AreaId) -> ModelId {
     area::modules(content, zone)
         .find_map(|module| match module {
-            AreaModule::Spawner(spawner) => spawner
-                .npcs(content)
+            LaidModule::Spawner(spawner) => spawner
+                .npcs()
                 .next()
                 .map(|npc| npc.get(content).look(content).model),
             _ => None,

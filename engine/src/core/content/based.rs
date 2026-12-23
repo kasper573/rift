@@ -84,6 +84,8 @@ pub struct Lays {
     pub(super) fields: Vec<(String, Field)>,
     /// What each key holds that is a name of the designer's own.
     rest: Option<Box<Field>>,
+    /// The fields of which only a thing can state one, and must state one at least.
+    pub(super) either: Vec<String>,
     /// Every object the schema says neither way of, by its pointer and its type's name.
     pub(super) unsaid: Vec<(String, String)>,
     /// The schema of the whole type, which tells what a line of its lists must state. Groups leave
@@ -177,7 +179,8 @@ impl Lays {
 
     /// Every field at any depth of groups only the thing itself or its base can state, by pointer.
     pub fn essentials(&self) -> Vec<String> {
-        self.pointers(&|field| field.essential)
+        let either = |lays: &Lays| lays.either.clone();
+        self.pointers_with(&|field| field.essential, &either)
     }
 
     /// Every field a default file must state, where it states the group that holds it.
@@ -253,12 +256,22 @@ impl Lays {
     }
 
     fn pointers(&self, wanted: &dyn Fn(&Field) -> bool) -> Vec<String> {
+        self.pointers_with(wanted, &|_| Vec::new())
+    }
+
+    /// Every field `wanted` at any depth of groups, and those `named` names of each group.
+    fn pointers_with(
+        &self,
+        wanted: &dyn Fn(&Field) -> bool,
+        named: &dyn Fn(&Lays) -> Vec<String>,
+    ) -> Vec<String> {
+        let named_here = named(self);
         let mut pointers = Vec::new();
         for (name, field) in &self.fields {
             let pointer = under("", name);
-            let inner = field.group.iter().flat_map(|group| group.pointers(wanted));
+            let inner = (field.group.iter()).flat_map(|group| group.pointers_with(wanted, named));
             let inner: Vec<String> = inner.map(|inner| format!("{pointer}{inner}")).collect();
-            if wanted(field) {
+            if wanted(field) || named_here.contains(name) {
                 pointers.push(pointer);
             }
             pointers.extend(inner);
@@ -267,7 +280,16 @@ impl Lays {
     }
 
     fn group(schema: &Schema, root: &Schema, pointer: &str) -> Lays {
-        let mut lays = Lays::default();
+        let mut lays = Lays {
+            either: SchemaMark::EitherOf
+                .on(schema.as_value())
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|name| name.as_str().map(str::to_owned))
+                .collect(),
+            ..Lays::default()
+        };
         let required: Vec<&str> = schema
             .get("required")
             .and_then(Value::as_array)
@@ -532,14 +554,21 @@ impl Lays {
     /// Whether `value` lacks a value only a thing can state, in it or in a group it can't be
     /// without.
     fn lacks_essential(&self, value: &Map<String, Value>) -> bool {
-        self.fields.iter().any(|(name, field)| {
-            let held = value.get(name);
-            match (&field.group, held) {
-                (_, None) => field.essential,
-                (Some(group), Some(Value::Object(held))) => group.lacks_essential(held),
-                _ => false,
-            }
-        })
+        self.lacks_either(value).is_some()
+            || self.fields.iter().any(|(name, field)| {
+                let held = value.get(name);
+                match (&field.group, held) {
+                    (_, None) => field.essential,
+                    (Some(group), Some(Value::Object(held))) => group.lacks_essential(held),
+                    _ => false,
+                }
+            })
+    }
+
+    /// The first of the fields a thing must state one of, where `value` holds none of them.
+    pub(super) fn lacks_either(&self, value: &Map<String, Value>) -> Option<&str> {
+        let held = self.either.iter().any(|name| value.contains_key(name));
+        self.either.first().filter(|_| !held).map(String::as_str)
     }
 
     /// What a thing states of its own for it to be laid as `after`, where `own` is what it states

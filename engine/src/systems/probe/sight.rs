@@ -1075,6 +1075,6 @@ fn indoors(world: &World, area: AreaId, me: Entity) -> bool {
 fn weather(world: &mut World, area: AreaId, me: Entity) -> Option<String> {
     let at = world.get::<Position>(me)?.pos;
     let spell = area::weather::spell_now(world, area, at)?;
-    let climate = &area::load(world.resource::<Content>(), area).climate;
-    climate.spells.get(spell).map(|spell| spell.name.clone())
+    let kind = &area::load(world.resource::<Content>(), area).weather;
+    kind.spells.get(spell).map(|spell| spell.name.clone())
 }

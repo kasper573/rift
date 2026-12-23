@@ -4,11 +4,14 @@ use bevy_ecs::prelude::*;
 use bevy_replication::Interest;
 use engine::core::content::Content;
 use engine::core::math::{Offset, Pos};
+use engine::core::script::Value;
 use engine::core::units::Meters;
 use engine::systems::area::{self, AreaDef};
 use engine::systems::area_map::{self, MapMarkKind};
 use engine::systems::class::NodeKey;
 use engine::systems::combat::{self, Blow};
+use engine::systems::held_ground;
+use engine::systems::memory::{self, MemoryDef};
 use engine::systems::movement::{self, Position, position};
 use engine::systems::npc::{self, NpcDef};
 use engine::systems::party::PartyRequest;
@@ -26,7 +29,13 @@ use crate::server::Server;
 
 #[test]
 fn a_player_is_shown_what_stands_in_sight_and_is_there_for_them() {
-    let mut sim = field();
+    let hermit = json!({
+        "type": "life",
+        "who": [{ "what": path("npc", "hermit") }],
+        "at": { "x": 6.0, "y": 9.0 },
+        "when": { "type": "memory", "memory": path("memories", "met") },
+    });
+    let mut sim = field_with(Some(hermit));
     let hero = sim.join(1);
     let other = sim.join(2);
     let sight = visibility::sight(&sim.world);
@@ -59,6 +68,16 @@ fn a_player_is_shown_what_stands_in_sight_and_is_there_for_them() {
     assert!(!shown.contains(&theirs), "there for another player alone");
     assert!(owned.contains(&hero) && !owned.contains(&other));
     assert!(shown_to(&mut sim, 2).0.contains(&theirs));
+
+    let hermit = sim.npc("hermit");
+    assert!(
+        !shown.contains(&hermit),
+        "who lives there only for those who met them is sent to nobody else"
+    );
+    let met = sim.id::<MemoryDef>("met");
+    memory::set(&mut sim.world, hero, met, Value::Bool(true));
+    sim.tick();
+    assert!(shown_to(&mut sim, 1).0.contains(&hermit));
 
     let beside = position(&sim.world, hero).expect("a position") + Offset::new(3.0, 0.0);
     sim.world.entity_mut(far).insert(Position::at(beside));
@@ -447,6 +466,10 @@ fn hiding() -> Server {
 }
 
 fn field() -> Sim {
+    field_with(None)
+}
+
+fn field_with(life: Option<serde_json::Value>) -> Sim {
     let content = Game::new()
         .area(
             "field",
@@ -466,6 +489,9 @@ fn field() -> Sim {
                 },
             ]),
         )
+        .edit_scene("area", "field", |scene| {
+            scene.as_array_mut().expect("a scene").extend(life);
+        })
         .script(
             "gate",
             "object",
@@ -491,9 +517,12 @@ fn field() -> Sim {
         .npc("crow", 5.0, json!([]))
         .npc("wolf", 5.0, json!([]))
         .edit("npc", "wolf", |wolf| wolf["attitude"] = json!("hostile"))
+        .npc("hermit", 5.0, json!([]))
+        .memory("met", "never")
         .load();
     let mut sim = Sim::new(content);
     sim.serve("field").add(movement::file_by_chunk);
     engine::systems::spawn_scripts(&mut sim.world);
+    held_ground::hold_whole(&mut sim.world);
     sim
 }

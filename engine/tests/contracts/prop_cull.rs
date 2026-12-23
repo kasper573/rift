@@ -168,17 +168,16 @@ fn a_node_and_its_four_children_show_a_view_that_may_stand_either_the_same_props
             "forest",
             &Map::open(GROUND.width as usize, GROUND.height as usize),
             json!([{
-                "type": "strewn",
-                "strew": { "props": [path("prop", "pine")], "per_square_meter": 0.00049, "scale": { "min": 0.6, "max": 1.4 } },
-                "outline": testkit::box_border([12.0, 12.0, 1000.0, 1000.0]),
-                "seed": 5,
+                "type": "place",
+"outlines": [testkit::box_border([12.0, 12.0, 1000.0, 1000.0])],
+"scatter": { "props": [path("prop", "pine")], "per_square_meter": 0.00049, "size": [0.6, 1.4], "seed": 5 },
             }]),
         )
         .edit("terrain", testkit::TURF, |turf| {
             turf["stands"] = json!([{
                 "props": [{ "prop": path("prop", "pine") }],
                 "per_square_meter": 0.05,
-                "scale": { "min": 0.6, "max": 1.4 },
+                "size": [0.6, 1.4],
                 "seed": 11,
                 "apart": 0.8,
             }]);

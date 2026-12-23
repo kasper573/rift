@@ -16,12 +16,13 @@ use bevy::tasks::Task;
 
 use super::prop::PropId;
 use super::scenery::expand::SceneryChunk;
+use super::soundscape;
 use super::weather::{Courses, FallSound, ServerSky, ThunderHeard};
-use super::{Area, AreaId, AreaModule, Rainfall, Snowfall, Weather, WeatherRegion};
+use super::{Area, AreaId, LaidModule, Rainfall, Snowfall, Weather, WeatherRegion};
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, PlaySfx, SfxPlace};
 use crate::core::audio::soundscape::{
-    SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
+    SoundLayer, SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
 use crate::core::content::Content;
 use crate::core::content::gltf::ModelTop;
@@ -194,7 +195,7 @@ pub fn rain_at(
 /// How much of what falls at `at` in `area` falls as snow, 0 none to 1 all of it, by how warm the
 /// air lies there.
 pub fn snow_share(area: &Area, at: Pos<Meters>) -> f32 {
-    match (&area.climate.snow, area.warmth_at(at, RAIN_CELL)) {
+    match (&area.weather.snow, area.warmth_at(at, RAIN_CELL)) {
         (Some(snowfall), Some(warmth)) => snowfall.share(warmth),
         _ => 0.0,
     }
@@ -208,7 +209,7 @@ pub fn falling_on(world: &World, at: Pos<Meters>) -> f32 {
     let content = world.resource::<Content>();
     let area = super::shared(content, world.resource::<WorldArea>().0);
     let sky = world.resource::<ServerSky>();
-    let (Some(_), Some(rainfall)) = (sky.weather(), &area.climate.rain) else {
+    let (Some(_), Some(rainfall)) = (sky.weather(), &area.weather.rain) else {
         return 0.0;
     };
     let cell = (DVec2::new(at.x, at.y) / RAIN_CELL.0).floor();
@@ -283,32 +284,38 @@ pub struct FallHeard {
 /// loud as the fall `heard` makes it; none for a fall too light for any of its sounds.
 pub fn fall_zones(area: &Area, heard: FallHeard) -> Vec<SoundscapeZone> {
     let rain = area
-        .climate
+        .weather
         .rain
         .as_ref()
-        .map(|rainfall| (&rainfall.sounds, heard.rain));
+        .map_or(&[][..], |rain| &rain.sounds);
     let snow = area
-        .climate
+        .weather
         .snow
         .as_ref()
-        .map(|snowfall| (&snowfall.sounds, heard.snow));
-    rain.into_iter()
-        .chain(snow)
-        .filter_map(|(sounds, falls)| fall_zone(area, sounds, falls))
+        .map_or(&[][..], |snow| &snow.sounds);
+    [(rain, heard.rain, 0), (snow, heard.snow, rain.len())]
+        .into_iter()
+        .filter_map(|(sounds, falls, first)| fall_zone(area, (sounds, first), falls))
         .collect()
 }
 
-fn fall_zone(area: &Area, sounds: &[FallSound], falls: f32) -> Option<SoundscapeZone> {
-    let levels = fall_sound_levels(sounds, falls);
-    let layers: Vec<SoundscapeLayer> = sounds
-        .iter()
-        .zip(levels)
+/// The zone `sounds` sound in as loud as what falls makes them, the first of them the `first` of
+/// all that sounds as it falls.
+fn fall_zone(
+    area: &Area,
+    (sounds, first): (&[FallSound], usize),
+    falls: f32,
+) -> Option<SoundscapeZone> {
+    let layers: Vec<SoundscapeLayer> = (fall_sound_levels(sounds, falls).into_iter().enumerate())
         .filter(|(_, level)| *level > 0.0)
-        .map(|(sound, level)| SoundscapeLayer {
-            channel: SoundscapeChannel(sound.channel),
+        .map(|(index, level)| SoundscapeLayer {
+            channel: SoundscapeChannel {
+                source: soundscape::falling(first + index),
+                layer: SoundLayer::Background,
+            },
             share: 1.0,
-            src: sound.file.clone(),
-            volume: sound.volume * level,
+            src: sounds[index].sound.clone(),
+            volume: sounds[index].volume * level,
             pan: 0.0,
             category: AudioCategory::Ambience,
         })
@@ -316,6 +323,7 @@ fn fall_zone(area: &Area, sounds: &[FallSound], falls: f32) -> Option<Soundscape
     (!layers.is_empty()).then(|| SoundscapeZone {
         shape: SoundscapeShape::Rect(Rect::from_size(area.size)),
         reach: Meters(1.0),
+        gives_way: false,
         layers,
     })
 }
@@ -345,7 +353,7 @@ pub fn fall(
         .remove_resource::<FallingRain>()
         .filter(|falling| falling.area == area_id)
         .unwrap_or_else(|| FallingRain::new(world, area_id, area));
-    let flash = match &area.climate.rain {
+    let flash = match &area.weather.rain {
         Some(rainfall) => {
             falling.lay_field(world, area, weather, rainfall, subject, now);
             falling.lay_shelter(world, subject);
@@ -390,7 +398,7 @@ pub fn fall(
     if world.get_resource::<FallHeard>() != Some(&heard) {
         world.insert_resource(heard);
     }
-    if let Some(lightning) = area.climate.lightning
+    if let Some(lightning) = area.weather.lightning
         && flash > 0.0
     {
         let day = world.resource::<Look>().light.ambient_nits;
@@ -481,7 +489,7 @@ struct LaidRain {
 impl RainJob {
     fn lay(mut self) -> LaidRain {
         let area = self.area.clone();
-        let snowfall = area.climate.snow.as_ref();
+        let snowfall = area.weather.snow.as_ref();
         let mut known: HashMap<WeatherRegion, Weather> = HashMap::new();
         let mut field = HashMap::with_capacity(RAIN_SIDE * RAIN_SIDE);
         let mut cells = Vec::with_capacity(RAIN_SIDE * RAIN_SIDE);
@@ -492,7 +500,7 @@ impl RainJob {
                 let center = Pos::new(center.x, center.y);
                 let weather = match &mut self.regions {
                     None => self.weather,
-                    Some(sky) => area.climate.regions_round(center).blend(|region| {
+                    Some(sky) => area.weather.regions_round(center).blend(|region| {
                         *known.entry(region).or_insert_with(|| {
                             sky.courses
                                 .region_weather(&area, sky.course, sky.now, region)
@@ -597,16 +605,11 @@ impl Shelters {
             .prop_sources
             .iter()
             .map(|module| match module {
-                AreaModule::Prop(prop) => prop.scale,
-                AreaModule::Strewn(strewn) => strewn.mix.scale.max,
+                LaidModule::Prop(prop) => prop.scale,
+                LaidModule::Strewn(strewn) => strewn.scatter.size.max,
                 _ => 0.0,
             })
-            .chain(
-                area.stands
-                    .grown()
-                    .iter()
-                    .map(|grown| grown.stand.scale.max),
-            )
+            .chain(area.stands.grown().iter().map(|grown| grown.stand.size.max))
             .fold(0.0, f32::max);
         let reach = kinds
             .values()
@@ -735,7 +738,7 @@ impl FallingRain {
             shelters: None,
             sheltering: None,
             finding: area
-                .climate
+                .weather
                 .rain
                 .is_some()
                 .then(|| work.spawn(&SHELTERING, async move { Shelters::of(&content, &area) })),
@@ -773,7 +776,7 @@ impl FallingRain {
         }
         let since = self.laid.map_or(0.0, |laid| now - laid);
         self.laid = Some(now);
-        let regions = area.climate.regions.and_then(|_| {
+        let regions = area.weather.patches.and_then(|_| {
             Some(RegionalSky {
                 courses: super::weather::shown_courses(world, self.area)?,
                 course: world.resource::<WeatherClock>().0?,
@@ -885,7 +888,7 @@ impl FallingRain {
         subject: Pos<Meters>,
         now: f32,
     ) -> f32 {
-        let Some(lightning) = area.climate.lightning else {
+        let Some(lightning) = area.weather.lightning else {
             return 0.0;
         };
         let since = world.resource::<Time>().delta_secs();
@@ -907,8 +910,8 @@ impl FallingRain {
                 .max_by(|a, b| a.1.total_cmp(&b.1));
             if let Some((at, _)) = wettest.filter(|(_, rain)| *rain >= STORM_RAIN) {
                 let away = Meters(Pos::new(at.x, at.y).distance_to(subject));
-                let nearness = lightning.thunder.nearness(away);
-                let heard = lightning.thunder.heard(away);
+                let nearness = lightning.nearness(away);
+                let heard = lightning.heard(away);
                 let strokes = 2 + (self.rng.rand_float() * 3.0) as usize;
                 let mut stroke = now;
                 for _ in 0..strokes {
@@ -931,8 +934,8 @@ impl FallingRain {
         self.thunder = waiting;
         for rolling in due {
             let sounds = [
-                (lightning.thunder.clap, rolling.heard.clap),
-                (lightning.thunder.roll, rolling.heard.roll),
+                (lightning.clap, rolling.heard.clap),
+                (lightning.roll, rolling.heard.roll),
             ];
             for (id, loudness) in sounds {
                 playback::play(

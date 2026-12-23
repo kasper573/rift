@@ -9,15 +9,16 @@ use engine::core::content::{Content, ContentFile, ContentId, FolderReader};
 use engine::core::ground::Hollow;
 use engine::core::math::{Pos, Rect};
 use engine::core::units::{Degrees, Meters, Storey};
-use engine::systems::area::automatic::Skip;
 use engine::systems::area::scene::{ModuleNode, SceneNode};
-use engine::systems::area::{Area, AreaModule, ClimateId, LightingId};
+use engine::systems::area::{Area, AreaModule, AreaPlace, WeatherId};
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
 use ui::theme;
 
+use super::brush::HeldStroke;
 use super::kinds::{Armed, Click, Drag, Kind};
 use super::nodes::{self, SceneModule};
+use super::pour::Pour;
 use super::{AreaFrame, AreaSnapshot, overlays, shapes};
 use crate::app::Editor;
 use crate::keymap::EditorKey;
@@ -121,10 +122,11 @@ pub enum DrawnChange {
     /// The module at a pointer of the scene as it stands otherwise.
     Set(String, AreaModule),
     Remove(String),
-    Climate(ClimateId),
-    Lighting(LightingId),
-    /// A place the area's ground leaves out a prop it grows.
-    LeaveOut(Skip),
+    Weather(WeatherId),
+    /// Where the area's ground leaves out a prop it grows.
+    LeaveOut(Pos<Meters>),
+    /// Liquid laid on the area's ground, or taken off it, at the points.
+    Pour(Pour, Vec<Pos<Meters>>),
 }
 
 /// What a kind lays a gesture on: the game, the area as it stands, the modules of the scene
@@ -355,6 +357,7 @@ pub fn input(editor: &mut Editor, ui: &mut Ui, view_key: &str, frame: &AreaFrame
     };
     gesture.storey = editor.views.area.view(view_key).storey;
     lay(editor, view_key, frame, &armed, &kind, &gesture);
+    ui.ctx().request_repaint();
 }
 
 /// The fewest points a run of clicks lays a shape from.
@@ -461,8 +464,11 @@ pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label
     let mut scene_changes = Vec::new();
     for change in changes {
         match change {
-            DrawnChange::Climate(_) | DrawnChange::Lighting(_) | DrawnChange::LeaveOut(_) => {
-                area_changes.push(change)
+            DrawnChange::Weather(_) | DrawnChange::LeaveOut(_) => area_changes.push(change),
+            DrawnChange::Pour(pour, points) => {
+                let view = editor.views.area.view_mut(&super::view_key(bundle));
+                view.held_strokes
+                    .push_back(HeldStroke::pouring(pour, points));
             }
             other => scene_changes.push(other),
         }
@@ -481,9 +487,7 @@ pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label
                         scene.module_mut(&pointer)?.module = module;
                     }
                     DrawnChange::Remove(pointer) => removed.push(pointer),
-                    DrawnChange::Climate(_)
-                    | DrawnChange::Lighting(_)
-                    | DrawnChange::LeaveOut(_) => {}
+                    DrawnChange::Weather(_) | DrawnChange::LeaveOut(_) | DrawnChange::Pour(..) => {}
                 }
             }
             nodes::label_placements(scene.nodes(), &folder, &mut new, &reader);
@@ -503,9 +507,8 @@ pub fn apply(editor: &mut Editor, bundle: &str, changes: Vec<DrawnChange>, label
         let mut area = (*area).clone();
         for change in area_changes {
             match change {
-                DrawnChange::Climate(climate) => area.climate = climate,
-                DrawnChange::Lighting(lighting) => area.lighting = lighting,
-                DrawnChange::LeaveOut(skip) => area.skips.push(skip),
+                DrawnChange::Weather(weather) => area.weather = weather,
+                DrawnChange::LeaveOut(at) => area.left_out.push(at),
                 _ => {}
             }
         }
@@ -648,9 +651,11 @@ pub fn overlay(editor: &Editor, painter: &egui::Painter, view_key: &str, frame: 
                             painter.line_segment([corners[0], corners[2]], stroke);
                         }
                     }
-                    DrawnChange::Climate(_)
-                    | DrawnChange::Lighting(_)
-                    | DrawnChange::LeaveOut(_) => {}
+                    DrawnChange::Pour(_, points) => {
+                        let line = canvas.polyline(points);
+                        ui::paint::dashed_line(painter, &line, EStroke::new(1.5, ink), 6.0, 4.0);
+                    }
+                    DrawnChange::Weather(_) | DrawnChange::LeaveOut(_) => {}
                 }
             }
             frame.labels.chip(tip_at, tip, ink);
@@ -744,12 +749,15 @@ fn ghost_of(painter: &egui::Painter, frame: &AreaFrame, module: &AreaModule, ink
     let outline = match module {
         AreaModule::Floor(floor) => Some((canvas.closed(&floor.outline), true)),
         AreaModule::Roof(roof) => Some((canvas.closed(&roof.corners()), true)),
-        AreaModule::Region(region) => Some((canvas.closed(&region.border), true)),
-        AreaModule::Strewn(strewn) => Some((canvas.closed(&strewn.outline), true)),
+        AreaModule::Place(AreaPlace { outlines, .. }) if outlines.len() == 1 => {
+            Some((canvas.closed(&outlines[0]), true))
+        }
+        AreaModule::Life(life) if !life.outline.is_empty() => {
+            Some((canvas.closed(&life.outline), true))
+        }
         AreaModule::Wall(run) => Some((canvas.polyline(&run.points), false)),
         AreaModule::Way(way) => Some((canvas.polyline(&way.points), false)),
         AreaModule::Climb(climb) => Some((canvas.polyline(&[climb.foot, climb.top]), false)),
-        AreaModule::Liquid(laid) => Some((canvas.polyline(&laid.points()), false)),
         AreaModule::Building(building) => {
             let corners: Vec<Pos<Meters>> = building
                 .storeys

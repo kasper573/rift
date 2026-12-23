@@ -1,0 +1,55 @@
+{
+  "spells": [
+    {
+      "name": "Calm",
+      "wind": {
+        "direction": 240.0,
+        "strength": 0.35
+      }
+    }
+  ],
+  "turns": 60.0,
+  "rain": {
+    "drawn_by": {
+      "shader": "starter/rain.vfx_shader"
+    },
+    "shells": [
+      1.0,
+      2.5
+    ],
+    "slant": 0.6,
+    "wets": 90.0,
+    "dries": 600.0,
+    "ripples": {
+      "every": 1.1,
+      "scatter": 0.6,
+      "size": 0.14,
+      "strength": 1.0
+    }
+  },
+  "snow": {
+    "drawn_by": {
+      "shader": "starter/snow.vfx_shader"
+    },
+    "shells": [
+      1.0,
+      2.5
+    ],
+    "below": 0.5,
+    "mixes": 2.0,
+    "settles": 180.0,
+    "melts": 900.0,
+    "cover": [
+      236,
+      240,
+      248
+    ]
+  },
+  "lightning": {
+    "flash": 1.5,
+    "clap": "starter/thunder_clap.sfx",
+    "roll": "starter/thunder_roll.sfx",
+    "near": 600.0,
+    "reach": 12000.0
+  }
+}

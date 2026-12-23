@@ -15,6 +15,11 @@ pub struct RowError {
 }
 
 impl RowCheck {
+    /// Whether anything is told at `pointer` already.
+    pub fn told(&self, pointer: &str) -> bool {
+        self.errors.iter().any(|error| error.pointer == pointer)
+    }
+
     pub fn error(
         &mut self,
         pointer: impl Into<String>,

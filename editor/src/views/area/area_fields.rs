@@ -1,11 +1,18 @@
 //! The area's own fields, shown in the inspector while nothing is selected and no kind is
-//! armed: its name, the climate and the lighting it names, and under More the ground it lies on
-//! and the terrains its paint lays.
+//! armed: its name, the weather it names and its light, and under More what else it states, the
+//! ground it lies on and the terrains its paint lays.
 
 use std::sync::Arc;
 
 use engine::core::content::ContentFile;
-use engine::systems::area::{AreaDef, TerrainDef, Walk};
+use engine::core::ground::Air;
+use engine::systems::area::{AreaDef, MadeGround, Overlook, TerrainDef};
+use engine::systems::area_instance::AreaInstanceRules;
+use engine::systems::area_map::pictures::MapDetail;
+use engine::systems::mount::MountsAllowed;
+use engine::systems::region::AreaInside;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 use ui::egui::{self, Color32, Ui};
 use ui::{form, paint, panel, sheet, theme};
 
@@ -49,41 +56,50 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
             form::kv(ui, "name", |ui| {
                 changed |= forms::of_type(ui, &mut cx, &mut edited.name, "/name");
             });
-            form::kv(ui, "climate", |ui| {
-                if picker::content(ui, &mut cx, &mut edited.climate, "/climate") {
-                    changed = FormChange::at("/climate");
-                }
-            });
-            form::kv(ui, "lighting", |ui| {
-                if picker::content(ui, &mut cx, &mut edited.lighting, "/lighting") {
-                    changed = FormChange::at("/lighting");
+            form::kv(ui, "weather", |ui| {
+                if picker::content(ui, &mut cx, &mut edited.weather, "/weather") {
+                    changed = FormChange::at("/weather");
                 }
             });
             form::kv(ui, "walks up to", |ui| {
-                changed |= forms::of_type(ui, &mut cx, &mut edited.max_slope, "/max_slope");
+                changed |= forms::of_type(ui, &mut cx, &mut edited.steepest_walk, "/steepest_walk");
             });
         });
         ui.add_space(8.0);
+        sheet::section(ui, "Light");
+        panel::tile_across(ui, false, |ui| {
+            changed |= forms::of_type(ui, &mut cx, &mut edited.light, "/light");
+        });
+        ui.add_space(8.0);
         ui.collapsing("More", |ui| {
+            panel::tile_across(ui, false, |ui| {
+                let mut stated = Stated::of(&edited);
+                let changing = forms::of_type(ui, &mut cx, &mut stated, "");
+                if changing.is_some() {
+                    stated.set(&mut edited);
+                    changed |= changing;
+                }
+            });
+            ui.add_space(8.0);
             sheet::section(ui, "Ground");
             panel::tile_across(ui, false, |ui| {
                 changed |= forms::of_type(ui, &mut cx, &mut edited.relief, "/relief");
                 form::hint(
                     ui,
                     "How low and how high the ground and its liquid may reach, which shaping \
-                     never passes, and how rugged the land is made where nothing shaped it.",
+                     never passes.",
                 );
             });
             ui.add_space(8.0);
             sheet::section(ui, "Terrains");
             panel::tile_across(ui, false, |ui| {
-                for (index, terrain) in edited.terrains.iter_mut().enumerate() {
-                    let path = format!("/terrains/{index}");
+                for (number, terrain) in &mut edited.terrains.0 {
+                    let path = format!("/terrains/{number}");
                     let def = project
                         .reader()
                         .path_of(*terrain)
                         .and_then(|key| project.read::<TerrainDef>(key).ok());
-                    form::kv(ui, if index == 0 { "ground" } else { "" }, |ui| {
+                    form::kv(ui, if *number == 0 { "ground" } else { "" }, |ui| {
                         swatch(ui, def.as_deref());
                         if picker::content(ui, &mut cx, terrain, &path) {
                             changed = FormChange::at(&path);
@@ -116,6 +132,48 @@ pub fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str) {
     }
 }
 
+/// What an area states now and then: each field as the area has it, set and taken away by itself.
+#[derive(JsonSchema, Serialize, Deserialize)]
+struct Stated {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    air: Option<Air>,
+    #[serde(default)]
+    mounts: MountsAllowed,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    inside: Option<AreaInside>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    private: Option<AreaInstanceRules>,
+    map_detail: MapDetail,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overlook: Option<Overlook>,
+    #[serde(default)]
+    made: MadeGround,
+}
+
+impl Stated {
+    fn of(area: &AreaDef) -> Stated {
+        Stated {
+            air: area.air,
+            mounts: area.mounts.clone(),
+            inside: area.inside.clone(),
+            private: area.private.clone(),
+            map_detail: area.map_detail,
+            overlook: area.overlook.clone(),
+            made: area.made.clone(),
+        }
+    }
+
+    fn set(self, area: &mut AreaDef) {
+        area.air = self.air;
+        area.mounts = self.mounts;
+        area.inside = self.inside;
+        area.private = self.private;
+        area.map_detail = self.map_detail;
+        area.overlook = self.overlook;
+        area.made = self.made;
+    }
+}
+
 /// The colour a terrain is painted in on the map, hatched where nobody walks on it.
 fn swatch(ui: &mut Ui, def: Option<&TerrainDef>) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 14.0), egui::Sense::hover());
@@ -131,7 +189,7 @@ fn swatch(ui: &mut Ui, def: Option<&TerrainDef>) {
     let [r, g, b, _] = def.color.0.to_be_bytes();
     ui.painter()
         .rect_filled(rect, 3.0, Color32::from_rgb(r, g, b));
-    if def.walk == Walk::Blocks {
+    if def.blocks {
         paint::hatched(ui.painter(), rect, ui::ink::wash(theme::TEXT, 0.4), 8.0);
     }
 }

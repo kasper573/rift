@@ -1,21 +1,37 @@
 [
   {
-    "type": "fog",
-    "label": "Fog",
-    "rect": {
-      "x": -0.5,
-      "y": -0.5,
-      "w": 16.0,
-      "h": 12.0
-    },
-    "sight": 600.0,
-    "depth": 40.0,
-    "edge": 4.0,
-    "moist_closer": 0.5,
-    "rain_closer": 0.2,
-    "shafts": {
-      "dry": 0.006,
-      "moist": 0.04
+    "type": "place",
+    "name": "Morning mist",
+    "outlines": [
+      [
+        {
+          "x": -0.5,
+          "y": -0.5
+        },
+        {
+          "x": 15.5,
+          "y": -0.5
+        },
+        {
+          "x": 15.5,
+          "y": 11.5
+        },
+        {
+          "x": -0.5,
+          "y": 11.5
+        }
+      ]
+    ],
+    "fog": {
+      "sight": 600.0,
+      "depth": 40.0,
+      "edge": 4.0,
+      "moist_closer": 0.5,
+      "rain_closer": 0.2,
+      "shafts": [
+        0.006,
+        0.04
+      ]
     }
   },
   {
@@ -35,8 +51,12 @@
     }
   },
   {
-    "type": "resident",
-    "npc": "villager.npc.json",
+    "type": "life",
+    "who": [
+      {
+        "what": "villager.npc.json"
+      }
+    ],
     "at": {
       "x": 6.5,
       "y": 4.0

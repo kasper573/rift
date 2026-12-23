@@ -6,15 +6,20 @@ use std::io;
 use std::num::NonZeroU32;
 use std::path::Path;
 
+use engine::core::audio::mix::AudioCategory;
+use engine::core::audio::soundscape::SoundLayer;
 use engine::core::content::Content;
 use engine::core::content::serial::json_of;
+use engine::core::geometry::corners;
 use engine::core::ground::{GroundGrid, GroundValue};
 use engine::core::math::{Offset, Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters, Storey};
+use engine::systems::area::scene::SCENE_FILE;
 use engine::systems::area::scenery::expand::SceneryChunk;
+use engine::systems::area::soundscape::SoundOver;
 use engine::systems::area::{
-    self, Area, AreaDef, AreaId, AreaModule, AreaWalk, ObjectDef, ObjectShape, PointLightDef,
-    PropId, PropPlacement, Resident,
+    self, Area, AreaDef, AreaId, AreaWalk, Flattened, LaidModule, ObjectDef, ObjectShape,
+    PointLightDef, PropId, PropPlacement, Resident,
 };
 use engine::systems::build::BuiltPieces;
 use engine::systems::mount;
@@ -200,6 +205,7 @@ struct Object {
 enum Ground {
     Point(Point),
     Over(Corners),
+    Within(Vec<Vec<Point>>),
 }
 
 #[derive(Serialize)]
@@ -226,6 +232,7 @@ struct Spawns {
 
 #[derive(Serialize)]
 struct Wave {
+    /// Where the round, or the life that is no more than one, is written.
     population: String,
     size: Option<u32>,
     max_spawned_at_once: u32,
@@ -233,6 +240,7 @@ struct Wave {
 
 #[derive(Serialize)]
 struct Lives {
+    /// Where the life is written.
     population: String,
     over: Lived,
 }
@@ -280,6 +288,9 @@ struct Region {
     name: String,
     within: Option<String>,
     border: Vec<Point>,
+    /// The borders of its other pieces, where it has several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    apart: Vec<Vec<Point>>,
     centre: Point,
     on_the_map: Value,
 }
@@ -299,6 +310,7 @@ struct Heard {
 
 #[derive(Serialize)]
 struct Sound {
+    /// The layer it gives way on, counted from 1.
     channel: u32,
     file: String,
     volume: f32,
@@ -350,10 +362,11 @@ impl Laid {
         let placed = area::placed(content, id);
         let props = props_of(area);
         let modules = || placed.iter().map(|placed| &placed.module);
+        let overlook = &id.get(content).overlook;
         let objects: Vec<&ObjectDef> = area::objects(placed).map(|(_, object)| object).collect();
         let residents: Vec<&Resident> = modules()
             .filter_map(|module| match module {
-                AreaModule::Resident(resident) => Some(resident),
+                LaidModule::Resident(resident) => Some(resident),
                 _ => None,
             })
             .collect();
@@ -402,12 +415,15 @@ impl Laid {
                 .collect::<io::Result<_>>()?,
             spawners: area
                 .all_stocked()
-                .map(|(_, stocked)| Spawns::of(content, stocked))
+                .map(|(module, stocked)| {
+                    let rounds = matches!(placed[module as usize].module, LaidModule::Spawner(_));
+                    Spawns::of(&written_at(content, id, module), rounds, stocked)
+                })
                 .collect::<io::Result<_>>()?,
             populations: area
                 .thick_populations()
                 .map(|lives| Lives {
-                    population: lives.population.path(content).to_owned(),
+                    population: written_at(content, id, lives.module),
                     over: (&lives.ground).into(),
                 })
                 .collect(),
@@ -416,11 +432,9 @@ impl Laid {
                 .iter()
                 .map(|fog| Fog::of(&fog.bank))
                 .collect::<io::Result<_>>()?,
-            character_places: modules()
-                .filter_map(|module| match module {
-                    AreaModule::CharacterPlace(place) => Some(place),
-                    _ => None,
-                })
+            character_places: overlook
+                .iter()
+                .flat_map(|overlook| &overlook.slots)
                 .map(|place| {
                     Ok(CharacterStand {
                         at: place.at.into(),
@@ -430,16 +444,14 @@ impl Laid {
                     })
                 })
                 .collect::<io::Result<_>>()?,
-            overlooks: modules()
-                .filter_map(|module| match module {
-                    AreaModule::Overlook(overlook) => Some(Overlook {
-                        eye: overlook.eye.into(),
-                        eye_height: overlook.eye_height.into(),
-                        target: overlook.target.into(),
-                        target_height: overlook.target_height.into(),
-                        fov: overlook.fov.into(),
-                    }),
-                    _ => None,
+            overlooks: overlook
+                .iter()
+                .map(|overlook| Overlook {
+                    eye: overlook.eye.into(),
+                    eye_height: overlook.eye_height.into(),
+                    target: overlook.target.into(),
+                    target_height: overlook.target_height.into(),
+                    fov: overlook.fov.into(),
                 })
                 .collect(),
             regions: regions_of(&area.regions)?,
@@ -454,20 +466,24 @@ impl Laid {
                 .iter()
                 .map(|laid| {
                     Ok(Heard {
-                        border: points(laid.border.iter()),
+                        border: match &laid.over {
+                            SoundOver::Outline(outline) => points(outline.iter()),
+                            SoundOver::WholeArea => points(&corners(area.size.bounds())),
+                        },
                         reach: laid.reach.into(),
                         sounds: laid
-                            .soundscape
-                            .get(content)
-                            .channels
+                            .sounds
                             .iter()
-                            .map(|sound| {
+                            .map(|(_, sound)| {
                                 Ok(Sound {
-                                    channel: sound.channel,
-                                    file: sound.file.path(),
+                                    channel: 1 + sound.layer as u32,
+                                    file: sound.sound.path(),
                                     volume: sound.volume,
                                     pan: sound.pan,
-                                    category: json_of(&sound.category)?,
+                                    category: json_of(&match sound.layer {
+                                        SoundLayer::Music => AudioCategory::Music,
+                                        _ => AudioCategory::Ambience,
+                                    })?,
                                     when: read(&sound.when)?,
                                 })
                             })
@@ -484,8 +500,8 @@ fn props_of(area: &Area) -> Vec<PropPlacement> {
     area.prop_sources
         .iter()
         .flat_map(|source| match source {
-            AreaModule::Prop(prop) => vec![prop.clone()],
-            AreaModule::Strewn(strewn) => strewn.expand(&area.strew_clearing).collect(),
+            LaidModule::Prop(prop) => vec![prop.clone()],
+            LaidModule::Strewn(strewn) => strewn.expand(&area.strew_clearing).collect(),
             _ => Vec::new(),
         })
         .chain(area.stood.iter().cloned())
@@ -539,18 +555,21 @@ fn regions_of(regions: &Regions) -> io::Result<Vec<Region>> {
     regions
         .ids()
         .map(|id| {
-            Ok(Region {
-                key: regions.key(id).0.clone(),
-                name: regions.name(id).to_owned(),
-                within: regions
-                    .within(id)
-                    .map(|within| regions.key(within).0.clone()),
-                border: regions
-                    .border(id)
+            let mut borders = regions.pieces(id).iter().map(|piece| {
+                piece
                     .exterior()
                     .points()
                     .map(|point| Pos::new(point.x(), point.y()).into())
-                    .collect(),
+                    .collect()
+            });
+            Ok(Region {
+                key: regions.name(id).to_owned(),
+                name: regions.name(id).to_owned(),
+                within: regions
+                    .within(id)
+                    .map(|within| regions.name(within).to_owned()),
+                border: borders.next().unwrap_or_default(),
+                apart: borders.collect(),
                 centre: regions.centre(id).into(),
                 on_the_map: json_of(&regions.map_indicator(id))?,
             })
@@ -570,12 +589,22 @@ fn borders_of(regions: &Regions) -> Vec<Vec<Border>> {
                     between: stretch
                         .sides
                         .iter()
-                        .map(|&side| regions.key(side).0.clone())
+                        .map(|&side| regions.name(side).to_owned())
                         .collect(),
                 })
                 .collect()
         })
         .collect()
+}
+
+/// Where the `module` of `area` is written, as the file of its scene and the place in it.
+fn written_at(content: &Content, area: AreaId, module: u32) -> String {
+    let Flattened { origin, chain, .. } = &area::placed(content, area)[module as usize];
+    let (thing, node) = match chain.last() {
+        Some((blueprint, node)) => (blueprint.path(content), node),
+        None => (area.path(content), origin),
+    };
+    format!("{thing}/{SCENE_FILE}#{}", node.trim_start_matches('/'))
 }
 
 /// A condition or another value the engine reads from content, as written.
@@ -622,9 +651,12 @@ impl Object {
             name: object.name.clone(),
             title: object.title.clone(),
             nameplate: object.nameplate,
-            stands: match object.shape {
-                ObjectShape::Point(at) => Ground::Point(at.into()),
-                ObjectShape::Rect(rect) => Ground::Over(rect.into()),
+            stands: match &object.shape {
+                ObjectShape::Point(at) => Ground::Point((*at).into()),
+                ObjectShape::Rect(rect) => Ground::Over((*rect).into()),
+                ObjectShape::Outlines(outlines) => {
+                    Ground::Within(outlines.iter().map(points).collect())
+                }
             },
             look: object.look.map(|look| look.path(content).to_owned()),
             yaw: object.yaw.into(),
@@ -648,7 +680,8 @@ impl Home {
 }
 
 impl Spawns {
-    fn of(content: &Content, stocked: &Stocked) -> io::Result<Spawns> {
+    /// `stocked`, kept by the life written at `written`, which comes in rounds or not.
+    fn of(written: &str, in_rounds: bool, stocked: &Stocked) -> io::Result<Spawns> {
         let spawner = &stocked.spawner;
         Ok(Spawns {
             name: spawner.name.clone(),
@@ -656,8 +689,13 @@ impl Spawns {
             waves: spawner
                 .populations
                 .iter()
-                .map(|wave| Wave {
-                    population: wave.population.path(content).to_owned(),
+                .enumerate()
+                .map(|(round, wave)| Wave {
+                    population: if in_rounds {
+                        format!("{written}/waves/rounds/{round}")
+                    } else {
+                        written.to_owned()
+                    },
                     size: wave.size,
                     max_spawned_at_once: wave.max_spawned_at_once,
                 })
@@ -725,7 +763,7 @@ fn said<T: GroundValue>(ground: &GroundGrid<T>) -> io::Result<String> {
 fn stood(content: &Content, id: AreaId, area: &Area) -> Vec<Pos<Meters>> {
     let placed = area::placed(content, id);
     let residents = placed.iter().filter_map(|placed| match &placed.module {
-        AreaModule::Resident(resident) => Some(resident.at),
+        LaidModule::Resident(resident) => Some(resident.at),
         _ => None,
     });
     props_of(area)

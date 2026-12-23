@@ -1,4 +1,4 @@
-//! Groves and glades: how what grows on a ground lies thick in places and open between them,
+//! Clumps and glades: how what grows on a ground lies thick in places and open between them,
 //! by a field of noise over the ground. What grows there and what shows it from afar read the
 //! same field, so a glade is open in the scenery, under the canopy and on the map alike.
 
@@ -12,14 +12,14 @@ use crate::core::content::serial;
 use crate::core::math::Pos;
 use crate::core::units::Meters;
 
-/// How a ground's growth lies in groves and glades: thick in groves about `across` wide and open
+/// How a ground's growth lies in clumps and glades: thick in clumps about `across` wide and open
 /// between them over `open` of the ground, thickening from nothing at a glade's edge to all of
 /// it across a further `rim` of the ground, all of it laid out from `seed`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
-pub struct Groves {
-    /// How wide the groves are.
+pub struct Clumps {
+    /// How wide the clumps are.
     pub across: Meters,
     /// How much of the ground lies open between them, from 0 to 1.
     pub open: f32,
@@ -27,22 +27,22 @@ pub struct Groves {
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub rim: f32,
-    /// Changes where the groves and glades lie.
+    /// Changes where the clumps and glades lie.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
 }
 
-/// How thick the growth of a ground's groves lies at each place, or how open its glades; or
+/// How thick the growth of a ground's clumps lies at each place, or how open its glades; or
 /// how thick what grows by several such fields at once lies, which is thick only where all of
 /// them are.
 #[derive(Clone, Debug, PartialEq)]
-pub struct GroveField(Vec<GroveLayer>);
+pub struct ClumpField(Vec<ClumpLayer>);
 
 #[derive(Clone, Debug)]
-struct GroveLayer {
+struct ClumpLayer {
     noise: RankedNoise,
-    groves: Groves,
+    clumps: Clumps,
     glades: bool,
 }
 
@@ -70,7 +70,7 @@ impl RankedNoise {
     /// `bound`, a value it must lie past.
     fn value_unless(&self, at: Pos<Meters>, bound: Option<Bound>) -> Option<f64> {
         // Summed as the noise crate's `Fbm` sums its octaves, each a `Perlin` seeded one past the
-        // last, so every value and every rank of it stays what the groves were laid out by.
+        // last, so every value and every rank of it stays what the clumps were laid out by.
         let mut point = [at.x * self.frequency, at.y * self.frequency];
         let mut result = 0.0;
         let mut attenuation = PERSISTENCE;
@@ -107,25 +107,25 @@ enum Bound {
     Under(f64),
 }
 
-impl PartialEq for GroveLayer {
-    fn eq(&self, other: &GroveLayer) -> bool {
-        self.groves == other.groves && self.glades == other.glades
+impl PartialEq for ClumpLayer {
+    fn eq(&self, other: &ClumpLayer) -> bool {
+        self.clumps == other.clumps && self.glades == other.glades
     }
 }
 
-impl GroveField {
+impl ClumpField {
     /// How thick the growth lies: none over the glades, all of it past their rims.
-    pub fn thick(groves: Groves) -> GroveField {
-        GroveField::of(groves, false)
+    pub fn thick(clumps: Clumps) -> ClumpField {
+        ClumpField::of(clumps, false)
     }
 
     /// How open the ground lies: all of it over the glades, none past their rims.
-    pub fn open(groves: Groves) -> GroveField {
-        GroveField::of(groves, true)
+    pub fn open(clumps: Clumps) -> ClumpField {
+        ClumpField::of(clumps, true)
     }
 
     /// What grows by this field and by `other` at once: thick only where both are.
-    pub fn within(mut self, other: GroveField) -> GroveField {
+    pub fn within(mut self, other: ClumpField) -> ClumpField {
         self.0.extend(other.0);
         self
     }
@@ -147,13 +147,13 @@ impl GroveField {
 
     /// How much of the growth stands over a stretch of ground `across` wide round `at`: what
     /// stands at `at` for a stretch its shapes are far wider than, and toward what stands over
-    /// all the ground as the stretch grows to the shapes' width, past which it holds groves and
+    /// all the ground as the stretch grows to the shapes' width, past which it holds clumps and
     /// glades alike.
     pub fn over(&self, at: Pos<Meters>, across: Meters) -> f64 {
         self.0
             .iter()
             .map(|layer| {
-                let spans = (across.0 / layer.groves.across.0).clamp(0.0, 1.0);
+                let spans = (across.0 / layer.clumps.across.0).clamp(0.0, 1.0);
                 if spans >= 1.0 {
                     return layer.mean();
                 }
@@ -165,19 +165,19 @@ impl GroveField {
     /// How much of the growth stands over all the ground, on average, its fields taken to lie
     /// each where it will.
     pub fn mean(&self) -> f64 {
-        self.0.iter().map(GroveLayer::mean).product()
+        self.0.iter().map(ClumpLayer::mean).product()
     }
 
-    fn of(groves: Groves, glades: bool) -> GroveField {
-        GroveField(vec![GroveLayer {
-            noise: RankedNoise::new(groves.seed, groves.across),
-            groves,
+    fn of(clumps: Clumps, glades: bool) -> ClumpField {
+        ClumpField(vec![ClumpLayer {
+            noise: RankedNoise::new(clumps.seed, clumps.across),
+            clumps,
             glades,
         }])
     }
 }
 
-impl GroveLayer {
+impl ClumpLayer {
     fn at(&self, at: Pos<Meters>) -> f64 {
         self.of_rank(self.noise.at(at))
     }
@@ -185,7 +185,7 @@ impl GroveLayer {
     /// How much of the growth the layer leaves at `at`, unless it certainly leaves no more than
     /// `least`.
     fn past(&self, at: Pos<Meters>, least: f64) -> Option<f64> {
-        let (open, rim) = (f64::from(self.groves.open), f64::from(self.groves.rim));
+        let (open, rim) = (f64::from(self.clumps.open), f64::from(self.clumps.rim));
         let leaves = |least: f64| if rim > 0.0 { open + least * rim } else { open };
         let bound = if self.glades {
             ranked().over(leaves(1.0 - least)).map(Bound::Under)
@@ -197,7 +197,7 @@ impl GroveLayer {
     }
 
     fn of_rank(&self, rank: f64) -> f64 {
-        let (open, rim) = (f64::from(self.groves.open), f64::from(self.groves.rim));
+        let (open, rim) = (f64::from(self.clumps.open), f64::from(self.clumps.rim));
         let thick = if rim > 0.0 {
             ((rank - open) / rim).clamp(0.0, 1.0)
         } else {
@@ -207,7 +207,7 @@ impl GroveLayer {
     }
 
     fn mean(&self) -> f64 {
-        let (open, rim) = (f64::from(self.groves.open), f64::from(self.groves.rim));
+        let (open, rim) = (f64::from(self.clumps.open), f64::from(self.clumps.rim));
         let thick = (1.0 - open - rim / 2.0).clamp(0.0, 1.0);
         if self.glades { 1.0 - thick } else { thick }
     }

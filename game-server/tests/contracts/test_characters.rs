@@ -335,16 +335,16 @@ fn game() -> Game {
         .area("village", &Map::open(9, 9), json!([]))
         .area("vault", &Map::open(9, 9), json!([]))
         .edit("area", "vault", |vault| {
-            vault["instance"] = json!({
-                "players": { "least": 1, "most": 1 },
-                "entry": {
-                    "needs": [{ "item": path("item", "token"), "count": 1 }],
+            vault["private"] = json!({
+                "players": [1, 1],
+                "price": [{ "item": path("item", "token") }],
+                "says": {
                     "empty": "Nothing is inserted.",
                     "wrong": "{items} is not what it takes.",
                     "right": "That is what it takes.",
                 },
                 "cooldown": 60.0,
-                "goals": [{ "type": "task", "task": "read", "label": "Read the ledger" }],
+                "goals": [{ "task": { "task": "read", "label": "Read the ledger" } }],
                 "empties_after": 300.0,
                 "closes_after": 30.0,
             });

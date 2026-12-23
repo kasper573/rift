@@ -24,18 +24,47 @@ pub fn smoothstep(from: f32, to: f32, at: f32) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
-/// A range of values, open at an end it gives no bound for.
+/// A range of values, open at an end it gives no bound for: written as its two ends, `null` for
+/// an open one.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "[Option<T>; 2]", into = "[Option<T>; 2]")]
+#[serde(bound(serialize = "T: Copy + Serialize"))]
+#[schemars(from = "[Option<T>; 2]", into = "[Option<T>; 2]", inline)]
 pub struct Within<T> {
     /// The lowest value that counts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("no lower limit"))]
     pub from: Option<T>,
     /// The highest value that counts.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("no upper limit"))]
     pub to: Option<T>,
+}
+
+impl<T> From<[Option<T>; 2]> for Within<T> {
+    fn from([from, to]: [Option<T>; 2]) -> Within<T> {
+        Within { from, to }
+    }
+}
+
+impl<T> From<Within<T>> for [Option<T>; 2] {
+    fn from(within: Within<T>) -> [Option<T>; 2] {
+        [within.from, within.to]
+    }
+}
+
+/// A range written as its two ends, the lower first.
+#[macro_export]
+macro_rules! two_ends {
+    ($name:ident { $from:ident, $to:ident }: $end:ty) => {
+        impl From<[$end; 2]> for $name {
+            fn from([$from, $to]: [$end; 2]) -> $name {
+                $name { $from, $to }
+            }
+        }
+
+        impl From<$name> for [$end; 2] {
+            fn from(range: $name) -> [$end; 2] {
+                [range.$from, range.$to]
+            }
+        }
+    };
 }
 
 impl<T: Copy> Within<T> {

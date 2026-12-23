@@ -19,7 +19,7 @@ use crate::core::math::{Pos, Rect, Size};
 use crate::core::par::{self, BesideJob};
 use crate::core::units::Meters;
 use crate::systems::area::spawnable::SpawnedObject;
-use crate::systems::area::{Area, AreaModule};
+use crate::systems::area::{Area, LaidModule};
 use crate::systems::movement::WalkLimits;
 use crate::systems::npc::{self, Npc};
 use crate::systems::population::{Inhabits, LivedOnChunk};
@@ -473,7 +473,7 @@ fn wake(world: &mut World, content: &Content, chunk: Chunk, thing: Thing) {
     match thing {
         Thing::Scripts(placement) => area::script::spawn_placed(world, placement),
         Thing::Object(index) => match module(world, content, index) {
-            AreaModule::Resident(_) => spawner::hold(world, SpawnerAt(index), chunk),
+            LaidModule::Resident(_) => spawner::hold(world, SpawnerAt(index), chunk),
             _ => area::object::spawn_placed(world, index),
         },
         Thing::Spawner(at) => spawner::hold(world, at, chunk),
@@ -493,7 +493,7 @@ fn take_away(world: &mut World, chunk: Chunk, thing: Thing) {
     match thing {
         Thing::Scripts(placement) => area::script::remove_placed(world, placement),
         Thing::Object(index) => match module(world, &content, index) {
-            AreaModule::Resident(_) => spawner::let_go(world, SpawnerAt(index), chunk),
+            LaidModule::Resident(_) => spawner::let_go(world, SpawnerAt(index), chunk),
             _ => area::object::remove_placed(world, index),
         },
         Thing::Spawner(at) => spawner::let_go(world, at, chunk),
@@ -501,7 +501,7 @@ fn take_away(world: &mut World, chunk: Chunk, thing: Thing) {
     }
 }
 
-fn module<'c>(world: &World, content: &'c Content, index: u32) -> &'c AreaModule {
+fn module<'c>(world: &World, content: &'c Content, index: u32) -> &'c LaidModule {
     &area::placed(content, world.resource::<WorldArea>().0)[index as usize].module
 }
 

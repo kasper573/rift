@@ -57,7 +57,7 @@ fn doors(editor: &Editor) -> Vec<(Option<String>, ObjectShape)> {
     nodes::modules(&support::scene(editor, &area()))
         .iter()
         .filter_map(|module| match module.module() {
-            AreaModule::Object(object) => Some((object.name.clone(), object.shape)),
+            AreaModule::Object(object) => Some((object.name.clone(), object.shape.clone())),
             _ => None,
         })
         .collect()
@@ -82,7 +82,7 @@ fn duplicating_a_module_places_its_copy_a_metre_on_under_a_fresh_name_in_one_und
     let copies = doors(&editor);
     assert_eq!(copies.len(), 2);
     assert_eq!(copies[0], original[0]);
-    let (ObjectShape::Rect(was), ObjectShape::Rect(copy)) = (copies[0].1, copies[1].1) else {
+    let (ObjectShape::Rect(was), ObjectShape::Rect(copy)) = (&copies[0].1, &copies[1].1) else {
         panic!("the doors are rects");
     };
     assert_eq!(
@@ -236,48 +236,6 @@ fn an_object_given_a_script_runs_the_nearest_object_script_or_one_made_for_it() 
 }
 
 #[test]
-fn a_spawner_given_a_rect_first_spawns_over_the_whole_area_it_spawned_over_without_one() {
-    let scratch = tempfile::tempdir().expect("scratch");
-    let wolves = json!({
-        "type": "spawner",
-        "populations": [{ "population": path("population", "wolves"), "max_spawned_at_once": 2 }],
-    });
-    let game = Game::new()
-        .npc("wolf", 20.0, json!([]))
-        .population(
-            "wolves",
-            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }] }),
-        )
-        .area(support::AREA, &Map::open(10, 8), json!([wolves]))
-        .hero(support::AREA, 1.0, 1.0)
-        .engine_rows()
-        .whole();
-    let mut editor = support::open(game, &scratch);
-    editor.selection = RowSelection::parts(AreaDef::TABLE, &area(), vec!["/0".to_owned()]);
-    let mut frames = Frames::new(egui::vec2(1600.0, 900.0));
-    let mut show = |editor: &mut Editor, events: Vec<egui::Event>| {
-        support::area_frames(&mut frames, editor, &area(), events)
-    };
-    show(&mut editor, Vec::new());
-    let set_within = show(&mut editor, Vec::new()).box_of("Within");
-
-    for events in support::click(set_within) {
-        show(&mut editor, events);
-    }
-    support::files(&mut editor);
-
-    let within: Vec<_> = nodes::modules(&support::scene(&editor, &area()))
-        .iter()
-        .filter_map(|module| match module.module() {
-            AreaModule::Spawner(spawner) => Some(spawner.within),
-            _ => None,
-        })
-        .collect();
-    let whole = Rect::new(Pos::new(-0.5, -0.5), Size::new(10.0, 8.0));
-    assert_eq!(within, [Some(whole)]);
-}
-
-#[test]
 fn a_door_back_from_a_warps_destination_stands_beside_where_the_warp_lands() {
     let scratch = tempfile::tempdir().expect("scratch");
     let hall = path("area", "hall");
@@ -327,7 +285,7 @@ fn a_door_back_from_a_warps_destination_stands_beside_where_the_warp_lands() {
     let doors: Vec<ObjectShape> = nodes::modules(&support::scene(&editor, &hall))
         .iter()
         .filter_map(|module| match module.module() {
-            AreaModule::Object(object) => Some(object.shape),
+            AreaModule::Object(object) => Some(object.shape.clone()),
             _ => None,
         })
         .collect();
@@ -346,8 +304,7 @@ fn a_door_back_from_a_warps_destination_stands_beside_where_the_warp_lands() {
 fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
     let scratch = tempfile::tempdir().expect("scratch");
     let split = Map::of(&["...#...."; 8]);
-    let hermit =
-        json!([{ "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 6.0, "y": 4.0 } }]);
+    let hermit = json!([{ "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 6.0, "y": 4.0 } }]);
     let game = Game::new()
         .npc("hermit", 10.0, json!([]))
         .area(support::AREA, &split, hermit)
@@ -362,7 +319,7 @@ fn a_module_on_ground_nothing_reaches_moves_where_its_problem_suggests() {
     let at = nodes::modules(&support::scene(&editor, &area()))
         .iter()
         .find_map(|module| match module.module() {
-            AreaModule::Resident(resident) => Some(resident.at),
+            AreaModule::Life(life) => life.at,
             _ => None,
         })
         .expect("the hermit stands in the area");
@@ -554,16 +511,11 @@ fn housing() -> Game {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "surface": path("surface", "boards"),
+                    "footstep": path("sfx", "creak"),
                 },
             }),
         )
         .sfx("creak")
-        .row(
-            "surface",
-            "boards",
-            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
-        )
         .row(
             "roof",
             "flat",

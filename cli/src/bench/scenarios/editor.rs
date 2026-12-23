@@ -1,11 +1,11 @@
 //! The editor's scenarios, played as a designer works an area: on the area the game starts in, the
 //! stage turned, panned, zoomed and flown across, drawn back from the ground in steps and looked
 //! round at each, its ground sculpted and painted with brushes small and wide, hollows flooded,
-//! props placed, moved, strewn, copied and pasted, floors, ways and houses drawn, a house dragged
+//! props placed, moved, copied and pasted, packs of creatures put to live in outlines, floors, ways and houses drawn, a house dragged
 //! across the ground, edits undone and done again, the scene's tree browsed and what it holds
 //! framed, and another area opened and left; and on the area of the game's home place, which may
 //! be far larger, the stage drawn back over all it takes in. Every target comes from what the
-//! editor's probe reports, and what a scenario arms from the game (a prop, a strew, a terrain, a
+//! editor's probe reports, and what a scenario arms from the game (a prop, a creature, a terrain, a
 //! liquid, a floor, a way, a building style, another area) from the game's own content, so a
 //! scenario names nothing of any game.
 
@@ -16,10 +16,11 @@ use engine::core::content::{Content, ContentFile, ContentScope, with_content};
 use engine::core::math::{Offset, Pos};
 use engine::core::units::{Meters, WindowPx};
 use engine::systems::GameSettings;
-use engine::systems::area::prop::{Footprint, PropDef, StrewDef};
+use engine::systems::area::prop::{Footprint, PropDef};
 use engine::systems::area::{AreaDef, AreaId};
 use engine::systems::build::{BuildingStyleDef, FloorDef};
 use engine::systems::input::map::KeyModifiers;
+use engine::systems::npc::NpcDef;
 use engine::systems::probe::{
     EditorSnapshot, EditorStage, EditorTab, GameAnswers, ProbeGameQuestion, ProbeLiquid,
 };
@@ -50,7 +51,7 @@ pub struct EditorScenario {
 struct Picks {
     start: AreaId,
     prop: Option<String>,
-    strew: Option<String>,
+    creature: Option<String>,
     terrain: Option<String>,
     liquid: Option<String>,
     floor: Option<String>,
@@ -62,7 +63,7 @@ struct Picks {
 impl Picks {
     /// The first prop of the game nobody walks around, so that placing it anywhere changes no
     /// walk the game checks; the first terrain and the first liquid the area the game starts in
-    /// lays; the game's first strew, floor, way and building style; and the widest other area of
+    /// lays; the game's first creature, floor, way and building style; and the widest other area of
     /// the game.
     fn of(content: &Content) -> Picks {
         let start = content.built::<GameSettings>().start.area;
@@ -84,9 +85,17 @@ impl Picks {
                 .map(|(id, _)| id.path(content))
                 .min()
                 .map(str::to_owned),
-            strew: first::<StrewDef>(content),
-            terrain: def.terrains.first().map(|id| id.path(content).to_owned()),
-            liquid: def.liquids.first().map(|id| id.path(content).to_owned()),
+            creature: first::<NpcDef>(content),
+            terrain: def
+                .terrains
+                .in_order()
+                .first()
+                .map(|id| id.path(content).to_owned()),
+            liquid: def
+                .liquids
+                .in_order()
+                .first()
+                .map(|id| id.path(content).to_owned()),
             floor: first::<FloorDef>(content),
             way: first::<WayDef>(content),
             style: first::<BuildingStyleDef>(content),
@@ -139,13 +148,13 @@ pub fn catalogue(content: &Content) -> Vec<EditorScenario> {
         }),
         ..scenario("editor-move", Class::Busy, move_marks)
     });
-    if let Some(strew) = picks.strew {
+    if let Some(creature) = picks.creature {
         scenarios.push(EditorScenario {
             setup: Box::new(move |driver| {
-                take_in(driver, STREW_ACROSS)?;
-                arm(driver, &strew)
+                take_in(driver, PACK_ACROSS)?;
+                arm(driver, &creature)
             }),
-            ..scenario("editor-strew", Class::Busy, strew_strokes)
+            ..scenario("editor-pack", Class::Busy, lay_packs)
         });
     }
     scenarios.extend([
@@ -668,22 +677,25 @@ fn place_props(driver: &mut EditorDriver) -> Result<(), Failure> {
     Ok(())
 }
 
-/// Strokes of the armed strew drawn over the ground, one after another, each an edit.
-fn strew_strokes(driver: &mut EditorDriver) -> Result<(), Failure> {
+/// Outlines drawn for packs of the armed creature to live in, one after another, each an edit.
+fn lay_packs(driver: &mut EditorDriver) -> Result<(), Failure> {
     let middle = driver.stage()?.viewport.center();
-    for from in ring(middle, STREW_RING, STREWS) {
+    for from in ring(middle, PACK_RING, PACKS) {
         let before = driver.snapshot()?.undoable;
         hands::drag(
             driver,
             Button::Left,
-            &KeyModifiers::default(),
+            &KeyModifiers {
+                shift: true,
+                ..KeyModifiers::default()
+            },
             from,
-            from + STREW_STROKE,
+            from + PACK_BOX,
         )?;
         if !driver.edited_since(before)? {
             return Err(refused(
                 driver,
-                "a stroke of the armed strew strewed nothing",
+                "an outline drawn for the armed creature laid no pack",
             ));
         }
     }
@@ -1215,12 +1227,11 @@ const JUMPS: [Offset<WindowPx>; 3] = [
 ];
 const PLACES: u32 = 8;
 const PLACE_RING: f32 = 140.0;
-const STREWS: u32 = 4;
-const STREW_RING: f32 = 120.0;
-const STREW_STROKE: Offset<WindowPx> = Offset::new(90.0, 60.0);
-/// How much ground the stage takes in for the strew's strokes: each then runs well past the
-/// least a stroke strews along.
-const STREW_ACROSS: Meters = Meters(24.0);
+const PACKS: u32 = 4;
+const PACK_RING: f32 = 120.0;
+const PACK_BOX: Offset<WindowPx> = Offset::new(90.0, 60.0);
+/// How much ground the stage takes in for the packs: each then has a few metres to live in.
+const PACK_ACROSS: Meters = Meters(24.0);
 /// How much ground the stage takes in for what is built, and how far the drags of a floor, a way
 /// and a house go over it: a house roomy enough for any style's flight of stairs.
 const BUILT_ACROSS: Meters = Meters(90.0);

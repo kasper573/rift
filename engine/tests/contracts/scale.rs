@@ -240,8 +240,8 @@ fn a_check_after_an_edit_walks_the_ground_near_the_edit_however_large_its_area()
         let at = |x: f64, y: f64| json!({ "x": corner + x, "y": corner + y });
         let game = |boulder: bool| {
             let mut scene = vec![
-                json!({ "type": "resident", "npc": path("npc", "hermit"), "at": at(300.0, 300.0) }),
-                json!({ "type": "resident", "npc": path("npc", "warden"), "at": at(3300.0, 3300.0) }),
+                json!({ "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": at(300.0, 300.0) }),
+                json!({ "type": "life", "who": [{ "what": path("npc", "warden") }], "at": at(3300.0, 3300.0) }),
             ];
             if boulder {
                 scene.push(json!({ "type": "prop", "prop": path("prop", "boulder"), "at": at(310.0, 300.0) }));

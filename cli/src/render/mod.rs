@@ -7,7 +7,7 @@
 //! spot it faces, the items in its hands, and the moment it holds of its stance's idle or of another
 //! clip its skeleton plays. A shot may stand at an hour of the day, and film the day turning from
 //! it: a picture a frame into the folder `out` names, `0000.png` on. It may hold the area's weather
-//! at a spell of its climate, part way through it, with its clouds drifted for a while and lightning
+//! at a spell of its weather, part way through it, with its clouds drifted for a while and lightning
 //! striking at a frame; be drawn at any video settings; and arrive: stand the area for one lens,
 //! jump to its own, and film every frame as the area stands anew.
 //!
@@ -107,7 +107,7 @@ pub struct Shot {
     /// The video settings the picture is drawn at: the highest unless given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<VideoChoice>,
-    /// The spell of the area's climate the weather holds at, by its name; the first unless given.
+    /// The spell of the area's weather the weather holds at, by its name; the first unless given.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub spell: Option<String>,
     /// How far through the spell the weather stands, 0 to 1: it turns toward the next spell over
@@ -237,7 +237,7 @@ impl VideoChoice {
 }
 
 /// Lightning striking close by at the `at_frame`th frame of the settling, lighting that frame as
-/// the climate's lightning does; the picture is taken at frame [`SETTLE`].
+/// the weather's lightning does; the picture is taken at frame [`SETTLE`].
 #[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(deny_unknown_fields)]
 pub struct LightningAt {
@@ -824,9 +824,9 @@ fn set_up(
     let stood = scenery::spawn(world, content, &picture.area, default());
     see(world, stood, &picture.area.heights, framed, shot);
     world.insert_resource(shot.hour.map_or(Daylight::Fixed, Daylight::Hour));
-    let climate = &picture.area.climate;
+    let weather = &picture.area.weather;
     let spell = match &shot.spell {
-        Some(name) => climate
+        Some(name) => weather
             .spell_named(name)
             .unwrap_or_else(|| panic!("{} has no spell named {name}", shot.area)),
         None => 0,
@@ -834,7 +834,7 @@ fn set_up(
     // Lightning strikes only where the shot says, never by chance.
     let weather = Weather {
         lightning: 0.0,
-        ..climate.held_at(spell, shot.spell_phase)
+        ..weather.held_at(spell, shot.spell_phase)
     };
     let stood = Stood {
         id: area_id,
@@ -941,14 +941,14 @@ fn shine(world: &mut World, stood: &Stood, flashing: bool) {
         stood.camera,
     );
     let flash = if flashing { 1.0 } else { 0.0 };
-    if flashing && let Some(lightning) = stood.area.climate.lightning {
+    if flashing && let Some(lightning) = stood.area.weather.lightning {
         let day = world.resource::<Look>().light.ambient_nits;
         if let Some(mut ambient) = world.get_mut::<AmbientLight>(stood.camera) {
             ambient.brightness += lightning.flash * day;
         }
     }
     world.insert_resource(scenery::shown_weather(
-        &stood.area.climate,
+        &stood.area.weather,
         &stood.weather,
         flash,
     ));

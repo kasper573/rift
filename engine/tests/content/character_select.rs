@@ -1,55 +1,35 @@
 use engine::systems::area::character_select;
 use serde_json::{Value, json};
-use testkit::{Game, Map, path};
+use testkit::{CHARACTER_SELECT_AREA, Game, Map, path};
 
 use crate::support::game;
 
 #[test]
-fn the_character_select_scene_holds_its_places_and_overlook_alone_and_is_no_place_to_be() {
-    let place = || json!({ "type": "character_place", "at": { "x": 2.0, "y": 2.0 } });
-    let overlook = || {
-        json!({
-            "type": "overlook",
-            "eye": { "x": 2.0, "y": 6.0 }, "eye_height": 2.0,
-            "target": { "x": 2.0, "y": 2.0 }, "target_height": 1.0,
-            "fov": 40.0,
-        })
-    };
-    let cases: [(&str, Game, &[&str]); 6] = [
+fn the_character_select_scene_alone_has_an_overlook_with_slots_and_is_no_place_to_be() {
+    let cases: [(&str, Game, &[&str]); 5] = [
+        ("an overlook with slots", select(game(), overlook(2)), &[]),
         (
-            "a scene of places and an overlook",
-            select(game(), json!([place(), place(), overlook()])),
-            &[],
-        ),
-        (
-            "a place in an area players play in",
-            select(game(), json!([place(), overlook()])).area(
-                "field",
-                &Map::open(8, 8),
-                json!([place()]),
-            ),
+            "an overlook in an area players play in",
+            select(game(), overlook(1))
+                .area("field", &Map::open(8, 8), json!([]))
+                .edit("area", "field", |field| field["overlook"] = overlook(1)),
             &["not the character select scene"],
         ),
         (
-            "a scene with no place",
-            select(game(), json!([overlook()])),
-            &["no character place"],
+            "an overlook with no slot",
+            select(game(), overlook(0)),
+            &["no character slot"],
         ),
         (
             "a scene with no overlook",
-            select(game(), json!([place()])),
+            select(game(), json!(null)),
             &["no overlook"],
         ),
         (
-            "a scene with two overlooks",
-            select(game(), json!([place(), overlook(), overlook()])),
-            &["second overlook"],
-        ),
-        (
             "a game that starts its players in the scene",
-            select(game(), json!([place(), overlook()])).edit_settings(|settings| {
+            select(game(), overlook(1)).edit_settings(|settings| {
                 settings["start"] = json!({
-                    "area": path("area", "character_select"), "x": 2.0, "y": 2.0,
+                    "area": path("area", CHARACTER_SELECT_AREA), "x": 2.0, "y": 2.0,
                 })
             }),
             &["not a world"],
@@ -70,6 +50,19 @@ fn the_character_select_scene_holds_its_places_and_overlook_alone_and_is_no_plac
     }
 }
 
-fn select(game: Game, scene: Value) -> Game {
-    game.area("character_select", &Map::open(8, 8), scene)
+/// A camera that looks on at so many slots.
+fn overlook(slots: usize) -> Value {
+    json!({
+        "eye": { "x": 2.0, "y": 6.0 }, "eye_height": 2.0,
+        "target": { "x": 2.0, "y": 2.0 }, "target_height": 1.0,
+        "fov": 40.0,
+        "slots": vec![json!({ "at": { "x": 2.0, "y": 2.0 } }); slots],
+    })
+}
+
+fn select(game: Game, overlook: Value) -> Game {
+    game.area(CHARACTER_SELECT_AREA, &Map::open(8, 8), json!([]))
+        .edit("area", CHARACTER_SELECT_AREA, |area| {
+            area["overlook"] = overlook
+        })
 }

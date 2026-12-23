@@ -112,6 +112,15 @@ impl Lays {
         within: Option<&str>,
         lacks: &mut Vec<Lack>,
     ) {
+        if let Some(name) = self.lacks_either(laid) {
+            lacks.push(Lack {
+                pointer: under(pointer, name),
+                kind: LackKind::Needed,
+                within: within.map(str::to_owned),
+                holds: self.field(name).map_or(Holds::One, |field| field.holds),
+                line: None,
+            });
+        }
         let empty = Map::new();
         for (name, field) in &self.fields {
             let at = under(pointer, name);
@@ -170,7 +179,9 @@ impl Lays {
         for (name, field) in &self.fields {
             let at = under(pointer, name);
             match (default.get(name), &field.group) {
-                (Some(_), _) if field.essential => faults.essential.push(at),
+                (Some(_), _) if field.essential || self.either.contains(name) => {
+                    faults.essential.push(at);
+                }
                 (Some(Value::Object(held)), Some(group)) => group.fault(held, &at, faults),
                 (Some(Value::Null), _) if field.taken_by_null() && field.required => {
                     faults.lacking.push(at);

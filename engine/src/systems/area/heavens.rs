@@ -4,7 +4,7 @@
 //! the stars),
 //! told where the sun or the moon stands, how deep the night is and the weather the covers read;
 //! and the rain, shells round the eye, each a sphere the rain is drawn on, blended over the world
-//! in front of which it falls, painted by a content shader the area's climate names.
+//! in front of which it falls, painted by a content shader the area's weather names.
 
 use bevy::asset::RenderAssetUsages;
 use bevy::camera::visibility::NoFrustumCulling;

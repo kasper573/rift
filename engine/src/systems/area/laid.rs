@@ -7,7 +7,7 @@ use rayon::prelude::*;
 
 use super::blueprint::Flattened;
 use super::terrain::TerrainId;
-use super::{AreaModule, Ground};
+use super::{Ground, LaidModule};
 use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::ground::{
@@ -42,13 +42,13 @@ pub(super) struct LaidDecks {
 pub(super) fn groundwork(
     content: &Content,
     floored: &Heightfield,
-    module: &AreaModule,
+    module: &LaidModule,
     depth: &(dyn Fn(Pos<Meters>) -> f64 + Sync),
 ) -> Vec<Groundwork> {
     match module {
-        AreaModule::Building(building) => building.groundwork(content, floored),
-        AreaModule::Floor(floor) => floor.groundwork(content, floored),
-        AreaModule::Way(way) => way.groundwork(content, &way.dry(depth)),
+        LaidModule::Building(building) => building.groundwork(content, floored),
+        LaidModule::Floor(floor) => floor.groundwork(content, floored),
+        LaidModule::Way(way) => way.groundwork(content, &way.dry(depth)),
         _ => Vec::new(),
     }
 }
@@ -58,21 +58,21 @@ pub(super) fn groundwork(
 /// tells.
 pub(super) fn terrains(
     content: &Content,
-    module: &AreaModule,
+    module: &LaidModule,
     depth: &(dyn Fn(Pos<Meters>) -> f64 + Sync),
 ) -> Vec<(TerrainId, PaintedOver)> {
     match module {
-        AreaModule::Building(building) => building
+        LaidModule::Building(building) => building
             .terrains(content)
             .into_iter()
             .map(|(terrain, outline)| (terrain, PaintedOver::Outline(outline)))
             .collect(),
-        AreaModule::Floor(floor) => floor
+        LaidModule::Floor(floor) => floor
             .terrain(content)
             .map(|terrain| (terrain, PaintedOver::Outline(floor.outline.clone())))
             .into_iter()
             .collect(),
-        AreaModule::Way(way) => {
+        LaidModule::Way(way) => {
             let def = way.way.get(content);
             let half = Meters(way.width(content).0 / 2.0);
             way.dry(depth)
@@ -89,21 +89,21 @@ pub(super) fn terrains(
 
 /// Where the modules among `modules` that lay something on the ground lie: where laying them
 /// reads the ground.
-pub(super) fn places<'a>(modules: impl IntoIterator<Item = &'a AreaModule>) -> Vec<Pos<Meters>> {
+pub(super) fn places<'a>(modules: impl IntoIterator<Item = &'a LaidModule>) -> Vec<Pos<Meters>> {
     modules
         .into_iter()
         .filter(|module| {
             matches!(
                 module,
-                AreaModule::Building(_)
-                    | AreaModule::Floor(_)
-                    | AreaModule::Roof(_)
-                    | AreaModule::Wall(_)
-                    | AreaModule::Way(_)
-                    | AreaModule::Climb(_)
+                LaidModule::Building(_)
+                    | LaidModule::Floor(_)
+                    | LaidModule::Roof(_)
+                    | LaidModule::Wall(_)
+                    | LaidModule::Way(_)
+                    | LaidModule::Climb(_)
             )
         })
-        .filter_map(AreaModule::anchor)
+        .filter_map(LaidModule::anchor)
         .collect()
 }
 
@@ -144,15 +144,14 @@ impl LaidDecks {
             heights: &ground.heights,
             liquid: &ground.liquid,
             stood: &bare,
-            max_slope: ground.max_slope,
+            max_slope: ground.steepest_walk,
         };
-        let footstep = |surface: super::terrain::SurfaceId| surface.get(content).footstep;
         let built_on = ground.floored.as_ref().unwrap_or(&ground.heights);
         let nth_buildings: Vec<u32> = modules
             .iter()
             .scan(0, |buildings, placed| {
                 let nth = *buildings;
-                *buildings += u32::from(matches!(placed.module, AreaModule::Building(_)));
+                *buildings += u32::from(matches!(placed.module, LaidModule::Building(_)));
                 Some(nth)
             })
             .collect();
@@ -162,34 +161,33 @@ impl LaidDecks {
             .par_iter()
             .zip(&nth_buildings)
             .map(|(placed, &nth_building)| match &placed.module {
-                AreaModule::Floor(floor) => ModuleDecks {
+                LaidModule::Floor(floor) => ModuleDecks {
                     floors: (floor.upper(content).into_iter())
-                        .map(|(upper, surface)| (upper, Some(footstep(surface))))
+                        .map(|(upper, step)| (upper, Some(step)))
                         .collect(),
                     decks: (floor.deck(content).into_iter())
-                        .map(|(deck, surface)| (deck, Some(footstep(surface))))
+                        .map(|(deck, step)| (deck, Some(step)))
                         .collect(),
                     ..Default::default()
                 },
-                AreaModule::Building(building) => {
+                LaidModule::Building(building) => {
                     let foot = building.foot(built_on);
                     ModuleDecks {
                         floors: (building.upper_floors(content, foot, nth_building))
                             .into_iter()
-                            .map(|(upper, surface)| (upper, surface.map(footstep)))
                             .collect(),
                         decks: (building.decks(content, foot).into_iter())
-                            .map(|(deck, surface)| (deck, Some(footstep(surface))))
+                            .map(|(deck, step)| (deck, Some(step)))
                             .collect(),
                         ..Default::default()
                     }
                 }
-                AreaModule::Way(way) => {
+                LaidModule::Way(way) => {
                     let mut faults = Vec::new();
                     let laid = way.decks(&on, &mut faults);
                     ModuleDecks {
                         decks: (laid.iter())
-                            .map(|laid| (laid.deck.clone(), laid.surface.map(footstep)))
+                            .map(|laid| (laid.deck.clone(), laid.footstep))
                             .collect(),
                         of_way: Some(laid),
                         faults,
@@ -228,10 +226,10 @@ impl LaidDecks {
             .enumerate()
             .flat_map(|(index, placed)| {
                 let laid = match &placed.module {
-                    AreaModule::Building(building) => {
+                    LaidModule::Building(building) => {
                         building.climbs(content, building.foot(built_on))
                     }
-                    AreaModule::Climb(climb) => vec![climb.laid(content, stood_at)],
+                    LaidModule::Climb(climb) => vec![climb.laid(content, stood_at)],
                     _ => Vec::new(),
                 };
                 laid.into_iter().map(move |laid| (index, laid))
@@ -241,7 +239,7 @@ impl LaidDecks {
             let laid = climbs
                 .iter()
                 .find(|(module, _)| *module == index)
-                .filter(|_| matches!(placed.module, AreaModule::Climb(_)));
+                .filter(|_| matches!(placed.module, LaidModule::Climb(_)));
             let Some((_, laid)) = laid else {
                 continue;
             };
@@ -329,7 +327,7 @@ impl<'a> LaidWays<'a> {
         let ways: Vec<&Way> = modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Way(way) => Some(way),
+                LaidModule::Way(way) => Some(way),
                 _ => None,
             })
             .collect();
@@ -379,19 +377,19 @@ impl<'a> LaidWays<'a> {
 /// `nth_way` of the scene's ways when it is one: none for a module that lays nothing there.
 pub(super) fn lay(
     on: &LaidOn,
-    (index, module): (usize, &AreaModule),
+    (index, module): (usize, &LaidModule),
     (ways, decks, nth_way, walls): (&LaidWays, &LaidDecks, usize, &[&WallRun]),
 ) -> Option<LaidWork> {
     let mut work = LaidWork::default();
     match module {
-        AreaModule::Floor(floor) => floor.lay(on, &mut work),
-        AreaModule::Roof(roof) => roof.lay(on, walls, &mut work),
-        AreaModule::Climb(climb) => {
+        LaidModule::Floor(floor) => floor.lay(on, &mut work),
+        LaidModule::Roof(roof) => roof.lay(on, walls, &mut work),
+        LaidModule::Climb(climb) => {
             let laid = decks.climbs.iter().find(|(module, _)| *module == index);
             climb.lay(on, &laid?.1, &mut work);
         }
-        AreaModule::Wall(run) => run.lay(on, &ways.gaps_in(&run.points), &mut work),
-        AreaModule::Way(way) => {
+        LaidModule::Wall(run) => run.lay(on, &ways.gaps_in(&run.points), &mut work),
+        LaidModule::Way(way) => {
             let others: Vec<Vec<Pos<Meters>>> = ways
                 .taken
                 .iter()

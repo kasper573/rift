@@ -292,7 +292,10 @@ pub fn residents(editor: &mut Editor) -> Vec<String> {
     editor::views::area::nodes::modules(&scene(editor, &area()))
         .iter()
         .filter_map(|module| match module.module() {
-            AreaModule::Resident(resident) => reader.path_of(resident.npc).map(str::to_owned),
+            AreaModule::Life(life) => {
+                let (npc, _) = editor::views::area::shapes::standing(life)?;
+                reader.path_of(npc).map(str::to_owned)
+            }
             _ => None,
         })
         .collect()

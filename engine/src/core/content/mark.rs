@@ -44,6 +44,9 @@ pub enum SchemaMark {
     DefaultFor,
     /// The times a day is divided into, which begin and end at one another.
     DayTimes,
+    /// The fields of a group of which only the thing a file describes, or what it is based on, can
+    /// state one, and must state one at least.
+    EitherOf,
     /// A field only the thing a file describes, or what it is based on, can state: no default file
     /// may.
     Essential,
@@ -165,6 +168,7 @@ impl SchemaMark {
         matches!(
             self,
             SchemaMark::Lays
+                | SchemaMark::EitherOf
                 | SchemaMark::Essential
                 | SchemaMark::Kept
                 | SchemaMark::DefaultFor

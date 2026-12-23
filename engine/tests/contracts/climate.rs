@@ -9,36 +9,35 @@ use engine::core::time::{TimeCourse, UnixMillis};
 use engine::core::units::{Celsius, Meters, Seconds};
 use engine::systems::area::rain::{rain_at, snow_share};
 use engine::systems::area::stages;
-use engine::systems::area::weather::Thunder;
+use engine::systems::area::weather::Lightning;
 use engine::systems::area::{
-    self, AreaDef, ClimateDef, ClimateRegion, RAIN, RegionClimate, WARMTH, Weather, WeatherRegion,
+    self, AreaDef, ClimateRegion, RAIN, RegionClimate, WARMTH, Weather, WeatherDef, WeatherRegion,
 };
 use serde_json::json;
 use testkit::{Declared, Game, Map, path};
 
-fn climate() -> ClimateDef {
+fn climate() -> WeatherDef {
     serde_json::from_value(json!({
-        "name": "Fells",
         "seed": 7,
         "turns": 30.0,
         "spells": [
             {
                 "name": "fair",
-                "weather": { "clouds": 0.2 },
-                "lasts": { "shortest": 300.0, "longest": 900.0 },
-                "next": [{ "spell": "showers", "weight": 2.0 }, { "spell": "storm", "weight": 1.0 }],
+                "clouds": 0.2,
+                "lasts": [300.0, 900.0],
+                "next": [{ "spell": "showers", "share": 2.0 }, { "spell": "storm" }],
             },
             {
                 "name": "showers",
-                "weather": { "clouds": 0.7, "water": 0.6, "rain": 0.4 },
-                "lasts": { "shortest": 120.0, "longest": 600.0 },
-                "next": [{ "spell": "fair", "weight": 1.0 }],
+                "clouds": 0.7, "water": 0.6, "rain": 0.4,
+                "lasts": [120.0, 600.0],
+                "next": [{ "spell": "fair" }],
             },
             {
                 "name": "storm",
-                "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0, "lightning": 6.0 },
-                "lasts": { "shortest": 120.0, "longest": 300.0 },
-                "next": [{ "spell": "showers", "weight": 1.0 }],
+                "clouds": 1.0, "water": 1.0, "rain": 1.0, "lightning": 6.0,
+                "lasts": [120.0, 300.0],
+                "next": [{ "spell": "showers" }],
             },
         ],
     }))
@@ -105,12 +104,12 @@ fn a_climate_turns_through_its_spells_alike_for_everyone_and_only_as_each_may_fo
     let held = climate.course_at(TimeCourse::Held(0), later, None, &ClimateRegion::whole());
     assert_eq!(
         climate.weather_at(held, later),
-        climate.spells[0].weather,
+        climate.spells[0].weather(),
         "a server holding the weather still keeps the first spell"
     );
     assert_eq!(
         climate.held(climate.spell_named("storm").expect("the storm")),
-        climate.spells[2].weather,
+        climate.spells[2].weather(),
         "a server holding the weather at a named spell keeps that spell"
     );
 }
@@ -121,31 +120,29 @@ fn a_climate_turns_through_its_spells_alike_for_everyone_and_only_as_each_may_fo
 /// area tells neither. Regions alike in climate still turn courses of their own.
 #[test]
 fn each_region_turns_a_course_of_its_own_and_a_spell_comes_only_where_its_bounds_hold() {
-    let climate: ClimateDef = serde_json::from_value(json!({
-        "name": "Wastes",
+    let climate: WeatherDef = serde_json::from_value(json!({
         "seed": 11,
         "turns": 30.0,
-        "regions": 1000.0,
+        "patches": 1000.0,
         "spells": [
             {
                 "name": "fair",
-                "weather": { "clouds": 0.2 },
-                "lasts": { "shortest": 300.0, "longest": 600.0 },
-                "next": [{ "spell": "blizzard", "weight": 1.0 }, { "spell": "heat", "weight": 1.0 }],
+                "clouds": 0.2,
+                "lasts": [300.0, 600.0],
+                "next": [{ "spell": "blizzard" }, { "spell": "heat" }],
             },
             {
                 "name": "blizzard",
-                "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0 },
-                "lasts": { "shortest": 300.0, "longest": 600.0 },
-                "next": [{ "spell": "fair", "weight": 1.0 }],
-                "within": { "warmth": { "to": -2.0 } },
+                "clouds": 1.0, "water": 1.0, "rain": 1.0,
+                "lasts": [300.0, 600.0],
+                "next": [{ "spell": "fair" }],
+                "only_where": { "warmth": [null, -2.0] },
             },
             {
                 "name": "heat",
-                "weather": {},
-                "lasts": { "shortest": 300.0, "longest": 600.0 },
-                "next": [{ "spell": "fair", "weight": 1.0 }],
-                "within": { "warmth": { "from": 16.0 }, "wetness": { "to": 0.2 } },
+                "lasts": [300.0, 600.0],
+                "next": [{ "spell": "fair" }],
+                "only_where": { "warmth": [16.0, null], "wetness": [null, 0.2] },
             },
         ],
     }))
@@ -210,15 +207,15 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
     };
     let content = Game::new()
         .area("fells", &Map::open(SIDE as usize, SIDE as usize), json!([]))
-        .climate("fells", json!({
+        .weather("fells", json!({
                 "turns": 30.0,
-                "regions": 256.0,
-                "spells": [{ "name": "snowing", "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0 }, "lasts": { "shortest": 60.0, "longest": 60.0 } }],
-                "air": { "warmth": 20.0, "lapse": 6.0 },
-                "rain": { "shader": path("vfx_shader", "falling"), "shells": [4.0], "slant": 0.0, "wets": 10.0, "dries": 10.0 },
-                "snow": { "shader": path("vfx_shader", "falling"), "shells": [4.0], "below": 0.0, "mixes": 2.0, "settles": 60.0, "melts": 60.0, "cover": [240, 240, 250] },
+                "patches": 256.0,
+                "spells": [{ "name": "snowing", "clouds": 1.0, "water": 1.0, "rain": 1.0, "lasts": [60.0, 60.0] }],
+                "rain": { "drawn_by": { "shader": path("vfx_shader", "falling") }, "shells": [4.0], "slant": 0.0, "wets": 10.0, "dries": 10.0 },
+                "snow": { "drawn_by": { "shader": path("vfx_shader", "falling") }, "shells": [4.0], "below": 0.0, "mixes": 2.0, "settles": 60.0, "melts": 60.0, "cover": [240, 240, 250] },
             }))
         .shader_on("falling", stages::RAIN)
+        .air("fells", 20.0, 6.0)
         .hero("fells", 8.0, 8.0)
         .tiles(
             "fells",
@@ -268,7 +265,7 @@ fn the_warmth_of_the_air_decides_where_snow_falls_and_which_spells_a_region_gets
         (warmth.0 - -6.0).abs() < 0.5,
         "the warmth map lays the air's warmth at height zero: {warmth:?}"
     );
-    let west_region = fells.weather_region(fells.climate.region_holding(west));
+    let west_region = fells.weather_region(fells.weather.region_holding(west));
     assert!(
         west_region
             .climate
@@ -410,7 +407,8 @@ fn thunder_follows_a_strike_as_late_as_it_is_far_its_clap_soon_lost_and_its_roll
         .sfx("roll")
         .load();
     let sfx = |name: &str| content.declared::<SfxDef>(name).expect("an sfx");
-    let thunder = Thunder {
+    let thunder = Lightning {
+        flash: 1.0,
         clap: sfx("clap"),
         roll: sfx("roll"),
         near: Meters(500.0),

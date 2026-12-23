@@ -21,8 +21,8 @@ fn an_areas_ground_and_what_stands_on_it_come_to_life_as_a_player_comes_near_and
             "field",
             &Map::open(600, 12),
             json!([
-                { "type": "resident", "npc": path("npc", "crow"), "at": { "x": 10.0, "y": 6.0 } },
-                { "type": "resident", "npc": path("npc", "hawk"), "at": { "x": 550.0, "y": 6.0 } },
+                { "type": "life", "who": [{ "what": path("npc", "crow") }], "at": { "x": 10.0, "y": 6.0 } },
+                { "type": "life", "who": [{ "what": path("npc", "hawk") }], "at": { "x": 550.0, "y": 6.0 } },
             ]),
         )
         .hero("field", 4.0, 6.0)
@@ -218,8 +218,8 @@ fn ground_a_player_crosses_comes_to_life_on_the_same_ticks_on_every_run() {
     let homes: Vec<serde_json::Value> = (0..12)
         .map(|nth| {
             json!({
-                "type": "resident",
-                "npc": path("npc", &crow(nth)),
+                "type": "life",
+                "who": [{ "what": path("npc", &crow(nth)) }],
                 "at": { "x": 45.0 * f64::from(nth) + 5.0, "y": 6.0 },
             })
         })

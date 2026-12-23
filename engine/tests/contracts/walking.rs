@@ -547,24 +547,24 @@ fn a_walker_covers_ground_in_the_gait_whose_clip_covers_nearest_its_speed() {
 #[test]
 fn a_liquid_slows_a_walker_stops_them_or_carries_them_as_its_footing_says() {
     let (start, shore) = (2.0, 10.0);
-    let waded = |deepest: f64, slowest: f64| json!({ "type": "waded", "deepest": deepest, "slowest": slowest, "too_deep": 1.4 });
+    let waded = |deepest: f64, slowest: f64| json!({ "deepest": deepest, "slowest": slowest, "too_deep": 1.4 });
     for (wading, deep, kept) in [
-        (Some(json!({ "footing": waded(1.0, 0.5) })), 0.5, Some(0.75)),
-        (Some(json!({ "footing": waded(0.25, 0.4) })), 0.5, Some(0.4)),
+        (Some(json!({ "wading": waded(1.0, 0.5) })), 0.5, Some(0.75)),
+        (Some(json!({ "wading": waded(0.25, 0.4) })), 0.5, Some(0.4)),
         (
-            Some(json!({ "footing": waded(1.0, 0.5), "viscosity": 0.5 })),
+            Some(json!({ "wading": waded(1.0, 0.5), "viscosity": 0.5 })),
             0.25,
             Some(0.75),
         ),
         (None, 0.5, Some(1.0)),
         (None, 2.0, Some(1.0)),
-        (Some(json!({ "footing": waded(1.0, 0.5) })), 2.0, None),
-        (Some(json!({ "footing": { "type": "barred" } })), 0.1, None),
+        (Some(json!({ "wading": waded(1.0, 0.5) })), 2.0, None),
         (
-            Some(json!({ "footing": { "type": "solid" } })),
-            2.0,
-            Some(1.0),
+            Some(json!({ "wading": { "deepest": 0.01, "slowest": 0.5, "too_deep": 0.01 } })),
+            0.1,
+            None,
         ),
+        (Some(json!({ "underfoot": "solid" })), 2.0, Some(1.0)),
     ] {
         let liquid = LiquidSurface::from_fn(
             GroundSize {

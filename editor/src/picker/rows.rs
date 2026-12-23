@@ -8,7 +8,7 @@ use engine::field;
 use engine::systems::actor::ModelDef;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::prop::PropDef;
-use engine::systems::area::{self, AreaDef, AreaModule};
+use engine::systems::area::{self, AreaDef, LaidModule};
 use engine::systems::attention::AttentionDef;
 use engine::systems::class::{ClassDef, SkillNode};
 use engine::systems::interface::{CursorDef, InterfaceIconDef};
@@ -308,10 +308,10 @@ fn npc_places(cx: &FormCx) -> Option<NpcPlaces> {
         let mut counts: BTreeMap<NpcId, u32> = BTreeMap::new();
         for placed in area::placed(&content, area) {
             match &placed.module {
-                AreaModule::Resident(resident) => *counts.entry(resident.npc).or_default() += 1,
-                AreaModule::Spawner(spawner) => {
+                LaidModule::Resident(resident) => *counts.entry(resident.npc).or_default() += 1,
+                LaidModule::Spawner(spawner) => {
                     for wave in &spawner.populations {
-                        for npc in wave.population.get(&content).npcs() {
+                        for npc in wave.population.npcs() {
                             *counts.entry(npc).or_default() += wave.max_spawned_at_once;
                         }
                     }

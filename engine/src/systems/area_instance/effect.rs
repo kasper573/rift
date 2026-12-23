@@ -58,13 +58,13 @@ impl EffectDef for EnterInstance {
         let who = effects::aim(cx, &self.who)?;
         let to = cx.place(&self.to)?;
         let return_to = cx.place(&self.return_to)?;
-        if to.area.get(cx.content).instance.is_none() {
+        if to.area.get(cx.content).private.is_none() {
             return Err(ScriptFault::new(
                 "not an instanced area",
                 "an area whose config has an instance block to enter",
             ));
         }
-        if return_to.area.get(cx.content).instance.is_some() {
+        if return_to.area.get(cx.content).private.is_some() {
             return Err(ScriptFault::new(
                 "returns into an instance",
                 "a return point in an area everyone shares",
@@ -161,7 +161,7 @@ impl EffectDef for CompleteGoal {
             .content
             .table::<AreaDef>()
             .rows()
-            .filter_map(|area| area.instance.as_ref())
+            .filter_map(|area| area.private.as_ref())
             .flat_map(|rules| &rules.goals)
             .any(
                 |goal| matches!(goal, AreaInstanceGoal::Task { task: known, .. } if *known == task),

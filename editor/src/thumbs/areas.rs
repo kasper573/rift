@@ -369,7 +369,7 @@ impl Drawing {
 /// Lights `area`'s scenery `stood` as its first weather has it at a fixed hour, seen by
 /// `camera`; says whether the light settled.
 fn light(world: &mut World, area: &Area, stood: Scenery, camera: Entity) -> bool {
-    let weather = area.climate.first();
+    let weather = area.weather.first();
     scenery::light(
         world,
         area,

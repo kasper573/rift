@@ -19,7 +19,7 @@ fn camp() -> Game {
         .npc("goblin", 8.0, json!([]))
         .edit_scene("area", support::AREA, |scene| {
             scene.as_array_mut().expect("a scene").push(
-                json!({ "type": "resident", "npc": path("npc", "orc"), "at": { "x": 2.0, "y": 2.0 } }),
+                json!({ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 2.0, "y": 2.0 } }),
             );
         })
 }
@@ -103,7 +103,7 @@ fn a_name_that_leads_nowhere_is_pointed_at_what_is_picked() {
     let scratch = tempfile::tempdir().expect("scratch");
     let game = camp().edit_scene("area", support::AREA, |scene| {
         let nodes = scene.as_array_mut().expect("a scene");
-        nodes.last_mut().expect("the orc")["npc"] = json!(path("npc", "ghost"));
+        nodes.last_mut().expect("the orc")["who"] = json!([{ "what": path("npc", "ghost") }]);
     });
     let mut editor = support::open_as_is(game, &scratch);
     let before = bytes_of(&mut editor);

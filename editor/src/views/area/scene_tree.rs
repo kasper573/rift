@@ -319,8 +319,8 @@ impl<'a> SceneSource<'a> {
     fn group_row(&self, id: &str, folder: &str, kind: AreaModuleKind) -> TreeRow {
         let count = self.group_members(folder, kind).len();
         let name = match kind {
-            AreaModuleKind::Strewn => "Strewn patches".to_owned(),
-            AreaModuleKind::Spawner => "Spawners".to_owned(),
+            AreaModuleKind::Life => "Lives".to_owned(),
+            AreaModuleKind::Place => "Places".to_owned(),
             kind => format!("{} modules", kind.tag().replace('_', " ")),
         };
         TreeRow {
@@ -991,7 +991,7 @@ pub fn add_menu(ui: &mut Ui, folder: &str) -> Option<SceneAction> {
 
 /// The kinds of module a folder holding many of folds into one row each, so they don't bury what
 /// else it holds.
-const GROUPED_KINDS: [AreaModuleKind; 2] = [AreaModuleKind::Strewn, AreaModuleKind::Spawner];
+const GROUPED_KINDS: [AreaModuleKind; 2] = [AreaModuleKind::Life, AreaModuleKind::Place];
 /// How many modules of a kind a folder holds before they fold into one row.
 const GROUPED_FROM: usize = 10;
 const GROUP: &str = "/folded/";

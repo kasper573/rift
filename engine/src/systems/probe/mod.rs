@@ -59,7 +59,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::audio::Hearing;
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::playback::{self, Listener};
-use crate::core::audio::soundscape::{self, SoundscapeMixer};
+use crate::core::audio::soundscape::{self, SoundLayer, SoundSource, SoundscapeMixer};
 use crate::core::card::{CardMaterial, CardStyleDef, CardStyleId};
 use crate::core::content::{Content, ContentScope, with_content};
 use crate::core::geometry::Capsule;
@@ -943,13 +943,16 @@ pub struct ProbeSoundZone {
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeTrack {
-    pub channel: u32,
+    /// What sounds it: only the tracks of one source on one layer give way to each other.
+    pub source: SoundSource,
+    pub layer: SoundLayer,
     pub src: String,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeVoice {
-    pub channel: u32,
+    pub source: SoundSource,
+    pub layer: SoundLayer,
     pub category: AudioCategory,
     pub src: String,
     pub heard: f32,
@@ -1429,7 +1432,7 @@ fn weather(world: &World, me: Option<Entity>) -> Option<ProbeWeather> {
 }
 
 fn heavens(world: &World, area: AreaId) -> Option<ProbeHeavens> {
-    let noon = area::load(world.resource::<Content>(), area).lighting.sun?;
+    let noon = area::load(world.resource::<Content>(), area).light.sun?;
     let daylight = world.get_resource::<Daylight>().copied()?;
     let lights = SkyLights::at(
         daylight,
@@ -1466,7 +1469,8 @@ fn soundscape(world: &World) -> ProbeSoundscape {
                     .layers
                     .iter()
                     .map(|layer| ProbeTrack {
-                        channel: layer.channel.0,
+                        source: layer.channel.source,
+                        layer: layer.channel.layer,
                         src: layer.src.as_str().to_owned(),
                     })
                     .collect(),
@@ -1481,7 +1485,8 @@ fn soundscape(world: &World) -> ProbeSoundscape {
             .voices()
             .iter()
             .map(|voice| ProbeVoice {
-                channel: voice.channel.0,
+                source: voice.channel.source,
+                layer: voice.channel.layer,
                 category: voice.category,
                 src: voice.src.as_str().to_owned(),
                 heard: voice.heard(),

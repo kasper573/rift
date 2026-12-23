@@ -91,7 +91,7 @@ fn struck(world: &World, rng: &mut Rng) -> Option<Vec<Struck>> {
     let mut struck = Vec::new();
     for (index, on) in liquids.rain().iter().enumerate() {
         let RainOn::Hisses {
-            vfx,
+            effect,
             every,
             scatter,
         } = *on
@@ -114,9 +114,9 @@ fn struck(world: &World, rng: &mut Rng) -> Option<Vec<Struck>> {
             let point = Vec3::new(at.x, level.0 as f32, at.y);
             if !shelter.covers(origin.world_space(point)) {
                 struck.push(Struck {
-                    vfx,
+                    vfx: effect,
                     point,
-                    lasts: vfx.get(content).lasts(),
+                    lasts: effect.get(content).lasts(),
                 });
             }
         }

@@ -39,7 +39,7 @@ fn a_driver_finds_the_games_things_through_the_probe() {
                 "..........",
             ]),
             json!([
-                { "type": "resident", "npc": path("npc", "keeper"), "at": { "x": 1.5, "y": 1.5 } },
+                { "type": "life", "who": [{ "what": path("npc", "keeper") }], "at": { "x": 1.5, "y": 1.5 } },
                 { "type": "prop", "prop": path("prop", "crate"), "at": { "x": 7.0, "y": 4.5 }, "scale": 2.0 },
             ]),
         )
@@ -246,18 +246,13 @@ fn a_driver_clicks_the_ground_where_the_probe_shows_it_and_finds_what_the_eye_ca
         )
         .sfx("creak")
         .row(
-            "surface",
-            "boards",
-            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
-        )
-        .row(
             "floor",
             "slab",
             json!({
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": path("prop_material", "stone"), "tile": 2.0,
-                    "thick": 0.2, "surface": path("surface", "boards"),
+                    "thick": 0.2, "footstep": path("sfx", "creak"),
                 },
             }),
         )

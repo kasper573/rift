@@ -79,7 +79,7 @@ fn a_new_game_loads_whole_under_its_name_with_the_starters_own_things_and_opens_
     for (list, name) in [
         ("area", "Meadow"),
         ("terrain", "Grass"),
-        ("climate", "Breezy"),
+        ("weather", "Breezy"),
         ("prop", "Oak"),
         ("prop", "Crate"),
         ("npc", "Villager"),

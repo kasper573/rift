@@ -3,16 +3,14 @@
 
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::soundscape::{
-    SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
+    SoundLayer, SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
 use crate::core::content::Content;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::units::Meters;
 use crate::systems::area::Area;
+use crate::systems::area::soundscape::LIQUIDS;
 use crate::systems::liquid::LiquidId;
-
-/// The channel the liquids' sounds share, apart from every channel content numbers.
-pub const LIQUID_CHANNEL: SoundscapeChannel = SoundscapeChannel(u32::MAX - 1);
 
 /// A liquid heard from a place: lying still or running at the spot of it nearest the place.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -86,8 +84,12 @@ pub fn liquid_zone(content: &Content, heard: &LiquidHeard) -> Option<SoundscapeZ
     Some(SoundscapeZone {
         shape: SoundscapeShape::Rect(Rect::new(heard.nearest, Size::zero())),
         reach: sounds.reach,
+        gives_way: false,
         layers: vec![SoundscapeLayer {
-            channel: LIQUID_CHANNEL,
+            channel: SoundscapeChannel {
+                source: LIQUIDS,
+                layer: SoundLayer::Background,
+            },
             share: 1.0,
             src: src.clone(),
             volume: 1.0,

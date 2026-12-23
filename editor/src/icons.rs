@@ -14,11 +14,11 @@ use engine::systems::actor::skeleton::SkeletonDef;
 use engine::systems::actor::stance::StanceDef;
 use engine::systems::actor::{MaterialDef, ModelDef, ModelPartDef};
 use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::prop::{PropDef, StrewDef};
+use engine::systems::area::prop::PropDef;
 use engine::systems::area::prop_material::PropMaterialDef;
 use engine::systems::area::spawnable::SpawnableDef;
-use engine::systems::area::terrain::{SurfaceDef, TerrainDef};
-use engine::systems::area::{AreaDef, ClimateDef, LightingDef, SoundscapeDef};
+use engine::systems::area::terrain::TerrainDef;
+use engine::systems::area::{AreaDef, WeatherDef};
 use engine::systems::attention::AttentionDef;
 use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
 use engine::systems::chat::ChatChannelDef;
@@ -40,7 +40,6 @@ use engine::systems::mount::MountDef;
 use engine::systems::notification::NotificationDef;
 use engine::systems::npc::NpcDef;
 use engine::systems::player::test_character::TestCharacterDef;
-use engine::systems::population::PopulationDef;
 use engine::systems::quest::QuestDef;
 use engine::systems::resource::ResourceDef;
 use engine::systems::resource::work::WorkDef;
@@ -173,11 +172,7 @@ impl KindFamily {
     pub fn of_table(table: &str) -> Option<KindFamily> {
         Some(match table {
             AreaDef::TABLE
-            | LightingDef::TABLE
-            | ClimateDef::TABLE
-            | SoundscapeDef::TABLE
-            | StrewDef::TABLE
-            | PopulationDef::TABLE
+            | WeatherDef::TABLE
             | BlueprintDef::TABLE
             | PropDef::TABLE
             | PropMaterialDef::TABLE
@@ -188,7 +183,6 @@ impl KindFamily {
             | WayDef::TABLE
             | BuildingStyleDef::TABLE
             | TerrainDef::TABLE
-            | SurfaceDef::TABLE
             | LiquidDef::TABLE
             | ResourceDef::TABLE
             | SpawnableDef::TABLE => KindFamily::World,
@@ -251,11 +245,7 @@ impl KindFamily {
 pub fn of_table(table: &str) -> KindIcon {
     let icon = match table {
         AreaDef::TABLE => KindIcon::plain(phosphor::MAP_TRIFOLD),
-        LightingDef::TABLE => KindIcon::plain(phosphor::SUN),
-        ClimateDef::TABLE => KindIcon::plain(phosphor::CLOUD_SUN),
-        SoundscapeDef::TABLE => KindIcon::plain(phosphor::VINYL_RECORD),
-        StrewDef::TABLE => KindIcon::plain(phosphor::GRAINS),
-        PopulationDef::TABLE => KindIcon::plain(phosphor::PAW_PRINT),
+        WeatherDef::TABLE => KindIcon::plain(phosphor::CLOUD_SUN),
         BlueprintDef::TABLE => KindIcon::plain(phosphor::STAMP),
         PropDef::TABLE => KindIcon::plain(phosphor::TREE).unpictured(),
         PropMaterialDef::TABLE => KindIcon::plain(phosphor::PAINT_BRUSH),
@@ -266,7 +256,6 @@ pub fn of_table(table: &str) -> KindIcon {
         WayDef::TABLE => KindIcon::plain(phosphor::ROAD_HORIZON),
         BuildingStyleDef::TABLE => KindIcon::plain(phosphor::HOUSE_LINE),
         TerrainDef::TABLE => KindIcon::plain(phosphor::SQUARES_FOUR).unpictured(),
-        SurfaceDef::TABLE => KindIcon::plain(phosphor::FOOTPRINTS),
         LiquidDef::TABLE => KindIcon::plain(phosphor::WAVES).unpictured(),
         NpcDef::TABLE => KindIcon::plain(phosphor::ROBOT).unpictured(),
         TestCharacterDef::TABLE => KindIcon::badged(phosphor::USER, phosphor::FLASK),

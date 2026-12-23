@@ -9,12 +9,12 @@ use editor::views::area::draw::{self, DrawShape, Gesture};
 use editor::views::area::kinds::{Armed, GroundBrush, Kind};
 use editor::views::area::liquid::{Flood, FloodRefused, OpenSides};
 use editor::views::area::{AreaSnapshot, catalogue, contours, nodes, view_key};
-use engine::core::ground::{GroundSize, LiquidSurface, TileKey};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface, TileKey};
 use engine::core::math::Pos;
 use engine::core::units::{Degrees, Meters, Storey};
 use engine::core::work::Work;
 use engine::systems::area::{AreaDef, AreaModule, TerrainDef};
-use engine::systems::liquid::{LiquidDef, LiquidLaid};
+use engine::systems::liquid::LiquidDef;
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, POND, path};
 use ui::egui;
@@ -181,9 +181,9 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         let after = terrain(&editor);
         for at in painted {
             assert_eq!(
-                after.terrains[usize::from(after.paint.at(at))],
-                rock,
-                "{mask:?}: rock lies at {at:?}, listed among the area's terrains"
+                after.terrains.get(after.paint.at(at)),
+                Some(rock),
+                "{mask:?}: rock lies at {at:?}, numbered among the area's terrains"
             );
         }
         for at in kept {
@@ -213,7 +213,7 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
         terrain(editor)
     };
     let rock_at =
-        |area: &AreaDef, at: Pos<Meters>| area.terrains[usize::from(area.paint.at(at))] == rock;
+        |area: &AreaDef, at: Pos<Meters>| area.terrains.get(area.paint.at(at)) == Some(rock);
     let anywhere = StrokeKind::Paint {
         terrain: rock,
         mask: PaintMask::Anywhere,
@@ -264,10 +264,8 @@ fn a_paint_stroke_lands_in_the_paint_map_on_the_ground_its_mask_lets_it() {
             "terrain",
             name,
             json!({
-                "name": name,
                 "color": [120, 120, 120, 255],
-                "surface": path("surface", testkit::TURF),
-                "walk": "walkable",
+                "footstep": path("sfx", testkit::STEP),
             }),
         )
         .row(
@@ -398,26 +396,13 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
         snapshot.area().lying_at(at).map(|lying| lying.depth)
     };
-    let lay = |editor: &mut Editor, gesture: Gesture| {
-        let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
-        let kind = Kind::of(&armed, &snapshot.reader).expect("the pond is a kind");
-        draw::lay(
-            editor,
-            &view_key(&area()),
-            &snapshot,
-            &armed,
-            &kind,
-            &gesture,
-        );
-        support::settled(editor);
-    };
+    let lay = |editor: &mut Editor, gesture: Gesture| pour(editor, &armed, &gesture);
     lay(&mut editor, click(false));
-    let modules = nodes::modules(&support::scene(&editor, &area()));
+    let poured = terrain(&editor);
     assert!(
-        modules
-            .iter()
-            .any(|node| matches!(node.module(), AreaModule::Liquid(LiquidLaid::Body { .. }))),
-        "a click of an armed liquid lays a body of it"
+        poured.liquids.get(poured.liquid_map.at(middle)) == Some(pond)
+            && nodes::modules(&support::scene(&editor, &area())).is_empty(),
+        "a click of an armed liquid lays it on the area's own ground, and nothing in its scene"
     );
     assert!(
         lying(&mut editor, middle).is_some_and(|depth| depth > Meters(0.1)),
@@ -457,8 +442,8 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     assert!(
         shown.heights.height_at(beyond) > basin.heights.height_at(beyond)
             && shown.liquid.depth_at(&shown.heights, middle) > Meters(0.1),
-        "a stroke shows the ground as it is played: raised under the brush, with the body the \
-         scene lays still standing in the basin"
+        "a stroke shows the ground as it is played: raised under the brush, with the body \
+         laid still standing in the basin"
     );
 
     let scratch = tempfile::tempdir().expect("scratch");
@@ -500,11 +485,11 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
     lay(&mut editor, click_at(flank, false, 0));
     assert_eq!(
         (
-            nodes::modules(&support::scene(&editor, &area())).len(),
+            lying(&mut editor, flank),
             editor.messages.newest().map(|told| told.text.as_str())
         ),
         (
-            0,
+            None,
             Some("The ground holds no liquid here: it would run east")
         ),
         "a click on a slope is refused, saying which way the liquid would run"
@@ -519,6 +504,74 @@ fn an_armed_liquid_shows_the_basin_to_its_rim_and_a_click_lays_a_body_of_it_as_o
         editor.project.as_ref().expect("a project").flaws.len(),
         0,
         "the body laid holds within its reach"
+    );
+}
+
+/// A river drawn over a hillside is cut into it, runs only downhill whatever the ground does under
+/// the line, and is one step to undo: the ground, the liquid and what liquid it is come back
+/// together.
+#[test]
+fn a_river_drawn_over_the_ground_falls_all_the_way_and_is_one_step() {
+    let scratch = tempfile::tempdir().expect("scratch");
+    let size = GroundSize {
+        width: 64,
+        height: 24,
+    };
+    let bumpy = Heightfield::from_fn(size, HEIGHTS, |column, _| {
+        let x = column as f32 / 2.0;
+        Meters(f64::from(6.0 - x * 0.06 + (x * 0.7).sin() * 0.25))
+    });
+    let game = Game::new()
+        .area(support::AREA, &Map::open(64, 24), json!([]))
+        .tiles(support::AREA, engine::systems::area::HEIGHT, &bumpy)
+        .hero(support::AREA, 1.0, 1.0)
+        .engine_rows()
+        .whole()
+        .pond();
+    let mut editor = support::open(game, &scratch);
+    let before = terrain(&editor);
+    let along = vec![Pos::new(8.0, 12.0), Pos::new(56.0, 12.0)];
+    let gesture = Gesture {
+        shape: DrawShape::Line,
+        points: along,
+        storey: Storey::GROUND,
+        whole: false,
+        take_away: false,
+        unsnapped: false,
+        amount: 0,
+        height: None,
+    };
+    pour(&mut editor, &Armed::File(path("liquid", POND)), &gesture);
+    let run = terrain(&editor);
+    let surface: Vec<Meters> = (10..=54)
+        .map(|x| {
+            let at = Pos::new(f64::from(x), 12.0);
+            run.liquid
+                .surface_over(&run.heights, at)
+                .unwrap_or_else(|| panic!("the river runs at {at:?}"))
+        })
+        .collect();
+    assert!(
+        surface.windows(2).all(|pair| pair[1].0 <= pair[0].0 + 1e-3),
+        "the river never rises on its way down: {surface:?}"
+    );
+
+    editor.undo();
+    support::settled(&mut editor);
+    let undone = terrain(&editor);
+    let ground = |area: &AreaDef| {
+        (8..=56)
+            .map(|x| {
+                let at = Pos::new(f64::from(x), 12.0);
+                let depth = area.liquid.depth_at(&area.heights, at);
+                (area.heights.height_at(at), depth, area.liquid_map.at(at))
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ground(&undone),
+        ground(&before),
+        "one undo takes the bed, the river and what it is of away together"
     );
 }
 
@@ -722,6 +775,32 @@ fn contours_follow_the_whole_metres_of_a_hill() {
         traced.iter().all(|contour| !contour.segments.is_empty()),
         "every contour has a line"
     );
+}
+
+/// Lays `armed` by `gesture` as the view does, frame by frame, until what it pours lies on the
+/// ground.
+fn pour(editor: &mut Editor, armed: &Armed, gesture: &Gesture) {
+    let key = view_key(&area());
+    let snapshot = AreaSnapshot::for_bundle(editor, &area()).expect("the area opens");
+    let kind = Kind::of(armed, &snapshot.reader).expect("the liquid is a kind");
+    editor.views.area.views.view_or_default(&key);
+    draw::lay(editor, &key, &snapshot, armed, &kind, gesture);
+    let held = std::mem::take(&mut editor.views.area.view_mut(&key).held_strokes);
+    // An open view reads its area beside its frames, which nothing draws here.
+    editor.views.area.close();
+    for held in held {
+        let mut stroke = held
+            .begin(&Work::default(), &terrain(editor), played_on(editor))
+            .expect("room for a liquid");
+        while !stroke.is_whole() {
+            stroke.lay();
+            std::thread::yield_now();
+        }
+        if stroke.refused().is_none() {
+            commit(editor, &area(), stroke);
+        }
+    }
+    support::settled(editor);
 }
 
 /// What a stroke on the area is played on, as the editor shows the area now.

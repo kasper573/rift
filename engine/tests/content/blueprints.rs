@@ -4,7 +4,7 @@ use engine::core::content::{ContentFolder, FolderReader};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{Degrees, Meters};
 use engine::systems::area::blueprint::BlueprintDef;
-use engine::systems::area::{self, AreaDef, AreaModule};
+use engine::systems::area::{self, AreaDef, LaidModule};
 use serde_json::{Value, json};
 use testkit::{Game, path};
 
@@ -85,8 +85,8 @@ fn a_placement_turned_by_quarter_turns_turns_what_it_places_about_its_spot_and_b
                 json!({}),
                 json!([
                     { "type": "prop", "prop": path("prop", "rock"), "at": { "x": 2.0, "y": 1.0 }, "yaw": 30.0 },
-                    { "type": "region", "safe": true, "border": testkit::box_border([1.0, 0.0, 2.0, 1.0]) },
-                    { "type": "resident", "npc": path("npc", "wren"), "at": { "x": 1.0, "y": 0.0 }, "facing": 350.0 },
+                    { "type": "place", "safe": true, "outlines": [testkit::box_border([1.0, 0.0, 2.0, 1.0])] },
+                    { "type": "life", "who": [{ "what": path("npc", "wren") }], "at": { "x": 1.0, "y": 0.0 }, "facing": 350.0 },
                     { "type": "object", "name": "chest", "shape": { "type": "point", "x": 3.0, "y": 2.0 }, "yaw": 10.0 },
                 ]),
             ),
@@ -98,15 +98,15 @@ fn a_placement_turned_by_quarter_turns_turns_what_it_places_about_its_spot_and_b
         let placed = area::placed(&content, start);
         let (at, yaw) = prop_at(&placed[0].module);
         let zone = match &placed[1].module {
-            AreaModule::Region(region) => Rect::from_points(region.border.iter().copied()),
+            LaidModule::Safe(ground) => ground.bounds,
             _ => panic!("not a region"),
         };
         let (home, facing) = match &placed[2].module {
-            AreaModule::Resident(resident) => (resident.at, resident.facing),
+            LaidModule::Resident(resident) => (resident.at, resident.facing),
             _ => panic!("not a resident"),
         };
         let chest = match &placed[3].module {
-            AreaModule::Object(object) => (object.shape.center(), object.yaw),
+            LaidModule::Object(object) => (object.shape.center(), object.yaw),
             _ => panic!("not an object"),
         };
         (at, yaw, zone, home, facing, chest)
@@ -432,9 +432,9 @@ fn rules(report: &engine::core::content::LoadReport) -> Vec<&str> {
         .collect()
 }
 
-fn prop_at(module: &AreaModule) -> (Pos<Meters>, Degrees) {
+fn prop_at(module: &LaidModule) -> (Pos<Meters>, Degrees) {
     match module {
-        AreaModule::Prop(prop) => (prop.at, prop.yaw),
+        LaidModule::Prop(prop) => (prop.at, prop.yaw),
         other => panic!("not a prop: {}", serde_json::to_value(other).expect("json")),
     }
 }

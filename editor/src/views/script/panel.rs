@@ -26,7 +26,7 @@ use engine::systems::area::Warps;
 use engine::systems::area::blueprint::BlueprintDef;
 use engine::systems::area::spawnable::SpawnsObject;
 use engine::systems::area::vfx::ShowsVfx;
-use engine::systems::area::{self, AreaDef, AreaModule};
+use engine::systems::area::{self, AreaDef, LaidModule};
 use engine::systems::area_instance::EntersInstance;
 use engine::systems::chat::Says;
 use engine::systems::class::GrantsXp;
@@ -126,7 +126,7 @@ pub fn owner_row(
                         .iter()
                         .position(|p| p.chain.is_empty() && p.origin == module)?;
                     let name = match &placed[index].module {
-                        AreaModule::Object(object) => object.display_name(index as u32),
+                        LaidModule::Object(object) => object.display_name(index as u32),
                         _ => "object".to_owned(),
                     };
                     bound(

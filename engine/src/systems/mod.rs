@@ -324,6 +324,7 @@ pub struct GameSettings {
     /// How many ways to go on the terminal offers at the most for a command being typed, and how
     /// many players a search by name lists.
     pub suggestions: u32,
+    pub interface: InterfaceSettings,
     /// The fewest letters of a name a search for a player goes by, as friends and party invites
     /// search.
     pub search_letters: u32,
@@ -361,6 +362,17 @@ pub struct ReachSettings {
     /// How close one must be to use a thing.
     #[serde(rename = "use")]
     pub to_use: Meters,
+}
+
+/// What of the game its interface shows.
+#[derive(JsonSchema, Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct InterfaceSettings {
+    /// The area seen behind character select, where an account's characters wait: never a world
+    /// anybody plays in.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub character_select_area: area::AreaId,
 }
 
 /// How much a character keeps.
@@ -929,7 +941,6 @@ pub fn tables() -> ContentRegistry {
     let mut registry = ContentRegistry::default();
     registry
         .fixture::<input::map::InputFixture>()
-        .fixture::<area::AreaFixture>()
         .fixture::<screen::characters::glyph::GlyphFixture>()
         .fixture::<attention::AttentionMark>()
         .fixture::<interface::InterfaceSound>()
@@ -984,8 +995,6 @@ pub fn tables() -> ContentRegistry {
         .named::<quest::QuestDef>()
         .modules::<quest::QuestDef>()
         .file::<resource::ResourceDef>()
-        .file::<population::PopulationDef>()
-        .named::<population::PopulationDef>()
         .named::<resource::ResourceDef>()
         .modules::<resource::ResourceDef>()
         .file::<crate::core::script::ScriptDef>()

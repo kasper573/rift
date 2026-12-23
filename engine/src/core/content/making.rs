@@ -49,17 +49,14 @@ pub fn load_making(
     let mut standing = StandingIn::new(registry, folder, earlier.clone(), &first);
     let mut kept = first;
     standing.stand_in(kept.gapped.iter().cloned().collect());
-    // Each turn stands in for a file more, so the game's files bound the turns.
+    // Each turn stands in for a file more or takes more out of one, so what the game holds bounds
+    // the turns.
     while standing.settle() {
         kept = match load(Arc::new(standing.folder.clone()), earlier.clone()) {
             Ok(content) => return Ok(content.with_gaps(gaps)),
             Err(kept) => kept,
         };
-        let mut faulty: Vec<FileKey> = kept.gapped.iter().cloned().collect();
-        faulty.extend(kept.report.errors.iter().filter_map(|error| {
-            let file = standing.thing_of(error)?;
-            standing.touched.contains(&file).then_some(file)
-        }));
+        let faulty = standing.answer(&kept.gapped, &kept.report.errors);
         standing.stand_in(faulty);
     }
     // A file nothing stands in for is there, and lacks only what is told of it.
@@ -90,6 +87,8 @@ struct StandingIn {
     named_by: HashMap<FileKey, Vec<FileKey>>,
     /// The files read as they last were when whole.
     kept: HashSet<FileKey>,
+    /// The files read without what names a file left out.
+    pruned: HashSet<FileKey>,
     /// Every file read as anything but what its folder holds.
     touched: HashSet<FileKey>,
     /// What changed since [`StandingIn::settle`] last ran.
@@ -127,6 +126,7 @@ impl StandingIn {
             earlier,
             named_by,
             kept: HashSet::new(),
+            pruned: HashSet::new(),
             touched: HashSet::new(),
             changed: false,
             naming: HashSet::new(),
@@ -264,6 +264,42 @@ impl StandingIn {
         std::mem::take(&mut self.changed)
     }
 
+    /// Has the files read without what names one left out read without what `errors` find wrong with
+    /// the rest of them too: a list that lost its last can break a rule of its type by being empty.
+    /// Gives those of them nothing less than the whole of answers for, the `gapped`, and whatever
+    /// else is wrong with what stands in for a file.
+    fn answer(&mut self, gapped: &HashSet<FileKey>, errors: &[LoadError]) -> Vec<FileKey> {
+        let mut faulty = gapped.clone();
+        let mut wrong: BTreeMap<(FileKey, &str), BTreeSet<String>> = BTreeMap::new();
+        for error in errors {
+            let Some(file) = self.thing_of(error) else {
+                continue;
+            };
+            if !self.touched.contains(&file) || faulty.contains(&file) {
+                continue;
+            }
+            match self
+                .json(&error.file)
+                .filter(|_| self.pruned.contains(&file))
+            {
+                Some(value) => {
+                    let part = wrong.entry((file, &error.file)).or_default();
+                    part.insert(least_there(&value, error.at.pointer()).to_owned());
+                }
+                None => {
+                    faulty.insert(file);
+                }
+            }
+        }
+        for ((file, part), cuts) in wrong {
+            let loader = self.registry.loader_named(file.0);
+            if !loader.is_some_and(|loader| self.take_out(loader, &file, part, cuts, &[])) {
+                faulty.insert(file);
+            }
+        }
+        faulty.into_iter().collect()
+    }
+
     /// Takes out of `file` whatever names a file left out: the least that leaves a file its type
     /// reads, though what lies alike in it goes alike. Fails where there is nothing less than the
     /// whole of it.
@@ -286,11 +322,12 @@ impl StandingIn {
             if !self.take_out(loader, file, &part, cuts, &errors) {
                 return false;
             }
+            self.pruned.insert(file.clone());
         }
     }
 
     /// Has `part`, a file of the thing `file`, read without what is at `cuts`, or the least around
-    /// each that brings nothing new among the `errors` it has.
+    /// each that brings nothing new among the `errors` it has by itself and leaves fewer of them.
     fn take_out(
         &mut self,
         loader: &dyn TableLoader,
@@ -312,7 +349,7 @@ impl StandingIn {
                 .iter()
                 .filter(|left| !errors.iter().any(|error| error.problem == left.problem))
                 .collect();
-            if brought.is_empty() && left.len() < errors.len() {
+            if brought.is_empty() && (errors.is_empty() || left.len() < errors.len()) {
                 self.touched.insert(file.clone());
                 self.changed = true;
                 return true;
@@ -407,6 +444,15 @@ impl StandingIn {
         let bytes = serde_json::to_vec(value).unwrap_or_default();
         self.folder.patched.insert(file.to_owned(), bytes.into());
     }
+}
+
+/// The pointer to the least `value` holds round what `pointer` leads to.
+fn least_there<'p>(value: &Value, pointer: &'p str) -> &'p str {
+    let mut at = pointer;
+    while value.pointer(at).is_none() {
+        at = at.rsplit_once('/').map_or("", |(holder, _)| holder);
+    }
+    at
 }
 
 /// Where in a file `pointer` leads, whichever line of a list it goes through.

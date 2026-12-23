@@ -14,7 +14,7 @@ use engine::core::script::Variable;
 use engine::core::script::VariableType;
 use engine::core::units::{Degrees, Meters};
 use engine::systems::area::blueprint::{
-    self, BlueprintDef, BlueprintId, Flattened, PlacedBlueprint, Placement,
+    self, BlueprintDef, BlueprintId, Flattened, FlattenedOnto, PlacedBlueprint, Placement,
 };
 use engine::systems::area::scene::{ModuleNode, SceneFolder, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaId, AreaModule};
@@ -41,7 +41,7 @@ pub(crate) fn placement_bounds(placed: &[Flattened]) -> HashMap<String, Rect<Met
         if placed.chain.is_empty() {
             continue;
         }
-        let Some(bounds) = shapes::bounds(&placed.module, None) else {
+        let Some(bounds) = shapes::laid_bounds(&placed.module) else {
             continue;
         };
         out.entry(placed.origin.clone())
@@ -435,12 +435,16 @@ pub(super) fn nested_bounds(
 ) -> Option<Rect<Meters>> {
     let loaded = rescoped(placement, reader.scope(), &ContentScope::of(content)).ok()?;
     let node = SceneNode::module(ModuleNode::new(AreaModule::Blueprint(loaded)));
+    let onto = FlattenedOnto {
+        bounds: Rect::zero(),
+        terrains: None,
+    };
     let mut errors = Vec::new();
-    let flattening = blueprint::flatten(content, std::slice::from_ref(&node), &mut errors);
+    let flattening = blueprint::flatten(content, std::slice::from_ref(&node), onto, &mut errors);
     let bounds = flattening
         .modules
         .iter()
-        .filter_map(|placed| shapes::bounds(&placed.module, None))
+        .filter_map(|placed| shapes::laid_bounds(&placed.module))
         .reduce(|a, b| a.union(&b));
     Some(bounds.unwrap_or_else(|| shapes::cell_rect(placement.at)))
 }

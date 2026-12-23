@@ -1,16 +1,16 @@
 use bevy::color::LinearRgba;
 use engine::core::ground::{
-    GroundSize, GroveField, Groves, Heightfield, LaidGround, LiquidSurface, MadeTerrains, PaintMap,
+    ClumpField, Clumps, GroundSize, Heightfield, LaidGround, LiquidSurface, MadeTerrains, PaintMap,
     SAMPLES_PER_METER, WarmthMap,
 };
 use engine::core::math::{Pos, Rect, Rng, Size};
 use engine::core::render::world::cover::{CHUNK_CELLS, Spread};
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
-use engine::systems::area::prop::{PropDef, ScaleRange, StrewMix, Strewn};
+use engine::systems::area::prop::{PropDef, Scatter, SizeRange, Strewn};
 use engine::systems::area::scenery::expand::{
     LaidChunk, PaintChunk, SceneryChunk, StrewnCover, patch_strewn_in, strewn_in,
 };
-use engine::systems::area::{self, AreaDef, AreaModule, PropPlacement};
+use engine::systems::area::{self, AreaDef, LaidModule, PropPlacement};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, path};
 
@@ -42,10 +42,15 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     for _ in 0..AREA_SCATTERS {
         let region = region(&mut rng, ground);
         scene.push(json!({
-            "type": "strewn",
-            "strew": { "props": [path("prop", "pine"), path("prop", "rock")], "per_square_meter": ((0.1 + f64::from(rng.rand_float()) * 0.9) * 60.0 / region.area()).min(2.0) },
-            "outline": testkit::box_border([region.origin.x, region.origin.y, region.size.width, region.size.height]),
-            "seed": seed_of(&mut rng),
+            "type": "place",
+            "outlines": [testkit::box_border([
+                region.origin.x, region.origin.y, region.size.width, region.size.height,
+            ])],
+            "scatter": {
+                "props": [path("prop", "pine"), path("prop", "rock")],
+                "per_square_meter": ((0.1 + f64::from(rng.rand_float()) * 0.9) * 60.0 / region.area()).min(2.0),
+                "seed": seed_of(&mut rng),
+            },
         }));
     }
     let content = Game::new()
@@ -73,8 +78,8 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     let over_the_whole = filed.sourced_props_within(&whole);
     let expanded: Vec<PropPlacement> = modules()
         .flat_map(|module| match module {
-            AreaModule::Prop(prop) => vec![prop.clone()],
-            AreaModule::Strewn(scatter) => scatter.expand(&field.strew_clearing).collect(),
+            LaidModule::Prop(prop) => vec![prop.clone()],
+            LaidModule::Strewn(scatter) => scatter.expand(&field.strew_clearing).collect(),
             _ => Vec::new(),
         })
         .collect();
@@ -120,13 +125,13 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
     for _ in 0..SCATTERS {
         let scatter = Strewn::over(
             region(&mut rng, ground),
-            StrewMix {
+            Scatter {
                 props: props.clone(),
                 per_square_meter: rng.rand_float() * 0.2,
-                scale: ScaleRange { min: 0.5, max: 2.0 },
+                size: SizeRange { min: 0.5, max: 2.0 },
                 wading: None,
+                seed: seed_of(&mut rng),
             },
-            seed_of(&mut rng),
         );
         let whole: Vec<_> = scatter.expand(&field.strew_clearing).collect();
         let mut found = 0;
@@ -140,7 +145,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             assert_eq!(
                 worked_out, held,
                 "the scatter seeded {} strews the same in chunk {chunk:?} (test seed {seed})",
-                scatter.seed
+                scatter.scatter.seed
             );
             found += worked_out.len();
         }
@@ -148,7 +153,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
             found,
             whole.len(),
             "every prop of the scatter seeded {} lies in one chunk (test seed {seed})",
-            scatter.seed
+            scatter.scatter.seed
         );
     }
     let (across, down) = (
@@ -234,7 +239,7 @@ fn a_chunks_scenery_is_worked_out_from_the_chunk_alone() {
         ),
         "another cover seed strews anew"
     );
-    let drifts = GroveField::thick(Groves {
+    let drifts = ClumpField::thick(Clumps {
         across: Meters(8.0),
         open: 0.6,
         rim: 0.0,

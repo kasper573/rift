@@ -1,6 +1,6 @@
 use bevy::math::Vec3;
 use engine::core::content::Content;
-use engine::core::ground::{GroundSize, Heightfield};
+use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::time::{DayClock, TimeCourse};
 use engine::core::units::StoreyPos;
@@ -455,8 +455,7 @@ fn a_building_that_cannot_be_built_is_refused() {
 /// ground floor, which stands as high as the ground its files hold lies under the building's
 /// middle, or as a floor laid there levels it. Out from the outline it comes back to the ground
 /// as the files hold it over the skirt of the style's floor, and past the skirt it lies as they
-/// hold it. What levels the ground is worked in after what cuts it: a bed cut across the
-/// building's plot ends at its skirt.
+/// hold it: a bed cut across the building's plot ends at its skirt.
 #[test]
 fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floors_skirt() {
     let size = GroundSize {
@@ -464,18 +463,24 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
         height: 32,
     };
     let lay = |x: f64| 0.1 * (x + 0.5);
-    let heights = Heightfield::from_fn(size, HEIGHTS, |column, _| {
-        Meters(lay(f64::from(column) / 2.0 - 0.5))
+    let sampled = |index: u32| f64::from(index) / 2.0 - 0.5;
+    let heights = Heightfield::from_fn(size, HEIGHTS, |column, _| Meters(lay(sampled(column))));
+    let in_bed = |row: u32| (sampled(row) - 11.0).abs() <= 0.5;
+    let cut = Heightfield::from_fn(size, HEIGHTS, |column, row| {
+        Meters(lay(sampled(column)) - if in_bed(row) { 0.5 } else { 0.0 })
+    });
+    let brook = LiquidSurface::from_fn(size, HEIGHTS, |column, row| {
+        if in_bed(row) {
+            Meters(lay(sampled(column)) - 0.2)
+        } else {
+            HEIGHTS.lowest
+        }
     });
     let skirt = 3.0;
-    let brook = json!({
-        "type": "liquid", "as": "path", "liquid": path("liquid", testkit::POND),
-        "points": [{ "x": 30.0, "y": 10.0 }, { "x": 2.0, "y": 10.0 }],
-        "width": 1.0, "depth": 0.5, "bank": 1.0, "deepest_cut": 4.0,
-    });
-    let content = town(json!([house(AT, 1), brook]))
+    let content = town(json!([house(AT, 1)]))
         .pond()
-        .ground("town", &heights)
+        .ground("town", &cut)
+        .liquid("town", &brook)
         .edit("floor", "slab", |floor| floor["skirt"] = json!(skirt))
         .load();
     let area = standing(&content);
@@ -484,7 +489,7 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
     for (x, y) in [
         (AT.x + 0.5, AT.y + 0.5),
         (AT.x + WIDE - 0.5, AT.y + DEEP - 0.5),
-        (AT.x + WIDE / 2.0, 10.0),
+        (AT.x + WIDE / 2.0, 11.0),
     ] {
         assert!(
             (lies(x, y) - foot).abs() <= 0.001,
@@ -511,9 +516,9 @@ fn the_ground_lies_level_under_a_building_and_comes_back_to_itself_over_its_floo
         "over the skirt the ground comes back from the floor's height to its own: {within} m"
     );
     assert!(
-        area.lying_at(Pos::new(AT.x + WIDE / 2.0, 10.0)).is_none()
+        area.lying_at(Pos::new(AT.x + WIDE / 2.0, 11.0)).is_none()
             && area
-                .lying_at(Pos::new(AT.x + WIDE + skirt + 2.0, 10.0))
+                .lying_at(Pos::new(AT.x + WIDE + skirt + 2.0, 11.0))
                 .is_some(),
         "the brook runs to the building's plot and lies nowhere under the building"
     );
@@ -561,20 +566,16 @@ fn a_building_is_dressed_by_its_style_along_its_shaded_walls_and_by_its_door() {
         town(json!([house]))
             .prop("ivy", json!({ "type": "none" }))
             .prop("barrel", json!({ "type": "none" }))
-            .row(
-                "strew",
-                "ivy",
-                json!({ "name": "Ivy", "mix": { "props": [path("prop", "ivy")], "per_square_meter": 2.0 } }),
-            )
-            .row(
-                "strew",
-                "barrels",
-                json!({ "name": "Barrels", "mix": { "props": [path("prop", "barrel")], "per_square_meter": 1.0 } }),
-            )
             .edit("building_style", "house", |style| {
                 style["dressing"] = json!([
-                    { "strew": path("strew", "ivy"), "by": "shaded_walls", "reach": 1.0 },
-                    { "strew": path("strew", "barrels"), "by": "door", "reach": 2.0 },
+                    {
+                        "scatter": { "props": [path("prop", "ivy")], "per_square_meter": 2.0 },
+                        "by": "shaded_walls", "reach": 1.0,
+                    },
+                    {
+                        "scatter": { "props": [path("prop", "barrel")], "per_square_meter": 1.0 },
+                        "by": "door", "reach": 2.0,
+                    },
                 ]);
             })
     };
@@ -881,11 +882,6 @@ fn town(scene: Value) -> Game {
     Game::new()
         .terrains()
         .sfx("creak")
-        .row(
-            "surface",
-            "boards",
-            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
-        )
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
             "prop_material",
@@ -909,7 +905,7 @@ fn town(scene: Value) -> Game {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "surface": path("surface", "boards"),
+                    "footstep": path("sfx", "creak"),
                 },
             }),
         )

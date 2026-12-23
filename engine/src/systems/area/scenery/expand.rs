@@ -2,7 +2,7 @@
 //! area's content alone: a worker works any chunk out on its own, and the same seeds place the
 //! same props and copies on every machine, whichever chunks they are worked out by.
 
-use crate::core::ground::{GroveField, Heightfield, LaidGround, SAMPLES_PER_METER};
+use crate::core::ground::{ClumpField, Heightfield, LaidGround, SAMPLES_PER_METER};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -11,7 +11,7 @@ use crate::core::render::world::cover::{self, Place, Spread};
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{GROUND_ORIGIN, Meters};
 use crate::systems::area::prop::{MAX_STREWN, StrewClearing, Strewn};
-use crate::systems::area::{AreaModule, PropPlacement};
+use crate::systems::area::{LaidModule, PropPlacement};
 
 use super::PLACEMENT_CELL;
 
@@ -134,7 +134,7 @@ impl IntoIterator for ChunkSpan {
 /// scatter reaches are mostly asked about one after another.
 pub struct SourcesByChunk {
     ground: Rect<Meters>,
-    modules: Arc<[AreaModule]>,
+    modules: Arc<[LaidModule]>,
     clearing: Arc<StrewClearing>,
     /// The placed props among the sources, each by its place there with the chunk it stands in.
     placed: Vec<(u32, SceneryChunk)>,
@@ -161,7 +161,7 @@ impl Default for SourcesByChunk {
 impl SourcesByChunk {
     /// The sources among `modules`, strewn clear of what `clearing` keeps clear, over `ground`.
     pub fn of(
-        modules: Arc<[AreaModule]>,
+        modules: Arc<[LaidModule]>,
         clearing: Arc<StrewClearing>,
         ground: Rect<Meters>,
     ) -> SourcesByChunk {
@@ -171,13 +171,13 @@ impl SourcesByChunk {
         for (source, module) in modules.iter().enumerate() {
             let source = source as u32;
             match module {
-                AreaModule::Prop(prop) => {
+                LaidModule::Prop(prop) => {
                     if let Some(chunk) = SceneryChunk::at(ground, prop.at) {
                         placed.push((source, chunk));
                         at.push(prop.at);
                     }
                 }
-                AreaModule::Strewn(patch) => strewn.push((source, patch.bounds())),
+                LaidModule::Strewn(patch) => strewn.push((source, patch.bounds())),
                 _ => {}
             }
         }
@@ -207,7 +207,7 @@ impl SourcesByChunk {
     }
 
     /// The module at `source` among the sources.
-    pub fn module(&self, source: u32) -> &AreaModule {
+    pub fn module(&self, source: u32) -> &LaidModule {
         &self.modules[source as usize]
     }
 
@@ -239,12 +239,12 @@ impl SourcesByChunk {
                 SceneryChunk::at(ground, placed.at).filter(|chunk| span.holds(*chunk))
             };
             match &self.modules[source as usize] {
-                AreaModule::Prop(prop) => {
+                LaidModule::Prop(prop) => {
                     if let Some(chunk) = chunk_within(prop) {
                         props.push((source, chunk, prop.clone()));
                     }
                 }
-                AreaModule::Strewn(strewn) => {
+                LaidModule::Strewn(strewn) => {
                     props.extend(self.strewn_by(source, strewn).iter().filter_map(|placed| {
                         chunk_within(placed).map(|chunk| (source, chunk, placed.clone()))
                     }))
@@ -264,7 +264,7 @@ impl SourcesByChunk {
         &self,
         span: &ChunkSpan,
         spacing: Option<Meters>,
-        least: impl Fn(&AreaModule) -> Option<f64>,
+        least: impl Fn(&LaidModule) -> Option<f64>,
         shown_as: impl Fn(&PropPlacement) -> f64,
     ) -> Vec<(u32, PropPlacement)> {
         let ground = self.ground;
@@ -279,12 +279,12 @@ impl SourcesByChunk {
                 continue;
             };
             match module {
-                AreaModule::Prop(prop) => {
+                LaidModule::Prop(prop) => {
                     if shows(prop, least) {
                         props.push((source, prop.clone()));
                     }
                 }
-                AreaModule::Strewn(strewn) => props.extend(
+                LaidModule::Strewn(strewn) => props.extend(
                     strewn
                         .expand_shown(&self.clearing, spacing, |placed| shows(placed, least))
                         .map(|placed| (source, placed)),
@@ -454,7 +454,7 @@ pub fn strewn_in(
     laid: &LaidChunk<'_>,
     cover: StrewnCover,
     spread: &Spread,
-    grown: Option<&GroveField>,
+    grown: Option<&ClumpField>,
 ) -> Vec<Place> {
     if laid.terrains.is_empty() {
         return Vec::new();

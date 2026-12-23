@@ -97,26 +97,27 @@ fn a_bench_holds_an_areas_weather_at_a_named_spell_or_starts_its_course_anew_unt
     let mut sim = Sim::new(
         Game::new()
             .area("yard", &Map::open(20, 9), json!([]))
-            .climate(
+            .weather(
                 "yard",
                 json!({
                     "turns": 10.0,
                     "spells": [
                         {
                             "name": "fair",
-                            "weather": { "clouds": 0.1 },
-                            "lasts": { "shortest": 60.0, "longest": 60.0 },
-                            "next": [{ "spell": "storm", "weight": 1.0 }],
+                            "clouds": 0.1,
+                            "lasts": [60.0, 60.0],
+                            "next": [{ "spell": "storm" }],
                         },
                         {
                             "name": "storm",
-                            "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0 },
-                            "lasts": { "shortest": 60.0, "longest": 60.0 },
-                            "next": [{ "spell": "fair", "weight": 1.0 }],
+                            "clouds": 1.0, "water": 1.0, "rain": 1.0,
+                            "lasts": [60.0, 60.0],
+                            "next": [{ "spell": "fair" }],
                         },
                     ],
                 }),
             )
+            .rain("yard")
             .hero("yard", SPAWN.x, SPAWN.y)
             .load(),
     );

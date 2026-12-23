@@ -123,7 +123,7 @@ fn every_value_only_a_thing_can_say_that_is_missing_is_told_at_once_where_it_is_
 #[test]
 fn a_game_that_lacks_a_value_is_not_played() {
     for purpose in [LoadPurpose::Play, LoadPurpose::Check] {
-        let stands = json!([{ "type": "resident", "npc": path("npc", "orc"), "at": { "x": 4.0, "y": 4.0 } }]);
+        let stands = json!([{ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 4.0, "y": 4.0 } }]);
         let game = Game::new()
             .area("start", &Map::of(&["........"; 8]), stands)
             .hero("start", 1.0, 1.0)
@@ -169,16 +169,15 @@ fn a_game_that_lacks_a_value_is_not_played() {
 
 #[test]
 fn a_private_area_is_whole_or_none_at_all() {
-    let entry = |needs: Value| json!({ "needs": needs, "empty": "Shut", "wrong": "Not that", "right": "Open" });
+    let says = json!({ "empty": "Shut", "wrong": "Not that", "right": "Open" });
     let private = |own: Value, default: Value| {
         game()
             .resource("coin", 20)
-            .edit("area", "start", |start| start["instance"] = own.clone())
-            .edit_default("area", |area| area["instance"] = default.clone())
+            .area("vault", &Map::open(8, 8), json!([]))
+            .edit("area", "vault", |vault| vault["private"] = own.clone())
+            .edit_default("area", |area| area["private"] = default.clone())
     };
-    let rules = json!({
-        "cooldown": 60.0, "goals": [], "empties_after": 60.0, "closes_after": 60.0,
-    });
+    let rules = json!({ "lasts": 60.0 });
     let gap = |own: Value| {
         let report = refused(private(own, rules.clone()));
         let found: Vec<(String, &str)> = report
@@ -189,27 +188,33 @@ fn a_private_area_is_whole_or_none_at_all() {
         assert!(!found.is_empty(), "{report}");
         found
     };
-    assert_eq!(
-        gap(json!({ "entry": entry(json!([{ "item": path("item", "coin") }])) })),
-        [("start's instance has no players".to_owned(), "needed")]
-    );
-    assert_eq!(
-        gap(json!({ "players": { "least": 1, "most": 5 } })),
-        [("start's instance has no entry".to_owned(), "needed")]
-    );
-    assert!(
-        !gap(json!({ "players": { "least": 1, "most": 5 }, "entry": entry(json!([])) })).is_empty(),
-        "an entry that takes nothing"
-    );
+    let whole = json!({
+        "players": [1, 5], "price": [{ "item": path("item", "coin") }], "says": says,
+        "cooldown": 60.0, "goals": [{ "task": { "task": "gate", "label": "Seal the gate" } }],
+        "empties_after": 60.0, "closes_after": 60.0,
+    });
+    assert!(private(whole.clone(), rules.clone()).try_load().is_ok());
+    for field in ["players", "price", "says", "cooldown", "goals"] {
+        let mut lacking = whole.clone();
+        lacking.as_object_mut().expect("rules").remove(field);
+        assert_eq!(
+            gap(lacking),
+            [(format!("vault's private has no {field}"), "needed")]
+        );
+    }
+    let mut free = whole.clone();
+    free["price"] = json!([]);
+    assert!(!gap(free).is_empty(), "a private area that costs nothing");
 
     let content = game()
-        .edit_default("area", |area| area["instance"] = rules.clone())
+        .area("vault", &Map::open(8, 8), json!([]))
+        .edit_default("area", |area| area["private"] = rules.clone())
         .load();
-    let start = content
-        .by_path::<AreaDef>(&path("area", "start"))
-        .expect("the start");
+    let vault = content
+        .by_path::<AreaDef>(&path("area", "vault"))
+        .expect("the vault");
     assert!(
-        start.get(&content).instance.is_none(),
+        vault.get(&content).private.is_none(),
         "what the default says of a private area makes none private"
     );
 }
@@ -281,9 +286,7 @@ fn a_default_file_says_all_a_thing_can_leave_to_it_and_nothing_only_a_thing_can(
 #[test]
 fn a_wrong_value_no_thing_takes_from_a_default_file_is_refused_there() {
     let report = refused(game().edit_default("area", |area| {
-        area["instance"] = json!({
-            "cooldown": "an hour", "goals": [], "empties_after": 60.0, "closes_after": 60.0,
-        });
+        area["private"] = json!({ "lasts": "an hour" });
     }));
     let found: Vec<(&str, &str, &str)> = report
         .errors
@@ -292,11 +295,7 @@ fn a_wrong_value_no_thing_takes_from_a_default_file_is_refused_there() {
         .collect();
     assert_eq!(
         found,
-        [(
-            "starter/default.area.json",
-            "/instance/cooldown",
-            "wrong type"
-        )],
+        [("starter/default.area.json", "/private/lasts", "wrong type")],
         "{report}"
     );
 }

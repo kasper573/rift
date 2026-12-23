@@ -25,7 +25,7 @@ use engine::systems::area::scenery::IndoorLight;
 use engine::systems::area::sky::SkyOver;
 use engine::systems::area::stages::RAIN;
 use engine::systems::area::vfx::Delivery;
-use engine::systems::area::{self, Area, AreaDef, AreaModule, Place, ReachEnd};
+use engine::systems::area::{self, Area, AreaDef, LaidModule, Place, ReachEnd};
 use engine::systems::build::BuildingStyleDef;
 use engine::systems::combat::{self, AttackRequest, Attitude, Blow};
 use engine::systems::input::claims::{self, ClickClaim};
@@ -229,7 +229,7 @@ fn a_balcony_is_walked_onto_through_a_door_upstairs_and_railed_where_it_drops() 
                     "name": "Balcony",
                     "look": {
                         "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                        "surface": path("surface", "boards"),
+                        "footstep": path("sfx", "creak"),
                     },
                     "edge": { "along": [{ "type": "wall", "wall": path("wall", "rail") }] },
                 }),
@@ -340,10 +340,9 @@ fn nothing_strewn_stands_in_the_way_of_a_climb() {
         )
         .edit_scene("area", "town", |scene| {
             scene.as_array_mut().expect("a scene").push(json!({
-                "type": "strewn",
-                "strew": { "props": [path("prop", "crate")], "per_square_meter": 2.0 },
-                "outline": room,
-                "seed": 5,
+                "type": "place",
+            "outlines": [room],
+            "scatter": { "props": [path("prop", "crate")], "per_square_meter": 2.0, "seed": 5 },
             }));
         });
     let content = game.load();
@@ -687,28 +686,25 @@ fn a_creature_struck_from_where_it_cannot_answer_gives_up_and_recovers() {
 #[test]
 fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_those_under_it() {
     let warm = json!({
-        "name": "Warm",
         "ambient": [200, 150, 90],
         "grade": { "color": [255, 220, 180], "strength": 0.4, "warmth": 0.5 },
-        "moist_scatter": 12.0,
     });
     let game = town(house(true, "open", true))
-        .row("lighting", "warm", warm)
         .edit("building_style", "house", |style| {
-            style["indoors"] = json!({ "heard": 0.25, "lighting": path("lighting", "warm") });
+            style["indoors"] = json!({ "heard": 0.25, "light": warm });
         })
         .shader_on("falling", RAIN)
-        .climate(
+        .weather(
             "town",
             json!({
                 "turns": 10.0,
                 "spells": [{
                     "name": "storm",
-                    "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0 },
-                    "lasts": { "shortest": 60.0, "longest": 60.0 },
+                    "clouds": 1.0, "water": 1.0, "rain": 1.0,
+                    "lasts": [60.0, 60.0],
                 }],
                 "rain": {
-                    "shader": path("vfx_shader", "falling"),
+                    "drawn_by": { "shader": path("vfx_shader", "falling") },
                     "shells": [4.0],
                     "slant": 0.0,
                     "wets": 10.0,
@@ -766,7 +762,7 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
         let source = town
             .prop_sources
             .iter()
-            .position(|module| matches!(module, AreaModule::Prop(placed) if placed.prop == prop));
+            .position(|module| matches!(module, LaidModule::Prop(placed) if placed.prop == prop));
         town.housing_of(source.map(|source| source as u32))
     };
     let chest = town.housing(&PropPlacement {
@@ -883,26 +879,26 @@ fn a_house_keeps_the_weather_out_and_shows_whoever_is_in_it_their_storey_and_tho
     );
     assert_eq!(Hush::default().heard_from(LANE), 1.0);
 
-    let lighting = style.indoors.lighting.expect("its lighting").get(&content);
+    let light = style.indoors.light.expect("its light");
     let outdoors = IndoorLight::default();
     assert_eq!(
-        outdoors.over(&town.lighting),
-        (town.lighting.ambient, town.lighting.grade),
+        outdoors.over(&town.light),
+        (town.light.ambient, town.light.grade),
         "under the sky the view is lit as the area is"
     );
-    let entering = outdoors.nearer(Some(lighting), 0.5);
-    let indoors = entering.nearer(Some(lighting), 0.5);
+    let entering = outdoors.nearer(Some(light), 0.5);
+    let indoors = entering.nearer(Some(light), 0.5);
     assert_eq!(
-        indoors.over(&town.lighting),
-        (lighting.ambient, lighting.grade),
+        indoors.over(&town.light),
+        (light.ambient, light.grade),
         "indoors it comes to the ambient light and the finish the style names"
     );
-    let (ambient, grade) = entering.over(&town.lighting);
+    let (ambient, grade) = entering.over(&town.light);
     assert!(
-        ambient != town.lighting.ambient
-            && ambient != lighting.ambient
-            && grade.strength > town.lighting.grade.strength
-            && grade.strength < lighting.grade.strength,
+        ambient != town.light.ambient
+            && ambient != light.ambient
+            && grade.strength > town.light.grade.strength
+            && grade.strength < light.grade.strength,
         "by way of what lies between: {ambient:?}, {grade:?}"
     );
     assert_eq!(
@@ -1200,24 +1196,20 @@ fn standing_in(content: &Content) -> &Area {
 /// laid in a house lives in it.
 #[test]
 fn a_population_lives_in_no_house_but_the_one_it_is_laid_in() {
-    let dummies = path("population", "dummies");
-    let game = town(house(true, "open", false))
-        .population(
-            "dummies",
-            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "dummy") }] }),
-        )
-        .edit_scene("area", "town", |scene| {
-            let laid = scene.as_array_mut().expect("the town's scene");
-            laid.push(json!({
-                "type": "population", "as": "patch", "population": dummies,
-                "outline": testkit::box_border([6.0, 6.0, 12.0, 14.0]),
-                "count": 12,
-            }));
-            laid.push(json!({
-                "type": "population", "as": "lair", "population": dummies,
-                "at": { "x": HALL.x - 2.5, "y": HALL.y - 1.0 }, "count": 3, "within": 1.5,
-            }));
-        });
+    let dummies = json!([{ "what": path("npc", "dummy") }]);
+    let game = town(house(true, "open", false)).edit_scene("area", "town", |scene| {
+        let laid = scene.as_array_mut().expect("the town's scene");
+        laid.push(json!({
+            "type": "life", "who": dummies,
+            "outline": testkit::box_border([6.0, 6.0, 12.0, 14.0]),
+            "count": 12,
+        }));
+        laid.push(json!({
+            "type": "life", "who": dummies,
+            "outline": testkit::box_border([HALL.x - 3.5, HALL.y - 2.0, 2.0, 2.0]),
+            "count": 3,
+        }));
+    });
     let (mut sim, _) = play(game);
     let content = sim.content().clone();
     let town = standing_in(&content);
@@ -1229,7 +1221,7 @@ fn a_population_lives_in_no_house_but_the_one_it_is_laid_in() {
     assert_eq!(kept.iter(&sim.world).count(), 15);
     assert_eq!(
         indoors, 3,
-        "the lair laid in the house lives in it, and nothing of the patch round it does"
+        "the life laid in the house lives in it, and nothing of the one round it does"
     );
 }
 
@@ -1362,11 +1354,6 @@ fn town(house: Value) -> Game {
             });
         })
         .sfx("creak")
-        .row(
-            "surface",
-            "boards",
-            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
-        )
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row(
             "prop_material",
@@ -1390,7 +1377,7 @@ fn town(house: Value) -> Game {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "surface": path("surface", "boards"),
+                    "footstep": path("sfx", "creak"),
                 },
             }),
         )

@@ -27,3 +27,4 @@ mod store;
 mod support;
 mod sync;
 mod version;
+mod world_rules;

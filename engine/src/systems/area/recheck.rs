@@ -8,7 +8,7 @@ use super::object::ObjectDef;
 use super::prop::PropPlacement;
 use super::scene::scene_file;
 use super::{
-    AreaDef, AreaId, AreaModule, HEIGHT, LIQUID, LIQUID_MAP, PAINT, RAIN, WARMTH, doorway_objects,
+    AreaDef, AreaId, HEIGHT, LIQUID, LIQUID_MAP, LaidModule, PAINT, RAIN, WARMTH, doorway_objects,
     placed, tile_alike,
 };
 use crate::core::content::{
@@ -17,7 +17,6 @@ use crate::core::content::{
 use crate::core::ground::{GroundGrid, GroundValue, TileKey};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
-use crate::systems::population::Lives;
 
 /// The ground of an area a thorough load holds to its rules again.
 #[derive(Clone, Debug)]
@@ -250,7 +249,7 @@ fn written(content: &Content, objects: Vec<(u32, &ObjectDef)>) -> Vec<String> {
 }
 
 /// The ground the rules of an area read `module` on: none for a module they read on no ground.
-fn covered(content: &Content, module: &AreaModule) -> Option<Rect<Meters>> {
+fn covered(content: &Content, module: &LaidModule) -> Option<Rect<Meters>> {
     let stood = |placed: &PropPlacement| {
         placed
             .prop
@@ -260,28 +259,25 @@ fn covered(content: &Content, module: &AreaModule) -> Option<Rect<Meters>> {
             .unwrap_or_else(|| at(placed.at))
     };
     match module {
-        AreaModule::Prop(prop) => Some(stood(prop)),
-        AreaModule::Strewn(strewn) => {
-            let mix = &strewn.mix;
+        LaidModule::Prop(prop) => Some(stood(prop)),
+        LaidModule::Strewn(strewn) => {
+            let mix = &strewn.scatter;
             let reach = mix
                 .props
                 .iter()
                 .filter_map(|prop| prop.get(content).footprint.reach())
-                .map(|reach| reach.0 * f64::from(mix.scale.max))
+                .map(|reach| reach.0 * f64::from(mix.size.max))
                 .fold(0.0, f64::max);
             Some(strewn.bounds().inflate(reach, reach))
         }
-        AreaModule::Object(object) => Some(match object.standing() {
+        LaidModule::Object(object) => Some(match object.standing() {
             Some(placed) => object.shape.bounds().union(&stood(&placed)),
             None => object.shape.bounds(),
         }),
-        AreaModule::Resident(resident) => Some(at(resident.at)),
-        AreaModule::Spawner(spawner) => spawner.within,
-        AreaModule::Population(lives) => match lives {
-            Lives::Everywhere { .. } => None,
-            _ => Some(lives.ground(Rect::zero()).bounds),
-        },
-        AreaModule::Light(light) => Some(at(light.at)),
+        LaidModule::Resident(resident) => Some(at(resident.at)),
+        LaidModule::Spawner(spawner) => spawner.within.bounds(),
+        LaidModule::Population(lives) => lives.within.bounds(),
+        LaidModule::Light(light) => Some(at(light.at)),
         _ => None,
     }
 }

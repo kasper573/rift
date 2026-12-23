@@ -191,7 +191,7 @@ pub(crate) fn tread(sources: TreadSources, mut treading: ResMut<Treading>) {
 #[derive(SystemParam)]
 pub(crate) struct WeatherSources<'w, 's> {
     time: Res<'w, Time>,
-    climate: Option<Res<'w, ShownWeather>>,
+    shown: Option<Res<'w, ShownWeather>>,
     rain: Res<'w, RainField>,
     shelter: Res<'w, Shelter>,
     origin: Res<'w, RenderOrigin>,
@@ -218,7 +218,7 @@ pub(crate) fn blow(
 ) {
     let WeatherSources {
         time,
-        climate,
+        shown,
         rain,
         shelter,
         origin,
@@ -261,13 +261,13 @@ pub(crate) fn blow(
     if let Some(daylight) = daylight {
         weather.daylight = daylight.share();
     }
-    if let Some(climate) = climate {
-        weather.clouds = climate.clouds;
-        weather.water = climate.water;
-        weather.wind = climate.wind;
-        weather.rain = climate.rain;
-        weather.flash = climate.flash;
-        weather.snow_cover = climate.snow_cover;
+    if let Some(shown) = shown {
+        weather.clouds = shown.clouds;
+        weather.water = shown.water;
+        weather.wind = shown.wind;
+        weather.rain = shown.rain;
+        weather.flash = shown.flash;
+        weather.snow_cover = shown.snow_cover;
     }
     let strength = weather.wind.length();
     let carried = *gusts

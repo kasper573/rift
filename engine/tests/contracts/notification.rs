@@ -392,7 +392,7 @@ fn game() -> Content {
     };
     let island_modules = json!([
         { "type": "script", "script": "island_intro.script.json" },
-        { "type": "resident", "npc": "talker.npc.json", "at": { "x": 2.0, "y": 2.0 } },
+        { "type": "life", "who": [{ "what": "talker.npc.json" }], "at": { "x": 2.0, "y": 2.0 } },
         {
             "type": "object",
             "name": "pier",

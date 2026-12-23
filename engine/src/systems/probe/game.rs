@@ -20,7 +20,7 @@ use crate::systems::actor::skeleton::BuildName;
 use crate::systems::actor::stance::{self, StanceId};
 use crate::systems::area::Place;
 use crate::systems::area::terrain::TerrainId;
-use crate::systems::area::{self, AreaDef, AreaId, AreaModule, PropId, PropPlacement};
+use crate::systems::area::{self, AreaDef, AreaId, LaidModule, PropId, PropPlacement};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::input::map::{InputAction, InputBinding, InputMap, KeyModifiers, WheelTurn};
 use crate::systems::interface::InterfaceIcon;
@@ -288,7 +288,7 @@ pub struct ProbeArea {
     /// The townsfolk who live here, each where they stand at home.
     pub residents: Vec<ProbeResident>,
     /// What the area keeps standing by a count: its spawners, and the populations laid in it as
-    /// a lair or a counted patch, each over its own ground.
+    /// a counted patch, each over its own ground.
     pub spawners: Vec<ProbeSpawner>,
     /// The objects that carry a name, each at its middle.
     pub objects: Vec<ProbeNamedObject>,
@@ -303,11 +303,9 @@ pub struct ProbeArea {
     pub regions: Vec<ProbeRegion>,
 }
 
-/// A part of an area its makers named: by its key and its name, the key of the region it lies
-/// in, a spot well inside it, and the box its border lies in.
+/// A part of an area its makers named: by its name, the name of the region it lies in, a spot well inside it, and the box its border lies in.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeRegion {
-    pub key: String,
     pub name: String,
     pub within: Option<String>,
     #[schemars(with = "PosSchema")]
@@ -340,7 +338,7 @@ pub struct ProbeSpawner {
 /// One population of a spawner.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbePopulation {
-    /// What an entry may be, each as likely as its share of the weights.
+    /// What an entry may be, each as likely as its share among the others.
     pub spawns: Vec<ProbeSpawnShare>,
     /// How many it spawns in all; endless without one.
     pub size: Option<u32>,
@@ -349,11 +347,11 @@ pub struct ProbePopulation {
     pub respawn: Option<Seconds>,
 }
 
-/// One thing a spawner's entries may be, and its weight beside the others.
+/// One thing a spawner's entries may be, and its share among the others.
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
 pub struct ProbeSpawnShare {
     pub what: Spawns,
-    pub weight: u32,
+    pub share: u32,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Debug)]
@@ -648,7 +646,7 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
     let area = area::load(content, id);
     let residents = area::modules(content, id)
         .filter_map(|module| match module {
-            AreaModule::Resident(resident) => Some(ProbeResident {
+            LaidModule::Resident(resident) => Some(ProbeResident {
                 npc: resident.npc,
                 at: resident.at,
             }),
@@ -665,14 +663,14 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
                     .populations
                     .iter()
                     .map(|wave| {
-                        let population = wave.population.get(content);
+                        let population = &wave.population;
                         ProbePopulation {
                             spawns: population
                                 .spawns
                                 .iter()
                                 .map(|share| ProbeSpawnShare {
                                     what: share.what,
-                                    weight: share.weight,
+                                    share: share.share,
                                 })
                                 .collect(),
                             size: wave.size,
@@ -683,7 +681,7 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
                     .collect(),
                 dormant: spawner.dormant,
                 over: stocked.ground.bounds,
-                afloat: spawner.afloat(content),
+                afloat: spawner.afloat(),
             }
         })
         .collect();
@@ -725,11 +723,10 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
     let regions = ids
         .into_iter()
         .map(|region| ProbeRegion {
-            key: shaped.key(region).0.clone(),
             name: shaped.name(region).to_owned(),
             within: shaped
                 .within(region)
-                .map(|within| shaped.key(within).0.clone()),
+                .map(|within| shaped.name(within).to_owned()),
             inside: shaped.inside(region),
             bounds: shaped.bounds(region),
         })
@@ -743,7 +740,7 @@ fn area_of(content: &Content, id: AreaId) -> ProbeArea {
         objects,
         props,
         lights: area.lights.iter().map(|light| light.at).collect(),
-        instance: id.get(content).instance.clone(),
+        instance: id.get(content).private.clone(),
         regions,
     }
 }

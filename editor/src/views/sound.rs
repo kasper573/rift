@@ -15,7 +15,7 @@ use engine::core::units::Meters;
 use engine::core::units::StoreyPos;
 use engine::systems::GameSettings;
 use engine::systems::area::sky::Sky;
-use engine::systems::area::soundscape::{self, HeardAround, ZoneSource};
+use engine::systems::area::soundscape::{self, HeardAround, SoundOver, ZoneSource};
 use engine::systems::area::{self, AreaId};
 use ui::egui::Ui;
 
@@ -395,7 +395,12 @@ fn play_listening(views: &SoundViews, front: Option<&EditorPage>, world: &mut Wo
 
 fn source_name(content: &Content, source: &ZoneSource) -> String {
     let path = match source {
-        ZoneSource::Region { soundscape, .. } => soundscape.path(content),
+        ZoneSource::Place(heard) => {
+            let sounds: Vec<String> = (heard.sounds.iter())
+                .map(|(_, sound)| stem(sound.sound.as_str()))
+                .collect();
+            return sounds.join(" · ");
+        }
         ZoneSource::Prop { prop, .. } => prop.path(content),
         ZoneSource::Liquid(heard) => heard.liquid.path(content),
         ZoneSource::Ground { terrain, .. } => terrain.path(content),
@@ -405,7 +410,10 @@ fn source_name(content: &Content, source: &ZoneSource) -> String {
 
 fn source_said(source: &ZoneSource, off: Meters) -> String {
     match source {
-        ZoneSource::Region { .. } => "a region's soundscape".to_owned(),
+        ZoneSource::Place(heard) if heard.over == SoundOver::WholeArea => {
+            "a place that is the whole area".to_owned()
+        }
+        ZoneSource::Place(_) => "a place".to_owned(),
         ZoneSource::Prop { .. } => format!("a prop, {:.0} m off", off.0),
         ZoneSource::Liquid(heard) if heard.running => {
             format!("the liquid's run, {:.0} m off", off.0)

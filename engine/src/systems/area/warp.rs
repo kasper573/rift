@@ -44,7 +44,7 @@ pub(super) fn doorways(
     doorways_among(scripts, area, modules)
         .map(|(_, object, to)| WarpObject {
             name: object.name.clone().unwrap_or_default(),
-            shape: object.shape,
+            shape: object.shape.clone(),
             to,
         })
         .collect()
@@ -97,7 +97,7 @@ impl EffectDef for Warp {
     fn compile<'c>(&'c self, cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
         let who = effects::aim_anywhere(cx, &self.who)?;
         let to = cx.place(&self.to)?;
-        if to.area.get(cx.content).instance.is_some() {
+        if to.area.get(cx.content).private.is_some() {
             return Err(ScriptFault::new(
                 "warps into an instance",
                 "an enter_instance effect, the only way into an instanced area",
@@ -243,7 +243,7 @@ pub fn warp(world: &mut World, actor: Entity, to: Place) -> Result<(), LineText>
         let words = &messages::of(world.resource::<Content>()).map;
         return Err(LineText::from(words.npcs_stay()));
     }
-    let instanced = to.area.get(world.resource::<Content>()).instance.is_some();
+    let instanced = to.area.get(world.resource::<Content>()).private.is_some();
     if here != Some(to.area) && instanced {
         let words = &messages::of(world.resource::<Content>()).map;
         return Err(LineText::from(words.no_following_into_instance()));

@@ -3,10 +3,29 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::TerrainId;
-use crate::core::content::RowCheck;
-use crate::core::ground::{Air, MadeTerrainRule, MadeTerrains, PaintNames, Ways};
+use crate::core::content::{RowCheck, serial};
+use crate::core::ground::{Air, MadeTerrainRule, MadeTerrains, PaintNames, Relief, Ways};
 use crate::core::math::Within;
 use crate::core::units::{Celsius, Degrees, Meters};
+
+/// How ground finer than any file of it says is made between what the coarser ground says.
+#[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct MadeGround {
+    /// How many thousandths of the difference between its neighbours a made height may stray by.
+    #[schemars(extend("default" = 0))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub detail: u16,
+    /// How many thousandths of the distance between its neighbours a made height may stray by.
+    #[schemars(extend("default" = 0))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub roughness: u16,
+    /// The terrains it takes by its slope and the air over it: the first that holds for a made
+    /// pixel wins.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<MadeTerrain>,
+}
 
 /// A terrain made ground takes where the land and the air over it lie so, as the made heights
 /// carve the land finer than any file of it says: bare rock on the steep sides of the gullies
@@ -30,7 +49,7 @@ pub struct MadeTerrain {
     pub warmth: Option<Within<Celsius>>,
     /// A network of ways it lies along and nowhere else: a path worn through the land.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub way: Option<Ways>,
+    pub path: Option<Ways>,
     /// How far from the liquid's edge it lies, on dry ground, and nowhere farther: a strand along
     /// the shores, as narrow as the shore's own ground however coarse the paint it lies over.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -52,10 +71,28 @@ const FARTHEST_JUNCTIONS: Meters = Meters(100_000.0);
 const NARROWEST_SHORE: Meters = Meters(1.0);
 const WIDEST_SHORE: Meters = Meters(500.0);
 
-/// Refuses a rule naming a terrain the area doesn't list.
-pub(super) fn check(made: &[MadeTerrain], terrains: &[TerrainId], cx: &mut RowCheck) {
-    for (index, rule) in made.iter().enumerate() {
-        let pointer = format!("/made_terrains/{index}");
+/// Holds how an area painted with `terrains`, whose air is as warm as something says where `warm`,
+/// makes its ground to what it can make.
+pub(super) fn check(made: &MadeGround, terrains: &[TerrainId], warm: bool, cx: &mut RowCheck) {
+    for (field, value) in [("detail", made.detail), ("roughness", made.roughness)] {
+        cx.range(
+            format!("/made/{field}"),
+            value,
+            0,
+            Relief::MOST,
+            "thousandths",
+        );
+    }
+    for (index, rule) in made.rules.iter().enumerate() {
+        let pointer = format!("/made/rules/{index}");
+        if rule.warmth.is_some() && !warm {
+            cx.error(
+                format!("{pointer}/warmth"),
+                "bounds a warmth the area can't tell",
+                "an area without air",
+                "This area doesn't say how warm it is. Add Colder with height.",
+            );
+        }
         for (named, at) in std::iter::once((rule.terrain, format!("{pointer}/terrain"))).chain(
             rule.over
                 .iter()
@@ -67,34 +104,36 @@ pub(super) fn check(made: &[MadeTerrain], terrains: &[TerrainId], cx: &mut RowCh
                     at,
                     "names a terrain the area doesn't list",
                     "a terrain missing from /terrains",
-                    "one of the area's terrains",
+                    "This area doesn't paint it. Paint it once, or pick one it has.",
                 );
             }
         }
-        if let Some(way) = &rule.way {
+        if let Some(way) = &rule.path {
             cx.range(
-                format!("{pointer}/way/across"),
+                format!("{pointer}/path/across"),
                 way.across.0,
                 CLOSEST_JUNCTIONS.0,
                 FARTHEST_JUNCTIONS.0,
                 "m",
             );
             cx.range(
-                format!("{pointer}/way/width"),
+                format!("{pointer}/path/width"),
                 way.width.0,
                 NARROWEST_WAY.0,
                 WIDEST_WAY.0,
                 "m",
             );
+            cx.at_least(format!("{pointer}/path/wander"), way.wander.0, 0.0, "m");
+            if way.wander.0 > way.across.0 / 4.0 {
+                cx.error(
+                    format!("{pointer}/path/wander"),
+                    "wanders too far",
+                    way.wander.0,
+                    "Paths can wander at most a quarter of the way between crossings.",
+                );
+            }
             cx.range(
-                format!("{pointer}/way/wander"),
-                way.wander.0,
-                0.0,
-                way.across.0 / 4.0,
-                "m, at most a quarter of the way between junctions,",
-            );
-            cx.range(
-                format!("{pointer}/way/share"),
+                format!("{pointer}/path/share"),
                 way.share,
                 0.0,
                 1.0,
@@ -135,7 +174,7 @@ pub(super) fn rules(
                 over: PaintNames::of(&over?),
                 slope: rule.slope,
                 warmth: rule.warmth,
-                way: rule.way,
+                way: rule.path,
                 shore: rule.shore,
                 under_liquid: rule.under_liquid,
             })

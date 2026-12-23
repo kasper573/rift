@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use super::carve::Carvings;
 use super::prop::PropPlacement;
 use super::scenery::expand::SceneryChunk;
-use super::terrain::{TerrainId, Walk as TerrainWalk};
+use super::terrain::TerrainId;
 use super::{Area, Obstacle};
 use crate::core::aged::{Aged, AgedHold};
 use crate::core::audio::playback::SfxId;
@@ -353,8 +353,8 @@ pub(super) const ANY_LIQUID: Meters = Meters(0.0);
 pub(super) fn draughts(content: &Content, area_modules: &[super::Flattened]) -> Vec<Meters> {
     let mut draughts = crate::systems::mount::draughts(content);
     let spawns_afloat = area_modules.iter().any(|placed| match &placed.module {
-        super::AreaModule::Spawner(spawner) => spawner.afloat(content),
-        super::AreaModule::Population(lives) => lives.population().get(content).afloat(),
+        super::LaidModule::Spawner(spawner) => spawner.afloat(),
+        super::LaidModule::Population(lives) => lives.population.afloat(),
         _ => false,
     });
     if spawns_afloat && !draughts.contains(&ANY_LIQUID) {
@@ -381,8 +381,8 @@ pub(super) fn underfoot(content: &Content, terrains: &[TerrainId]) -> Vec<Underf
         .map(|terrain| {
             let def = terrain.get(content);
             Underfoot {
-                walkable: def.walk == TerrainWalk::Walkable,
-                footstep: def.surface.get(content).footstep,
+                walkable: !def.blocks,
+                footstep: def.footstep,
             }
         })
         .collect()

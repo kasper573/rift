@@ -1,97 +1,70 @@
-use crate::systems::area::stages::COVER;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::audio::playback::SfxId;
-use crate::core::content::SchemaMark;
-use std::collections::BTreeMap;
-
-use crate::core::content::media::{GltfInfos, ImageSizes};
-use crate::core::content::{AudioRef, ImageRef};
-use crate::core::content::{ContentFile, ContentId, Loading, NamedContent, RowCheck, serial};
-use crate::core::ground::{GroveField, Groves};
+use crate::core::content::media::ImageSizes;
+use crate::core::content::{
+    ContentFile, ContentId, ImageRef, Loading, RowCheck, SchemaMark, serial,
+};
+use crate::core::ground::{ClumpField, Clumps};
 use crate::core::math::Rgba;
 use crate::core::render::world::terrain::{GROUND_PICTURE, Mottle, WetLook};
 use crate::core::units::Meters;
-use crate::core::vfx::{ParamValue, VfxShaderId};
-use crate::systems::area::prop::{MAX_SCALE, MIN_SCALE, PropId, ScaleRange, Wading};
+use crate::core::vfx::ShaderUse;
+use crate::systems::area::prop::{MAX_SCALE, MIN_SCALE, PropId, SizeRange, Wading};
+use crate::systems::area::soundscape::SoundLoop;
+use crate::systems::area::stages::COVER;
 
 pub type TerrainId = ContentId<TerrainDef>;
-pub type SurfaceId = ContentId<SurfaceDef>;
 
-/// A terrain the ground is painted with: its colour, under a picture if it has one, the surface
-/// it sounds like underfoot, what is heard where it lies, and whether anyone walks on it.
+/// A terrain the ground is painted with: its colour, under a picture if it has one, what a step
+/// on it sounds like, what is heard where it lies, what grows on it, and whether anyone walks
+/// on it.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerrainDef {
-    /// What the terrain is called.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub name: String,
     /// The colour of the ground.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub color: Rgba,
+    /// What a step on it sounds like.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub footstep: SfxId,
+    /// The picture laid over the ground.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picture: Option<GroundPicture>,
     /// How its colour strays over the ground in broad patches; one tone everywhere without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mottle: Option<Mottle>,
-    /// What a step on it sounds like.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub surface: SurfaceId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sounds: Option<GroundSounds>,
-    /// Whether anyone can walk on it.
-    pub walk: Walk,
+    /// Whether nobody can walk on it.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub blocks: bool,
     /// How much of itself the terrain gives the liquid over it, 0 clean sand or rock to 1 a mud
     /// that clouds shallow liquid in its own colour.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub silt: f32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cover: Option<Cover>,
-    /// What stands wherever the terrain is painted, a storey each: a wood's trees, the bushes
-    /// between them, its boulders. Where two storeys would stand in one another, the later
-    /// one's prop gives way.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub stands: Vec<Stand>,
-    /// How its stands lie in groves and glades; evenly over all of it without.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub groves: Option<Groves>,
     /// How the ground looks soaked through where rain or a shoreline wets it; they leave it as
     /// it is without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wet: Option<WetLook>,
-}
-
-/// What is heard where a terrain lies, the wind over a snowfield or a desert's: each sound on its
-/// soundscape channel, as loud as the share of the ground within `reach` of the listener the
-/// terrain covers, so the sounds of one terrain give way to the next's over the ground between.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
-pub struct GroundSounds {
-    /// How far round the listener the ground counts toward how loud it sounds.
-    pub reach: Meters,
-    /// The loops heard where this terrain lies.
+    /// What is heard where the terrain lies, the wind over a snowfield or a desert's: each as
+    /// loud as the share of the ground within its reach of the listener the terrain covers, so
+    /// the sounds of one terrain give way to the next's over the ground between.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
-    pub channels: Vec<GroundSound>,
-}
-
-/// A loop played on soundscape `channel` where its terrain lies, at `volume`.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct GroundSound {
-    /// The channel it plays on. Sounds that share one take each other's place.
-    pub channel: u32,
-    /// The loop that plays.
-    pub file: AudioRef,
-    /// How loud it plays where the terrain covers all the ground around.
-    #[schemars(extend("default" = serial::one_f32()))]
-    #[serde(
-        default = "serial::one_f32",
-        skip_serializing_if = "serial::is_one_f32"
-    )]
-    pub volume: f32,
+    pub sounds: Vec<SoundLoop>,
+    /// How what grows on it lies in clumps and glades; evenly over all of it without.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clumps: Option<Clumps>,
+    /// What stands wherever the terrain is painted, a storey each: a wood's trees, the bushes
+    /// between them, its boulders. Where two storeys would stand in one another, the later
+    /// one's prop gives way.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stands: Vec<GrowthLayer>,
+    /// The small things that lie or grow on it, drawn near the viewer only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub litter: Option<Litter>,
 }
 
 /// A picture laid over a terrain's ground, repeating every `tile` metres, its shades multiplied
@@ -112,121 +85,171 @@ pub const LARGEST_TILE: Meters = Meters(64.0);
 /// How wide a terrain's mottle patches may lie.
 const NARROWEST_MOTTLE: Meters = Meters(1.0);
 const WIDEST_MOTTLE: Meters = Meters(5000.0);
+/// How far a terrain's sounds may be read round the listener.
+const NEAREST_GROUND: Meters = Meters(1.0);
+const FARTHEST_GROUND: Meters = Meters(1000.0);
+/// The most sounds one terrain or place is heard by.
+pub const MAX_SOUNDS: usize = 16;
 
-/// Props that stand wherever the terrain is painted, as a wood's trees or a scree's boulders do.
-/// It sows `per_square_meter` sites, one to each cell of a lattice of its own, and on each that
-/// takes root grows one of `props` at a scale between `scale`'s, turned any way, where the
-/// terrain paints the ground and nothing placed takes it. Every site follows from `seed` and
-/// where it lies, so a stand grows alike over ground of any size and costs only the ground
-/// looked at.
+/// Small things drawn near the viewer only, which nobody bumps into: what a ground grows or lies
+/// under where it is painted, from heavily to not at all as it blends into others. A shader of
+/// the cover stage draws a `sheet` a hair over the ground, if it has one, and its `layers`, all
+/// of them laid out from `seed`, so a designer can turn the seed until the scatter pleases.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Stand {
-    /// The kinds of prop that grow here.
-    #[schemars(transform = SchemaMark::Unordered.with(true))]
-    pub props: Vec<StandProp>,
-    /// How thickly they are sown.
-    pub per_square_meter: f32,
-    /// How large its props grow, of their models' own size: the larger the thicker the stand
-    /// takes root, and the largest of them lying evenly among the rest, the ones a view shows
-    /// from farthest.
-    #[schemars(extend("default" = ScaleRange::default()))]
-    #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
-    pub scale: ScaleRange,
-    /// Changes where each one grows.
+#[schemars(transform = crate::core::content::laid_as_group)]
+#[schemars(transform = SchemaMark::EitherOf.with(vec!["layers", "sheet"]))]
+pub struct Litter {
+    /// What it is made of, a layer each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layers: Vec<GrowthLayer>,
+    /// Whether the shader also draws a layer lying just over the ground.
+    #[schemars(extend("default" = false))]
+    #[serde(default, skip_serializing_if = "serial::is_false")]
+    pub sheet: bool,
+    /// What draws it.
+    pub drawn_by: ShaderUse,
+    /// Changes where each piece lands.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
-    /// The least room between two of its props, as a share of the mean of how wide the two
+}
+
+/// One layer of what grows on a terrain.
+///
+/// As a stand it sows `per_square_meter` sites, one to each cell of a lattice of its own, and on
+/// each that takes root grows one of `props`, turned any way, where the terrain paints the ground
+/// and nothing placed takes it. Every site follows from `seed` and where it lies, so a stand
+/// grows alike over ground of any size and costs only the ground looked at.
+///
+/// As litter it holds so many copies of its props, or bare blades, on a square metre painted at
+/// full weight.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GrowthLayer {
+    /// The kinds of prop that grow here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(transform = SchemaMark::Unordered.with(true))]
+    pub props: Vec<GrownKind>,
+    /// Bare blades standing up from the ground in place of props, drawn without a model. Litter
+    /// only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blade: Option<Blade>,
+    /// How many a square metre holds.
+    pub per_square_meter: f32,
+    /// How large its props grow, of their models' own size: in a stand the larger the thicker it
+    /// takes root, and the largest of them lying evenly among the rest, the ones a view shows
+    /// from farthest.
+    #[schemars(extend("default" = SizeRange::default()))]
+    #[serde(default, skip_serializing_if = "SizeRange::is_default")]
+    pub size: SizeRange,
+    /// Where among the terrain's clumps and glades it grows. Blades grow evenly.
+    #[schemars(extend("default" = Among::default()))]
+    #[serde(default, skip_serializing_if = "Among::is_anywhere")]
+    pub among: Among,
+    /// Clumps of its own it grows in and nowhere else, thickest and largest at their hearts: an
+    /// outcrop's rocks, a thicket, a drift of one flower. Two layers whose clumps share a seed
+    /// and a width lie in the same places, the one open over less ground inside the other.
+    /// Without it, it grows wherever the terrain's clumps let it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clumps: Option<Clumps>,
+    /// The least room between two of a stand's props, as a share of the mean of how wide the two
     /// lie: where two sites crowd each other the wider prop stays, so a stand sown thicker
     /// than its room allows grows as thick as it can, the large among the small. With none
     /// they stand wherever they are sown, through one another too.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub apart: f32,
-    /// Where among the terrain's groves and glades it grows.
-    #[schemars(extend("default" = GroveSide::default()))]
-    #[serde(default, skip_serializing_if = "GroveSide::is_anywhere")]
-    pub grows: GroveSide,
-    /// Clumps of its own it grows in and nowhere else, thickest and largest at their hearts: an
-    /// outcrop's rocks, a thicket, a bed of ferns. Two stands or cover pieces whose fields
-    /// share a seed and a width lie in the same places, the one open over less ground inside
-    /// the other. Without it, it grows wherever the terrain's groves let it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clumps: Option<Groves>,
-    /// How its kinds keep to patches of their own; mixed evenly without.
+    /// How a stand's kinds keep to patches of their own; mixed evenly without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub patches: Option<StandPatches>,
-    /// How it grows where liquid lies over the ground: without it, it grows on dry ground alone.
+    /// How a stand grows where liquid lies over the ground: without it, it grows on dry ground
+    /// alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wading: Option<Wading>,
+    /// The colours litter's copies are drawn between, each copy somewhere on the way from one to
+    /// the other.
+    #[schemars(extend("default" = Tint::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub tint: Tint,
+    /// What a stand is laid out from; litter has one seed for all its layers.
+    #[schemars(extend("default" = 0))]
+    #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
+    pub seed: u64,
 }
 
-/// A kind of prop a stand grows, how common it is among the stand's kinds, and where among the
-/// terrain's groves it keeps to.
+/// A kind of prop a layer grows, how common it is among the layer's kinds, and where among the
+/// terrain's clumps a stand keeps it.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct StandProp {
+pub struct GrownKind {
     /// The prop that grows.
     pub prop: PropId,
-    /// How common it is among the stand's other kinds.
+    /// How common it is among the layer's other kinds.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub share: f32,
-    #[schemars(extend("default" = StandKeepsTo::default()))]
-    #[serde(default, skip_serializing_if = "StandKeepsTo::is_anywhere")]
-    pub keeps_to: StandKeepsTo,
+    /// Where among the terrain's clumps it keeps to.
+    #[schemars(extend("default" = KeepsTo::default()))]
+    #[serde(default, skip_serializing_if = "KeepsTo::is_anywhere")]
+    pub keeps_to: KeepsTo,
 }
 
-/// Where among its terrain's groves a kind of a stand keeps to: the heart of the groves, where
+/// Where among its terrain's clumps a kind of a stand keeps to: the heart of the clumps, where
 /// the growth lies thickest, or their edges, where it thins toward a glade. It is as much
 /// commoner among the stand's kinds there as the growth is thick or thin, so a wood's fringe is
 /// of the kinds that take the light and its heart of those that stand the shade.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum StandKeepsTo {
+pub enum KeepsTo {
+    /// All over them alike.
     #[default]
     Anywhere,
+    /// Where the growth lies thickest.
     Heart,
+    /// Where the growth thins toward a glade.
     Edge,
 }
 
-impl StandKeepsTo {
+impl KeepsTo {
     pub fn is_anywhere(&self) -> bool {
-        *self == StandKeepsTo::Anywhere
+        *self == KeepsTo::Anywhere
     }
 }
 
-/// Where a stand or a piece of a cover grows among its terrain's groves and glades. In the
-/// groves or in the glades it takes root as often as the growth there is thick or open, and a
-/// stand grows no larger than that share of its range of sizes, so trees thin out and shrink
-/// toward a glade and what fills the glade dwindles under the trees.
+/// Where a layer grows among its terrain's clumps and glades. In the clumps or in the glades it
+/// takes root as often as the growth there is thick or open, and a stand grows no larger than
+/// that share of its range of sizes, so trees thin out and shrink toward a glade and what fills
+/// the glade dwindles under the trees.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum GroveSide {
+pub enum Among {
+    /// Evenly over all of it.
     #[default]
     Anywhere,
-    Thick,
-    Open,
+    /// Where the growth is thick.
+    Clumps,
+    /// Where the ground lies open.
+    Glades,
 }
 
-impl GroveSide {
+impl Among {
     pub fn is_anywhere(&self) -> bool {
-        *self == GroveSide::Anywhere
+        *self == Among::Anywhere
     }
 
-    /// The field something on this side of `groves` grows by, within the field of its `own` if
+    /// The field something on this side of `clumps` grows by, within the field of its `own` if
     /// it has one: none where it grows evenly.
-    pub fn grown_by(self, groves: Option<Groves>, own: Option<Groves>) -> Option<GroveField> {
-        let sided = groves.and_then(|groves| match self {
-            GroveSide::Anywhere => None,
-            GroveSide::Thick => Some(GroveField::thick(groves)),
-            GroveSide::Open => Some(GroveField::open(groves)),
+    pub fn grown_by(self, clumps: Option<Clumps>, own: Option<Clumps>) -> Option<ClumpField> {
+        let sided = clumps.and_then(|clumps| match self {
+            Among::Anywhere => None,
+            Among::Clumps => Some(ClumpField::thick(clumps)),
+            Among::Glades => Some(ClumpField::open(clumps)),
         });
-        match (sided, own.map(GroveField::thick)) {
+        match (sided, own.map(ClumpField::thick)) {
             (Some(sided), Some(own)) => Some(sided.within(own)),
             (sided, own) => sided.or(own),
         }
@@ -238,6 +261,7 @@ impl GroveSide {
 /// least, so a wood is pine here and birch there with both between.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct StandPatches {
     /// How wide each kind's patches are.
     pub across: Meters,
@@ -245,15 +269,94 @@ pub struct StandPatches {
     pub dominance: f32,
 }
 
-/// The most stands a terrain grows.
-pub const MAX_STANDS: usize = 8;
+/// A blade standing up from the ground, `width` across at its root and `height` tall.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Blade {
+    /// How wide the blade is at its root.
+    pub width: Meters,
+    /// How tall the blade stands.
+    pub height: Meters,
+}
+
+/// The two colours what is tinted lies between.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(from = "[Rgba; 2]", into = "[Rgba; 2]")]
+#[schemars(with = "[Rgba; 2]")]
+pub struct Tint {
+    /// One end of the range each copy picks its colour from.
+    pub from: Rgba,
+    /// The other end of the range each copy picks its colour from.
+    pub to: Rgba,
+}
+
+crate::two_ends!(Tint { from, to }: Rgba);
+
+impl Default for Tint {
+    fn default() -> Tint {
+        Tint {
+            from: Rgba::WHITE,
+            to: Rgba::WHITE,
+        }
+    }
+}
+
+/// One kind of thing a litter is made of: blades, or copies of one prop, `per_square_meter` of
+/// them where the terrain is painted at full weight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LitterPiece {
+    pub shape: PieceShape,
+    pub per_square_meter: f32,
+    pub size: SizeRange,
+    pub tint: Tint,
+    pub among: Among,
+    pub clumps: Option<Clumps>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PieceShape {
+    Blade(Blade),
+    Prop(PropId),
+}
+
+impl Litter {
+    /// What its layers are made of, in their order: a layer of several props is a piece each,
+    /// with the prop's share of the layer's thickness.
+    pub fn pieces(&self) -> Vec<LitterPiece> {
+        self.layers
+            .iter()
+            .flat_map(|layer| {
+                let piece = |shape, share: f32| LitterPiece {
+                    shape,
+                    per_square_meter: layer.per_square_meter * share,
+                    size: layer.size,
+                    tint: layer.tint,
+                    among: layer.among,
+                    clumps: layer.clumps,
+                };
+                let shares: f32 = layer.props.iter().map(|kind| kind.share).sum();
+                let props = layer
+                    .props
+                    .iter()
+                    .map(move |kind| piece(PieceShape::Prop(kind.prop), kind.share / shares));
+                let blade = layer
+                    .blade
+                    .map(|blade| piece(PieceShape::Blade(blade), 1.0));
+                props.chain(blade).collect::<Vec<_>>()
+            })
+            .collect()
+    }
+}
+
+/// The most layers a terrain grows in its stands, and in its litter.
+pub const MAX_LAYERS: usize = 8;
 
 /// How far apart a stand may keep its props, as a share of how wide they lie.
 pub const MAX_STAND_APART: f32 = 4.0;
 
-/// The narrowest and the widest a grove or a patch of a kind is told to be.
-pub const NARROWEST_GROVE: Meters = Meters(4.0);
-pub const WIDEST_GROVE: Meters = Meters(10_000.0);
+/// The narrowest and the widest a clump or a patch of a kind is told to be.
+pub const NARROWEST_CLUMP: Meters = Meters(4.0);
+pub const WIDEST_CLUMP: Meters = Meters(10_000.0);
 
 /// The most a kind may stand thicker where it thrives than where it doesn't.
 pub const MAX_DOMINANCE: f32 = 10_000.0;
@@ -261,145 +364,13 @@ pub const MAX_DOMINANCE: f32 = 10_000.0;
 /// The most props a square metre of a stand holds.
 pub const MAX_STAND_DENSITY: f32 = 0.25;
 
-/// What a ground grows or lies under where it is painted, from heavily to not at all as the
-/// material blends into others: a shader of the cover stage, with the parameters the ground fills
-/// it with, drawing a sheet a hair over the painted cells if the cover has one, and the pieces it is
-/// populated with, each a kind of thing scattered at its own ratio, size and colour, all of them
-/// laid out from `seed`, so a designer can turn the seed until the scatter pleases.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
-pub struct Cover {
-    /// Draws the cover.
-    pub shader: VfxShaderId,
-    /// The values the cover's shader is filled with.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
-    pub params: BTreeMap<String, ParamValue>,
-    /// Changes where each piece lands.
-    #[schemars(extend("default" = 0))]
-    #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
-    pub seed: u64,
-    /// Whether the shader also draws a layer lying just over the ground.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub sheet: bool,
-    /// The kinds of small thing scattered over the ground.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub pieces: Vec<CoverPiece>,
-}
-
-/// One kind of thing a cover is populated with: its `shape`, the `ratio` of the ground it covers
-/// where the material is painted at full weight (1 covers the ground entirely with it, 0 none),
-/// and the sizes and colours its copies are drawn from, each copy picking its own.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CoverPiece {
-    /// What each copy is: a blade of grass or a small prop.
-    pub shape: PieceShape,
-    /// How much of the ground it covers where the terrain is painted fully, from 0 to 1.
-    pub ratio: f32,
-    #[schemars(extend("default" = SizeRange::one()))]
-    #[serde(default = "SizeRange::one", skip_serializing_if = "SizeRange::is_one")]
-    pub size: SizeRange,
-    pub color: ColorRange,
-    /// Where among the terrain's groves and glades its copies lie: litter under the trees,
-    /// flowers in the open. Copies of a prop only: blades grow evenly.
-    #[schemars(extend("default" = GroveSide::default()))]
-    #[serde(default, skip_serializing_if = "GroveSide::is_anywhere")]
-    pub grows: GroveSide,
-    /// Drifts of its own its copies lie in and nowhere else, as a stand's clumps: a drift of
-    /// one flower here and none there. Copies of a prop only.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub drifts: Option<Groves>,
-}
-
-/// What a piece is: a blade standing up from the ground, `width` across at its root and `height`
-/// tall, in the piece's colour; or copies of a prop, tinted by the piece's colour.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
-pub enum PieceShape {
-    /// A blade standing up from the ground.
-    Blade {
-        /// How wide the blade is at its root.
-        width: Meters,
-        /// How tall the blade stands.
-        height: Meters,
-    },
-    /// Copies of a prop, tinted by the piece's colour.
-    Prop {
-        /// The prop that is copied.
-        prop: PropId,
-    },
-}
-
-/// The scales a piece's copies are drawn between.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SizeRange {
-    /// The smallest a copy is, as a share of the piece's own size.
-    pub min: f32,
-    /// The largest a copy is, as a share of the piece's own size.
-    pub max: f32,
-}
-
-/// The colours a piece's copies are drawn between, each copy somewhere on the way from one to
-/// the other.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ColorRange {
-    /// One end of the range each copy picks its colour from.
-    pub from: Rgba,
-    /// The other end of the range each copy picks its colour from.
-    pub to: Rgba,
-}
-
-/// How thick a cover may grow: what a whole area at full weight draws in one pass.
+/// How thick litter may grow: what a whole area at full weight draws in one pass.
 pub const MAX_BLADES_PER_SQUARE_METER: f32 = 256.0;
 pub const MAX_STREWN_PER_SQUARE_METER: f32 = 8.0;
-pub const MAX_PIECES: usize = 8;
-/// The least ground a copy is taken to cover, so a tiny prop at a full ratio stays countable.
-const LEAST_BASE_AREA: f32 = 0.0025;
 
-impl SizeRange {
-    pub fn one() -> SizeRange {
-        SizeRange { min: 1.0, max: 1.0 }
-    }
-
-    pub fn is_one(&self) -> bool {
-        *self == SizeRange::one()
-    }
-
-    pub fn mean(&self) -> f32 {
-        (self.min + self.max) / 2.0
-    }
-}
-
-impl CoverPiece {
-    /// How many copies a square metre holds at full weight: the ratio over the ground a copy of
-    /// the mean size covers, `base_area` being what a copy of size 1 covers.
-    pub fn per_square_meter(&self, base_area: f32) -> f32 {
-        let mean = self.size.mean();
-        self.ratio / (base_area.max(LEAST_BASE_AREA) * mean * mean)
-    }
-}
-
-impl PieceShape {
-    /// The ground a copy of size 1 covers: a blade its width squared, a prop the ground under its
-    /// model's bounds.
-    pub fn base_area(&self, prop_bounds: impl Fn(PropId) -> Option<(f32, f32)>) -> f32 {
-        match self {
-            PieceShape::Blade { width, .. } => (width.0 * width.0) as f32,
-            PieceShape::Prop { prop } => prop_bounds(*prop).map_or(1.0, |(x, z)| x * z),
-        }
-    }
-}
-
-impl NamedContent for TerrainDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
+/// The sizes litter's copies may have.
+const SMALLEST_LITTER: f32 = 0.05;
+const LARGEST_LITTER: f32 = 4.0;
 
 impl ContentFile for TerrainDef {
     const TABLE: &'static str = "terrain";
@@ -407,7 +378,6 @@ impl ContentFile for TerrainDef {
     const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
         cx.range(
             "/silt",
             self.silt,
@@ -415,8 +385,10 @@ impl ContentFile for TerrainDef {
             1.0,
             "of itself given to the liquid",
         );
-        if let Some(sounds) = &self.sounds {
-            sounds.check(cx);
+        cx.count("/sounds", self.sounds.len(), 0, MAX_SOUNDS, "sounds");
+        for (index, sound) in self.sounds.iter().enumerate() {
+            let at = format!("/sounds/{index}");
+            sound.check(&at, (NEAREST_GROUND, FARTHEST_GROUND), cx);
         }
         if let Some(wet) = &self.wet {
             cx.range(
@@ -453,135 +425,181 @@ impl ContentFile for TerrainDef {
                 "m",
             );
         }
-        cx.count("/stands", self.stands.len(), 0, MAX_STANDS, "stands");
+        if let Some(clumps) = &self.clumps {
+            check_clumps("/clumps", clumps, cx);
+        }
+        cx.count("/stands", self.stands.len(), 0, MAX_LAYERS, "stands");
         for (index, stand) in self.stands.iter().enumerate() {
-            let at = format!("/stands/{index}");
-            cx.count(format!("{at}/props"), stand.props.len(), 1, 16, "props");
-            for (kind, prop) in stand.props.iter().enumerate() {
-                cx.above_up_to(
-                    format!("{at}/props/{kind}/share"),
-                    prop.share,
-                    0.0,
-                    1000.0,
-                    "times as common,",
-                );
-            }
-            cx.above_up_to(
-                format!("{at}/per_square_meter"),
-                stand.per_square_meter,
-                0.0,
-                MAX_STAND_DENSITY,
-                "props per square metre,",
-            );
-            cx.range(
-                format!("{at}/scale/min"),
-                stand.scale.min,
-                MIN_SCALE,
-                stand.scale.max.min(MAX_SCALE),
-                "times the model's size,",
-            );
-            cx.range(
-                format!("{at}/scale/max"),
-                stand.scale.max,
-                stand.scale.min.max(MIN_SCALE),
-                MAX_SCALE,
-                "times the model's size,",
-            );
-            cx.range(
-                format!("{at}/apart"),
-                stand.apart,
-                0.0,
-                MAX_STAND_APART,
-                "of how wide its props lie",
-            );
-            if let Some(patches) = &stand.patches {
-                cx.range(
-                    format!("{at}/patches/across"),
-                    patches.across.0,
-                    NARROWEST_GROVE.0,
-                    WIDEST_GROVE.0,
-                    "m",
-                );
-                cx.range(
-                    format!("{at}/patches/dominance"),
-                    patches.dominance,
-                    1.0,
-                    MAX_DOMINANCE,
-                    "times as thick where a kind thrives",
-                );
-            }
-            if let Some(wading) = &stand.wading {
-                wading.check(&format!("{at}/wading"), cx);
-            }
-            if let Some(clumps) = &stand.clumps {
-                check_groves(&format!("{at}/clumps"), clumps, cx);
-            }
+            stand.check_stand(&format!("/stands/{index}"), cx);
         }
-        if let Some(groves) = &self.groves {
-            check_groves("/groves", groves, cx);
-        }
-        if let Some(cover) = &self.cover {
-            if cover.pieces.len() > MAX_PIECES {
-                cx.error(
-                    "/cover/pieces",
-                    "too many pieces",
-                    cover.pieces.len(),
-                    format!("at most {MAX_PIECES}"),
-                );
-            }
-            for (index, piece) in cover.pieces.iter().enumerate() {
-                let at = format!("/cover/pieces/{index}");
-                cx.range(
-                    format!("{at}/ratio"),
-                    piece.ratio,
-                    0.0,
-                    1.0,
-                    "of the ground",
-                );
-                cx.range(
-                    format!("{at}/size/min"),
-                    piece.size.min,
-                    0.05,
-                    4.0,
-                    "a scale",
-                );
-                cx.range(
-                    format!("{at}/size/max"),
-                    piece.size.max,
-                    piece.size.min,
-                    4.0,
-                    "a scale",
-                );
-                if let PieceShape::Blade { width, height } = piece.shape {
-                    cx.range(format!("{at}/shape/width"), width.0, 0.01, 0.5, "m");
-                    cx.range(format!("{at}/shape/height"), height.0, 0.05, 1.5, "m");
-                    if !piece.grows.is_anywhere() || piece.drifts.is_some() {
-                        cx.error(
-                            format!("{at}/shape"),
-                            "blades grow evenly",
-                            "a blade told where to grow",
-                            "copies of a prop, or no grows and no drifts",
-                        );
-                    }
-                }
-                if let Some(drifts) = &piece.drifts {
-                    check_groves(&format!("{at}/drifts"), drifts, cx);
-                }
+        if let Some(litter) = &self.litter {
+            cx.count(
+                "/litter/layers",
+                litter.layers.len(),
+                0,
+                MAX_LAYERS,
+                "layers",
+            );
+            for (index, layer) in litter.layers.iter().enumerate() {
+                layer.check_litter(&format!("/litter/layers/{index}"), cx);
             }
         }
     }
 }
 
-fn check_groves(at: &str, groves: &Groves, cx: &mut RowCheck) {
+impl GrowthLayer {
+    fn check_stand(&self, at: &str, cx: &mut RowCheck) {
+        self.check_kinds(at, cx);
+        if self.blade.is_some() {
+            cx.error(
+                format!("{at}/blade"),
+                "not in a stand",
+                "bare blades",
+                "Only litter can be bare blades.",
+            );
+        }
+        if self.tint != Tint::default() {
+            cx.error(
+                format!("{at}/tint"),
+                "not in a stand",
+                "a tint",
+                "Only litter can be tinted.",
+            );
+        }
+        cx.above_up_to(
+            format!("{at}/per_square_meter"),
+            self.per_square_meter,
+            0.0,
+            MAX_STAND_DENSITY,
+            "props per square metre,",
+        );
+        self.size
+            .check(&format!("{at}/size"), (MIN_SCALE, MAX_SCALE), cx);
+        cx.range(
+            format!("{at}/apart"),
+            self.apart,
+            0.0,
+            MAX_STAND_APART,
+            "of how wide its props lie",
+        );
+        if let Some(patches) = &self.patches {
+            cx.range(
+                format!("{at}/patches/across"),
+                patches.across.0,
+                NARROWEST_CLUMP.0,
+                WIDEST_CLUMP.0,
+                "m",
+            );
+            cx.range(
+                format!("{at}/patches/dominance"),
+                patches.dominance,
+                1.0,
+                MAX_DOMINANCE,
+                "times as thick where a kind thrives",
+            );
+        }
+        if let Some(wading) = &self.wading {
+            wading.check(&format!("{at}/wading"), cx);
+        }
+    }
+
+    fn check_litter(&self, at: &str, cx: &mut RowCheck) {
+        self.check_kinds(at, cx);
+        let kept = self
+            .props
+            .iter()
+            .position(|kind| !kind.keeps_to.is_anywhere());
+        let stands_only = [
+            (self.apart != 0.0, "apart".to_owned()),
+            (self.patches.is_some(), "patches".to_owned()),
+            (self.wading.is_some(), "wading".to_owned()),
+            (self.seed != 0, "seed".to_owned()),
+            (
+                kept.is_some(),
+                format!("props/{}/keeps_to", kept.unwrap_or_default()),
+            ),
+        ];
+        for (_, field) in stands_only.into_iter().filter(|(stated, _)| *stated) {
+            cx.error(
+                format!("{at}/{field}"),
+                "not in litter",
+                field.rsplit('/').next().unwrap_or_default(),
+                "Litter can't keep this. Move the layer to Stands.",
+            );
+        }
+        let most = match self.blade {
+            Some(_) => MAX_BLADES_PER_SQUARE_METER,
+            None => MAX_STREWN_PER_SQUARE_METER,
+        };
+        cx.at_least(
+            format!("{at}/per_square_meter"),
+            self.per_square_meter,
+            0.0,
+            "on a square metre",
+        );
+        if self.per_square_meter > most {
+            cx.error(
+                format!("{at}/per_square_meter"),
+                "too thick",
+                self.per_square_meter,
+                format!("Too thick: at most {most} on a square metre."),
+            );
+        }
+        self.size
+            .check(&format!("{at}/size"), (SMALLEST_LITTER, LARGEST_LITTER), cx);
+        if let Some(blade) = &self.blade {
+            cx.range(format!("{at}/blade/width"), blade.width.0, 0.01, 0.5, "m");
+            cx.range(format!("{at}/blade/height"), blade.height.0, 0.05, 1.5, "m");
+            if !self.among.is_anywhere() || self.clumps.is_some() {
+                cx.error(
+                    format!("{at}/blade"),
+                    "blades told where to grow",
+                    "among or clumps",
+                    "Blades grow evenly.",
+                );
+            }
+        }
+    }
+
+    fn check_kinds(&self, at: &str, cx: &mut RowCheck) {
+        if self.props.is_empty() != self.blade.is_some() {
+            let found = match self.blade {
+                Some(_) => "both",
+                None => "neither",
+            };
+            cx.error(
+                format!("{at}/props"),
+                "props or a blade",
+                found,
+                "A layer has props or a blade.",
+            );
+        }
+        cx.count(format!("{at}/props"), self.props.len(), 0, 16, "props");
+        for (index, kind) in self.props.iter().enumerate() {
+            cx.above_up_to(
+                format!("{at}/props/{index}/share"),
+                kind.share,
+                0.0,
+                1000.0,
+                "times as common,",
+            );
+        }
+        if let Some(clumps) = &self.clumps {
+            check_clumps(&format!("{at}/clumps"), clumps, cx);
+        }
+    }
+}
+
+fn check_clumps(at: &str, clumps: &Clumps, cx: &mut RowCheck) {
     cx.range(
         format!("{at}/across"),
-        groves.across.0,
-        NARROWEST_GROVE.0,
-        WIDEST_GROVE.0,
+        clumps.across.0,
+        NARROWEST_CLUMP.0,
+        WIDEST_CLUMP.0,
         "m",
     );
-    cx.range(format!("{at}/open"), groves.open, 0.0, 1.0, "of its ground");
-    cx.range(format!("{at}/rim"), groves.rim, 0.0, 1.0, "of its ground");
+    cx.range(format!("{at}/open"), clumps.open, 0.0, 1.0, "of its ground");
+    cx.range(format!("{at}/rim"), clumps.rim, 0.0, 1.0, "of its ground");
 }
 
 /// Every ground's picture is the size the ground draws its pictures at.
@@ -600,113 +618,24 @@ pub fn check_pictures(loading: &mut Loading) {
                 "/picture/image",
                 "wrong size",
                 format!("{} × {} pixels", size.0, size.1),
-                format!("{GROUND_PICTURE} × {GROUND_PICTURE} pixels"),
+                format!("Ground pictures are {GROUND_PICTURE} × {GROUND_PICTURE} pixels."),
             );
         }
         loading.row_errors(id, check);
     }
 }
 
-/// Every ground's cover names a shader of the cover stage, fills only the parameters it declares,
-/// each with a value of its kind and within its range, and grows no thicker than the engine
-/// draws: at a full ratio a piece's copies per square metre, counted over the ground a copy
-/// covers, stay within the budget of its shape.
+/// Every terrain's litter is drawn by a shader of the cover stage.
 pub fn check_all(loading: &mut Loading) {
     let content = loading.content();
-    let models = content.built::<GltfInfos>();
-    let prop_bounds = |prop: PropId| {
-        let bounds = models.0.get(&prop.get(&content).model.path())?.bounds;
-        Some((bounds.max.x - bounds.min.x, bounds.max.z - bounds.min.z))
-    };
     for (id, terrain) in loading.rows::<TerrainDef>(&content) {
-        let Some(cover) = &terrain.cover else {
+        let Some(litter) = &terrain.litter else {
             continue;
         };
         let mut check = RowCheck::default();
-        let shader = cover.shader.get(&content);
-        if shader.stage != COVER {
-            check.error(
-                "/cover/shader",
-                "a shader of another stage",
-                shader.stage.label(),
-                "a shader of the cover stage",
-            );
-        }
-        for (index, piece) in cover.pieces.iter().enumerate() {
-            let density = piece.per_square_meter(piece.shape.base_area(prop_bounds));
-            let (most, what) = match piece.shape {
-                PieceShape::Blade { .. } => (MAX_BLADES_PER_SQUARE_METER, "blades"),
-                PieceShape::Prop { .. } => (MAX_STREWN_PER_SQUARE_METER, "copies"),
-            };
-            if density > most {
-                check.error(
-                    format!("/cover/pieces/{index}/ratio"),
-                    "too thick",
-                    format!("{density:.0} {what} per square metre at full weight"),
-                    format!("at most {most:.0}: a lower ratio or larger pieces"),
-                );
-            }
-        }
-        for (name, value) in &cover.params {
-            shader.check_fill(
-                &mut check,
-                &format!("/cover/params/{name}"),
-                name,
-                Some(value),
-            );
-        }
+        litter
+            .drawn_by
+            .check(&content, COVER, "/litter/drawn_by", &mut check);
         loading.row_errors(id, check);
-    }
-}
-
-#[derive(
-    JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, strum::IntoStaticStr,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum Walk {
-    Walkable,
-    Blocks,
-}
-
-impl GroundSounds {
-    fn check(&self, cx: &mut RowCheck) {
-        cx.range("/sounds/reach", self.reach.0, 1.0, 1000.0, "m");
-        cx.count("/sounds/channels", self.channels.len(), 1, 16, "channels");
-        for (index, sound) in self.channels.iter().enumerate() {
-            let at = format!("/sounds/channels/{index}");
-            cx.range(
-                format!("{at}/channel"),
-                sound.channel,
-                1,
-                64,
-                "a channel number",
-            );
-            cx.range(format!("{at}/volume"), sound.volume, 0.0, 4.0, "volume");
-        }
-    }
-}
-
-/// What ground sounds like underfoot.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SurfaceDef {
-    /// What the surface is called.
-    pub name: String,
-    /// The sound a step on it makes.
-    pub footstep: SfxId,
-}
-
-impl NamedContent for SurfaceDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl ContentFile for SurfaceDef {
-    const TABLE: &'static str = "surface";
-
-    fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
     }
 }

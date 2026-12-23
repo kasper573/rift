@@ -71,6 +71,19 @@ pub fn corners(rect: Rect<Meters>) -> [Pos<Meters>; 4] {
     ]
 }
 
+/// The rectangle the closed `outline` goes round, where it is one that lies along the axes: four
+/// corners, from any of them and either way round.
+pub fn boxed(outline: &[Pos<Meters>]) -> Option<Rect<Meters>> {
+    let [a, b, c, d] = outline else {
+        return None;
+    };
+    let level = |a: &Pos<Meters>, b: &Pos<Meters>| a.y == b.y && a.x != b.x;
+    let upright = |a: &Pos<Meters>, b: &Pos<Meters>| a.x == b.x && a.y != b.y;
+    let across_first = level(a, b) && upright(b, c) && level(c, d) && upright(d, a);
+    let down_first = upright(a, b) && level(b, c) && upright(c, d) && level(d, a);
+    (across_first || down_first).then(|| Rect::from_points([*a, *c]))
+}
+
 /// An actor's body for hit tests: a capsule standing on its feet, `radius` wide around its
 /// position and `height` tall.
 #[derive(JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]

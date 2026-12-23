@@ -77,8 +77,8 @@ fn camp() -> testkit::Game {
         )
         .edit_scene("area", support::AREA, |scene| {
             *scene = json!([
-                { "type": "resident", "npc": path("npc", "orc"), "at": { "x": 4.0, "y": 4.0 } },
-                { "type": "resident", "npc": path("npc", "chief"), "at": { "x": 5.0, "y": 4.0 } },
+                { "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 4.0, "y": 4.0 } },
+                { "type": "life", "who": [{ "what": path("npc", "chief") }], "at": { "x": 5.0, "y": 4.0 } },
             ]);
         })
 }
@@ -144,7 +144,10 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
     assert!(listed[0].contains("orc has no appearance"), "{listed:?}");
     assert_eq!(standing(&mut editor), Err(vec![orc.clone()]));
 
-    change(&mut editor, &area, |area| area["max_slope"] = json!(30.0)).expect("written");
+    change(&mut editor, &area, |area| {
+        area["steepest_walk"] = json!(30.0)
+    })
+    .expect("written");
     support::settled(&mut editor);
     let refused = change(&mut editor, &orc, |orc| orc["leash"] = json!("far")).expect_err("wrong");
     assert!(refused.contains("wrong type"), "{refused}");
@@ -152,7 +155,7 @@ fn a_thing_that_loses_what_only_it_can_say_is_listed_and_leaves_the_rest_open_to
     drop(editor);
 
     let mut editor = support::reopen(&scratch);
-    assert_eq!(problems(&editor).len(), 1, "opened anew it is as it was");
+    assert_eq!(problems(&editor), listed, "opened anew it is as it was");
     assert_eq!(standing(&mut editor), Err(vec![orc.clone()]));
     change(&mut editor, &orc, |orc| orc["appearance"] = look).expect("written");
     support::settled(&mut editor);

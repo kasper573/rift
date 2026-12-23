@@ -203,8 +203,7 @@ fn a_global_player_is_handed_only_to_what_reaches_a_player_anywhere() {
 #[test]
 fn what_is_said_aloud_reaches_a_terminal_with_who_said_it_and_a_scripts_words_only_within_earshot()
 {
-    let crier =
-        json!([{ "type": "resident", "npc": "crier.npc.json", "at": { "x": 3.0, "y": 2.0 } }]);
+    let crier = json!([{ "type": "life", "who": [{ "what": "crier.npc.json" }], "at": { "x": 3.0, "y": 2.0 } }]);
     let content = Game::new()
         .area("camp", &Map::open(6, 6), crier)
         .hero("camp", 2.0, 2.0)
@@ -493,7 +492,7 @@ fn a_command_being_typed_goes_on_by_name_and_then_by_what_the_input_at_hand_take
         [""; 0],
         "nor to one the caller doesn't see, who stays hidden from them by name and distance"
     );
-    assert_eq!(offered(&mut sim, 1, "/warp ca"), ["camp"]);
+    assert_eq!(offered(&mut sim, 1, "/warp cam"), ["camp"]);
     assert_eq!(
         suggested(&mut sim, 1, "/warp camp, 3, ").usage,
         "y: /warp <to>, [x], [y], [storey]"
@@ -529,18 +528,13 @@ fn game() -> Game {
         )
         .sfx("creak")
         .row(
-            "surface",
-            "boards",
-            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
-        )
-        .row(
             "floor",
             "loft",
             json!({
                 "name": "Loft",
                 "look": {
                     "type": "slab", "material": path("prop_material", "stone"), "tile": 2.0,
-                    "thick": 0.2, "surface": path("surface", "boards"),
+                    "thick": 0.2, "footstep": path("sfx", "creak"),
                 },
             }),
         )

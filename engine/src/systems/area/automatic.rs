@@ -71,12 +71,21 @@ pub fn hidden(
         .filter(|skip| skip.piece == piece)
         .map(|skip| skip.at)
         .collect();
-    if skips.is_empty() {
+    nearest_pieces(&skips, places)
+}
+
+/// Which of the pieces lying at `places` lie nearest each of `left_out`, within [`SKIP_REACH`],
+/// by their place among them.
+pub fn nearest_pieces(
+    left_out: &[Pos<Meters>],
+    places: impl Iterator<Item = Pos<Meters>>,
+) -> Vec<usize> {
+    if left_out.is_empty() {
         return Vec::new();
     }
-    let mut nearest: Vec<Option<(usize, f64)>> = vec![None; skips.len()];
+    let mut nearest: Vec<Option<(usize, f64)>> = vec![None; left_out.len()];
     for (index, at) in places.enumerate() {
-        for (skip, held) in skips.iter().zip(&mut nearest) {
+        for (skip, held) in left_out.iter().zip(&mut nearest) {
             let off = (at - *skip).length();
             if off <= SKIP_REACH.0 && held.is_none_or(|(_, nearer)| off < nearer) {
                 *held = Some((index, off));

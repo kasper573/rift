@@ -63,7 +63,7 @@ fn a_reference_is_told_once_at_the_file_that_says_it() {
             .npc("wolf", 10.0, json!([]))
             .row("npc", "dire_wolf", dire_wolf)
             .edit("area", "start", |start| {
-                start.as_object_mut().expect("fields").remove("climate");
+                start.as_object_mut().expect("fields").remove("weather");
             });
         let (reader, text) = read_with_text(game, file);
         registry()
@@ -77,9 +77,9 @@ fn a_reference_is_told_once_at_the_file_that_says_it() {
     let based = json!({ "based_on": wolf, "name": "Dire wolf" });
     assert_eq!(named(&dire, based.clone()), [of("/based_on", &wolf)]);
     assert!(named(&wolf, based.clone()).contains(&of("/appearance/model", &path("model", "wolf"))));
-    let climate = of("/climate", &path("climate", "start"));
-    assert!(!named(&area, based.clone()).contains(&climate));
-    assert!(named(default, based).contains(&climate));
+    let weather = of("/weather", &path("weather", "start"));
+    assert!(!named(&area, based.clone()).contains(&weather));
+    assert!(named(default, based).contains(&weather));
 
     let astray = json!({
         "based_on": "gone.npc.json", "name": "Dire wolf",

@@ -2,7 +2,6 @@ use engine::core::card::CardStyleFixture;
 use engine::core::content::fixture::FixtureLock;
 use engine::core::content::{ContentFile, Fixture};
 use engine::core::vfx::{ParamKind, ShaderParam, Stage, VfxShaderDef};
-use engine::systems::area::AreaFixture;
 use engine::systems::attention::AttentionMark;
 use engine::systems::chat::ChatChannel;
 use engine::systems::class::LevelVfx;
@@ -17,7 +16,7 @@ use engine::systems::stat::VitalVfx;
 use serde_json::{Value, json};
 use strum::VariantArray;
 
-use crate::{Game, Map};
+use crate::Game;
 
 impl Game {
     /// Every row the engine itself requires, each in its plainest form that keeps what the engine
@@ -41,9 +40,6 @@ impl Game {
         let game = each::<LevelVfx>(game, |game, key, _| game.vfx(key));
         let game = each::<PopShader>(game, shader_fixture);
         let game = each::<AimVfx>(game, vfx_fixture);
-        let game = each::<AreaFixture>(game, |game, key, _| {
-            game.area(key, &Map::open(8, 8), character_select_scene())
-        });
         let game = each::<GlyphFixture>(game, |game, key, _| {
             let picture = format!("fixtures/{key}_glyph.png");
             let shown = json!({ "free": 0.2, "pointed": 0.6, "chosen": 1.0 });
@@ -123,22 +119,6 @@ fn vfx_fixture(game: Game, key: &str, locks: Vec<FixtureLock>) -> Game {
     game.vfx(key).edit("vfx", key, |vfx| {
         vfx["params"] = Value::Array(params.clone());
     })
-}
-
-/// A character select scene of three places in a row, looked on from the south.
-fn character_select_scene() -> Value {
-    let place = |x: f32| json!({ "type": "character_place", "at": { "x": x, "y": 4.0 } });
-    json!([
-        place(2.0),
-        place(4.0),
-        place(6.0),
-        {
-            "type": "overlook",
-            "eye": { "x": 4.0, "y": 7.5 }, "eye_height": 2.0,
-            "target": { "x": 4.0, "y": 4.0 }, "target_height": 1.0,
-            "fov": 40.0,
-        },
-    ])
 }
 
 fn each<F: Fixture>(game: Game, add: impl Fn(Game, &str, Vec<FixtureLock>) -> Game) -> Game {

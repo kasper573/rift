@@ -332,20 +332,13 @@ pub(crate) fn color_of(module: &AreaModule) -> Color32 {
 pub(crate) fn module_color(kind: AreaModuleKind) -> Color32 {
     match kind {
         AreaModuleKind::Object => Color32::from_rgb(255, 200, 80),
-        AreaModuleKind::Fog => Color32::from_rgb(200, 210, 225),
         AreaModuleKind::Prop => Color32::from_rgb(140, 220, 140),
-        AreaModuleKind::Strewn => Color32::from_rgb(110, 190, 110),
         AreaModuleKind::Light => Color32::from_rgb(255, 240, 160),
         AreaModuleKind::Blueprint => Color32::from_rgb(90, 220, 220),
-        AreaModuleKind::Spawner => Color32::from_rgb(255, 120, 120),
-        AreaModuleKind::Population => Color32::from_rgb(230, 150, 90),
-        AreaModuleKind::Resident => Color32::from_rgb(255, 160, 200),
+        AreaModuleKind::Life => Color32::from_rgb(255, 120, 120),
         AreaModuleKind::Script => Color32::from_gray(200),
-        AreaModuleKind::CharacterPlace => Color32::from_rgb(255, 220, 150),
-        AreaModuleKind::Overlook => Color32::from_rgb(200, 180, 255),
-        AreaModuleKind::Region => Color32::from_rgb(0, 220, 240),
+        AreaModuleKind::Place => Color32::from_rgb(0, 220, 240),
         AreaModuleKind::Building => Color32::from_rgb(220, 170, 120),
-        AreaModuleKind::Liquid => Color32::from_rgb(80, 150, 230),
         AreaModuleKind::Floor => Color32::from_rgb(190, 190, 170),
         AreaModuleKind::Roof => Color32::from_rgb(200, 110, 90),
         AreaModuleKind::Wall => Color32::from_rgb(170, 150, 140),
@@ -800,10 +793,10 @@ pub(super) fn drawn_unasked(snapshot: &AreaSnapshot, module: &AreaModule) -> boo
     !outlined_on_ground(snapshot, module) && shown_unasked(module)
 }
 
-/// Whether a module shows on the map when nothing asks for it: a scatter or a blueprint placement,
-/// which can tile a whole area, only when selected or hovered.
+/// Whether a module shows on the map when nothing asks for it: a place with a scatter or a
+/// blueprint placement, which can tile a whole area, only when selected or hovered.
 fn shown_unasked(module: &AreaModule) -> bool {
-    !matches!(module, AreaModule::Strewn(_) | AreaModule::Blueprint(_))
+    !scatters(module) && !matches!(module, AreaModule::Blueprint(_))
 }
 
 /// Whether a module is outlined on the ground by the rectangle it takes, as a line the viewport
@@ -812,17 +805,12 @@ fn outlined_on_ground(snapshot: &AreaSnapshot, module: &AreaModule) -> bool {
     match module {
         AreaModule::Object(_) => !shapes::is_point(module),
         AreaModule::Blueprint(_) => loads(snapshot, module),
-        AreaModule::Fog(_) | AreaModule::Strewn(_) | AreaModule::Spawner(_) => true,
-        AreaModule::Population(lives) => lives.anchor().is_some(),
+        AreaModule::Life(life) => !life.outline.is_empty(),
+        AreaModule::Place(place) => place.scatter.is_some() || place.fog.is_some(),
         AreaModule::Prop(_)
         | AreaModule::Light(_)
-        | AreaModule::Resident(_)
         | AreaModule::Script(_)
-        | AreaModule::CharacterPlace(_)
-        | AreaModule::Overlook(_)
-        | AreaModule::Region(_)
         | AreaModule::Building(_)
-        | AreaModule::Liquid(_)
         | AreaModule::Floor(_)
         | AreaModule::Roof(_)
         | AreaModule::Wall(_)
@@ -911,12 +899,14 @@ fn pick_outlines<'a>(
     }
 }
 
-/// Whether a module stands props the picture shows: a prop, a scatter, or a blueprint placement.
+/// Whether a module stands props the picture shows: a prop, a place with a scatter, or a blueprint
+/// placement.
 fn stands_props(module: &AreaModule) -> bool {
-    matches!(
-        module,
-        AreaModule::Prop(_) | AreaModule::Strewn(_) | AreaModule::Blueprint(_)
-    )
+    scatters(module) || matches!(module, AreaModule::Prop(_) | AreaModule::Blueprint(_))
+}
+
+fn scatters(module: &AreaModule) -> bool {
+    matches!(module, AreaModule::Place(place) if place.scatter.is_some())
 }
 
 /// A module drawn over the picture by its own shape.
@@ -956,25 +946,15 @@ fn draw_shape(
                 6.0,
             );
         }
-        AreaModule::Region(region) => {
-            painter.add(egui::Shape::closed_line(
-                canvas.polyline(&region.border),
-                stroke,
-            ));
+        AreaModule::Place(place) => {
+            for outline in &place.outlines {
+                painter.add(egui::Shape::closed_line(canvas.polyline(outline), stroke));
+            }
         }
-        AreaModule::Resident(resident) => {
-            painter.add(egui::Shape::closed_line(
-                canvas.circle(resident.at, 0.35),
-                stroke,
-            ));
-            let heading = resident.at
-                + resident
-                    .facing
-                    .rotate(engine::core::math::Offset::new(0.0, -0.7));
-            painter.add(egui::Shape::line(
-                canvas.polyline(&[resident.at, heading]),
-                stroke,
-            ));
+        AreaModule::Life(life) if let Some((_, at)) = shapes::standing(life) => {
+            painter.add(egui::Shape::closed_line(canvas.circle(at, 0.35), stroke));
+            let heading = at + life.facing.rotate(Offset::new(0.0, -0.7));
+            painter.add(egui::Shape::line(canvas.polyline(&[at, heading]), stroke));
         }
         _ => {
             let center = bounds.center();
@@ -993,14 +973,16 @@ pub(super) fn overlay_soundscape_reach(
 ) {
     let canvas = &frame.canvas;
     for part in selected_parts(editor, &frame.bundle) {
-        let Some(AreaModule::Region(region)) = frame.module(&part) else {
+        let Some(AreaModule::Place(place)) = frame.module(&part) else {
             continue;
         };
-        if region.soundscape.is_none() || region.border.is_empty() {
+        let farthest = (place.sounds.iter())
+            .map(|sound| sound.reach.0)
+            .reduce(f64::max);
+        let (Some(reach), Some(bounds)) = (farthest, place.bounds()) else {
             continue;
-        }
-        let reach = region.reach.0;
-        let outer = Rect::from_points(region.border.iter().copied()).inflate(reach, reach);
+        };
+        let outer = bounds.inflate(reach, reach);
         let color = Color32::from_rgba_unmultiplied(170, 110, 255, 120);
         let line = canvas.outline(outer);
         ui::paint::dashed_line(painter, &line, EStroke::new(1.0, color), 6.0, 6.0);

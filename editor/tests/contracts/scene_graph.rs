@@ -428,10 +428,7 @@ fn many_strewn_patches_in_a_folder_fold_into_one_row() {
     let folded = &listed[1];
     let row = source.row(folded);
     assert!(row.folder && source.is_folder(folded));
-    assert_eq!(
-        (row.name.as_str(), row.detail.as_str()),
-        ("Strewn patches", "40")
-    );
+    assert_eq!((row.name.as_str(), row.detail.as_str()), ("Places", "40"));
     let members = source.children(folded);
     assert_eq!(members.len(), 40);
     assert_eq!(members[0], format!("{many}/children/1"));

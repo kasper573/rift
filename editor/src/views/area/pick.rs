@@ -1,10 +1,9 @@
 use engine::core::math::Pos;
 use engine::core::units::StoreyPos;
 use engine::core::units::{Meters, Storey};
-use engine::systems::area::AreaModule;
+use engine::systems::area::LaidModule;
 use engine::systems::area::blueprint::Flattened;
 use engine::systems::area::soundscape::ZoneSource;
-use engine::systems::liquid::LiquidLaid;
 
 use super::{AreaFrame, StagePart};
 use crate::app::Editor;
@@ -28,40 +27,25 @@ pub(super) fn hear(editor: &mut Editor, frame: &AreaFrame, at: StoreyPos) {
 }
 
 /// What a click on the name of what makes a sound picks: the node of the scene that lays it, or
-/// the file of the terrain that sounds.
+/// the file of the terrain or the liquid that sounds.
 fn source_pick(frame: &AreaFrame, source: &ZoneSource) -> Option<SourcePick> {
     let placed = &frame.picture.placed;
     let node =
         |found: Option<&Flattened>| found.map(|placed| SourcePick::Node(placed.origin.clone()));
     match source {
-        ZoneSource::Region { soundscape, border } => node(placed.iter().find(|placed| {
-            matches!(&placed.module, AreaModule::Region(region)
-                if region.soundscape == Some(*soundscape) && *region.border == **border)
-        })),
+        ZoneSource::Place(heard) => node(
+            placed
+                .iter()
+                .find(|placed| matches!(&placed.module, LaidModule::Heard(laid) if laid == heard)),
+        ),
         ZoneSource::Prop { prop, at } => node(placed.iter().find(|placed| {
-            matches!(&placed.module, AreaModule::Prop(placement)
+            matches!(&placed.module, LaidModule::Prop(placement)
                 if placement.prop == *prop && placement.at == *at)
         }))
         .or_else(|| frame.hit(*at).map(SourcePick::Node)),
-        ZoneSource::Liquid(heard) => {
-            let off = |laid: &LiquidLaid| {
-                laid.points()
-                    .iter()
-                    .map(|point| (*point - heard.nearest).length())
-                    .fold(f64::INFINITY, f64::min)
-            };
-            let liquids = placed.iter().filter_map(|placed| match &placed.module {
-                AreaModule::Liquid(
-                    laid @ (LiquidLaid::Body { liquid, .. } | LiquidLaid::Path { liquid, .. }),
-                ) if *liquid == heard.liquid => Some((off(laid), placed)),
-                _ => None,
-            });
-            node(
-                liquids
-                    .min_by(|a, b| a.0.total_cmp(&b.0))
-                    .map(|(_, placed)| placed),
-            )
-        }
+        ZoneSource::Liquid(heard) => Some(SourcePick::File(
+            heard.liquid.path(&frame.content).to_owned(),
+        )),
         ZoneSource::Ground { terrain, .. } => {
             Some(SourcePick::File(terrain.path(&frame.content).to_owned()))
         }

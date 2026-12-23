@@ -1,45 +1,21 @@
-use engine::core::content::Content;
 use engine::core::content::ContentFile;
 use engine::core::math::{Pos, Rng};
 use engine::core::units::Meters;
-use engine::field;
+use engine::systems::area::life::{Life, LifeShare};
 use engine::systems::area::{self};
 use engine::systems::npc::{NpcDef, NpcModule};
-use engine::systems::population::{PopulationDef, PopulationId, SpawnShare, Spawns};
-use engine::systems::spawner::{Spawner, SpawnerWave, Stocked};
+use engine::systems::population::{SpawnShare, Spawns};
+use engine::systems::spawner::Stocked;
 use engine::systems::stat::StatKind;
 use ui::chip;
-use ui::controls;
-use ui::egui::{Align, Layout, Ui};
+use ui::egui::Ui;
 use ui::form;
 use ui::sheet;
 use ui::theme;
 
 use super::placement::short_value;
-use crate::forms::{self, FormAction, FormCx};
+use crate::forms::{FormAction, FormCx};
 use crate::tabs::shown_path;
-
-/// A way to open the population file a module keeps.
-pub(super) fn from_population(ui: &mut Ui, cx: &mut FormCx, population: PopulationId) {
-    let reader = cx.project.reader();
-    let Some(path) = reader.path_of(population) else {
-        return;
-    };
-    ui.add_space(4.0);
-    if chip::colored(
-        ui,
-        format!("{} →", shown_path(path)),
-        theme::INPUT,
-        theme::CODE,
-    )
-    .clicked()
-    {
-        cx.actions.push(FormAction::OpenRow {
-            table: PopulationDef::TABLE.to_owned(),
-            key: path.to_owned(),
-        });
-    }
-}
 
 /// What the npc at `npc` brings to every module placing it: its scripts and its health, and a way
 /// to open it.
@@ -98,51 +74,26 @@ pub(super) fn from_npc(ui: &mut Ui, cx: &mut FormCx, npc: &str) {
     }
 }
 
-/// Every wave of `spawner`, each under its number with the population it keeps and how many, a
-/// way to take one away while others are left, and a way to add another.
-pub(super) fn populations_card(
-    ui: &mut Ui,
-    cx: &mut FormCx,
-    spawner: &mut Spawner,
-    path: &str,
-) -> bool {
-    let mut changed = false;
-    let mut remove = None;
-    let alone = spawner.populations.len() == 1;
-    for (index, wave) in spawner.populations.iter_mut().enumerate() {
-        let wave_path = format!("{path}{}/{index}", field!(Spawner, populations));
-        ui.horizontal(|ui| {
-            sheet::section(ui, &format!("Population {}", index + 1));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if !alone
-                    && controls::remove(ui, "Remove")
-                        .on_hover_text("Take this population away")
-                        .clicked()
-                {
-                    remove = Some(index);
-                }
-            });
-        });
-        ui.push_id(("population", index), |ui| {
-            changed |= forms::of_type(ui, cx, wave, &wave_path).is_some();
-        });
+/// The entries of a scene nobody is left in once every entry `gone` names is taken out of it: the
+/// rounds of `life`, which stands at `at`, or the life itself.
+pub(crate) fn emptied(life: &Life, at: &str, gone: &dyn Fn(&str) -> bool) -> Vec<String> {
+    let nobody = |who: &[LifeShare], at: &str| {
+        !who.is_empty() && (0..who.len()).all(|index| gone(&format!("{at}/who/{index}")))
+    };
+    let Some(waves) = &life.waves else {
+        let whole = nobody(&life.who, at).then(|| at.to_owned());
+        return whole.into_iter().collect();
+    };
+    let rounds: Vec<String> = (waves.rounds.iter().enumerate())
+        .map(|(index, round)| (format!("{at}/waves/rounds/{index}"), round))
+        .filter(|(at, round)| nobody(&round.who, at))
+        .map(|(at, _)| at)
+        .collect();
+    if !rounds.is_empty() && rounds.len() == waves.rounds.len() {
+        vec![at.to_owned()]
+    } else {
+        rounds
     }
-    if let Some(index) = remove {
-        spawner.populations.remove(index);
-        changed = true;
-    }
-    if controls::button(ui, "+ population")
-        .on_hover_text("Another population, to take its turn after the ones before it")
-        .clicked()
-    {
-        let copied = spawner.populations.last().copied();
-        spawner.populations.extend(copied.map(|wave| SpawnerWave {
-            size: wave.size.or(Some(wave.max_spawned_at_once)),
-            ..wave
-        }));
-        changed = true;
-    }
-    changed
 }
 
 /// What a preview of something stocked stands, and where.
@@ -156,7 +107,6 @@ pub(crate) struct PreviewPlace {
 /// turn: rolled from `seed` among the shares `holds` says the sky has now, each as likely as its
 /// weight, on ground the population can live on.
 pub(crate) fn preview_places(
-    content: &Content,
     area: &area::Area,
     stocked: &Stocked,
     seed: u64,
@@ -165,7 +115,7 @@ pub(crate) fn preview_places(
     let Some(wave) = stocked.spawner.populations.first() else {
         return Vec::new();
     };
-    let population = wave.population.get(content);
+    let population = &wave.population;
     let count = wave.max_spawned_at_once;
     let mut rng = Rng::new(
         seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)

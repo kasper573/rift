@@ -180,7 +180,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
         .area(
             "gate",
             &Map::open(12, 12),
-            json!([{ "type": "resident", "npc": path("npc", "keeper"), "at": { "x": 4.0, "y": 4.0 } }]),
+            json!([{ "type": "life", "who": [{ "what": path("npc", "keeper") }], "at": { "x": 4.0, "y": 4.0 } }]),
         )
         .hero("gate", 4.0, 5.0)
         .resource("key", 10)

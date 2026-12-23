@@ -195,7 +195,7 @@ fn game(nodes: Value) -> Game {
         .area(
             "room",
             &Map::open(9, 9),
-            json!([{ "type": "resident", "npc": "guard.npc.json", "at": { "x": 6.0, "y": 6.0 } }]),
+            json!([{ "type": "life", "who": [{ "what": "guard.npc.json" }], "at": { "x": 6.0, "y": 6.0 } }]),
         )
         .hero("room", 2.0, 2.0)
         .skeleton_of(

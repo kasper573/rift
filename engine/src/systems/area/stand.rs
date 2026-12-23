@@ -15,14 +15,14 @@ use bevy::platform::collections::HashMap;
 use crate::core::aged::{Aged, Kept};
 use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
-use crate::core::ground::{GroveField, Groves, LaidGround, RankedNoise, SAMPLES_PER_METER};
+use crate::core::ground::{ClumpField, Clumps, LaidGround, RankedNoise, SAMPLES_PER_METER};
 use crate::core::math::{Pos, Rect, Rng};
 use crate::core::units::{Bytes, Degrees, Meters};
 use crate::systems::area::PropPlacement;
 use crate::systems::area::prop::{Footprint, PropId, StrewClearing, Wades};
 use crate::systems::area::scenery::expand::{SceneryChunk, SeedMix, mixed_seed};
 use crate::systems::area::scenery::tree::SceneryNode;
-use crate::systems::area::terrain::{Stand, StandKeepsTo, TerrainId};
+use crate::systems::area::terrain::{GrowthLayer, KeepsTo, TerrainId};
 
 /// The stands of an area's terrains, every terrain's one after another in the order the area
 /// lists its terrains.
@@ -35,7 +35,7 @@ pub struct Stands {
 /// A stand as an area grows it: on the terrain at `slot` among the area's.
 #[derive(Clone, Debug)]
 pub struct GrownStand {
-    pub stand: Stand,
+    pub stand: GrowthLayer,
     pub slot: usize,
     /// How wide each of its kinds lies over the ground at its model's own size.
     widths: Vec<f64>,
@@ -43,7 +43,7 @@ pub struct GrownStand {
     reaches: Vec<f64>,
     /// The side of a cell of its lattice.
     cell: f64,
-    groves: Option<GroveField>,
+    clumps: Option<ClumpField>,
     /// How thick its terrain's growth lies, where its kinds keep to the heart or the edges of it.
     thick: KindsThick,
     /// How well each of its kinds thrives where, if its kinds keep to patches.
@@ -107,9 +107,9 @@ impl Stands {
                 terrain
                     .stands
                     .iter()
-                    .map(move |stand| (slot, stand, terrain.groves))
+                    .map(move |stand| (slot, stand, terrain.clumps))
             })
-            .map(|(slot, stand, groves)| {
+            .map(|(slot, stand, clumps)| {
                 let widths = stand
                     .props
                     .iter()
@@ -129,7 +129,7 @@ impl Stands {
                         footprint.reach().map_or(0.0, |reach| reach.0)
                     })
                     .collect();
-                GrownStand::new(stand.clone(), slot, (widths, reaches), groves)
+                GrownStand::new(stand.clone(), slot, (widths, reaches), clumps)
             })
             .collect();
         let footprints = grown
@@ -388,7 +388,7 @@ fn stands(sites: &mut [Sites<'_>], index: usize, cell: (i64, i64)) -> bool {
 fn taken_by(sites: &mut [Sites<'_>], earlier: usize, sown: Sown) -> bool {
     let grown = sites[earlier].grown;
     let reach = grown.reaches.iter().copied().fold(0.0, f64::max);
-    let farthest = reach * f64::from(grown.stand.scale.max);
+    let farthest = reach * f64::from(grown.stand.size.max);
     if farthest <= 0.0 {
         return false;
     }
@@ -423,17 +423,17 @@ fn taken_by(sites: &mut [Sites<'_>], earlier: usize, sown: Sown) -> bool {
 
 impl GrownStand {
     fn new(
-        stand: Stand,
+        stand: GrowthLayer,
         slot: usize,
         (widths, reaches): (Vec<f64>, Vec<f64>),
-        groves: Option<Groves>,
+        clumps: Option<Clumps>,
     ) -> GrownStand {
-        let thick = groves.map(GroveField::thick);
-        let groves = stand.grows.grown_by(groves, stand.clumps);
-        let keeps_to_groves = (stand.props.iter()).any(|prop| !prop.keeps_to.is_anywhere());
+        let thick = clumps.map(ClumpField::thick);
+        let clumps = stand.among.grown_by(clumps, stand.clumps);
+        let keeps_to_a_side = (stand.props.iter()).any(|prop| !prop.keeps_to.is_anywhere());
         let thick = match thick {
-            Some(_) if !keeps_to_groves => KindsThick::Unread,
-            Some(thick) if groves.as_ref() == Some(&thick) => KindsThick::AsRooted,
+            Some(_) if !keeps_to_a_side => KindsThick::Unread,
+            Some(thick) if clumps.as_ref() == Some(&thick) => KindsThick::AsRooted,
             Some(thick) => KindsThick::Read(thick),
             None => KindsThick::Unread,
         };
@@ -456,15 +456,15 @@ impl GrownStand {
             slot,
             widths,
             reaches,
-            groves,
+            clumps,
             thick,
             patches,
         }
     }
 
-    /// The field its sites take root by, if it follows its terrain's groves or clumps of its own.
-    pub fn groves(&self) -> Option<&GroveField> {
-        self.groves.as_ref()
+    /// The field its sites take root by, if it follows its terrain's clumps or clumps of its own.
+    pub fn clumps(&self) -> Option<&ClumpField> {
+        self.clumps.as_ref()
     }
 
     /// How many props a square metre it grows where it takes root at every site: as many as it
@@ -478,7 +478,7 @@ impl GrownStand {
             .iter()
             .map(|kind| f64::from(kind.share))
             .sum();
-        let scale = f64::from(self.stand.scale.min + self.stand.scale.max) / 2.0;
+        let scale = f64::from(self.stand.size.min + self.stand.size.max) / 2.0;
         let width = self
             .stand
             .props
@@ -518,8 +518,8 @@ impl GrownStand {
     /// The site of `cell`, which drew `drawn`, if it takes root, drawing `share` where that is
     /// known already: nothing about it depends on who asks.
     fn takes_root(&self, cell: (i64, i64), drawn: SiteDrawn, share: Option<f64>) -> Option<Rooted> {
-        let thick = match &self.groves {
-            Some(groves) => groves.above(drawn.at, f64::from(drawn.root))?,
+        let thick = match &self.clumps {
+            Some(clumps) => clumps.above(drawn.at, f64::from(drawn.root))?,
             None => 1.0,
         };
         let share = share.unwrap_or_else(|| self.share(cell));
@@ -559,7 +559,7 @@ impl GrownStand {
     /// The share a site must draw under to grow a prop at least `width` wide, were it the
     /// stand's widest kind where the stand takes root at every site: 1 where any site may.
     fn as_wide_under(&self, width: f64) -> f64 {
-        let range = &self.stand.scale;
+        let range = &self.stand.size;
         let widest = self.widths.iter().copied().fold(0.0, f64::max);
         let needed = width / widest;
         if needed.is_nan() || needed <= f64::from(range.min) {
@@ -572,7 +572,7 @@ impl GrownStand {
     /// How large a site drawing `share` grows its prop where the stand takes root `thick`: the
     /// larger the thicker.
     fn scale(&self, share: f64, thick: f64) -> f32 {
-        let range = &self.stand.scale;
+        let range = &self.stand.size;
         range.min + ((1.0 - share) * thick) as f32 * (range.max - range.min)
     }
 
@@ -662,8 +662,8 @@ impl GrownStand {
             .enumerate()
             .map(|(kind, prop)| {
                 let keeps = match (prop.keeps_to, thick) {
-                    (StandKeepsTo::Heart, Some(thick)) => thick,
-                    (StandKeepsTo::Edge, Some(thick)) => 1.0 - thick,
+                    (KeepsTo::Heart, Some(thick)) => thick,
+                    (KeepsTo::Edge, Some(thick)) => 1.0 - thick,
                     _ => 1.0,
                 };
                 if keeps == 0.0 {
@@ -735,11 +735,11 @@ struct Rooted {
 /// edges of.
 #[derive(Clone, Debug)]
 enum KindsThick {
-    /// Not at all: none of them keeps to either, or the terrain has no groves.
+    /// Not at all: none of them keeps to either, or the terrain has no clumps.
     Unread,
     /// As thick as its sites take root by, the very growth they keep to.
     AsRooted,
-    Read(GroveField),
+    Read(ClumpField),
 }
 
 /// What a site that took root grows, and how wide it lies over the ground.
@@ -831,7 +831,7 @@ impl<'a> Sites<'a> {
         if let Some(&kept) = self.kept.get(&(cell, asked)) {
             return kept;
         }
-        let widest = self.widest_kind * f64::from(self.grown.stand.scale.max);
+        let widest = self.widest_kind * f64::from(self.grown.stand.size.max);
         let reach = (apart * (sown.width + widest) / 2.0 / self.grown.cell).ceil() as i64;
         let beside = (
             cell.0 - reach..=cell.0 + reach,

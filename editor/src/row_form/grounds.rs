@@ -2,7 +2,7 @@
 //! past its clarity, and a terrain dry and under a metre of a liquid, each drawn by the game's own
 //! renderer under a light picked beside it.
 
-use engine::core::content::{ContentFile, NamedContent};
+use engine::core::content::ContentFile;
 use engine::core::math::Pos;
 use engine::core::units::{HourOfDay, Meters, Radians};
 use engine::systems::area::{
@@ -67,7 +67,7 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
         ui.label(theme::muted("the preview stands once the row loads"));
         return;
     };
-    let clarity = liquid.get(&content).look.clarity;
+    let clarity = liquid.get(&content).clarity;
     let beds = area::pictured_beds(&content, liquid);
     sheet::section(ui, "over each bed it lies on");
     lights(editor, ui);
@@ -91,7 +91,7 @@ pub(super) fn show_liquid(editor: &mut Editor, ui: &mut Ui, key: &str) {
             painter.text(
                 turntable.canvas.to_screen(at),
                 egui::Align2::CENTER_CENTER,
-                bed.get(&content).shown_name(),
+                file_title(bed.path(&content)),
                 font.clone(),
                 Color32::WHITE,
             );
@@ -245,7 +245,7 @@ fn turntable(
 
 /// Stands the ground of `turntable` bare, in the light the previews are set to on a fair day.
 fn stand(editor: &mut Editor, ui: &Ui, turntable: Turntable) {
-    let fair = turntable.canvas.area().climate.first();
+    let fair = turntable.canvas.area().weather.first();
     let lit = editor.views.preview.light.lit(fair);
     turntable.stand(editor, ui, Vec::new(), lit);
 }

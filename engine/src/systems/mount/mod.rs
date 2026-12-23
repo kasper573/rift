@@ -695,10 +695,7 @@ fn rides_at(content: &Content, place: Place, travels: Travels) -> bool {
 
 /// Whether `area` lets in mounts that travel as `travels`.
 fn welcome_in(content: &Content, area: AreaId, travels: Travels) -> bool {
-    !area
-        .get(content)
-        .bars_mounts
-        .contains(&MountKind::from(travels))
+    area.get(content).mounts.allow(MountKind::from(travels))
 }
 
 /// Whether mounts that travel as `travels` are let in at `place`: by its area, and by the
@@ -719,6 +716,32 @@ fn barred_indoors(content: &Content, place: Place, travels: Travels) -> bool {
                 .bars_mounts
                 .contains(&MountKind::from(travels))
         })
+}
+
+/// Which mounts are ridden somewhere: all or none of them, or those that travel in the ways
+/// listed. One called where it isn't is refused, and a rider who warps in arrives on foot.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MountsAllowed {
+    #[schemars(title = "All or none")]
+    All(bool),
+    #[schemars(title = "Only some")]
+    Listed(Vec<MountKind>),
+}
+
+impl Default for MountsAllowed {
+    fn default() -> MountsAllowed {
+        MountsAllowed::All(true)
+    }
+}
+
+impl MountsAllowed {
+    fn allow(&self, kind: MountKind) -> bool {
+        match self {
+            MountsAllowed::All(allowed) => *allowed,
+            MountsAllowed::Listed(kinds) => kinds.contains(&kind),
+        }
+    }
 }
 
 /// Seats `rider` on the mount `riding` names, where they are: what a pointer lands on is the

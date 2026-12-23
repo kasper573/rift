@@ -16,6 +16,7 @@ use super::{
     ClimbDef, ClimbId, ClimbLook, FloorDef, FloorId, FloorLook, HIGHEST_ROOF, LOWEST_ROOF, RoofDef,
     RoofId, WallDef, WallId, WallStops, roof, storey,
 };
+use crate::core::audio::playback::SfxId;
 use crate::core::carve::CarveAxis;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentScope, Loading, NamedContent, RowCheck, SchemaMark,
@@ -23,16 +24,16 @@ use crate::core::content::{
 };
 use crate::core::ground::{ClimbEnd, ClimbLine, Deck, UpperFloor};
 use crate::core::ground::{Groundwork, Heightfield, LaysGroundwork};
-use crate::core::math::{Offset, Pos, Rect, Size};
+use crate::core::math::{Offset, Pos, Rect, Rgb, Size};
 use crate::core::render::world::gpu::arena::Housed;
 use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::area::automatic::{AutomaticPiece, Skip};
-use crate::systems::area::lighting::LightingId;
-use crate::systems::area::prop::{OpeningPasses, PropId, PropPlacement, StrewId, StrewOf, Strewn};
+use crate::systems::area::lighting::Grade;
+use crate::systems::area::prop::{OpeningPasses, PropId, PropPlacement, Scatter, Strewn};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sixteenth;
 use crate::systems::area::sky::SkyCondition;
-use crate::systems::area::terrain::{SurfaceId, TerrainId};
+use crate::systems::area::terrain::TerrainId;
 use crate::systems::build::mesh::BuiltModel;
 use crate::systems::mount::MountKind;
 
@@ -97,18 +98,17 @@ pub struct BuildingStyleDef {
     pub dressing: Vec<BuildingDressing>,
 }
 
-/// What the inside of a building is to whoever stands in it: the lighting whose ambient light
-/// and finish their view takes on in place of the area's, the sun and the sky staying the
-/// area's, which its roof and walls keep out; and how loud they hear what sounds outside its
+/// What the inside of a building is to whoever stands in it: the light in the shade and the grade
+/// their view takes on in place of the area's, the sun and the sky staying the area's, which its
+/// roof and walls keep out; and how loud they hear what sounds outside its
 /// rooms, 0 not at all to 1 as under the open sky.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Indoors {
-    /// The lighting that gives the inside its ambient light and finish.
+    /// The light in the shade, and how the view is finished, in place of the area's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("the area's lighting"))]
-    pub lighting: Option<LightingId>,
+    pub light: Option<IndoorsLight>,
     /// How loudly sounds from outside are heard inside, 0 not at all.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
@@ -121,10 +121,23 @@ pub struct Indoors {
 impl Default for Indoors {
     fn default() -> Indoors {
         Indoors {
-            lighting: None,
+            light: None,
             heard: 1.0,
         }
     }
+}
+
+/// The light inside a building.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
+pub struct IndoorsLight {
+    /// The colour of the light in the shade.
+    pub ambient: Rgb,
+    /// How the picture is finished.
+    #[schemars(extend("default" = Grade::PLAIN))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub grade: Grade,
 }
 
 /// Openings set along a building's outer walls: one of `prop` in every `every` of a wall, its
@@ -147,13 +160,14 @@ pub struct SpacedOpenings {
     pub from: u16,
 }
 
-/// A strew a building of a style is strewn round with: over the ground `by` names, as far out
-/// from its walls as `reach`.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// What a building of a style is strewn round with: over the ground `by` names, as far out from
+/// its walls as `reach`. Where the building stands says how it lies, so the scatter's own seed is
+/// unused.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BuildingDressing {
-    /// The mix of props strewn round the building.
-    pub strew: StrewId,
+    /// The props strewn round the building.
+    pub scatter: Scatter,
     /// Which stretches of ground round the building are strewn.
     pub by: DressedBy,
     /// How far out from the walls the props reach.
@@ -189,12 +203,18 @@ impl ContentFile for BuildingStyleDef {
             1.0,
             "of the outdoors",
         );
+        if let Some(light) = &self.indoors.light {
+            light.grade.check("/indoors/light/grade", cx);
+        }
         if let Some(windows) = &self.windows {
             cx.range("/windows/every", windows.every.0, 0.5, 64.0, "m of wall");
             cx.range("/windows/up", windows.up.0, 0.0, 16.0, "m from the floor");
         }
         cx.count("/dressing", self.dressing.len(), 0, MAX_DRESSING, "strews");
         for (index, dressing) in self.dressing.iter().enumerate() {
+            dressing
+                .scatter
+                .check(&format!("/dressing/{index}/scatter"), cx);
             cx.range(
                 format!("/dressing/{index}/reach"),
                 dressing.reach.0,
@@ -847,15 +867,14 @@ impl Building {
                     .collect(),
             };
             for (nth, strip) in strips.iter().enumerate() {
-                let mut patch = Strewn {
-                    strew: StrewOf::File(dressing.strew),
+                let patch = Strewn {
+                    scatter: Scatter {
+                        seed: self.dressing_seed(index, nth),
+                        ..dressing.scatter.clone()
+                    },
                     outline: strip.iter().map(|&corner| self.place(corner)).collect(),
-                    seed: self.dressing_seed(index, nth),
-                    thick: 1.0,
-                    mix: Default::default(),
-                    skips: Vec::new(),
+                    left_out: Vec::new(),
                 };
-                patch.resolve(content);
                 strewn.push((index, patch));
             }
         }
@@ -869,7 +888,7 @@ impl Building {
                 .filter_map(|(_, patch)| Some((patch.nearest(skip.at)?, patch)))
                 .min_by(|(a, _), (b, _)| a.0.total_cmp(&b.0));
             if let Some((_, patch)) = nearest {
-                patch.skips.push(*skip);
+                patch.left_out.push(skip.at);
             }
         }
         strewn
@@ -950,12 +969,12 @@ impl Building {
 
     /// What a body stands on in each room of its ground storey floored with a slab, the
     /// building's ground floor lying `foot` high, and what a step on it sounds like.
-    pub fn decks(&self, content: &Content, foot: Meters) -> Vec<(Deck, SurfaceId)> {
+    pub fn decks(&self, content: &Content, foot: Meters) -> Vec<(Deck, SfxId)> {
         let plan = BuildingPlan::of(content, self);
         self.ground_rooms()
             .filter_map(|room| match plan.floor(room).look {
-                FloorLook::Slab { surface, .. } => {
-                    Some((Deck::level(self.placed(room), foot), surface))
+                FloorLook::Slab { footstep, .. } => {
+                    Some((Deck::level(self.placed(room), foot), footstep))
                 }
                 FloorLook::Ground { .. } => None,
             })
@@ -993,7 +1012,7 @@ impl Building {
         content: &Content,
         foot: Meters,
         index: u32,
-    ) -> Vec<(UpperFloor, Option<SurfaceId>)> {
+    ) -> Vec<(UpperFloor, Option<SfxId>)> {
         let plan = BuildingPlan::of(content, self);
         (1..self.storeys.len())
             .flat_map(|storey| {
@@ -1005,8 +1024,8 @@ impl Building {
                 let height = Meters(foot.0 + plan.level(storey));
                 let plan = &plan;
                 self.storeys[storey].rooms.iter().map(move |room| {
-                    let surface = match plan.floor(room).look {
-                        FloorLook::Slab { surface, .. } => Some(surface),
+                    let footstep = match plan.floor(room).look {
+                        FloorLook::Slab { footstep, .. } => Some(footstep),
                         FloorLook::Ground { .. } => None,
                     };
                     (
@@ -1017,7 +1036,7 @@ impl Building {
                             wells: wells.clone(),
                             under: Some(index),
                         },
-                        surface,
+                        footstep,
                     )
                 })
             })

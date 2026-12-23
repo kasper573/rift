@@ -14,6 +14,7 @@ pub mod hour;
 pub mod inspect;
 pub mod kinds;
 pub mod lay;
+pub mod life;
 pub mod liquid;
 pub mod modules;
 pub mod nodes;
@@ -22,6 +23,7 @@ pub mod panel;
 pub mod pick;
 pub mod pins;
 pub mod placement;
+pub mod pour;
 pub mod problems;
 pub mod render_sync;
 pub mod resize;
@@ -29,7 +31,6 @@ pub mod scene_tree;
 pub mod select;
 pub mod shapes;
 pub mod sky_strip;
-pub mod spawner;
 pub mod status;
 pub mod tools;
 pub mod viewport;
@@ -75,10 +76,10 @@ use engine::systems::area::prop::{PropDef, PropId, PropPlacement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::sky::Sky;
 use engine::systems::area::{
-    self, AreaDef, AreaId, AreaModule, AreaModuleKind, Picture, Pictured, Weather,
+    self, AreaDef, AreaId, AreaModule, AreaModuleKind, LaidModule, Picture, Pictured, Weather,
 };
 use engine::systems::npc::{NpcDef, absence};
-use engine::systems::population::{PopulationDef, SpawnShare, Spawns};
+use engine::systems::population::{Population, SpawnShare, Spawns};
 use engine::systems::spawner::Stocked;
 use serde::{Deserialize, Serialize};
 use ui::egui::{Color32, Pos2, Rect as ERect, Sense, Ui, Vec2};
@@ -88,12 +89,12 @@ use self::brush::{Brush, HeldStroke, PaintMask, Stroke};
 use self::camera::{AreaCanvas, OrbitCamera, StandingBox};
 use self::flags::{SceneFlags, SceneLevel};
 use self::hour::{DayPreview, ShownSky, SkyFollowing};
+use self::life::PreviewPlace;
 use self::overlays::{
     AreaLabels, Footing, overlay_bounds, overlay_contours, overlay_footprints, overlay_modules,
     overlay_soundscape_reach, overlay_walk,
 };
 use self::render_sync::StagePick;
-use self::spawner::PreviewPlace;
 use self::status::status_bar;
 use self::viewport::{Ghost, Request, StageClip, StandingActor, StrokeTerrain, Viewports};
 use crate::app::Editor;
@@ -161,7 +162,7 @@ pub enum AreaOverlay {
 pub struct AreaViewState {
     /// The area or blueprint bundle the view edits.
     pub bundle: String,
-    /// The spell of the area's climate the stage is shown under: its first without one.
+    /// The spell of the area's weather the stage is shown under: its first without one.
     pub shown_spell: Option<usize>,
     pub in_place: Vec<String>,
     pub camera: OrbitCamera,
@@ -200,7 +201,7 @@ pub struct AreaViewState {
     pub menu: Option<modules::AreaMenuAnchor>,
     /// What worked out a click on the stage opened the menu of.
     pub worked_menu: Option<automatic::WorkedMenu>,
-    pub spawner_previews: HashMap<String, SpawnerPreview>,
+    pub life_previews: HashMap<String, LifePreview>,
     pub skipped: Option<String>,
     pub(crate) ground_told: status::GroundTold,
     /// Whether the ground the canvas found missing is being worked out beside the frames.
@@ -290,7 +291,7 @@ impl AreaViewState {
 
     /// The weather the view shows `area` under: the spell picked for it, else its first.
     fn weather(&self, area: &area::Area) -> Weather {
-        area.climate.held(self.shown_spell.unwrap_or(0))
+        area.weather.held(self.shown_spell.unwrap_or(0))
     }
 
     /// Back to Select: disarms the kind armed and drops the gesture in hand.
@@ -331,7 +332,7 @@ impl AreaViewState {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct SpawnerPreview {
+pub struct LifePreview {
     pub hidden: bool,
     pub seed: u64,
 }
@@ -708,7 +709,7 @@ fn canvas(editor: &mut Editor, ui: &mut Ui, view_key: &str, snapshot: AreaSnapsh
     );
     if let Some(shown) = shown {
         painter.image(shown.texture, rect, crate::thumbs::FULL_UV, Color32::WHITE);
-        let grade = snapshot.area().lighting.grade;
+        let grade = snapshot.area().light.grade;
         if grade.strength > 0.0 {
             let [r, g, b] = grade.color.0;
             painter.rect_filled(
@@ -1136,7 +1137,7 @@ pub(crate) fn shown_sky(editor: &mut Editor, snapshot: &AreaSnapshot) -> ShownSk
         .area
         .views
         .get(&view_key(&snapshot.bundle))
-        .map_or_else(|| area.climate.first(), |view| view.weather(area));
+        .map_or_else(|| area.weather.first(), |view| view.weather(area));
     editor
         .views
         .area
@@ -1227,7 +1228,7 @@ fn cast(
     let made_for = (
         frame.made,
         generation,
-        view.spawner_previews.clone(),
+        view.life_previews.clone(),
         by_sky.clone(),
     );
     if view
@@ -1324,7 +1325,7 @@ fn cast(
 /// The rigs of a view's cast, made for what the view holds, the content and its previews, and
 /// those in sight last.
 struct Cast {
-    made_for: (u64, u64, HashMap<String, SpawnerPreview>, Arc<BySky>),
+    made_for: (u64, u64, HashMap<String, LifePreview>, Arc<BySky>),
     /// Everyone the scene may stand, wherever in the area.
     spots: Vec<CastSpot>,
     /// Who stands near enough the eye to be told: the spot, which of a preview's places, and the
@@ -1378,17 +1379,17 @@ impl BySky {
                 .iter()
                 .filter_map(|&index| {
                     let placed = &frame.picture.placed[index];
-                    let following = sky.following(&frame.reader, &placed.module)?;
+                    let following = sky.standing(&frame.reader, &placed.module)?;
                     Some((index, following.away, following.sign))
                 })
                 .collect(),
             spawns: stocked_of(frame)
                 .filter(|(_, _, stocked)| {
-                    let mut waves = stocked.spawner.waves(&frame.content);
-                    waves.any(PopulationDef::follows_sky)
+                    let mut waves = stocked.spawner.waves();
+                    waves.any(Population::follows_sky)
                 })
                 .map(|(pointer, _, stocked)| {
-                    let shares = stocked.spawner.shares(&frame.content);
+                    let shares = stocked.spawner.shares();
                     (
                         pointer.to_owned(),
                         shares.map(|share| sky.spawns(share)).collect(),
@@ -1429,13 +1430,13 @@ fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<Ca
     for (index, placed) in frame.picture.placed.iter().enumerate() {
         let followed = by_sky.placed.iter().find(|(at, ..)| *at == index);
         let spot = match (&placed.module, followed) {
-            (AreaModule::Resident(resident), Some((_, true, sign))) => {
+            (LaidModule::Resident(resident), Some((_, true, sign))) => {
                 sign.and_then(model).map(|extent| (resident.at, extent))
             }
-            (AreaModule::Resident(resident), _) => {
+            (LaidModule::Resident(resident), _) => {
                 figure(resident.npc).map(|extent| (resident.at, extent))
             }
-            (AreaModule::Object(object), Some((_, false, _))) => object
+            (LaidModule::Object(object), Some((_, false, _))) => object
                 .look
                 .and_then(|look| frame.reader.path_of(look))
                 .and_then(|look| content.by_path::<PropDef>(look))
@@ -1452,13 +1453,13 @@ fn cast_spots(view: &AreaViewState, frame: &AreaFrame, by_sky: &BySky) -> Vec<Ca
         }
     }
     for (pointer, module, stocked) in stocked_of(frame) {
-        let preview = view.spawner_previews.get(pointer);
+        let preview = view.life_previews.get(pointer);
         if frame.flags.hidden(pointer) || preview.is_some_and(|preview| preview.hidden) {
             continue;
         }
         let extent = stocked
             .spawner
-            .shares(content)
+            .shares()
             .filter_map(|share| match share.what {
                 Spawns::Npc { npc } => figure(npc),
                 Spawns::Resource { resource } => model(resource.get(content).look),
@@ -1537,14 +1538,14 @@ fn stand_spot(
         CastWho::Placed(index) => {
             let followed = by_sky.placed.iter().find(|(at, ..)| at == index);
             match (&frame.picture.placed[*index].module, followed) {
-                (AreaModule::Resident(resident), Some((_, true, sign))) => {
+                (LaidModule::Resident(resident), Some((_, true, sign))) => {
                     model(sign.map(|sign| {
                         stand_prop(sign, resident.at, absence::sign_yaw(resident.facing))
                     }))
                 }
-                (AreaModule::Resident(resident), _) => rig(resolve(resident.npc)
+                (LaidModule::Resident(resident), _) => rig(resolve(resident.npc)
                     .map(|npc| stand(npc, resident.at, resident.facing, resident.pose))),
-                (AreaModule::Object(object), Some((_, false, _))) => model(
+                (LaidModule::Object(object), Some((_, false, _))) => model(
                     object
                         .look
                         .and_then(|look| frame.reader.path_of(look))
@@ -1611,17 +1612,14 @@ fn preview_of<'a>(
     });
     if !fresh {
         let (area, drawn) = (frame.picture.area.clone(), stocked.clone());
-        let content = frame.content.clone();
         let holding: Vec<SpawnShare> = stocked
             .spawner
-            .shares(&content)
+            .shares()
             .filter(|share| sky.spawns(share))
             .cloned()
             .collect();
         let working = work.spawn(&PREVIEWING, async move {
-            spawner::preview_places(&content, &area, &drawn, seed, |share| {
-                holding.contains(share)
-            })
+            life::preview_places(&area, &drawn, seed, |share| holding.contains(share))
         });
         let stood = previews.remove(pointer);
         previews.insert(
@@ -2039,7 +2037,7 @@ impl AreaSnapshot {
                 .filter(|(_, placed)| {
                     matches!(
                         placed.module,
-                        AreaModule::Resident(_) | AreaModule::Object(_)
+                        LaidModule::Resident(_) | LaidModule::Object(_)
                     )
                 })
                 .map(|(index, _)| index)
@@ -2452,8 +2450,8 @@ pub(super) fn place_id(chain: &[placement::AreaPlacement]) -> String {
         .join("/in")
 }
 
-/// How tall a module stands over the ground, for picking it by its body: a resident by its npc's
-/// hitbox, an object by the prop it looks like; nothing for the flat ones, nor for props, which the
+/// How tall a module stands over the ground, for picking it by its body: one who stands somewhere by
+/// the hitbox of its npc, an object by the prop it looks like; nothing for the flat ones, nor for props, which the
 /// picture itself picks.
 fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule) -> f64 {
     let model_height = |prop: &str| {
@@ -2471,8 +2469,8 @@ fn standing_height(content: &Content, reader: &FolderReader, module: &AreaModule
             .and_then(|look| reader.path_of(look))
             .and_then(model_height)
             .unwrap_or(0.0),
-        AreaModule::Resident(resident) => reader
-            .path_of(resident.npc)
+        AreaModule::Life(life) => shapes::standing(life)
+            .and_then(|(npc, _)| reader.path_of(npc))
             .and_then(|npc| content.by_path::<NpcDef>(npc))
             .map_or(0.0, |npc| {
                 ActorModel::get(content, npc.get(content).look(content).model)
@@ -2634,11 +2632,17 @@ impl AreaFrame<'_> {
     }
 }
 
-/// Whether a click on the map picks the module: never a spawner bound to no stretch of ground,
-/// nor a region, which covers ground every other module stands on and is drawn by its own tool.
+/// Whether a click on the map picks the module: never a life bound to no stretch of ground, nor a
+/// place that covers ground every other module stands on with neither props nor fog of its own to
+/// click.
 fn is_selectable(module: &AreaModule) -> bool {
-    !matches!(module, AreaModule::Spawner(spawner) if spawner.within.is_none())
-        && !matches!(module, AreaModule::Region(_))
+    match module {
+        AreaModule::Life(life) => life.anchor().is_some(),
+        AreaModule::Place(place) => {
+            !place.outlines.is_empty() && (place.scatter.is_some() || place.fog.is_some())
+        }
+        _ => true,
+    }
 }
 
 pub(crate) fn selected_parts(editor: &Editor, bundle: &str) -> HashSet<String> {

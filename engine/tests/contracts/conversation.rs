@@ -444,9 +444,9 @@ fn inn_where(change: impl FnOnce(Game) -> Game) -> Sim {
             "inn",
             &Map::open(15, 15),
             json!([
-                { "type": "resident", "npc": "keeper.npc.json", "at": { "x": 7.0, "y": 4.0 } },
-                { "type": "resident", "npc": "crier.npc.json", "at": { "x": 7.0, "y": 13.0 } },
-                { "type": "resident", "npc": "teller.npc.json", "at": { "x": 1.0, "y": 13.0 } },
+                { "type": "life", "who": [{ "what": "keeper.npc.json" }], "at": { "x": 7.0, "y": 4.0 } },
+                { "type": "life", "who": [{ "what": "crier.npc.json" }], "at": { "x": 7.0, "y": 13.0 } },
+                { "type": "life", "who": [{ "what": "teller.npc.json" }], "at": { "x": 1.0, "y": 13.0 } },
             ]),
         )
         .hero("inn", 7.0, 7.0)

@@ -44,10 +44,10 @@ pub enum Staging {
     Fight,
     /// Puts the character at `place`, in its own area or another.
     Place { place: Place },
-    /// Holds the weather of the character's area at the spell of its climate named `spell`, for
+    /// Holds the weather of the character's area at the spell of its weather named `spell`, for
     /// everyone in the area, until staged again or restored.
     Weather { spell: String },
-    /// Starts the weather of the character's area on its climate's course anew, the first spell
+    /// Starts the weather of the character's area on its course anew, the first spell
     /// beginning now, for everyone in the area, until staged again or restored.
     WeatherCourse,
     /// Sets the day to `hour` o'clock for everyone on the server, turning on from there or held,
@@ -99,10 +99,10 @@ pub fn stage(world: &mut World, conn: Entity, staging: Staging) -> Result<(), St
             .map_err(|refusal| refusal.plain_words(world.resource::<Content>()))?,
         Staging::Weather { spell } => {
             let area = world.resource::<WorldArea>().0;
-            let climate = &area::load(world.resource::<Content>(), area).climate;
-            let held = climate
+            let kind = &area::load(world.resource::<Content>(), area).weather;
+            let held = kind
                 .spell_named(&spell)
-                .ok_or_else(|| format!("the area's climate has no spell named {spell}"))?;
+                .ok_or_else(|| format!("the area's weather has no spell named {spell}"))?;
             world.insert_resource(WeatherClock(Some(TimeCourse::Held(held))));
             tell_clocks(world);
         }

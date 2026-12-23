@@ -12,9 +12,9 @@ use engine::systems::area::prop::PropId;
 use engine::systems::area::sky::Sky;
 use engine::systems::area::sky::SkyCondition;
 use engine::systems::area::sky::SkyNow;
-use engine::systems::area::{AreaModule, DayCycle, TimeOfDay, Weather};
+use engine::systems::area::{AreaModule, DayCycle, LaidModule, ObjectDef, TimeOfDay, Weather};
 use engine::systems::messages;
-use engine::systems::npc::{NpcDef, absence};
+use engine::systems::npc::{NpcDef, NpcId, absence};
 use engine::systems::population::{SpawnShare, Spawns};
 use engine::systems::requirement as script_condition;
 use strum::VariantArray;
@@ -23,6 +23,7 @@ use ui::glyph::{self, Mark};
 use ui::input::NumberField;
 use ui::{chip, controls, input, theme};
 
+use super::shapes;
 use crate::app::Editor;
 use crate::keymap::EditorKey;
 
@@ -209,72 +210,112 @@ impl ShownSky {
     /// What the sky makes of `module`, its ids among `reader`'s; none when it follows no sky.
     pub fn following(&self, reader: &FolderReader, module: &AreaModule) -> Option<SkyFollowing> {
         match module {
-            AreaModule::Resident(resident) => {
-                let npc = reader
-                    .path_of(resident.npc)
-                    .and_then(|npc| self.content.by_path::<NpcDef>(npc));
-                let absence = npc
-                    .and_then(|npc| npc.get(&self.content).absence())
-                    .filter(|absence| !absence.spans.is_empty());
-                let span = absence
-                    .zip(self.time())
-                    .and_then(|(absence, time)| absence.span_during(&time.name));
-                let shown = resident
-                    .shown
-                    .as_ref()
-                    .and_then(|shown| Some((shown, self.holds(shown)?)));
-                if absence.is_none() && shown.is_none() {
-                    return None;
-                }
-                let away_during = absence.map(|absence| {
-                    let times: Vec<&str> = absence
-                        .spans
-                        .iter()
-                        .map(|span| span.time.0.as_str())
-                        .collect();
-                    format!("away during {}", times.join(", "))
-                });
-                let shown_when = shown.map(|(shown, _)| self.shown_when(shown));
-                Some(SkyFollowing {
-                    away: span.is_some() || shown.is_some_and(|(_, holds)| !holds),
-                    words: away_during
-                        .into_iter()
-                        .chain(shown_when)
-                        .collect::<Vec<_>>()
-                        .join("; "),
-                    sign: npc
-                        .zip(span)
-                        .and_then(|(npc, span)| absence::sign_of(&self.content, npc, span)),
-                })
+            AreaModule::Life(life) if let Some((npc, _)) = shapes::standing(life) => {
+                self.resident(reader, npc, life.when.as_ref())
             }
-            AreaModule::Object(object) => {
-                let shown = object.shown.as_ref()?;
-                let holds = self.holds(shown)?;
-                Some(SkyFollowing {
-                    away: !holds,
-                    words: self.shown_when(shown),
-                    sign: None,
-                })
+            AreaModule::Object(object) => self.object(object),
+            AreaModule::Life(life) => self.whens(
+                life.shares().filter_map(|(_, share)| share.when.as_ref()),
+                false,
+            ),
+            AreaModule::Place(place) => {
+                let fog = place.fog.as_ref().and_then(|fog| fog.when.as_ref());
+                let sounds = place.sounds.iter().filter_map(|sound| sound.when.as_ref());
+                self.whens(fog.into_iter().chain(sounds), place.fog.is_some())
             }
-            module => {
-                let whens = module.whens();
-                if whens.is_empty() {
-                    return None;
-                }
-                let dark = matches!(module, AreaModule::Light(_) | AreaModule::Fog(_))
-                    && whens.iter().all(|(_, when)| self.share(Some(when)) <= 0.0);
-                let mut words: Vec<String> = whens
-                    .iter()
-                    .map(|(_, when)| describe(&self.content, when.condition()))
-                    .collect();
-                words.dedup();
-                Some(SkyFollowing {
-                    away: dark,
-                    words: format!("when {}", words.join("; when ")),
-                    sign: None,
-                })
+            AreaModule::Light(light) => self.whens(light.when.iter(), true),
+            AreaModule::Building(building) => {
+                self.whens(building.whens().into_iter().map(|(_, when)| when), false)
             }
+            _ => None,
         }
+    }
+
+    /// What the sky makes of who or what stands by itself as `module` of an area as it is played;
+    /// none for what stands nowhere by itself, or follows no sky.
+    pub fn standing(&self, reader: &FolderReader, module: &LaidModule) -> Option<SkyFollowing> {
+        match module {
+            LaidModule::Resident(resident) => {
+                self.resident(reader, resident.npc, resident.shown.as_ref())
+            }
+            LaidModule::Object(object) => self.object(object),
+            _ => None,
+        }
+    }
+
+    /// What the sky makes of `npc`, who stands somewhere for whom `shown` holds.
+    fn resident(
+        &self,
+        reader: &FolderReader,
+        npc: NpcId,
+        shown: Option<&Expr>,
+    ) -> Option<SkyFollowing> {
+        let npc = reader
+            .path_of(npc)
+            .and_then(|npc| self.content.by_path::<NpcDef>(npc));
+        let absence = npc
+            .and_then(|npc| npc.get(&self.content).absence())
+            .filter(|absence| !absence.spans.is_empty());
+        let span = absence
+            .zip(self.time())
+            .and_then(|(absence, time)| absence.span_during(&time.name));
+        let shown = shown.and_then(|shown| Some((shown, self.holds(shown)?)));
+        if absence.is_none() && shown.is_none() {
+            return None;
+        }
+        let away_during = absence.map(|absence| {
+            let times: Vec<&str> = absence
+                .spans
+                .iter()
+                .map(|span| span.time.0.as_str())
+                .collect();
+            format!("away during {}", times.join(", "))
+        });
+        let shown_when = shown.map(|(shown, _)| self.shown_when(shown));
+        Some(SkyFollowing {
+            away: span.is_some() || shown.is_some_and(|(_, holds)| !holds),
+            words: away_during
+                .into_iter()
+                .chain(shown_when)
+                .collect::<Vec<_>>()
+                .join("; "),
+            sign: npc
+                .zip(span)
+                .and_then(|(npc, span)| absence::sign_of(&self.content, npc, span)),
+        })
+    }
+
+    fn object(&self, object: &ObjectDef) -> Option<SkyFollowing> {
+        let shown = object.shown.as_ref()?;
+        let holds = self.holds(shown)?;
+        Some(SkyFollowing {
+            away: !holds,
+            words: self.shown_when(shown),
+            sign: None,
+        })
+    }
+
+    /// What the sky makes of something with parts that each follow one of `whens`: away while none
+    /// of them holds, for what `goes` with them.
+    fn whens<'w>(
+        &self,
+        whens: impl Iterator<Item = &'w SkyCondition>,
+        goes: bool,
+    ) -> Option<SkyFollowing> {
+        let whens: Vec<&SkyCondition> = whens.collect();
+        if whens.is_empty() {
+            return None;
+        }
+        let mut words: Vec<String> = whens
+            .iter()
+            .map(|when| describe(&self.content, when.condition()))
+            .collect();
+        words.dedup();
+        Some(SkyFollowing {
+            away: goes && whens.iter().all(|when| self.share(Some(when)) <= 0.0),
+            words: format!("when {}", words.join("; when ")),
+            sign: None,
+        })
     }
 
     /// Whether `shown`, a condition of who sees something, holds under the sky shown; none when

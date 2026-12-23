@@ -22,7 +22,7 @@ use super::pictures::{MAP_PICTURE_PIXELS, MapDetail, MapTile, Pixels};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{Content, ContentProblem, FileHashes};
 use crate::core::ground::{
-    GROUND_BLOCK_AGES, GroundGrid, GroundSize, GroundValue as Value, GroveField, Heightfield,
+    ClumpField, GROUND_BLOCK_AGES, GroundGrid, GroundSize, GroundValue as Value, Heightfield,
     LaidGround, Level, LiquidMap, LiquidSurface, MadeTerrains, PaintMap, SAMPLES_PER_METER,
     TileKey, WarmthMap,
 };
@@ -34,7 +34,7 @@ use crate::core::units::{Degrees, Meters};
 use crate::systems::area::prop::{Footprint, PropDef, StrewClearing, Strewn};
 use crate::systems::area::stand::{GrownProp, NodePaints, Stands, StandsShown};
 use crate::systems::area::terrain::TerrainDef;
-use crate::systems::area::{Area, AreaModule, PropId};
+use crate::systems::area::{Area, LaidModule, PropId};
 use crate::systems::liquid::LiquidDef;
 
 /// Every prop's plan from above, as far as the impostors have come.
@@ -100,7 +100,7 @@ impl Survey {
             .prop_sources
             .iter()
             .filter_map(|module| match module {
-                AreaModule::Strewn(strewn) => Some(strewn),
+                LaidModule::Strewn(strewn) => Some(strewn),
                 _ => None,
             })
             .collect();
@@ -111,7 +111,7 @@ impl Survey {
             .chain(
                 strewn
                     .iter()
-                    .flat_map(|strewn| strewn.mix.props.iter().copied())
+                    .flat_map(|strewn| strewn.scatter.props.iter().copied())
                     .filter(drawn),
             )
             .collect();
@@ -154,7 +154,7 @@ impl Survey {
             .iter()
             .map(|grown| {
                 let stand = &grown.stand;
-                let (min, max) = (stand.scale.min, stand.scale.max);
+                let (min, max) = (stand.size.min, stand.size.max);
                 let per_square_meter = grown.grown_per_square_meter();
                 SurveyStand {
                     slot: grown.slot,
@@ -168,15 +168,15 @@ impl Survey {
                         .collect(),
                     mean_square: (min * min + min * max + max * max) / 3.0,
                     largest: max,
-                    thick: grown.groves().cloned(),
+                    thick: grown.clumps().cloned(),
                 }
             })
             .collect();
         let strews: Vec<SurveyStrewn> = strewn
             .iter()
             .map(|strewn| {
-                let mix = &strewn.mix;
-                let (min, max) = (mix.scale.min, mix.scale.max);
+                let mix = &strewn.scatter;
+                let (min, max) = (mix.size.min, mix.size.max);
                 SurveyStrewn {
                     props: (mix.props.iter())
                         .filter_map(|prop| index.get(prop).copied())
@@ -329,11 +329,11 @@ impl Survey {
                 hasher.update(&corner.x.to_le_bytes());
                 hasher.update(&corner.y.to_le_bytes());
             }
-            let mix = &patch.mix;
-            for value in [mix.per_square_meter, mix.scale.min, mix.scale.max] {
+            let mix = &patch.scatter;
+            for value in [mix.per_square_meter, mix.size.min, mix.size.max] {
                 hasher.update(&value.to_le_bytes());
             }
-            hasher.update(&patch.seed.to_le_bytes());
+            hasher.update(&mix.seed.to_le_bytes());
         }
         for placed in self.near(reached) {
             hasher.update(self.prop_files[placed.prop as usize].as_bytes());
@@ -667,7 +667,7 @@ struct SurveyStand {
     props: Vec<(u32, f32)>,
     mean_square: f32,
     largest: f32,
-    thick: Option<GroveField>,
+    thick: Option<ClumpField>,
 }
 
 /// What a patch strews, as the maps draw it: its props by their place among the survey's
@@ -1444,7 +1444,7 @@ impl LiquidTint {
     /// The tints of a liquid with its own hue, as light as a map shows shallows and growing
     /// darker and richer with the depth.
     fn of(def: &LiquidDef) -> LiquidTint {
-        let [r, g, b] = def.look.depths.0;
+        let [r, g, b] = def.color.0;
         let depths = Oklcha::from(Srgba::rgb_u8(r, g, b));
         let tint = |(lightness, chroma): (f32, f32)| {
             srgb_of(LinearRgba::from(Oklcha::new(

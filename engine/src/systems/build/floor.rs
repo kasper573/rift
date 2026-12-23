@@ -8,13 +8,14 @@ use serde::{Deserialize, Serialize};
 
 use super::laid::{LaidBuilder, LaidLine, LaidOn, LaidWork, SUNK, WallStation, stand_along};
 use super::{Alongside, FloorDef, FloorId, FloorLook, HIGHEST_STOREY};
+use crate::core::audio::playback::SfxId;
 use crate::core::content::{Content, RowCheck, serial};
 use crate::core::ground::{Deck, Groundwork, Heightfield, LaysGroundwork, TileKey, UpperFloor};
 use crate::core::math::{Offset, Pos, Rect};
 use crate::core::units::{Meters, Storey};
 use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, Skip, hidden};
 use crate::systems::area::sixteenth;
-use crate::systems::area::terrain::{SurfaceId, TerrainId};
+use crate::systems::area::terrain::TerrainId;
 
 /// How many corners the outline of a floor has at the most.
 pub const MAX_FLOOR_CORNERS: usize = 256;
@@ -89,10 +90,10 @@ impl Floor {
 
     /// What a body stands on inside it and what a step on it sounds like: none for a floor that
     /// is the ground.
-    pub fn deck(&self, content: &Content) -> Option<(Deck, SurfaceId)> {
+    pub fn deck(&self, content: &Content) -> Option<(Deck, SfxId)> {
         match self.floor.get(content).look {
-            FloorLook::Slab { surface, .. } if self.storey.is_ground() => {
-                Some((Deck::level(self.outline.clone(), self.height), surface))
+            FloorLook::Slab { footstep, .. } if self.storey.is_ground() => {
+                Some((Deck::level(self.outline.clone(), self.height), footstep))
             }
             _ => None,
         }
@@ -100,9 +101,9 @@ impl Floor {
 
     /// What a body of its storey stands on inside it and what a step on it sounds like, for a
     /// slab laid over the ground's storey: open to the sky, with no well in it yet.
-    pub fn upper(&self, content: &Content) -> Option<(UpperFloor, SurfaceId)> {
+    pub fn upper(&self, content: &Content) -> Option<(UpperFloor, SfxId)> {
         match self.floor.get(content).look {
-            FloorLook::Slab { surface, .. } if !self.storey.is_ground() => Some((
+            FloorLook::Slab { footstep, .. } if !self.storey.is_ground() => Some((
                 UpperFloor {
                     storey: self.storey,
                     outline: self.outline.clone(),
@@ -110,7 +111,7 @@ impl Floor {
                     wells: Vec::new(),
                     under: None,
                 },
-                surface,
+                footstep,
             )),
             _ => None,
         }

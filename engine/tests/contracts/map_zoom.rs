@@ -80,22 +80,18 @@ const EDGE: [f64; 2] = [-0.5, 99.5];
 /// out over two regions, it names the region they lie in, not the one its viewer stands in.
 #[test]
 fn the_map_names_the_smallest_place_holding_all_it_shows() {
-    let square = |key: &str, within: Option<&str>, [from_x, to_x]: [f64; 2]| {
-        let mut region = json!({
-            "type": "region",
-            "key": key,
-            "name": format!("{}{}", key[..1].to_uppercase(), &key[1..]),
-            "border": [
+    let square = |name: &str, [from_x, to_x]: [f64; 2]| {
+        json!({
+            "type": "place",
+            "name": name,
+            "shows_name": "border",
+            "outlines": [[
                 { "x": from_x, "y": EDGE[0] },
                 { "x": to_x, "y": EDGE[0] },
                 { "x": to_x, "y": EDGE[1] },
                 { "x": from_x, "y": EDGE[1] },
-            ],
-        });
-        if let Some(within) = within {
-            region["within"] = json!(within);
-        }
-        region
+            ]],
+        })
     };
     let content = Game::new()
         .bound(&[])
@@ -103,9 +99,9 @@ fn the_map_names_the_smallest_place_holding_all_it_shows() {
             "land",
             &Map::open(100, 100),
             json!([
-                square("vale", None, EDGE),
-                square("west", Some("vale"), [EDGE[0], 60.0]),
-                square("east", Some("vale"), [60.0, EDGE[1]]),
+                square("Vale", EDGE),
+                square("West", [EDGE[0], 60.0]),
+                square("East", [60.0, EDGE[1]]),
             ]),
         )
         .hero("land", 5.0, 5.0)
@@ -141,19 +137,12 @@ fn the_map_names_the_smallest_place_holding_all_it_shows() {
 /// once its name fits inside it.
 #[test]
 fn a_region_marked_with_a_dot_is_named_beside_it_however_small() {
-    let speck = |key: &str, x: f64, indicator: &str| {
+    let speck = |name: &str, x: f64, shown: &str| {
         json!({
-            "type": "region",
-            "key": key,
-            "name": format!("{}{}", key[..1].to_uppercase(), &key[1..]),
-            "within": "vale",
-            "map_indicator": indicator,
-            "border": [
-                { "x": x, "y": 300.0 },
-                { "x": x + 0.5, "y": 300.0 },
-                { "x": x + 0.5, "y": 300.5 },
-                { "x": x, "y": 300.5 },
-            ],
+            "type": "place",
+            "name": name,
+            "shows_name": shown,
+            "outlines": [testkit::box_border([x, 300.0, 0.5, 0.5])],
         })
     };
     let content = Game::new()
@@ -163,18 +152,13 @@ fn a_region_marked_with_a_dot_is_named_beside_it_however_small() {
             &Map::open(2000, 2000),
             json!([
                 {
-                    "type": "region",
-                    "key": "vale",
+                    "type": "place",
                     "name": "Vale",
-                    "border": [
-                        { "x": -0.5, "y": -0.5 },
-                        { "x": 1999.5, "y": -0.5 },
-                        { "x": 1999.5, "y": 1999.5 },
-                        { "x": -0.5, "y": 1999.5 },
-                    ],
+                    "shows_name": "border",
+                    "outlines": [testkit::box_border([-0.5, -0.5, 2000.0, 2000.0])],
                 },
-                speck("hut", 296.0, "dot"),
-                speck("barn", 304.0, "border"),
+                speck("Hut", 296.0, "dot"),
+                speck("Barn", 304.0, "border"),
             ]),
         )
         .hero("land", 300.0, 296.0)

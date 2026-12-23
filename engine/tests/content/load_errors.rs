@@ -180,9 +180,9 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
 
     // The heights an area's relief spans hold ground level and some height besides.
     for (lowest, highest, rule) in [
-        (1.0, 16.0, "above ground level"),
-        (-8.0, -1.0, "below ground level"),
-        (0.0, 0.0, "empty range"),
+        (1.0, 16.0, "ground level outside the relief"),
+        (-8.0, -1.0, "ground level outside the relief"),
+        (0.0, 0.0, "ground level outside the relief"),
     ] {
         let report = game()
             .area("cove", &Map::open(8, 8), json!([]))
@@ -203,19 +203,19 @@ fn an_areas_terrain_parts_are_held_to_its_size_and_depth() {
     // An area's made terrains name only terrains it lists, and bound a warmth only under an air.
     for (made, rule) in [
         (
-            json!([{ "terrain": path("terrain", ROCK), "slope": { "from": 30.0 } }]),
+            json!([{ "terrain": path("terrain", ROCK), "slope": [30.0, null] }]),
             "names a terrain the area doesn't list",
         ),
         (
-            json!([{ "terrain": path("terrain", TURF), "warmth": { "to": 0.0 } }]),
+            json!([{ "terrain": path("terrain", TURF), "warmth": [null, 0.0] }]),
             "bounds a warmth the area can't tell",
         ),
     ] {
         let report = game()
             .area("cove", &Map::open(8, 8), json!([]))
             .edit("area", "cove", |cove| {
-                cove["terrains"] = json!([path("terrain", TURF)]);
-                cove["made_terrains"] = made;
+                cove["terrains"] = json!({ "0": path("terrain", TURF) });
+                cove["made"] = json!({ "rules": made });
             })
             .try_load()
             .err()
@@ -609,50 +609,37 @@ fn a_shield_on_a_bar_passes_through_two_bands_or_more_from_top_to_bottom() {
 fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the_game_names() {
     let night = json!({ "type": "time_share", "time": "Night" });
     let light = |when: Value| {
-        let lit = json!([{
+        json!([{
             "type": "light", "at": { "x": 2.0, "y": 2.0 }, "color": [255, 200, 120],
             "intensity": 4.0, "radius": 3.0, "height": 2.0, "when": when,
-        }]);
-        (lit, None)
+        }])
     };
     let sound = |when: Value| {
-        let heard = json!([{
-            "type": "region",
-            "border": testkit::box_border([-0.5, -0.5, 8.0, 8.0]),
-            "soundscape": path("soundscape", "nightly"),
-            "reach": 4.0,
-        }]);
-        let birds = json!({
-            "name": "Birds",
-            "channels": [
-                { "channel": 1, "file": "audio/owls.wav", "when": when },
-                { "channel": 1, "file": "audio/larks.wav" },
+        json!([{
+            "type": "place",
+            "outlines": [testkit::box_border([-0.5, -0.5, 8.0, 8.0])],
+            "sounds": [
+                { "sound": "audio/owls.wav", "when": when },
+                { "sound": "audio/larks.wav" },
             ],
-        });
-        (heard, Some(("soundscape", birds)))
+        }])
     };
-    let pack = |more: Value| {
-        let mut population = json!({
-            "name": "Pack",
-            "spawns": [{ "type": "npc", "npc": path("npc", "wolf"), "when": night.clone() }],
-        });
-        population
-            .as_object_mut()
-            .expect("the population")
-            .extend(more.as_object().expect("fields").clone());
-        let kept = json!([{
-            "type": "spawner",
-            "populations": [{ "population": path("population", "nightly"), "max_spawned_at_once": 2 }],
-        }]);
-        (kept, Some(("population", population)))
+    let pack = |respawn: Value| {
+        json!([{
+            "type": "life",
+            "who": [{ "what": path("npc", "wolf"), "when": night.clone() }],
+            "count": 2,
+            "outline": testkit::box_border([1.0, 1.0, 5.0, 5.0]),
+            "respawn": respawn,
+        }])
     };
-    for ((modules, nightly), refused) in [
+    for (modules, refused) in [
         (light(night.clone()), None),
         (
             sound(json!({ "type": "not", "of": { "type": "during", "time": "Night" } })),
             None,
         ),
-        (pack(json!({ "respawn": 30.0 })), None),
+        (pack(json!(30.0)), None),
         (
             light(json!({ "type": "at_least", "a": { "type": "level" }, "b": 3 })),
             Some("reads a character"),
@@ -661,7 +648,7 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
             sound(json!({ "type": "during", "time": "Nite" })),
             Some("unknown time of day"),
         ),
-        (pack(json!({})), Some("needs a respawn")),
+        (pack(json!(null)), Some("needs a respawn")),
     ] {
         let loaded = game()
             .asset("icons/time.png", png(1, 1))
@@ -678,12 +665,8 @@ fn what_follows_the_sky_or_is_away_by_it_reads_the_sky_alone_by_times_of_day_the
                     ],
                 });
             })
-            .area("meadow", &Map::open(16, 16), modules.clone());
-        let loaded = match nightly {
-            Some((table, fields)) => loaded.row(table, "nightly", fields),
-            None => loaded,
-        }
-        .try_load();
+            .area("meadow", &Map::open(16, 16), modules.clone())
+            .try_load();
         let rules: Vec<&str> = loaded
             .as_ref()
             .err()

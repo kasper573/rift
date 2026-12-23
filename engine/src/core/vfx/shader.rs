@@ -1,5 +1,4 @@
-use crate::core::content::SchemaMark;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt::{Display, Formatter};
 use std::hash::{Hash, Hasher};
 use std::sync::{LazyLock, Mutex, OnceLock, PoisonError};
@@ -11,12 +10,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use strum::{IntoStaticStr, VariantArray};
 
-use super::uniform::MAX_PATH_POINTS;
+use super::uniform::{MAX_PATH_POINTS, ParamsUniform, ShaderValue};
 use super::{ParamValue, Stage, Stages};
 use crate::core::content::fixture::FixtureLock;
 use crate::core::content::{
-    Bundle, ContentFile, ContentId, ContentProblem, ErrorPlace, FileShape, FileWriter, Loading,
-    NamedContent, PartSpec, Parts, RowCheck,
+    Bundle, Content, ContentFile, ContentId, ContentProblem, ErrorPlace, FileShape, FileWriter,
+    Loading, NamedContent, PartSpec, Parts, RowCheck, SchemaMark,
 };
 use crate::core::math::Rgba;
 use crate::core::render::origin::ORIGIN_REACH;
@@ -62,6 +61,51 @@ impl Bundle for VfxShaderDef {
 
     fn write_parts(&self, _: &str, _: &mut FileWriter) -> std::io::Result<()> {
         Ok(())
+    }
+}
+
+/// A shader something is drawn by, filled with `params`: each parameter it leaves out keeps what
+/// the shader says.
+#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
+pub struct ShaderUse {
+    /// The shader it is drawn by.
+    pub shader: VfxShaderId,
+    /// The values the shader is filled with. What is left out keeps what the shader says.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
+    pub params: BTreeMap<String, ParamValue>,
+}
+
+impl ShaderUse {
+    /// The shader is one of `stage`, and is filled only with the parameters it declares, each with
+    /// a value of its kind and within its range.
+    pub fn check(&self, content: &Content, stage: Stage, pointer: &str, check: &mut RowCheck) {
+        let shader = self.shader.get(content);
+        if shader.stage != stage {
+            check.error(
+                format!("{pointer}/shader"),
+                "shader of another stage",
+                format!("a shader that draws the {}", shader.stage.label()),
+                format!("a shader that draws the {}", stage.label()),
+            );
+        }
+        for (name, value) in &self.params {
+            shader.check_fill(
+                check,
+                &format!("{pointer}/params/{name}"),
+                name,
+                Some(value),
+            );
+        }
+    }
+
+    /// What it fills the shader's parameters with.
+    pub fn uniform(&self, content: &Content) -> ParamsUniform {
+        ParamsUniform::pack(self.shader.get(content), |name| {
+            self.params.get(name).copied().map(ShaderValue::from)
+        })
     }
 }
 

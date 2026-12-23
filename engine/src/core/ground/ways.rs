@@ -16,6 +16,7 @@ use crate::core::units::Meters;
 /// all of it laid out from `seed`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Ways {
     /// How far apart the paths' junctions lie.
     pub across: Meters,

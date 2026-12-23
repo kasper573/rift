@@ -126,6 +126,8 @@ is called in the second:
     "status/venom.damage_type.json": "rules.json#damage_types/venom"
   },
   "fields": { "npc": { "/loot/items/*/chance": "/drops/*/chance" } },
+  "words": { "npc": { "/attitude": { "hostile": "attacks" } } },
+  "gained": { "npc": { "/drops/*/most": 1 } },
   "worked_out": [{ "kind": "npc", "field": "/range", "rule": "a range is two numbers" }],
   "areas": ["world/moor.area"]
 }
@@ -133,10 +135,14 @@ is called in the second:
 
 | Field | What it says |
 | --- | --- |
-| `names` | The new name of each thing that has one: a path, `path#table/word` for a row of a table file, or `path#field` for a file that became a part of its owner. |
+| `names` | The new name of each thing that has one: a path, `path#table/word` for a row of a table file, or `path#field` for a file that became a part of its owner. Anything else that named that file is compared as holding a copy of it. |
 | `fields` | By the kind the old name says, where its fields moved, `*` standing for any index or key. What is under `built/` is compared without it. |
+| `words` | By that kind and the field's old place, what each word of a field is written as now. |
+| `gained` | By that kind and the field's new place, what a new field holds in a thing that held nothing of it: any other value is a difference. |
 | `worked_out` | Fields whose form changed by a rule: counted apart, and never a failure. |
 | `areas` | The order the second dump must have its areas in, the first dump's when left out. |
+
+A whole old name in place of a kind speaks of that one definition, ahead of its kind.
 
 The file `--allowed` names is a list of `{"definition", "field", "before", "after", "why"}`, each
 letting through one difference of exactly those two values, `null` standing for none. An entry that
@@ -288,7 +294,7 @@ would, through the program's own bindings, confirming each input through the pro
 | `editor-brush-wide` | Its terrain sculpted with the brush at its largest, from farther back. |
 | `editor-place` | Props put down with a click each. |
 | `editor-move` | What the stage holds near its middle dragged about. |
-| `editor-strew` | Strokes of its first strew drawn over the ground. |
+| `editor-pack` | Outlines drawn for packs of its first creature to live in. |
 | `editor-clipboard` | What the stage holds picked, copied, pasted beside it and deleted. |
 | `editor-undo` | Strokes of the brush undone, then done again. |
 | `editor-scene` | The scene's tree scrolled through, its folders opened and rows in them framed on the stage. |
@@ -302,7 +308,7 @@ would, through the program's own bindings, confirming each input through the pro
 A scenario the game has nothing to play with is left out: `walk` without open ground to walk to,
 `crossings` without a warp out of the home area, `combat` without a crowd place, `lookout` and
 `journey` without walkable ground, `ride` and `fly` without such a mount, `editor-paint` and
-`editor-liquid` without a terrain or a liquid, `editor-strew` without a strew, `editor-draw`
+`editor-liquid` without a terrain or a liquid, `editor-pack` without a creature, `editor-draw`
 without a floor, a way or a building style, `editor-drag-built` without a building style,
 `editor-switch` without another area.
 

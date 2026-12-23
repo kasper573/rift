@@ -192,6 +192,50 @@ impl<'de, Row: ContentFile> Deserialize<'de> for ContentId<Row> {
     }
 }
 
+/// A reference to a file of one of several types, told apart by the kind its name ends in: an enum
+/// with a variant for each, the first of them what a name of no kind among them is read as.
+#[macro_export]
+macro_rules! named_by_kind {
+    (
+        $(#[$doc:meta])*
+        pub enum $name:ident { $first:ident($first_row:ty), $($other:ident($other_row:ty)),+ $(,)? }
+    ) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+        #[serde(untagged)]
+        pub enum $name {
+            $first($crate::core::content::ContentId<$first_row>),
+            $($other($crate::core::content::ContentId<$other_row>)),+
+        }
+
+        impl<'de> serde::Deserialize<'de> for $name {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<$name, D::Error> {
+                use $crate::core::content::{ContentFile, table_of};
+                let path = String::deserialize(deserializer)?;
+                let table = table_of(&path).map(str::to_owned);
+                let path = serde::de::value::StringDeserializer::<D::Error>::new(path);
+                $(if table.as_deref() == Some(<$other_row>::TABLE) {
+                    return serde::Deserialize::deserialize(path).map($name::$other);
+                })+
+                serde::Deserialize::deserialize(path).map($name::$first)
+            }
+        }
+
+        impl schemars::JsonSchema for $name {
+            fn schema_name() -> std::borrow::Cow<'static, str> {
+                std::borrow::Cow::Borrowed(stringify!($name))
+            }
+
+            fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+                schemars::json_schema!({ "anyOf": [
+                    generator.subschema_for::<$crate::core::content::ContentId<$first_row>>(),
+                    $(generator.subschema_for::<$crate::core::content::ContentId<$other_row>>()),+
+                ] })
+            }
+        }
+    };
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Leaf {
     pub kind: LeafKind,

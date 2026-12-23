@@ -1,9 +1,12 @@
 {
   "name": "New Game",
-  "content_version": "7b3cb546",
+  "content_version": "2114db25",
   "start": {
     "area": "meadow.area",
     "x": 8.0,
     "y": 6.0
+  },
+  "interface": {
+    "character_select_area": "fixtures/character_select.area"
   }
 }

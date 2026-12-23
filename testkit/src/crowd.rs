@@ -54,24 +54,27 @@ const WIDE: GroundSize = GroundSize {
     height: 10_000_000,
 };
 
+/// A life all over the area, of the npc `npc` in one round without end, `at_once` of it alive.
+fn everywhere(npc: &str, at_once: u32) -> serde_json::Value {
+    json!({
+        "type": "life",
+        "respawn": null,
+        "waves": { "rounds": [{
+            "who": [{ "what": path("npc", npc) }], "count": "endless", "at_once": at_once,
+        }] },
+    })
+}
+
 fn crowd_on(area: impl FnOnce(Game, serde_json::Value) -> Game) -> Game {
     let middle = SIDE as f64 / 2.0;
     let mut game = area(
         Game::new(),
         json!([
-            { "type": "spawner", "populations": [{ "population": path("population", "raider"), "max_spawned_at_once": RAIDERS }] },
-            { "type": "spawner", "populations": [{ "population": path("population", "townsfolk"), "max_spawned_at_once": TOWNSFOLK }] },
+            everywhere("raider", RAIDERS),
+            everywhere("townsfolk", TOWNSFOLK),
         ]),
     )
         .hero(CROWD_AREA, middle, middle)
-        .population(
-            "raider",
-            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "raider") }] }),
-        )
-        .population(
-            "townsfolk",
-            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "townsfolk") }] }),
-        )
         .sword()
         .npc(
             "raider",

@@ -1,43 +1,32 @@
-//! The character select scene: an area every game provides as a fixture, seen on the client alone
-//! and never a world. An account's characters wait at its places, and one camera looks on from
-//! its overlook.
+//! The character select scene: an area seen on the client alone and never a world. An account's
+//! characters wait in its slots, and one camera looks on from its overlook.
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AreaDef, AreaId, AreaModule, Flattened, module_pointer, placed};
-use crate::core::content::{Content, Fixture, RowCheck, serial};
+use super::{AreaDef, AreaId};
+use crate::core::content::{Content, ContentProblem, Loading, RowCheck, SchemaMark, serial};
 use crate::core::math::Pos;
 use crate::core::units::{Degrees, Meters};
+use crate::systems::GameSettings;
 use crate::systems::actor::Pose;
-
-/// The areas every game provides at their place under `fixtures/`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, strum::IntoStaticStr, strum::VariantArray)]
-#[strum(serialize_all = "snake_case")]
-pub enum AreaFixture {
-    /// Where the account's characters wait to be chosen, made and deleted.
-    CharacterSelect,
-}
-
-impl Fixture for AreaFixture {
-    type Row = AreaDef;
-    const FOLDER: Option<&'static str> = None;
-}
 
 /// Where a character of the account waits on the character select screen, and how the camera
 /// closes in on it.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CharacterPlace {
+    /// Where the character waits.
     #[schemars(with = "serial::PosRow")]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub at: Pos<Meters>,
+    /// Which way the character faces.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "Degrees::is_zero")]
     pub facing: Degrees,
     /// How a character waits there while the camera is elsewhere.
     #[schemars(extend("default" = Pose::default()))]
-    #[serde(default, skip_serializing_if = "is_idle")]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub pose: Pose,
     /// The bearing round the character, from its facing, that the camera looks from as it
     /// closes in.
@@ -46,35 +35,49 @@ pub struct CharacterPlace {
     pub view: Degrees,
 }
 
-/// Where the character select screen's camera looks from while no character is chosen.
+/// Where the character select screen's camera looks from while no character is chosen, and the
+/// slots an account's characters wait in.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Overlook {
+    /// Where the camera looks from.
     #[schemars(with = "serial::PosRow")]
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub eye: Pos<Meters>,
     /// How high above the ground under it the eye is.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub eye_height: Meters,
+    /// What the camera looks at.
     #[schemars(with = "serial::PosRow")]
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
     pub target: Pos<Meters>,
     /// How high above the ground under it the camera looks.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub target_height: Meters,
     /// The camera's field of view, top to bottom.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub fov: Degrees,
+    /// Where an account's characters wait: as many as an account may hold. A saved character
+    /// holds the number of its slot, so their order is kept.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub slots: Vec<CharacterPlace>,
 }
 
-/// Which place of the character select scene a character waits at: its index among the scene's
-/// places, in the scene's order.
+/// Which slot of the character select scene a character waits in: its index among the scene's
+/// slots, in their order.
 #[derive(
     JsonSchema, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]
 #[serde(transparent)]
 pub struct CharacterPlaceIndex(pub u32);
 
-/// The game's character select area.
+/// The game's character select area: none in a game whose settings didn't load.
 pub fn area(content: &Content) -> Option<AreaId> {
-    content.by_path::<AreaDef>(&AreaFixture::CharacterSelect.path())
+    let settings = content.try_built::<GameSettings>()?;
+    Some(settings.interface.character_select_area)
 }
 
 /// Whether `area` is the character select scene, which is never a world.
@@ -82,98 +85,56 @@ pub fn is_select(content: &Content, area: AreaId) -> bool {
     self::area(content) == Some(area)
 }
 
-/// The places of the character select scene, in its order.
-pub fn places(content: &Content) -> Vec<&CharacterPlace> {
-    self::area(content).map_or_else(Vec::new, |area| {
-        placed(content, area)
-            .iter()
-            .filter_map(|placed| match &placed.module {
-                AreaModule::CharacterPlace(place) => Some(place),
-                _ => None,
-            })
-            .collect()
-    })
+/// The slots of the character select scene, in its order.
+pub fn places(content: &Content) -> &[CharacterPlace] {
+    overlook(content).map_or(&[], |overlook| &overlook.slots)
 }
 
-/// How many places the character select scene has: how many characters an account may hold.
+/// How many slots the character select scene has: how many characters an account may hold.
 pub fn place_count(content: &Content) -> u32 {
     places(content).len() as u32
 }
 
 /// Where the character select scene's camera looks from while no character is chosen.
 pub fn overlook(content: &Content) -> Option<&Overlook> {
-    let area = self::area(content)?;
-    placed(content, area)
-        .iter()
-        .find_map(|placed| match &placed.module {
-            AreaModule::Overlook(overlook) => Some(overlook),
-            _ => None,
-        })
+    let area = area(content)?;
+    let def = content.table::<AreaDef>().get(area)?;
+    def.overlook.as_ref()
 }
 
-/// Holds the modules of `area` to the scene's rules: its places and its overlook belong to the
-/// character select scene alone, which has a place at the least and one overlook.
-pub(super) fn check_modules(
-    content: &Content,
-    area: AreaId,
-    modules: &[Flattened],
-    check: &mut RowCheck,
-) {
-    let select = is_select(content, area);
-    let mut overlooks = 0;
-    let mut places = 0;
-    for placed in modules {
-        let kind = match &placed.module {
-            AreaModule::CharacterPlace(_) => {
-                places += 1;
-                "a character place"
-            }
-            AreaModule::Overlook(_) => {
-                overlooks += 1;
-                if select && overlooks > 1 {
-                    check.error(
-                        module_pointer(placed, ""),
-                        "second overlook",
-                        "another overlook in the character select scene",
-                        "one overlook, where the camera looks from",
-                    );
-                }
-                "an overlook"
-            }
-            _ => continue,
-        };
-        if !select {
-            check.error(
-                module_pointer(placed, ""),
-                "not the character select scene",
-                format!("{kind} in an area that isn't the character select scene"),
-                format!(
-                    "character places and the overlook only in {}",
-                    AreaFixture::CharacterSelect.path()
+/// The area the game's interface names for it has a camera and a slot at the least, and no other
+/// area has either.
+pub(super) fn check_all(loading: &mut Loading) {
+    let content = loading.content();
+    let Some(select) = area(&content) else {
+        return;
+    };
+    for (id, def) in loading.rows::<AreaDef>(&content) {
+        let mut check = RowCheck::default();
+        match &def.overlook {
+            None if id == select => check.problem(
+                "/overlook",
+                ContentProblem::new(
+                    "no overlook",
+                    "a character select area with no camera",
+                    "Character select needs a camera.",
                 ),
-            );
+            ),
+            Some(overlook) if id == select && overlook.slots.is_empty() => check.error(
+                "/overlook/slots",
+                "no character slot",
+                "none",
+                "Character select needs a slot: an account holds as many characters as there are \
+                 slots.",
+            ),
+            Some(_) if id != select => check.error(
+                "/overlook",
+                "not the character select scene",
+                "a camera for character select",
+                "Only the area named under Game › Interface can be character select.",
+            ),
+            _ => {}
         }
+        loading.row_errors(id, check);
     }
-    if select {
-        if places == 0 {
-            check.error(
-                "",
-                "no character place",
-                "a character select scene with no place for a character",
-                "a character place at the least: an account holds as many characters as it has",
-            );
-        }
-        if overlooks == 0 {
-            check.error(
-                "",
-                "no overlook",
-                "a character select scene with no overlook",
-                "an overlook, where the camera looks from while no character is chosen",
-            );
-        }
-    }
-}
-
-fn is_idle(pose: &Pose) -> bool {
-    *pose == Pose::Idle
 }

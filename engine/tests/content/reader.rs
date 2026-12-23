@@ -5,8 +5,7 @@ use engine::core::audio::playback::SfxDef;
 use engine::core::content::{FolderReader, write};
 use engine::systems::GameSettings;
 use engine::systems::actor::{ModelDef, ModelPartDef};
-use engine::systems::area::AreaDef;
-use engine::systems::area::SurfaceDef;
+use engine::systems::area::{AreaDef, TerrainDef};
 use serde_json::{Value, json};
 use testkit::{Game, path};
 
@@ -35,7 +34,7 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
         let step = path("sfx", "step");
         let game = sand(game(), &step);
         let reader = reader(&game);
-        let sand: SurfaceDef = reader.read(&path("surface", "sand")).expect("reads");
+        let sand: TerrainDef = reader.read(&path("terrain", "sand")).expect("reads");
 
         assert_eq!(reader.path_of(sand.footstep), Some(step.as_str()));
         assert_eq!(reader.id_of::<SfxDef>(&step), Some(sand.footstep));
@@ -43,9 +42,8 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
     {
         let game = sand(game(), "nowhere/gone.sfx");
         let errors = reader(&game)
-            .read::<SurfaceDef>(&path("surface", "sand"))
-            .err()
-            .expect("refused");
+            .read::<TerrainDef>(&path("terrain", "sand"))
+            .expect_err("refused");
         assert!(
             errors
                 .iter()
@@ -59,12 +57,12 @@ fn a_file_reads_as_its_type_with_its_bundles_parts_and_each_path_it_names_as_an_
     }
 }
 
-/// A sand surface stepping with the sound `step`: a file naming another by its path.
+/// A sand terrain stepping with the sound `step`: a file naming another by its path.
 fn sand(game: Game, footstep: &str) -> Game {
     game.sfx("step").row(
-        "surface",
+        "terrain",
         "sand",
-        json!({ "name": "Sand", "footstep": footstep }),
+        json!({ "color": [200, 180, 120, 255], "footstep": footstep }),
     )
 }
 
@@ -73,8 +71,8 @@ fn a_file_read_in_another_scope_names_the_ids_of_its_paths() {
     let step = path("sfx", "step");
     let held = sand(game(), &step);
     let other = reader(&sand(game().sfx("alarm"), &step));
-    let sand: SurfaceDef = reader(&held)
-        .read_in(&path("surface", "sand"), other.scope())
+    let sand: TerrainDef = reader(&held)
+        .read_in(&path("terrain", "sand"), other.scope())
         .expect("reads");
 
     assert_eq!(other.path_of(sand.footstep), Some(step.as_str()));
@@ -82,7 +80,7 @@ fn a_file_read_in_another_scope_names_the_ids_of_its_paths() {
     let without_it = reader(&game().sfx("miss"));
     assert!(
         reader(&held)
-            .read_in::<SurfaceDef>(&path("surface", "sand"), without_it.scope())
+            .read_in::<TerrainDef>(&path("terrain", "sand"), without_it.scope())
             .is_err(),
         "a file the other scope does not hold does not read in it"
     );
@@ -169,8 +167,8 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
         let gone = "lost/step.sfx";
         let step = path("sfx", "step");
         let game = sand(game(), gone);
-        let sand = path("surface", "sand");
-        assert!(reader(&game).read::<SurfaceDef>(&sand).is_err());
+        let sand = path("terrain", "sand");
+        assert!(reader(&game).read::<TerrainDef>(&sand).is_err());
         assert!(
             reader(&game).rewritten(&sand, &BTreeMap::new()).is_err(),
             "without the move it names, the file is not rewritten"
@@ -238,7 +236,7 @@ fn a_rename_writes_the_new_path_wherever_a_file_or_the_settings_name_the_old_one
     }
     {
         let game = game();
-        let (day, dusk) = (path("lighting", "start"), path("lighting", "dusk"));
+        let (day, dusk) = (path("weather", "start"), path("weather", "dusk"));
         let file = "starter/default.area.json";
 
         let written = reader(&game).rewritten_whole(file, &renames(&[(&day, &dusk)]));

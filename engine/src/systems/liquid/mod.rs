@@ -3,134 +3,142 @@
 //! is, the game says, each as a file. What the liquid looks like is worked out from the few plain
 //! things the file says of it, the ground under it and the light.
 
-use std::collections::BTreeMap;
-
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    AudioRef, ContentFile, ContentId, ContentRegistry, LoadStep, Loading, NamedContent, RowCheck,
-    SchemaMark, serial,
+    AudioRef, ContentFile, ContentId, ContentRegistry, LoadStep, Loading, RowCheck, SchemaMark,
+    name_of, serial,
 };
 use crate::core::math::Rgb;
 use crate::core::units::{Celsius, Meters, MetersPerSec, Seconds};
-use crate::core::vfx::{ParamValue, SiteKind, VfxId, VfxShaderId, check_played};
-use crate::systems::area::terrain::SurfaceId;
+use crate::core::vfx::{ShaderUse, SiteKind, VfxId, check_played};
 use crate::systems::status::StatusEffectId;
 
 pub mod hiss;
 pub mod immerse;
-pub mod laid;
 pub mod ripples;
 pub mod shown;
 pub mod sound;
 pub mod stage;
 
-pub use laid::LiquidLaid;
 pub use ripples::Ripples;
 pub use stage::LIQUID;
 
 pub type LiquidId = ContentId<LiquidDef>;
 
 /// A liquid an area lays over its ground: what it looks like, how it moves, what it is to walk
-/// into, how it takes rain and snow, and what whoever stands in it carries.
+/// into, how it takes rain and snow, and what whoever stands in it is given.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiquidDef {
-    /// What the liquid is called.
+    /// The colour of its depths under a white light.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub name: String,
-    /// What it looks like.
+    pub color: Rgb,
+    /// How deep a white bed still shows through it, looking straight down under a noon sun.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub look: LiquidLook,
-    /// What a step in it sounds like.
-    pub surface: SurfaceId,
+    pub clarity: Meters,
+    /// How much light it sends back from within: 0 a clear liquid, dark where it is deep, to 1
+    /// a milk of silt or rock flour.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub murk: f32,
+    /// What draws the liquid's surface.
+    pub drawn_by: ShaderUse,
+    /// What a step in or on it sounds like.
+    pub footstep: SfxId,
+    /// Whether it is waded through or walked on.
+    #[schemars(extend("default" = Underfoot::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub underfoot: Underfoot,
+    /// What it is like to wade.
+    pub wading: LiquidWading,
+    /// How ripples travel over it from where its surface is broken. It lies smooth without, as a
+    /// solid one does whatever it says.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ripples: Option<Ripples>,
     /// 0 runs like water, 1 barely moves: it slows whoever wades it, its own flow and its
     /// ripples alike.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub viscosity: f32,
-    /// What it is like to walk into.
-    pub footing: Footing,
     /// How fast it runs where its surface falls, and how much of that it carries a body along.
     /// Still without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flow: Option<LiquidFlow>,
-    /// How ripples travel over it from where its surface is broken. It lies smooth without.
+    /// The light it gives off of itself. It only sends light back without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ripples: Option<Ripples>,
-    #[schemars(extend("default" = RainOn::default()))]
-    #[serde(default, skip_serializing_if = "RainOn::is_rings")]
-    pub rain: RainOn,
-    #[schemars(extend("default" = SnowOn::default()))]
-    #[serde(default, skip_serializing_if = "SnowOn::melts")]
-    pub snow: SnowOn,
-    /// Turns it into another liquid where the air is cold: a lake into its ice.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub freezes: Option<Freezes>,
-    /// The status effects whoever stands in it carries, each while it stands deeper than its
-    /// depth.
+    pub glow: Option<LiquidGlow>,
+    /// The statuses whoever stands in it is given, each while it stands deeper than its depth.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(transform = SchemaMark::Unordered.with(true))]
-    pub carries: Vec<Immersion>,
+    pub gives: Vec<Immersion>,
     /// What is heard beside it, still and running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sounds: Option<LiquidSounds>,
-    /// Whether craft float on it.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "serial::is_false")]
-    pub floats: bool,
-}
-
-/// What a liquid looks like: how far down it is seen through, the colour its depths take, how
-/// milky it is, the light it gives off, and the shader of the liquid stage that draws its
-/// surface, with the parameters the liquid fills it with.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
-pub struct LiquidLook {
-    /// How deep a white bed still shows through it, looking straight down under a noon sun.
-    pub clarity: Meters,
-    /// The colour of its depths under a white light.
-    pub depths: Rgb,
-    /// How much light it sends back from within: 0 a clear liquid, dark where it is deep, to 1
-    /// a milk of silt or rock flour.
-    pub murk: f32,
-    /// The light it gives off. Without it, it only sends light back.
+    /// What rain does where it strikes it.
+    #[schemars(extend("default" = RainOn::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub rain: RainOn,
+    /// What snow does on it: it settles on a solid liquid and melts on a waded one where the file
+    /// doesn't say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub glow: Option<LiquidGlow>,
-    /// Draws the liquid's surface.
-    pub shader: VfxShaderId,
-    /// The values the surface's shader is filled with.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
-    pub params: BTreeMap<String, ParamValue>,
+    #[schemars(transform = SchemaMark::Blank.with("by how it is underfoot"))]
+    pub snow: Option<SnowOn>,
+    /// Whether craft float on it: on a waded liquid and not on a solid one where the file doesn't
+    /// say.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("by how it is underfoot"))]
+    pub floats: Option<bool>,
+    /// Where the air over it lies colder than `below`, it lies as `into`: a lake as its ice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub freezes: Option<Freezes>,
 }
 
 /// The light a liquid gives off: its colour, and how many times as bright as a white surface
 /// in full daylight it shines.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct LiquidGlow {
     /// The colour of the light it gives off.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub color: Rgb,
     /// How bright it shines, against a white surface in full daylight.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub strength: f32,
 }
 
-/// What a liquid is to walk into.
+/// Whether a liquid is waded through or walked on as ground is: ice.
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Underfoot {
+    /// Waded through, slower the deeper it is.
+    #[default]
+    Waded,
+    /// Walked on as ground is: ice.
+    Solid,
+}
+
+/// What it is to walk in a waded liquid: not slowed at its edge, slowed toward `slowest` of
+/// one's pace as it deepens to `deepest`, the sooner the more viscous it is, and carrying nobody
+/// on foot where it stands `too_deep`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct LiquidWading {
+    /// The share of their pace a wader keeps at the slowest.
+    pub slowest: f32,
+    /// The depth at which wading is at its slowest.
+    pub deepest: Meters,
+    /// Deeper than this, nobody on foot can go.
+    pub too_deep: Meters,
+}
+
+/// What a liquid is to walk into.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Footing {
-    /// Waded into, slowing the wader the deeper it gets.
-    Waded {
-        /// The share of their pace a wader keeps at the slowest.
-        slowest: f32,
-        /// The depth at which wading is at its slowest.
-        deepest: Meters,
-        /// Deeper than this, nobody on foot can go.
-        too_deep: Meters,
-    },
+    Waded(LiquidWading),
     /// Walked on as ground is: ice.
     Solid,
     /// Nobody enters it on foot.
@@ -142,9 +150,10 @@ pub enum Footing {
 /// stands in it along at `carries` of that.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct LiquidFlow {
     /// How fast it runs down a fall as steep as it is long.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub pace: MetersPerSec,
     /// How much of the current's speed carries along whoever stands in it, from 0 to 1.
     #[schemars(extend("default" = 0.0))]
@@ -154,15 +163,16 @@ pub struct LiquidFlow {
 
 /// What rain does where it strikes a liquid.
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum RainOn {
     /// Each drop breaks the surface into rings, where it ripples.
     #[default]
     Rings,
-    /// Drops hiss off the surface.
+    /// Drops hiss off it as `effect`, played once on its surface where one strikes: in the hardest
+    /// rain one `every` so often on each patch of it `scatter` across, fewer in a lighter rain.
     Hisses {
         /// The effect played where a drop strikes.
-        vfx: VfxId,
+        effect: VfxId,
         /// How often a drop strikes each patch in the hardest rain.
         every: Seconds,
         /// How wide each of those patches is.
@@ -176,6 +186,7 @@ pub enum RainOn {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SnowOn {
+    /// It is gone as it lands.
     #[default]
     Melts,
     /// It lies on the liquid as it lies on the ground.
@@ -185,11 +196,12 @@ pub enum SnowOn {
 /// The liquid a liquid lies as where the air over it is colder than `below`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Freezes {
     /// The air temperature under which it freezes.
     pub below: Celsius,
     /// The liquid it lies as when frozen.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub into: LiquidId,
 }
 
@@ -212,7 +224,7 @@ pub struct Immersion {
 /// within `reach` of it.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct LiquidSounds {
     /// The loop heard wherever it lies.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -223,6 +235,7 @@ pub struct LiquidSounds {
     #[schemars(transform = SchemaMark::Blank.with("silent"))]
     pub running: Option<AudioRef>,
     /// How far from the liquid it is heard.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub reach: Meters,
 }
 
@@ -239,9 +252,9 @@ impl Footing {
     /// The share of their pace a body on foot keeps in a liquid of `viscosity` standing `depth`
     /// deep: all of it on a liquid walked on, which nobody stands in.
     pub fn pace_kept(self, viscosity: f32, depth: Meters) -> f32 {
-        let Footing::Waded {
+        let Footing::Waded(LiquidWading {
             slowest, deepest, ..
-        } = self
+        }) = self
         else {
             return 1.0;
         };
@@ -255,29 +268,59 @@ impl Footing {
     /// Whether a liquid standing `depth` deep carries nobody on foot.
     pub fn bars(self, depth: Meters) -> bool {
         match self {
-            Footing::Waded { too_deep, .. } => depth > too_deep,
+            Footing::Waded(wading) => depth > wading.too_deep,
             Footing::Solid => false,
             Footing::Barred => depth.0 > 0.0,
         }
     }
+}
 
+impl LiquidWading {
     fn check(self, cx: &mut RowCheck) {
-        let Footing::Waded {
-            slowest,
-            deepest,
-            too_deep,
-        } = self
-        else {
-            return;
-        };
-        cx.range("/footing/deepest", deepest.0, 0.01, 100.0, "meters");
-        cx.range("/footing/slowest", slowest, 0.01, 1.0, "of a wader's pace");
-        cx.at_least(
-            "/footing/too_deep",
-            too_deep.0,
-            deepest.0,
-            "meters, no shallower than `deepest`",
+        cx.range("/wading/deepest", self.deepest.0, 0.01, 100.0, "meters");
+        cx.range(
+            "/wading/slowest",
+            self.slowest,
+            0.01,
+            1.0,
+            "of a wader's pace",
         );
+        if self.too_deep < self.deepest {
+            cx.error(
+                "/wading/too_deep",
+                "out of range",
+                format!("{} m, slowest at {} m", self.too_deep.0, self.deepest.0),
+                "Too deep can't be shallower than where one is slowest.",
+            );
+        }
+    }
+}
+
+impl LiquidDef {
+    pub fn footing(&self) -> Footing {
+        match self.underfoot {
+            Underfoot::Waded => Footing::Waded(self.wading),
+            Underfoot::Solid => Footing::Solid,
+        }
+    }
+
+    /// How ripples travel over it, if they do.
+    pub fn rippling(&self) -> Option<&Ripples> {
+        self.ripples
+            .as_ref()
+            .filter(|_| self.underfoot == Underfoot::Waded)
+    }
+
+    pub fn snow_on(&self) -> SnowOn {
+        self.snow.unwrap_or(match self.underfoot {
+            Underfoot::Waded => SnowOn::Melts,
+            Underfoot::Solid => SnowOn::Settles,
+        })
+    }
+
+    /// Whether craft float on it.
+    pub fn floats_craft(&self) -> bool {
+        self.floats.unwrap_or(self.underfoot == Underfoot::Waded)
     }
 }
 
@@ -289,42 +332,23 @@ impl LiquidFlow {
     }
 }
 
-impl RainOn {
-    fn is_rings(&self) -> bool {
-        *self == RainOn::Rings
-    }
-}
-
-impl SnowOn {
-    fn melts(&self) -> bool {
-        *self == SnowOn::Melts
-    }
-}
-
 impl ContentFile for LiquidDef {
     const TABLE: &'static str = "liquid";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
         cx.range(
-            "/look/clarity",
-            self.look.clarity.0,
+            "/clarity",
+            self.clarity.0,
             CLOUDIEST.0,
             CLEAREST.0,
             "metres down a white bed still shows",
         );
-        cx.range(
-            "/look/murk",
-            self.look.murk,
-            0.0,
-            1.0,
-            "of the way to a milk",
-        );
-        if let Some(glow) = &self.look.glow {
+        cx.range("/murk", self.murk, 0.0, 1.0, "of the way to a milk");
+        if let Some(glow) = &self.glow {
             cx.range(
-                "/look/glow/strength",
+                "/glow/strength",
                 glow.strength,
                 0.0,
                 BRIGHTEST_GLOW,
@@ -338,7 +362,7 @@ impl ContentFile for LiquidDef {
             1.0,
             "from running like water to barely moving",
         );
-        self.footing.check(cx);
+        self.wading.check(cx);
         if let Some(flow) = &self.flow {
             cx.range("/flow/pace", flow.pace.0.0, 0.01, 30.0, "meters a second");
             cx.range("/flow/carries", flow.carries, 0.0, 1.0, "of its pace");
@@ -347,22 +371,22 @@ impl ContentFile for LiquidDef {
             ripples.check("/ripples", cx);
         }
         if let RainOn::Hisses { every, scatter, .. } = self.rain {
-            cx.range("/rain/every", every.0, 0.05, 600.0, "seconds");
-            cx.range("/rain/scatter", scatter.0, 0.25, 64.0, "meters");
+            cx.range("/rain/hisses/every", every.0, 0.05, 600.0, "seconds");
+            cx.range("/rain/hisses/scatter", scatter.0, 0.25, 64.0, "meters");
         }
         if let Some(freezes) = &self.freezes {
             cx.range("/freezes/below", freezes.below.0, -100.0, 100.0, "°C");
         }
-        for (index, immersion) in self.carries.iter().enumerate() {
+        for (index, immersion) in self.gives.iter().enumerate() {
             cx.range(
-                format!("/carries/{index}/deeper_than"),
+                format!("/gives/{index}/deeper_than"),
                 immersion.deeper_than.0,
                 0.0,
                 100.0,
                 "meters",
             );
             cx.range(
-                format!("/carries/{index}/lasts"),
+                format!("/gives/{index}/lasts"),
                 immersion.lasts.0,
                 0.1,
                 3600.0,
@@ -375,62 +399,40 @@ impl ContentFile for LiquidDef {
     }
 }
 
-impl NamedContent for LiquidDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
 pub fn content(registry: &mut ContentRegistry) {
     registry
         .file::<LiquidDef>()
-        .named::<LiquidDef>()
         .hook(LoadStep::Across, check_all);
 }
 
-/// Every liquid is drawn by a shader of the liquid stage, filled only with the parameters it
-/// declares, each with a value of its kind and within its range; and what it freezes into is
-/// another liquid, which stays as it is however cold: a liquid lies as itself or as what it
-/// freezes into, never further on.
+/// Every liquid is drawn by a shader of the liquid stage, and what it freezes into is another
+/// liquid, which stays as it is however cold: a liquid lies as itself or as what it freezes into,
+/// never further on.
 fn check_all(loading: &mut Loading) {
     let content = loading.content();
     for (id, liquid) in loading.rows::<LiquidDef>(&content) {
         let mut check = RowCheck::default();
-        let shader = liquid.look.shader.get(&content);
-        if shader.stage != LIQUID {
-            check.error(
-                "/look/shader",
-                "a shader of another stage",
-                shader.stage.label(),
-                format!("a shader of the {} stage", LIQUID.label()),
-            );
-        }
-        for (name, value) in &liquid.look.params {
-            shader.check_fill(
-                &mut check,
-                &format!("/look/params/{name}"),
-                name,
-                Some(value),
-            );
-        }
-        if let RainOn::Hisses { vfx, .. } = liquid.rain {
-            check_played(loading, vfx, &[SiteKind::Object], id.path(&content));
+        liquid
+            .drawn_by
+            .check(&content, LIQUID, "/drawn_by", &mut check);
+        if let RainOn::Hisses { effect, .. } = liquid.rain {
+            check_played(loading, effect, &[SiteKind::Object], id.path(&content));
         }
         if let Some(freezes) = &liquid.freezes {
-            let into = freezes.into.get(&content);
+            let into = name_of(freezes.into.path(&content));
             if freezes.into == id {
                 check.error(
                     "/freezes/into",
                     "a liquid that freezes into itself",
-                    &liquid.name,
-                    "another liquid",
+                    into,
+                    "Pick another liquid.",
                 );
-            } else if into.freezes.is_some() {
+            } else if freezes.into.get(&content).freezes.is_some() {
                 check.error(
                     "/freezes/into",
                     "a liquid that freezes in its turn",
-                    &into.name,
-                    "a liquid that stays as it is however cold",
+                    into,
+                    "Ice that freezes again isn't drawn. Pick a liquid that stays as it is.",
                 );
             }
         }

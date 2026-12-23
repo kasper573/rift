@@ -216,7 +216,7 @@ impl InstanceCall {
             .to
             .area
             .get(content)
-            .instance
+            .private
             .as_ref()
             .map_or(PlayerCount { least: 1, most: 1 }, |rules| rules.players)
     }

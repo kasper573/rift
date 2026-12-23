@@ -1065,7 +1065,9 @@ fn landscape() -> Game {
     });
     Game::new()
         .area_of_size("field", size, &Map::open(32, 32), json!([]))
-        .edit("area", "field", |field| field["relief"] = json!(relief))
+        .edit("area", "field", |field| {
+            field["relief"] = json!({ "lowest": relief.lowest, "highest": relief.highest });
+        })
         .ground("field", &heights)
         .liquid("field", &pond)
         .hero("field", 2.0, 2.0)
@@ -1238,14 +1240,9 @@ fn looking_up_out_of_a_bank_of_fog_shows_the_air_above_as_it_is() {
     let eye = Vec3::new(FIELD / 2.0, 1.0, FIELD / 2.0);
     let up = eye + Vec3::new(0.0, 1.0, -1.0);
     let bank = json!({
-        "type": "fog",
-        "rect": { "x": 1.0, "y": 1.0, "w": FIELD - 2.0, "h": FIELD - 2.0 },
-        "sight": 26.0,
-        "depth": 2.0,
-        "edge": 1.0,
-        "moist_closer": 0.0,
-        "rain_closer": 0.0,
-        "shafts": { "dry": 0.02, "moist": 0.02 },
+        "type": "place",
+        "outlines": [testkit::box_border([1.0, 1.0, f64::from(FIELD) - 2.0, f64::from(FIELD) - 2.0])],
+        "fog": { "sight": 26.0, "depth": 2.0, "edge": 1.0, "shafts": [0.02, 0.02] },
     });
     let shafts = VideoPreferences {
         light_shafts: true,
@@ -1272,14 +1269,11 @@ fn a_wide_ground_seen_from_far_above_lies_in_one_daylight_from_edge_to_edge() {
     let gpu = crate::gpu::exclusive();
     let middle = DVec3::new(ACROSS / 2.0, 0.0, ACROSS / 2.0);
     let eye = middle + DVec3::new(0.0, ACROSS, 1.0);
-    let game = open(json!([]))
-        .edit("area", "field", |row| {
-            row["size"] = json!({ "width": ACROSS as u32, "height": ACROSS as u32 });
-        })
-        .edit("lighting", "field", |row| {
-            row["sun"]["elevation"] = json!(10.0);
-            row["sun"]["azimuth"] = json!(90.0);
-        });
+    let game = open(json!([])).edit("area", "field", |row| {
+        row["size"] = json!({ "width": ACROSS as u32, "height": ACROSS as u32 });
+        row["light"]["sun"]["elevation"] = json!(10.0);
+        row["light"]["sun"]["azimuth"] = json!(90.0);
+    });
     let told = |at: DVec3| ORIGIN.render_point(at);
     let mut staged = stage(&gpu, game, told(eye), told(middle), plain_video());
     staged.look(eye, middle);
@@ -1454,7 +1448,7 @@ fn stage(gpu: &Gpu, game: Game, eye: Vec3, toward: Vec3, video: VideoPreferences
             eyes: Eyes::standing(ORIGIN.world_space(eye), middle, Meters(0.0)),
         },
     );
-    let weather = area.climate.held_at(0, 0.0);
+    let weather = area.weather.held_at(0, 0.0);
     let lit = area.clone();
     app.add_systems(Update, move |world: &mut World| {
         scenery::light(
@@ -1570,28 +1564,25 @@ fn field() -> Game {
                 { "type": "prop", "prop": path("prop", "vane"), "at": { "x": VANE.x, "y": VANE.y } },
                 { "type": "prop", "prop": path("prop", "poster"), "at": { "x": POSTER.x, "y": POSTER.y } },
                 {
-                    "type": "strewn",
-                    "strew": { "props": [path("prop", "speck")], "per_square_meter": 2.0 },
-                    "outline": testkit::box_border([SPECKS.0.x, SPECKS.0.y, SPECKS.1.x - SPECKS.0.x, SPECKS.1.y - SPECKS.0.y]),
-                    "seed": 11,
+                    "type": "place",
+"outlines": [testkit::box_border([SPECKS.0.x, SPECKS.0.y, SPECKS.1.x - SPECKS.0.x, SPECKS.1.y - SPECKS.0.y])],
+"scatter": { "props": [path("prop", "speck")], "per_square_meter": 2.0, "seed": 11 },
                 },
             ]),
         )
         .hero("field", 2.0, 2.0)
         .edit("terrain", testkit::TURF, |row| {
-            row["cover"] = json!({
-                "shader": path("vfx_shader", "meadow"),
+            row["litter"] = json!({
+                "drawn_by": { "shader": path("vfx_shader", "meadow") },
                 "seed": 7,
-                "pieces": [{
-                    "shape": { "type": "prop", "prop": path("prop", "pebble") },
-                    "ratio": 0.05,
-                    "size": { "min": 0.3, "max": 0.3 },
-                    "color": { "from": [255, 255, 255, 255], "to": [255, 255, 255, 255] },
+                "layers": [{
+                    "props": [{ "prop": path("prop", "pebble") }],
+                    "per_square_meter": 5.0,
+                    "size": [0.3, 0.3],
                 }, {
-                    "shape": { "type": "blade", "width": 0.5, "height": 1.5 },
-                    "ratio": 0.05,
-                    "size": { "min": 1.0, "max": 1.0 },
-                    "color": { "from": [255, 0, 255, 255], "to": [255, 0, 255, 255] },
+                    "blade": { "width": 0.5, "height": 1.5 },
+                    "per_square_meter": 0.2,
+                    "tint": [[255, 0, 255, 255], [255, 0, 255, 255]],
                 }],
             })
         })
@@ -1747,7 +1738,7 @@ fn doored() -> Game {
             "name": "Slab",
             "look": {
                 "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                "surface": path("surface", testkit::TURF),
+                "footstep": path("sfx", testkit::STEP),
             },
         }),
     )

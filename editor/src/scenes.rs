@@ -50,7 +50,7 @@ pub enum SceneStep {
     /// Arms a kind in the open area view, or goes back to Select without one.
     Arm(#[serde(default)] Option<area_view::kinds::Armed>),
     Overlay(area_view::AreaOverlay),
-    /// Shows the open area under the spell at `index` of its climate.
+    /// Shows the open area under the spell at `index` of its weather.
     Spell {
         index: usize,
     },

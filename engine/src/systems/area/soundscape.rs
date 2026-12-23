@@ -1,5 +1,5 @@
-//! Sounds a game lays as a file of its own, which the regions of its areas carry: a town's
-//! murmur, a wood's music; and everything an area sounds like for a listener in it.
+//! What an area sounds like for a listener in it: the loops its places, its terrains and its props
+//! play, and its liquids.
 
 use crate::core::content::SchemaMark;
 use std::sync::Arc;
@@ -9,11 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::audio::mix::AudioCategory;
 use crate::core::audio::soundscape::{
-    SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
+    SoundLayer, SoundSource, SoundscapeChannel, SoundscapeLayer, SoundscapeShape, SoundscapeZone,
 };
-use crate::core::content::{
-    AudioRef, Content, ContentFile, ContentId, NamedContent, RowCheck, serial,
-};
+use crate::core::content::{AudioRef, Content, RowCheck, serial};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 use crate::systems::area::Area;
@@ -23,150 +21,143 @@ use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::terrain::TerrainId;
 use crate::systems::liquid::sound::{self, LiquidHeard};
 
-pub type SoundscapeId = ContentId<SoundscapeDef>;
-
-/// How near and how far past the border of the region that carries it a soundscape may fade
-/// out.
-pub const NEAREST_HEARD: Meters = Meters(0.5);
-pub const FARTHEST_HEARD: Meters = Meters(64.0);
-
-/// Sounds played together, each on a channel, wherever a region that carries them is heard.
+/// One sound that goes on: heard within `reach` of what plays it, at `volume` times its own.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct SoundscapeDef {
-    /// What the soundscape is called.
-    pub name: String,
-    /// The sounds played together.
-    #[schemars(transform = SchemaMark::Unordered.with(true))]
-    pub channels: Vec<SoundChannel>,
-}
-
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SoundChannel {
-    /// The channel it plays on. Sounds that share one take each other's place.
-    pub channel: u32,
-    /// The sound that plays.
-    pub file: AudioRef,
-    /// How loud it plays.
+pub struct SoundLoop {
+    /// The loop that plays.
+    pub sound: AudioRef,
+    /// How loud it plays, 1 as loud as its clip.
     #[schemars(extend("default" = serial::one_f32()))]
     #[serde(
         default = "serial::one_f32",
         skip_serializing_if = "serial::is_one_f32"
     )]
     pub volume: f32,
+    /// How far from what plays it, it fades to nothing.
+    #[schemars(extend("default" = REACH))]
+    #[serde(default = "reach", skip_serializing_if = "is_reach")]
+    pub reach: Meters,
+    /// What it gives way to: the sounds of one layer take each other's place.
+    #[schemars(extend("default" = SoundLayer::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub layer: SoundLayer,
     /// Where it sounds, from -1 left to 1 right.
     #[schemars(extend("default" = 0.0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub pan: f32,
-    /// Which of the player's volume settings it follows.
-    #[schemars(extend("default" = AudioCategory::default()))]
-    #[serde(default, skip_serializing_if = "is_ambience")]
-    pub category: AudioCategory,
-    /// How much of the sound is there under the sky, taking that share of its channel's power;
+    /// How much of the sound is there under the sky, taking that share of its layer's power;
     /// all of it without one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(transform = SchemaMark::Blank.with("always"))]
     pub when: Option<SkyCondition>,
 }
 
-impl NamedContent for SoundscapeDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
+/// How far a sound carries that says nothing of it: a few steps, so one is heard where it is laid
+/// and nowhere else.
+const REACH: Meters = Meters(4.0);
+
+fn reach() -> Meters {
+    REACH
 }
 
-impl ContentFile for SoundscapeDef {
-    const TABLE: &'static str = "soundscape";
+fn is_reach(reach: &Meters) -> bool {
+    *reach == REACH
+}
 
-    fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
-        cx.count("/channels", self.channels.len(), 1, 16, "channels");
-        for (index, channel) in self.channels.iter().enumerate() {
-            let at = format!("/channels/{index}");
-            cx.range(
-                format!("{at}/channel"),
-                channel.channel,
-                1,
-                16,
-                "a channel number",
-            );
-            cx.range(format!("{at}/volume"), channel.volume, 0.0, 4.0, "volume");
-            cx.range(format!("{at}/pan"), channel.pan, -1.0, 1.0, "pan");
-            if self.channels[..index]
-                .iter()
-                .any(|other| other.channel == channel.channel && other.file == channel.file)
-            {
-                cx.error(
-                    format!("{at}/file"),
-                    "duplicate name",
-                    format!(
-                        "{} twice on channel {}",
-                        channel.file.as_str(),
-                        channel.channel
-                    ),
-                    "each sound once per channel of a soundscape",
-                );
-            }
+impl SoundLoop {
+    /// Holds the sound at `pointer` to a reach within `nearest` and `farthest`.
+    pub fn check(&self, pointer: &str, (nearest, farthest): (Meters, Meters), cx: &mut RowCheck) {
+        cx.range(format!("{pointer}/volume"), self.volume, 0.0, 4.0, "volume");
+        cx.range(
+            format!("{pointer}/reach"),
+            self.reach.0,
+            nearest.0,
+            farthest.0,
+            "m",
+        );
+        cx.range(format!("{pointer}/pan"), self.pan, -1.0, 1.0, "pan");
+    }
+
+    /// The layer of a zone `source` sounds in that plays it, with `share` of it there.
+    pub fn layer(&self, source: SoundSource, share: f32) -> SoundscapeLayer {
+        SoundscapeLayer {
+            channel: SoundscapeChannel {
+                source,
+                layer: self.layer,
+            },
+            share,
+            src: self.sound.clone(),
+            volume: self.volume,
+            pan: self.pan,
+            category: match self.layer {
+                SoundLayer::Music => AudioCategory::Music,
+                _ => AudioCategory::Ambience,
+            },
         }
     }
 }
 
-impl SoundscapeDef {
-    /// Every condition of the sky a sound of it follows, with where in the file it is written.
-    pub fn whens(&self) -> impl Iterator<Item = (String, &SkyCondition)> {
-        self.channels
-            .iter()
-            .enumerate()
-            .filter_map(|(index, channel)| {
-                Some((format!("/channels/{index}/when"), channel.when.as_ref()?))
-            })
-    }
-}
-
-/// A soundscape as a region of an area carries it: heard all over the ground within `border`,
-/// and fading out over `reach` past it.
-#[derive(Clone, Debug, PartialEq)]
+/// Sounds of a place that reach alike, as they are heard over one of its outlines, each with its
+/// place among the place's sounds.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LaidSoundscape {
-    pub soundscape: SoundscapeId,
-    pub border: Arc<[Pos<Meters>]>,
+    pub sounds: Vec<(usize, SoundLoop)>,
+    pub over: SoundOver,
     pub reach: Meters,
 }
 
+/// The ground a place is heard over.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum SoundOver {
+    /// Inside a closed ring of points, fading out past it.
+    #[serde(serialize_with = "outline")]
+    Outline(Arc<[Pos<Meters>]>),
+    /// All of the area, where the outlined places leave it room.
+    WholeArea,
+}
+
+fn outline<S: serde::Serializer>(
+    outline: &Arc<[Pos<Meters>]>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    serial::points(outline, serializer)
+}
+
 impl LaidSoundscape {
-    /// The zone it sounds in, each of its sounds as much there as `share` says of its `when`.
+    /// The zone it sounds in over an area of `size`, each of its sounds as much there as `share`
+    /// says of its `when`.
     pub fn zone(
         &self,
-        content: &Content,
+        size: Size<Meters>,
         share: impl Fn(Option<&SkyCondition>) -> f32,
     ) -> SoundscapeZone {
         SoundscapeZone {
-            shape: SoundscapeShape::Outline(self.border.clone()),
+            shape: match &self.over {
+                SoundOver::Outline(border) => SoundscapeShape::Outline(border.clone()),
+                SoundOver::WholeArea => SoundscapeShape::Rect(Rect::from_size(size)),
+            },
             reach: self.reach,
-            layers: self
-                .soundscape
-                .get(content)
-                .channels
-                .iter()
-                .map(|channel| SoundscapeLayer {
-                    channel: SoundscapeChannel(channel.channel),
-                    share: share(channel.when.as_ref()),
-                    src: channel.file.clone(),
-                    volume: channel.volume,
-                    pan: channel.pan,
-                    category: channel.category,
-                })
+            gives_way: self.over == SoundOver::WholeArea,
+            layers: (self.sounds.iter())
+                .map(|(_, sound)| sound.layer(PLACES, share(sound.when.as_ref())))
                 .collect(),
         }
     }
 }
 
-fn is_ambience(category: &AudioCategory) -> bool {
-    *category == AudioCategory::Ambience
-}
+/// What sounds in an area: the sounds of one of these on one layer give way to each other, and
+/// nothing else does.
+pub const PLACES: SoundSource = SoundSource(0);
+pub const GROUND: SoundSource = SoundSource(1);
+pub const PROPS: SoundSource = SoundSource(2);
+pub const LIQUIDS: SoundSource = SoundSource(3);
 
-/// The channel the sounds of props share, apart from every channel content numbers.
-pub const PROP_CHANNEL: SoundscapeChannel = SoundscapeChannel(u32::MAX);
+/// The source each sound of the rain, and each of the snow, is by itself: the `nth` of those of
+/// what falls.
+pub fn falling(nth: usize) -> SoundSource {
+    SoundSource(LIQUIDS.0 + 1 + nth as u32)
+}
 
 /// What is heard round a place of an area's ground and its liquids: read once for as long as
 /// the listener stays where they were read for.
@@ -203,11 +194,8 @@ pub fn zones(
 /// What makes a zone of an area sound.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ZoneSource {
-    /// A region that carries a soundscape.
-    Region {
-        soundscape: SoundscapeId,
-        border: Arc<[Pos<Meters>]>,
-    },
+    /// A place, over one of its outlines or all of the area.
+    Place(LaidSoundscape),
     /// A prop whose kind sounds, where it stands.
     Prop { prop: PropId, at: Pos<Meters> },
     /// A liquid, from the spot of it nearest the listener.
@@ -216,28 +204,31 @@ pub enum ZoneSource {
     Ground { terrain: TerrainId, share: f32 },
 }
 
-/// [`zones`], each with what makes it sound: the soundscapes its regions carry, the props heard
-/// round them, its liquids from where they lie nearest and the ground round the listener.
+/// [`zones`], each with what makes it sound: its places, the props heard round them, its liquids
+/// from where they lie nearest and the ground round the listener.
 pub fn sourced_zones(
     area: &Area,
     content: &Content,
     around: &HeardAround,
     share: impl Fn(Option<&SkyCondition>) -> f32,
 ) -> Vec<(ZoneSource, SoundscapeZone)> {
-    let regions = (area.soundscapes.iter()).map(|soundscape| {
-        let source = ZoneSource::Region {
-            soundscape: soundscape.soundscape,
-            border: soundscape.border.clone(),
-        };
-        (source, soundscape.zone(content, &share))
+    let places = (area.soundscapes.iter()).map(|laid| {
+        (
+            ZoneSource::Place(laid.clone()),
+            laid.zone(area.size, &share),
+        )
     });
     let props = area.sounding.iter().filter_map(|placed| {
         let sound = placed.prop.get(content).sound.as_ref()?;
         let zone = SoundscapeZone {
             shape: SoundscapeShape::Rect(Rect::new(placed.at, Size::zero())),
             reach: sound.reach,
+            gives_way: false,
             layers: vec![SoundscapeLayer {
-                channel: PROP_CHANNEL,
+                channel: SoundscapeChannel {
+                    source: PROPS,
+                    layer: SoundLayer::Background,
+                },
                 share: share(sound.when.as_ref()),
                 src: sound.file.clone(),
                 volume: sound.volume,
@@ -257,15 +248,15 @@ pub fn sourced_zones(
             sound::liquid_zone(content, heard)?,
         ))
     });
-    let ground = around.ground.0.iter().filter_map(|&(index, share)| {
+    let ground = around.ground.0.iter().filter_map(|heard| {
         let source = ZoneSource::Ground {
-            terrain: *area.terrains.get(index)?,
-            share,
+            terrain: *area.terrains.get(heard.terrain)?,
+            share: heard.share,
         };
         Some((
             source,
-            ground_sound::ground_zone(area, content, index, share)?,
+            ground_sound::ground_zone(area, content, heard, &share)?,
         ))
     });
-    regions.chain(props).chain(liquids).chain(ground).collect()
+    places.chain(props).chain(liquids).chain(ground).collect()
 }

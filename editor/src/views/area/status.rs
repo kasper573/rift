@@ -149,8 +149,10 @@ fn told_of(area: &Area, content: &Content, ground: Pos<Meters>) -> String {
         "blocked".to_owned()
     };
     let index = usize::from(area.laid().at(ground)).min(area.terrains.len() - 1);
-    let terrain = area.terrains[index].get(content);
-    what.push_str(&format!(" · {}", terrain.name));
+    what.push_str(&format!(
+        " · {}",
+        file_title(area.terrains[index].path(content))
+    ));
     let height = area.heights.height_at(ground).0;
     if height.abs() >= 0.05 {
         what.push_str(&format!(" · {height:+.1} m"));

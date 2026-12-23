@@ -19,11 +19,13 @@ use engine::core::ground::{
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::units::{GROUND_ORIGIN, MeterPos, Meters};
 use engine::core::work::{Work, WorkKind, WorkStep};
-use engine::systems::area::{AreaDef, Picture, PlayedGround, TerrainId};
-use engine::systems::liquid::{LiquidId, MAX_LIQUIDS};
+use engine::systems::area::{AreaDef, Numbered, Picture, PlayedGround, TerrainId};
+use engine::systems::liquid::LiquidId;
 use serde::{Deserialize, Serialize};
 use strum::{AsRefStr, VariantArray};
 
+use super::draw::Refused;
+use super::pour::{Pour, PouredGround};
 use super::viewport::StrokeTerrain;
 use super::{AreaSnapshot, nodes};
 use crate::app::Editor;
@@ -129,9 +131,9 @@ pub struct Stroke {
     pub liquid: Arc<LiquidSurface>,
     pub liquid_map: Arc<LiquidMap>,
     /// The area's terrains, with the one a paint stroke lays added when the area lacked it.
-    pub terrains: Vec<TerrainId>,
+    pub terrains: Numbered<TerrainId>,
     /// The area's liquids, with the one a liquid stroke lays added when the area lacked it.
-    pub liquids: Vec<LiquidId>,
+    pub liquids: Numbered<LiquidId>,
     /// Unlike that of any other stroke, and of this one before its last change.
     pub revision: u64,
     /// The height under the stroke's first dab, once it is laid.
@@ -145,6 +147,8 @@ pub struct Stroke {
     /// The tiles of ground read off the frame for the dabs.
     reads: GroundReads,
     ended: bool,
+    /// Why the ground takes nothing of what the stroke lays.
+    refused: Option<Refused>,
     pub(super) work: Work,
 }
 
@@ -164,6 +168,14 @@ impl HeldStroke {
             dabs: VecDeque::new(),
             ended: false,
         }
+    }
+
+    /// The whole of `pour`, laid at `points`.
+    pub fn pouring(pour: Pour, points: Vec<Pos<Meters>>) -> HeldStroke {
+        let mut held = HeldStroke::new(StrokeKind::Pour(pour));
+        held.fill(&Brush::default(), points);
+        held.end();
+        held
     }
 
     /// Adds the brush at `at` for `seconds` of stroke.
@@ -217,7 +229,7 @@ struct Dab {
     fill: Option<Arc<[Pos<Meters>]>>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum StrokeKind {
     Sculpt(SculptMode),
     Paint {
@@ -234,6 +246,8 @@ pub enum StrokeKind {
     Flood {
         liquid: LiquidId,
     },
+    /// Liquid laid, or taken away, at one go.
+    Pour(Pour),
 }
 
 /// What a stroke's ground is played with: the area as the content the view shows holds it, the
@@ -257,12 +271,20 @@ impl PlayedOn {
         })
     }
 
-    /// The ids of the content of what the reader's `ids` name, in their order: none when the
+    /// The ids of the content of what the reader's `ids` name, under their numbers: none when the
     /// content lacks any of them.
-    fn in_content<Row: ContentFile>(&self, ids: &[ContentId<Row>]) -> Option<Vec<ContentId<Row>>> {
-        ids.iter()
-            .map(|&id| self.content.by_path::<Row>(self.reader.path_of(id)?))
-            .collect()
+    fn in_content<Row: ContentFile>(
+        &self,
+        ids: &Numbered<ContentId<Row>>,
+    ) -> Option<Numbered<ContentId<Row>>> {
+        ids.0
+            .iter()
+            .map(|(&number, &id)| {
+                let id = self.content.by_path::<Row>(self.reader.path_of(id)?)?;
+                Some((number, id))
+            })
+            .collect::<Option<_>>()
+            .map(Numbered)
     }
 }
 
@@ -280,10 +302,15 @@ impl Stroke {
         match what {
             StrokeKind::Paint { terrain, .. } => {
                 listed_as_shown(&on, &mut terrains, terrain);
-                terrain_index(&mut terrains, terrain)?;
+                terrains.number(terrain)?;
             }
             StrokeKind::Flood { liquid } => {
-                liquid_index(&mut liquids, liquid)?;
+                liquids.number(liquid)?;
+            }
+            StrokeKind::Pour(pour) => {
+                if let Some(liquid) = pour.liquid() {
+                    liquids.number(liquid)?;
+                }
             }
             StrokeKind::Sculpt(_) | StrokeKind::Unpaint { .. } => {}
         }
@@ -305,6 +332,7 @@ impl Stroke {
             laying: None,
             reads: GroundReads::default(),
             ended: false,
+            refused: None,
             work: work.clone(),
             played: on,
         })
@@ -341,6 +369,7 @@ impl Stroke {
             self.terrains = laid.terrains;
             self.liquids = laid.liquids;
             self.anchor = laid.anchor;
+            self.refused = laid.refused;
             self.revision = next_revision();
         }
         let mut ready = Vec::new();
@@ -407,6 +436,7 @@ impl Stroke {
             terrains: self.terrains.clone(),
             liquids: self.liquids.clone(),
             anchor: self.anchor,
+            refused: self.refused.clone(),
             played: self.played.clone(),
             shown: self.shown.clone(),
         }
@@ -417,12 +447,19 @@ impl Stroke {
         self.ended && self.waiting.is_empty() && self.laying.is_none()
     }
 
+    /// Why the ground takes nothing of what the stroke lays: none where it takes it.
+    pub fn refused(&self) -> Option<&Refused> {
+        self.refused.as_ref()
+    }
+
     /// Whether the ground under the brush at `at` is read from its files, at the level the brush
     /// works on, each tile not yet read set reading off the frame: until then a tile is known by
     /// the levels above it alone, and a stroke would shape what isn't there.
     fn read_under(&mut self, dab: &Dab) -> bool {
         let Dab { brush, at, .. } = *dab;
         let levels = match (&dab.fill, self.what) {
+            // A pour may reach far, and reads the ground it reaches as it is laid, off the frame.
+            (_, StrokeKind::Pour(_)) => 0..0,
             (Some(_), _) => 0..1,
             (None, StrokeKind::Unpaint { .. }) => 0..brush.level() + 1,
             (None, _) => brush.level()..brush.level() + 1,
@@ -484,9 +521,10 @@ pub(super) struct Laid {
     paint: Arc<PaintMap>,
     pub(super) liquid: Arc<LiquidSurface>,
     pub(super) liquid_map: Arc<LiquidMap>,
-    terrains: Vec<TerrainId>,
-    liquids: Vec<LiquidId>,
+    terrains: Numbered<TerrainId>,
+    liquids: Numbered<LiquidId>,
     anchor: Option<Meters>,
+    refused: Option<Refused>,
     played: Arc<PlayedOn>,
     /// The ground as it was shown before the run.
     shown: Arc<PlayedGround>,
@@ -538,7 +576,7 @@ impl Laid {
                 );
             }
             StrokeKind::Paint { terrain, mask } => {
-                let index = terrain_index(&mut self.terrains, terrain).unwrap_or(0);
+                let index = self.terrains.number(terrain).unwrap_or(0);
                 let (heights, liquid) = (&self.heights, &self.liquid);
                 let takes = |column, row| masked(mask, heights, liquid, column, row);
                 let painted = Arc::make_mut(&mut self.paint);
@@ -557,6 +595,19 @@ impl Laid {
                 }
             }
             StrokeKind::Flood { .. } => {}
+            StrokeKind::Pour(pour) => {
+                let index = pour
+                    .liquid()
+                    .and_then(|liquid| self.liquids.number(liquid))
+                    .unwrap_or(0);
+                let mut ground = PouredGround {
+                    heights: Arc::make_mut(&mut self.heights),
+                    liquid: Arc::make_mut(&mut self.liquid),
+                    map: Arc::make_mut(&mut self.liquid_map),
+                };
+                let points = dab.fill.as_deref().unwrap_or(std::slice::from_ref(&at));
+                self.refused = ground.take(pour, index, points).err();
+            }
         }
     }
 }
@@ -795,47 +846,21 @@ fn masked(
 /// Lists `terrain` among an area's `terrains` where the ground `on` shows already plays it, among
 /// the terrains its scene lays after the area's own, with those before it: so the stroke's ground
 /// numbers every terrain as the view stands it, and what grows on each grows on it alike.
-fn listed_as_shown(on: &PlayedOn, terrains: &mut Vec<TerrainId>, terrain: TerrainId) {
-    if terrains.contains(&terrain) {
+fn listed_as_shown(on: &PlayedOn, terrains: &mut Numbered<TerrainId>, terrain: TerrainId) {
+    if terrains.number_of(terrain).is_some() {
         return;
     }
     let shown: Option<Vec<TerrainId>> = (on.picture.area.terrains.iter())
         .map(|shown| on.reader.id_of(shown.path(&on.content)))
         .collect();
-    let Some(shown) = shown.filter(|shown| shown.starts_with(terrains)) else {
+    let Some(shown) = shown.filter(|shown| shown.starts_with(&terrains.in_order())) else {
         return;
     };
-    if let Some(at) = shown.iter().position(|&played| played == terrain)
-        && at < engine::core::ground::MAX_TERRAINS
-    {
-        *terrains = shown[..=at].to_vec();
+    if let Some(at) = shown.iter().position(|&played| played == terrain) {
+        for &before in &shown[..=at] {
+            terrains.number(before);
+        }
     }
-}
-
-/// The index the paint names `terrain` by in `terrains`, listing it when it is new; none when the
-/// list is full.
-pub fn terrain_index(terrains: &mut Vec<TerrainId>, terrain: TerrainId) -> Option<u8> {
-    if let Some(index) = terrains.iter().position(|known| *known == terrain) {
-        return u8::try_from(index).ok();
-    }
-    if terrains.len() >= engine::core::ground::MAX_TERRAINS {
-        return None;
-    }
-    terrains.push(terrain);
-    u8::try_from(terrains.len() - 1).ok()
-}
-
-/// The index the liquid map names `liquid` by in `liquids`, listing it when it is new; none when the
-/// list is full.
-pub fn liquid_index(liquids: &mut Vec<LiquidId>, liquid: LiquidId) -> Option<u8> {
-    if let Some(index) = liquids.iter().position(|known| *known == liquid) {
-        return u8::try_from(index).ok();
-    }
-    if liquids.len() >= MAX_LIQUIDS {
-        return None;
-    }
-    liquids.push(liquid);
-    u8::try_from(liquids.len() - 1).ok()
 }
 
 /// A threshold in 0..1 fixed to the pixel, so a stroke's rim frays the same way however often the
@@ -988,6 +1013,17 @@ pub fn commit(editor: &mut Editor, bundle: &str, stroke: Stroke) {
                 .map(crate::tabs::file_title)
                 .unwrap_or("liquid")
         ),
+        StrokeKind::Pour(pour) => match pour.liquid() {
+            Some(liquid) => format!(
+                "Lay {} on {bundle}",
+                project
+                    .reader()
+                    .path_of(liquid)
+                    .map(crate::tabs::file_title)
+                    .unwrap_or("liquid")
+            ),
+            None => format!("Take liquid off {bundle}"),
+        },
     };
     area.heights = (*stroke.heights).clone();
     area.paint = (*stroke.paint).clone();

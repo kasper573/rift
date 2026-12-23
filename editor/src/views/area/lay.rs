@@ -4,20 +4,19 @@
 use std::collections::{BTreeMap, HashSet};
 
 use bevy::math::DVec2;
-use engine::core::content::{Content, ContentFile};
+use engine::core::content::{Content, ContentFile, table_of};
 use engine::core::ground::Hollow;
 use engine::core::math::{Offset, Pos, Rect, Rgb, Size};
 use engine::core::script::{ScriptId, ScriptModule};
-use engine::core::units::{Degrees, Meters, Radians, Seconds, Storey};
-use engine::systems::actor::Pose;
+use engine::core::units::{Degrees, Meters, Radians, Storey};
 use engine::systems::area::blueprint::Placement;
 use engine::systems::area::blueprint::{BlueprintDef, BlueprintId};
 use engine::systems::area::lighting::PointLightDef;
 use engine::systems::area::object::{ObjectDef, ObjectShape};
-use engine::systems::area::prop::{PropId, PropPlacement, PropStance, StrewId, StrewOf, Strewn};
+use engine::systems::area::prop::{PropId, PropPlacement, PropStance};
 use engine::systems::area::scene;
 use engine::systems::area::{
-    AreaModule, CharacterPlace, FogBank, Overlook, Resident, SoundscapeId,
+    AreaDef, AreaModule, AreaPlace, FogShafts, Life, LifeKind, LifeShare, PlaceFog, ShowsName,
 };
 use engine::systems::build::building::{
     BuildingFlight, BuildingOpening, FlightHeading, LatticeSteps,
@@ -26,17 +25,13 @@ use engine::systems::build::{
     Building, BuildingStyleId, Climb, ClimbDef, ClimbGait, ClimbId, ClimbLook, Floor, FloorId,
     Lattice, Roof, RoofId, WallId, WallRun, clear_of_wall, climb_lead,
 };
-use engine::systems::liquid::{LiquidId, LiquidLaid};
-use engine::systems::npc::NpcId;
-use engine::systems::population::{Lives, PopulationDef, PopulationId};
-use engine::systems::region::{MapIndicator, RegionDef, RegionKey};
-use engine::systems::spawner::{Schedule, Spawner, SpawnerWave};
+use engine::systems::liquid::LiquidId;
 use engine::systems::way::{Way, WayId};
-use ui::words;
 
 use super::draw::{DrawCx, DrawShape, Drawn, DrawnChange, Gesture, Refused, box_outline};
 use super::enclose::{self, Enclosure};
 use super::kinds::{Kind, PlainKind};
+use super::pour::{Pour, RiverBed, runs_off};
 
 type Laid = Result<Vec<DrawnChange>, Refused>;
 
@@ -133,78 +128,57 @@ pub fn blueprint(blueprint: BlueprintId, gesture: &Gesture, cx: &DrawCx) -> Laid
     }))])
 }
 
-pub fn resident(npc: NpcId, gesture: &Gesture, cx: &DrawCx) -> Laid {
+/// What lives somewhere: one where a click puts it, or as many as the wheel says within a box or
+/// an outline.
+pub fn life(what: LifeKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if gesture.take_away {
-        return nearest(cx, at, |module| match module {
-            AreaModule::Resident(resident) if resident.npc == npc => Some(resident.at),
-            _ => None,
+        return nearest_within(cx, at, f64::MAX, |module| {
+            let AreaModule::Life(life) = module else {
+                return None;
+            };
+            life.shares().find(|(_, share)| share.what == what)?;
+            match life.at {
+                Some(stands) => (stands.distance_to(at) <= NEAR).then_some(stands),
+                None => engine::core::geometry::inside_outline(&life.outline, at).then_some(at),
+            }
         })
         .map(|pointer| vec![DrawnChange::Remove(pointer)])
         .ok_or_else(|| Refused::because("Nobody of this kind lives here to take away"));
     }
-    Ok(vec![DrawnChange::Add(AreaModule::Resident(Resident {
-        npc,
-        at,
-        storey: gesture.storey,
-        facing: aimed(gesture).map_or(cx.turn, faced),
-        pose: Pose::Idle,
-        shown: None,
-        respawn: None,
-    }))])
-}
-
-/// A strew: along a stroke, as wide as its points lie apart, or over the whole of what
-/// encloses the pointer.
-pub fn strew(strew: StrewId, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = first(gesture)?;
-    if gesture.take_away {
-        let under: Vec<DrawnChange> = cx
-            .modules()
-            .filter(|(_, module)| match module {
-                AreaModule::Strewn(strewn) => {
-                    strewn.strew == StrewOf::File(strew)
-                        && gesture.points.iter().any(|point| strewn.holds(*point))
-                }
-                _ => false,
-            })
-            .map(|(pointer, _)| DrawnChange::Remove(pointer.to_owned()))
-            .collect();
-        return if under.is_empty() {
-            Err(Refused::because(
-                "Nothing of this strew lies under the stroke",
-            ))
-        } else {
-            Ok(under)
-        };
-    }
-    let outline = match gesture.shape {
-        DrawShape::Patch => enclose::around(cx, at, gesture.storey)
-            .map(Enclosure::outline)
-            .ok_or_else(|| {
-                Refused::because(
-                    "Nothing encloses the pointer here: a room, a floor or a walled yard does",
-                )
-            })?,
-        _ => enclose::swept(&gesture.points, STREW_HALF_WIDTH),
+    let who = vec![LifeShare {
+        what,
+        share: 1,
+        when: None,
+    }];
+    let harvested = matches!(what, LifeKind::Resource(_));
+    let life = if gesture.shape == DrawShape::Patch {
+        let outline = patch_of(gesture)?;
+        let count = Kind::Life(what)
+            .amount()
+            .map_or(1.0, |amount| amount.at(gesture.amount)) as u32;
+        let middle = gesture.bounds().center();
+        Life {
+            who,
+            outline,
+            count: Some(count),
+            on_water: harvested && cx.area.lying_at(middle).is_some(),
+            ..Life::default()
+        }
+    } else {
+        Life {
+            who,
+            at: Some(at),
+            storey: gesture.storey,
+            facing: match what {
+                LifeKind::Npc(_) => aimed(gesture).map_or(cx.turn, faced),
+                LifeKind::Resource(_) => Degrees::default(),
+            },
+            on_water: harvested && cx.area.lying_at(at).is_some(),
+            ..Life::default()
+        }
     };
-    if outline.len() < 3 {
-        return Err(Refused::because("Drag farther to strew along the stroke"));
-    }
-    let thick = Kind::Strew(strew)
-        .amount()
-        .map_or(1.0, |amount| amount.at(gesture.amount)) as f32;
-    let seed = outline.iter().fold(0u64, |seed, point| {
-        seed.rotate_left(7) ^ point.x.to_bits() ^ point.y.to_bits().rotate_left(29)
-    });
-    Ok(vec![DrawnChange::Add(AreaModule::Strewn(Strewn {
-        strew: StrewOf::File(strew),
-        outline,
-        seed,
-        thick,
-        mix: Default::default(),
-        skips: Vec::new(),
-    }))])
+    Ok(vec![DrawnChange::Add(AreaModule::Life(life))])
 }
 
 /// The level a body laid in `hollow` stands at, `over` metres above the ground at its point: to
@@ -214,56 +188,31 @@ pub fn body_level(hollow: &Hollow, over: f64) -> Meters {
     Meters(hollow.rim().map_or(asked, |rim| asked.min(rim.0)))
 }
 
-/// How far either side of a stroke a strew lies, in metres.
-const STREW_HALF_WIDTH: f64 = 2.0;
-
-/// A liquid: a click fills the hollow under the pointer as a body, a drag draws a path. With
-/// Ctrl a click takes the body under the pointer away, and a drag keeps the ground it boxes
-/// dry of the liquid the land laid.
+/// A liquid: a click fills the hollow under the pointer, a drag cuts a river. With Ctrl a click
+/// takes away the liquid under the pointer with all it is joined to, and a drag all the liquid in
+/// the box.
 pub fn liquid(liquid: LiquidId, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
+    if table_of(cx.bundle) != Some(AreaDef::TABLE) {
+        return Err(Refused::because(
+            "A blueprint has no ground for liquid to lie on: lay it in an area",
+        ));
+    }
+    let pour = |pour: Pour, points: Vec<Pos<Meters>>| Ok(vec![DrawnChange::Pour(pour, points)]);
     if gesture.take_away {
         if gesture.shape == DrawShape::Patch {
-            return nearest_within(cx, at, f64::MAX, |module| match module {
-                AreaModule::Liquid(LiquidLaid::Body {
-                    at: middle, within, ..
-                }) if middle.distance_to(at) <= within.0 && cx.area.lying_at(at).is_some() => {
-                    Some(*middle)
-                }
-                _ => None,
-            })
-            .map(|pointer| vec![DrawnChange::Remove(pointer)])
-            .ok_or_else(|| {
-                Refused::because(
-                    "No body drawn here to take away: drag a box to keep the land's liquid dry",
-                )
-            });
-        }
-        let paths: Vec<DrawnChange> = cx
-            .modules()
-            .filter(|(_, module)| match module {
-                AreaModule::Liquid(LiquidLaid::Path { points, width, .. }) => gesture
-                    .points
-                    .iter()
-                    .any(|point| enclose::distance_to_line(points, *point) <= width.0),
-                _ => false,
-            })
-            .map(|(pointer, _)| DrawnChange::Remove(pointer.to_owned()))
-            .collect();
-        if !paths.is_empty() {
-            return Ok(paths);
+            return match cx.area.lying_at(at) {
+                Some(_) => pour(Pour::Drain, vec![at]),
+                None => Err(Refused::because("No liquid lies here to take away")),
+            };
         }
         let dry = Rect::from_points(gesture.points.iter().copied());
         if dry.size.width < 1.0 || dry.size.height < 1.0 {
             return Err(Refused::because(
-                "Drag a box at least a metre across to keep dry",
+                "Drag a box at least a metre across to dry it",
             ));
         }
-        return Ok(vec![DrawnChange::Add(AreaModule::Liquid(
-            LiquidLaid::Dry {
-                outline: box_outline(dry),
-            },
-        ))]);
+        return pour(Pour::Dry, box_outline(dry));
     }
     let over = Kind::Liquid(liquid)
         .amount()
@@ -272,7 +221,7 @@ pub fn liquid(liquid: LiquidId, gesture: &Gesture, cx: &DrawCx) -> Laid {
         DrawShape::Patch => {
             if let Some(lying) = cx.area.lying_at(at) {
                 return Err(Refused::because(format!(
-                    "Liquid already stands here, {:.2} m deep: Ctrl takes a body away",
+                    "Liquid already stands here, {:.2} m deep: Ctrl takes it away",
                     lying.depth.0
                 )));
             }
@@ -280,39 +229,28 @@ pub fn liquid(liquid: LiquidId, gesture: &Gesture, cx: &DrawCx) -> Laid {
                 return Ok(Vec::new());
             };
             let level = body_level(hollow, over);
-            let Some(within) = hollow.within(level) else {
-                return Err(Refused::because(match hollow.falls {
-                    Some(falls) => format!(
-                        "The ground holds no liquid here: it would run {}",
-                        words::compass(falls.x, -falls.y)
-                    ),
-                    None => "The ground holds no liquid here".to_owned(),
-                }));
-            };
-            Ok(vec![DrawnChange::Add(AreaModule::Liquid(
-                LiquidLaid::Body {
+            let within = hollow.within(level).ok_or_else(|| runs_off(hollow.falls))?;
+            pour(
+                Pour::Body {
                     liquid,
-                    at,
                     level,
                     within,
                 },
-            ))])
+                vec![at],
+            )
         }
         _ => {
             let points = enclose::thinned(&gesture.points, PATH_STEP);
             if points.len() < 2 {
-                return Err(Refused::because("Drag farther to draw a path"));
+                return Err(Refused::because("Drag farther to draw a river"));
             }
-            Ok(vec![DrawnChange::Add(AreaModule::Liquid(
-                LiquidLaid::Path {
-                    liquid,
-                    points,
-                    width: Meters(over * 2.0),
-                    depth: Meters(0.5),
-                    bank: Meters(2.0),
-                    deepest_cut: Meters(4.0),
-                },
-            ))])
+            let bed = RiverBed {
+                width: Meters(over * 2.0),
+                depth: Meters(0.5),
+                bank: Meters(2.0),
+                deepest: Meters(4.0),
+            };
+            pour(Pour::River { liquid, bed }, points)
         }
     }
 }
@@ -896,106 +834,6 @@ const LADDER_REACH: Meters = Meters(2.0);
 /// How far either side of the wall's line a ladder's foot and top lie.
 const LADDER_CLEAR: Meters = Meters(0.75);
 
-/// A population: a click a lair, a drag a patch, and with Shift a click lays it wherever it
-/// can live in the area.
-pub fn population(population: PopulationId, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = first(gesture)?;
-    if gesture.take_away {
-        return nearest_within(cx, at, f64::MAX, |module| match module {
-            AreaModule::Population(lives) if lives.population() == population => match lives {
-                Lives::Lair {
-                    at: den, within, ..
-                } if den.distance_to(at) <= within.0 => Some(*den),
-                Lives::Patch { outline, .. }
-                    if engine::core::geometry::inside_outline(outline, at) =>
-                {
-                    Some(at)
-                }
-                Lives::Everywhere { .. } if gesture.whole => Some(at),
-                _ => None,
-            },
-            _ => None,
-        })
-        .map(|pointer| vec![DrawnChange::Remove(pointer)])
-        .ok_or_else(|| Refused::because("This population isn't laid here to take away"));
-    }
-    let count = Kind::Population(population)
-        .amount()
-        .map_or(4.0, |amount| amount.at(gesture.amount)) as u32;
-    let lives = match (gesture.shape, gesture.whole) {
-        (_, true) => {
-            let def = cx.def(population).ok_or_else(unloaded)?;
-            if def.per_square_km.0 <= 0.0 {
-                return Err(Refused::because(format!(
-                    "{} names no thickness to live by over a whole area: lay it as a lair",
-                    PopulationDef::TABLE
-                )));
-            }
-            Lives::Everywhere { population }
-        }
-        (DrawShape::Spot, _) => Lives::Lair {
-            population,
-            at,
-            count,
-            within: Meters(LAIR_WITHIN),
-        },
-        _ => {
-            let bounds = gesture.bounds();
-            if bounds.size.width < 1.0 || bounds.size.height < 1.0 {
-                return Err(Refused::because("A patch is a metre across at the least"));
-            }
-            let thick = cx
-                .def(population)
-                .is_some_and(|def| def.per_square_km.0 > 0.0);
-            Lives::Patch {
-                population,
-                outline: gesture.outline(),
-                count: (!thick).then_some(count),
-            }
-        }
-    };
-    Ok(vec![DrawnChange::Add(AreaModule::Population(lives))])
-}
-
-/// How far round its spot a lair laid first keeps its count, in metres.
-const LAIR_WITHIN: f64 = 8.0;
-
-/// A soundscape: a box or an outline lays a region that carries it, and with Shift a click
-/// gives it to the region under the pointer.
-pub fn soundscape(soundscape: SoundscapeId, gesture: &Gesture, cx: &DrawCx) -> Laid {
-    let at = first(gesture)?;
-    if gesture.whole || gesture.take_away {
-        let (pointer, mut region) = cx
-            .modules()
-            .filter_map(|(pointer, module)| match module {
-                AreaModule::Region(region)
-                    if engine::core::geometry::inside_outline(&region.border, at) =>
-                {
-                    Some((pointer.to_owned(), region.clone()))
-                }
-                _ => None,
-            })
-            .min_by(|a, b| span(&a.1.border).total_cmp(&span(&b.1.border)))
-            .ok_or_else(|| Refused::because("No region lies under the pointer to take it"))?;
-        region.soundscape = (!gesture.take_away).then_some(soundscape);
-        return Ok(vec![DrawnChange::Set(pointer, AreaModule::Region(region))]);
-    }
-    let border = patch_of(gesture)?;
-    Ok(vec![DrawnChange::Add(AreaModule::Region(RegionDef {
-        key: None,
-        name: None,
-        within: None,
-        border,
-        map_indicator: MapIndicator::Border,
-        safe: false,
-        soundscape: Some(soundscape),
-        reach: Meters(SOUND_REACH),
-    }))])
-}
-
-/// How far past its border a region laid with a soundscape is first heard, in metres.
-const SOUND_REACH: f64 = 16.0;
-
 pub fn script(script: ScriptId, cx: &DrawCx) -> Laid {
     let runs = cx
         .modules()
@@ -1009,62 +847,46 @@ pub fn script(script: ScriptId, cx: &DrawCx) -> Laid {
     }))])
 }
 
-/// The key a region with `border` is first known by: none for a border of no point.
-pub fn region_key(border: &[Pos<Meters>]) -> Option<RegionKey> {
-    let corner = border.first()?;
-    Some(RegionKey(format!("region-{}-{}", corner.x, corner.y)))
+/// A name no place of the scene goes by yet, beginning with `name`.
+fn free_name(cx: &DrawCx, name: &str) -> String {
+    let taken: HashSet<&str> = cx
+        .modules()
+        .filter_map(|(_, module)| module.name())
+        .collect();
+    std::iter::once(name.to_owned())
+        .chain((2..).map(|nth| format!("{name} {nth}")))
+        .find(|name| !taken.contains(name.as_str()))
+        .unwrap_or_default()
 }
 
-/// The key of the innermost named region among `modules` whose border holds the whole of
-/// `border`, other than one of that very border: the region a named region drawn there lies
-/// within.
-pub fn region_around<'m>(
-    modules: impl IntoIterator<Item = &'m AreaModule>,
-    border: &[Pos<Meters>],
-) -> Option<RegionKey> {
-    let count = border.len().max(1) as f64;
-    let (x, y) = border
-        .iter()
-        .fold((0.0, 0.0), |(x, y), at| (x + at.x, y + at.y));
-    let middle = Pos::new(x / count, y / count);
-    // A border drawn along its parent's own is held by it: each point is looked at a hair inside.
-    let held = |outline: &[Pos<Meters>]| {
-        border.iter().all(|at| {
-            let inward = middle - *at;
-            let nudge = inward * (REGION_EDGE / inward.length().max(REGION_EDGE));
-            engine::core::geometry::inside_outline(outline, *at + nudge)
-        })
-    };
-    modules
-        .into_iter()
-        .filter_map(|module| match module {
-            AreaModule::Region(region) if region.border != border && held(&region.border) => {
-                Some((region.key.clone()?, span(&region.border)))
-            }
-            _ => None,
-        })
-        .min_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(key, _)| key)
-}
-
-/// How far inside its border a region's points are looked at to tell what holds it, in metres.
-const REGION_EDGE: f64 = 0.05;
+/// A bank of light fog.
+const LIGHT_FOG: PlaceFog = PlaceFog {
+    sight: Meters(600.0),
+    depth: Meters(40.0),
+    edge: Meters(20.0),
+    moist_closer: 0.5,
+    rain_closer: 0.2,
+    shafts: FogShafts {
+        dry: 0.006,
+        moist: 0.04,
+    },
+    glow: None,
+    when: None,
+};
 
 pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
     let at = first(gesture)?;
     if gesture.take_away {
-        let kind = match plain {
-            PlainKind::Region => engine::systems::area::AreaModuleKind::Region,
-            PlainKind::Fog => engine::systems::area::AreaModuleKind::Fog,
-            PlainKind::Light => engine::systems::area::AreaModuleKind::Light,
-            PlainKind::Spawner => engine::systems::area::AreaModuleKind::Spawner,
-            PlainKind::CharacterPlace => engine::systems::area::AreaModuleKind::CharacterPlace,
-            PlainKind::Overlook => engine::systems::area::AreaModuleKind::Overlook,
-            PlainKind::Object => engine::systems::area::AreaModuleKind::Object,
+        let lays = |module: &AreaModule| match (plain, module) {
+            (PlainKind::Place, AreaModule::Place(place)) => place.fog.is_none(),
+            (PlainKind::Fog, AreaModule::Place(place)) => place.fog.is_some(),
+            (PlainKind::Light, AreaModule::Light(_)) => true,
+            (PlainKind::Object, AreaModule::Object(_)) => true,
+            _ => false,
         };
         return cx
             .modules()
-            .filter(|(_, module)| module.kind() == kind)
+            .filter(|(_, module)| lays(module))
             .filter_map(|(pointer, module)| {
                 let bounds = super::shapes::bounds(module, None)?;
                 bounds
@@ -1079,42 +901,17 @@ pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             });
     }
     let module = match plain {
-        PlainKind::Region => {
-            let border = patch_of(gesture)?;
-            let key = region_key(&border).ok_or_else(nothing)?;
-            let within = region_around(cx.modules().map(|(_, module)| module), &border);
-            AreaModule::Region(RegionDef {
-                within,
-                ..RegionDef::named(key, "Region".to_owned(), border)
-            })
-        }
-        PlainKind::Fog => {
-            let border = patch_of(gesture)?;
-            AreaModule::Fog(FogBank::light_over(Rect::from_points(border)))
-        }
-        PlainKind::Spawner => {
-            let population = cx
-                .reader
-                .paths_of::<PopulationDef>()
-                .first()
-                .and_then(|path| cx.reader.id_of::<PopulationDef>(path))
-                .ok_or_else(|| {
-                    Refused::because("A spawner wakes populations, and the game has none yet")
-                })?;
-            AreaModule::Spawner(Spawner {
-                name: None,
-                populations: vec![SpawnerWave {
-                    population,
-                    size: None,
-                    max_spawned_at_once: 4,
-                }],
-                schedule: Schedule::Ordered,
-                repopulate: false,
-                delay_between: Seconds(0.0),
-                dormant: false,
-                within: Some(Rect::from_points(patch_of(gesture)?)),
-            })
-        }
+        PlainKind::Place => AreaModule::Place(AreaPlace {
+            name: Some(free_name(cx, "Place")),
+            shows_name: Some(ShowsName::Border),
+            outlines: vec![patch_of(gesture)?],
+            ..AreaPlace::default()
+        }),
+        PlainKind::Fog => AreaModule::Place(AreaPlace {
+            outlines: vec![patch_of(gesture)?],
+            fog: Some(LIGHT_FOG),
+            ..AreaPlace::default()
+        }),
         PlainKind::Light => AreaModule::Light(PointLightDef {
             at,
             color: Rgb::WHITE,
@@ -1124,22 +921,6 @@ pub fn plain(plain: PlainKind, gesture: &Gesture, cx: &DrawCx) -> Laid {
             flicker: 0.0,
             when: None,
         }),
-        PlainKind::CharacterPlace => AreaModule::CharacterPlace(CharacterPlace {
-            at,
-            facing: aimed(gesture).map_or(cx.turn, faced),
-            pose: Pose::Idle,
-            view: Degrees::default(),
-        }),
-        PlainKind::Overlook => {
-            let eye = aimed(gesture).map_or(at + Offset::new(0.0, 8.0), |toward| at + toward);
-            AreaModule::Overlook(Overlook {
-                eye,
-                eye_height: Meters(3.0),
-                target: at,
-                target_height: Meters(1.0),
-                fov: Degrees(40.0),
-            })
-        }
         PlainKind::Object => AreaModule::Object(ObjectDef {
             name: None,
             title: None,
@@ -1174,12 +955,6 @@ fn patch_of(gesture: &Gesture) -> Result<Vec<Pos<Meters>>, Refused> {
         return Err(Refused::because("Drag a box at least a metre across"));
     }
     Ok(gesture.outline())
-}
-
-/// How wide the box round `border` is, to tell the innermost of regions that hold a point.
-fn span(border: &[Pos<Meters>]) -> f64 {
-    let Size { width, height, .. } = Rect::from_points(border.iter().copied()).size;
-    width * height
 }
 
 /// Where a spot dragged is aimed from its point, none for one clicked.

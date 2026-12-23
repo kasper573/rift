@@ -7,8 +7,9 @@ use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::module::ModuleFields;
 use super::scene::{self, Holes, ModuleNode, SCENE, SCENE_FILE, SceneNode, scene_file};
-use super::{AreaId, AreaModule, ModuleFields, ObjectShape, Strewn};
+use super::{AreaId, AreaModule, LaidModule, TerrainId};
 use crate::core::content::id::{Leaf, in_scope, nearest, nearest_path, read_aside};
 use crate::core::content::is_device;
 use crate::core::content::load::{ParseError, parse_value, shape_problem};
@@ -21,11 +22,9 @@ use crate::core::ground::GroundSize;
 use crate::core::math::{Pos, Rect};
 use crate::core::script::ScriptModule;
 use crate::core::script::{RowValue, VarValue, Variable, VariableType};
-use crate::core::units::{Degrees, Meters};
+use crate::core::units::{Degrees, Meters, Seconds};
+use crate::systems::GameSettings;
 use crate::systems::area::Place;
-use crate::systems::build::{Floor, WallRun};
-use crate::systems::region::RegionDef;
-use crate::systems::way::Way;
 
 pub type BlueprintId = ContentId<BlueprintDef>;
 
@@ -346,7 +345,7 @@ pub struct Placement {
 /// expanded.
 #[derive(Clone)]
 pub struct Flattened {
-    pub module: AreaModule,
+    pub module: LaidModule,
     /// The path of the node in the area's scene that is the module or brings it.
     pub origin: String,
     /// The placed blueprints it came through, each with the path of the node in that blueprint's
@@ -359,15 +358,7 @@ pub struct Flattened {
 }
 
 impl Flattened {
-    fn new(
-        content: &Content,
-        mut module: AreaModule,
-        origin: String,
-        chain: Vec<(BlueprintId, String)>,
-    ) -> Flattened {
-        if let AreaModule::Strewn(strewn) = &mut module {
-            strewn.resolve(content);
-        }
+    fn new(module: LaidModule, origin: String, chain: Vec<(BlueprintId, String)>) -> Flattened {
         Flattened {
             module,
             origin,
@@ -432,6 +423,73 @@ pub struct PlacedBlueprint {
 pub struct Flattening {
     pub modules: Vec<Flattened>,
     pub placements: Vec<PlacedBlueprint>,
+    /// What breaks the rules a life or a place keeps alone, each once.
+    pub refused: Vec<FlattenError>,
+}
+
+/// The ground a scene is flattened for.
+#[derive(Clone, Copy)]
+pub struct FlattenedOnto<'a> {
+    pub bounds: Rect<Meters>,
+    /// The terrains its paint names, where it is an area's.
+    pub terrains: Option<&'a [TerrainId]>,
+}
+
+/// What a scene comes to as it is flattened.
+struct Laid<'a> {
+    onto: FlattenedOnto<'a>,
+    /// How long after they fell the game has what lives somewhere back.
+    respawn: Option<Seconds>,
+    modules: Vec<Flattened>,
+    placements: Vec<PlacedBlueprint>,
+    refused: Vec<FlattenError>,
+}
+
+impl<'a> Laid<'a> {
+    fn new(content: &Content, onto: FlattenedOnto<'a>) -> Laid<'a> {
+        Laid {
+            onto,
+            respawn: (content.try_built::<GameSettings>()).map(|settings| settings.respawn),
+            modules: Vec::new(),
+            placements: Vec::new(),
+            refused: Vec::new(),
+        }
+    }
+
+    /// Lays `module`, brought by the node at `origin` through `chain`, holding a life and a place
+    /// to the rules they keep alone.
+    fn lay(&mut self, module: AreaModule, origin: String, chain: Vec<(BlueprintId, String)>) {
+        let pointer = chain.last().map_or(origin.as_str(), |(_, pointer)| pointer);
+        let mut check = RowCheck::default();
+        match &module {
+            AreaModule::Life(life) => life.check(pointer, self.onto.terrains, &mut check),
+            AreaModule::Place(place) => place.check(pointer, &mut check),
+            _ => {}
+        }
+        for error in check.into_errors() {
+            let at = match chain.last() {
+                None => FlattenAt::Area(error.pointer),
+                Some((blueprint, _)) => FlattenAt::Blueprint(*blueprint, SCENE_FILE, error.pointer),
+            };
+            if !self.refused.iter().any(|refused| refused.at == at) {
+                self.refused.push(FlattenError {
+                    at,
+                    problem: error.problem,
+                });
+            }
+        }
+        let laid = module.laid(self.onto.bounds, self.respawn).into_iter();
+        self.modules
+            .extend(laid.map(|module| Flattened::new(module, origin.clone(), chain.clone())));
+    }
+
+    fn done(self) -> Flattening {
+        Flattening {
+            modules: self.modules,
+            placements: self.placements,
+            refused: self.refused,
+        }
+    }
 }
 
 impl Flattening {
@@ -442,14 +500,14 @@ impl Flattening {
         let modules = std::mem::take(&mut self.modules);
         for placed in modules {
             let dressing = match &placed.module {
-                AreaModule::Building(building) => building.dressing(content, noon),
+                LaidModule::Building(building) => building.dressing(content, noon),
                 _ => Vec::new(),
             };
             let (origin, chain) = (placed.origin.clone(), placed.chain.clone());
             self.modules.push(placed);
             self.modules
                 .extend(dressing.into_iter().map(|(index, strewn)| Flattened {
-                    module: AreaModule::Strewn(strewn),
+                    module: LaidModule::Strewn(strewn),
                     origin: origin.clone(),
                     chain: chain.clone(),
                     dressing: Some(index),
@@ -478,9 +536,10 @@ pub struct FlattenError {
 pub fn flatten(
     content: &Content,
     nodes: &[SceneNode],
+    onto: FlattenedOnto,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    flatten_kept(content, nodes, &|_| true, errors)
+    flatten_kept(content, nodes, onto, &|_| true, errors)
 }
 
 /// `flatten`, leaving out every module node `keep` refuses. A node is named by its path: its
@@ -489,11 +548,11 @@ pub fn flatten(
 pub fn flatten_kept(
     content: &Content,
     nodes: &[SceneNode],
+    onto: FlattenedOnto,
     keep: &dyn Fn(&[&str]) -> bool,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    let mut out = Vec::new();
-    let mut placements = Vec::new();
+    let mut laid = Laid::new(content, onto);
     let mut found = Vec::new();
     scene::walk(nodes, &mut |pointer, node, _| {
         if let SceneNode::Module(node) = node
@@ -508,8 +567,7 @@ pub fn flatten_kept(
                 let mut cx = Expansion {
                     content,
                     errors: &mut *errors,
-                    out: &mut out,
-                    placements: &mut placements,
+                    laid: &mut laid,
                     origin: pointer.clone(),
                     values_at: FlattenAt::Area(format!("{pointer}/values")),
                     chain: Vec::new(),
@@ -518,13 +576,10 @@ pub fn flatten_kept(
                 };
                 cx.expand(placement, placement.at, placement.yaw, &placement.values);
             }
-            module => out.push(Flattened::new(content, module.clone(), pointer, Vec::new())),
+            module => laid.lay(module.clone(), pointer, Vec::new()),
         }
     }
-    Flattening {
-        modules: out,
-        placements,
-    }
+    laid.done()
 }
 
 /// A blueprint's scene flattened on its own canvas, leaving out every module node `keep` refuses,
@@ -537,8 +592,13 @@ pub fn flatten_blueprint(
     keep: &dyn Fn(&[&str]) -> bool,
     errors: &mut Vec<FlattenError>,
 ) -> Flattening {
-    let mut out = Vec::new();
-    let mut placements = Vec::new();
+    let bounds = (content.table::<BlueprintDef>().get(blueprint))
+        .map_or_else(Rect::zero, |def| def.size.bounds());
+    let onto = FlattenedOnto {
+        bounds,
+        terrains: None,
+    };
+    let mut laid = Laid::new(content, onto);
     let placement = Placement {
         blueprint,
         at: Pos::new(0.0, 0.0),
@@ -548,8 +608,7 @@ pub fn flatten_blueprint(
     let mut cx = Expansion {
         content,
         errors,
-        out: &mut out,
-        placements: &mut placements,
+        laid: &mut laid,
         origin: String::new(),
         values_at: FlattenAt::Blueprint(blueprint, CONFIG_FILE, "/variables".to_owned()),
         chain: Vec::new(),
@@ -562,17 +621,14 @@ pub fn flatten_blueprint(
             *origin = chain.remove(0).1;
         }
     };
-    for placed in &mut out {
+    laid.placements = laid.placements.split_off(laid.placements.len().min(1));
+    for placed in &mut laid.modules {
         own(&mut placed.chain, &mut placed.origin);
     }
-    let mut nested: Vec<PlacedBlueprint> = placements.into_iter().skip(1).collect();
-    for placed in &mut nested {
+    for placed in &mut laid.placements {
         own(&mut placed.chain, &mut placed.origin);
     }
-    Flattening {
-        modules: out,
-        placements: nested,
-    }
+    laid.done()
 }
 
 fn misread(at: FlattenAt, error: serde_path_to_error::Error<serde_json::Error>) -> FlattenError {
@@ -589,11 +645,10 @@ fn misread(at: FlattenAt, error: serde_path_to_error::Error<serde_json::Error>) 
     }
 }
 
-struct Expansion<'a> {
+struct Expansion<'a, 'b> {
     content: &'a Content,
     errors: &'a mut Vec<FlattenError>,
-    out: &'a mut Vec<Flattened>,
-    placements: &'a mut Vec<PlacedBlueprint>,
+    laid: &'a mut Laid<'b>,
     origin: String,
     /// Where the values the placement being expanded gives are written.
     values_at: FlattenAt,
@@ -604,7 +659,7 @@ struct Expansion<'a> {
     holes_open: bool,
 }
 
-impl Expansion<'_> {
+impl Expansion<'_, '_> {
     fn error(&mut self, at: FlattenAt, rule: &'static str, found: String, expected: String) {
         self.errors.push(FlattenError {
             at,
@@ -723,8 +778,8 @@ impl Expansion<'_> {
         if missing {
             return;
         }
-        let placed = self.placements.len();
-        self.placements.push(PlacedBlueprint {
+        let placed = self.laid.placements.len();
+        self.laid.placements.push(PlacedBlueprint {
             blueprint: placement.blueprint,
             origin: self.origin.clone(),
             chain: self.chain.clone(),
@@ -733,7 +788,7 @@ impl Expansion<'_> {
             values: filled.clone(),
             scripts: Vec::new(),
         });
-        let start = self.out.len();
+        let start = self.laid.modules.len();
         let mut nodes = Vec::new();
         let keep = self.keep;
         let above: Vec<&str> = std::iter::once(self.origin.as_str())
@@ -793,7 +848,7 @@ impl Expansion<'_> {
             chain.push((placement.blueprint, pointer.clone()));
             match module {
                 AreaModule::Script(script) => {
-                    self.placements[placed].scripts.push((pointer, script))
+                    self.laid.placements[placed].scripts.push((pointer, script))
                 }
                 AreaModule::Blueprint(nested) => {
                     let nested_at = at_of(at, yaw, nested.at);
@@ -806,8 +861,7 @@ impl Expansion<'_> {
                     let mut inner = Expansion {
                         content: self.content,
                         errors: self.errors,
-                        out: self.out,
-                        placements: self.placements,
+                        laid: self.laid,
                         origin: self.origin.clone(),
                         values_at,
                         chain,
@@ -818,23 +872,18 @@ impl Expansion<'_> {
                 }
                 mut module => {
                     place(&mut module, at, yaw);
-                    self.out.push(Flattened::new(
-                        self.content,
-                        module,
-                        self.origin.clone(),
-                        chain,
-                    ));
+                    self.laid.lay(module, self.origin.clone(), chain);
                 }
             }
         }
-        if self.out.len() - start > MAX_PARTS {
+        if self.laid.modules.len() - start > MAX_PARTS {
             self.error(
                 FlattenAt::Blueprint(placement.blueprint, SCENE_FILE, String::new()),
                 "too many parts",
                 format!(
                     "{}: {}",
                     placement.blueprint.name(&content),
-                    self.out.len() - start
+                    self.laid.modules.len() - start
                 ),
                 format!("at most {MAX_PARTS} flattened parts per blueprint"),
             );
@@ -876,12 +925,6 @@ impl Expansion<'_> {
 /// Where a point given in a placed blueprint's own coordinates lands.
 fn at_of(at: Pos<Meters>, yaw: Degrees, point: Pos<Meters>) -> Pos<Meters> {
     at + yaw.rotate(point.to_vector())
-}
-
-/// Where a rectangle given in a placed blueprint's own coordinates lands: turned by the quarter
-/// turns of `yaw`, it stays a rectangle.
-fn rect_of(at: Pos<Meters>, yaw: Degrees, rect: Rect<Meters>) -> Rect<Meters> {
-    Rect::from_points([at_of(at, yaw, rect.min()), at_of(at, yaw, rect.max())])
 }
 
 fn typed_value(
@@ -940,79 +983,17 @@ fn strings(json: &Value, into: &mut Vec<String>) {
 }
 
 pub fn place(module: &mut AreaModule, at: Pos<Meters>, yaw: Degrees) {
-    let point = |p: Pos<Meters>| at_of(at, yaw, p);
-    let rect = |r: Rect<Meters>| rect_of(at, yaw, r);
     let turned = |facing: Degrees| Degrees((facing.0 + yaw.0).rem_euclid(360.0));
     match module {
-        AreaModule::Object(object) => {
-            object.shape = match object.shape {
-                ObjectShape::Point(p) => ObjectShape::Point(point(p)),
-                ObjectShape::Rect(r) => ObjectShape::Rect(rect(r)),
-            };
-            object.yaw = turned(object.yaw);
-        }
-        AreaModule::Fog(bank) => bank.rect = rect(bank.rect),
-        AreaModule::Prop(prop) => {
-            prop.at = point(prop.at);
-            prop.yaw = turned(prop.yaw);
-        }
-        AreaModule::Light(light) => light.at = point(light.at),
-        AreaModule::Spawner(spawner) => {
-            spawner.within = spawner.within.map(rect);
-        }
-        AreaModule::Population(lives) => {
-            for at in lives.points_mut() {
-                *at = point(*at);
-            }
-        }
-        AreaModule::Resident(resident) => {
-            resident.at = point(resident.at);
-            resident.facing = turned(resident.facing);
-        }
-        AreaModule::CharacterPlace(place) => {
-            place.at = point(place.at);
-            place.facing = turned(place.facing);
-        }
-        AreaModule::Overlook(overlook) => {
-            overlook.eye = point(overlook.eye);
-            overlook.target = point(overlook.target);
-        }
-        AreaModule::Region(RegionDef { border: points, .. })
-        | AreaModule::Strewn(Strewn {
-            outline: points, ..
-        }) => {
-            for at in points {
-                *at = point(*at);
-            }
-        }
-        AreaModule::Building(building) => {
-            building.at = point(building.at);
-            building.yaw = turned(building.yaw);
-        }
-        AreaModule::Roof(roof) => {
-            roof.at = point(roof.at);
-            roof.yaw = turned(roof.yaw);
-        }
-        AreaModule::Climb(climb) => {
-            climb.foot = point(climb.foot);
-            climb.top = point(climb.top);
-        }
-        AreaModule::Liquid(laid) => {
-            for at in laid.points_mut() {
-                *at = point(*at);
-            }
-        }
-        AreaModule::Floor(Floor {
-            outline: points, ..
-        })
-        | AreaModule::Wall(WallRun { points, .. })
-        | AreaModule::Way(Way { points, .. }) => {
-            for at in points {
-                *at = point(*at);
-            }
-        }
-        AreaModule::Blueprint(_) | AreaModule::Script(_) => {}
+        AreaModule::Blueprint(_) => return,
+        AreaModule::Object(object) => object.yaw = turned(object.yaw),
+        AreaModule::Prop(prop) => prop.yaw = turned(prop.yaw),
+        AreaModule::Life(life) if life.at.is_some() => life.facing = turned(life.facing),
+        AreaModule::Building(building) => building.yaw = turned(building.yaw),
+        AreaModule::Roof(roof) => roof.yaw = turned(roof.yaw),
+        _ => {}
     }
+    module.land(|point| at_of(at, yaw, point));
 }
 
 fn valid_variable(name: &str) -> bool {

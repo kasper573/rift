@@ -293,8 +293,8 @@ fn hills(times: Value) -> Sim {
             "hills",
             &Map::open(20, 9),
             json!([
-                { "type": "resident", "npc": path("npc", "keeper"), "at": { "x": 6.0, "y": 4.0 } },
-                { "type": "resident", "npc": path("npc", "baker"), "at": { "x": BAKERY.x, "y": BAKERY.y } },
+                { "type": "life", "who": [{ "what": path("npc", "keeper") }], "at": { "x": 6.0, "y": 4.0 } },
+                { "type": "life", "who": [{ "what": path("npc", "baker") }], "at": { "x": BAKERY.x, "y": BAKERY.y } },
             ]),
         )
         .npc(
@@ -344,19 +344,18 @@ fn hills(times: Value) -> Sim {
                 },
             }),
         )
-        .climate("hills", json!({
+        .weather("hills", json!({
                 "turns": 10.0,
                 "spells": [{
                     "name": "squall",
-                    "weather": {
-                        "wind": { "direction": 240.0, "strength": 0.5 },
+                    "wind": { "direction": 240.0, "strength": 0.5 },
                         "clouds": 0.7,
                         "water": 1.0,
                         "rain": 0.4,
-                    },
-                    "lasts": { "shortest": 60.0, "longest": 60.0 },
+                    "lasts": [60.0, 60.0],
                 }],
             }))
+        .rain("hills")
         .hero("hills", 2.0, 2.0)
         .asset("icons/time.png", testkit::png(1, 1))
         .edit_settings(|settings| {

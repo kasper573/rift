@@ -16,7 +16,6 @@ use crate::core::units::{MeterSize, Meters, Radians, Seconds};
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::field::ShaderFieldImage;
 use crate::core::vfx::render::{self as vfx_render, Run, SiteFrame};
-use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::systems::area::Area;
 use crate::systems::liquid::{LiquidId, SnowOn};
 
@@ -27,13 +26,13 @@ pub(super) fn looks(content: &Content, liquids: &[LiquidId]) -> Vec<LiquidOptics
         .map(|liquid| {
             let def = liquid.get(content);
             LiquidOptics {
-                clarity: def.look.clarity,
-                depths: def.look.depths.color().to_linear(),
-                murk: def.look.murk,
-                glow: def.look.glow.map_or(LinearRgba::BLACK, |glow| {
+                clarity: def.clarity,
+                depths: def.color.color().to_linear(),
+                murk: def.murk,
+                glow: def.glow.map_or(LinearRgba::BLACK, |glow| {
                     glow.color.color().to_linear() * glow.strength
                 }),
-                settles: def.snow == SnowOn::Settles,
+                settles: def.snow_on() == SnowOn::Settles,
             }
         })
         .collect()
@@ -75,13 +74,11 @@ pub(super) fn sheets(
         let def = id.get(content);
         let (Ok(slot), Some(shader)) = (
             u8::try_from(slot),
-            vfx_render::compiled_shader(world, def.look.shader),
+            vfx_render::compiled_shader(world, def.drawn_by.shader),
         ) else {
             continue;
         };
-        let params = ParamsUniform::pack(def.look.shader.get(content), |name| {
-            def.look.params.get(name).copied().map(ShaderValue::from)
-        });
+        let params = def.drawn_by.uniform(content);
         let board = world.resource::<ShaderBoardImage>().image.clone();
         let field = world.resource::<ShaderFieldImage>().image.clone();
         let material = world
@@ -98,7 +95,7 @@ pub(super) fn sheets(
                 liquid: slot,
                 sky: sky.cloned(),
             },
-            color: def.look.depths.color().to_linear(),
+            color: def.color.color().to_linear(),
             material: material.untyped(),
         });
     }

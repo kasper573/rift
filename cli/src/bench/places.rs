@@ -8,7 +8,7 @@ use engine::core::render::transition::ScreenTransitionPhase;
 use engine::core::script::{OwnerRow, Scripts};
 use engine::core::units::{MeterPos, Meters};
 use engine::systems::area;
-use engine::systems::area::{AreaModule, ObjectShape, Place};
+use engine::systems::area::{LaidModule, Place};
 use engine::systems::interact::Interactive;
 use engine::systems::mount::{MountDef, MountId, Travels};
 use engine::systems::movement::WalkLimits;
@@ -209,16 +209,11 @@ const JOURNEY_PLACES: usize = 16;
 fn authored_spots(content: &Content, area: area::AreaId) -> Vec<Pos<Meters>> {
     area::modules(content, area)
         .filter_map(|module| match module {
-            AreaModule::Object(object) => Some(match object.shape {
-                ObjectShape::Point(at) => at,
-                ObjectShape::Rect(rect) => rect.center(),
-            }),
-            AreaModule::Prop(prop) => Some(prop.at),
-            AreaModule::Light(light) => Some(light.at),
-            AreaModule::Blueprint(placement) => Some(placement.at),
-            AreaModule::Resident(resident) => Some(resident.at),
-            AreaModule::Spawner(spawner) => spawner.within.map(|within| within.center()),
-            AreaModule::CharacterPlace(place) => Some(place.at),
+            LaidModule::Object(object) => Some(object.shape.center()),
+            LaidModule::Prop(prop) => Some(prop.at),
+            LaidModule::Light(light) => Some(light.at),
+            LaidModule::Resident(resident) => Some(resident.at),
+            LaidModule::Spawner(_) => module.anchor(),
             _ => None,
         })
         .collect()
@@ -233,14 +228,12 @@ pub fn homes(content: &Content, area: area::AreaId) -> (Vec<Place>, Vec<Place>) 
     let (mut people, mut wild) = (Vec::new(), Vec::new());
     for module in area::modules(content, area) {
         let (at, homes) = match module {
-            AreaModule::Resident(resident) if talks(resident.npc) => {
+            LaidModule::Resident(resident) if talks(resident.npc) => {
                 (Some(resident.at), &mut people)
             }
-            AreaModule::Resident(resident) => (Some(resident.at), &mut wild),
-            AreaModule::Population(lives) => (lives.anchor(), &mut wild),
-            AreaModule::Spawner(spawner) => {
-                (spawner.within.map(|within| within.center()), &mut wild)
-            }
+            LaidModule::Resident(resident) => (Some(resident.at), &mut wild),
+            LaidModule::Population(_) => (module.anchor(), &mut wild),
+            LaidModule::Spawner(_) => (module.anchor(), &mut wild),
             _ => continue,
         };
         homes.extend(

@@ -271,6 +271,92 @@ fn a_field_whose_form_changed_by_a_rule_is_counted_apart() {
 }
 
 #[test]
+fn one_definition_moves_apart_from_its_kind_and_gains_what_the_map_says() {
+    let (moor, vale) = (
+        "definitions/moor.area/scene.json",
+        "definitions/vale.area/scene.json",
+    );
+    let node = json!([{"border": [1, 2], "grows": "thick", "when": null}]);
+    let old = files([(moor, node.clone()), (vale, node)]);
+    let new = files([
+        (
+            moor,
+            json!([{"outlines": [[1, 2]], "grows": "clumps", "when": [], "safe": false}]),
+        ),
+        (
+            vale,
+            json!([{"border": [1, 2], "grows": "clumps", "when": null}]),
+        ),
+    ]);
+    let map = json!({
+        "fields": {"moor.area/scene.json": {"/0/border": "/0/outlines/0"}},
+        "words": {"scene": {"/*/grows": {"thick": "clumps"}}},
+        "gained": {"moor.area/scene.json": {"/0/safe": false, "/0/when": []}},
+    });
+    let mapped = |new: &Dump| {
+        compare(
+            &old,
+            new,
+            Files {
+                map: Some(map.clone()),
+                allowed: None,
+            },
+        )
+    };
+    let found = mapped(&new);
+    assert!(found.passed, "{}", found.printed);
+    assert_eq!(found.printed.trim(), "2 fields gained as the map says");
+
+    let unlike = mapped(&with(&new, moor, "/0/safe", json!(true)));
+    assert!(!unlike.passed);
+    assert_eq!(
+        unlike.differences(),
+        ["moor.area/scene.json /0/safe: nothing → true"]
+    );
+}
+
+#[test]
+fn a_file_written_into_all_that_named_it_is_compared_in_each() {
+    let scene = "definitions/moor.area/scene.json";
+    let old = files([
+        (
+            "definitions/wolves.population.json",
+            json!({"spawns": ["wolf", "bear"]}),
+        ),
+        (
+            scene,
+            json!([{"population": "wolves.population.json"}, {"population": "wolves.population.json"}]),
+        ),
+    ]);
+    let map = json!({
+        "names": {"wolves.population.json": "moor.area/scene.json#0"},
+        "fields": {
+            "scene": {"/*/population": "/*"},
+            "population": {"/spawns": "/who"},
+        },
+    });
+    for (second, differences) in [
+        (json!(["wolf", "bear"]), vec![]),
+        (
+            json!(["wolf"]),
+            vec!["moor.area/scene.json /1/who/1: \"bear\" → nothing"],
+        ),
+    ] {
+        let new = files([(scene, json!([{"who": ["wolf", "bear"]}, {"who": second}]))]);
+        let found = compare(
+            &old,
+            &new,
+            Files {
+                map: Some(map.clone()),
+                allowed: None,
+            },
+        );
+        assert_eq!(found.differences(), differences, "{}", found.printed);
+        assert_eq!(found.passed, differences.is_empty(), "{}", found.printed);
+    }
+}
+
+#[test]
 fn the_areas_stand_in_the_order_the_map_states() {
     let ordered = |areas: [&str; 2]| {
         let mut dump = files([]);

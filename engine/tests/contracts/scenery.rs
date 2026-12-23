@@ -31,8 +31,12 @@ use engine::systems::area::{self, Area, AreaDef, PropDef, scenery};
 use serde_json::json;
 use testkit::{Game, Map, box_glb, path, plain_png};
 
-/// A game whose field is `map` with `scene` on it, its turf strewn with pebbles at `ratio`.
-fn strewn_field(ratio: f32, map: &Map, scene: serde_json::Value) -> Game {
+/// How many pebbles and blades a square metre of the field's turf holds.
+const SOWN: [f32; 2] = [7.0, 0.64];
+
+/// A game whose field is `map` with `scene` on it, its turf strewn with `pebbles` and `blades` to
+/// a square metre.
+fn strewn_field([pebbles, blades]: [f32; 2], map: &Map, scene: serde_json::Value) -> Game {
     Game::new()
         .shader_on("meadow", COVER)
         .prop("pebble", json!({ "type": "none" }))
@@ -40,19 +44,19 @@ fn strewn_field(ratio: f32, map: &Map, scene: serde_json::Value) -> Game {
         .area("field", map, scene)
         .hero("field", 1.0, 1.0)
         .edit("terrain", testkit::TURF, |row| {
-            row["cover"] = json!({
-                "shader": path("vfx_shader", "meadow"),
+            row["litter"] = json!({
+                "drawn_by": { "shader": path("vfx_shader", "meadow") },
                 "seed": 7,
-                "pieces": [{
-                    "shape": { "type": "prop", "prop": path("prop", "pebble") },
-                    "ratio": ratio,
-                    "size": { "min": 0.2, "max": 0.4 },
-                    "color": { "from": [60, 120, 50, 255], "to": [90, 160, 70, 255] },
+                "layers": [{
+                    "props": [{ "prop": path("prop", "pebble") }],
+                    "per_square_meter": pebbles,
+                    "size": [0.2, 0.4],
+                    "tint": [[60, 120, 50, 255], [90, 160, 70, 255]],
                 }, {
-                    "shape": { "type": "blade", "width": 0.05, "height": 0.3 },
-                    "ratio": ratio,
-                    "size": { "min": 0.8, "max": 1.2 },
-                    "color": { "from": [60, 120, 50, 255], "to": [90, 160, 70, 255] },
+                    "blade": { "width": 0.05, "height": 0.3 },
+                    "per_square_meter": blades,
+                    "size": [0.8, 1.2],
+                    "tint": [[60, 120, 50, 255], [90, 160, 70, 255]],
                 }],
             })
         })
@@ -61,7 +65,7 @@ fn strewn_field(ratio: f32, map: &Map, scene: serde_json::Value) -> Game {
 /// A field holding `scene`, with a style of houses of stone to lay, their doors boxes.
 fn housed(scene: serde_json::Value) -> Game {
     let stone = path("prop_material", "stone");
-    strewn_field(0.0016, &Map::open(128, 16), scene)
+    strewn_field(SOWN, &Map::open(128, 16), scene)
         .shader_on("stone", PROP)
         .row(
             "prop_material",
@@ -85,7 +89,7 @@ fn housed(scene: serde_json::Value) -> Game {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "surface": path("surface", testkit::TURF),
+                    "footstep": path("sfx", testkit::STEP),
                 },
             }),
         )
@@ -243,7 +247,7 @@ fn settle(app: &mut App, done: impl FnMut(&mut App) -> bool) {
 fn an_areas_scenery_stands_what_the_view_takes_in_and_lets_go_of_what_it_leaves() {
     let folder = tempfile::tempdir().expect("a scratch folder");
     let game = strewn_field(
-        0.0016,
+        SOWN,
         &Map::open(512, 16),
         json!((0..8).map(|index| json!({ "type": "prop", "prop": path("prop", "tuft"), "at": { "x": 488.0 + index as f32, "y": 8.0 } })).collect::<Vec<_>>()),
     );
@@ -367,7 +371,7 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
             .collect::<Vec<_>>())
     };
     let field = |scene| {
-        strewn_field(0.0016, &Map::open(128, 16), scene).prop("stone", json!({ "type": "none" }))
+        strewn_field(SOWN, &Map::open(128, 16), scene).prop("stone", json!({ "type": "none" }))
     };
     let folder = tempfile::tempdir().expect("a scratch folder");
     let (mut app, area) = client(field(tufts(&[41.0, 8.0, 9.0, 40.0])), folder.path());
@@ -424,8 +428,8 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
 
     let lit_folder = tempfile::tempdir().expect("a scratch folder");
     let (content, lit) = picture(
-        field(tufts(&[8.0, 9.0, 100.0])).edit("lighting", "field", |row| {
-            row["moist_scatter"] = json!(0.9);
+        field(tufts(&[8.0, 9.0, 100.0])).edit("area", "field", |row| {
+            row["light"]["moist_scatter"] = json!(0.9);
         }),
         lit_folder.path(),
     );
@@ -438,10 +442,9 @@ fn a_scenery_takes_in_its_area_edited_standing_anew_only_what_the_edit_changed()
 
     let strewn = |shed: bool| {
         let mut scene = vec![json!({
-            "type": "strewn",
-            "strew": { "props": [path("prop", "tuft")], "per_square_meter": 0.5 },
-            "outline": testkit::box_border([56.0, -0.5, 16.0, 16.0]),
-            "seed": 3,
+            "type": "place",
+        "outlines": [testkit::box_border([56.0, -0.5, 16.0, 16.0])],
+        "scatter": { "props": [path("prop", "tuft")], "per_square_meter": 0.5, "seed": 3 },
         })];
         if shed {
             scene.push(json!({
@@ -528,10 +531,9 @@ fn props_seen_from_afar_thin_out_with_distance_rather_than_end_at_a_line() {
     })];
     for &off in BANDS.iter().chain([&TOO_FAR]) {
         scene.push(json!({
-            "type": "strewn",
-            "strew": { "props": [path("prop", "shrub")], "per_square_meter": SHRUBS_PER_SQUARE_METER },
-            "outline": testkit::box_border([EYE.x + off, 0.0, BAND_WIDTH, BAND_DEPTH]),
-            "seed": 5,
+            "type": "place",
+"outlines": [testkit::box_border([EYE.x + off, 0.0, BAND_WIDTH, BAND_DEPTH])],
+"scatter": { "props": [path("prop", "shrub")], "per_square_meter": SHRUBS_PER_SQUARE_METER, "seed": 5 },
         }));
     }
     let game = Game::new()
@@ -613,10 +615,9 @@ fn a_wood_far_off_stays_drawn_while_finer_nodes_take_its_ground_over() {
             "field",
             &Map::open(2048, 64),
             json!([{
-                "type": "strewn",
-                "strew": { "props": [path("prop", "pine")], "per_square_meter": TREES_PER_SQUARE_METER },
-                "outline": testkit::box_border([WOOD, 0.0, WOOD_WIDTH, WOOD_DEPTH]),
-                "seed": 3,
+                "type": "place",
+"outlines": [testkit::box_border([WOOD, 0.0, WOOD_WIDTH, WOOD_DEPTH])],
+"scatter": { "props": [path("prop", "pine")], "per_square_meter": TREES_PER_SQUARE_METER, "seed": 3 },
             }]),
         )
         .hero("field", 1.0, 1.0);
@@ -700,10 +701,9 @@ fn the_far_field_out_of_a_view_stands_ahead_of_it() {
             "field",
             &Map::open(2048, 64),
             json!([{
-                "type": "strewn",
-                "strew": { "props": [path("prop", "pine")], "per_square_meter": 0.02 },
-                "outline": testkit::box_border([1200.0, 0.0, 256.0, 63.0]),
-                "seed": 3,
+                "type": "place",
+            "outlines": [testkit::box_border([1200.0, 0.0, 256.0, 63.0])],
+            "scatter": { "props": [path("prop", "pine")], "per_square_meter": 0.02, "seed": 3 },
             }]),
         )
         .hero("field", 1.0, 1.0);
@@ -962,24 +962,28 @@ fn farthest_ground(lens: Mat4, eye: &GlobalTransform) -> f32 {
 #[test]
 fn a_props_materials_are_drawn_in_pictures_as_sharp_as_the_prop_detail_picked() {
     let folder = tempfile::tempdir().expect("a folder for the game");
-    let game = strewn_field(0.0, &Map::of(&["....", "....", "....", "...."]), json!([]))
-        .asset(
-            "pictures/bark.png",
-            plain_png(1024, 1024, [90, 60, 30, 255]),
-        )
-        .row(
-            "prop_material",
-            "bark",
-            json!({ "color": "pictures/bark.png" }),
-        )
-        .prop_of(
-            "trunk",
-            box_glb(Vec3::ONE, "bark", [1.0; 4]),
-            json!({
-                "footprint": { "type": "none" },
-                "materials": { "bark": path("prop_material", "bark") },
-            }),
-        );
+    let game = strewn_field(
+        [0.0; 2],
+        &Map::of(&["....", "....", "....", "...."]),
+        json!([]),
+    )
+    .asset(
+        "pictures/bark.png",
+        plain_png(1024, 1024, [90, 60, 30, 255]),
+    )
+    .row(
+        "prop_material",
+        "bark",
+        json!({ "color": "pictures/bark.png" }),
+    )
+    .prop_of(
+        "trunk",
+        box_glb(Vec3::ONE, "bark", [1.0; 4]),
+        json!({
+            "footprint": { "type": "none" },
+            "materials": { "bark": path("prop_material", "bark") },
+        }),
+    );
     let (mut app, _) = client(game, folder.path());
     let content = app.world().resource::<Content>().clone();
     let trunk = content

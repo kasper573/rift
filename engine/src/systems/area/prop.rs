@@ -12,21 +12,20 @@ use crate::core::content::gltf::{self, GltfInfo, Triangle};
 use crate::core::content::media::GltfInfos;
 use crate::core::content::{AssetKind, AudioRef, FileSize, ModelRef};
 use crate::core::content::{
-    Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading,
-    NamedContent, PartSpec, Parts, RowCheck, serial,
+    Bundle, Content, ContentFile, ContentId, FileHashes, FileShape, FileWriter, Loading, PartSpec,
+    Parts, RowCheck, serial,
 };
-use crate::core::geometry::{Capsule, inside_outline};
+use crate::core::geometry::{Capsule, corners, inside_outline};
 use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::math::{Offset, Pos, Rect, Rgb, Rng, Size, smoothstep};
 use crate::core::render::world::gpu::arena::ColorVariety;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{Degrees, Meters};
 use crate::core::vfx::VfxPlay;
-use crate::systems::area::automatic::{AutomaticPiece, SKIP_REACH, Skip, hidden};
+use crate::systems::area::automatic::{SKIP_REACH, nearest_pieces};
 use crate::systems::area::lighting::{self, PointLightDef};
 use crate::systems::area::prop_material::PropMaterialId;
 use crate::systems::area::sky::{SkyCondition, SkyNow};
-use crate::systems::area::soundscape;
 use crate::systems::liquid::ripples::RippleSource;
 
 pub type PropId = ContentId<PropDef>;
@@ -50,7 +49,7 @@ pub const MAX_STREWN: u32 = 500;
 /// asking what stands at a place passes over what stands there and beside it alone, however
 /// much stands on the tile.
 pub const FOOTPRINT_CELL: Meters = Meters(8.0);
-pub const MAX_DENSITY: f32 = 2.0;
+pub const MAX_DENSITY: f32 = 16.0;
 pub const MIN_SCALE: f32 = 0.25;
 pub const MAX_SCALE: f32 = 8.0;
 /// How far a prop's foot may stand from the ground under it, below it or above.
@@ -462,8 +461,8 @@ impl ContentFile for PropDef {
             cx.range(
                 "/sound/reach",
                 sound.reach.0,
-                soundscape::NEAREST_HEARD.0,
-                soundscape::FARTHEST_HEARD.0,
+                super::place::NEAREST_HEARD.0,
+                super::place::FARTHEST_HEARD.0,
                 "m",
             );
         }
@@ -665,90 +664,39 @@ impl PropPlacement {
     }
 }
 
-pub type StrewId = ContentId<StrewDef>;
-
-/// A mix of props a game strews alike wherever its areas name it: the clutter of every harbour,
-/// the greenery of every yard.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StrewDef {
-    /// What the mix is called.
-    pub name: String,
-    /// What is strewn and how thickly.
-    pub mix: StrewMix,
-}
-
-/// What is strewn and how thickly: `per_square_meter` props, each one of `props`, turned any way
-/// and sized within `scale`.
+/// Props strewn over ground, and how thickly: `per_square_meter` of them, each one of `props`,
+/// turned any way and sized within `size`, laid out the same from `seed` on every machine.
 #[derive(JsonSchema, Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(title = "A mix of its own")]
-pub struct StrewMix {
+#[schemars(transform = crate::core::content::laid_as_value)]
+pub struct Scatter {
     /// The props strewn, picked among at random.
     #[schemars(transform = SchemaMark::Unordered.with(true))]
     pub props: Vec<PropId>,
     /// How thickly they are strewn.
     pub per_square_meter: f32,
     /// The range of sizes they are strewn at, 1 the model's own.
-    #[schemars(extend("default" = ScaleRange::default()))]
-    #[serde(default, skip_serializing_if = "ScaleRange::is_default")]
-    pub scale: ScaleRange,
+    #[schemars(extend("default" = SizeRange::default()))]
+    #[serde(default, skip_serializing_if = "SizeRange::is_default")]
+    pub size: SizeRange,
     /// How it grows where liquid lies over the ground: without it, it grows on dry ground alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wading: Option<Wading>,
-}
-
-/// What a patch of an area is strewn with: a strew file, or a mix of the patch's own.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum StrewOf {
-    #[schemars(title = "A strew")]
-    File(StrewId),
-    Mix(StrewMix),
-}
-
-/// Props strewn over a patch of an area: its mix within `outline`, laid out the same from
-/// `seed` on every machine.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Strewn {
-    pub strew: StrewOf,
-    #[schemars(with = "Vec<serial::PosRow>")]
-    #[serde(
-        serialize_with = "serial::points",
-        deserialize_with = "serial::points_from"
-    )]
-    pub outline: Vec<Pos<Meters>>,
+    /// Changes where each one lies.
+    #[schemars(extend("default" = 0))]
+    #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
-    /// How thickly it is strewn, as a share of its mix's own thickness.
-    #[schemars(extend("default" = serial::one_f32()))]
-    #[serde(
-        default = "serial::one_f32",
-        skip_serializing_if = "serial::is_one_f32"
-    )]
-    pub thick: f32,
-    /// The mix it is strewn with, read off the strew it names as its scene is flattened: what
-    /// strews it works from this alone, wherever it has no game at hand to look the file up in.
-    #[serde(skip)]
-    pub mix: StrewMix,
-    /// The places it leaves out a piece it works out.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skips: Vec<Skip>,
 }
 
-impl NamedContent for StrewDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl ContentFile for StrewDef {
-    const TABLE: &'static str = "strew";
-
-    fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
-        self.mix.check("/mix", cx);
-    }
+/// A scatter over a patch of an area: strewn within `outline`, but for the pieces nearest the
+/// places it leaves one out at.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Strewn {
+    pub scatter: Scatter,
+    #[serde(serialize_with = "serial::points")]
+    pub outline: Vec<Pos<Meters>>,
+    #[serde(serialize_with = "serial::points")]
+    pub left_out: Vec<Pos<Meters>>,
 }
 
 /// How a strewn kind grows where liquid lies over the ground, as reeds and rushes do: in clumps
@@ -757,6 +705,7 @@ impl ContentFile for StrewDef {
 /// in its clumps, as thickly as `ashore` of how thickly it grows in them.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_value)]
 pub struct Wading {
     /// How wide the clumps are that grow in and beside liquid.
     pub clumps: Meters,
@@ -852,28 +801,51 @@ const CLUMP_EDGE: f64 = 0.48;
 const CLUMP_EDGE_RISE: f64 = 0.14;
 const CLUMP_BORDER: f64 = 0.02;
 
+/// The sizes copies of a prop are drawn between, as times its model's own: written as the two.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ScaleRange {
+#[serde(from = "[f32; 2]", into = "[f32; 2]")]
+#[schemars(with = "[f32; 2]")]
+pub struct SizeRange {
     /// The smallest a copy is, as a share of the prop's own size.
     pub min: f32,
     /// The largest a copy is, as a share of the prop's own size.
     pub max: f32,
 }
 
-impl Default for ScaleRange {
-    fn default() -> ScaleRange {
-        ScaleRange { min: 1.0, max: 1.0 }
+crate::two_ends!(SizeRange { min, max }: f32);
+
+impl Default for SizeRange {
+    fn default() -> SizeRange {
+        SizeRange { min: 1.0, max: 1.0 }
     }
 }
 
-impl ScaleRange {
+impl SizeRange {
     pub fn is_default(&self) -> bool {
-        *self == ScaleRange::default()
+        *self == SizeRange::default()
+    }
+
+    /// Holds the range at `pointer` to lie within `least` and `most`, the smaller size first.
+    pub fn check(&self, pointer: &str, (least, most): (f32, f32), cx: &mut RowCheck) {
+        let what = "times the model's size,";
+        cx.range(
+            format!("{pointer}/0"),
+            self.min,
+            least,
+            self.max.min(most),
+            what,
+        );
+        cx.range(
+            format!("{pointer}/1"),
+            self.max,
+            self.min.max(least),
+            most,
+            what,
+        );
     }
 }
 
-impl StrewMix {
+impl Scatter {
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         cx.count(format!("{pointer}/props"), self.props.len(), 1, 16, "props");
         cx.above_up_to(
@@ -883,20 +855,8 @@ impl StrewMix {
             MAX_DENSITY,
             "props per square metre,",
         );
-        cx.range(
-            format!("{pointer}/scale/min"),
-            self.scale.min,
-            MIN_SCALE,
-            self.scale.max.min(MAX_SCALE),
-            "times the model's size,",
-        );
-        cx.range(
-            format!("{pointer}/scale/max"),
-            self.scale.max,
-            self.scale.min.max(MIN_SCALE),
-            MAX_SCALE,
-            "times the model's size,",
-        );
+        self.size
+            .check(&format!("{pointer}/size"), (MIN_SCALE, MAX_SCALE), cx);
         if let Some(wading) = &self.wading {
             wading.check(&format!("{pointer}/wading"), cx);
         }
@@ -904,58 +864,20 @@ impl StrewMix {
 }
 
 impl Strewn {
-    /// Holds the patch to the rules it keeps alone: its outline, and its mix where that is its
-    /// own.
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.count(
-            format!("{pointer}/outline"),
-            self.outline.len(),
-            MIN_POLYGON_POINTS,
-            MAX_POLYGON_POINTS,
-            "corners",
-        );
-        if self.outline.len() >= MIN_POLYGON_POINTS && !is_simple(&self.outline) {
-            cx.error(
-                format!("{pointer}/outline"),
-                "outline crosses itself",
-                "edges that cross",
-                "a simple outline, its edges meeting only at their ends",
-            );
-        }
-        if let StrewOf::Mix(mix) = &self.strew {
-            mix.check(&format!("{pointer}/strew"), cx);
-        }
-    }
-
-    /// Holds the patch to strewing no more props than one patch may, by the mix it names.
+    /// Holds the patch, whose outline is at `pointer`, to strewing no more props than one may.
     pub fn check_count(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.range(
-            format!("{pointer}/thick"),
-            self.thick,
-            0.05,
-            8.0,
-            "of its mix's thickness",
-        );
         let count = self.count();
         if count > MAX_STREWN {
             cx.error(
-                format!("{pointer}/outline"),
+                pointer,
                 "too many props",
                 format!("{count} props over {:.0} m²", area_of(&self.outline)),
-                format!("at most {MAX_STREWN} props from one patch"),
+                format!("{count} props here. At most {MAX_STREWN} from one outline."),
             );
         }
     }
 
-    /// Reads the mix the patch is strewn with off the strew it names.
-    pub fn resolve(&mut self, content: &Content) {
-        self.mix = match &self.strew {
-            StrewOf::File(strew) => strew.get(content).mix.clone(),
-            StrewOf::Mix(mix) => mix.clone(),
-        };
-    }
-
-    /// How far from `at` the nearest prop it draws stands, its skips leaving none out: none
+    /// How far from `at` the nearest prop it draws stands, leaving none out: none
     /// past the reach of a skip.
     pub fn nearest(&self, at: Pos<Meters>) -> Option<Meters> {
         self.drawn_whole()
@@ -986,20 +908,12 @@ impl Strewn {
         }
     }
 
-    /// The patch over the box `region`, strewn with a mix of its own.
-    pub fn over(region: Rect<Meters>, mix: StrewMix, seed: u64) -> Strewn {
+    /// `scatter` over the box `region`.
+    pub fn over(region: Rect<Meters>, scatter: Scatter) -> Strewn {
         Strewn {
-            strew: StrewOf::Mix(mix.clone()),
-            mix,
-            outline: vec![
-                region.min(),
-                Pos::new(region.max_x(), region.min_y()),
-                region.max(),
-                Pos::new(region.min_x(), region.max_y()),
-            ],
-            seed,
-            thick: 1.0,
-            skips: Vec::new(),
+            scatter,
+            outline: corners(region).to_vec(),
+            left_out: Vec::new(),
         }
     }
 
@@ -1012,7 +926,7 @@ impl Strewn {
 
     /// How many props it strews a square metre.
     fn per_square_meter(&self) -> f64 {
-        f64::from(self.mix.per_square_meter * self.thick)
+        f64::from(self.scatter.per_square_meter)
     }
 
     /// The props the patch strews, the same for the same seed on every machine, but for those
@@ -1021,7 +935,7 @@ impl Strewn {
         &'a self,
         clearing: &'a StrewClearing,
     ) -> impl Iterator<Item = PropPlacement> + 'a {
-        let wades = Wades::new(self.mix.wading, self.seed);
+        let wades = Wades::new(self.scatter.wading, self.scatter.seed);
         self.drawn()
             .filter(move |placed| clearing.lets_grow(placed, &wades))
     }
@@ -1035,7 +949,7 @@ impl Strewn {
         spacing: Option<Meters>,
         shows: impl Fn(&PropPlacement) -> bool + 'a,
     ) -> impl Iterator<Item = PropPlacement> + 'a {
-        let wades = Wades::new(self.mix.wading, self.seed);
+        let wades = Wades::new(self.scatter.wading, self.scatter.seed);
         self.drawn().filter(move |placed| {
             shows(placed)
                 && match spacing {
@@ -1053,7 +967,7 @@ impl Strewn {
         now: &'a StrewClearing,
         before: &'a StrewClearing,
     ) -> impl Iterator<Item = (Pos<Meters>, bool)> + 'a {
-        let wades = Wades::new(self.mix.wading, self.seed);
+        let wades = Wades::new(self.scatter.wading, self.scatter.seed);
         self.drawn()
             .filter(move |placed| within(placed.at))
             .filter_map(move |placed| {
@@ -1063,35 +977,31 @@ impl Strewn {
     }
 
     /// Every prop the patch draws, those the ground kept clear leaves out among them: drawn
-    /// over the box round its outline as thickly as its mix says, and kept where they fall
+    /// over the box round its outline as thickly as it says, and kept where they fall
     /// inside the outline, so every stretch of it is strewn alike.
     fn drawn(&self) -> impl Iterator<Item = PropPlacement> + '_ {
-        let hidden = hidden(
-            &self.skips,
-            AutomaticPiece::Prop,
-            self.drawn_whole().map(|placed| placed.at),
-        );
+        let hidden = nearest_pieces(&self.left_out, self.drawn_whole().map(|placed| placed.at));
         self.drawn_whole()
             .enumerate()
             .filter(move |(index, _)| !hidden.contains(index))
             .map(|(_, placed)| placed)
     }
 
-    /// Every prop the patch draws, none of its skips leaving any out.
+    /// Every prop the patch draws, leaving none out.
     fn drawn_whole(&self) -> impl Iterator<Item = PropPlacement> + '_ {
-        let mix = &self.mix;
-        let mut rng = Rng::new(self.seed);
+        let scatter = &self.scatter;
+        let mut rng = Rng::new(scatter.seed);
         let bounds = self.bounds();
         let draws = (bounds.area() * self.per_square_meter()).ceil().max(0.0) as u32;
         (0..draws).filter_map(move |_| {
-            let prop = *rng.choose(&mix.props)?;
+            let prop = *rng.choose(&scatter.props)?;
             let at = bounds.origin
                 + Offset::new(
                     f64::from(rng.rand_float()) * bounds.size.width,
                     f64::from(rng.rand_float()) * bounds.size.height,
                 );
             let yaw = Degrees(rng.rand_float() * 360.0);
-            let scale = mix.scale.min + rng.rand_float() * (mix.scale.max - mix.scale.min);
+            let scale = scatter.size.min + rng.rand_float() * (scatter.size.max - scatter.size.min);
             inside_outline(&self.outline, at).then_some(PropPlacement {
                 prop,
                 at,
@@ -1344,6 +1254,25 @@ fn area_of(points: &[Pos<Meters>]) -> f64 {
         .sum::<f64>()
         .abs()
         / 2.0
+}
+
+/// Holds the outline at `pointer`, drawn on the ground, to a polygon of at most `most` corners
+/// whose edges never cross.
+pub(super) fn check_outline(
+    pointer: &str,
+    outline: &[Pos<Meters>],
+    most: usize,
+    cx: &mut RowCheck,
+) {
+    cx.count(pointer, outline.len(), MIN_POLYGON_POINTS, most, "corners");
+    if outline.len() >= MIN_POLYGON_POINTS && !is_simple(outline) {
+        cx.error(
+            pointer,
+            "outline crosses itself",
+            "edges that cross",
+            "The outline crosses itself.",
+        );
+    }
 }
 
 /// Whether no two edges of the polygon cross, edges meeting only where they share an end.

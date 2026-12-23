@@ -17,7 +17,12 @@ const REFUGE: Pos<Meters> = Pos::new(9.5, 4.0);
 #[test]
 fn wild_monsters_never_set_foot_in_a_safe_region() {
     let mut sim = border(json!([
-        { "type": "spawner", "populations": [{ "population": path("population", "wanderers"), "max_spawned_at_once": 6 }] },
+        {
+            "type": "life",
+            "waves": { "rounds": [{
+                "who": [{ "what": path("npc", "wanderer") }], "count": "endless", "at_once": 6,
+            }] },
+        },
     ]));
     let monsters: Vec<Entity> = sim
         .world
@@ -121,14 +126,9 @@ fn a_wild_flyer_flies_around_a_safe_region_instead_of_over_it() {
 fn border(modules: Value) -> Sim {
     let mut modules = modules;
     modules.as_array_mut().expect("modules").push(json!({
-        "type": "region",
+        "type": "place",
         "safe": true,
-        "border": [
-            { "x": 6.5, "y": 1.5 },
-            { "x": 12.5, "y": 1.5 },
-            { "x": 12.5, "y": 6.5 },
-            { "x": 6.5, "y": 6.5 },
-        ],
+        "outlines": [testkit::box_border([6.5, 1.5, 6.0, 5.0])],
     }));
     let content = Game::new()
         .area("border", &Map::open(20, 9), modules)
@@ -138,10 +138,6 @@ fn border(modules: Value) -> Sim {
             "wanderer",
             25.0,
             json!([{ "type": "script", "script": "wanderer_roam.script.json" }]),
-        )
-        .population(
-            "wanderers",
-            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "wanderer") }] }),
         )
         .script(
             "wanderer_roam",

@@ -1,14 +1,13 @@
 {
-  "name": "Grass",
   "color": [
     92,
     135,
     56,
     255
   ],
+  "footstep": "footstep.sfx",
   "picture": {
     "image": "grass.png",
     "tile": 4.0
-  },
-  "surface": "grass.surface.json"
+  }
 }

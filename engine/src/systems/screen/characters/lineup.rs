@@ -126,10 +126,7 @@ pub fn camera_target(world: &World) -> Pos<Meters> {
 /// Stands the lineup as `staged` has it.
 pub fn stage(world: &mut World, staged: StagedLineup) {
     let content = world.resource::<Content>().clone();
-    let places: Vec<CharacterPlace> = character_select::places(&content)
-        .into_iter()
-        .cloned()
-        .collect();
+    let places = character_select::places(&content).to_vec();
     lay_glyphs(world, &places);
     cast(world, &content, &places, &staged);
     shift_poses(world, &content, &places, &staged);
@@ -479,10 +476,9 @@ fn hear(world: &mut World, content: &Content) {
         return;
     };
     world.resource_mut::<Listener>().0 = Some(camera_target(world));
-    let zones: Vec<_> = area::load(content, area)
-        .soundscapes
-        .iter()
-        .map(|soundscape| soundscape.zone(content, |_| 1.0))
+    let area = area::load(content, area);
+    let zones: Vec<_> = (area.soundscapes.iter())
+        .map(|laid| laid.zone(area.size, |_| 1.0))
         .collect();
     let mut soundscape = world.resource_mut::<Soundscape>();
     if soundscape.0 != zones {

@@ -432,14 +432,16 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
 {
     let bank = |x: f32, w: f32, sight: f32, moist_closer: f32| {
         json!({
-            "type": "fog",
-            "rect": { "x": x, "y": 2.0, "w": w, "h": 4.0 },
-            "sight": sight,
-            "depth": 12.0,
-            "edge": 1.0,
-            "moist_closer": moist_closer,
-            "rain_closer": 0.1,
-            "shafts": { "dry": 0.001, "moist": 0.004 },
+            "type": "place",
+            "outlines": [testkit::box_border([f64::from(x), 2.0, f64::from(w), 4.0])],
+            "fog": {
+                "sight": sight,
+                "depth": 12.0,
+                "edge": 1.0,
+                "moist_closer": moist_closer,
+                "rain_closer": 0.1,
+                "shafts": [0.001, 0.004],
+            },
         })
     };
     let content = game()
@@ -483,7 +485,7 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         (
             "fog thicker than the game's sight",
             bank(1.0, 6.0, 20.0, 0.2),
-            "at least the game's sight, 24 metres",
+            "Players must see at least 24 m.",
         ),
     ] {
         let report = game()
@@ -498,8 +500,8 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
     let under_dark = |bank: Value| {
         game()
             .area("vault", &Map::open(16, 16), json!([bank]))
-            .edit("lighting", "vault", |lighting| {
-                lighting["sky"] = json!("dark")
+            .edit("area", "vault", |vault| {
+                vault["light"]["sky"] = json!("dark")
             })
             .load()
     };
@@ -517,7 +519,7 @@ fn fog_lies_over_the_ground_where_it_is_placed_no_thicker_than_the_game_lets_a_p
         "a dark sky has no light to give a bank that sheds none"
     );
     let mut glowing = bank(1.0, 6.0, 60.0, 0.2);
-    glowing["glow"] = json!([40, 60, 50]);
+    glowing["fog"]["glow"] = json!([40, 60, 50]);
     assert!(warned(&under_dark(glowing)).is_empty());
 }
 
@@ -1544,9 +1546,10 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
     let game = game()
         .area("hill", &Map::open(8, 8), json!([]))
         .liquid("hill", &pond)
-        .row("liquid", "brook", testkit::still_liquid("Brook"))
+        .row("liquid", "brook", testkit::still_liquid())
         .edit("area", "hill", |hill| {
-            hill["liquids"] = json!([path("liquid", testkit::POND), path("liquid", "brook")]);
+            hill["liquids"] =
+                json!({ "0": path("liquid", testkit::POND), "1": path("liquid", "brook") });
         })
         .ground("hill", &hill())
         .tiles("hill", area::PAINT, &paint)
@@ -1647,12 +1650,7 @@ fn an_areas_heights_paint_liquids_and_rain_write_back_as_they_were_read() {
     // Every height a tile holds lies within the area's relief.
     let report = ridge_game(&ridge)
         .edit("area", "ridge", |ridge| {
-            ridge["relief"] = json!(Relief {
-                lowest: Meters(-1.0),
-                highest: Meters(1.0),
-                detail: 0,
-                roughness: 0,
-            });
+            ridge["relief"] = json!({ "lowest": -1.0, "highest": 1.0 });
         })
         .try_load()
         .err()
@@ -1781,17 +1779,19 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
         "......#.....",
         "......#.....",
     ]);
+    let lived = |region: [f64; 4]| {
+        json!({
+            "type": "life", "who": [{ "what": path("npc", "hermit") }], "count": 1,
+            "outline": testkit::box_border(region),
+        })
+    };
     let stranded = json!([
-        { "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 9.0, "y": 4.0 } },
-        { "type": "spawner", "populations": [{ "population": path("population", "hermits"), "max_spawned_at_once": 1 }], "within": { "x": 8.0, "y": 1.0, "w": 3.0, "h": 3.0 } },
-        { "type": "spawner", "populations": [{ "population": path("population", "hermits"), "max_spawned_at_once": 1 }], "within": { "x": 1.0, "y": 1.0, "w": 10.0, "h": 3.0 } },
+        { "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 9.0, "y": 4.0 } },
+        lived([8.0, 1.0, 3.0, 3.0]),
+        lived([1.0, 1.0, 10.0, 3.0]),
     ]);
     let report = Game::new()
         .npc("hermit", 10.0, json!([]))
-        .population(
-            "hermits",
-            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "hermit") }] }),
-        )
         .area("field", &split, stranded)
         .hero("field", 2.0, 4.0)
         .try_load()
@@ -1836,7 +1836,7 @@ fn ground_nothing_reaches_fails_the_load_pointing_at_what_stands_there() {
     // On ground wider than a walk may be long, a walk leading on past where one may end is way
     // enough: no entrance has to be within its reach.
     let far_out = json!([
-        { "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 639.5, "y": 5.5 } },
+        { "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 639.5, "y": 5.5 } },
     ]);
     let wide = Game::new()
         .npc("hermit", 10.0, json!([]))
@@ -1863,17 +1863,18 @@ fn rules(report: &LoadReport) -> Vec<&str> {
 }
 
 #[test]
-fn a_grounds_cover_names_a_cover_stage_shader_fills_only_what_it_declares_and_grows_no_thicker_than_drawn()
+fn a_terrains_litter_names_a_cover_stage_shader_fills_only_what_it_declares_and_grows_no_thicker_than_drawn()
  {
-    let green = json!({ "from": [60, 120, 50, 255], "to": [90, 160, 70, 255] });
-    let blade = |width: f32, ratio: f32| json!({ "shape": { "type": "blade", "width": width, "height": 0.3 }, "ratio": ratio, "color": green });
-    let pebble = |ratio: f32| json!({ "shape": { "type": "prop", "prop": path("prop", "pebble") }, "ratio": ratio, "size": { "min": 0.2, "max": 0.4 }, "color": green });
-    let cover = |shader: &str, params: Value, body: Value| {
-        let mut cover = json!({ "shader": path("vfx_shader", shader), "params": params });
-        for (key, value) in body.as_object().expect("a cover body") {
-            cover[key] = value.clone();
+    let green = json!([[60, 120, 50, 255], [90, 160, 70, 255]]);
+    let blade = |width: f32, thick: f32| json!({ "blade": { "width": width, "height": 0.3 }, "per_square_meter": thick, "tint": green });
+    let pebble = |thick: f32| json!({ "props": [{ "prop": path("prop", "pebble") }], "per_square_meter": thick, "size": [0.2, 0.4], "tint": green });
+    let litter = |shader: &str, params: Value, body: Value| {
+        let mut litter =
+            json!({ "drawn_by": { "shader": path("vfx_shader", shader), "params": params } });
+        for (key, value) in body.as_object().expect("the litter's fields") {
+            litter[key] = value.clone();
         }
-        cover
+        litter
     };
     let game = || {
         game()
@@ -1886,40 +1887,42 @@ fn a_grounds_cover_names_a_cover_stage_shader_fills_only_what_it_declares_and_gr
             .prop("pebble", json!({ "type": "none" }))
             .area("meadow", &Map::open(8, 8), json!([]))
     };
-    let pieces = |pieces: Vec<Value>| json!({ "pieces": pieces });
+    let layers = |layers: Vec<Value>| json!({ "layers": layers });
     let cases = [
         (
-            "a shader of another stage",
-            cover("flash", json!({}), pieces(vec![blade(0.1, 0.5)])),
+            "shader of another stage",
+            litter("flash", json!({}), layers(vec![blade(0.1, 50.0)])),
         ),
         (
             "unknown shader parameter",
-            cover("blades", json!({ "glow": 1.0 }), pieces(vec![])),
+            litter("blades", json!({ "glow": 1.0 }), json!({ "sheet": true })),
         ),
         (
             "wrong parameter kind",
-            cover("blades", json!({ "tip": 1.0 }), pieces(vec![])),
+            litter("blades", json!({ "tip": 1.0 }), json!({ "sheet": true })),
         ),
         (
             "out of range",
-            cover("blades", json!({}), pieces(vec![blade(0.1, 1.5)])),
+            litter("blades", json!({}), layers(vec![blade(0.6, 1.0)])),
         ),
         (
             "too thick",
-            cover("blades", json!({}), pieces(vec![blade(0.02, 1.0)])),
+            litter("blades", json!({}), layers(vec![blade(0.02, 300.0)])),
         ),
         (
             "too thick",
-            cover("blades", json!({}), pieces(vec![pebble(1.0)])),
+            litter("blades", json!({}), layers(vec![pebble(9.0)])),
         ),
         (
-            "too many pieces",
-            cover("blades", json!({}), pieces(vec![blade(0.1, 0.1); 9])),
+            "out of range",
+            litter("blades", json!({}), layers(vec![blade(0.1, 10.0); 9])),
         ),
     ];
     for (rule, grown) in cases {
         let report = game()
-            .edit("terrain", testkit::TURF, |row| row["cover"] = grown.clone())
+            .edit("terrain", testkit::TURF, |row| {
+                row["litter"] = grown.clone()
+            })
             .try_load()
             .err()
             .expect("refused");
@@ -1927,11 +1930,11 @@ fn a_grounds_cover_names_a_cover_stage_shader_fills_only_what_it_declares_and_gr
     }
     for body in [
         json!({ "sheet": true }),
-        json!({ "seed": 42, "pieces": [blade(0.1, 0.8), pebble(0.001)] }),
+        json!({ "seed": 42, "layers": [blade(0.1, 80.0), pebble(4.0)] }),
     ] {
         game()
             .edit("terrain", testkit::TURF, |row| {
-                row["cover"] = cover(
+                row["litter"] = litter(
                     "blades",
                     json!({ "tip": [120, 200, 90, 255] }),
                     body.clone(),
@@ -1957,12 +1960,12 @@ fn a_liquid_is_drawn_by_a_liquid_stage_shader_and_an_area_lists_every_liquid_its
     flooded().load();
     let cases = [
         (
-            "a shader of another stage",
+            "shader of another stage",
             flooded().shader_on(testkit::POND, COVER),
         ),
         (
             "the liquid map names a missing liquid",
-            flooded().edit("area", "hill", |hill| hill["liquids"] = json!([])),
+            flooded().edit("area", "hill", |hill| hill["liquids"] = json!({})),
         ),
         (
             "the liquid map names a missing liquid",
@@ -2049,10 +2052,8 @@ fn an_areas_scenery_stands_again_only_when_a_file_it_is_made_from_changes() {
                 "terrain",
                 testkit::TURF,
                 json!({
-                    "name": "Turf",
                     "color": [120, 150, 60, 255],
-                    "surface": path("surface", testkit::TURF),
-                    "walk": "walkable",
+                    "footstep": path("sfx", testkit::STEP),
                 }),
             ),
             true,
@@ -2132,7 +2133,7 @@ fn a_check_of_a_folder_loaded_again_finds_what_a_check_of_it_alone_finds() {
     ]);
     let field = |map: &Map, shed: bool, warp_x: f64| {
         let mut scene = vec![
-            json!({ "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 9.5, "y": 2.5 } }),
+            json!({ "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 9.5, "y": 2.5 } }),
             json!({
                 "type": "object",
                 "name": "gate",
@@ -2263,7 +2264,7 @@ fn a_check_holds_an_area_to_the_rules_its_ground_and_paths_need_again_only_when_
     ]);
     let open = Map::of(&["........", "........", "........", "........"]);
     let stranded = json!([
-        { "type": "resident", "npc": path("npc", "hermit"), "at": { "x": 9.0, "y": 2.0 } },
+        { "type": "life", "who": [{ "what": path("npc", "hermit") }], "at": { "x": 9.0, "y": 2.0 } },
     ]);
     let game = Game::new()
         .npc("hermit", 10.0, json!([]))
@@ -2338,28 +2339,20 @@ fn what_is_worked_out_over_an_areas_ground_is_kept_tile_by_tile() {
         .hero("fells", 2.0, 2.0)
         .liquid("fells", &surface)
         .tiles("fells", area::LIQUID_MAP, &named)
-        .row("liquid", "tarn", testkit::still_liquid("Tarn"))
+        .row("liquid", "tarn", testkit::still_liquid())
         .row("liquid", "ice", {
-            let mut ice = testkit::still_liquid("Ice");
-            ice["footing"] = json!({ "type": "solid" });
+            let mut ice = testkit::still_liquid();
+            ice["underfoot"] = json!("solid");
             ice
         })
         .edit("liquid", testkit::POND, |lake| {
             lake["freezes"] = json!({ "below": 0.0, "into": path("liquid", "ice") });
         })
         .edit("area", "fells", |fells| {
-            fells["liquids"] = json!([path("liquid", testkit::POND), path("liquid", "tarn")]);
+            fells["liquids"] =
+                json!({ "0": path("liquid", testkit::POND), "1": path("liquid", "tarn") });
         })
-        .climate(
-            "fells",
-            json!(area::ClimateDef {
-                air: Some(Air {
-                    warmth: Celsius(-5.0),
-                    lapse: Celsius(6.5),
-                }),
-                ..area::ClimateDef::default()
-            }),
-        );
+        .air("fells", -5.0, 6.5);
     let on_disk = tempfile::tempdir().expect("a scratch folder");
     game.write_to(on_disk.path());
     let frozen = || {

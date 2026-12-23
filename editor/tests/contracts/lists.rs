@@ -35,7 +35,7 @@ fn camp() -> Game {
         .file("README.md", b"# Camp".to_vec())
         .edit_scene("area", support::AREA, |scene| {
             scene.as_array_mut().expect("a scene").push(
-                json!({ "type": "resident", "npc": path("npc", "orc"), "at": { "x": 2.0, "y": 2.0 } }),
+                json!({ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": { "x": 2.0, "y": 2.0 } }),
             );
         })
 }

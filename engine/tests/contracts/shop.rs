@@ -236,8 +236,8 @@ fn market() -> Sim {
             "market",
             &Map::open(15, 15),
             json!([
-                { "type": "resident", "npc": "merchant.npc.json", "at": { "x": 4.0, "y": 4.0 } },
-                { "type": "resident", "npc": "collector.npc.json", "at": { "x": 10.0, "y": 4.0 } },
+                { "type": "life", "who": [{ "what": "merchant.npc.json" }], "at": { "x": 4.0, "y": 4.0 } },
+                { "type": "life", "who": [{ "what": "collector.npc.json" }], "at": { "x": 10.0, "y": 4.0 } },
                 {
                     "type": "object",
                     "name": "box",

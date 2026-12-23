@@ -186,18 +186,18 @@ fn a_stretch_of_ground_lies_in_the_shadows_of_its_own_regions_clouds_wherever_th
         width: SIDE,
         height: SIDE,
     };
-    let lasting = json!({ "shortest": 3600.0, "longest": 3600.0 });
+    let lasting = json!([3600.0, 3600.0]);
     let content = Game::new()
         .area("marches", &Map::open(SIDE as usize, SIDE as usize), json!([]))
-        .climate("marches", json!({
+        .weather("marches", json!({
                 "turns": 30.0,
-                "regions": 256.0,
+                "patches": 256.0,
                 "spells": [
-                    { "name": "overcast", "weather": { "clouds": 1.0 }, "lasts": lasting, "next": [{ "spell": "overcast", "weight": 1.0 }], "within": { "warmth": { "to": 0.0 } } },
-                    { "name": "clear", "weather": {}, "lasts": lasting, "next": [{ "spell": "clear", "weight": 1.0 }], "within": { "warmth": { "from": 0.0 } } },
+                    { "name": "overcast", "clouds": 1.0, "lasts": lasting, "next": [{ "spell": "overcast" }], "only_where": { "warmth": [null, 0.0] } },
+                    { "name": "clear", "lasts": lasting, "next": [{ "spell": "clear" }], "only_where": { "warmth": [0.0, null] } },
                 ],
-                "air": { "warmth": 20.0, "lapse": 6.0 },
             }))
+        .air("marches", 20.0, 6.0)
         .hero("marches", 8.0, 8.0)
         .tiles(
             "marches",

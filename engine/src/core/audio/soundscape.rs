@@ -6,6 +6,8 @@ use bevy::prelude::*;
 use kira::sound::streaming::StreamingSoundHandle;
 use kira::sound::{FromFileError, PlaybackState};
 use kira::{Easing, Panning, StartTime, Tween};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use crate::core::assets::SOUNDS;
 use crate::core::audio::loader::SoundTrack;
@@ -45,6 +47,9 @@ pub struct SoundscapeZone {
     pub shape: SoundscapeShape,
     /// How far from its shape it is heard, fading out as it goes.
     pub reach: Meters,
+    /// Whether its tracks take on each channel only the power that zones which don't give way
+    /// leave of it.
+    pub gives_way: bool,
     pub layers: Vec<SoundscapeLayer>,
 }
 
@@ -56,8 +61,48 @@ pub enum SoundscapeShape {
     Outline(Arc<[Pos<Meters>]>),
 }
 
+/// What sounds: only sounds of one source ever share a channel.
+#[derive(
+    JsonSchema, Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash,
+)]
+pub struct SoundSource(pub u32);
+
+/// What a sound is to the rest that sounds with it: those of one source on one layer give way to
+/// each other. Music follows the player's music volume, the others that of the surroundings.
+#[derive(
+    JsonSchema,
+    Serialize,
+    Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SoundLayer {
+    /// Music, which follows the player's volume for music.
+    Music,
+    /// What lies under everything else: wind, surf, a wood's rustle.
+    #[default]
+    Background,
+    /// What lives there: birdsong, crickets, a crowd.
+    Life,
+    /// What stands out now and then: a creak, a drip.
+    Detail,
+    /// What comes from one spot: a fire, a mill.
+    Spot,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct SoundscapeChannel(pub u32);
+pub struct SoundscapeChannel {
+    pub source: SoundSource,
+    pub layer: SoundLayer,
+}
 
 /// A track a zone plays on a channel. Tracks on one channel share its power among them.
 #[derive(Clone, Debug, PartialEq)]
@@ -318,7 +363,10 @@ fn wanted_layers(
     hearing: &Hearing,
 ) -> Vec<WantedLayer> {
     let mut wanted: Vec<WantedLayer> = Vec::new();
-    for zone in &soundscape.0 {
+    let mut taken: BTreeMap<SoundscapeChannel, f32> = BTreeMap::new();
+    let (giving_way, holding): (Vec<_>, Vec<_>) =
+        soundscape.0.iter().partition(|zone| zone.gives_way);
+    for zone in holding.into_iter().chain(giving_way) {
         let Some(heard) = zone
             .heard_from(at, hearing)
             .map(|heard| heard.hushed(hush.heard_over(zone.shape.bounds())))
@@ -327,11 +375,19 @@ fn wanted_layers(
             continue;
         };
         for layer in &zone.layers {
-            let power = heard.proximity * heard.proximity * layer.share;
+            let channel = layer.channel;
+            let left = if zone.gives_way {
+                (1.0 - taken.get(&channel).copied().unwrap_or(0.0)).max(0.0)
+            } else {
+                1.0
+            };
+            let power = heard.proximity * heard.proximity * layer.share * left;
             if power <= 0.0 {
                 continue;
             }
-            let channel = layer.channel;
+            if !zone.gives_way {
+                *taken.entry(channel).or_default() += power;
+            }
             let pan = (layer.pan + heard.pan).clamp(-1.0, 1.0);
             match wanted
                 .iter_mut()

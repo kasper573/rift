@@ -350,22 +350,23 @@ fn a_resource_takes_what_it_spends_with_every_extraction_and_is_worked_from_as_f
 
 #[test]
 fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
-    let floating = |spawns: Value| json!({ "spawns": spawns, "lives_on": { "liquids": [path("liquid", "pond")] } });
-    let shoal = floating(json!([{ "type": "resource", "resource": path("resource", "vein") }]));
-    let shoals = |more: Value| {
-        let mut spawner = json!({
-            "type": "spawner",
-            "populations": [{ "population": path("population", "shoal"), "max_spawned_at_once": 8 }],
+    let shoals = |what: String, region: [f64; 4], afloat: Value| {
+        let mut shoals = json!({
+            "type": "life", "who": [{ "what": what }], "count": 8,
+            "outline": testkit::box_border(region),
         });
-        spawner
+        shoals
             .as_object_mut()
-            .expect("the spawner")
-            .extend(more.as_object().expect("fields").clone());
-        spawner
+            .expect("the life")
+            .extend(afloat.as_object().expect("fields").clone());
+        shoals
     };
+    let vein = || path("resource", "vein");
+    let meadow = [0.0, 0.0, 19.0, 9.0];
     let far = json!({ "reach": 8.0, "max_occupants": 8 });
+    let on_pond = json!({ "lives_on": [path("liquid", "pond")] });
     let (mut sim, on_land) = quarry(far.clone(), |game| {
-        lake(game, shoals(json!({}))).population("shoal", shoal.clone())
+        lake(game, shoals(vein(), meadow, on_pond))
     });
     held_ground::hold_whole(&mut sim.world);
     let mut spawned = sim
@@ -376,8 +377,8 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
         .map(|(shoal, at, afloat)| (shoal, at.pos, afloat))
         .collect();
     assert_eq!(afloat.len(), 8);
-    let meadow = area::load(sim.world.resource::<Content>(), sim.id::<AreaDef>("meadow"));
-    let wet = |at: Pos<Meters>| meadow.liquid.depth_at(&meadow.heights, at) > Meters(0.0);
+    let field = area::load(sim.world.resource::<Content>(), sim.id::<AreaDef>("meadow"));
+    let wet = |at: Pos<Meters>| field.liquid.depth_at(&field.heights, at) > Meters(0.0);
     assert!(
         afloat.iter().all(|(_, at, afloat)| wet(*at) && *afloat),
         "each lies where liquid stands, and is told apart from what stands on the ground: {afloat:?}"
@@ -399,14 +400,13 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
         "one on the liquid is worked as any other, from within its reach"
     );
 
-    let dry = shoals(json!({ "within": { "x": 1.0, "y": 1.0, "w": 6.0, "h": 6.0 } }));
+    let on_water = json!({ "on_water": true });
+    let dry = shoals(vein(), [1.0, 1.0, 6.0, 6.0], on_water.clone());
     assert_eq!(
-        refused(lake(game(far.clone()), dry).population("shoal", shoal)),
+        refused(lake(game(far.clone()), dry)),
         ["no liquid to spawn on"]
     );
-    let walkers = floating(json!([{ "type": "npc", "npc": path("npc", "wolf") }]));
-    let wolves = lake(game(far), shoals(json!({})))
-        .population("shoal", walkers)
+    let wolves = lake(game(far), shoals(path("npc", "wolf"), meadow, on_water))
         .npc("wolf", 20.0, json!([]))
         .shader("damage_pop")
         .vfx("defeated");
@@ -417,17 +417,13 @@ fn a_spawner_on_liquid_keeps_its_resources_afloat_where_liquid_stands() {
 /// wherever that liquid stands.
 #[test]
 fn a_population_that_lives_on_a_liquid_lies_afloat_wherever_it_stands() {
-    let shoals = json!({
-        "spawns": [{ "type": "resource", "resource": path("resource", "vein") }],
-        "lives_on": { "liquids": [path("liquid", "pond")] },
+    let everywhere = json!({
+        "type": "life",
+        "who": [{ "what": path("resource", "vein") }],
+        "on_water": true,
         "per_square_km": 200_000.0,
     });
-    let everywhere = json!({
-        "type": "population", "as": "everywhere", "population": path("population", "shoals"),
-    });
-    let (mut sim, _) = quarry(json!({}), |game| {
-        lake(game, everywhere).population("shoals", shoals)
-    });
+    let (mut sim, _) = quarry(json!({}), |game| lake(game, everywhere));
     held_ground::hold_whole(&mut sim.world);
     let mut living = sim
         .world
@@ -436,8 +432,8 @@ fn a_population_that_lives_on_a_liquid_lies_afloat_wherever_it_stands() {
         .iter(&sim.world)
         .map(|(at, afloat)| (at.pos, afloat))
         .collect();
-    let meadow = area::load(sim.world.resource::<Content>(), sim.id::<AreaDef>("meadow"));
-    let wet = |at: Pos<Meters>| meadow.liquid.depth_at(&meadow.heights, at) > Meters(0.0);
+    let field = area::load(sim.world.resource::<Content>(), sim.id::<AreaDef>("meadow"));
+    let wet = |at: Pos<Meters>| field.liquid.depth_at(&field.heights, at) > Meters(0.0);
     assert!(shoals.len() >= 4, "as thickly as it says: {shoals:?}");
     assert!(
         shoals.iter().all(|(at, afloat)| wet(*at) && *afloat),
@@ -450,16 +446,13 @@ fn a_population_that_lives_on_a_liquid_lies_afloat_wherever_it_stands() {
 #[test]
 fn a_spawner_stands_its_resources_clear_of_each_other() {
     let crowded = json!({
-        "type": "spawner",
-        "populations": [{ "population": path("population", "veins"), "max_spawned_at_once": 24 }],
-        "within": { "x": 8.0, "y": 3.0, "w": 2.0, "h": 2.0 },
+        "type": "life",
+        "who": [{ "what": path("resource", "vein") }],
+        "count": 24,
+        "outline": testkit::box_border([8.0, 3.0, 2.0, 2.0]),
     });
     let (mut sim, _) = quarry(json!({}), |game| {
         game.prop("rock", json!({ "type": "circle", "radius": VEIN_ROOM }))
-            .population(
-                "veins",
-                json!({ "spawns": [{ "type": "resource", "resource": path("resource", "vein") }] }),
-            )
             .area("meadow", &Map::open(20, 10), json!([crowded]))
     });
     held_ground::hold_whole(&mut sim.world);

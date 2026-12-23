@@ -47,17 +47,6 @@ pub struct DrawnBody {
     pub within: Meters,
 }
 
-/// What became of a body where it was drawn.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum BodyHeld {
-    /// It lies in a hollow that holds it.
-    Held,
-    /// The ground at its point lies no lower than its level: no liquid lies.
-    Nothing,
-    /// The hollow runs on under its level past its reach, where it ends as a wall of liquid.
-    Spills,
-}
-
 /// The hollow of a ground round a point, as a body drawn there fills it: how high it holds
 /// liquid within the farthest a body reaches, and how far the liquid lies at each level under
 /// that.
@@ -195,18 +184,6 @@ impl DrawnLiquids {
     /// `map`, the files' own, naming each body's liquid where the body lies.
     pub fn map(self: &Arc<Self>, map: &LiquidMap) -> LiquidMap {
         map.worked(self.tiles(), self.clone())
-    }
-
-    /// What became of the body at `index` of what is drawn: none for what is no body.
-    pub fn held(&self, index: usize) -> Option<BodyHeld> {
-        let basin = self.basin(index)?;
-        Some(if basin.wet == 0 {
-            BodyHeld::Nothing
-        } else if basin.spills {
-            BodyHeld::Spills
-        } else {
-            BodyHeld::Held
-        })
     }
 
     fn basin(&self, index: usize) -> Option<&Basin> {
@@ -393,8 +370,6 @@ struct Basin {
     columns: u32,
     rows: u32,
     lies: Vec<Lies>,
-    wet: usize,
-    spills: bool,
 }
 
 impl Basin {
@@ -406,15 +381,12 @@ impl Basin {
         };
         let (columns, rows) = (stretch.columns, stretch.rows);
         let mut lies = vec![Lies::Not; stretch.ground.len()];
-        let mut wet = 0;
-        let mut spills = false;
         let mut open = Vec::new();
         if under(stretch.middle.0, stretch.middle.1) {
             lies[stretch.index(stretch.middle.0, stretch.middle.1)] = Lies::Wet;
             open.push(stretch.middle);
         }
         while let Some((column, row)) = open.pop() {
-            wet += 1;
             for (next_column, next_row) in stretch.beside(column, row) {
                 let next = stretch.index(next_column, next_row);
                 if !under(next_column, next_row) || lies[next] == Lies::Wet {
@@ -423,8 +395,6 @@ impl Basin {
                 if stretch.reached(next_column, next_row).is_some() {
                     lies[next] = Lies::Wet;
                     open.push((next_column, next_row));
-                } else {
-                    spills = true;
                 }
             }
         }
@@ -449,8 +419,6 @@ impl Basin {
             columns,
             rows,
             lies,
-            wet,
-            spills,
         }
     }
 

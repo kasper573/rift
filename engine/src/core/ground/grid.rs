@@ -790,6 +790,49 @@ impl<T: Value> GroundGrid<T> {
         TilesChecked { refused }
     }
 
+    /// The pairs of tiles beside each other that files or edits hold, one of them `among`, whose
+    /// shared edge says two things: only samples share their edges.
+    pub fn seams_apart(&self, among: impl Fn(TileKey) -> bool + Sync) -> Vec<(TileKey, TileKey)> {
+        if !T::SAMPLED {
+            return Vec::new();
+        }
+        let sources = self.sources();
+        let mut beside: Vec<(TileKey, TileKey, bool)> = Vec::new();
+        for &key in &sources {
+            let east = TileKey {
+                column: key.column + 1,
+                ..key
+            };
+            let south = TileKey {
+                row: key.row + 1,
+                ..key
+            };
+            for (next, is_east) in [(east, true), (south, false)] {
+                if sources.contains(&next) && (among(key) || among(next)) {
+                    beside.push((key, next, is_east));
+                }
+            }
+        }
+        let last = Tile::<T>::SIDE - 1;
+        beside
+            .into_par_iter()
+            .filter(|&(key, next, is_east)| {
+                let (Ok(Some(tile)), Ok(Some(other))) = (self.base(key), self.base(next)) else {
+                    return false;
+                };
+                (0..=last).any(|along| {
+                    let (mine, theirs) = if is_east {
+                        (tile.at(last, along), other.at(0, along))
+                    } else {
+                        (tile.at(along, last), other.at(along, 0))
+                    };
+                    mine != theirs && mine != T::UNSAID && theirs != T::UNSAID
+                })
+            })
+            .map(|(key, next, _)| (key, next))
+            .collect()
+    }
+
     /// Which values the tile at `key` holds now: the same version only while they are the same
     /// values, in memory or let go of and read in again; none for a tile not read since it last
     /// changed.
@@ -2978,22 +3021,19 @@ impl GroundGrid<u8> {
         self.index(column, row)
     }
 
-    /// The highest index any of the tiles `among` that a file or edit holds names, reading every
-    /// one of those.
-    pub fn highest(&self, among: impl Fn(TileKey) -> bool + Sync) -> u8 {
+    /// The indices the tiles `among` that a file or edit holds name, reading every one of those.
+    pub fn names_said(&self, among: impl Fn(TileKey) -> bool + Sync) -> PaintNames {
         self.sources()
             .into_par_iter()
             .filter(|key| among(*key))
             .filter_map(|key| self.base(key).ok().flatten())
-            .filter_map(|tile| {
-                tile.values
-                    .iter()
-                    .copied()
+            .map(|tile| {
+                let said: Vec<u8> = (tile.values.iter().copied())
                     .filter(|&value| value != u8::UNSAID)
-                    .max()
+                    .collect();
+                PaintNames::of(&said)
             })
-            .max()
-            .unwrap_or(0)
+            .reduce(PaintNames::default, PaintNames::with)
     }
 
     /// The indices the finest tile at `at` names, as it is read now: all it holds where it is in

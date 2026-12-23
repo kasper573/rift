@@ -1,11 +1,10 @@
-use engine::core::audio::soundscape::SoundscapeChannel;
+use engine::core::audio::soundscape::{SoundLayer, SoundSource};
 use engine::core::ground::{GroundSize, LiquidSurface, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, Meters};
 use engine::systems::GameSettings;
-use engine::systems::area::soundscape::{self, HeardAround, PROP_CHANNEL};
+use engine::systems::area::soundscape::{self, GROUND, HeardAround, LIQUIDS, PLACES, PROPS};
 use engine::systems::area::{self, AreaDef};
-use engine::systems::liquid::sound::LIQUID_CHANNEL;
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, POND, path};
 
@@ -31,20 +30,14 @@ fn a_terrain_is_heard_where_it_lies_as_loud_as_the_ground_near_the_listener_it_c
             "terrain",
             "moss",
             json!({
-                "name": "Moss",
                 "color": [70, 110, 60, 255],
-                "surface": path("surface", testkit::TURF),
-                "sounds": { "reach": REACH, "channels": [{ "channel": 7, "file": WIND, "volume": 0.5 }] },
-                "walk": "walkable",
+                "footstep": path("sfx", testkit::STEP),
+                "sounds": [{ "sound": WIND, "volume": 0.5, "reach": REACH, "layer": "detail" }],
             }),
         )
         .area("wilds", &Map::open(WIDE as usize, DEEP as usize), json!([]))
         .edit("area", "wilds", |row| {
-            row["terrains"] = json!([
-                path("terrain", testkit::TURF),
-                path("terrain", testkit::ROCK),
-                path("terrain", "moss"),
-            ]);
+            row["terrains"] = json!({ "0": path("terrain", testkit::TURF), "1": path("terrain", testkit::ROCK), "2": path("terrain", "moss") });
         })
         .tiles("wilds", area::PAINT, &paint)
         .hero("wilds", 4.0, 32.0)
@@ -59,12 +52,11 @@ fn a_terrain_is_heard_where_it_lies_as_loud_as_the_ground_near_the_listener_it_c
         let zones = soundscape::zones(area, &content, &around, |_| 1.0);
         let layers: Vec<_> = zones.iter().flat_map(|zone| &zone.layers).collect();
         assert!(
-            layers
-                .iter()
-                .all(|layer| layer.channel == SoundscapeChannel(7)
-                    && layer.src.as_str() == WIND
-                    && layer.volume == 0.5),
-            "only the moss's wind, on its channel at its volume: {layers:?}"
+            layers.iter().all(|layer| layer.channel.source == GROUND
+                && layer.channel.layer == SoundLayer::Detail
+                && layer.src.as_str() == WIND
+                && layer.volume == 0.5),
+            "only the moss's wind, on its layer at its volume: {layers:?}"
         );
         layers.iter().map(|layer| layer.share).sum::<f32>()
     };
@@ -132,18 +124,22 @@ fn a_liquid_is_heard_from_its_nearest_shore_and_a_prop_from_where_it_stands() {
         .expect("the meadow");
     let area = area::load(&content, meadow);
     let hearing = content.built::<GameSettings>().hearing;
-    let heard = |at: Pos<Meters>, channel: SoundscapeChannel| -> Option<(String, f32, f32)> {
+    let heard = |at: Pos<Meters>, source: SoundSource| -> Option<(String, f32, f32)> {
         let around = HeardAround::of(area, &content, at);
         soundscape::zones(area, &content, &around, |_| 1.0)
             .iter()
-            .filter(|zone| zone.layers.iter().all(|layer| layer.channel == channel))
+            .filter(|zone| {
+                zone.layers
+                    .iter()
+                    .all(|layer| layer.channel.source == source)
+            })
             .find_map(|zone| {
                 let heard = zone.heard_from(at, &hearing)?;
                 let layer = zone.layers.first()?;
                 Some((layer.src.as_str().to_owned(), layer.volume, heard.proximity))
             })
     };
-    let lapping = |x: f64| heard(Pos::new(x, 20.0), LIQUID_CHANNEL);
+    let lapping = |x: f64| heard(Pos::new(x, 20.0), LIQUIDS);
     assert_eq!(lapping(SHORE - 20.0), None, "out of reach of the lake");
     let nearing: Vec<f32> = [12.0, 8.0, 4.0, 0.0]
         .map(|off| {
@@ -162,10 +158,89 @@ fn a_liquid_is_heard_from_its_nearest_shore_and_a_prop_from_where_it_stands() {
         "all of it out on the lake"
     );
 
-    let hammering = |x: f64| heard(Pos::new(x, FORGE.y), PROP_CHANNEL);
+    let hammering = |x: f64| heard(Pos::new(x, FORGE.y), PROPS);
     assert_eq!(hammering(FORGE.x + 10.0), None, "out of reach of the forge");
     let (src, volume, at_hand) = hammering(FORGE.x).expect("the forge is heard");
     let (_, _, a_way_off) = hammering(FORGE.x + 5.0).expect("the forge is heard");
     assert_eq!((src.as_str(), volume), (HAMMER, 0.7));
     assert!(at_hand > a_way_off, "louder the nearer the forge");
+}
+
+/// Two terrains, a place and the whole of an area all sound in the background: the terrains' winds
+/// give way to each other where they meet and the area's own sound to the place's, and what the
+/// ground sounds like is heard whole under both.
+#[test]
+fn sounds_give_way_on_a_layer_to_those_of_their_own_kind_alone() {
+    const AIR: &str = "sound/air.wav";
+    const TOWN: &str = "sound/town.wav";
+    let sounding = |color: [u8; 4], src: &str| {
+        json!({
+            "color": color,
+            "footstep": path("sfx", testkit::STEP),
+            "sounds": [{ "sound": src, "reach": REACH }],
+        })
+    };
+    let sand = "sound/sand.wav";
+    let size = GroundSize {
+        width: 100,
+        height: 40,
+    };
+    let paint = PaintMap::from_fn(size, |column, _| u8::from(column / SAMPLES_PER_METER >= 50));
+    let content = [WIND, sand, AIR, TOWN]
+        .into_iter()
+        .fold(Game::new().terrains(), |game, src| {
+            game.file(src, testkit::wav())
+        })
+        .row("terrain", "snow", sounding([240, 240, 250, 255], WIND))
+        .row("terrain", "desert", sounding([220, 200, 140, 255], sand))
+        .area(
+            "wilds",
+            &Map::open(100, 40),
+            json!([
+                { "type": "place", "sounds": [{ "sound": AIR }] },
+                {
+                    "type": "place",
+                    "outlines": [[
+                        { "x": 40.0, "y": 10.0 },
+                        { "x": 60.0, "y": 10.0 },
+                        { "x": 60.0, "y": 30.0 },
+                        { "x": 40.0, "y": 30.0 }
+                    ]],
+                    "sounds": [{ "sound": TOWN }]
+                }
+            ]),
+        )
+        .edit("area", "wilds", |row| {
+            row["terrains"] =
+                json!({ "0": path("terrain", "snow"), "1": path("terrain", "desert") });
+        })
+        .tiles("wilds", area::PAINT, &paint)
+        .hero("wilds", 4.0, 20.0)
+        .load();
+    let wilds = content
+        .by_path::<AreaDef>(&path("area", "wilds"))
+        .expect("the wilds");
+    let area = area::load(&content, wilds);
+    let hearing = content.built::<GameSettings>().hearing;
+    let at = Pos::new(50.0, 20.0);
+    let around = HeardAround::of(area, &content, at);
+    let zones = soundscape::zones(area, &content, &around, |_| 1.0);
+    let of = |src: &str| {
+        let zone = zones
+            .iter()
+            .find(|zone| zone.layers.iter().any(|layer| layer.src.as_str() == src))
+            .unwrap_or_else(|| panic!("{src} is heard: {zones:?}"));
+        assert!(zone.heard_from(at, &hearing).is_some(), "{src} is heard");
+        (zone.gives_way, zone.layers[0].channel)
+    };
+    let [snow, desert, air, town] = [WIND, sand, AIR, TOWN].map(of);
+    assert_eq!(snow, desert, "the winds share their layer");
+    assert_eq!(air.1, town.1, "so do the places");
+    assert_ne!(snow.1, town.1, "a place's sounds leave the ground's be");
+    assert_eq!(
+        (air.0, town.0),
+        (true, false),
+        "the whole area's sound yields to a place's"
+    );
+    assert_eq!(town.1.source, PLACES);
 }

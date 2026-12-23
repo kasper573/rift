@@ -1,0 +1,20 @@
+{
+  "name": "Rain",
+  "stage": "rain",
+  "params": [
+    {
+      "name": "streaks",
+      "kind": "number",
+      "default": 220.0,
+      "min": 20.0,
+      "max": 600.0
+    },
+    {
+      "name": "speed",
+      "kind": "number",
+      "default": 9.0,
+      "min": 0.5,
+      "max": 20.0
+    }
+  ]
+}

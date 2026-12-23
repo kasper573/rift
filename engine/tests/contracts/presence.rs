@@ -114,10 +114,10 @@ fn arena() -> Sim {
             "arena",
             &Map::open(11, 7),
             json!([{
-                "type": "resident",
-                "npc": "ghost.npc.json",
+                "type": "life",
+                "who": [{ "what": "ghost.npc.json" }],
                 "at": { "x": 8.0, "y": 5.0 },
-                "shown": { "type": "not", "of": { "type": "memory", "memory": "slain" } },
+                "when": { "type": "not", "of": { "type": "memory", "memory": "slain" } },
             }]),
         )
         .hero("arena", 3.0, 3.0)

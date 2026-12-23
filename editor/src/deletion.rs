@@ -11,6 +11,8 @@ use engine::core::content::{
     AssetKind, BASED_ON, ContentFile, MODULES, ModuleRule, RULES_FILE, SETTINGS_FILE, SchemaMark,
     fields_file, table_of,
 };
+use engine::systems::area::AreaModule;
+use engine::systems::area::scene::{self, SCENE_FILE};
 use engine::systems::class::ClassDef;
 use engine::systems::item::ItemDef;
 use engine::systems::quest::QuestDef;
@@ -34,6 +36,7 @@ use crate::scene_graph;
 use crate::schema;
 use crate::tabs::shown_path;
 use crate::usages::ContentUsage;
+use crate::views::area;
 
 /// What was deleted, or what couldn't be, as the line tells it.
 #[derive(Clone, Debug, PartialEq)]
@@ -569,7 +572,7 @@ fn without(
     }
     let shape = Shape::of(project, file);
     let mut left = Vec::new();
-    let mut cuts: BTreeSet<Vec<PointerStep>> = BTreeSet::new();
+    let mut cuts: BTreeSet<String> = BTreeSet::new();
     for usage in usages {
         let line = shape.line_of(&value, &usage.pointer);
         let empty = line
@@ -578,13 +581,35 @@ fn without(
         let cut = shape.cut(&value, &usage.pointer, empty);
         let line = line.filter(|line| cut.left == PlaceLeft::TakenOut && *line != usage.pointer);
         left.push((cut.left, line));
-        cuts.insert(steps_of(&cut.pointer));
+        cuts.insert(cut.pointer);
     }
+    cuts.extend(emptied_nodes(project, file, &cuts));
+    let cuts: BTreeSet<Vec<PointerStep>> = cuts.iter().map(|cut| steps_of(cut)).collect();
     // The last first, so that taking one out never moves another still to go.
     for cut in cuts.iter().rev() {
         take(&mut value, cut);
     }
     Ok(Taken { value, left })
+}
+
+/// The entries of the scene file `file` that nobody is left in once `taken` go: the lives and the
+/// rounds of lives.
+fn emptied_nodes(project: &Project, file: &str, taken: &BTreeSet<String>) -> Vec<String> {
+    let Some(read) = file
+        .strip_suffix(&format!("/{SCENE_FILE}"))
+        .and_then(|bundle| area::nodes::bundle_in(project, bundle))
+    else {
+        return Vec::new();
+    };
+    let mut emptied = Vec::new();
+    scene::walk(read.nodes(), &mut |pointer, node, _| {
+        if let Some(AreaModule::Life(life)) = node.as_module() {
+            emptied.extend(area::life::emptied(life, pointer, &|entry| {
+                taken.contains(entry)
+            }));
+        }
+    });
+    emptied
 }
 
 /// What goes from a file for want of what it named there.

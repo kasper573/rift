@@ -964,13 +964,13 @@ fn a_game_whose_instances_cannot_be_played_is_refused() {
     );
     assert_eq!(
         rules(game(2).edit("area", "vault", |vault| {
-            vault["instance"]["goals"][0] = vault["instance"]["goals"][1].clone()
+            vault["private"]["goals"][0] = vault["private"]["goals"][1].clone()
         })),
         ["task named twice"]
     );
     assert_eq!(
         rules(game(2).edit("area", "vault", |vault| {
-            vault["instance"]["players"] = json!({ "least": 3, "most": 2 })
+            vault["private"]["players"] = json!([3, 2])
         })),
         ["out of range"],
         "an instance can't need more players than it takes"
@@ -1291,11 +1291,10 @@ impl Host {
     fn fee(&mut self, client: u32) -> Vec<ItemStack> {
         let area = self.entrance(client).expect("an entrance panel").area;
         area.get(&self.content)
-            .instance
+            .private
             .as_ref()
-            .expect("an instanced area")
-            .entry
-            .needs
+            .expect("a private area")
+            .price
             .clone()
     }
 
@@ -1627,9 +1626,9 @@ fn game(most: u32) -> Game {
             { "item": path("item", "warden_key") },
         ],
     });
-    let entry = |planks: u32| {
+    let price = |planks: u32| json!([{ "item": path("item", "plank"), "count": planks }]);
+    let says = || {
         json!({
-            "needs": [{ "item": path("item", "plank"), "count": planks }],
             "empty": "Nothing is inserted.",
             "wrong": "{items} is not what it takes.",
             "right": "That is what it takes.",
@@ -1637,9 +1636,9 @@ fn game(most: u32) -> Game {
     };
     let instanced = |game: Game, area: &str, rules: Value| {
         game.area(area, &Map::open(12, 12), json!([]))
-            .edit("area", area, |row| row["instance"] = rules)
+            .edit("area", area, |row| row["private"] = rules)
     };
-    let door = json!([{ "type": "resident", "npc": path("npc", "door"), "at": { "x": DOOR.x, "y": DOOR.y } }]);
+    let door = json!([{ "type": "life", "who": [{ "what": path("npc", "door") }], "at": { "x": DOOR.x, "y": DOOR.y } }]);
     let game = Game::new()
         .area("village", &Map::open(12, 12), door)
         .area("forest", &Map::open(12, 12), json!([]))
@@ -1679,12 +1678,13 @@ fn game(most: u32) -> Game {
         game,
         "vault",
         json!({
-            "players": { "least": 1, "most": most },
-            "entry": entry(2),
+            "players": [1, most],
+            "price": price(2),
+            "says": says(),
             "cooldown": 60.0,
             "goals": [
-                { "type": "defeat", "npc": path("npc", "warden"), "count": 2 },
-                { "type": "task", "task": "seal", "label": "Seal the gate" },
+                { "defeat": { "npc": path("npc", "warden"), "count": 2 } },
+                { "task": { "task": "seal", "label": "Seal the gate" } },
             ],
             "empties_after": 300.0,
             "closes_after": 30.0,
@@ -1694,10 +1694,11 @@ fn game(most: u32) -> Game {
         game,
         "archive",
         json!({
-            "players": { "least": 2, "most": 3 },
-            "entry": entry(3),
+            "players": [2, 3],
+            "price": price(3),
+            "says": says(),
             "cooldown": 60.0,
-            "goals": [{ "type": "task", "task": "read", "label": "Read the ledger" }],
+            "goals": [{ "task": { "task": "read", "label": "Read the ledger" } }],
             "empties_after": 300.0,
             "closes_after": 30.0,
         }),
@@ -1706,10 +1707,11 @@ fn game(most: u32) -> Game {
         game,
         "trial",
         json!({
-            "players": { "least": 1, "most": 1 },
-            "entry": entry(1),
+            "players": [1, 1],
+            "price": price(1),
+            "says": says(),
             "cooldown": 120.0,
-            "goals": [{ "type": "task", "task": "endure", "label": "Endure" }],
+            "goals": [{ "task": { "task": "endure", "label": "Endure" } }],
             "empties_after": 300.0,
             "closes_after": 30.0,
             "lasts": 600.0,

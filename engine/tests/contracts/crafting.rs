@@ -664,7 +664,7 @@ fn game(change: impl FnOnce(&mut Value)) -> Game {
         })
     };
     let talks = |name: &str| json!([{ "type": "script", "script": path("script", &format!("{name}_talk")) }]);
-    let resident = |name: &str, x: f32| json!({ "type": "resident", "npc": path("npc", name), "at": { "x": x, "y": 4.0 } });
+    let resident = |name: &str, x: f32| json!({ "type": "life", "who": [{ "what": path("npc", name) }], "at": { "x": x, "y": 4.0 } });
     let mut clips = rig_clips();
     clips.extend(["forge", "whittle"].map(|work| (work, Seconds(0.4))));
     let lands = |clip: &str| json!({ "clip": testkit::clip(clip), "cues": [{ "at": APEX.0, "apex": true }] });

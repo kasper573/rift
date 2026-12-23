@@ -13,11 +13,18 @@ use walkdir::WalkDir;
 #[serde(default, deny_unknown_fields)]
 pub struct NameMap {
     /// The new name of each old one: a path, `path#table/word` for a row of a table file, or
-    /// `path#field` for a file that became a part of its owner.
+    /// `path#field` for a file that became a part of its owner. Whatever else named that file
+    /// holds a copy of its own, compared with it alike.
     pub names: BTreeMap<String, String>,
     /// Where the renamed and regrouped fields of a kind stand, old pointer to new, `*` standing
-    /// for any index or key. The kind is the one the old name says.
+    /// for any index or key. The kind is the one the old name says, here and in the rest of the
+    /// map; a whole old name in its place speaks of that one definition, ahead of its kind.
     pub fields: BTreeMap<String, BTreeMap<String, String>>,
+    /// What a kind's field is written as now for each word it was written as, by its old pointer.
+    pub words: BTreeMap<String, BTreeMap<String, BTreeMap<String, Value>>>,
+    /// The fields a kind gained, by their new pointers, with what each holds in a thing that held
+    /// nothing of it.
+    pub gained: BTreeMap<String, BTreeMap<String, Value>>,
     pub worked_out: Vec<WorkedOutField>,
     /// The areas by their new names, in the order the second dump must have them: the first
     /// dump's order when left out.
@@ -29,7 +36,7 @@ pub struct NameMap {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkedOutField {
-    /// The kind the old name says.
+    /// The kind the old name says, or the whole old name.
     pub kind: String,
     /// Where the field stood, or where it stands now when it stood nowhere, `*` standing for any
     /// index or key.
@@ -81,10 +88,10 @@ fn compare(
     let mut report = Report::new(&allowed, &map.worked_out);
     compare_areas(&before, &after, &map, &mut report);
     for pair in definition_pairs(&before, &after, &names) {
-        compare_pair(&pair, &names, &rules, &mut report)?;
+        compare_pair(&pair, &before, &names, &rules, &mut report)?;
     }
     for pair in built_pairs(&before, &after, &names) {
-        compare_pair(&pair, &names, &Rules::default(), &mut report)?;
+        compare_pair(&pair, &before, &names, &Rules::default(), &mut report)?;
     }
     Ok(report.finish())
 }
@@ -138,6 +145,10 @@ impl DumpFolder {
                 })
                 .collect(),
         })
+    }
+
+    fn definition(&self, name: &str) -> Option<&DumpFile> {
+        self.definitions.get(stem(name))
     }
 }
 
@@ -272,6 +283,18 @@ impl<'a> Names<'a> {
         }
     }
 
+    /// The name `value` is, where that file became a part of what named it.
+    fn part_named<'v>(&self, value: &'v Value) -> Option<&'v str> {
+        let name = value.as_str()?;
+        (self.map.contains_key(name) && !self.home(name).place.is_empty()).then_some(name)
+    }
+
+    /// Whether `place` in the definition of the stem `definition` is where `old` went.
+    fn is_at_home(&self, old: &str, definition: &str, place: &Place) -> bool {
+        let home = self.home(old);
+        stem(&home.name) == definition && home.place == *place
+    }
+
     fn same_tree(&self, before: &Tree, after: &Tree) -> bool {
         match (before, after) {
             (Tree::Leaf(before), Tree::Leaf(after)) => self.same(&before.value, &after.value),
@@ -292,6 +315,8 @@ const ANY: &str = "*";
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Key {
+    /// A place in a list, or the key of a map by numbers, so a list and the map that numbers its
+    /// entries hold them at the same places.
     Index(usize),
     Name(String),
 }
@@ -401,11 +426,17 @@ impl Move {
     }
 }
 
+/// The words a field was written with, each with the one it is written with now.
+type FieldWords = BTreeMap<String, Value>;
+
 /// The map's fields by kind.
 #[derive(Default)]
 struct Rules {
     /// The most telling pattern first.
     moves: BTreeMap<String, Vec<Move>>,
+    words: BTreeMap<String, Vec<(Pattern, FieldWords)>>,
+    /// With each field's value as a tree writes it.
+    gained: BTreeMap<String, Vec<(Pattern, String)>>,
     /// With each field's place in the map's list.
     worked_out: BTreeMap<String, Vec<(usize, Pattern)>>,
 }
@@ -428,25 +459,55 @@ impl Rules {
                 moves.push(one);
             }
             moves.sort_by_key(|one| (usize::MAX - one.from.0.len(), one.from.stars()));
-            rules.moves.insert(kind.clone(), moves);
+            rules.moves.insert(stem(kind).to_owned(), moves);
+        }
+        for (kind, fields) in &map.words {
+            let words = fields
+                .iter()
+                .map(|(field, words)| Ok((Pattern::parse(field)?, words.clone())))
+                .collect::<Result<_, String>>()?;
+            rules.words.insert(stem(kind).to_owned(), words);
+        }
+        for (kind, fields) in &map.gained {
+            let gained = fields
+                .iter()
+                .map(|(field, value)| Ok((Pattern::parse(field)?, Tree::of(value).written())))
+                .collect::<Result<_, String>>()?;
+            rules.gained.insert(stem(kind).to_owned(), gained);
         }
         for (index, field) in map.worked_out.iter().enumerate() {
             rules
                 .worked_out
-                .entry(field.kind.clone())
+                .entry(stem(&field.kind).to_owned())
                 .or_default()
                 .push((index, Pattern::parse(&field.field)?));
         }
         Ok(rules)
     }
 
-    fn moves(&self, kind: &str) -> &[Move] {
-        self.moves.get(kind).map_or(&[], Vec::as_slice)
+    /// What the map says of the definition `old`: what it says of it alone, then of its kind.
+    fn of_definition(&self, old: &str) -> DefinitionRules<'_> {
+        fn told<'a, T>(by_name: &'a BTreeMap<String, Vec<T>>, old: &str) -> Vec<&'a T> {
+            [stem(old), kind_of(old)]
+                .into_iter()
+                .filter_map(|name| by_name.get(name))
+                .flatten()
+                .collect()
+        }
+        DefinitionRules {
+            moves: told(&self.moves, old),
+            words: told(&self.words, old),
+            gained: told(&self.gained, old),
+            worked_out: told(&self.worked_out, old),
+        }
     }
+}
 
-    fn worked_out(&self, kind: &str) -> &[(usize, Pattern)] {
-        self.worked_out.get(kind).map_or(&[], Vec::as_slice)
-    }
+struct DefinitionRules<'a> {
+    moves: Vec<&'a Move>,
+    words: Vec<&'a (Pattern, BTreeMap<String, Value>)>,
+    gained: Vec<&'a (Pattern, String)>,
+    worked_out: Vec<&'a (usize, Pattern)>,
 }
 
 /// What one name of the second dump holds, and the old things that went there.
@@ -552,6 +613,7 @@ fn compare_areas(before: &DumpFolder, after: &DumpFolder, map: &NameMap, report:
 
 fn compare_pair(
     pair: &Pair,
+    old: &DumpFolder,
     names: &Names,
     rules: &Rules,
     report: &mut Report,
@@ -560,19 +622,17 @@ fn compare_pair(
         Some(file) => Some(Tree::of(&read(file)?)),
         None => None,
     };
-    let sources = pair
+    let mut sources = pair
         .sources
         .iter()
-        .map(|(name, at, file)| {
-            Ok(Source {
-                name,
-                at,
-                value: read(file)?,
-                moves: rules.moves(kind_of(name)),
-                worked_out: rules.worked_out(kind_of(name)),
-            })
-        })
+        .map(|(name, at, file)| Source::read(name, at.clone(), file, rules))
         .collect::<Result<Vec<_>, String>>()?;
+    let mut taken = 0;
+    while let Some(source) = sources.get(taken) {
+        let copies = source.copies(pair, old, names, rules, after.as_ref())?;
+        sources.extend(copies);
+        taken += 1;
+    }
 
     let mut walk = Walk {
         pair,
@@ -584,23 +644,76 @@ fn compare_pair(
     if let (Some(before), Some(after)) = (&before, &after) {
         walk.find_new_worked_out(&sources, before, after);
     }
-    walk.differences(&mut Place::new(), before.as_ref(), after.as_ref());
+    walk.differences(&sources, &mut Place::new(), before.as_ref(), after.as_ref());
     Ok(())
 }
 
 /// An old definition that went into the new one being compared.
 struct Source<'a> {
     name: &'a str,
-    at: &'a Place,
+    at: Place,
     value: Value,
-    moves: &'a [Move],
-    worked_out: &'a [(usize, Pattern)],
+    rules: DefinitionRules<'a>,
 }
 
-impl Source<'_> {
+impl<'a> Source<'a> {
+    fn read(name: &'a str, at: Place, file: &Path, rules: &'a Rules) -> Result<Self, String> {
+        Ok(Self {
+            name,
+            at,
+            value: read(file)?,
+            rules: rules.of_definition(name),
+        })
+    }
+
+    /// The old definitions this one names that became a part of whatever named them, where the
+    /// new definition holds something in place of the name. The one at its own home is there
+    /// already.
+    fn copies(
+        &self,
+        pair: &Pair,
+        old: &'a DumpFolder,
+        names: &Names,
+        rules: &'a Rules,
+        after: Option<&Tree>,
+    ) -> Result<Vec<Source<'a>>, String> {
+        let mut copied = Vec::new();
+        each_leaf(&self.value, &mut Place::new(), &mut |place, value| {
+            if let Some(file) = names
+                .part_named(value)
+                .and_then(|name| old.definition(name))
+            {
+                let places = self.places(place, value, names, after);
+                copied.extend(places.into_iter().map(|place| (file, place)));
+            }
+        });
+        copied
+            .into_iter()
+            .filter(|(file, place)| {
+                !names.is_at_home(&file.name, &pair.definition, place)
+                    && after.is_some_and(|after| after.holds_more_at(place))
+            })
+            .map(|(file, place)| Source::read(&file.name, place, &file.path, rules))
+            .collect()
+    }
+
     /// Whether the map says anything of where this kind's fields went.
     fn is_mapped(&self) -> bool {
-        !self.moves.is_empty() || !self.worked_out.is_empty()
+        !self.rules.moves.is_empty() || !self.rules.worked_out.is_empty()
+    }
+
+    /// The value at the old `place` as it is written now.
+    fn reworded(&self, place: &[Key], value: &Value) -> Value {
+        value
+            .as_str()
+            .and_then(|word| {
+                let mut words = self.rules.words.iter();
+                let (_, words) =
+                    words.find(|(field, _)| field.0.len() == place.len() && field.holds(place))?;
+                words.get(word)
+            })
+            .unwrap_or(value)
+            .clone()
     }
 
     /// Where the value at the old `place` stands in the new definition. An empty list or map
@@ -613,13 +726,15 @@ impl Source<'_> {
         after: Option<&Tree>,
     ) -> Vec<Place> {
         let stays = || {
-            self.moves
+            self.rules
+                .moves
                 .iter()
                 .find_map(|one| one.apply(place))
                 .unwrap_or_else(|| place.to_vec())
         };
         let mut places: BTreeSet<Place> = if is_empty(value) {
-            self.moves
+            self.rules
+                .moves
                 .iter()
                 .filter_map(|one| one.apply_to_entries(place))
                 .collect()
@@ -671,11 +786,12 @@ impl Walk<'_, '_> {
             if let Some(other) = twin
                 && clashes.insert((other, index))
             {
-                self.clash(&sources[other], source, source.at);
+                self.clash(&sources[other], source, &source.at);
             }
             each_leaf(&source.value, &mut Place::new(), &mut |old, value| {
                 let places = source.places(old, value, self.names, after);
                 if let Some((rule, pattern)) = source
+                    .rules
                     .worked_out
                     .iter()
                     .find(|(_, pattern)| pattern.holds(old))
@@ -689,11 +805,11 @@ impl Walk<'_, '_> {
                     }
                 }
                 for place in places {
-                    if self.is_the_part_at(value, &place) {
+                    if self.is_written_out_at(value, &place, after) {
                         continue;
                     }
                     let leaf = Leaf {
-                        value: value.clone(),
+                        value: source.reworded(old, value),
                         source: index,
                     };
                     let clash = whole.get_or_insert_default().insert(&place, leaf);
@@ -718,16 +834,12 @@ impl Walk<'_, '_> {
         ));
     }
 
-    /// Whether `value` names a file that became the part of this very definition at `place`: the
-    /// part itself is compared there.
-    fn is_the_part_at(&self, value: &Value, place: &Place) -> bool {
-        value.as_str().is_some_and(|name| {
-            self.names.map.contains_key(name) && {
-                let home = self.names.home(name);
-                !home.place.is_empty()
-                    && stem(&home.name) == self.pair.definition
-                    && home.place == *place
-            }
+    /// Whether `value` names a file that became a part of what named it, and is written out at
+    /// `place`: the part itself is compared there.
+    fn is_written_out_at(&self, value: &Value, place: &Place, after: Option<&Tree>) -> bool {
+        self.names.part_named(value).is_some_and(|name| {
+            self.names.is_at_home(name, &self.pair.definition, place)
+                || after.is_some_and(|after| after.holds_more_at(place))
         })
     }
 
@@ -742,7 +854,7 @@ impl Walk<'_, '_> {
                 let Some(inside) = place.strip_prefix(source.at.as_slice()) else {
                     continue;
                 };
-                for (rule, pattern) in source.worked_out {
+                for (rule, pattern) in &source.rules.worked_out {
                     let root = &place[..source.at.len() + pattern.0.len().min(inside.len())];
                     if pattern.holds(inside) && before.at(root).is_none() {
                         self.worked_out.entry(root.to_vec()).or_insert(*rule);
@@ -752,7 +864,13 @@ impl Walk<'_, '_> {
         });
     }
 
-    fn differences(&mut self, place: &mut Place, before: Option<&Tree>, after: Option<&Tree>) {
+    fn differences(
+        &mut self,
+        sources: &[Source],
+        place: &mut Place,
+        before: Option<&Tree>,
+        after: Option<&Tree>,
+    ) {
         if let Some(rule) = self.worked_out.get(place) {
             let same = match (before, after) {
                 (Some(before), Some(after)) => self.names.same_tree(before, after),
@@ -761,6 +879,12 @@ impl Walk<'_, '_> {
             if !same {
                 self.report.worked_out(*rule);
             }
+            return;
+        }
+        if let Some(after) = after
+            && before.is_none_or(Tree::is_nothing)
+            && self.is_gained(sources, place, after)
+        {
             return;
         }
         let nothing = BTreeMap::new();
@@ -786,9 +910,26 @@ impl Walk<'_, '_> {
         };
         for key in old.keys().chain(new.keys()).collect::<BTreeSet<_>>() {
             place.push(key.clone());
-            self.differences(place, old.get(key), new.get(key));
+            self.differences(sources, place, old.get(key), new.get(key));
             place.pop();
         }
+    }
+
+    /// Whether what the new definition holds at `place` is what the map says a thing that held
+    /// nothing of it holds there.
+    fn is_gained(&mut self, sources: &[Source], place: &Place, after: &Tree) -> bool {
+        let written = after.written();
+        let gained = sources.iter().any(|source| {
+            place
+                .strip_prefix(source.at.as_slice())
+                .is_some_and(|inside| {
+                    source.rules.gained.iter().any(|(field, value)| {
+                        field.0.len() == inside.len() && field.holds(inside) && *value == written
+                    })
+                })
+        });
+        self.report.gained += usize::from(gained);
+        gained
     }
 
     fn works_out_below(&self, place: &Place) -> bool {
@@ -831,7 +972,7 @@ impl Tree {
             Value::Object(fields) if !fields.is_empty() => Self::Branch(
                 fields
                     .iter()
-                    .map(|(name, field)| (Key::Name(name.clone()), Self::of(field)))
+                    .map(|(name, field)| (Key::literal(name), Self::of(field)))
                     .collect(),
             ),
             value => Self::Leaf(Leaf {
@@ -846,6 +987,15 @@ impl Tree {
             Self::Branch(children) => children.get(key),
             Self::Leaf(_) => None,
         })
+    }
+
+    /// Whether it holds a list or a map at `place`.
+    fn holds_more_at(&self, place: &[Key]) -> bool {
+        matches!(self.at(place), Some(Self::Branch(_)))
+    }
+
+    fn is_nothing(&self) -> bool {
+        matches!(self, Self::Leaf(leaf) if leaf.value.is_null() || is_empty(&leaf.value))
     }
 
     /// Puts `leaf` at `place`, or says which source already has a value there. An empty list or map
@@ -947,7 +1097,7 @@ fn each_leaf(value: &Value, place: &mut Place, each: &mut impl FnMut(&Place, &Va
         }
         Value::Object(fields) if !fields.is_empty() => {
             for (name, field) in fields {
-                place.push(Key::Name(name.clone()));
+                place.push(Key::literal(name));
                 each_leaf(field, place, each);
                 place.pop();
             }
@@ -997,6 +1147,8 @@ struct Report<'a> {
     allowed: Vec<Allowed<'a>>,
     rules: &'a [WorkedOutField],
     worked_out: BTreeMap<usize, usize>,
+    /// How many fields the kinds that gained them hold as the map says.
+    gained: usize,
     kinds: BTreeMap<String, KindCount>,
     problems: Vec<String>,
 }
@@ -1028,6 +1180,7 @@ impl<'a> Report<'a> {
                 .collect(),
             rules,
             worked_out: BTreeMap::new(),
+            gained: 0,
             kinds: BTreeMap::new(),
             problems: Vec::new(),
         }
@@ -1076,6 +1229,9 @@ impl<'a> Report<'a> {
         for (rule, count) in &self.worked_out {
             let WorkedOutField { kind, field, rule } = &self.rules[*rule];
             println!("{kind} {field}: {count} worked out ({rule})");
+        }
+        if self.gained > 0 {
+            println!("{} fields gained as the map says", self.gained);
         }
         for unmet in self.allowed.iter().filter(|allowed| !allowed.met) {
             self.problems.push(format!(

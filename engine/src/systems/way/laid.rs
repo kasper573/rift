@@ -3,13 +3,13 @@
 //! holds, and what its kind stands along its sides.
 
 use super::{Way, WayDef};
+use crate::core::audio::playback::SfxId;
 use crate::core::content::Content;
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{Deck, DeckRamp, Groundwork, TileKey};
 use crate::core::math::{Offset, Pos};
 use crate::core::units::Meters;
 use crate::systems::area::automatic::{AutomaticPiece, LaidAutomatic, hidden};
-use crate::systems::area::terrain::SurfaceId;
 use crate::systems::build::laid::{
     LaidBuilder, LaidLine, LaidOn, SUNK, offset_line, stand_along, strip_outline,
 };
@@ -25,7 +25,7 @@ pub struct WaySection {
 /// What a way lays for bodies to stand on over the ground: a deck over liquid, or its steps.
 pub struct WayDeck {
     pub deck: Deck,
-    pub surface: Option<SurfaceId>,
+    pub footstep: Option<SfxId>,
     section: WaySection,
     built: WayBuilt,
 }
@@ -166,10 +166,12 @@ impl Way {
                 continue;
             }
             let slab = def.deck.and_then(|deck| match deck.get(content).look {
-                FloorLook::Slab { surface, thick, .. } => Some((surface, thick.0)),
+                FloorLook::Slab {
+                    footstep, thick, ..
+                } => Some((footstep, thick.0)),
                 FloorLook::Ground { .. } => None,
             });
-            let Some((surface, thick)) = slab else {
+            let Some((footstep, thick)) = slab else {
                 faults.push(deep_liquid(def, deepest, line.at(along[first]).0));
                 continue;
             };
@@ -186,7 +188,7 @@ impl Way {
                     (line.at(section.from).0, ground[from] + thick),
                     (line.at(section.to).0, ground[to] + thick),
                 ),
-                surface: Some(surface),
+                footstep: Some(footstep),
                 section,
                 built: WayBuilt::Slab,
             });
@@ -276,7 +278,7 @@ impl Way {
                         (foot_at, ground[foot]),
                         (top_at, ground[high]),
                     ),
-                    surface: None,
+                    footstep: None,
                     section,
                     built: WayBuilt::Flight,
                 },
@@ -285,7 +287,7 @@ impl Way {
                         strip_outline(&[top_at, top_at + onward], (-half, half)),
                         Meters(ground[high]),
                     ),
-                    surface: None,
+                    footstep: None,
                     section,
                     built: WayBuilt::Landing,
                 },

@@ -37,7 +37,7 @@ use crate::systems::liquid::shown::ShownLiquids;
 /// churns it less, by the square of its speed, so a wader leaves a lace and a hull a wake.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Ripples {
     /// How fast ripples travel.
     pub speed: MetersPerSec,
@@ -56,7 +56,7 @@ pub struct Ripples {
 /// full one as flesh that wide come into the liquid.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct RippleSource {
     /// How often it breaks the surface.
     pub every: Seconds,
@@ -666,7 +666,7 @@ pub(crate) struct Stirring<'w, 's> {
     liquids: Option<Res<'w, ShownLiquids>>,
     treading: Res<'w, Treading>,
     spots: Query<'w, 's, (&'static GlobalTransform, &'static RippleSpot)>,
-    climate: Option<Res<'w, ShownWeather>>,
+    shown: Option<Res<'w, ShownWeather>>,
     rain: Res<'w, RainField>,
     shelter: Res<'w, Shelter>,
     origin: Res<'w, RenderOrigin>,
@@ -690,7 +690,7 @@ pub(crate) fn stir(
         liquids,
         treading,
         spots,
-        climate,
+        shown,
         rain,
         shelter,
         origin,
@@ -747,10 +747,8 @@ pub(crate) fn stir(
             field.strike(at, spot.0.size, spot.0.strength);
         }
     }
-    let wind = climate
-        .as_ref()
-        .map_or(0.0, |climate| climate.wind.length());
-    if let Some(drops) = climate.and_then(|climate| climate.ripples) {
+    let wind = shown.as_ref().map_or(0.0, |shown| shown.wind.length());
+    if let Some(drops) = shown.and_then(|shown| shown.ripples) {
         let side = RIPPLE_SIDE as f32 * RIPPLE_CELL.0 as f32;
         let patches = (side / drops.scatter.0 as f32).powi(2);
         let struck = (patches * passed / drops.every.0 + rng.rand_float()).min(MOST_DROPS);

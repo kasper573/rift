@@ -283,8 +283,8 @@ fn harbour() -> Sim {
             "harbour",
             &Map::open(20, 12),
             json!([
-                { "type": "resident", "npc": "warden.npc.json", "at": { "x": 11.0, "y": 3.0 } },
-                { "type": "resident", "npc": "ferryman.npc.json", "at": { "x": 4.0, "y": 9.0 } },
+                { "type": "life", "who": [{ "what": "warden.npc.json" }], "at": { "x": 11.0, "y": 3.0 } },
+                { "type": "life", "who": [{ "what": "ferryman.npc.json" }], "at": { "x": 4.0, "y": 9.0 } },
                 {
                     "type": "object",
                     "name": "road",

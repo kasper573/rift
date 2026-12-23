@@ -51,14 +51,14 @@ use similar::DiffOp;
 use similar::algorithms::{Capture, myers};
 
 use super::heavens::{self, Heavens, HeavensBuffer, RainMaterial, SkyMaterial, SkyWeather};
-use super::lighting::{DomeLook, Grade};
+use super::lighting::Grade;
 use super::prop::PropDef;
 use super::prop_material::PropMaterialId;
 use super::rain::RainField;
 use super::shown_weather::{ShownWeather, ShownWeatherPlugin};
 use super::terrain::{PieceShape, TerrainId};
 use super::{
-    Area, AreaModule, ClimateDef, LaidFog, LightingDef, PlayedGround, PointLightDef, Weather, Wind,
+    Area, AreaLight, LaidFog, LaidModule, PlayedGround, PointLightDef, Weather, WeatherDef, Wind,
     tile_alike,
 };
 use crate::core::chunk::{Chunk, ChunkSpan};
@@ -98,11 +98,12 @@ use crate::core::units::StoreyPos;
 use crate::core::units::{Degrees, MeterSize, Meters};
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render as vfx_render;
-use crate::core::vfx::uniform::{ParamsUniform, ShaderValue, SiteUniform};
-use crate::core::vfx::{ParamValue, VfxShaderId};
+use crate::core::vfx::shader::ShaderUse;
+use crate::core::vfx::uniform::SiteUniform;
 use crate::core::work::{self, Work, WorkKind, WorkStep};
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyNow;
+use crate::systems::build::building::IndoorsLight;
 use crate::systems::build::{Floor, WallRun};
 use crate::systems::liquid::LiquidId;
 use crate::systems::way::Way;
@@ -120,7 +121,7 @@ pub static READING_TILES: WorkKind = WorkKind::new("Reading ground tiles", WorkS
 /// the two, which casts none, `atmosphere` the air over it, `sky` the dome its sky is painted on
 /// when the area paints one, `sky_camera` the camera its air is worked out round the eye by under
 /// an open sky, `air` the low air the sun's shafts show in, and `rain` and `snow` the shells its
-/// rain and its snow fall on when its climate draws them under an open sky.
+/// rain and its snow fall on when its weather draws them under an open sky.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Scenery {
     pub root: Entity,
@@ -207,7 +208,7 @@ pub fn spawn(
             HeavensBuffer(heavens),
         ))
         .id();
-    let sun = area.lighting.sun.map(|sun| {
+    let sun = area.light.sun.map(|sun| {
         let clouds = world.resource::<CloudSheet>().over_sun();
         world
             .spawn((
@@ -217,7 +218,7 @@ pub fn spawn(
             ))
             .id()
     });
-    let second = area.lighting.sun.map(|sun| {
+    let second = area.light.sun.map(|sun| {
         let unlit = SunLight {
             elevation: sun.elevation,
             azimuth: sun.azimuth,
@@ -229,8 +230,8 @@ pub fn spawn(
     let look = *world.resource::<Look>();
     let atmosphere = sky::atmosphere(
         &mut world.resource_mut::<Assets<ScatteringMedium>>(),
-        area.lighting.sky,
-        area.lighting.scattering(0.0),
+        area.light.over(),
+        area.light.scattering(0.0),
         &look.sky,
     );
     let atmosphere = world.spawn((atmosphere, ChildOf(root))).id();
@@ -239,7 +240,7 @@ pub fn spawn(
     let mut air = None;
     let mut rain = None;
     let mut snow = None;
-    if area.lighting.sky.is_air() {
+    if area.light.over().is_air() {
         let still = sky::air(
             Rect::zero(),
             Meters(0.0),
@@ -250,32 +251,19 @@ pub fn spawn(
         );
         air = Some(world.spawn((still, ChildOf(root))).id());
         dome = area
-            .lighting
-            .dome
-            .as_ref()
+            .light
+            .dome_drawn()
             .and_then(|look| spawn_dome(world, content, look, root));
         sky_camera = Some(spawn_sky_camera(world, dome, &layers, root));
         let far = world.resource_scope(|world, mut materials: Mut<Assets<BackdropMaterial>>| {
             backdrop(&mut world.resource_mut::<Assets<Mesh>>(), &mut materials)
         });
         world.spawn((far, ChildOf(root)));
-        rain = area.climate.rain.as_ref().and_then(|rainfall| {
-            spawn_fall(
-                world,
-                content,
-                (rainfall.shader, &rainfall.params),
-                &rainfall.shells,
-                root,
-            )
+        rain = area.weather.rain.as_ref().and_then(|rainfall| {
+            spawn_fall(world, content, &rainfall.drawn_by, &rainfall.shells, root)
         });
-        snow = area.climate.snow.as_ref().and_then(|snowfall| {
-            spawn_fall(
-                world,
-                content,
-                (snowfall.shader, &snowfall.params),
-                &snowfall.shells,
-                root,
-            )
+        snow = area.weather.snow.as_ref().and_then(|snowfall| {
+            spawn_fall(world, content, &snowfall.drawn_by, &snowfall.shells, root)
         });
     }
     let terrain = spawn_terrain(world, content, area, &look, root);
@@ -468,7 +456,7 @@ pub enum Restood {
 /// changed. What both stand alike is worked out off the frame, as it reaches over all of the
 /// area however little changed: until it is, the scenery stands what it stood. Anew, changing
 /// nothing, when the two differ in what only standing anew takes in: the ground's size, the
-/// terrains, lighting or climate, or a file beyond the area both are made from.
+/// terrains, light or weather, or a file beyond the area both are made from.
 pub fn restand(
     world: &mut World,
     scenery: Scenery,
@@ -595,8 +583,8 @@ impl Restand {
                 .collect()
         };
         let alike = area.size == before.size
-            && area.lighting == before.lighting
-            && area.climate == before.climate
+            && area.light == before.light
+            && area.weather == before.weather
             && area.rain == before.rain
             && area.warmth == before.warmth
             && area.made_terrains == before.made_terrains
@@ -732,27 +720,32 @@ impl Sources {
         let mut props = area.prop_kinds.to_vec();
         for terrain in &area.terrains {
             files.insert(terrain.path(content));
-            let Some(cover) = &terrain.get(content).cover else {
+            let Some(litter) = &terrain.get(content).litter else {
                 continue;
             };
-            files.insert(cover.shader.path(content));
-            props.extend(cover.pieces.iter().filter_map(|piece| match piece.shape {
-                PieceShape::Prop { prop } => Some(prop),
-                PieceShape::Blade { .. } => None,
-            }));
+            files.insert(litter.drawn_by.shader.path(content));
+            props.extend(
+                litter
+                    .pieces()
+                    .iter()
+                    .filter_map(|piece| match piece.shape {
+                        PieceShape::Prop(prop) => Some(prop),
+                        PieceShape::Blade(_) => None,
+                    }),
+            );
         }
         for liquid in &area.liquids {
             files.insert(liquid.path(content));
-            files.insert(liquid.get(content).look.shader.path(content));
+            files.insert(liquid.get(content).drawn_by.shader.path(content));
         }
-        if let Some(dome) = &area.lighting.dome {
+        if let Some(dome) = area.light.dome_drawn() {
             files.insert(dome.shader.path(content));
         }
-        if let Some(rain) = &area.climate.rain {
-            files.insert(rain.shader.path(content));
+        if let Some(rain) = &area.weather.rain {
+            files.insert(rain.drawn_by.shader.path(content));
         }
-        if let Some(snow) = &area.climate.snow {
-            files.insert(snow.shader.path(content));
+        if let Some(snow) = &area.weather.snow {
+            files.insert(snow.drawn_by.shader.path(content));
         }
         let mut materials: Vec<PropMaterialId> = Vec::new();
         for prop in props {
@@ -762,7 +755,7 @@ impl Sources {
             materials.extend(def.materials.values());
         }
         for source in area.prop_sources.iter() {
-            if let AreaModule::Building(building) = source {
+            if let LaidModule::Building(building) = source {
                 let (built_from, drawn_in) = building.files(content);
                 files.extend(built_from);
                 materials.extend(drawn_in);
@@ -824,27 +817,24 @@ fn file_bound(file: &str) -> String {
 /// whole: the shaders follow the content into the world a frame behind it.
 pub fn shaders_ready(world: &World, content: &Content, area: &Area) -> bool {
     let covers = area.terrains.iter().all(|terrain| {
-        terrain
-            .get(content)
-            .cover
-            .as_ref()
-            .is_none_or(|cover| vfx_render::compiled_shader(world, cover.shader).is_some())
+        terrain.get(content).litter.as_ref().is_none_or(|litter| {
+            vfx_render::compiled_shader(world, litter.drawn_by.shader).is_some()
+        })
     });
     let sky = area
-        .lighting
-        .dome
-        .as_ref()
+        .light
+        .dome_drawn()
         .is_none_or(|dome| vfx_render::compiled_shader(world, dome.shader).is_some());
     let rain = area
-        .climate
+        .weather
         .rain
         .as_ref()
-        .is_none_or(|rain| vfx_render::compiled_shader(world, rain.shader).is_some());
+        .is_none_or(|rain| vfx_render::compiled_shader(world, rain.drawn_by.shader).is_some());
     let snow = area
-        .climate
+        .weather
         .snow
         .as_ref()
-        .is_none_or(|snow| vfx_render::compiled_shader(world, snow.shader).is_some());
+        .is_none_or(|snow| vfx_render::compiled_shader(world, snow.drawn_by.shader).is_some());
     covers
         && sky
         && rain
@@ -1556,15 +1546,15 @@ pub fn light(
     let origin = *world.resource::<RenderOrigin>();
     let (clouds, water) = (weather.clouds, weather.water);
     let moist = humidity(weather, look);
-    let scattering = area.lighting.scattering(sky::stepped_humidity(moist));
+    let scattering = area.light.scattering(sky::stepped_humidity(moist));
     sky::moisten(
         world,
         scenery.atmosphere,
-        area.lighting.sky,
+        area.light.over(),
         scattering,
         &look.sky,
     );
-    let air = SkyAir::new(area.lighting.sky, scattering, &look.sky);
+    let air = SkyAir::new(area.light.over(), scattering, &look.sky);
     let eye = world
         .get::<GlobalTransform>(camera)
         .map(GlobalTransform::translation);
@@ -1579,7 +1569,7 @@ pub fn light(
         .get_resource::<IndoorLight>()
         .copied()
         .unwrap_or_default()
-        .over(&area.lighting);
+        .over(&area.light);
     let ambient = AmbientLight {
         color: ambient.color(),
         brightness: look.light.ambient_nits
@@ -1677,7 +1667,7 @@ pub fn light(
                 look,
             )
             .turned(
-                area.lighting.sun.map_or(Mat3::IDENTITY, |noon| {
+                area.light.sun.map_or(Mat3::IDENTITY, |noon| {
                     sky::sky_turn(daylight, noon.elevation, noon.azimuth)
                 }),
                 world
@@ -1690,7 +1680,7 @@ pub fn light(
                     cover: cover.clone(),
                     origin,
                     rain_lean: area
-                        .climate
+                        .weather
                         .rain
                         .as_ref()
                         .map_or(Vec2::ZERO, |rainfall| rainfall.lean(weather.wind.blowing())),
@@ -1775,7 +1765,7 @@ pub fn light(
     if let Some(grade) = world.get::<WorldPicture>(camera).map(|picture| picture.0) {
         hold(world, camera, camera::grading(tone, grade));
     }
-    sky::show(world, camera, area.lighting.sky);
+    sky::show(world, camera, area.light.over());
     match scenery.sky_camera {
         Some(sky_camera) => {
             sky_picture::follow(world, sky_camera.camera, camera);
@@ -1951,13 +1941,11 @@ fn humidity(weather: &Weather, look: &Look) -> f32 {
 fn spawn_dome(
     world: &mut World,
     content: &Content,
-    look: &DomeLook,
+    look: &ShaderUse,
     root: Entity,
 ) -> Option<Entity> {
     let shader = vfx_render::compiled_shader(world, look.shader)?;
-    let params = ParamsUniform::pack(look.shader.get(content), |name| {
-        look.params.get(name).copied().map(ShaderValue::from)
-    });
+    let params = look.uniform(content);
     let material = SkyMaterial {
         site: SiteUniform::default(),
         params,
@@ -2042,19 +2030,17 @@ fn picture_of(world: &World, sky_camera: SkyCamera) -> Option<Handle<Image>> {
         .map(|picture| picture.image.clone())
 }
 
-/// The shells what falls is drawn on round the eye, a sphere at each of `shells`, by `shader`
-/// filled with `params`, hidden until it falls near; none until the shader is compiled.
+/// The shells what falls is drawn on round the eye, a sphere at each of `shells`, as `drawn_by`
+/// has it, hidden until it falls near; none until the shader is compiled.
 fn spawn_fall(
     world: &mut World,
     content: &Content,
-    (shader, params): (VfxShaderId, &BTreeMap<String, ParamValue>),
+    drawn_by: &ShaderUse,
     shells: &[Meters],
     root: Entity,
 ) -> Option<Entity> {
-    let compiled = vfx_render::compiled_shader(world, shader)?;
-    let params = ParamsUniform::pack(shader.get(content), |name| {
-        params.get(name).copied().map(ShaderValue::from)
-    });
+    let compiled = vfx_render::compiled_shader(world, drawn_by.shader)?;
+    let params = drawn_by.uniform(content);
     let material = RainMaterial {
         site: SiteUniform::default(),
         params,
@@ -2130,7 +2116,7 @@ fn same_disc(a: &SunDisk, b: &SunDisk) -> bool {
 }
 
 fn lights_at(area: &Area, weather: &Weather, daylight: Daylight, look: &Look) -> Option<SkyLights> {
-    area.lighting.sun.map(|sun| {
+    area.light.sun.map(|sun| {
         SkyLights::at(
             daylight,
             sun.elevation,
@@ -2143,26 +2129,26 @@ fn lights_at(area: &Area, weather: &Weather, daylight: Daylight, look: &Look) ->
     })
 }
 
-/// The wind, cloud and rain `weather` makes under `climate` for what the client draws, lightning
+/// The wind, cloud and rain `weather` makes in an area of `kind` for what the client draws, lightning
 /// lighting the world `flash` of the way to a strike close by, and the color its snow covers the
 /// ground in.
-pub fn shown_weather(climate: &ClimateDef, weather: &Weather, flash: f32) -> ShownWeather {
+pub fn shown_weather(kind: &WeatherDef, weather: &Weather, flash: f32) -> ShownWeather {
     ShownWeather {
         wind: weather.wind.blowing(),
         clouds: weather.clouds,
         water: weather.water,
         rain: weather.rain,
         flash,
-        snow_cover: climate.snow.as_ref().map_or(Vec3::ONE, |snow| {
+        snow_cover: kind.snow.as_ref().map_or(Vec3::ONE, |snow| {
             let color = snow.cover.color().to_linear();
             Vec3::new(color.red, color.green, color.blue)
         }),
-        ripples: climate.rain.as_ref().and_then(|rain| rain.ripples),
+        ripples: kind.rain.as_ref().and_then(|rain| rain.ripples),
     }
 }
 
-pub fn grade(lighting: &LightingDef) -> AreaGrade {
-    tint(lighting.grade)
+pub fn grade(light: &AreaLight) -> AreaGrade {
+    tint(light.grade)
 }
 
 /// The tint `grade` lays over a picture.
@@ -2175,7 +2161,7 @@ pub fn tint(grade: Grade) -> AreaGrade {
 }
 
 /// The light inside the building a viewer stands in, as far as their view has taken it on: the
-/// ambient light and the finish of the lighting its style names for its inside, `share` of the
+/// ambient light and the finish its style names for its inside, `share` of the
 /// way from the area's own. The sun and the sky stay the area's, which the building's roof and
 /// walls keep out.
 #[derive(Resource, Clone, Copy, Debug, Default, PartialEq)]
@@ -2187,10 +2173,10 @@ pub struct IndoorLight {
 impl IndoorLight {
     /// The view a step nearer the light `inside` a building, or the area's own with none,
     /// `step` of the way at the most.
-    pub fn nearer(self, inside: Option<&LightingDef>, step: f32) -> IndoorLight {
+    pub fn nearer(self, inside: Option<IndoorsLight>, step: f32) -> IndoorLight {
         match inside {
-            Some(lighting) => IndoorLight {
-                taken: Some((lighting.ambient, lighting.grade)),
+            Some(inside) => IndoorLight {
+                taken: Some((inside.ambient, inside.grade)),
                 share: (self.share + step).min(1.0),
             },
             None => {
@@ -2203,14 +2189,14 @@ impl IndoorLight {
         }
     }
 
-    /// The ambient light and the finish a view of an area lit by `lighting` is drawn in.
-    pub fn over(&self, lighting: &LightingDef) -> (Rgb, Grade) {
+    /// The ambient light and the finish a view of an area lit by `light` is drawn in.
+    pub fn over(&self, light: &AreaLight) -> (Rgb, Grade) {
         match self.taken {
             Some((ambient, grade)) => (
-                lighting.ambient.toward(ambient, self.share),
-                lighting.grade.toward(grade, self.share),
+                light.ambient.toward(ambient, self.share),
+                light.grade.toward(grade, self.share),
             ),
-            None => (lighting.ambient, lighting.grade),
+            None => (light.ambient, light.grade),
         }
     }
 }
@@ -2550,7 +2536,7 @@ fn same_paths<Row: ContentFile>(a: &Content, b: &Content) -> bool {
 /// Where each of the `old` prop sources stands among the `new` where it stands alike, however
 /// the sources before and after it changed, and the ground under every source of either that the
 /// other doesn't stand alike.
-fn sources_moved(old: &[AreaModule], new: &[AreaModule]) -> (Vec<Option<u32>>, Vec<Rect<Meters>>) {
+fn sources_moved(old: &[LaidModule], new: &[LaidModule]) -> (Vec<Option<u32>>, Vec<Rect<Meters>>) {
     let old_keys: Vec<SourceKey> = old.iter().map(SourceKey).collect();
     let new_keys: Vec<SourceKey> = new.iter().map(SourceKey).collect();
     let mut diff = Capture::new();
@@ -2580,19 +2566,19 @@ fn sources_moved(old: &[AreaModule], new: &[AreaModule]) -> (Vec<Option<u32>>, V
 }
 
 /// A prop source as two areas' sources are told apart: equal to another standing alike.
-struct SourceKey<'a>(&'a AreaModule);
+struct SourceKey<'a>(&'a LaidModule);
 
 impl PartialEq for SourceKey<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self.0, other.0) {
-            (AreaModule::Prop(a), AreaModule::Prop(b)) => a == b,
-            (AreaModule::Strewn(a), AreaModule::Strewn(b)) => a == b,
-            (AreaModule::Building(a), AreaModule::Building(b)) => a == b,
-            (AreaModule::Floor(a), AreaModule::Floor(b)) => a == b,
-            (AreaModule::Roof(a), AreaModule::Roof(b)) => a == b,
-            (AreaModule::Climb(a), AreaModule::Climb(b)) => a == b,
-            (AreaModule::Wall(a), AreaModule::Wall(b)) => a == b,
-            (AreaModule::Way(a), AreaModule::Way(b)) => a == b,
+            (LaidModule::Prop(a), LaidModule::Prop(b)) => a == b,
+            (LaidModule::Strewn(a), LaidModule::Strewn(b)) => a == b,
+            (LaidModule::Building(a), LaidModule::Building(b)) => a == b,
+            (LaidModule::Floor(a), LaidModule::Floor(b)) => a == b,
+            (LaidModule::Roof(a), LaidModule::Roof(b)) => a == b,
+            (LaidModule::Climb(a), LaidModule::Climb(b)) => a == b,
+            (LaidModule::Wall(a), LaidModule::Wall(b)) => a == b,
+            (LaidModule::Way(a), LaidModule::Way(b)) => a == b,
             _ => false,
         }
     }
@@ -2609,17 +2595,17 @@ impl std::hash::Hash for SourceKey<'_> {
 }
 
 /// The ground a prop source stands its props over, a little wider for a prop on a chunk's edge.
-fn stretch_of(source: &AreaModule) -> Option<Rect<Meters>> {
+fn stretch_of(source: &LaidModule) -> Option<Rect<Meters>> {
     match source {
-        AreaModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
-        AreaModule::Strewn(strewn) => Some(strewn.bounds()),
-        AreaModule::Building(building) => Some(building.bounds()),
-        AreaModule::Roof(roof) => Some(roof.bounds()),
-        AreaModule::Floor(Floor {
+        LaidModule::Prop(prop) => Some(Rect::new(prop.at, Size::new(0.0, 0.0))),
+        LaidModule::Strewn(strewn) => Some(strewn.bounds()),
+        LaidModule::Building(building) => Some(building.bounds()),
+        LaidModule::Roof(roof) => Some(roof.bounds()),
+        LaidModule::Floor(Floor {
             outline: points, ..
         })
-        | AreaModule::Wall(WallRun { points, .. })
-        | AreaModule::Way(Way { points, .. }) => Some(Rect::from_points(points.iter().copied())),
+        | LaidModule::Wall(WallRun { points, .. })
+        | LaidModule::Way(Way { points, .. }) => Some(Rect::from_points(points.iter().copied())),
         _ => None,
     }
     .map(|stretch| stretch.inflate(EDGE_REACH.0, EDGE_REACH.0))

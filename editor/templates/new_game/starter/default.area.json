@@ -1,13 +1,35 @@
 {
+  "weather": "starter/calm.weather.json",
+  "light": {
+    "sun": {
+      "elevation": 52.0,
+      "azimuth": 215.0,
+      "color": [
+        255,
+        248,
+        236
+      ]
+    },
+    "dome": {
+      "shader": "starter/sky.vfx_shader"
+    },
+    "ambient": [
+      80,
+      95,
+      125
+    ],
+    "moist_scatter": 0.5
+  },
+  "air": {
+    "lapse": 6.5
+  },
+  "steepest_walk": 38.0,
+  "map_detail": 4.0,
+  "terrains": {
+    "0": "grass.terrain.json"
+  },
   "relief": {
     "lowest": -8.0,
     "highest": 16.0
-  },
-  "max_slope": 38.0,
-  "terrains": [
-    "grass.terrain.json"
-  ],
-  "lighting": "daylight.lighting.json",
-  "climate": "breezy.climate.json",
-  "map_detail": 2.0
+  }
 }

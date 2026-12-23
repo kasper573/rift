@@ -187,10 +187,10 @@ fn harbour() -> Sim {
             &Map::open(15, 9),
             json!([
                 {
-                    "type": "resident",
-                    "npc": "gambler.npc.json",
+                    "type": "life",
+                    "who": [{ "what": "gambler.npc.json" }],
                     "at": { "x": 7.0, "y": 4.0 },
-                    "shown": {
+                    "when": {
                         "type": "all",
                         "of": [
                             { "type": "not", "of": { "type": "memory", "memory": "fighting" } },
@@ -201,7 +201,7 @@ fn harbour() -> Sim {
                         ],
                     },
                 },
-                { "type": "resident", "npc": "baker.npc.json", "at": { "x": 10.0, "y": 6.0 }, "respawn": 5.0 },
+                { "type": "life", "who": [{ "what": "baker.npc.json" }], "at": { "x": 10.0, "y": 6.0 }, "respawn": 5.0 },
             ]),
         )
         .hero("harbour", 5.0, 4.0)
@@ -437,7 +437,6 @@ fn yard() -> Sim {
     let content = Game::new()
         .area("yard", &Map::open(20, 9), scene)
         .sfx("creak")
-        .row("surface", "boards", json!({ "name": "Boards", "footstep": path("sfx", "creak") }))
         .shader_on("stone", engine::systems::area::stages::PROP)
         .row("prop_material", "stone", json!({ "shader": path("vfx_shader", "stone") }))
         .row(
@@ -447,7 +446,7 @@ fn yard() -> Sim {
                 "name": "Slab",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "surface": path("surface", "boards"),
+                    "footstep": path("sfx", "creak"),
                 },
             }),
         )

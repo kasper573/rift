@@ -348,7 +348,7 @@ pub fn label_of(node: &SceneNode) -> Option<&str> {
 pub(crate) fn set_label(node: &mut SceneNode, label: String) {
     match node {
         SceneNode::Folder(folder) => folder.label = label,
-        SceneNode::Module(module) => module.label = Some(label),
+        SceneNode::Module(module) => module.set_label(Some(label)),
     }
 }
 

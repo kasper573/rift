@@ -23,9 +23,9 @@ use engine::core::vfx::{
 };
 use engine::systems::actor::Action;
 use engine::systems::area;
-use engine::systems::area::ClimateDef;
 use engine::systems::area::prop::PROP_GLB;
 use engine::systems::area::scene::SCENE;
+use engine::systems::area::stages::RAIN;
 use engine::systems::item;
 use engine::systems::liquid::LIQUID;
 use serde_json::{Value, json};
@@ -46,6 +46,27 @@ pub struct Game {
 // Built once a process: hashing every shape for the content version takes a while.
 static TABLES: LazyLock<ContentRegistry> = LazyLock::new(engine::systems::tables);
 static SETTLED_TABLES: LazyLock<ContentRegistry> = LazyLock::new(engine::systems::settled_tables);
+
+/// The area seen behind the character select of a game whose settings name none.
+pub const CHARACTER_SELECT_AREA: &str = "character_select";
+
+/// The files of that area: three slots in a row, looked on from the south.
+static CHARACTER_SELECT: LazyLock<BTreeMap<String, Arc<[u8]>>> = LazyLock::new(|| {
+    let slot = |x: f32| json!({ "at": { "x": x, "y": 4.0 } });
+    let mut files = Game::new()
+        .area(CHARACTER_SELECT_AREA, &Map::open(8, 8), json!([]))
+        .edit("area", CHARACTER_SELECT_AREA, |area| {
+            area["overlook"] = json!({
+                "eye": { "x": 4.0, "y": 7.5 }, "eye_height": 2.0,
+                "target": { "x": 4.0, "y": 4.0 }, "target_height": 1.0,
+                "fov": 40.0,
+                "slots": [slot(2.0), slot(4.0), slot(6.0)],
+            });
+        })
+        .files;
+    files.remove(SETTINGS_FILE);
+    files
+});
 
 /// Looks up the files a test declared by the names it declared them under.
 pub trait Declared {
@@ -131,39 +152,31 @@ const DEBUFF: &str = "debuff";
 /// The terrains and the footstep of every area a test declares.
 pub const TURF: &str = "turf";
 pub const ROCK: &str = "rock";
-/// A liquid called `name` that looks and sounds as the pond does: waded without slowing anyone
-/// however deep it stands, still, smooth, and floating what draws no more than it.
-pub fn still_liquid(name: &str) -> Value {
+/// A liquid that looks and sounds as the pond does: waded without slowing anyone however deep it
+/// stands, still, smooth, and floating what draws no more than it.
+pub fn still_liquid() -> Value {
     json!({
-        "name": name,
-        "look": {
-            "clarity": 4.0,
-            "depths": [22, 74, 112],
-            "murk": 0.2,
-            "shader": path("vfx_shader", POND),
-        },
-        "surface": path("surface", POND),
-        "footing": { "type": "waded", "slowest": 1.0, "deepest": 100.0, "too_deep": 1.0e6 },
-        "floats": true,
+        "color": [22, 74, 112],
+        "clarity": 4.0,
+        "murk": 0.2,
+        "drawn_by": { "shader": path("vfx_shader", POND) },
+        "footstep": path("sfx", POND),
+        "wading": { "slowest": 1.0, "deepest": 100.0, "too_deep": 1.0e6 },
     })
 }
 
 /// The liquid [`Game::liquid`] lays.
 pub const POND: &str = "pond";
-const STEP: &str = "step";
+/// The sound of a step on both terrains of every area a test declares.
+pub const STEP: &str = "step";
 
-/// A patch of a scene strewing `strew`, a strew file's path or a mix of its own, over the box
-/// `x, y, w, h` from `seed`.
-pub fn strewn_over(strew: Value, [x, y, w, h]: [f64; 4], seed: u64) -> Value {
-    json!({
-        "type": "strewn",
-        "strew": strew,
-        "outline": box_border([x, y, w, h]),
-        "seed": seed,
-    })
+/// A place of a scene that strews `scatter` over the box `x, y, w, h` from `seed`.
+pub fn strewn_over(mut scatter: Value, region: [f64; 4], seed: u64) -> Value {
+    scatter["seed"] = json!(seed);
+    json!({ "type": "place", "outlines": [box_border(region)], "scatter": scatter })
 }
 
-/// The border of a region of a scene over the box `x, y, w, h`.
+/// The outline of a place of a scene over the box `x, y, w, h`.
 pub fn box_border([x, y, w, h]: [f64; 4]) -> Value {
     json!([
         { "x": x, "y": y },
@@ -947,48 +960,48 @@ impl Game {
 
     /// The area `name`'s fields and scene, its ground plain turf.
     fn area_row(self, name: &str, size: GroundSize, modules: Value) -> Game {
-        let game = self
-            .terrains()
-            .row(
-                "lighting",
-                name,
-                json!({
-                    "name": name,
+        let game = self.terrains().weather(name, json!({})).row(
+            "area",
+            name,
+            json!({
+                "name": name,
+                "size": { "width": size.width, "height": size.height },
+                "relief": { "lowest": HEIGHTS.lowest, "highest": HEIGHTS.highest },
+                "steepest_walk": 38.0,
+                "terrains": { "0": path("terrain", TURF), "1": path("terrain", ROCK) },
+                "light": {
                     "sun": { "elevation": 52.0, "azimuth": 215.0, "color": [255, 236, 190] },
                     "ambient": [98, 122, 160],
-                    "grade": { "color": [255, 255, 255], "strength": 0.0 },
                     "moist_scatter": 12.0,
-                }),
-            )
-            .climate(name, json!(ClimateDef::default()))
-            .row(
-                "area",
-                name,
-                json!({
-                    "name": name,
-                    "size": { "width": size.width, "height": size.height },
-                    "relief": HEIGHTS,
-                    "max_slope": 38.0,
-                    "terrains": [path("terrain", TURF), path("terrain", ROCK)],
-                    "lighting": path("lighting", name),
-                    "climate": path("climate", name),
-                }),
-            );
+                },
+                "weather": path("weather", name),
+            }),
+        );
         game.part("area", name, &SCENE.named("", "json"), json_bytes(&modules))
     }
 
-    /// Declares the climate of the area `name`, a file of its own named as the area is: `fields`
+    /// Declares the weather of the area `name`, a file of its own named as the area is: `fields`
     /// in place of the still air an area is declared in.
-    pub fn climate(self, name: &str, mut fields: Value) -> Game {
-        fields["name"] = json!(name);
-        self.row("climate", name, fields)
+    pub fn weather(self, name: &str, fields: Value) -> Game {
+        self.row("weather", name, fields)
     }
 
-    /// Declares the population `name` of `fields`: what spawns, and where and how thickly it lives
-    /// where a test says.
-    pub fn population(self, name: &str, mut fields: Value) -> Game {
-        fields["name"] = json!(name);
-        self.row("population", name, fields)
+    /// Has it able to rain in the area `name`, in drops drawn by a shader that draws nothing.
+    pub fn rain(self, name: &str) -> Game {
+        self.shader_on("falling", RAIN)
+            .edit("weather", name, |weather| {
+                weather["rain"] = json!({
+                    "drawn_by": { "shader": path("vfx_shader", "falling") },
+                    "shells": [4.0], "slant": 0.0, "wets": 10.0, "dries": 10.0,
+                });
+            })
+    }
+
+    /// Declares how warm the area `name` is at height zero, and how much colder a kilometre up.
+    pub fn air(self, name: &str, warmth: f32, lapse: f32) -> Game {
+        self.edit("area", name, |area| {
+            area["air"] = json!({ "warmth": warmth, "lapse": lapse });
+        })
     }
 
     /// Raises the ground of the area `area` to `heights`, which span the heights every declared
@@ -1000,7 +1013,7 @@ impl Game {
     /// Lays `liquid` on the area `area`, as the one liquid the area names: the pond.
     pub fn liquid(self, area: &str, liquid: &LiquidSurface) -> Game {
         let game = self.pond().edit("area", area, |row| {
-            row["liquids"] = json!([path("liquid", POND)]);
+            row["liquids"] = json!({ "0": path("liquid", POND) });
         });
         game.tiles(area, area::LIQUID, liquid)
     }
@@ -1026,12 +1039,7 @@ impl Game {
     pub fn pond(self) -> Game {
         self.shader_on(POND, LIQUID)
             .sfx(POND)
-            .row(
-                "surface",
-                POND,
-                json!({ "name": "Pond", "footstep": path("sfx", POND) }),
-            )
-            .row("liquid", POND, still_liquid("Pond"))
+            .row("liquid", POND, still_liquid())
     }
 
     /// The two terrains every declared area is painted with: turf to walk on and rock that
@@ -1045,28 +1053,20 @@ impl Game {
                 wav_of(&[0, 64, 0, -64, 0, 64, 0, -64]),
             )
             .row(
-                "surface",
-                TURF,
-                json!({ "name": "Turf", "footstep": path("sfx", STEP) }),
-            )
-            .row(
                 "terrain",
                 TURF,
                 json!({
-                    "name": "Turf",
                     "color": [106, 143, 59, 255],
-                    "surface": path("surface", TURF),
-                    "walk": "walkable",
+                    "footstep": path("sfx", STEP),
                 }),
             )
             .row(
                 "terrain",
                 ROCK,
                 json!({
-                    "name": "Rock",
                     "color": [96, 96, 104, 255],
-                    "surface": path("surface", TURF),
-                    "walk": "blocks",
+                    "footstep": path("sfx", STEP),
+                    "blocks": true,
                 }),
             )
     }
@@ -1193,21 +1193,32 @@ impl Game {
     /// default file for each type a file is declared of that has one.
     pub fn folder(&self) -> MemoryFolder {
         let mut files = self.files.clone();
-        let mut declared: BTreeSet<&str> =
-            self.files.keys().filter_map(|file| holding(file)).collect();
+        let selects = (self.settings.as_ref()).is_some_and(|own| own.get("interface").is_none());
+        if selects {
+            for (file, bytes) in CHARACTER_SELECT.iter() {
+                files.entry(file.clone()).or_insert_with(|| bytes.clone());
+            }
+        }
+        let held = files.clone();
+        let mut declared: BTreeSet<&str> = held.keys().filter_map(|file| holding(file)).collect();
         if self.settings.is_some() {
             declared.insert(SETTINGS);
         }
         for table in declared {
             let file = default_file(table);
             if !files.contains_key(&file)
-                && let Some(fields) = defaults::of(table, &self.files)
+                && let Some(fields) =
+                    defaults::of(table, &self.files).or_else(|| defaults::of(table, &held))
             {
                 files.insert(file, json_bytes(&fields).into());
             }
         }
         if let Some(settings) = &self.settings {
             let mut settings = settings.clone();
+            if selects {
+                settings["interface"] =
+                    json!({ "character_select_area": path("area", CHARACTER_SELECT_AREA) });
+            }
             if settings.get("content_version").is_none() {
                 settings["content_version"] = json!(self.registry().version().0);
             }

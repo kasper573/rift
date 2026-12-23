@@ -236,16 +236,23 @@ pub struct AreaInstanceRules {
     /// How many players an instance opens with.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub players: PlayerCount,
-    /// What starting an instance takes from the bag of the player who starts it.
+    /// What starting an instance takes: each item once, with how many of it, inserted at the
+    /// entrance by the player who starts it and taken from their bag only as the instance opens.
     #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub entry: InstanceEntry,
+    pub price: Vec<ItemStack>,
+    #[schemars(transform = SchemaMark::Essential.with(true))]
+    pub says: EntranceWords,
     /// How long after starting an instance the player who started it waits to start another.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub cooldown: Seconds,
     /// What clears one, once every one of them is met.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub goals: Vec<AreaInstanceGoal>,
     /// How long one with nobody inside waits before it is gone.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub empties_after: Seconds,
     /// How long one stays open once it is cleared.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub closes_after: Seconds,
     /// How long one may live uncleared. Without it, for as long as someone comes back to it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -255,62 +262,38 @@ pub struct AreaInstanceRules {
 
 /// How many players an instance opens with: no fewer than `least`, no more than `most`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[serde(from = "[u32; 2]", into = "[u32; 2]")]
+#[schemars(with = "[u32; 2]")]
 pub struct PlayerCount {
     /// The fewest players it opens with.
-    #[schemars(transform = SchemaMark::Count.with(true))]
     pub least: u32,
     /// The most players it opens with.
-    #[schemars(transform = SchemaMark::Count.with(true))]
     pub most: u32,
 }
 
-/// What starting an instance of an instanced area takes: the items the player who starts it inserts at
-/// the entrance, taken from their bag only as the instance opens, and what the entrance says of what
-/// is inserted.
+crate::two_ends!(PlayerCount { least, most }: u32);
+
+/// What the entrance of an instanced area says of what is inserted to start an instance.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
-pub struct InstanceEntry {
-    /// Each item it takes, once, with how many of it.
-    pub needs: Vec<ItemStack>,
-    /// What the entrance says while nothing is inserted, as an ICU message that takes no argument. It may hint at what it takes.
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct EntranceWords {
+    /// What it says while nothing is inserted, as an ICU message that takes no argument. It may
+    /// hint at the price.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub empty: Phrase,
-    /// What it says while what is inserted is not what it takes, as an ICU message: `{items}` is what is inserted.
+    /// What it says while what is inserted is not the price, as an ICU message: `{items}` is what
+    /// is inserted.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub wrong: Phrase,
-    /// What it says once what it takes is inserted, and starting is open, as an ICU message that takes no argument.
+    /// What it says once the price is inserted, and starting is open, as an ICU message that takes
+    /// no argument.
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub right: Phrase,
 }
 
-impl InstanceEntry {
-    /// Whether `offer` is what it takes: every item it needs, as many of each, and nothing else.
-    pub fn takes(&self, offer: &[ItemStack]) -> bool {
-        let summed = merged(offer);
-        summed.len() == self.needs.len() && self.needs.iter().all(|need| summed.contains(need))
-    }
-
+impl EntranceWords {
     fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.at_least(format!("{pointer}/needs"), self.needs.len(), 1, "items");
-        for (index, need) in self.needs.iter().enumerate() {
-            cx.at_least(
-                format!("{pointer}/needs/{index}/count"),
-                need.count,
-                1,
-                "items",
-            );
-            if self.needs[..index]
-                .iter()
-                .any(|other| other.item == need.item)
-            {
-                cx.error(
-                    format!("{pointer}/needs/{index}"),
-                    "listed twice",
-                    "the same item on two lines",
-                    "each item once, with how many of it",
-                );
-            }
-        }
         self.empty.check(&format!("{pointer}/empty"), &[], cx);
         self.wrong.check(
             &format!("{pointer}/wrong"),
@@ -348,7 +331,7 @@ pub struct GoalTask(pub String);
 
 /// One thing an instance asks of those inside, counted for all of them together.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum AreaInstanceGoal {
     /// `count` of `npc` fall inside, whoever strikes the blow.
     Defeat {
@@ -391,16 +374,17 @@ impl AreaInstanceGoal {
 }
 
 impl AreaInstanceRules {
+    /// Whether `offer` is the price: every item of it, as many of each, and nothing else.
+    pub fn takes(&self, offer: &[ItemStack]) -> bool {
+        let summed = merged(offer);
+        summed.len() == self.price.len() && self.price.iter().all(|need| summed.contains(need))
+    }
+
     pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
         let players = self.players;
+        cx.at_least(format!("{pointer}/players/0"), players.least, 1, "players");
         cx.at_least(
-            format!("{pointer}/players/least"),
-            players.least,
-            1,
-            "players",
-        );
-        cx.at_least(
-            format!("{pointer}/players/most"),
+            format!("{pointer}/players/1"),
             players.most,
             players.least.max(1),
             "players",
@@ -412,7 +396,20 @@ impl AreaInstanceRules {
             0.0,
             "seconds",
         );
-        self.entry.check(&format!("{pointer}/entry"), cx);
+        cx.at_least(format!("{pointer}/price"), self.price.len(), 1, "items");
+        for (index, need) in self.price.iter().enumerate() {
+            let at = format!("{pointer}/price/{index}");
+            cx.at_least(format!("{at}/count"), need.count, 1, "items");
+            if (self.price[..index].iter()).any(|other| other.item == need.item) {
+                cx.error(
+                    at,
+                    "listed twice",
+                    "the same item on two lines",
+                    "Each item once, with how many of it.",
+                );
+            }
+        }
+        self.says.check(&format!("{pointer}/says"), cx);
         cx.at_least(
             format!("{pointer}/empties_after"),
             self.empties_after.0,
@@ -433,17 +430,17 @@ impl AreaInstanceRules {
             let at = format!("{pointer}/goals/{index}");
             match goal {
                 AreaInstanceGoal::Defeat { count, .. } => {
-                    cx.at_least(format!("{at}/count"), *count, 1, "npcs");
+                    cx.at_least(format!("{at}/defeat/count"), *count, 1, "npcs");
                 }
                 AreaInstanceGoal::Task { task, label } => {
-                    cx.text(format!("{at}/task"), &task.0, 1, 40);
-                    cx.text(format!("{at}/label"), label, 1, 60);
+                    cx.text(format!("{at}/task/task"), &task.0, 1, 40);
+                    cx.text(format!("{at}/task/label"), label, 1, 60);
                     if tasks.contains(&task) {
                         cx.error(
-                            format!("{at}/task"),
+                            format!("{at}/task/task"),
                             "task named twice",
                             task.0.clone(),
-                            "each task of an instance under a name of its own",
+                            "Each task of a private copy needs a name of its own.",
                         );
                     }
                     tasks.push(task);
@@ -711,7 +708,7 @@ impl AreaInstanceShown {
         content: &Content,
     ) -> Option<AreaInstanceShown> {
         let instance = society.instances().around(account)?;
-        let rules = instance.area.get(content).instance.as_ref()?;
+        let rules = instance.area.get(content).private.as_ref()?;
         let goals = rules
             .goals
             .iter()
@@ -976,7 +973,7 @@ fn alone(content: &Content, entry: &AreaInstanceEntry) -> Result<(), LineText> {
     let area = entry.to.area;
     let least = area
         .get(content)
-        .instance
+        .private
         .as_ref()
         .map_or(1, |rules| rules.players.least);
     if least <= 1 {
@@ -1006,7 +1003,7 @@ pub(crate) fn keep(settling: &mut Settling, content: &Content) {
         let Some(since) = instance.empty_since else {
             continue;
         };
-        let rules = instance.area.get(content).instance.as_ref();
+        let rules = instance.area.get(content).private.as_ref();
         let waited = rules.is_none_or(|rules| now.since(since) >= rules.empties_after);
         let everyone_left = instance.holding().next().is_none();
         if instance.over || everyone_left || waited {
@@ -1030,7 +1027,7 @@ pub(crate) fn keep(settling: &mut Settling, content: &Content) {
 /// What is wrong with starting at `place`, where it lies inside an instanced area: nobody starts in
 /// one.
 pub fn starts_inside(content: &Content, place: Place) -> Option<ContentProblem> {
-    place.area.get(content).instance.is_some().then(|| {
+    place.area.get(content).private.is_some().then(|| {
         ContentProblem::new(
             "starts in an instance",
             place.area.path(content),
@@ -1056,7 +1053,7 @@ fn open(
 ) -> Result<AreaInstanceWorld, LineText> {
     let messages = &messages::of(content).instance;
     let area = entry.to.area;
-    let Some(rules) = &area.get(content).instance else {
+    let Some(rules) = &area.get(content).private else {
         return Err(messages.busy().into());
     };
     let instances = &settling.society.instances;
@@ -1137,7 +1134,7 @@ fn start(
     let mut bag = world.get_mut::<Inventory>(starter);
     let taken = bag
         .as_mut()
-        .is_some_and(|bag| bag.exchange(content, &rules.entry.needs, &[]).is_ok());
+        .is_some_and(|bag| bag.exchange(content, &rules.price, &[]).is_ok());
     if !taken {
         return Err(messages
             .instance
@@ -1186,7 +1183,7 @@ fn tally(settling: &mut Settling, content: &Content) {
         let Some(instance) = settling.society.instances.live.get_mut(&id) else {
             continue;
         };
-        let Some(rules) = &instance.area.get(content).instance else {
+        let Some(rules) = &instance.area.get(content).private else {
             continue;
         };
         if instance.cleared.is_some() || instance.over {
@@ -1219,7 +1216,7 @@ fn clear(settling: &mut Settling, content: &Content, id: AreaInstanceId) {
         return;
     };
     let def = instance.area.get(content);
-    let Some(rules) = &def.instance else {
+    let Some(rules) = &def.private else {
         return;
     };
     let met = rules
@@ -1274,7 +1271,7 @@ fn time(settling: &mut Settling, content: &Content, id: AreaInstanceId) {
         return;
     };
     let def = instance.area.get(content);
-    let Some(rules) = &def.instance else {
+    let Some(rules) = &def.private else {
         return;
     };
     if instance.over {

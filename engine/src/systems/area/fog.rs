@@ -8,7 +8,7 @@ use bevy::tasks::Task;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::core::content::{ContentProblem, Loading, RowCheck, serial};
+use crate::core::content::{ContentProblem, Loading, serial};
 use crate::core::ground::{Heightfield, LiquidSurface};
 use crate::core::jobs::Handoff;
 use crate::core::math::{Pos, Rect, Rgb};
@@ -19,7 +19,7 @@ use crate::core::units::Meters;
 use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::GameSettings;
 use crate::systems::area::sky::SkyCondition;
-use crate::systems::area::{AreaDef, AreaModule, placed};
+use crate::systems::area::{AreaDef, LaidModule, placed};
 
 /// The floors of fog banks worked out over the ground and liquid under them.
 pub static LAYING: WorkKind = WorkKind::new("Laying fog banks", WorkStep::Standing);
@@ -27,14 +27,9 @@ pub static LAYING: WorkKind = WorkKind::new("Laying fog banks", WorkStep::Standi
 /// A bank of fog lying over the ground within `rect`: thickest at the lowest ground it lies
 /// over, thinning upward until `depth` over that ground little of it is left, and thinning out
 /// over `edge` metres at its sides.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct FogBank {
-    #[schemars(with = "serial::RectRow")]
-    #[serde(
-        serialize_with = "serial::rect",
-        deserialize_with = "serial::rect_from"
-    )]
+    #[serde(serialize_with = "serial::rect")]
     pub rect: Rect<Meters>,
     /// How far something still shows through its thickest air, looking level.
     pub sight: Meters,
@@ -47,21 +42,24 @@ pub struct FogBank {
     pub shafts: FogShafts,
     /// The light the fog sheds under a dark sky, which has none to give it. Unused under the
     /// air, whose sky lights the fog.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub glow: Option<Rgb>,
     /// How thick it lies under the sky, of how thick it gets; as thick as it gets without one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SkyCondition>,
 }
 
 /// How thick the low air the sun's shafts show in stands in a bank round the eye, in dry air and
 /// in saturated: dry air thin, so the shafts show only where the light breaks through.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(from = "[f32; 2]", into = "[f32; 2]")]
+#[schemars(with = "[f32; 2]")]
 pub struct FogShafts {
+    /// How thick it stands in dry air.
     pub dry: f32,
+    /// How thick it stands in saturated air.
     pub moist: f32,
 }
+
+crate::two_ends!(FogShafts { dry, moist }: f32);
 
 impl FogShafts {
     /// How thick the shafts' air stands in air as moist as `humidity`.
@@ -94,24 +92,6 @@ enum Floor {
 }
 
 impl FogBank {
-    /// A thin mist over the whole of `rect`, as deep as the low air: what a fresh bank starts as.
-    pub fn light_over(rect: Rect<Meters>) -> FogBank {
-        FogBank {
-            rect,
-            sight: Meters(600.0),
-            depth: Meters(40.0),
-            edge: Meters(20.0),
-            moist_closer: 0.5,
-            rain_closer: 0.2,
-            shafts: FogShafts {
-                dry: 0.006,
-                moist: 0.04,
-            },
-            glow: None,
-            when: None,
-        }
-    }
-
     /// The bank as it lies in an area.
     pub fn laid(self) -> LaidFog {
         LaidFog {
@@ -154,45 +134,6 @@ impl FogBank {
             })
             .fold(f64::INFINITY, f64::min);
         Meters(floor)
-    }
-
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.at_least(
-            format!("{pointer}/rect/w"),
-            self.rect.size.width,
-            0.5,
-            "metres",
-        );
-        cx.at_least(
-            format!("{pointer}/rect/h"),
-            self.rect.size.height,
-            0.5,
-            "metres",
-        );
-        cx.at_least(format!("{pointer}/sight"), self.sight.0, 1.0, "metres");
-        cx.range(
-            format!("{pointer}/depth"),
-            self.depth.0,
-            0.5,
-            2000.0,
-            "metres deep over the lowest ground it lies over",
-        );
-        cx.at_least(format!("{pointer}/edge"), self.edge.0, 0.0, "metres");
-        for (field, share) in [
-            ("moist_closer", self.moist_closer),
-            ("rain_closer", self.rain_closer),
-        ] {
-            cx.range(
-                format!("{pointer}/{field}"),
-                share,
-                0.0,
-                0.95,
-                "of the way nearer",
-            );
-        }
-        for (field, value) in [("dry", self.shafts.dry), ("moist", self.shafts.moist)] {
-            cx.at_least(format!("{pointer}/shafts/{field}"), value, 0.0, "thick");
-        }
     }
 }
 
@@ -269,29 +210,29 @@ pub fn check_all(loading: &mut Loading) {
     let sight = content.built::<GameSettings>().sight;
     for (id, area) in loading.rows::<AreaDef>(&content) {
         for module in placed(&content, id) {
-            let AreaModule::Fog(bank) = &module.module else {
+            let LaidModule::Fog(bank) = &module.module else {
                 continue;
             };
             let (file, pointer) = module.site(&content, id);
             if bank.sight.0 < sight.0 {
                 loading.json_error(
                     &file,
-                    &format!("{pointer}/sight"),
+                    &format!("{pointer}/fog/sight"),
                     ContentProblem::new(
                         "fog thicker than the game's sight",
                         format!("{} metres", bank.sight.0),
-                        format!("at least the game's sight, {} metres", sight.0),
+                        format!("Players must see at least {} m.", sight.0),
                     ),
                 );
             }
-            if !area.lighting.get(&content).sky.is_air() && bank.glow.is_none() {
+            if !area.light.over().is_air() && bank.glow.is_none() {
                 loading.json_warning(
                     &file,
-                    &format!("{pointer}/glow"),
+                    &format!("{pointer}/fog/glow"),
                     ContentProblem::new(
                         "fog without light",
                         "no glow under a dark sky",
-                        "a glow, for the bank to show as more than a dimming",
+                        "Fog without light only dims what is behind it.",
                     ),
                 );
             }

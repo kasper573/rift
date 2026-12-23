@@ -54,42 +54,42 @@ fn a_place_is_named_by_the_deepest_region_holding_it_its_trail_running_through_p
 fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
     let cases: [(&str, Value, &str); 5] = [
         (
-            "a key two regions share",
+            "a name two places share",
             json!([
-                region("vale", None, square(0.0, 30.0)),
-                region("vale", None, square(31.0, 39.0))
+                region("Vale", None, square(0.0, 30.0)),
+                region("Vale", None, square(31.0, 39.0))
             ]),
             "duplicate name",
         ),
         (
             "a region within one the area lacks",
-            json!([region("vale", Some("nowhere"), square(0.0, 30.0))]),
-            "unknown region",
+            json!([region("Vale", Some("Nowhere"), square(0.0, 30.0))]),
+            "unknown place",
         ),
         (
             "a border that crosses itself",
             json!([region(
-                "vale",
+                "Vale",
                 None,
                 vec![[0.0, 0.0], [20.0, 20.0], [20.0, 0.0], [0.0, 20.0]]
             )]),
-            "border crosses itself",
+            "outline crosses itself",
         ),
         (
             "a region that reaches past its parent",
             json!([
-                region("vale", None, square(0.0, 20.0)),
-                region("hamlet", Some("vale"), square(10.0, 30.0))
+                region("Vale", None, square(0.0, 20.0)),
+                region("Hamlet", Some("Vale"), square(10.0, 30.0))
             ]),
-            "region outside its parent",
+            "place outside what it lies in",
         ),
         (
             "siblings that overlap",
             json!([
-                region("vale", None, square(0.0, 20.0)),
-                region("dale", None, square(10.0, 30.0))
+                region("Vale", None, square(0.0, 20.0)),
+                region("Dale", None, square(10.0, 30.0))
             ]),
-            "regions overlap",
+            "places overlap",
         ),
     ];
     for (case, modules, rule) in cases {
@@ -106,15 +106,15 @@ fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
     }
 
     let shared = json!([
-        region("vale", None, square(0.0, 30.0)),
+        region("Vale", None, square(0.0, 30.0)),
         region(
-            "dale",
+            "Dale",
             None,
             vec![[30.0, 0.0], [39.0, 0.0], [39.0, 30.0], [30.0, 30.0]]
         ),
         region(
-            "hamlet",
-            Some("vale"),
+            "Hamlet",
+            Some("Vale"),
             vec![[0.0, 0.0], [30.0, 0.0], [30.0, 10.0], [0.0, 10.0]]
         ),
     ]);
@@ -130,10 +130,10 @@ fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
         .area("land", &Map::open(40, 40), json!([]))
         .area("house", &Map::open(8, 8), json!([]))
         .edit("area", "land", |land| {
-            land["parent"] = json!({ "area": path("area", "house") });
+            land["inside"] = json!({ "area": path("area", "house") });
         })
         .edit("area", "house", |house| {
-            house["parent"] = json!({ "area": path("area", "land") });
+            house["inside"] = json!({ "area": path("area", "land") });
         });
     assert!(
         rules(&refused(looped)).contains(&"areas within each other"),
@@ -143,10 +143,10 @@ fn the_loader_refuses_regions_that_do_not_make_a_tree_of_borders() {
         .area("land", &Map::open(40, 40), json!([]))
         .area("house", &Map::open(8, 8), json!([]))
         .edit("area", "house", |house| {
-            house["parent"] = json!({ "area": path("area", "land"), "region": "nowhere" });
+            house["inside"] = json!({ "area": path("area", "land"), "place": "Nowhere" });
         });
     assert!(
-        rules(&refused(unknown)).contains(&"unknown region"),
+        rules(&refused(unknown)).contains(&"unknown place"),
         "a parent region the parent area lacks"
     );
 }
@@ -166,7 +166,7 @@ fn a_long_name_is_set_in_the_middle_of_its_region_where_it_fits_largest() {
         .area(
             "land",
             &Map::open(100, 40),
-            json!([region("reach", None, arm_and_tower)]),
+            json!([region("Reach", None, arm_and_tower)]),
         )
         .hero("land", 2.0, 2.0)
         .load();
@@ -198,12 +198,12 @@ fn a_border_neighbours_share_is_one_stretch_parting_both() {
             &Map::open(20, 10),
             json!([
                 region(
-                    "west",
+                    "West",
                     None,
                     vec![[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]]
                 ),
                 region(
-                    "east",
+                    "East",
                     None,
                     vec![[10.0, 0.0], [20.0, 0.0], [20.0, 10.0], [10.0, 10.0]]
                 ),
@@ -264,15 +264,45 @@ fn a_stretch_of_ground_is_named_by_the_smallest_place_holding_all_of_it() {
     );
 }
 
+/// What a place lies in is the smallest that holds it, where it doesn't say: `none` lays it in the
+/// area itself, and a place of several pieces lies in what holds them all.
+#[test]
+fn a_place_lies_in_the_smallest_place_holding_it_unless_it_says_otherwise() {
+    let pieces = vec![square(16.0, 18.0), square(20.0, 24.0)];
+    let content = Game::new()
+        .area(
+            "land",
+            &Map::open(40, 40),
+            json!([
+                region("Vale", None, square(0.0, 30.0)),
+                region("Hamlet", None, square(5.0, 15.0)),
+                place("Orchards", None, pieces),
+                region("Outland", Some("none"), square(31.0, 39.0)),
+            ]),
+        )
+        .hero("land", 2.0, 2.0)
+        .edit("area", "land", |land| land["name"] = json!("Land"))
+        .load();
+    let land = area(&content, "land");
+    let trail_at = |x: f64, y: f64| Whereabouts::at(&content, land, Pos::new(x, y)).trail(&content);
+    assert_eq!(trail_at(10.0, 10.0), trail(&["Land", "Vale", "Hamlet"]));
+    assert_eq!(
+        trail_at(22.0, 22.0),
+        trail(&["Land", "Vale", "Orchards"]),
+        "a place of several pieces lies in what holds them all"
+    );
+    assert_eq!(trail_at(35.0, 35.0), trail(&["Land", "Outland"]));
+}
+
 fn nested() -> Game {
     Game::new()
         .area(
             "land",
             &Map::open(40, 40),
             json!([
-                region("vale", None, square(0.0, 30.0)),
-                region("hamlet", Some("vale"), square(5.0, 25.0)),
-                region("mill", Some("hamlet"), square(10.0, 20.0)),
+                region("Vale", None, square(0.0, 30.0)),
+                region("Hamlet", Some("Vale"), square(5.0, 25.0)),
+                region("Mill", Some("Hamlet"), square(10.0, 20.0)),
             ]),
         )
         .area("house", &Map::open(8, 8), json!([]))
@@ -280,22 +310,30 @@ fn nested() -> Game {
         .edit("area", "land", |land| land["name"] = json!("Land"))
         .edit("area", "house", |house| {
             house["name"] = json!("House");
-            house["parent"] = json!({ "area": path("area", "land"), "region": "mill" });
+            house["inside"] = json!({ "area": path("area", "land"), "place": "Mill" });
         })
 }
 
-fn region(key: &str, within: Option<&str>, border: Vec<[f64; 2]>) -> Value {
-    let name = format!("{}{}", key[..1].to_uppercase(), &key[1..]);
-    let mut region = json!({
-        "type": "region",
-        "key": key,
+/// The place `name`, shown by its border, stating what it lies `inside` where it does.
+fn region(name: &str, inside: Option<&str>, outline: Vec<[f64; 2]>) -> Value {
+    place(name, inside, vec![outline])
+}
+
+fn place(name: &str, inside: Option<&str>, outlines: Vec<Vec<[f64; 2]>>) -> Value {
+    let points = |outline: &Vec<[f64; 2]>| -> Value {
+        let points = outline.iter().map(|[x, y]| json!({ "x": x, "y": y }));
+        points.collect()
+    };
+    let mut place = json!({
+        "type": "place",
         "name": name,
-        "border": border.iter().map(|[x, y]| json!({ "x": x, "y": y })).collect::<Vec<_>>(),
+        "shows_name": "border",
+        "outlines": outlines.iter().map(points).collect::<Vec<_>>(),
     });
-    if let Some(within) = within {
-        region["within"] = json!(within);
+    if let Some(inside) = inside {
+        place["inside"] = json!(inside);
     }
-    region
+    place
 }
 
 fn square(from: f64, to: f64) -> Vec<[f64; 2]> {

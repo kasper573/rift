@@ -11,6 +11,7 @@ use super::{
     Heightfield, Level, LiquidLevel, LiquidSurface, PaintMap, PaintNames, SAMPLES_PER_METER,
     TileKey, WarmthMap, Ways, shore_distances,
 };
+use crate::core::content::SchemaMark;
 use crate::core::math::{Pos, Rect, Size, Within};
 use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, GridSize, Meters};
 
@@ -21,6 +22,7 @@ use crate::core::units::{CellPos, Celsius, Degrees, GROUND_ORIGIN, GridDims, Gri
 #[serde(deny_unknown_fields)]
 #[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Air {
+    #[schemars(transform = SchemaMark::Essential.with(true))]
     pub warmth: Celsius,
     pub lapse: Celsius,
 }

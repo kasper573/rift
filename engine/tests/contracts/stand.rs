@@ -1,5 +1,5 @@
 use bevy::math::Vec3;
-use engine::core::ground::{GroundSize, GroveField, Groves, PaintMap, SAMPLES_PER_METER};
+use engine::core::ground::{ClumpField, Clumps, GroundSize, PaintMap, SAMPLES_PER_METER};
 use engine::core::math::Pos;
 use engine::core::units::{GROUND_ORIGIN, MeterSize, Meters};
 use engine::systems::area::{self, AreaDef, PropPlacement};
@@ -79,10 +79,7 @@ fn a_terrains_stand_grows_its_props_wherever_it_paints_the_ground_as_densely_as_
 
     let skipped = woodland()
         .edit("area", "wood", |wood| {
-            wood["skips"] = json!([{
-                "at": { "x": tree.at.x + 0.5, "y": tree.at.y },
-                "piece": "stand",
-            }]);
+            wood["left_out"] = json!([{ "x": tree.at.x + 0.5, "y": tree.at.y }]);
         })
         .load_to_play();
     let id_skipped = skipped
@@ -160,7 +157,7 @@ fn a_wood_sown_thick_grows_spaced_apart_in_groves_with_bushes_in_its_glades_and_
         trees.len()
     );
 
-    let thick = GroveField::thick(GROVES);
+    let thick = ClumpField::thick(GROVES);
     let glade = |at: Pos<Meters>| thick.at(at) == 0.0;
     let cells = (GROVE_SIDE / 8) as usize;
     let open = (0..cells * cells)
@@ -267,7 +264,7 @@ fn a_stand_grows_in_clumps_of_its_own_and_one_of_the_same_clumps_lies_round_it()
             .collect()
     };
     let (crags, stones) = (of("crag"), of("stone"));
-    let (heart, skirt) = (GroveField::thick(CRAGS), GroveField::thick(STONES));
+    let (heart, skirt) = (ClumpField::thick(CRAGS), ClumpField::thick(STONES));
     assert!(
         crags.len() > 20 && stones.len() > crags.len(),
         "crags crop out, and more loose stone than crags lies about: {} and {}",
@@ -365,7 +362,7 @@ fn copse() -> Game {
             json!([]),
         )
         .edit("terrain", testkit::TURF, |turf| {
-            turf["groves"] = json!(GROVES);
+            turf["clumps"] = json!(GROVES);
             turf["stands"] = json!([
                 {
                     "props": [
@@ -374,22 +371,22 @@ fn copse() -> Game {
                         { "prop": path("prop", "birch"), "share": 0.5, "keeps_to": "edge" },
                     ],
                     "per_square_meter": 0.1,
-                    "scale": { "min": 0.8, "max": 1.2 },
+                    "size": [0.8, 1.2],
                     "seed": 5,
                     "apart": APART,
-                    "grows": "thick",
+                    "among": "clumps",
                     "patches": { "across": 96.0, "dominance": 2000.0 },
                 },
                 {
                     "props": [{ "prop": path("prop", "bush") }],
                     "per_square_meter": 0.05,
                     "seed": 9,
-                    "grows": "open",
+                    "among": "glades",
                 },
                 {
                     "props": [{ "prop": path("prop", "crag") }],
                     "per_square_meter": 0.05,
-                    "scale": { "min": CRAG_SCALE.0, "max": CRAG_SCALE.1 },
+                    "size": [CRAG_SCALE.0, CRAG_SCALE.1],
                     "seed": 11,
                     "clumps": CRAGS,
                 },
@@ -413,20 +410,20 @@ const PINE_TRUNK: f64 = 0.3;
 const BIRCH_TRUNK: f64 = 0.2;
 const BUSH_WIDE: f64 = 1.5;
 const APART: f64 = 0.8;
-const GROVES: Groves = Groves {
+const GROVES: Clumps = Clumps {
     across: Meters(64.0),
     open: 0.3,
     rim: 0.15,
     seed: 3,
 };
 const CRAG_SCALE: (f32, f32) = (1.0, 2.0);
-const CRAGS: Groves = Groves {
+const CRAGS: Clumps = Clumps {
     across: Meters(48.0),
     open: 0.85,
     rim: 0.05,
     seed: 21,
 };
-const STONES: Groves = Groves { open: 0.7, ..CRAGS };
+const STONES: Clumps = Clumps { open: 0.7, ..CRAGS };
 
 /// Turf to the west, a wood to the east whose terrain grows a stand of trees, and a rock placed
 /// in the wood.
@@ -446,10 +443,8 @@ fn woodland() -> Game {
             "terrain",
             "woodland",
             json!({
-                "name": "Woodland",
                 "color": [60, 90, 40, 255],
-                "surface": path("surface", testkit::TURF),
-                "walk": "walkable",
+                "footstep": path("sfx", testkit::STEP),
                 "stands": [{
                     "props": [{ "prop": path("prop", "tree") }],
                     "per_square_meter": PER_SQUARE_METER,
@@ -488,11 +483,7 @@ fn woodland() -> Game {
             ]),
         )
         .edit("area", "wood", |row| {
-            row["terrains"] = json!([
-                path("terrain", testkit::TURF),
-                path("terrain", testkit::ROCK),
-                path("terrain", "woodland"),
-            ]);
+            row["terrains"] = json!({ "0": path("terrain", testkit::TURF), "1": path("terrain", testkit::ROCK), "2": path("terrain", "woodland") });
         })
         .tiles("wood", area::PAINT, &paint)
         .hero("wood", 4.0, 50.0)

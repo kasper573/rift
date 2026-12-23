@@ -35,7 +35,7 @@ use engine::core::units::HourOfDay;
 use engine::core::units::Meters;
 use engine::systems::actor::Name;
 use engine::systems::area::Place;
-use engine::systems::area::{self, AreaId, AreaModule, AreaObject, spawnable};
+use engine::systems::area::{self, AreaId, AreaObject, LaidModule, spawnable};
 use engine::systems::class::{self, Class, ClassDef, ClassId};
 use engine::systems::dialogue::{self, Conversation, ConversationRequest};
 use engine::systems::input::map::InputMap;
@@ -1155,7 +1155,7 @@ fn area_for(content: &Content, owner: &ScriptBinding) -> Option<(AreaId, Pos<Met
             let placed = area::placed(content, area);
             let near = match (owner.row.kind, owner.row.object) {
                 (OBJECT_RUNNER, Some(index)) => match &placed.get(index as usize)?.module {
-                    AreaModule::Object(object) => object.shape.bounds().center(),
+                    LaidModule::Object(object) => object.shape.bounds().center(),
                     _ => area::load(content, area).center(),
                 },
                 (BLUEPRINT_RUNNER, Some(ordinal)) => {

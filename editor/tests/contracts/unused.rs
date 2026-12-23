@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use editor::unused::UnusedRow;
+use engine::systems::area::life::Life;
 use engine::systems::area::scene::SceneNode;
 use engine::systems::area::{AreaDef, AreaModule};
 use serde_json::json;
@@ -23,7 +24,7 @@ fn hermitage() -> Game {
         .asset("icons/stray.png", png(16, 16))
         .edit_scene("area", support::AREA, |scene| {
             let nodes = scene.as_array_mut().expect("a scene");
-            nodes.push(json!({ "type": "resident", "npc": path("npc", "wren"), "at": { "x": 2.0, "y": 2.0 } }));
+            nodes.push(json!({ "type": "life", "who": [{ "what": path("npc", "wren") }], "at": { "x": 2.0, "y": 2.0 } }));
             nodes.push(json!({ "type": "blueprint", "label": "rock", "blueprint": path("blueprint", "rock"), "at": { "x": 4.0, "y": 4.0 } }));
         })
 }
@@ -83,15 +84,15 @@ fn what_nothing_in_use_reaches_is_unused_at_any_depth() {
         };
     rescened(&mut editor, "Move Wren", |scene| {
         for node in scene {
-            if let Some(AreaModule::Resident(resident)) = node.as_module_mut() {
-                resident.at.x += 1.0;
+            if let Some(AreaModule::Life(Life { at: Some(at), .. })) = node.as_module_mut() {
+                at.x += 1.0;
             }
         }
     });
     let project = support::settled(&mut editor);
     assert!(project.unused.row(&path("npc", "wren")).is_none());
     rescened(&mut editor, "Send Wren away", |scene| {
-        scene.retain(|node| !matches!(node.as_module(), Some(AreaModule::Resident(_))));
+        scene.retain(|node| !matches!(node.as_module(), Some(AreaModule::Life(_))));
     });
     let project = support::settled(&mut editor);
     assert_eq!(

@@ -31,7 +31,7 @@ use crate::core::time::{UnixMillis, WallClock};
 use crate::core::units::{MeterPos, Meters, Percent, PlaybackRate, Seconds, Storey};
 use crate::systems::actor::playing::{self, Motion};
 use crate::systems::actor::{self, Hitbox, Hurt};
-use crate::systems::area::{AreaId, AreaModule, AreaTag, PropId};
+use crate::systems::area::{AreaId, AreaTag, LaidModule, PropId};
 use crate::systems::equipment::category::EquipmentCategoryDef;
 use crate::systems::equipment::{self, EquipmentPlace};
 use crate::systems::item::{
@@ -224,10 +224,8 @@ pub fn check_all(loading: &mut Loading) {
         .flat_map(|area| area::modules(&content, area))
         .flat_map(|module| -> Box<dyn Iterator<Item = ResourceId> + '_> {
             match module {
-                AreaModule::Spawner(spawner) => Box::new(spawner.resources(&content)),
-                AreaModule::Population(lives) => {
-                    Box::new(lives.population().get(&content).resources())
-                }
+                LaidModule::Spawner(spawner) => Box::new(spawner.resources()),
+                LaidModule::Population(lives) => Box::new(lives.population.resources()),
                 _ => Box::new(std::iter::empty()),
             }
         })

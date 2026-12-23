@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::sync::Mutex;
 
 use schemars::JsonSchema;
@@ -8,10 +8,9 @@ use bevy::prelude::*;
 
 use crate::core::audio::playback::SfxId;
 use crate::core::content::{
-    AudioRef, Content, ContentFile, ContentId, ContentProblem, ImageRef, NamedContent, RowCheck,
-    SchemaMark, nearest, serial,
+    AudioRef, Content, ContentFile, ContentId, ContentProblem, ImageRef, RowCheck, SchemaMark,
+    nearest, serial,
 };
-use crate::core::ground::{Air, AirWarmth};
 use crate::core::math::{Pos, Rect, Rgb, Rng, Within};
 use crate::core::render::world::clouds::{CloudCover, CloudDrift, Cover};
 use crate::core::render::world::sky::Daylight;
@@ -21,7 +20,7 @@ use crate::core::time::{
 use crate::core::units::{
     Celsius, DayHours, Degrees, GROUND_ORIGIN, HourOfDay, MeterSize, Meters, Seconds,
 };
-use crate::core::vfx::{ParamValue, VfxShaderId};
+use crate::core::vfx::ShaderUse;
 use crate::systems::area::heavens::NEAREST_SHELL;
 use crate::systems::area::sky::{self, Sky};
 use crate::systems::area::{Area, AreaId};
@@ -29,73 +28,57 @@ use crate::systems::launch::{ServerDay, ServerDaylight};
 use crate::systems::liquid::ripples::{RIPPLE_CELL, RippleSource};
 use crate::systems::{GameSettings, WorldArea};
 
-pub type ClimateId = ContentId<ClimateDef>;
+pub type WeatherId = ContentId<WeatherDef>;
 
 /// How many shells rain is drawn on round the eye at most, each over the whole picture.
 pub const MAX_RAIN_SHELLS: usize = 6;
 
-/// The weather of a spell: its wind, how much cloud covers the sky, how much water the cloud
+/// The weather of a moment: its wind, how much cloud covers the sky, how much water the cloud
 /// holds, how hard it rains under the cloud that holds water and how often lightning strikes. What
 /// grows and hangs in the area sways with the wind, the clouds drift with it and cast their
 /// shadows, the sky and the light dim under them, the more so the wetter they are, rain falls
 /// where cloud holding water drifts over, and shaders read all of it through the engine.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Weather {
-    #[schemars(extend("default" = Wind::default()))]
-    #[serde(default, skip_serializing_if = "Wind::is_calm")]
     pub wind: Wind,
     /// 0 no cloud, 1 wholly clouded over.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub clouds: f32,
     /// 0 soft white fair-weather cloud, 1 dark storm cloud.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub water: f32,
     /// 0 no rain, 1 a cloudburst, under the cloud that holds the most water.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub rain: f32,
     /// How many times a minute lightning strikes somewhere in sight, thunder rolling after.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
     pub lightning: f32,
 }
 
 /// The weather an area turns through: spells of weather, each lasting a while and giving way, over
-/// `turns`, to one of the spells that may follow it, by their weights. Its course starts at the
+/// `turns`, to one of the spells that may follow it, by their shares. Its course starts at the
 /// first spell as the server starts and runs alike on every client, the course `seed` sets; a
-/// server that holds the weather still keeps the first spell. With `regions`, the area is laid out
+/// server that holds the weather still keeps the first spell. With `patches`, the area is laid out
 /// in square regions that wide, each running a course of its own, which comes only to the spells
 /// whose bounds its air and its ground lie within, and the weather anywhere is the regions' round
-/// it, blended by how near their middles lie; without, the whole area runs one course. Its air lies
-/// as warm as `air` says; its rain falls as `rain` says, as snow where the air is cold enough and
-/// it has `snow`, and lightning strikes as `lightning` does; without them, no rain is seen, no snow
-/// and no lightning.
+/// it, blended by how near their middles lie; without, the whole area runs one course. Its rain
+/// falls as `rain` says, as snow where the air is cold enough as `snow` does, and lightning
+/// strikes as `lightning` does; without them it can't.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct ClimateDef {
-    /// What the climate is called.
-    #[schemars(transform = SchemaMark::Essential.with(true))]
-    pub name: String,
+pub struct WeatherDef {
     /// The kinds of weather the area turns through. Its course starts at the first.
     pub spells: Vec<Spell>,
     /// How long one spell takes to turn into the next.
     pub turns: Seconds,
+    /// How wide the square regions are that each run weather of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("one weather everywhere"))]
+    pub patches: Option<Meters>,
     /// Changes the order and length of spells that come about.
     #[schemars(extend("default" = 0))]
     #[serde(default, skip_serializing_if = "serial::is_zero_u64")]
     pub seed: u64,
-    /// How wide the square regions are that each run weather of their own.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("one weather everywhere"))]
-    pub regions: Option<Meters>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub air: Option<Air>,
     /// How rain falls here. None is seen without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rain: Option<Rainfall>,
+    /// How snow falls here where the air is cold enough. Rain falls as rain without it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snow: Option<Snowfall>,
     /// How lightning strikes here. None is seen without it.
@@ -105,23 +88,21 @@ pub struct ClimateDef {
 
 /// How an area's snow falls: wherever its rain would fall, as snow where the air lies colder than
 /// `below`, and as rain and snow mixed through the `mixes` degrees warmer, rain alone past them;
-/// drawn round the eye by a shader of the rain stage, filled with `params`, on a shell at each
+/// drawn round the eye by a shader of the rain stage, on a shell at each
 /// distance of `shells`; lying on the ground wholly after `settles` of the heaviest fall, and
 /// melting off it over `melts` once none falls; and sounding as `sounds`
 /// say, by how hard it snows.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Snowfall {
-    /// Draws the falling snow.
-    pub shader: VfxShaderId,
-    /// The values the snow's shader is filled with.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
-    pub params: BTreeMap<String, ParamValue>,
+    /// What draws the falling snow.
+    pub drawn_by: ShaderUse,
     /// The distances from the eye at which snow is drawn.
     pub shells: Vec<Meters>,
+    /// The air temperature under which all that falls is snow.
     pub below: Celsius,
+    /// Over how many degrees warmer it falls as rain and snow mixed.
     pub mixes: Celsius,
     /// How long the heaviest fall takes to cover the ground.
     pub settles: Seconds,
@@ -146,21 +127,17 @@ impl Snowfall {
 
 /// How an area's rain falls: from the clouds that hold water, carried `slant` metres downwind for
 /// every metre it falls in a full wind, so it lands downwind of the cloud it falls from; drawn
-/// round the eye by a shader of the rain stage, filled with `params`, on a shell at each distance
+/// round the eye by a shader of the rain stage, on a shell at each distance
 /// of `shells`; the ground soaking through over `wets` of a cloudburst and drying over `dries` once
 /// the rain stops; breaking the liquid it strikes as `ripples` tell, a drop `every` so often on
 /// each patch of liquid `scatter` wide in a cloudburst and fewer in lighter rain, or leaving it
 /// as it is without them; and sounding as `sounds` say.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Rainfall {
-    /// Draws the falling rain.
-    pub shader: VfxShaderId,
-    /// The values the rain's shader is filled with.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    #[schemars(transform = SchemaMark::ParamsOf.with("shader"))]
-    pub params: BTreeMap<String, ParamValue>,
+    /// What draws the falling rain.
+    pub drawn_by: ShaderUse,
     /// The distances from the eye at which rain is drawn.
     pub shells: Vec<Meters>,
     /// How far rain drifts downwind for every metre it falls in a full wind.
@@ -169,6 +146,7 @@ pub struct Rainfall {
     pub wets: Seconds,
     /// How long soaked ground takes to dry once the rain stops.
     pub dries: Seconds,
+    /// How drops break the liquid they strike. It is left as it is without.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ripples: Option<RippleSource>,
     /// What the rain sounds like, by how hard it falls.
@@ -177,24 +155,17 @@ pub struct Rainfall {
 }
 
 /// How lightning strikes: lighting the world, for a moment, `flash` times as brightly as the open
-/// sky lights it by day where it strikes within its thunder's `near`, fainter the further off, its
-/// thunder following.
+/// sky lights it by day where it strikes within `near`, fainter the further off; its thunder
+/// following at the speed of sound, the `clap` of a strike close by, sharp and soon lost to the
+/// air, and the `roll` that carries. Both play as loud as their clips for a strike within `near`.
+/// Further off the clap falls away with the square of the distance and the roll with its root,
+/// fading to nothing at `reach`.
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[schemars(transform = crate::core::content::laid_as_group)]
 pub struct Lightning {
     /// How brightly a close strike lights the world, against the open sky by day.
     pub flash: f32,
-    pub thunder: Thunder,
-}
-
-/// The thunder of a strike, following its flash at the speed of sound: the `clap` of a strike
-/// close by, sharp and soon lost to the air, and the `roll` that carries. Both play as loud as
-/// their clips for a strike within `near`. Further off the clap falls away with the square of the
-/// distance and the roll with its root, fading to nothing at `reach`.
-#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Thunder {
     /// The sharp crack of a strike close by, soon lost with distance.
     pub clap: SfxId,
     /// The rumble that carries far.
@@ -214,8 +185,8 @@ pub struct ThunderHeard {
     pub after: Seconds,
 }
 
-impl Thunder {
-    /// How fast thunder travels, in metres a second.
+impl Lightning {
+    /// How fast its thunder travels, in metres a second.
     const SPEED: f64 = 343.0;
 
     /// How near a strike `away` is: 1 within `near`, falling away with the distance.
@@ -230,27 +201,69 @@ impl Thunder {
         ThunderHeard {
             clap: nearness * nearness,
             roll: nearness.sqrt() * carried,
-            after: Seconds((away.0 / Thunder::SPEED) as f32),
+            after: Seconds((away.0 / Lightning::SPEED) as f32),
         }
     }
 }
 
 /// A spell of weather: what it is called, its weather, how long it lasts at the shortest and the
-/// longest, and the spells that may follow it, each by its name with its weight; with none, it
-/// holds for good. It comes only over a region whose air and ground lie `within` its bounds.
+/// longest, and the spells that may follow it, each by its name with its share; with none, it
+/// holds for good. It comes `only_where` a region's air and ground lie within its bounds.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Spell {
     /// What the spell is called. Other spells follow it by this name.
     pub name: String,
-    pub weather: Weather,
-    /// How long the spell holds before another follows.
-    pub lasts: SpellLength,
+    /// The wind that blows.
+    #[schemars(extend("default" = Wind::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub wind: Wind,
+    /// 0 no cloud, 1 wholly clouded over.
+    #[schemars(extend("default" = 0.0))]
+    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
+    pub clouds: f32,
+    /// 0 soft white fair-weather cloud, 1 dark storm cloud.
+    #[schemars(extend("default" = 0.0))]
+    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
+    pub water: f32,
+    /// 0 no rain, 1 a cloudburst, under the cloud that holds the most water.
+    #[schemars(extend("default" = 0.0))]
+    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
+    pub rain: f32,
+    /// How many times a minute lightning strikes somewhere in sight, thunder rolling after.
+    #[schemars(extend("default" = 0.0))]
+    #[serde(default, skip_serializing_if = "serial::is_zero_f32")]
+    pub lightning: f32,
+    /// How long the spell holds before another follows. One that nothing follows holds for good.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(transform = SchemaMark::Blank.with("for good"))]
+    pub lasts: Option<SpellLength>,
     /// The spells that may follow it. With none, it holds for good.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub next: Vec<NextSpell>,
+    /// Where the spell may come, by how warm the air and how wet the ground is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub within: Option<SpellBounds>,
+    pub only_where: Option<SpellBounds>,
+}
+
+impl Spell {
+    pub fn weather(&self) -> Weather {
+        Weather {
+            wind: self.wind,
+            clouds: self.clouds,
+            water: self.water,
+            rain: self.rain,
+            lightning: self.lightning,
+        }
+    }
+
+    /// How long it lasts, which nothing reads of a spell that holds for good.
+    fn length(&self) -> SpellLength {
+        self.lasts.unwrap_or(SpellLength {
+            shortest: Seconds(3600.0),
+            longest: Seconds(3600.0),
+        })
+    }
 }
 
 /// Where a spell may come: over a region whose air lies within `warmth`, at its ground, and whose
@@ -287,8 +300,8 @@ impl SpellBounds {
     }
 }
 
-/// One of the square regions an area's climate lays it out in, by its column and row from the
-/// ground's corner; the whole area where the climate lays out none.
+/// One of the square regions an area's weather lays it out in, by its column and row from the
+/// ground's corner; the whole area where the weather lays out none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WeatherRegion {
     pub column: i64,
@@ -311,7 +324,7 @@ pub struct ClimateRegion {
 }
 
 impl ClimateRegion {
-    /// The only region of a climate that lays out none, where every spell may come.
+    /// The only region of a weather that lays out none, where every spell may come.
     pub fn whole() -> ClimateRegion {
         ClimateRegion {
             at: WeatherRegion { column: 0, row: 0 },
@@ -321,7 +334,8 @@ impl ClimateRegion {
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "[Seconds; 2]", into = "[Seconds; 2]")]
+#[schemars(with = "[Seconds; 2]")]
 pub struct SpellLength {
     /// The least time it lasts.
     pub shortest: Seconds,
@@ -329,25 +343,30 @@ pub struct SpellLength {
     pub longest: Seconds,
 }
 
+crate::two_ends!(SpellLength { shortest, longest }: Seconds);
+
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NextSpell {
     /// The name of the spell that may follow.
     pub spell: String,
     /// How likely it is to follow, against the other spells listed.
-    pub weight: f32,
+    #[schemars(extend("default" = serial::one_f32()))]
+    #[serde(
+        default = "serial::one_f32",
+        skip_serializing_if = "serial::is_one_f32"
+    )]
+    pub share: f32,
 }
 
-/// A sound of what falls, rain or snow, on its soundscape `channel`: loudest where it falls `falls`
+/// A sound of what falls, rain or snow: loudest where it falls `falls`
 /// hard, 0 to 1, fading out toward the next sound's either way, at `volume`, and silent where
 /// nothing falls.
 #[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FallSound {
-    /// The channel it plays on. Sounds that share one take each other's place.
-    pub channel: u32,
     /// The loop that plays.
-    pub file: AudioRef,
+    pub sound: AudioRef,
     /// How hard it must be falling for this sound to be loudest, from 0 to 1.
     pub falls: f32,
     /// How loud it plays at its loudest.
@@ -359,7 +378,7 @@ pub struct FallSound {
     pub volume: f32,
 }
 
-/// Where a climate's course stands: the spell under way, which one follows it, when it began and
+/// Where a weather's course stands: the spell under way, which one follows it, when it began and
 /// when it gives way.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpellCourse {
@@ -645,7 +664,7 @@ impl Courses {
         now: UnixMillis,
         at: Pos<Meters>,
     ) -> Weather {
-        area.climate
+        area.weather
             .regions_round(at)
             .blend(|region| self.region_weather(area, course, now, region))
     }
@@ -662,8 +681,8 @@ impl Courses {
         reach: Meters,
     ) -> CloudCover {
         let Some(wide) = area
-            .climate
-            .regions
+            .weather
+            .patches
             .filter(|_| matches!(course, TimeCourse::Since(_)))
         else {
             return self.weather_at(area, course, now, around).cloud_cover();
@@ -707,13 +726,13 @@ impl Courses {
         region: WeatherRegion,
     ) -> Weather {
         if let TimeCourse::Held(spell) = course {
-            return area.climate.held(spell);
+            return area.weather.held(spell);
         }
         let along = self.along(area, course, now, region);
-        area.climate.weather_at(along, now)
+        area.weather.weather_at(along, now)
     }
 
-    /// The spell under way over the region nearest `at`, by its place among the climate's spells.
+    /// The spell under way over the region nearest `at`, by its place among the weather's spells.
     pub fn spell_at(
         &mut self,
         area: &Area,
@@ -724,7 +743,7 @@ impl Courses {
         match course {
             TimeCourse::Held(spell) => spell,
             TimeCourse::Since(_) => {
-                let region = area.climate.region_holding(at);
+                let region = area.weather.region_holding(at);
                 self.along(area, course, now, region)
                     .map_or(0, |along| along.spell())
             }
@@ -740,7 +759,7 @@ impl Courses {
     ) -> Option<SpellCourse> {
         let region = area.weather_region(region);
         let along =
-            area.climate
+            area.weather
                 .course_at(course, now, self.walked.get(&region.at).copied(), &region)?;
         if self.walked.len() >= COURSES_KEPT + self.covered && !self.walked.contains_key(&region.at)
         {
@@ -751,7 +770,7 @@ impl Courses {
     }
 }
 
-/// The regions whose weather makes the weather at a place: the one region of a climate that lays
+/// The regions whose weather makes the weather at a place: the one region of a weather that lays
 /// out none, or the four whose middles lie round it, north-west, north-east, south-west and
 /// south-east, the place lying `across` of the way east from the western pair's middles to the
 /// eastern's and `down` of the way south.
@@ -797,7 +816,7 @@ pub fn shown_courses(world: &World, area: AreaId) -> Option<Courses> {
 }
 
 /// The spell under way over the region the camera's subject stands in, of the shown `area`, at the
-/// server's moment, by its place among the climate's spells, once the server has told the
+/// server's moment, by its place among the weather's spells, once the server has told the
 /// weather's course.
 pub fn spell_now(world: &mut World, area: AreaId, at: Pos<Meters>) -> Option<usize> {
     let now = server_now(world)?;
@@ -814,7 +833,7 @@ pub fn weather_now(world: &mut World, area: AreaId, at: Pos<Meters>) -> (Weather
     let content = world.resource::<Content>().clone();
     let shown = super::shared(&content, area);
     let (Some(now), Some(course)) = (server_now(world), world.resource::<WeatherClock>().0) else {
-        let first = shown.climate.first();
+        let first = shown.weather.first();
         return (first, first.wind);
     };
     let middle = shown.size.bounds().center();
@@ -825,7 +844,7 @@ pub fn weather_now(world: &mut World, area: AreaId, at: Pos<Meters>) -> (Weather
 }
 
 /// How cloud covers the sky over the ground of `area` as far as `reach` round `around`, as the
-/// server's courses have it this moment: its climate's first spell's all over before the client
+/// server's courses have it this moment: its weather's first spell's all over before the client
 /// knows them.
 pub fn cloud_cover_now(
     world: &mut World,
@@ -836,7 +855,7 @@ pub fn cloud_cover_now(
     let content = world.resource::<Content>().clone();
     let shown = super::shared(&content, area);
     let (Some(now), Some(course)) = (server_now(world), world.resource::<WeatherClock>().0) else {
-        return shown.climate.first().cloud_cover();
+        return shown.weather.first().cloud_cover();
     };
     courses_of(world, area).cloud_cover(shown, course, now, around, reach)
 }
@@ -850,7 +869,7 @@ fn courses_of(world: &mut World, area: AreaId) -> &mut Courses {
 }
 
 /// The sky over the area a world serves, as its server keeps it for everyone there: the weather
-/// its climate's course makes this tick at the area's middle, which carries its clouds, how far
+/// its weather's course makes this tick at the area's middle, which carries its clouds, how far
 /// they have drifted on that wind, and where each region's course stands, for the weather asked
 /// of a place. A course begun anew starts the clouds over, where the field has them undrifted, so
 /// the same course plays the same sky again.
@@ -877,7 +896,7 @@ impl ServerSky {
         at: Pos<Meters>,
     ) -> Weather {
         match course {
-            None => area.climate.first(),
+            None => area.weather.first(),
             Some(course) => self
                 .courses
                 .lock()
@@ -1041,154 +1060,148 @@ impl Weather {
     }
 }
 
-impl NamedContent for ClimateDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl ContentFile for ClimateDef {
-    const TABLE: &'static str = "climate";
+impl ContentFile for WeatherDef {
+    const TABLE: &'static str = "weather";
     const BASED: bool = true;
     const DEFAULTED: bool = true;
 
     fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
-        cx.range("/spells", self.spells.len(), 1, 64, "spells");
+        cx.range("/spells", self.spells.len(), 1, MAX_SPELLS, "spells");
         cx.at_least("/turns", self.turns.0, 0.0, "seconds");
         for (index, spell) in self.spells.iter().enumerate() {
             let at = format!("/spells/{index}");
-            cx.text(format!("{at}/name"), &spell.name, 1, 60);
-            spell.weather.check(&format!("{at}/weather"), cx);
-            cx.range(
-                format!("{at}/lasts/shortest"),
-                spell.lasts.shortest.0,
-                1.0,
-                spell.lasts.longest.0,
-                "seconds, at most the longest",
-            );
-            for (follows, next) in spell.next.iter().enumerate() {
-                if !self.spells.iter().any(|other| other.name == next.spell) {
-                    cx.error(
-                        format!("{at}/next/{follows}/spell"),
-                        "unknown spell",
-                        &next.spell,
-                        "the name of one of the climate's spells",
-                    );
-                }
-                cx.at_least(
-                    format!("{at}/next/{follows}/weight"),
-                    next.weight,
-                    0.0,
-                    "weight",
-                );
-            }
-            if !spell.next.is_empty() && spell.next.iter().all(|next| next.weight <= 0.0) {
+            self.check_spell(spell, &at, cx);
+            if self.spells[..index]
+                .iter()
+                .any(|other| other.name == spell.name)
+            {
                 cx.error(
-                    format!("{at}/next"),
-                    "no spell follows",
-                    "every weight 0",
-                    "a weight over 0 for some spell to follow",
+                    format!("{at}/name"),
+                    "duplicate name",
+                    &spell.name,
+                    "Each spell needs a name of its own.",
                 );
             }
         }
-        if let Some(wide) = self.regions {
-            cx.at_least("/regions", wide.0, 1.0, "metres a region is wide");
-        }
-        if let Some(air) = self.air {
-            cx.range(
-                "/air/warmth",
-                air.warmth.0,
-                AirWarmth::COLDEST.0,
-                -AirWarmth::COLDEST.0,
-                "°C at the sea's level",
-            );
-            cx.range(
-                "/air/lapse",
-                air.lapse.0,
-                0.0,
-                20.0,
-                "°C colder a kilometre up",
-            );
+        if let Some(wide) = self.patches {
+            cx.at_least("/patches", wide.0, 1.0, "metres a patch is wide");
         }
         if let Some(rain) = &self.rain {
             rain.check("/rain", cx);
         }
         if let Some(snow) = &self.snow {
             snow.check("/snow", cx);
-            if self.air.is_none() {
-                cx.error(
-                    "/snow",
-                    "no air",
-                    "snow without the air's warmth",
-                    "an air for the snow to fall where it is cold",
-                );
-            }
-            if self.rain.is_none() {
-                cx.error(
-                    "/snow",
-                    "no rain",
-                    "snow without rain",
-                    "a rainfall for the snow to fall where it would",
-                );
-            }
         }
         if let Some(lightning) = &self.lightning {
-            cx.range(
-                "/lightning/flash",
-                lightning.flash,
-                0.0,
-                16.0,
-                "times the open sky's light by day",
-            );
-            let thunder = lightning.thunder;
-            cx.range(
-                "/lightning/thunder/near",
-                thunder.near.0,
-                1.0,
-                f64::MAX,
-                "metres",
-            );
-            if thunder.reach <= thunder.near {
-                cx.error(
-                    "/lightning/thunder/reach",
-                    "out of range",
-                    format!("{} m", thunder.reach.0),
-                    format!("further than its near of {} m", thunder.near.0),
-                );
-            }
+            lightning.check("/lightning", cx);
         }
     }
 }
 
-impl Default for ClimateDef {
-    fn default() -> ClimateDef {
-        ClimateDef::always(Weather::default())
+/// The most spells a weather turns through.
+const MAX_SPELLS: usize = 64;
+
+impl Default for WeatherDef {
+    fn default() -> WeatherDef {
+        WeatherDef::always(Weather::default())
     }
 }
 
-impl ClimateDef {
-    /// A climate of one spell that never changes: `weather`, for good.
-    pub fn always(weather: Weather) -> ClimateDef {
-        ClimateDef {
-            name: String::new(),
+impl WeatherDef {
+    /// A weather of one spell that never changes: `weather`, for good.
+    pub fn always(weather: Weather) -> WeatherDef {
+        WeatherDef {
             spells: vec![Spell {
                 name: "Always".to_owned(),
-                weather,
-                lasts: SpellLength {
-                    shortest: Seconds(3600.0),
-                    longest: Seconds(3600.0),
-                },
+                wind: weather.wind,
+                clouds: weather.clouds,
+                water: weather.water,
+                rain: weather.rain,
+                lightning: weather.lightning,
+                lasts: None,
                 next: Vec::new(),
-                within: None,
+                only_where: None,
             }],
             turns: Seconds(60.0),
+            patches: None,
             seed: 0,
-            regions: None,
-            air: None,
             rain: None,
             snow: None,
             lightning: None,
+        }
+    }
+
+    fn check_spell(&self, spell: &Spell, at: &str, cx: &mut RowCheck) {
+        cx.text(format!("{at}/name"), &spell.name, 1, 60);
+        spell.weather().check(at, cx);
+        if spell.rain > 0.0 && self.rain.is_none() {
+            cx.error(
+                format!("{at}/rain"),
+                "no rain",
+                spell.rain,
+                "This weather can't rain. Add Rain or take it off the spell.",
+            );
+        }
+        if spell.lightning > 0.0 && self.lightning.is_none() {
+            cx.error(
+                format!("{at}/lightning"),
+                "no lightning",
+                spell.lightning,
+                "This weather can't thunder. Add Lightning or take it off the spell.",
+            );
+        }
+        match &spell.lasts {
+            Some(lasts) => cx.range(
+                format!("{at}/lasts/0"),
+                lasts.shortest.0,
+                1.0,
+                lasts.longest.0,
+                "seconds, at most the longest",
+            ),
+            None if spell.next.is_empty() => {}
+            None => cx.error(
+                format!("{at}/lasts"),
+                "no length",
+                &spell.name,
+                "How long does it last, before another follows?",
+            ),
+        }
+        for (follows, next) in spell.next.iter().enumerate() {
+            if self.spell_named(&next.spell).is_none() {
+                cx.error(
+                    format!("{at}/next/{follows}/spell"),
+                    "unknown spell",
+                    &next.spell,
+                    "There is no spell of that name.",
+                );
+            }
+            cx.at_least(
+                format!("{at}/next/{follows}/share"),
+                next.share,
+                0.0,
+                "times as likely",
+            );
+        }
+        if !spell.next.is_empty() && spell.next.iter().all(|next| next.share <= 0.0) {
+            cx.error(
+                format!("{at}/next"),
+                "no spell follows",
+                "every share 0",
+                "One of them must be able to follow.",
+            );
+        }
+    }
+
+    /// The weather with only what its spells can bring: no rain where none rains, and with it no
+    /// snow, and no lightning where it never strikes.
+    pub fn that_comes(&self) -> WeatherDef {
+        let rains = self.spells.iter().any(|spell| spell.rain > 0.0);
+        let strikes = self.spells.iter().any(|spell| spell.lightning > 0.0);
+        WeatherDef {
+            rain: self.rain.clone().filter(|_| rains),
+            snow: self.snow.clone().filter(|_| rains),
+            lightning: self.lightning.filter(|_| strikes),
+            ..self.clone()
         }
     }
 
@@ -1197,16 +1210,16 @@ impl ClimateDef {
         self.held(0)
     }
 
-    /// The weather of the spell at `spell` among the climate's spells, held there for good; the
+    /// The weather of the spell at `spell` among the weather's spells, held there for good; the
     /// last spell's past the end.
     pub fn held(&self, spell: usize) -> Weather {
         self.spells
             .get(spell)
             .or(self.spells.last())
-            .map_or_else(Weather::default, |spell| spell.weather)
+            .map_or_else(Weather::default, Spell::weather)
     }
 
-    /// The place among the climate's spells of the one named `name`.
+    /// The place among the weather's spells of the one named `name`.
     pub fn spell_named(&self, name: &str) -> Option<usize> {
         self.spells.iter().position(|spell| spell.name == name)
     }
@@ -1221,16 +1234,16 @@ impl ClimateDef {
         let next = of
             .next
             .iter()
-            .max_by(|a, b| a.weight.total_cmp(&b.weight))
+            .max_by(|a, b| a.share.total_cmp(&b.share))
             .and_then(|next| self.spell_named(&next.spell));
         let Some(next) = next else {
-            return of.weather;
+            return of.weather();
         };
-        let left = of.lasts.longest.0 * (1.0 - phase.clamp(0.0, 1.0));
-        let turning = self.turns.0.min(of.lasts.longest.0).max(f32::EPSILON);
+        let left = of.length().longest.0 * (1.0 - phase.clamp(0.0, 1.0));
+        let turning = self.turns.0.min(of.length().longest.0).max(f32::EPSILON);
         let share = (1.0 - left / turning).clamp(0.0, 1.0);
-        of.weather.toward(
-            &self.spells[next].weather,
+        of.weather().toward(
+            &self.spells[next].weather(),
             share * share * (3.0 - 2.0 * share),
         )
     }
@@ -1262,7 +1275,7 @@ impl ClimateDef {
 
     /// The regions whose weather makes the weather at `at`.
     pub fn regions_round(&self, at: Pos<Meters>) -> RegionsRound {
-        let Some(wide) = self.regions else {
+        let Some(wide) = self.patches else {
             return RegionsRound::One(WeatherRegion { column: 0, row: 0 });
         };
         let along = |value: f64, origin: f64| (value - origin) / wide.0 - 0.5;
@@ -1281,7 +1294,7 @@ impl ClimateDef {
 
     /// The region `at` lies in.
     pub fn region_holding(&self, at: Pos<Meters>) -> WeatherRegion {
-        let Some(wide) = self.regions else {
+        let Some(wide) = self.patches else {
             return WeatherRegion { column: 0, row: 0 };
         };
         WeatherRegion {
@@ -1292,7 +1305,7 @@ impl ClimateDef {
 
     /// The middle of `region`'s ground in an area whose ground spans `bounds`, held within them.
     pub fn region_middle(&self, region: WeatherRegion, bounds: Rect<Meters>) -> Pos<Meters> {
-        let Some(wide) = self.regions else {
+        let Some(wide) = self.patches else {
             return bounds.center();
         };
         let middle = |index: i64, origin: f64| origin + (index as f64 + 0.5) * wide.0;
@@ -1305,7 +1318,7 @@ impl ClimateDef {
     /// Whether the spell at `spell` may come over `region`.
     fn comes_over(&self, spell: usize, region: &ClimateRegion) -> bool {
         self.spells[spell]
-            .within
+            .only_where
             .is_none_or(|bounds| bounds.hold(&region.climate))
     }
 
@@ -1315,7 +1328,7 @@ impl ClimateDef {
         let Some(at) = at else {
             return self.first();
         };
-        let weather = self.spells[at.spell].weather;
+        let weather = self.spells[at.spell].weather();
         if self.spells[at.spell].next.is_empty() {
             return weather;
         }
@@ -1327,7 +1340,7 @@ impl ClimateDef {
             .max(f32::EPSILON);
         let share = (1.0 - left / turning).clamp(0.0, 1.0);
         weather.toward(
-            &self.spells[at.next].weather,
+            &self.spells[at.next].weather(),
             share * share * (3.0 - 2.0 * share),
         )
     }
@@ -1346,8 +1359,8 @@ impl ClimateDef {
         let mut rng =
             Rng::new(self.region_seed(region.at) ^ step.wrapping_mul(0x9E37_79B9_7F4A_7C15));
         let of = &self.spells[spell.min(self.spells.len() - 1)];
-        let lasts =
-            of.lasts.shortest.0 + (of.lasts.longest.0 - of.lasts.shortest.0) * rng.rand_float();
+        let length = of.length();
+        let lasts = length.shortest.0 + (length.longest.0 - length.shortest.0) * rng.rand_float();
         let may: Vec<(usize, f32)> = of
             .next
             .iter()
@@ -1356,8 +1369,7 @@ impl ClimateDef {
                     .spells
                     .iter()
                     .position(|other| other.name == next.spell)?;
-                (next.weight > 0.0 && self.comes_over(index, region))
-                    .then_some((index, next.weight))
+                (next.share > 0.0 && self.comes_over(index, region)).then_some((index, next.share))
             })
             .collect();
         let total: f32 = may.iter().map(|(_, weight)| weight).sum();
@@ -1379,16 +1391,37 @@ impl ClimateDef {
         }
     }
 
-    /// The seed `region`'s course draws from: the climate's own for the one region of a climate
+    /// The seed `region`'s course draws from: the weather's own for the one region of a weather
     /// that lays out none, so its course runs as it always has.
     fn region_seed(&self, region: WeatherRegion) -> u64 {
-        if self.regions.is_none() {
+        if self.patches.is_none() {
             return self.seed;
         }
         let mut hash = (region.column as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
             ^ (region.row as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
         hash ^= hash >> 31;
         self.seed ^ hash.wrapping_mul(0xFF51_AFD7_ED55_8CCD)
+    }
+}
+
+impl Lightning {
+    fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        cx.range(
+            format!("{pointer}/flash"),
+            self.flash,
+            0.0,
+            16.0,
+            "times the open sky's light by day",
+        );
+        cx.at_least(format!("{pointer}/near"), self.near.0, 1.0, "metres");
+        if self.reach <= self.near {
+            cx.error(
+                format!("{pointer}/reach"),
+                "out of range",
+                format!("{} m, within its near of {} m", self.reach.0, self.near.0),
+                "The roll must carry further than the clap.",
+            );
+        }
     }
 }
 
@@ -1479,7 +1512,7 @@ fn check_sounds(sounds: &[FallSound], pointer: &str, cx: &mut RowCheck) {
 }
 
 impl SpellCourse {
-    /// Which of the climate's spells is under way, by its place among them.
+    /// Which of the weather's spells is under way, by its place among them.
     pub fn spell(&self) -> usize {
         self.spell
     }

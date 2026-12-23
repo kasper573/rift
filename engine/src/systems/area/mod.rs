@@ -7,9 +7,13 @@ pub mod fog;
 pub mod ground_sound;
 pub mod heavens;
 pub mod laid;
+pub mod life;
 pub mod lighting;
 pub mod made_terrain;
+pub mod module;
+pub mod numbered;
 pub mod object;
+pub mod place;
 pub mod prop;
 pub mod prop_material;
 pub mod query;
@@ -35,32 +39,36 @@ pub mod warp;
 pub mod weather;
 
 pub use blueprint::{BlueprintDef, Flattened, PlacedBlueprint, Placement};
-pub use character_select::{AreaFixture, CharacterPlace, CharacterPlaceIndex, Overlook};
+pub use character_select::{CharacterPlace, CharacterPlaceIndex, Overlook};
 pub use fog::{FogBank, FogShafts, LaidFog};
 
 pub use climbs::{ClimbStep, FoundWay, Goer};
-pub use lighting::{LightingDef, LightingId, PointLightDef};
-pub use made_terrain::MadeTerrain;
+pub use life::{Life, LifeGround, LifeKind, LifeRound, LifeShare, LifeWaves};
+pub use lighting::{AreaLight, PointLightDef};
+pub use made_terrain::{MadeGround, MadeTerrain};
+pub use module::{AreaModule, AreaModuleKind, LaidModule, Resident, SafeGround};
+pub use numbered::Numbered;
 pub use object::{AreaObject, ObjectDef, ObjectShape};
+pub use place::{AreaPlace, PlaceFog, ShowsName};
 pub use prop::{
-    Footprint, PropDef, PropId, PropPlacement, PropStance, StrewClearing, StrewDef, StrewId,
-    StrewMix, StrewOf, Strewn,
+    Footprint, PropDef, PropId, PropPlacement, PropStance, Scatter, SizeRange, StrewClearing,
+    Strewn,
 };
 pub use scene::SceneNode;
 pub use script::{
     AREA_RUNNER, BLUEPRINT_RUNNER, OBJECT_RUNNER, PLACED_RUNNERS, Place, Started, Warps,
 };
 pub use snap::SnapSurfaces;
-pub use soundscape::{LaidSoundscape, SoundChannel, SoundscapeDef, SoundscapeId};
+pub use soundscape::{LaidSoundscape, SoundLoop};
 pub use storey::{AreaBuilding, AreaClimb, ReachEnd, Storeys};
 
 use self::carve::Carvings;
-pub use terrain::{SurfaceDef, SurfaceId, TerrainDef, TerrainId, Walk};
+pub use terrain::{TerrainDef, TerrainId};
 pub use walk::{AreaWalk, WalkLayer, WalkQuestion, WalkReach, WalksHeld};
 pub use weather::{
-    ClimateDef, ClimateId, ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS,
-    NextSpell, Rainfall, RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength,
-    TimeOfDay, TimeOfDayName, Weather, WeatherRegion, Wind,
+    ClimateRegion, DayCycle, FallSound, Lightning, MAX_RAIN_SHELLS, NextSpell, Rainfall,
+    RegionClimate, Snowfall, Spell, SpellBounds, SpellCourse, SpellLength, TimeOfDay,
+    TimeOfDayName, Weather, WeatherDef, WeatherId, WeatherRegion, Wind,
 };
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -78,7 +86,6 @@ use bevy_math::{Vec3, Vec3Swizzles};
 use schemars::JsonSchema;
 use schemars::generate::SchemaSettings;
 use serde::{Deserialize, Serialize};
-use strum::{EnumString, IntoStaticStr, VariantArray};
 
 use self::recheck::{AreasRechecked, Rechecked};
 use crate::core::aged::AgedHold;
@@ -96,43 +103,38 @@ use crate::core::content::{
 use crate::core::derived::{self, DerivedKey};
 use crate::core::geometry::inside_outline;
 use crate::core::ground::{
-    BodyHeld, Channel, DrawnBody, DrawnLiquid, DrawnLiquids, FreezingLiquids, GroundGrid,
-    GroundSize, GroundValue, Groundwork, Groundworks, Heightfield, KeptGround, LaidGround,
-    LiquidMap, LiquidSurface, MAX_TERRAINS, MIN_SIDE, MadeTerrains, PaintMap, RainMap, Relief,
-    SAMPLES_PER_METER, StoodOn, TILE_SIDE, TileAt, TileKey, TileVersion, UpperFloor, WalkedLiquids,
-    WarmthMap, frozen_over, painted_over,
+    Air, FreezingLiquids, GroundGrid, GroundSize, GroundValue, Groundwork, Groundworks,
+    Heightfield, KeptGround, LaidGround, LiquidMap, LiquidSurface, MAX_TERRAINS, MIN_SIDE,
+    MadeTerrains, PaintMap, RainMap, Relief, SAMPLES_PER_METER, StoodOn, TILE_SIDE, TileAt,
+    TileKey, TileVersion, UpperFloor, WalkedLiquids, WarmthMap, frozen_over, painted_over,
 };
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::render::world::gpu::arena::Housed;
-use crate::core::script::{Expr, ScriptModule, Scripts};
+use crate::core::script::Scripts;
 use crate::core::spatial::SpatialIndex;
 use crate::core::units::{
-    Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Seconds, Storey, StoreyPos,
+    Celsius, Degrees, GROUND_ORIGIN, GridDims, MeterSize, Meters, Storey, StoreyPos,
 };
 use crate::systems::GameSettings;
-use crate::systems::actor::Pose;
 use crate::systems::area::scenery::expand::SceneryChunk;
-use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::sky::SkyTable;
 use crate::systems::area::stand::{GrownProp, Stands};
 use crate::systems::area_instance::AreaInstanceRules;
 use crate::systems::area_map::pictures::MapDetail;
 use crate::systems::build::building::DoorLeaf;
 use crate::systems::build::{
-    Building, BuiltPiece, BuiltPieces, Climb, Floor, LaidFault, LaidOn, LaidProp, LaidWork, Roof,
-    WallRun,
+    BuiltPiece, BuiltPieces, Climb, LaidFault, LaidOn, LaidProp, LaidWork, WallRun,
 };
-use crate::systems::liquid::{Footing, LiquidDef, LiquidId, LiquidLaid, MAX_LIQUIDS};
-use crate::systems::mount::MountKind;
+use crate::systems::liquid::{Footing, LiquidDef, LiquidId, MAX_LIQUIDS};
+use crate::systems::mount::MountsAllowed;
 use crate::systems::movement::field::CELL;
 use crate::systems::movement::{Bodies, WalkLimits};
 use crate::systems::npc::NpcId;
-use crate::systems::population::{Lives, PopulationDef, ThickPopulation};
-use crate::systems::region::{self, AreaParent, RegionDef, RegionFault, Regions};
-use crate::systems::spawner::{Spawner, Stocked};
-use crate::systems::way::Way;
-use automatic::{AutomaticPiece, LaidAutomatic, Skip};
-use blueprint::{FlattenAt, FlattenError};
+use crate::systems::population::{LivesIn, ThickPopulation};
+use crate::systems::region::{self, AreaInside, RegionDef, RegionFault, Regions};
+use crate::systems::spawner::Stocked;
+use automatic::{AutomaticPiece, LaidAutomatic};
+use blueprint::{FlattenAt, FlattenError, FlattenedOnto};
 use lighting::MAX_LIGHTS;
 use prop::MAX_PROPS;
 use scene::{SCENE, SCENE_FILE, scene_file};
@@ -151,20 +153,10 @@ pub fn content(registry: &mut ContentRegistry) {
         .bundle::<PropDef>()
         .file::<prop_material::PropMaterialDef>()
         .file::<TerrainDef>()
-        .named::<TerrainDef>()
-        .file::<SurfaceDef>()
-        .named::<SurfaceDef>()
         .bundle::<BlueprintDef>()
         .bundle::<AreaDef>()
         .named::<AreaDef>()
-        .file::<LightingDef>()
-        .named::<LightingDef>()
-        .file::<ClimateDef>()
-        .named::<ClimateDef>()
-        .file::<SoundscapeDef>()
-        .named::<SoundscapeDef>()
-        .file::<StrewDef>()
-        .named::<StrewDef>()
+        .file::<WeatherDef>()
         .file::<spawnable::SpawnableDef>()
         .named::<spawnable::SpawnableDef>()
         .modules::<spawnable::SpawnableDef>()
@@ -177,10 +169,10 @@ pub fn content(registry: &mut ContentRegistry) {
         .hook(LoadStep::Across, prop_material::check_all)
         .hook(LoadStep::Across, prop::check_pictured)
         .hook(LoadStep::Across, lighting::check_shaders)
-        .hook(LoadStep::Across, check_made_warmth)
         .hook(LoadStep::Expand, flatten_all)
         .hook(LoadStep::Assemble, build_all)
-        .hook(LoadStep::Across, check_parents)
+        .hook(LoadStep::Across, check_inside)
+        .hook(LoadStep::Settings, character_select::check_all)
         .hook(LoadStep::Settings, fog::check_all);
 }
 
@@ -205,7 +197,7 @@ pub fn same_area(world: &World, a: Entity, b: Entity) -> bool {
 /// hold of the ground round a body asks about, so that what its walks, its shelter and the
 /// holds beside it share is grown once.
 const GROWN_CHUNKS_KEPT: usize = 512;
-/// How many of a region's widths apart the ground is read at for the climate its weather runs in.
+/// How many of a region's widths apart the ground is read at for the weather it runs.
 const REGION_READS: f64 = 4.0;
 /// Ground can lean no further than upright.
 const UPRIGHT: Degrees = Degrees(90.0);
@@ -237,14 +229,14 @@ pub const RAIN: PartSpec = PartSpec::Keyed {
     exts: AssetKind::Image.extensions(),
 };
 /// How warm the air lies at the sea's level over each stretch of the area, in tiles at whatever
-/// level their maker likes: where the bundle has none, the climate's own warmth holds everywhere.
+/// level their maker likes: where the bundle has none, the area's own warmth holds everywhere.
 pub const WARMTH: PartSpec = PartSpec::Keyed {
     folder: "warmth",
     exts: AssetKind::Image.extensions(),
 };
 
 /// A place in the world: a stretch of ground painted with terrains, with liquid lying on it, the
-/// light it stands in, its climate and how its rain falls over it, and a scene of modules on it.
+/// light it stands in, its weather and how its rain falls over it, and a scene of modules on it.
 /// Its scene, the tiles of its heights, paint and liquid, and its rain map are parts of its bundle.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -253,45 +245,60 @@ pub struct AreaDef {
     #[schemars(transform = SchemaMark::Essential.with(true))]
     #[schemars(transform = SchemaMark::Words.with(true))]
     pub name: String,
+    /// How wide and how deep the ground is.
     #[schemars(transform = SchemaMark::Essential.with(true))]
     pub size: GroundSize,
-    /// How high and rugged the ground is.
-    pub relief: Relief,
-    /// How steep a slope still walks.
-    pub max_slope: Degrees,
-    /// The terrains the ground is painted with. The first covers whatever isn't painted.
-    pub terrains: Vec<TerrainId>,
-    /// The liquids laid in the area.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub liquids: Vec<LiquidId>,
-    /// Terrains laid by themselves where slope, warmth or shore call for them. The first that fits
-    /// wins.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub made_terrains: Vec<MadeTerrain>,
-    /// The light the area stands in.
-    pub lighting: LightingId,
     /// The weather the area turns through.
-    pub climate: ClimateId,
-    /// The places its ground leaves out a prop it grows.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub skips: Vec<Skip>,
-    /// The kinds of mount nobody rides here: one called here is refused, and a rider who warps in
-    /// arrives on foot.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[schemars(transform = SchemaMark::Unordered.with(true))]
-    #[schemars(transform = SchemaMark::Blank.with("none"))]
-    pub bars_mounts: Vec<MountKind>,
-    /// With it, the area is never shared: it is only ever entered as an instance, an instance of it
-    /// that is one party's own.
+    pub weather: WeatherId,
+    /// The light everywhere outdoors.
+    pub light: AreaLight,
+    /// How warm it is. Nothing freezes and no snow falls where nothing says.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance: Option<AreaInstanceRules>,
+    pub air: Option<Air>,
+    /// How steep a slope still walks.
+    pub steepest_walk: Degrees,
+    /// The kinds of mount that may be ridden here: a rider who comes on another arrives on foot.
+    #[schemars(extend("default" = MountsAllowed::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub mounts: MountsAllowed,
+    /// What it lies in, for the trail of names its places are read by: another area, or a place
+    /// of it, or no other area at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inside: Option<AreaInside>,
     /// How sharp the area's maps are drawn, in pixels to a metre: sharper maps take longer for a
     /// player's machine to draw, and more room to keep.
     pub map_detail: MapDetail,
-    /// The area it lies in, for the trail of names its places are read by: in another area's
-    /// region, or in no other area at all.
+    /// Where character select's camera looks from and an account's characters wait, on the area
+    /// the game's interface names for it alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<AreaParent>,
+    #[schemars(transform = SchemaMark::Part.with(true))]
+    pub overlook: Option<Overlook>,
+    /// With it, the area is never shared: it is only ever entered as an instance, a copy of it
+    /// that is one party's own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub private: Option<AreaInstanceRules>,
+    /// The terrains by the numbers the paint names them by: number 0 is the ground where nothing
+    /// is painted. The editor numbers a terrain as it is first painted.
+    pub terrains: Numbered<TerrainId>,
+    /// The liquids by the numbers the liquid map names them by. The editor numbers a liquid as it
+    /// is first laid.
+    #[serde(default, skip_serializing_if = "Numbered::is_empty")]
+    pub liquids: Numbered<LiquidId>,
+    /// How low and how high the ground, or the liquid over it, may lie.
+    pub relief: ReliefLimits,
+    /// Where its ground leaves out a prop its terrains' stands grow: the one nearest each.
+    #[schemars(with = "Vec<serial::PosRow>")]
+    #[serde(
+        default,
+        serialize_with = "serial::points",
+        deserialize_with = "serial::points_from",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub left_out: Vec<Pos<Meters>>,
+    /// How ground finer than any tile of it says is made: a smooth copy of the coarser without.
+    #[schemars(extend("default" = MadeGround::default()))]
+    #[serde(default, skip_serializing_if = "serial::is_default")]
+    pub made: MadeGround,
     #[serde(skip)]
     pub scene: Arc<Vec<SceneNode>>,
     #[serde(skip)]
@@ -319,24 +326,37 @@ impl ContentFile for AreaDef {
         cx.text("/name", &self.name, 1, 60);
         self.size.check("/size", MIN_SIDE, cx);
         self.relief.check("/relief", cx);
+        self.light.check("/light", cx);
+        if let Some(air) = &self.air {
+            cx.range(
+                "/air/lapse",
+                air.lapse.0,
+                0.0,
+                20.0,
+                "°C colder a kilometre up",
+            );
+        }
         cx.range(
-            "/max_slope",
-            self.max_slope.0,
+            "/steepest_walk",
+            self.steepest_walk.0,
             0.0,
             UPRIGHT.0,
             "degrees of slope",
         );
-        cx.range(
-            "/terrains",
-            self.terrains.len(),
-            1,
-            MAX_TERRAINS,
-            "terrains",
-        );
-        cx.range("/liquids", self.liquids.len(), 0, MAX_LIQUIDS, "liquids");
-        made_terrain::check(&self.made_terrains, &self.terrains, cx);
-        if let Some(rules) = &self.instance {
-            rules.check("/instance", cx);
+        if self.terrains.get(0).is_none() {
+            cx.error(
+                "/terrains",
+                "no bare ground",
+                "no terrain of number 0",
+                "terrain 0, the ground where nothing is painted",
+            );
+        }
+        self.terrains.check("/terrains", cx);
+        self.liquids.check("/liquids", cx);
+        let warm = self.air.is_some();
+        made_terrain::check(&self.made, &self.terrains.in_order(), warm, cx);
+        if let Some(rules) = &self.private {
+            rules.check("/private", cx);
         }
         cx.at_least(
             "/map_detail",
@@ -344,6 +364,31 @@ impl ContentFile for AreaDef {
             f32::EPSILON,
             "pixels a meter",
         );
+    }
+}
+
+/// The lowest and the highest an area's ground, or the liquid over it, lies.
+#[derive(JsonSchema, Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[schemars(transform = crate::core::content::laid_as_group)]
+pub struct ReliefLimits {
+    /// The lowest the ground, or any liquid on it, may lie.
+    pub lowest: Meters,
+    /// The highest the ground, or any liquid on it, may lie.
+    pub highest: Meters,
+}
+
+impl ReliefLimits {
+    fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        let holds_zero = self.lowest.0 <= 0.0 && self.highest.0 >= 0.0;
+        if !holds_zero || self.highest.0 <= self.lowest.0 {
+            cx.error(
+                pointer,
+                "ground level outside the relief",
+                format!("{} to {} m", self.lowest.0, self.highest.0),
+                "Ground level, 0 m, must lie between the lowest and the highest.",
+            );
+        }
     }
 }
 
@@ -364,9 +409,9 @@ impl Bundle for AreaDef {
 
     fn read_parts(&mut self, parts: &mut Parts) {
         scene::read(Arc::make_mut(&mut self.scene), &BTreeMap::new(), parts);
-        self.heights = Heightfield::flat(self.size, self.relief);
+        self.heights = Heightfield::flat(self.size, self.relief());
         self.paint = PaintMap::plain(self.size);
-        self.liquid = LiquidSurface::dry(self.size, self.relief);
+        self.liquid = LiquidSurface::dry(self.size, self.relief());
         self.liquid_map = LiquidMap::plain(self.size);
         read_ground(parts, HEIGHT, &mut self.heights);
         read_ground(parts, PAINT, &mut self.paint);
@@ -471,7 +516,7 @@ impl AreaDef {
     pub fn played_ground<'a>(
         &self,
         content: &Content,
-        modules: impl IntoIterator<Item = &'a AreaModule>,
+        modules: impl IntoIterator<Item = &'a LaidModule>,
     ) -> PlayedGround {
         let ground = self.ground(content, modules);
         PlayedGround {
@@ -484,64 +529,37 @@ impl AreaDef {
         }
     }
 
+    /// How its ground's heights stand, made ones among them.
+    pub fn relief(&self) -> Relief {
+        Relief {
+            lowest: self.relief.lowest,
+            highest: self.relief.highest,
+            detail: self.made.detail,
+            roughness: self.made.roughness,
+        }
+    }
+
+    /// The ground its scene is flattened for.
+    pub fn flattened_onto<'a>(&self, terrains: &'a [TerrainId]) -> FlattenedOnto<'a> {
+        FlattenedOnto {
+            bounds: self.size.bounds(),
+            terrains: Some(terrains),
+        }
+    }
+
     /// The area's ground as it is played: what its files hold with what its scene's `modules`
-    /// lay on it worked in, the ground they shape first and then the liquid they lay.
+    /// lay on it worked in.
     fn ground<'a>(
         &self,
         content: &Content,
-        modules: impl IntoIterator<Item = &'a AreaModule>,
+        modules: impl IntoIterator<Item = &'a LaidModule>,
     ) -> Ground {
-        let modules: Vec<&AreaModule> = modules.into_iter().collect();
-        let laid: Vec<&LiquidLaid> = modules
-            .iter()
-            .filter_map(|module| match module {
-                AreaModule::Liquid(laid) => Some(laid),
-                _ => None,
-            })
-            .collect();
-        // The bed each laid liquid cuts, by the liquid's place among those laid.
-        let beds: Vec<Option<Groundwork>> = laid
-            .iter()
-            .map(|path| path.bed(self.joined_by(path, &laid)))
-            .collect();
-        let channels_of = |worked: &Option<Arc<Groundworks>>, at: &[Option<usize>]| {
-            let channels: Vec<Option<Arc<Channel>>> = at
-                .iter()
-                .map(|bed| worked.as_ref()?.channel((*bed)?))
-                .collect();
-            channels
-        };
-        // A way grades and paints only what lies dry of it, so the liquid is first laid over
-        // the ground with nothing but its beds cut, to tell where that is.
-        let has_ways = modules
-            .iter()
-            .any(|module| matches!(module, AreaModule::Way(_)));
-        let before_ways = has_ways.then(|| {
-            let cut: Vec<Groundwork> = beds.iter().flatten().cloned().collect();
-            let mut next = 0;
-            let at: Vec<Option<usize>> = beds
-                .iter()
-                .map(|bed| {
-                    bed.as_ref().map(|_| {
-                        next += 1;
-                        next - 1
-                    })
-                })
-                .collect();
-            let worked = Groundworks::over(&self.heights, &cut);
-            let heights = worked
-                .as_ref()
-                .map_or_else(|| self.heights.clone(), |worked| worked.heights());
-            let lying = self.lying_liquids(content, &heights, &laid, &channels_of(&worked, &at));
-            (heights, lying.surface)
-        });
-        let depth = |at: Pos<Meters>| match &before_ways {
-            Some((heights, liquid)) => liquid.depth_at(heights, at).0,
-            None => 0.0,
-        };
+        let modules: Vec<&LaidModule> = modules.into_iter().collect();
+        // A way grades and paints only what lies dry of it.
+        let depth = |at: Pos<Meters>| self.liquid.depth_at(&self.heights, at).0;
         let floor_levels: Vec<Groundwork> = modules
             .iter()
-            .filter(|module| matches!(module, AreaModule::Floor(_)))
+            .filter(|module| matches!(module, LaidModule::Floor(_)))
             .flat_map(|module| laid::groundwork(content, &self.heights, module, &depth))
             .collect();
         let floored = Groundworks::over(&self.heights, &floor_levels)
@@ -550,14 +568,18 @@ impl AreaDef {
         // it: what is said under the modules is worked out side by side first, and the modules
         // then read side by side, so no tile waits for another to be worked out.
         let lies = laid::places(modules.iter().copied());
+        let has_ways = modules
+            .iter()
+            .any(|module| matches!(module, LaidModule::Way(_)));
         let read_floored = || floored.read_said_at(lies.iter().copied());
-        match &before_ways {
-            Some((heights, liquid)) => read_side_by_side(&[
+        if has_ways {
+            read_side_by_side(&[
                 &read_floored,
-                &|| heights.read_said_at(lies.iter().copied()),
-                &|| liquid.read_said_at(lies.iter().copied()),
-            ]),
-            None => read_side_by_side(&[&read_floored]),
+                &|| self.heights.read_said_at(lies.iter().copied()),
+                &|| self.liquid.read_said_at(lies.iter().copied()),
+            ]);
+        } else {
+            read_side_by_side(&[&read_floored]);
         }
         let shaped: Vec<_> = modules
             .par_iter()
@@ -569,85 +591,48 @@ impl AreaDef {
             })
             .collect();
         let mut groundwork = Vec::new();
-        let mut bed_at = vec![None; laid.len()];
         let mut painted = Vec::new();
-        let mut liquid = 0;
-        for (module, (shapes, paints)) in modules.iter().zip(shaped) {
-            if let AreaModule::Liquid(_) = module {
-                if let Some(bed) = &beds[liquid] {
-                    bed_at[liquid] = Some(groundwork.len());
-                    groundwork.push(bed.clone());
-                }
-                liquid += 1;
-            }
+        for (shapes, paints) in shaped {
             groundwork.extend(shapes);
             painted.extend(paints);
         }
-        let mut terrains = self.terrains.clone();
+        let mut terrains = self.terrains.in_order();
+        let made_terrains = made_terrain::rules(&self.made.rules, &terrains, self.air);
         let painted = laid::paint(&mut terrains, painted);
         let worked = Groundworks::over(&self.heights, &groundwork);
         let heights = worked
             .as_ref()
             .map_or_else(|| self.heights.clone(), |worked| worked.heights());
-        let channels = channels_of(&worked, &bed_at);
-        let lying = self.lying_liquids(content, &heights, &laid, &channels);
+        let (liquids, liquid_map) = self.lying_liquids(content);
         Ground {
             size: self.size,
-            max_slope: self.max_slope,
+            steepest_walk: self.steepest_walk,
             terrains,
-            liquids: lying.liquids,
-            made_terrains: made_terrain::rules(
-                &self.made_terrains,
-                &self.terrains,
-                self.climate.get(content).air,
-            ),
+            liquids,
+            made_terrains,
             floored: worked.is_some().then_some(floored),
             heights,
             paint: painted_over(&self.paint, painted),
-            liquid: lying.surface,
-            liquid_map: lying.map,
-            drawn: lying.drawn,
-            channels,
+            liquid: self.liquid.clone(),
+            liquid_map,
             rain: self.rain.clone(),
             warmth: self.warmth.clone(),
-            lighting: self.lighting.get(content).clone(),
-            climate: self.climate.get(content).clone(),
-            skips: self.skips.clone(),
+            light: self.light.clone(),
+            weather: self.weather.get(content).that_comes(),
+            air: self.air,
+            left_out: self.left_out.clone(),
         }
     }
 
-    /// The level of the liquid a path runs into where it ends: that of a body among `laid`
-    /// whose hollow its last point lies in, or of the liquid the area's tiles hold there. None
-    /// for what is no path, or ends on dry ground.
-    fn joined_by(&self, path: &LiquidLaid, laid: &[&LiquidLaid]) -> Option<Meters> {
-        let LiquidLaid::Path { points, .. } = path else {
-            return None;
+    /// The liquids that lie on the area and which lies where, as it is played: each lying as the
+    /// liquid it freezes into where the air over it is cold enough. A liquid only freezing makes
+    /// is listed after the area's own.
+    fn lying_liquids(&self, content: &Content) -> (Vec<LiquidId>, LiquidMap) {
+        let mut liquids = self.liquids.in_order();
+        let Some(air) = self.air else {
+            return (liquids, self.liquid_map.clone());
         };
-        let end = *points.last()?;
-        let ground = self.heights.height_at(end);
-        let body = laid.iter().find_map(|laid| match laid {
-            LiquidLaid::Body {
-                at, level, within, ..
-            } if level.0 > ground.0 && at.distance_to(end) <= within.0 => Some(*level),
-            _ => None,
-        });
-        body.or_else(|| self.liquid.surface_over(&self.heights, end))
-    }
-
-    /// The liquids that lie on the area and where, as it is played: those its tiles hold with
-    /// those `laid` by its scene worked in over the ground of `heights`, a path in the bed of
-    /// `channels` cut for it, each then lying as the liquid it freezes into where the air over
-    /// it is cold enough. A liquid only the scene lays, or only freezing makes, is listed after
-    /// the area's own.
-    fn lying_liquids(
-        &self,
-        content: &Content,
-        heights: &Heightfield,
-        laid: &[&LiquidLaid],
-        channels: &[Option<Arc<Channel>>],
-    ) -> LyingLiquids {
-        let mut liquids = self.liquids.clone();
-        let listed = |liquids: &mut Vec<LiquidId>, liquid: LiquidId| {
+        let mut listed = |liquid: LiquidId| {
             let at = liquids.iter().position(|listed| *listed == liquid);
             let at = at.unwrap_or_else(|| {
                 liquids.push(liquid);
@@ -656,64 +641,16 @@ impl AreaDef {
             // An index past what a map can name is refused where the liquids are counted.
             u8::try_from(at).unwrap_or(u8::MAX)
         };
-        let drawn = laid
-            .iter()
-            .zip(channels)
-            .filter_map(|(laid, channel)| match laid {
-                LiquidLaid::Body {
-                    liquid,
-                    at,
-                    level,
-                    within,
-                } => Some(DrawnLiquid::Body(DrawnBody {
-                    liquid: listed(&mut liquids, *liquid),
-                    at: *at,
-                    level: *level,
-                    within: *within,
-                })),
-                LiquidLaid::Dry { outline } => Some(DrawnLiquid::Dry(outline.clone())),
-                LiquidLaid::Path { liquid, .. } => Some(DrawnLiquid::Path {
-                    liquid: listed(&mut liquids, *liquid),
-                    channel: channel.clone()?,
-                }),
+        let freezes = (self.liquids.in_order().iter())
+            .map(|liquid| {
+                let freezes = content.table::<LiquidDef>().get(*liquid)?.freezes?;
+                Some((freezes.below, listed(freezes.into)))
             })
             .collect();
-        let drawn = DrawnLiquids::over(heights, &self.liquid, drawn);
-        let (surface, map) = match &drawn {
-            Some(drawn) => (drawn.surface(), drawn.map(&self.liquid_map)),
-            None => (self.liquid.clone(), self.liquid_map.clone()),
-        };
-        let map = match self.climate.get(content).air {
-            Some(air) => {
-                let freezes = liquids
-                    .clone()
-                    .iter()
-                    .map(|liquid| {
-                        let freezes = content.table::<LiquidDef>().get(*liquid)?.freezes?;
-                        Some((freezes.below, listed(&mut liquids, freezes.into)))
-                    })
-                    .collect();
-                let freezing = FreezingLiquids { freezes, air };
-                frozen_over(&map, &surface, &self.warmth, freezing)
-            }
-            None => map,
-        };
-        LyingLiquids {
-            liquids,
-            surface,
-            map,
-            drawn,
-        }
+        let freezing = FreezingLiquids { freezes, air };
+        let map = frozen_over(&self.liquid_map, &self.liquid, &self.warmth, freezing);
+        (liquids, map)
     }
-}
-
-/// The liquids lying on an area as it is played, the surface they lie at and the map naming
-/// which lies where, with what the scene drew of them.
-struct LyingLiquids {
-    liquids: Vec<LiquidId>,
-    surface: LiquidSurface,
-    map: LiquidMap,
-    drawn: Option<Arc<DrawnLiquids>>,
 }
 
 /// Reads one grid of the ground from the bundle into `ground`: every tile of every level,
@@ -769,366 +706,6 @@ fn read_ground<T: GroundValue>(parts: &mut Parts, spec: PartSpec, ground: &mut G
     }
 }
 
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum AreaModule {
-    Object(ObjectDef),
-    Prop(PropPlacement),
-    Strewn(Strewn),
-    Light(PointLightDef),
-    Fog(FogBank),
-    Blueprint(Placement),
-    Spawner(Spawner),
-    Population(Lives),
-    Resident(Resident),
-    Script(ScriptModule),
-    CharacterPlace(CharacterPlace),
-    Overlook(Overlook),
-    Region(RegionDef),
-    Building(Building),
-    Liquid(LiquidLaid),
-    Floor(Floor),
-    Roof(Roof),
-    Wall(WallRun),
-    Way(Way),
-    Climb(Climb),
-}
-
-/// A module's own fields, written without its kind.
-#[derive(Serialize)]
-#[serde(untagged)]
-pub(crate) enum ModuleFields<'a> {
-    Object(&'a ObjectDef),
-    Prop(&'a PropPlacement),
-    Strewn(&'a Strewn),
-    Light(&'a PointLightDef),
-    Fog(&'a FogBank),
-    Blueprint(&'a Placement),
-    Spawner(&'a Spawner),
-    Population(&'a Lives),
-    Resident(&'a Resident),
-    Script(&'a ScriptModule),
-    CharacterPlace(&'a CharacterPlace),
-    Overlook(&'a Overlook),
-    Region(&'a RegionDef),
-    Building(&'a Building),
-    Liquid(&'a LiquidLaid),
-    Floor(&'a Floor),
-    Roof(&'a Roof),
-    Wall(&'a WallRun),
-    Way(&'a Way),
-    Climb(&'a Climb),
-}
-
-impl AreaModule {
-    pub(crate) fn fields(&self) -> ModuleFields<'_> {
-        match self {
-            AreaModule::Object(fields) => ModuleFields::Object(fields),
-            AreaModule::Prop(fields) => ModuleFields::Prop(fields),
-            AreaModule::Strewn(fields) => ModuleFields::Strewn(fields),
-            AreaModule::Light(fields) => ModuleFields::Light(fields),
-            AreaModule::Fog(fields) => ModuleFields::Fog(fields),
-            AreaModule::Blueprint(fields) => ModuleFields::Blueprint(fields),
-            AreaModule::Spawner(fields) => ModuleFields::Spawner(fields),
-            AreaModule::Population(fields) => ModuleFields::Population(fields),
-            AreaModule::Resident(fields) => ModuleFields::Resident(fields),
-            AreaModule::Script(fields) => ModuleFields::Script(fields),
-            AreaModule::CharacterPlace(fields) => ModuleFields::CharacterPlace(fields),
-            AreaModule::Overlook(fields) => ModuleFields::Overlook(fields),
-            AreaModule::Region(fields) => ModuleFields::Region(fields),
-            AreaModule::Building(fields) => ModuleFields::Building(fields),
-            AreaModule::Liquid(fields) => ModuleFields::Liquid(fields),
-            AreaModule::Floor(fields) => ModuleFields::Floor(fields),
-            AreaModule::Roof(fields) => ModuleFields::Roof(fields),
-            AreaModule::Wall(fields) => ModuleFields::Wall(fields),
-            AreaModule::Way(fields) => ModuleFields::Way(fields),
-            AreaModule::Climb(fields) => ModuleFields::Climb(fields),
-        }
-    }
-}
-
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    Hash,
-    Serialize,
-    EnumString,
-    IntoStaticStr,
-    VariantArray,
-)]
-#[serde(rename_all = "snake_case")]
-#[strum(serialize_all = "snake_case")]
-pub enum AreaModuleKind {
-    Object,
-    Prop,
-    Strewn,
-    Light,
-    Fog,
-    Blueprint,
-    Spawner,
-    Population,
-    Resident,
-    Script,
-    CharacterPlace,
-    Overlook,
-    Region,
-    Building,
-    Liquid,
-    Floor,
-    Roof,
-    Wall,
-    Way,
-    Climb,
-}
-
-impl AreaModuleKind {
-    pub fn tag(self) -> &'static str {
-        self.into()
-    }
-}
-
-impl AreaModule {
-    pub fn kind(&self) -> AreaModuleKind {
-        match self {
-            AreaModule::Object(_) => AreaModuleKind::Object,
-            AreaModule::Prop(_) => AreaModuleKind::Prop,
-            AreaModule::Strewn(_) => AreaModuleKind::Strewn,
-            AreaModule::Light(_) => AreaModuleKind::Light,
-            AreaModule::Fog(_) => AreaModuleKind::Fog,
-            AreaModule::Blueprint(_) => AreaModuleKind::Blueprint,
-            AreaModule::Spawner(_) => AreaModuleKind::Spawner,
-            AreaModule::Population(_) => AreaModuleKind::Population,
-            AreaModule::Resident(_) => AreaModuleKind::Resident,
-            AreaModule::Script(_) => AreaModuleKind::Script,
-            AreaModule::CharacterPlace(_) => AreaModuleKind::CharacterPlace,
-            AreaModule::Overlook(_) => AreaModuleKind::Overlook,
-            AreaModule::Region(_) => AreaModuleKind::Region,
-            AreaModule::Building(_) => AreaModuleKind::Building,
-            AreaModule::Liquid(_) => AreaModuleKind::Liquid,
-            AreaModule::Floor(_) => AreaModuleKind::Floor,
-            AreaModule::Roof(_) => AreaModuleKind::Roof,
-            AreaModule::Wall(_) => AreaModuleKind::Wall,
-            AreaModule::Way(_) => AreaModuleKind::Way,
-            AreaModule::Climb(_) => AreaModuleKind::Climb,
-        }
-    }
-
-    /// Moves what places the module on the ground by `dx`, `dy`, snapped to sixteenths of a metre.
-    pub fn shift(&mut self, dx: f64, dy: f64) {
-        let moved = |at: Pos<Meters>| Pos::new(sixteenth(at.x + dx), sixteenth(at.y + dy));
-        let moved_rect = |rect: Rect<Meters>| Rect::new(moved(rect.origin), rect.size);
-        match self {
-            AreaModule::Object(object) => {
-                object.shape = match object.shape {
-                    ObjectShape::Point(at) => ObjectShape::Point(moved(at)),
-                    ObjectShape::Rect(rect) => ObjectShape::Rect(moved_rect(rect)),
-                };
-            }
-            AreaModule::Fog(bank) => bank.rect = moved_rect(bank.rect),
-            AreaModule::Prop(prop) => prop.at = moved(prop.at),
-            AreaModule::Light(light) => light.at = moved(light.at),
-            AreaModule::Blueprint(placement) => placement.at = moved(placement.at),
-            AreaModule::Resident(resident) => resident.at = moved(resident.at),
-            AreaModule::Spawner(spawner) => spawner.within = spawner.within.map(moved_rect),
-            AreaModule::Population(lives) => {
-                for point in lives.points_mut() {
-                    *point = moved(*point);
-                }
-            }
-            AreaModule::Script(_) => {}
-            AreaModule::CharacterPlace(place) => place.at = moved(place.at),
-            AreaModule::Overlook(overlook) => {
-                overlook.eye = moved(overlook.eye);
-                overlook.target = moved(overlook.target);
-            }
-            AreaModule::Region(RegionDef { border: points, .. })
-            | AreaModule::Strewn(Strewn {
-                outline: points, ..
-            }) => {
-                for point in points {
-                    *point = moved(*point);
-                }
-            }
-            AreaModule::Building(building) => building.at = moved(building.at),
-            AreaModule::Roof(roof) => roof.at = moved(roof.at),
-            AreaModule::Liquid(laid) => {
-                for point in laid.points_mut() {
-                    *point = moved(*point);
-                }
-            }
-            AreaModule::Floor(Floor {
-                outline: points, ..
-            })
-            | AreaModule::Wall(WallRun { points, .. })
-            | AreaModule::Way(Way { points, .. }) => {
-                for point in points {
-                    *point = moved(*point);
-                }
-            }
-            AreaModule::Climb(climb) => {
-                climb.foot = moved(climb.foot);
-                climb.top = moved(climb.top);
-            }
-        }
-    }
-
-    /// Where on the ground the module stands: the middle of what it covers; none for one bound to
-    /// no stretch of it.
-    pub fn anchor(&self) -> Option<Pos<Meters>> {
-        match self {
-            AreaModule::Object(object) => Some(object.shape.center()),
-            AreaModule::Fog(bank) => Some(bank.rect.center()),
-            AreaModule::Prop(prop) => Some(prop.at),
-            AreaModule::Strewn(strewn) => Some(strewn.bounds().center()),
-            AreaModule::Light(light) => Some(light.at),
-            AreaModule::Blueprint(placement) => Some(placement.at),
-            AreaModule::Resident(resident) => Some(resident.at),
-            AreaModule::Spawner(spawner) => spawner.within.map(|within| within.center()),
-            AreaModule::Population(lives) => lives.anchor(),
-            AreaModule::Script(_) => None,
-            AreaModule::CharacterPlace(place) => Some(place.at),
-            AreaModule::Overlook(overlook) => Some(overlook.eye),
-            AreaModule::Region(_) => None,
-            AreaModule::Building(building) => Some(building.at),
-            AreaModule::Liquid(laid) => Some(laid.anchor()),
-            AreaModule::Floor(floor) => Some(floor.middle()),
-            AreaModule::Roof(roof) => Some(roof.middle()),
-            AreaModule::Wall(run) => Some(run.middle()),
-            AreaModule::Way(way) => Some(way.middle()),
-            AreaModule::Climb(climb) => Some(climb.middle()),
-        }
-    }
-
-    /// The places the module leaves out a piece it works out.
-    pub fn skips(&self) -> &[Skip] {
-        match self {
-            AreaModule::Floor(floor) => &floor.skips,
-            AreaModule::Way(way) => &way.skips,
-            AreaModule::Wall(run) => &run.skips,
-            AreaModule::Building(building) => &building.skips,
-            AreaModule::Strewn(strewn) => &strewn.skips,
-            _ => &[],
-        }
-    }
-
-    /// The places the module leaves out a piece it works out, to change: none for one that
-    /// works out nothing.
-    pub fn skips_mut(&mut self) -> Option<&mut Vec<Skip>> {
-        match self {
-            AreaModule::Floor(floor) => Some(&mut floor.skips),
-            AreaModule::Way(way) => Some(&mut way.skips),
-            AreaModule::Wall(run) => Some(&mut run.skips),
-            AreaModule::Building(building) => Some(&mut building.skips),
-            AreaModule::Strewn(strewn) => Some(&mut strewn.skips),
-            _ => None,
-        }
-    }
-
-    /// Every condition of the sky the module follows, with where in the module it is written.
-    pub fn whens(&self) -> Vec<(String, &SkyCondition)> {
-        match self {
-            AreaModule::Light(light) => light
-                .when
-                .iter()
-                .map(|when| ("/when".to_owned(), when))
-                .collect(),
-            AreaModule::Fog(bank) => bank
-                .when
-                .iter()
-                .map(|when| ("/when".to_owned(), when))
-                .collect(),
-            AreaModule::Building(building) => building.whens(),
-            _ => Vec::new(),
-        }
-    }
-
-    /// Holds the module, at `pointer` of its scene file, to the rules it keeps alone.
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        match self {
-            AreaModule::Spawner(spawner) => spawner.check(pointer, cx),
-            AreaModule::Population(lives) => lives.check(pointer, cx),
-            AreaModule::Prop(prop) => prop.check(pointer, cx),
-            AreaModule::Strewn(strewn) => strewn.check(pointer, cx),
-            AreaModule::Light(light) => light.check(pointer, cx),
-            AreaModule::Fog(bank) => bank.check(pointer, cx),
-            AreaModule::Building(building) => building.check(pointer, cx),
-            AreaModule::Liquid(laid) => laid.check(pointer, cx),
-            AreaModule::Floor(floor) => floor.check(pointer, cx),
-            AreaModule::Roof(roof) => roof.check(pointer, cx),
-            AreaModule::Wall(run) => run.check(pointer, cx),
-            AreaModule::Way(way) => way.check(pointer, cx),
-            AreaModule::Climb(climb) => climb.check(pointer, cx),
-            AreaModule::Resident(resident) => {
-                cx.range(
-                    format!("{pointer}/facing"),
-                    resident.facing.0,
-                    0.0,
-                    360.0,
-                    "degrees",
-                );
-                if let Some(respawn) = resident.respawn {
-                    cx.at_least(format!("{pointer}/respawn"), respawn.0, 0.0, "seconds");
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// The ground of a safe region.
-#[derive(Clone, Debug, PartialEq)]
-pub struct SafeGround {
-    pub outline: Vec<Pos<Meters>>,
-    pub bounds: Rect<Meters>,
-}
-
-impl SafeGround {
-    pub fn holds(&self, at: Pos<Meters>) -> bool {
-        self.bounds.contains(at) && inside_outline(&self.outline, at)
-    }
-}
-
-/// An npc living at a spot of the area, facing a way and holding a pose there.
-#[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Resident {
-    pub npc: NpcId,
-    #[schemars(with = "serial::PosRow")]
-    #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
-    pub at: Pos<Meters>,
-    /// The storey it lives on: the ground's, or a floor laid over it.
-    #[schemars(extend("default" = 0))]
-    #[serde(default, skip_serializing_if = "Storey::is_ground")]
-    pub storey: Storey,
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "Degrees::is_zero")]
-    pub facing: Degrees,
-    #[schemars(extend("default" = Pose::default()))]
-    #[serde(default, skip_serializing_if = "is_idle")]
-    pub pose: Pose,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shown: Option<Expr>,
-    /// How long after its body goes it stands at its spot again. Without one it stays gone.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub respawn: Option<Seconds>,
-}
-
-fn is_idle(pose: &Pose) -> bool {
-    *pose == Pose::Idle
-}
-
-impl Resident {
-    /// Where it lives, and on which storey.
-    pub fn stands(&self) -> StoreyPos {
-        StoreyPos::new(self.at, self.storey)
-    }
-}
-
 pub struct PlacedModules(pub Vec<Vec<Flattened>>);
 
 pub struct PlacedBlueprints(pub Vec<Vec<PlacedBlueprint>>);
@@ -1149,7 +726,7 @@ pub fn placements(content: &Content, area: AreaId) -> &[PlacedBlueprint] {
         .map_or(&[], Vec::as_slice)
 }
 
-pub fn modules(content: &Content, area: AreaId) -> impl Iterator<Item = &AreaModule> {
+pub fn modules(content: &Content, area: AreaId) -> impl Iterator<Item = &LaidModule> {
     placed(content, area).iter().map(|placed| &placed.module)
 }
 
@@ -1157,7 +734,7 @@ pub fn modules(content: &Content, area: AreaId) -> impl Iterator<Item = &AreaMod
 pub fn residence(content: &Content, npc: NpcId) -> Option<Place> {
     content.ids::<AreaDef>().find_map(|area| {
         modules(content, area).find_map(|module| match module {
-            AreaModule::Resident(resident) if resident.npc == npc => {
+            LaidModule::Resident(resident) if resident.npc == npc => {
                 Some(Place::on(area, resident.stands()))
             }
             _ => None,
@@ -1170,22 +747,19 @@ pub fn objects(modules: &[Flattened]) -> impl Iterator<Item = (u32, &ObjectDef)>
         .iter()
         .enumerate()
         .filter_map(|(index, placed)| match &placed.module {
-            AreaModule::Object(object) => Some((index as u32, object)),
+            LaidModule::Object(object) => Some((index as u32, object)),
             _ => None,
         })
 }
 
-pub fn npcs<'a>(
-    content: &'a Content,
-    modules: &'a [Flattened],
-) -> impl Iterator<Item = NpcId> + 'a {
+pub fn npcs(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
     modules
         .iter()
-        .flat_map(move |placed| -> Box<dyn Iterator<Item = NpcId> + 'a> {
+        .flat_map(|placed| -> Box<dyn Iterator<Item = NpcId> + '_> {
             match &placed.module {
-                AreaModule::Resident(resident) => Box::new(std::iter::once(resident.npc)),
-                AreaModule::Spawner(spawner) => Box::new(spawner.npcs(content)),
-                AreaModule::Population(lives) => Box::new(lives.population().get(content).npcs()),
+                LaidModule::Resident(resident) => Box::new(std::iter::once(resident.npc)),
+                LaidModule::Spawner(spawner) => Box::new(spawner.npcs()),
+                LaidModule::Population(lives) => Box::new(lives.population.npcs()),
                 _ => Box::new(std::iter::empty()),
             }
         })
@@ -1193,7 +767,7 @@ pub fn npcs<'a>(
 
 pub fn residents(modules: &[Flattened]) -> impl Iterator<Item = NpcId> + '_ {
     modules.iter().filter_map(|placed| match &placed.module {
-        AreaModule::Resident(resident) => Some(resident.npc),
+        LaidModule::Resident(resident) => Some(resident.npc),
         _ => None,
     })
 }
@@ -1238,7 +812,7 @@ impl LiquidLying {
     /// The share of their pace a body on foot keeps in it.
     pub fn pace_kept(&self, content: &Content) -> f32 {
         let liquid = self.liquid.get(content);
-        liquid.footing.pace_kept(liquid.viscosity, self.depth)
+        liquid.footing().pace_kept(liquid.viscosity, self.depth)
     }
 }
 
@@ -1252,8 +826,8 @@ pub(super) struct LiquidAfoot {
 impl LiquidAfoot {
     fn of(liquid: &LiquidDef) -> LiquidAfoot {
         LiquidAfoot {
-            footing: liquid.footing,
-            floats: liquid.floats && liquid.footing != Footing::Solid,
+            footing: liquid.footing(),
+            floats: liquid.floats_craft() && liquid.footing() != Footing::Solid,
         }
     }
 }
@@ -1277,14 +851,16 @@ pub struct Area {
     pub rain: RainMap,
     /// How warm the air lies at height zero over each stretch of the area.
     pub warmth: WarmthMap,
-    pub lighting: LightingDef,
-    pub climate: ClimateDef,
-    /// The ground of its regions that are safe, which the wild keep out of.
+    pub light: AreaLight,
+    /// Its weather, with only the rain, snow and lightning its spells can bring.
+    pub weather: WeatherDef,
+    pub air: Option<Air>,
+    /// The ground of its places that are safe, which the wild keep out of.
     pub safe: Vec<SafeGround>,
     /// The parts of it its makers named, as a tree.
     pub regions: Arc<Regions>,
     pub fogs: Vec<LaidFog>,
-    /// The soundscapes its regions carry, each over its region's ground.
+    /// The sounds its places carry, each over its place's ground.
     pub soundscapes: Vec<LaidSoundscape>,
     /// The props the area's objects stand as: each one's look where it stands, keeping the ground
     /// under it as a placed prop does.
@@ -1304,7 +880,7 @@ pub struct Area {
     pub prop_kinds: Arc<[PropId]>,
     /// The modules that stand the area's props, placed and scattered, in the order of the scene:
     /// what any chunk's props are worked out from alone.
-    pub prop_sources: Arc<[AreaModule]>,
+    pub prop_sources: Arc<[LaidModule]>,
     /// The module that brings each of `prop_sources`, by its place among the placed modules.
     pub prop_brought_by: Vec<u32>,
     /// The part of a building each of `prop_sources` stands in or is set in the wall of.
@@ -1437,7 +1013,7 @@ impl Area {
     /// on a deck laid over the liquid, nor on a liquid walked on as ground is.
     pub fn immersed(&self, content: &Content, at: Pos<Meters>) -> Option<LiquidLying> {
         self.lying_at(at)
-            .filter(|lying| lying.liquid.get(content).footing != Footing::Solid)
+            .filter(|lying| lying.liquid.get(content).footing() != Footing::Solid)
             .filter(|_| self.stood_on.deck_at(at).is_none())
     }
 
@@ -1527,8 +1103,8 @@ impl Area {
             .flow
             .map(|flow| flow.carries)
             .filter(|carries| *carries > 0.0)?;
-        let deep = match liquid.footing {
-            Footing::Waded { deepest, .. } => (lying.depth.0 / deepest.0).clamp(0.0, 1.0),
+        let deep = match liquid.footing() {
+            Footing::Waded(wading) => (lying.depth.0 / wading.deepest.0).clamp(0.0, 1.0),
             Footing::Solid | Footing::Barred => 1.0,
         };
         Some(self.flow_at(content, at)? * (f64::from(carries) * deep))
@@ -1546,6 +1122,12 @@ impl Area {
             })
     }
 
+    /// Whether liquid that isn't walked on as ground is lies at `at`.
+    pub fn waded_at(&self, at: Pos<Meters>) -> bool {
+        self.lying_at(at).is_some()
+            && self.afoot_in(self.liquid_map.at(at)).footing != Footing::Solid
+    }
+
     pub fn safe(&self, at: Pos<Meters>) -> bool {
         self.safe.iter().any(|ground| ground.holds(at))
     }
@@ -1556,24 +1138,24 @@ impl Area {
     }
 
     /// How warm the air lies over the ground at `at`, read at the coarsest levels whose samples lie
-    /// no farther apart than `spacing`: none in a climate that tells no air.
+    /// no farther apart than `spacing`: none in an area that says nothing of its air.
     pub fn warmth_at(&self, at: Pos<Meters>, spacing: Meters) -> Option<Celsius> {
-        let air = self.climate.air?;
+        let air = self.air?;
         Some(air.warmth(
             self.warmth.warmth_at(at, spacing),
             self.heights.height_at_spacing(at, spacing),
         ))
     }
 
-    /// The weather region `at` of the area's climate, and the climate its course runs in: the
+    /// The region `at` of the area's weather, and the climate its course runs in: the
     /// air's warmth over its ground and its share of the downpour, as its middle has them over a
     /// stretch as wide as a few of the region's own.
     pub fn weather_region(&self, at: WeatherRegion) -> ClimateRegion {
         let bounds = self.size.bounds();
-        let middle = self.climate.region_middle(at, bounds);
+        let middle = self.weather.region_middle(at, bounds);
         let wide = self
-            .climate
-            .regions
+            .weather
+            .patches
             .map_or(bounds.width().max(bounds.height()), |wide| wide.0);
         let spacing = Meters(wide / REGION_READS);
         ClimateRegion {
@@ -1656,7 +1238,7 @@ impl Area {
     /// The props placed one by one in the area's scene.
     pub fn placed_props(&self) -> impl Iterator<Item = &PropPlacement> {
         self.prop_sources.iter().filter_map(|module| match module {
-            AreaModule::Prop(prop) => Some(prop),
+            LaidModule::Prop(prop) => Some(prop),
             _ => None,
         })
     }
@@ -1674,7 +1256,7 @@ impl Area {
     pub fn strewn_by_module_within(&self, rect: Rect<Meters>) -> Vec<(u32, PropPlacement)> {
         self.sourced_within(rect)
             .filter(|(source, _)| {
-                matches!(self.prop_sources[*source as usize], AreaModule::Strewn(_))
+                matches!(self.prop_sources[*source as usize], LaidModule::Strewn(_))
             })
             .map(|(source, placed)| (self.prop_brought_by[source as usize], placed))
             .collect()
@@ -1684,7 +1266,7 @@ impl Area {
     pub fn strewn_within(&self, rect: Rect<Meters>) -> Vec<PropPlacement> {
         self.sourced_within(rect)
             .filter(|(source, _)| {
-                matches!(self.prop_sources[*source as usize], AreaModule::Strewn(_))
+                matches!(self.prop_sources[*source as usize], LaidModule::Strewn(_))
             })
             .map(|(_, placed)| placed)
             .collect()
@@ -1819,7 +1401,7 @@ impl Area {
     }
 
     /// What the `module`th of the area's placed modules keeps stocked by a count, where it
-    /// keeps anything so: a spawner, or a population laid as a lair or a counted patch.
+    /// keeps anything so: a spawner, or a population laid as a counted patch.
     pub fn stocked(&self, module: u32) -> Option<&Stocked> {
         let at = self
             .spawners
@@ -1889,7 +1471,7 @@ impl Area {
             return shares;
         }
         let finest = reach.0 * f64::from(SAMPLES_PER_METER) / f64::from(GROUND_SHARE_GRAIN);
-        let level = finest.max(1.0).log2().floor() as u8;
+        let level = (finest.max(1.0).log2().floor() as u8).min(self.paint.top());
         let spacing = f64::from(1u32 << level) / f64::from(SAMPLES_PER_METER);
         let (column, row) = self.paint.pixel_at(at - Offset::splat(reach.0));
         let first = (i64::from(column >> level), i64::from(row >> level));
@@ -2038,7 +1620,7 @@ pub fn laying(content: &Content, liquid: LiquidId) -> impl Iterator<Item = AreaI
         content
             .table::<AreaDef>()
             .get(area)
-            .is_some_and(|def| def.liquids.contains(&liquid))
+            .is_some_and(|def| def.liquids.number_of(liquid).is_some())
     })
 }
 
@@ -2050,9 +1632,9 @@ pub fn pictured_beds(content: &Content, liquid: LiquidId) -> Vec<TerrainId> {
         let Some(def) = content.table::<AreaDef>().get(area) else {
             continue;
         };
-        for terrain in &def.terrains {
-            if !beds.contains(terrain) {
-                beds.push(*terrain);
+        for terrain in def.terrains.in_order() {
+            if !beds.contains(&terrain) {
+                beds.push(terrain);
             }
         }
     }
@@ -2099,6 +1681,10 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
         });
     }
     let mut errors = Vec::new();
+    let stage = |size: GroundSize| FlattenedOnto {
+        bounds: size.bounds(),
+        terrains: None,
+    };
     let keep: &dyn Fn(&[&str]) -> bool = match kept {
         Kept::All => &|_| true,
         Kept::Only(keep) => keep,
@@ -2106,7 +1692,9 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
     let (ground, mut flattening) = match pictured {
         Pictured::Area(id) => {
             let def = content.table::<AreaDef>().get(id)?;
-            let flattening = blueprint::flatten_kept(content, &def.scene, keep, &mut errors);
+            let terrains = def.terrains.in_order();
+            let onto = def.flattened_onto(&terrains);
+            let flattening = blueprint::flatten_kept(content, &def.scene, onto, keep, &mut errors);
             let ground = def.ground(
                 content,
                 flattening.modules.iter().map(|placed| &placed.module),
@@ -2117,7 +1705,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             let def = content.table::<BlueprintDef>().get(id)?;
             let ground = Ground {
                 size: def.size,
-                max_slope: UPRIGHT,
+                steepest_walk: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
                 liquids: Vec::new(),
                 made_terrains: MadeTerrains::default(),
@@ -2126,13 +1714,12 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 liquid: LiquidSurface::dry(def.size, Relief::default()),
                 liquid_map: LiquidMap::plain(def.size),
                 floored: None,
-                drawn: None,
-                channels: Vec::new(),
                 rain: RainMap::everywhere(def.size),
                 warmth: WarmthMap::climates(def.size),
-                lighting: LightingDef::day(),
-                climate: ClimateDef::always(Weather::breezy()),
-                skips: Vec::new(),
+                light: AreaLight::day(),
+                weather: WeatherDef::always(Weather::breezy()),
+                air: None,
+                left_out: Vec::new(),
             };
             (
                 ground,
@@ -2149,17 +1736,17 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 height: (beds.len() as u32 * PICTURED_BED.0 as u32).max(MIN_SIDE),
             };
             let relief = Relief {
-                lowest: Meters(-pictured_depth(def.look.clarity, PICTURED_REACH).0 - 1.0),
+                lowest: Meters(-pictured_depth(def.clarity, PICTURED_REACH).0 - 1.0),
                 highest: Meters(8.0),
                 detail: 0,
                 roughness: 0,
             };
-            let clarity = def.look.clarity;
+            let clarity = def.clarity;
             let band = PICTURED_BED.0 as u32 * SAMPLES_PER_METER;
             let last = beds.len().saturating_sub(1) as u32;
             let ground = Ground {
                 size,
-                max_slope: UPRIGHT,
+                steepest_walk: UPRIGHT,
                 terrains: beds,
                 liquids: vec![liquid],
                 made_terrains: MadeTerrains::default(),
@@ -2175,21 +1762,19 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 liquid: LiquidSurface::from_fn(size, relief, |_, _| Meters(0.0)),
                 liquid_map: LiquidMap::plain(size),
                 floored: None,
-                drawn: None,
-                channels: Vec::new(),
                 rain: RainMap::everywhere(size),
                 warmth: WarmthMap::climates(size),
-                lighting: lit_as
-                    .map_or_else(LightingDef::day, |area| area.lighting.get(content).clone()),
-                climate: lit_as.map_or_else(
-                    || ClimateDef::always(Weather::breezy()),
-                    |area| area.climate.get(content).clone(),
+                light: lit_as.map_or_else(AreaLight::day, |area| area.light.clone()),
+                weather: lit_as.map_or_else(
+                    || WeatherDef::always(Weather::breezy()),
+                    |area| area.weather.get(content).that_comes(),
                 ),
-                skips: Vec::new(),
+                air: lit_as.and_then(|area| area.air),
+                left_out: Vec::new(),
             };
             (
                 ground,
-                blueprint::flatten_kept(content, &[], keep, &mut errors),
+                blueprint::flatten_kept(content, &[], stage(size), keep, &mut errors),
             )
         }
         Pictured::Terrain(terrain, under) => {
@@ -2206,7 +1791,7 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             });
             let ground = Ground {
                 size: PROP_STAGE,
-                max_slope: UPRIGHT,
+                steepest_walk: UPRIGHT,
                 terrains: vec![terrain],
                 liquids: under.into_iter().collect(),
                 made_terrains: MadeTerrains::default(),
@@ -2218,23 +1803,22 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 },
                 liquid_map: LiquidMap::plain(PROP_STAGE),
                 floored: None,
-                drawn: None,
-                channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
-                lighting: LightingDef::day(),
-                climate: ClimateDef::always(Weather::breezy()),
-                skips: Vec::new(),
+                light: AreaLight::day(),
+                weather: WeatherDef::always(Weather::breezy()),
+                air: None,
+                left_out: Vec::new(),
             };
             (
                 ground,
-                blueprint::flatten_kept(content, &[], keep, &mut errors),
+                blueprint::flatten_kept(content, &[], stage(PROP_STAGE), keep, &mut errors),
             )
         }
         Pictured::Prop(_) | Pictured::Stage => {
             let ground = Ground {
                 size: PROP_STAGE,
-                max_slope: UPRIGHT,
+                steepest_walk: UPRIGHT,
                 terrains: vec![home_terrain(content)?],
                 liquids: Vec::new(),
                 made_terrains: MadeTerrains::default(),
@@ -2243,13 +1827,12 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
                 liquid: LiquidSurface::dry(PROP_STAGE, Relief::default()),
                 liquid_map: LiquidMap::plain(PROP_STAGE),
                 floored: None,
-                drawn: None,
-                channels: Vec::new(),
                 rain: RainMap::everywhere(PROP_STAGE),
                 warmth: WarmthMap::climates(PROP_STAGE),
-                lighting: LightingDef::day(),
-                climate: ClimateDef::always(Weather::breezy()),
-                skips: Vec::new(),
+                light: AreaLight::day(),
+                weather: WeatherDef::always(Weather::breezy()),
+                air: None,
+                left_out: Vec::new(),
             };
             let standing: Vec<scene::SceneNode> = match pictured {
                 Pictured::Prop(id) => vec![scene::SceneNode::module(scene::ModuleNode::new(
@@ -2265,11 +1848,11 @@ pub fn picture(content: &Content, pictured: Pictured, kept: Kept) -> Option<Pict
             };
             (
                 ground,
-                blueprint::flatten_kept(content, &standing, keep, &mut errors),
+                blueprint::flatten_kept(content, &standing, stage(PROP_STAGE), keep, &mut errors),
             )
         }
     };
-    flattening.dress(content, ground.lighting.sun.map(|sun| sun.azimuth));
+    flattening.dress(content, ground.light.sun.map(|sun| sun.azimuth));
     let (regions, _) = Regions::of(&region_defs(&flattening.modules));
     let area = build_area(
         content,
@@ -2319,8 +1902,10 @@ fn flatten_all(loading: &mut Loading) {
         .collect();
     for (id, def) in loading.rows::<AreaDef>(&content) {
         let mut errors = Vec::new();
-        let mut flattening = blueprint::flatten(&content, &def.scene, &mut errors);
-        let noon = def.lighting.get(&content).sun.map(|sun| sun.azimuth);
+        let terrains = def.terrains.in_order();
+        let onto = def.flattened_onto(&terrains);
+        let mut flattening = blueprint::flatten(&content, &def.scene, onto, &mut errors);
+        let noon = def.light.sun.map(|sun| sun.azimuth);
         flattening.dress(&content, noon);
         let mut parts: HashMap<Option<TileAt>, usize> = HashMap::new();
         for placed in &flattening.modules {
@@ -2354,7 +1939,7 @@ fn flatten_all(loading: &mut Loading) {
             loading.fail(id);
         }
         let scene = scene_file(id.path(&content));
-        for error in errors {
+        for error in errors.into_iter().chain(flattening.refused) {
             match error.at {
                 FlattenAt::Area(pointer) => loading.json_error(&scene, &pointer, error.problem),
                 FlattenAt::Blueprint(blueprint, part, pointer) => {
@@ -2382,7 +1967,7 @@ fn build_all(loading: &mut Loading) {
         let climbs: Vec<&Climb> = modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Climb(climb) => Some(climb),
+                LaidModule::Climb(climb) => Some(climb),
                 _ => None,
             })
             .collect();
@@ -2391,24 +1976,28 @@ fn build_all(loading: &mut Loading) {
             let mut check = RowCheck::default();
             module.module.check(&pointer, &mut check);
             match &module.module {
-                AreaModule::Building(building) => {
+                LaidModule::Building(building) => {
                     building.check_made(&content, &climbs, &pointer, &mut check);
                 }
-                AreaModule::Floor(floor) => floor.check_made(&content, &pointer, &mut check),
-                AreaModule::Strewn(strewn) => strewn.check_count(&pointer, &mut check),
-                AreaModule::Spawner(spawner) => spawner.check_waves(&content, &pointer, &mut check),
-                AreaModule::Population(lives) => {
-                    lives.check_laid(&content, &def.terrains, &pointer, &mut check);
-                }
+                LaidModule::Floor(floor) => floor.check_made(&content, &pointer, &mut check),
                 _ => {}
             }
             for (field, when) in module.module.whens() {
                 if let Err(fault) = sky.follow(&content, when) {
+                    let lives = matches!(
+                        module.module,
+                        LaidModule::Spawner(_) | LaidModule::Population(_)
+                    );
+                    let expected = if lives && when.asks_about_a_player() {
+                        life::LIVES_FOR_EVERYONE.to_owned()
+                    } else {
+                        fault.expected
+                    };
                     check.error(
                         format!("{pointer}{field}"),
                         fault.rule,
                         format!("{when:?}"),
-                        fault.expected,
+                        expected,
                     );
                 }
             }
@@ -2468,7 +2057,7 @@ fn build_all(loading: &mut Loading) {
             check_terrains(&content, id, def, &again, loading);
             check_liquids(&content, id, def, &again, loading);
             check_footing(&content, id, &area, modules, &again, &mut check);
-            check_laid_liquid(&ground, modules, &mut check);
+            check_seams(&content, id, def, &again, loading);
             check_lived(&content, &area, modules, &again, &mut check);
             check_used(&content, &area, modules, &again, &mut check);
         }
@@ -2502,20 +2091,18 @@ fn build_all(loading: &mut Loading) {
         }
         loading.row_errors(id, check);
     }
-    for (id, soundscape) in loading.rows::<SoundscapeDef>(&content) {
+    for (id, terrain) in loading.rows::<TerrainDef>(&content) {
         let mut check = RowCheck::default();
-        for (pointer, when) in soundscape.whens() {
-            if let Err(fault) = sky.follow(&content, when) {
-                check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
-            }
-        }
-        loading.row_errors(id, check);
-    }
-    for (id, population) in loading.rows::<PopulationDef>(&content) {
-        let mut check = RowCheck::default();
-        for (pointer, when) in population.whens() {
-            if let Err(fault) = sky.follow(&content, when) {
-                check.error(pointer, fault.rule, format!("{when:?}"), fault.expected);
+        for (index, sound) in terrain.sounds.iter().enumerate() {
+            if let Some(when) = &sound.when
+                && let Err(fault) = sky.follow(&content, when)
+            {
+                check.error(
+                    format!("/sounds/{index}/when"),
+                    fault.rule,
+                    format!("{when:?}"),
+                    fault.expected,
+                );
             }
         }
         loading.row_errors(id, check);
@@ -2525,8 +2112,8 @@ fn build_all(loading: &mut Loading) {
     loading.built(sky);
 }
 
-/// Every terrain the paint names must be listed: a check over every tile of the paint held to
-/// the rules `again`.
+/// Every number the paint names must be one of the area's terrains: a check over every tile of
+/// the paint held to the rules `again`.
 fn check_terrains(
     content: &Content,
     id: AreaId,
@@ -2535,23 +2122,27 @@ fn check_terrains(
     loading: &mut Loading,
 ) {
     let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
-    let highest = usize::from(def.paint.highest(under));
-    if highest >= def.terrains.len() {
-        loading.json_error(
-            fields_file(id.path(content)),
-            "/terrains",
-            ContentProblem::new(
-                "paint names a missing terrain",
-                format!("the paint names terrain {highest}"),
-                format!("terrains 0 to {} listed", def.terrains.len() - 1),
-            ),
-        );
+    let painted = def.paint.names_said(under);
+    for number in (0..=u8::MAX).filter(|number| painted.contains(*number)) {
+        if def.terrains.get(number).is_none() {
+            loading.json_error(
+                fields_file(id.path(content)),
+                "/terrains",
+                ContentProblem::new(
+                    "paint names a missing terrain",
+                    format!("terrain {number}"),
+                    format!(
+                        "The paint names terrain {number}, and this area has none of that number."
+                    ),
+                ),
+            );
+        }
     }
 }
 
-/// Every liquid the liquid map names must be listed, in an area that keeps any liquid: a check over
-/// every tile of the map held to the rules `again`. An area without liquid names none, and its
-/// map says nothing.
+/// Every number the liquid map names must be one of the area's liquids, in an area that keeps any
+/// liquid: a check over every tile of the map held to the rules `again`. An area without liquid
+/// names none, and its map says nothing.
 fn check_liquids(
     content: &Content,
     id: AreaId,
@@ -2560,21 +2151,59 @@ fn check_liquids(
     loading: &mut Loading,
 ) {
     let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
-    let highest = usize::from(def.liquid_map.highest(under));
+    let mapped = def.liquid_map.names_said(under);
     let wet = !def.liquid.is_dry();
-    if (wet || highest > 0) && highest >= def.liquids.len() {
-        loading.json_error(
-            fields_file(id.path(content)),
-            "/liquids",
-            ContentProblem::new(
-                "the liquid map names a missing liquid",
-                format!("the liquid map names liquid {highest}"),
-                match def.liquids.len() {
-                    0 => "a liquid listed for the area's liquid to be".to_string(),
-                    listed => format!("liquids 0 to {} listed", listed - 1),
-                },
-            ),
-        );
+    for number in 0..=u8::MAX {
+        let named = mapped.contains(number) || number == 0 && wet;
+        // A map of nothing but its first number names it only where liquid lies.
+        let meant = wet || number > 0;
+        if named && meant && def.liquids.get(number).is_none() {
+            loading.json_error(
+                fields_file(id.path(content)),
+                "/liquids",
+                ContentProblem::new(
+                    "the liquid map names a missing liquid",
+                    format!("liquid {number}"),
+                    format!(
+                        "The liquid map names liquid {number}, and this area has none of that \
+                         number."
+                    ),
+                ),
+            );
+        }
+    }
+}
+
+/// Tiles of heights and of liquid that lie beside each other must say the same along the edge they
+/// share: a check of every pair held to the rules `again`.
+fn check_seams(
+    content: &Content,
+    id: AreaId,
+    def: &AreaDef,
+    again: &Rechecked,
+    loading: &mut Loading,
+) {
+    let under = |key: TileKey| again.reaches(key.rect(def.size), Meters(0.0));
+    let grounds = [
+        ("heights", HEIGHT, def.heights.seams_apart(under)),
+        ("liquid", LIQUID, def.liquid.seams_apart(under)),
+    ];
+    for (what, spec, apart) in grounds {
+        for (tile, other) in apart {
+            loading.json_error(
+                format!("{}/{}", id.path(content), spec.named(&tile.name(), "png")),
+                "",
+                ContentProblem::new(
+                    "tiles apart",
+                    format!("{what} {} and {}", tile.name(), other.name()),
+                    format!(
+                        "Two tiles of ground don't meet: {what} {} and {}.",
+                        tile.name(),
+                        other.name()
+                    ),
+                ),
+            );
+        }
     }
 }
 
@@ -2629,11 +2258,8 @@ fn kept<T: GroundValue>(now: GroundGrid<T>, before: &GroundGrid<T>) -> GroundGri
 /// Where each prop `stands` grow on `ground` stands that a skip of the ground's leaves out: the
 /// one nearest it, among those `clearing` lets grow.
 fn grown_left_out(ground: &Ground, stands: &Stands, clearing: &StrewClearing) -> Vec<Pos<Meters>> {
-    let skips: Vec<Skip> = (ground.skips.iter())
-        .filter(|skip| skip.piece == AutomaticPiece::Stand)
-        .copied()
-        .collect();
-    if skips.is_empty() || stands.is_empty() {
+    let left_out = &ground.left_out;
+    if left_out.is_empty() || stands.is_empty() {
         return Vec::new();
     }
     let laid = LaidGround {
@@ -2645,10 +2271,10 @@ fn grown_left_out(ground: &Ground, stands: &Stands, clearing: &StrewClearing) ->
     };
     let bounds = ground.size.meters().bounds();
     let reach = automatic::SKIP_REACH.0;
-    let chunks: HashSet<scenery::expand::SceneryChunk> = skips
+    let chunks: HashSet<scenery::expand::SceneryChunk> = left_out
         .iter()
-        .flat_map(|skip| {
-            let around = Rect::new(skip.at, Size::zero()).inflate(reach, reach);
+        .flat_map(|&at| {
+            let around = Rect::new(at, Size::zero()).inflate(reach, reach);
             scenery::expand::SceneryChunk::within(bounds, around).iter()
         })
         .collect();
@@ -2657,7 +2283,7 @@ fn grown_left_out(ground: &Ground, stands: &Stands, clearing: &StrewClearing) ->
         .flat_map(|chunk| stands.props_in(laid, clearing, bounds, chunk))
         .map(|placed| placed.at)
         .collect();
-    automatic::hidden(&skips, AutomaticPiece::Stand, grown.iter().copied())
+    automatic::nearest_pieces(left_out, grown.iter().copied())
         .into_iter()
         .map(|index| grown[index])
         .collect()
@@ -2666,7 +2292,7 @@ fn grown_left_out(ground: &Ground, stands: &Stands, clearing: &StrewClearing) ->
 /// The ground an area is built on: what its config and parts say before any module stands on it.
 pub(super) struct Ground {
     size: GroundSize,
-    max_slope: Degrees,
+    steepest_walk: Degrees,
     terrains: Vec<TerrainId>,
     liquids: Vec<LiquidId>,
     made_terrains: MadeTerrains,
@@ -2678,17 +2304,13 @@ pub(super) struct Ground {
     paint: PaintMap,
     liquid: LiquidSurface,
     liquid_map: LiquidMap,
-    /// What the scene drew of the liquid, where it drew any.
-    drawn: Option<Arc<DrawnLiquids>>,
-    /// The bed cut for each liquid the scene lays, by its place among them: none for what is
-    /// no path.
-    channels: Vec<Option<Arc<Channel>>>,
     rain: RainMap,
     warmth: WarmthMap,
-    lighting: LightingDef,
-    climate: ClimateDef,
+    light: AreaLight,
+    weather: WeatherDef,
+    air: Option<Air>,
     /// The places it leaves out a prop it grows.
-    skips: Vec<Skip>,
+    left_out: Vec<Pos<Meters>>,
 }
 
 /// The regions of the area at `id` as the earlier thorough load that passed worked them out, where
@@ -2709,7 +2331,7 @@ fn region_defs(modules: &[Flattened]) -> Vec<&RegionDef> {
     modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Region(region) => Some(region),
+            LaidModule::Region(region) => Some(region),
             _ => None,
         })
         .collect()
@@ -2724,7 +2346,7 @@ fn report_region_faults(
 ) {
     let sites: Vec<&Flattened> = modules
         .iter()
-        .filter(|placed| matches!(placed.module, AreaModule::Region(_)))
+        .filter(|placed| matches!(placed.module, LaidModule::Region(_)))
         .collect();
     for fault in faults {
         let (file, pointer) = sites[fault.region].site(content, id);
@@ -2732,32 +2354,10 @@ fn report_region_faults(
     }
 }
 
-/// A made terrain that bounds a warmth needs the area's climate to tell its air.
-fn check_made_warmth(loading: &mut Loading) {
+fn check_inside(loading: &mut Loading) {
     let content = loading.content();
-    for (id, area) in loading.rows::<AreaDef>(&content) {
-        if area.climate.get(&content).air.is_some() {
-            continue;
-        }
-        let mut check = RowCheck::default();
-        for (index, rule) in area.made_terrains.iter().enumerate() {
-            if rule.warmth.is_some() {
-                check.error(
-                    format!("/made_terrains/{index}/warmth"),
-                    "bounds a warmth the area can't tell",
-                    "a climate with no air",
-                    "an air in the area's climate",
-                );
-            }
-        }
-        loading.row_errors(id, check);
-    }
-}
-
-fn check_parents(loading: &mut Loading) {
-    let content = loading.content();
-    for (area, problem) in region::check_parents(&content) {
-        loading.json_error(fields_file(area.path(&content)), "/parent", problem);
+    for (area, field, problem) in region::check_inside(&content) {
+        loading.json_error(fields_file(area.path(&content)), field, problem);
     }
 }
 
@@ -2776,18 +2376,18 @@ fn build_area(
     let mut populations: Vec<ThickPopulation> = Vec::new();
     for (index, placed) in modules.iter().enumerate() {
         let anchor = match &placed.module {
-            AreaModule::Object(object) => object.shape.center(),
-            AreaModule::Resident(resident) => resident.at,
-            AreaModule::Spawner(_) | AreaModule::Population(_) => {
+            LaidModule::Object(object) => object.shape.center(),
+            LaidModule::Resident(resident) => resident.at,
+            LaidModule::Spawner(_) | LaidModule::Population(_) => {
                 match (
                     Stocked::of(&placed.module, ground.size.bounds()),
                     &placed.module,
                 ) {
                     (Some(stocked), _) => spawners.push((index as u32, stocked)),
-                    (None, AreaModule::Population(lives)) => populations.push(ThickPopulation {
+                    (None, LaidModule::Population(lives)) => populations.push(ThickPopulation {
                         module: index as u32,
-                        population: lives.population(),
-                        ground: lives.ground(ground.size.bounds()),
+                        population: lives.population.clone(),
+                        ground: lives.within.ground(ground.size.bounds()),
                     }),
                     _ => {}
                 }
@@ -2812,17 +2412,14 @@ fn build_area(
     let safe: Vec<SafeGround> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Region(region) if region.safe => Some(SafeGround {
-                bounds: Rect::from_points(region.border.iter().copied()),
-                outline: region.border.clone(),
-            }),
+            LaidModule::Safe(ground) => Some(ground.clone()),
             _ => None,
         })
         .collect();
     let fogs: Vec<LaidFog> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Fog(bank) => Some(bank.clone().laid()),
+            LaidModule::Fog(bank) => Some(bank.clone().laid()),
             _ => None,
         })
         .collect();
@@ -2835,7 +2432,7 @@ fn build_area(
         ground
             .liquids
             .iter()
-            .map(|liquid| liquid.get(content).footing == Footing::Solid)
+            .map(|liquid| liquid.get(content).footing() == Footing::Solid)
             .collect(),
     );
     // What is said under the modules laid is worked out side by side before they read it.
@@ -2851,20 +2448,20 @@ fn build_area(
         heights: &ground.heights,
         liquid: &ground.liquid,
         stood: &decks.stood,
-        max_slope: ground.max_slope,
+        max_slope: ground.steepest_walk,
     };
     let ways = laid::LaidWays::of(content, modules);
     let walls: Vec<&WallRun> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Wall(run) => Some(run),
+            LaidModule::Wall(run) => Some(run),
             _ => None,
         })
         .collect();
     let cleared: Vec<Vec<Pos<Meters>>> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Floor(floor) => floor.deck(content).map(|(deck, _)| deck.outline),
+            LaidModule::Floor(floor) => floor.deck(content).map(|(deck, _)| deck.outline),
             _ => None,
         })
         .chain(ways.cleared(&on, &decks))
@@ -2875,14 +2472,14 @@ fn build_area(
         modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Prop(prop) => Some(prop),
+                LaidModule::Prop(prop) => Some(prop),
                 _ => None,
             })
             .chain(&stood),
         modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Strewn(strewn) => Some(strewn.mix.props.iter().copied()),
+                LaidModule::Strewn(strewn) => Some(strewn.scatter.props.iter().copied()),
                 _ => None,
             })
             .flatten()
@@ -2891,7 +2488,7 @@ fn build_area(
         cleared,
     );
     strew_clearing.leave_out(grown_left_out(ground, &stands, &strew_clearing));
-    let mut prop_sources: Vec<AreaModule> = Vec::new();
+    let mut prop_sources: Vec<LaidModule> = Vec::new();
     let mut prop_origins: Vec<String> = Vec::new();
     // The module that brings each prop source, by its place among the placed modules.
     let mut brought_by: Vec<u32> = Vec::new();
@@ -2929,7 +2526,7 @@ fn build_area(
         .iter()
         .scan(0, |ways, placed| {
             let nth = *ways;
-            *ways += usize::from(matches!(placed.module, AreaModule::Way(_)));
+            *ways += usize::from(matches!(placed.module, LaidModule::Way(_)));
             Some(nth)
         })
         .collect();
@@ -2976,31 +2573,31 @@ fn build_area(
                 if !laid.takes_ground {
                     groundless.insert(prop_sources.len() as u32);
                 }
-                prop_sources.push(AreaModule::Prop(laid.placed));
+                prop_sources.push(LaidModule::Prop(laid.placed));
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
             }
             over_ground.covers.extend(work.covers);
             match &placed.module {
-                AreaModule::Floor(floor) if !floor.storey.is_ground() => over_ground
+                LaidModule::Floor(floor) if !floor.storey.is_ground() => over_ground
                     .blocks
                     .extend(work.blocks.into_iter().map(|block| (floor.storey, block))),
                 _ => laid_blocks.extend(work.blocks),
             }
             laid_faults.extend(work.faults.into_iter().map(|fault| (index, fault)));
-            if let AreaModule::Wall(run) = &placed.module {
+            if let LaidModule::Wall(run) = &placed.module {
                 over_ground
                     .walls
                     .extend(storey::sight_walls(&on, run, &ways.gaps_in(&run.points)));
             }
         }
         match &placed.module {
-            AreaModule::Prop(_) | AreaModule::Strewn(_) => {
+            LaidModule::Prop(_) | LaidModule::Strewn(_) => {
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
                 brought_by.push(index as u32);
             }
-            AreaModule::Building(building) => {
+            LaidModule::Building(building) => {
                 let source = prop_sources.len() as u32;
                 prop_sources.push(placed.module.clone());
                 prop_origins.push(placed.origin.clone());
@@ -3035,12 +2632,12 @@ fn build_area(
                         );
                     }
                     set_in_walls.insert(prop_sources.len(), opening.housed);
-                    prop_sources.push(AreaModule::Prop(opening.placed));
+                    prop_sources.push(LaidModule::Prop(opening.placed));
                     prop_origins.push(placed.origin.clone());
                     brought_by.push(index as u32);
                 }
             }
-            AreaModule::Light(light) => {
+            LaidModule::Light(light) => {
                 lights.push(light.clone());
                 lit_by.push(index as u32);
             }
@@ -3049,7 +2646,7 @@ fn build_area(
     }
     let mut sounding: Vec<PropPlacement> = Vec::new();
     for (module, &brought_by) in prop_sources.iter().zip(&brought_by) {
-        let AreaModule::Prop(placed) = module else {
+        let LaidModule::Prop(placed) = module else {
             continue;
         };
         let kind = placed.prop.get(content);
@@ -3074,7 +2671,7 @@ fn build_area(
         .iter()
         .enumerate()
         .filter_map(|(source, module)| match module {
-            AreaModule::Prop(prop) => Some((source as u32, prop)),
+            LaidModule::Prop(prop) => Some((source as u32, prop)),
             _ => None,
         })
         .collect();
@@ -3121,7 +2718,7 @@ fn build_area(
         .map(
             |(source, module)| match (set_in_walls.get(&source), module) {
                 (Some(housed), _) => *housed,
-                (None, AreaModule::Prop(placed)) => {
+                (None, LaidModule::Prop(placed)) => {
                     housing(&decks.stood, &ground.heights, (placed.at, placed.rise))
                 }
                 (None, _) => Housed::NOWHERE,
@@ -3136,8 +2733,10 @@ fn build_area(
         .iter()
         .flat_map(|module| -> Vec<PropPlacement> {
             match module {
-                AreaModule::Prop(prop) if acts(prop.prop) => vec![prop.clone()],
-                AreaModule::Strewn(strewn) if strewn.mix.props.iter().any(|&prop| acts(prop)) => {
+                LaidModule::Prop(prop) if acts(prop.prop) => vec![prop.clone()],
+                LaidModule::Strewn(strewn)
+                    if strewn.scatter.props.iter().any(|&prop| acts(prop)) =>
+                {
                     strewn
                         .expand(&strew_clearing)
                         .filter(|placed| acts(placed.prop))
@@ -3150,28 +2749,28 @@ fn build_area(
     let strewn_reach = prop_sources
         .iter()
         .filter_map(|module| match module {
-            AreaModule::Strewn(strewn) => Some(&strewn.mix),
+            LaidModule::Strewn(strewn) => Some(&strewn.scatter),
             _ => None,
         })
         .flat_map(|mix| {
             mix.props.iter().filter_map(|prop| {
                 let reach = prop.get(content).footprint.reach()?;
-                Some(reach.0 * f64::from(mix.scale.max))
+                Some(reach.0 * f64::from(mix.size.max))
             })
         })
         .fold(0.0, f64::max);
     let mut prop_kinds: Vec<PropId> = prop_sources
         .iter()
         .flat_map(|module| match module {
-            AreaModule::Prop(prop) => vec![prop.prop],
-            AreaModule::Strewn(strewn) => strewn.mix.props.clone(),
+            LaidModule::Prop(prop) => vec![prop.prop],
+            LaidModule::Strewn(strewn) => strewn.scatter.props.clone(),
             _ => Vec::new(),
         })
         .chain(stands.kinds())
         .collect();
     prop_kinds.sort_unstable();
     prop_kinds.dedup();
-    let prop_sources: Arc<[AreaModule]> = prop_sources.into();
+    let prop_sources: Arc<[LaidModule]> = prop_sources.into();
     let strew_clearing = Arc::new(strew_clearing);
     let sources_by_chunk = Arc::new(scenery::expand::SourcesByChunk::of(
         prop_sources.clone(),
@@ -3181,7 +2780,7 @@ fn build_area(
     Area {
         doorways: Vec::new(),
         size: ground.size.meters(),
-        max_slope: ground.max_slope,
+        max_slope: ground.steepest_walk,
         bodies,
         terrains: ground.terrains.clone(),
         liquids: ground.liquids.clone(),
@@ -3192,19 +2791,16 @@ fn build_area(
         liquid_map: ground.liquid_map.clone(),
         rain: ground.rain.clone(),
         warmth: ground.warmth.clone(),
-        lighting: ground.lighting.clone(),
-        climate: ground.climate.clone(),
+        light: ground.light.clone(),
+        weather: ground.weather.clone(),
+        air: ground.air,
         safe,
         regions,
         fogs,
         soundscapes: modules
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Region(region) => Some(LaidSoundscape {
-                    soundscape: region.soundscape?,
-                    border: region.border.as_slice().into(),
-                    reach: region.reach,
-                }),
+                LaidModule::Heard(heard) => Some(heard.clone()),
                 _ => None,
             })
             .collect(),
@@ -3212,7 +2808,7 @@ fn build_area(
         wading: ground
             .liquids
             .iter()
-            .map(|liquid| liquid.get(content).surface.get(content).footstep)
+            .map(|liquid| liquid.get(content).footstep)
             .collect(),
         afoot: ground
             .liquids
@@ -3231,7 +2827,7 @@ fn build_area(
         laid_faults,
         liquids_act: ground.liquids.iter().any(|liquid| {
             let liquid = liquid.get(content);
-            !liquid.carries.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
+            !liquid.gives.is_empty() || liquid.flow.is_some_and(|flow| flow.carries > 0.0)
         }),
         carvings: Arc::new(carvings),
         footprints,
@@ -3323,7 +2919,7 @@ fn count_budgets(
     let strewn: Vec<Vec<Pos<Meters>>> = modules
         .par_iter()
         .map(|placed| match &placed.module {
-            AreaModule::Strewn(strewn) if again.reaches(strewn.bounds(), block) => strewn
+            LaidModule::Strewn(strewn) if again.reaches(strewn.bounds(), block) => strewn
                 .expand(&area.strew_clearing)
                 .map(|strewn| strewn.at)
                 .collect(),
@@ -3352,8 +2948,8 @@ fn count_budgets(
     };
     for (placed, strewn) in modules.iter().zip(&strewn) {
         let over = match &placed.module {
-            AreaModule::Prop(prop) => propped.add(prop.at),
-            AreaModule::Strewn(_) => strewn.iter().filter_map(|&at| propped.add(at)).last(),
+            LaidModule::Prop(prop) => propped.add(prop.at),
+            LaidModule::Strewn(_) => strewn.iter().filter_map(|&at| propped.add(at)).last(),
             _ => continue,
         };
         refuse(placed, over, "props", MAX_PROPS);
@@ -3466,8 +3062,8 @@ impl BudgetCounts {
         for (places, modules, (area, clearing), more) in apart {
             for placed in places.iter().map(|&place| &modules[place]) {
                 match &placed.module {
-                    AreaModule::Prop(prop) => shifts.push((Counted::Prop, prop.at, more)),
-                    AreaModule::Strewn(strewn) => shifts.extend(
+                    LaidModule::Prop(prop) => shifts.push((Counted::Prop, prop.at, more)),
+                    LaidModule::Strewn(strewn) => shifts.extend(
                         strewn
                             .expand(clearing)
                             .map(|strewn| (Counted::Prop, strewn.at, more)),
@@ -3490,15 +3086,15 @@ impl BudgetCounts {
                 .enumerate()
                 .filter(|(place, _)| !come.contains(place))
                 .flat_map_iter(|(_, placed)| {
-                    let AreaModule::Strewn(strewn) = &placed.module else {
+                    let LaidModule::Strewn(strewn) = &placed.module else {
                         return Vec::new();
                     };
-                    let mix = &strewn.mix;
+                    let mix = &strewn.scatter;
                     let reach = mix
                         .props
                         .iter()
                         .filter_map(|&prop| now.strewn_footprint(prop)?.reach())
-                        .map(|reach| reach.0 * f64::from(mix.scale.max))
+                        .map(|reach| reach.0 * f64::from(mix.size.max))
                         .fold(0.0, f64::max);
                     let bounds = strewn.bounds();
                     let near: Vec<Rect<Meters>> = stretches
@@ -3687,22 +3283,19 @@ fn check_bounds(content: &Content, size: GroundSize, modules: &[Flattened], chec
     };
     for placed in modules {
         let lands = match &placed.module {
-            AreaModule::Object(object) => corner_outside(object.shape.bounds()),
-            AreaModule::Prop(prop) => outside(prop.at),
-            AreaModule::Strewn(strewn) => corner_outside(strewn.bounds()),
-            AreaModule::Fog(bank) => corner_outside(bank.rect),
-            AreaModule::Light(light) => outside(light.at),
-            AreaModule::Resident(resident) => outside(resident.at),
-            AreaModule::CharacterPlace(place) => outside(place.at),
-            AreaModule::Overlook(overlook) => outside(overlook.target),
-            AreaModule::Spawner(Spawner {
-                within: Some(within),
-                ..
-            }) => outside(within.min()),
-            AreaModule::Population(lives) => match lives {
-                Lives::Lair { at, .. } => outside(*at),
-                Lives::Patch { outline, .. } => outline.iter().find_map(|at| outside(*at)),
-                Lives::Everywhere { .. } => None,
+            LaidModule::Object(object) => corner_outside(object.shape.bounds()),
+            LaidModule::Prop(prop) => outside(prop.at),
+            LaidModule::Strewn(strewn) => corner_outside(strewn.bounds()),
+            LaidModule::Fog(bank) => corner_outside(bank.rect),
+            LaidModule::Light(light) => outside(light.at),
+            LaidModule::Resident(resident) => outside(resident.at),
+            LaidModule::Spawner(spawner) => spawner
+                .within
+                .bounds()
+                .and_then(|within| outside(within.min())),
+            LaidModule::Population(lives) => match &lives.within {
+                LivesIn::Outline(outline) => outline.iter().find_map(|at| outside(*at)),
+                within => within.bounds().and_then(|within| outside(within.min())),
             },
             _ => None,
         };
@@ -3734,13 +3327,12 @@ fn named_warps(content: &Content, area: AreaId) -> Vec<(u32, &ObjectDef, String)
 }
 
 fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mut RowCheck) {
-    character_select::check_modules(content, id, modules, check);
     let mut names: Vec<(String, String)> = Vec::new();
     let mut seen_residents: Vec<NpcId> = Vec::new();
     for placed in modules {
         let site = |field: &str| module_pointer(placed, field);
         match &placed.module {
-            AreaModule::Object(object) => {
+            LaidModule::Object(object) => {
                 if let Some(name) = &object.name {
                     if let Some((_, first)) =
                         names.iter().find(|(n, _)| n.eq_ignore_ascii_case(name))
@@ -3764,13 +3356,16 @@ fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mu
                     );
                 }
             }
-            AreaModule::Resident(resident) => {
+            LaidModule::Resident(resident) => {
                 if seen_residents.contains(&resident.npc) {
                     check.error(
                         site(""),
                         "resident twice",
                         format!("{} in {}", resident.npc.path(content), id.path(content)),
-                        "each npc resident once per area",
+                        format!(
+                            "{} already lives in this area.",
+                            resident.npc.get(content).name
+                        ),
                     );
                 }
                 seen_residents.push(resident.npc);
@@ -3793,9 +3388,6 @@ fn check_placed(content: &Content, id: AreaId, modules: &[Flattened], check: &mu
     }
 }
 
-/// Whether every body of liquid the scene draws lies in a hollow that holds it within the body's
-/// reach, every path's bed runs its whole path, and the liquids lying on the area are no more
-/// than a map can name.
 /// What the scene could not lay on the area's ground, each told at the module that lays it.
 fn check_laid(ground: &Ground, area: &Area, modules: &[Flattened], check: &mut RowCheck) {
     if ground.terrains.len() > MAX_TERRAINS {
@@ -3804,6 +3396,14 @@ fn check_laid(ground: &Ground, area: &Area, modules: &[Flattened], check: &mut R
             "too many terrains",
             format!("{} terrains lie on the area", ground.terrains.len()),
             format!("at most {MAX_TERRAINS}, those its floors and ways lay among them"),
+        );
+    }
+    if ground.liquids.len() > MAX_LIQUIDS {
+        check.error(
+            "",
+            "too many liquids",
+            format!("{} liquids lie on the area", ground.liquids.len()),
+            format!("at most {MAX_LIQUIDS}, those they freeze into among them"),
         );
     }
     for (index, fault) in &area.laid_faults {
@@ -3816,7 +3416,7 @@ fn check_laid(ground: &Ground, area: &Area, modules: &[Flattened], check: &mut R
     }
 }
 
-/// Refuses a lair or a patch that holds no ground its population lives on, naming what it
+/// Refuses a patch that holds no ground its population lives on, naming what it
 /// needs.
 fn check_lived(
     content: &Content,
@@ -3827,17 +3427,18 @@ fn check_lived(
 ) {
     let near = walk_reach(area);
     for placed in modules {
-        let AreaModule::Population(lives) = &placed.module else {
+        let LaidModule::Population(lives) = &placed.module else {
             continue;
         };
-        if matches!(lives, Lives::Everywhere { .. }) {
+        let at = module_pointer(placed, "");
+        if lives.within == LivesIn::Everywhere || check.told(&at) {
             continue;
         }
-        let ground = lives.ground(area.size.bounds());
+        let ground = lives.within.ground(area.size.bounds());
         if !again.reaches(ground.bounds, near) {
             continue;
         }
-        let population = lives.population().get(content);
+        let population = &lives.population;
         let across = LIVED_LOOKS;
         let step = ground.bounds.size / f64::from(across);
         let lived = (0..across * across).any(|look| {
@@ -3850,7 +3451,7 @@ fn check_lived(
         });
         if !lived {
             check.flaw(
-                module_pointer(placed, ""),
+                at,
                 "no ground it lives on",
                 format!("{} lives nowhere inside it", population.named(content)),
                 format!("ground of {} inside it", population.ground_named(content)),
@@ -3873,14 +3474,14 @@ fn check_used(
     let standing: Vec<&PropPlacement> = modules
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Prop(prop) => Some(prop),
+            LaidModule::Prop(prop) => Some(prop),
             _ => None,
         })
         .collect();
     let walk = area.walk();
     for placed in modules {
         match &placed.module {
-            AreaModule::Floor(floor) if floor.storey.is_ground() => {
+            LaidModule::Floor(floor) if floor.storey.is_ground() => {
                 let bounds = Rect::from_points(floor.outline.iter().copied());
                 if !again.reaches(bounds, near) {
                     continue;
@@ -3906,12 +3507,12 @@ fn check_used(
                     check.flaw(
                         module_pointer(placed, "/height"),
                         "a floor under liquid",
-                        format!("{over:.1} m under {}", liquid.get(content).name),
+                        format!("{over:.1} m under {}", liquid.name(content)),
                         "a floor over the liquid's level, or liquid that lies lower",
                     );
                 }
             }
-            AreaModule::Way(way) => {
+            LaidModule::Way(way) => {
                 let bounds = Rect::from_points(way.points.iter().copied());
                 if !again.reaches(bounds, near) {
                     continue;
@@ -3955,81 +3556,8 @@ fn check_used(
 /// kept to the centimetre.
 const FLOODED: Meters = Meters(0.01);
 
-/// How finely the ground of a lair or a patch is looked at for ground its population lives on.
+/// How finely the ground of a patch is looked at for ground its population lives on.
 const LIVED_LOOKS: u32 = 16;
-
-fn check_laid_liquid(ground: &Ground, modules: &[Flattened], check: &mut RowCheck) {
-    let laid = modules
-        .iter()
-        .filter(|placed| matches!(placed.module, AreaModule::Liquid(_)));
-    for (placed, channel) in laid.zip(&ground.channels) {
-        let ends = channel.as_ref().and_then(|channel| channel.ends_short());
-        let (Some(ends), AreaModule::Liquid(LiquidLaid::Path { deepest_cut, .. })) =
-            (ends, &placed.module)
-        else {
-            continue;
-        };
-        check.error(
-            module_pointer(placed, "/deepest_cut"),
-            "a path cut too deep",
-            format!(
-                "past {} its bed would be cut deeper than {} m to keep falling",
-                describe_point(ends),
-                deepest_cut.0
-            ),
-            "a path over ground its bed can fall across, or a deeper cut",
-        );
-    }
-    let Some(drawn) = &ground.drawn else {
-        return;
-    };
-    if ground.liquids.len() > MAX_LIQUIDS {
-        check.error(
-            "",
-            "too many liquids",
-            format!("{} liquids lie on the area", ground.liquids.len()),
-            format!(
-                "at most {MAX_LIQUIDS}, those its scene lays and those they freeze into among them"
-            ),
-        );
-    }
-    let laid = modules
-        .iter()
-        .filter(|placed| matches!(placed.module, AreaModule::Liquid(_)));
-    for (index, placed) in laid.enumerate() {
-        let AreaModule::Liquid(LiquidLaid::Body {
-            at, level, within, ..
-        }) = &placed.module
-        else {
-            continue;
-        };
-        match drawn.held(index) {
-            Some(BodyHeld::Nothing) => check.flaw(
-                module_pointer(placed, "/level"),
-                "a body that holds no liquid",
-                format!(
-                    "a level of {} m where the ground at {} lies at {} m",
-                    level.0,
-                    describe_point(*at),
-                    ground.heights.height_at(*at).0
-                ),
-                "a level over the ground at the body's point",
-            ),
-            Some(BodyHeld::Spills) => check.flaw(
-                module_pointer(placed, "/within"),
-                "a body that spills",
-                format!(
-                    "the hollow runs on under {} m past {} m of {}",
-                    level.0,
-                    within.0,
-                    describe_point(*at)
-                ),
-                "a level the hollow holds within the body's reach, or a wider reach",
-            ),
-            Some(BodyHeld::Held) | None => {}
-        }
-    }
-}
 
 /// Whether everything placed in the area that stands on its ground has ground to stand on: asked
 /// of what stands near the ground held to the rules `again`.
@@ -4060,35 +3588,35 @@ fn check_footing(
         )
     };
     let footing = |placed: &Flattened| match &placed.module {
-        AreaModule::Object(object) => match object.shape {
-            ObjectShape::Point(at) => Some(match beside(object) {
+        LaidModule::Object(object) => match &object.shape {
+            &ObjectShape::Point(at) => Some(match beside(object) {
                 Some(bounds) => WalkQuestion::Covers {
                     bounds,
                     wild: false,
                 },
                 None => WalkQuestion::Walkable(at),
             }),
-            ObjectShape::Rect(_) => None,
+            ObjectShape::Rect(_) | ObjectShape::Outlines(_) => None,
         },
-        AreaModule::Resident(resident) => Some(WalkQuestion::Walkable(resident.at)),
-        AreaModule::Spawner(_) | AreaModule::Population(_) => {
+        LaidModule::Resident(resident) => Some(WalkQuestion::Walkable(resident.at)),
+        LaidModule::Spawner(_) | LaidModule::Population(_) => {
             let stocked = Stocked::of(&placed.module, area.size.bounds())?;
-            let bounds = stocked.spawner.within?;
-            Some(if stocked.spawner.afloat(content) {
+            let bounds = stocked.spawner.within.bounds()?;
+            Some(if stocked.spawner.afloat() {
                 WalkQuestion::Wet(bounds)
             } else {
                 WalkQuestion::Covers {
                     bounds,
-                    wild: stocked.spawner.keeps_wild(content),
+                    wild: stocked.spawner.keeps_wild(),
                 }
             })
         }
         _ => None,
     };
-    let ground_of = |object: &ObjectDef| match object.shape {
-        ObjectShape::Point(at) => WalkQuestion::Walkable(at),
-        ObjectShape::Rect(rect) => WalkQuestion::Covers {
-            bounds: rect,
+    let ground_of = |object: &ObjectDef| match &object.shape {
+        ObjectShape::Point(at) => WalkQuestion::Walkable(*at),
+        shape => WalkQuestion::Covers {
+            bounds: shape.bounds(),
             wild: false,
         },
     };
@@ -4118,7 +3646,7 @@ fn check_footing(
         let stands = answered.next().unwrap_or(true);
         let site = |field: &str| module_pointer(placed, field);
         match &placed.module {
-            AreaModule::Object(object) => {
+            LaidModule::Object(object) => {
                 if let ObjectShape::Point(at) = object.shape
                     && !stands
                 {
@@ -4139,7 +3667,7 @@ fn check_footing(
                     );
                 }
             }
-            AreaModule::Resident(resident) => {
+            LaidModule::Resident(resident) => {
                 let key = resident.npc.path(content);
                 if !stands {
                     check.problem(
@@ -4164,14 +3692,14 @@ fn check_footing(
                     );
                 }
             }
-            AreaModule::Spawner(_) | AreaModule::Population(_) if !stands => {
+            LaidModule::Spawner(_) | LaidModule::Population(_) if !stands => {
                 let Some(Stocked { spawner, .. }) = Stocked::of(&placed.module, area.size.bounds())
                 else {
                     continue;
                 };
-                let (rule, wanted) = if spawner.afloat(content) {
+                let (rule, wanted) = if spawner.afloat() {
                     ("no liquid to spawn on", "liquid to spawn on")
-                } else if spawner.keeps_wild(content) {
+                } else if spawner.keeps_wild() {
                     (
                         "no ground to spawn on",
                         "walkable ground outside every safe region to spawn on",
@@ -4243,15 +3771,17 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
             let site =
                 |field: &str| IslandSite::Scene(scene.clone(), module_pointer(placed, field));
             let (site, what, place, except) = match &placed.module {
-                AreaModule::Resident(resident) => (
+                LaidModule::Resident(resident) => (
                     site("/at"),
                     resident.npc.path(content).to_owned(),
                     AskedPlace::At(resident.at),
                     None,
                 ),
-                AreaModule::Spawner(_) | AreaModule::Population(_) => {
+                LaidModule::Spawner(_) | LaidModule::Population(_) => {
                     let stocked = Stocked::of(&placed.module, area.size.bounds());
-                    match stocked.and_then(|stocked| Some((stocked.spawner.within?, stocked))) {
+                    match stocked
+                        .and_then(|stocked| Some((stocked.spawner.within.bounds()?, stocked)))
+                    {
                         Some((within, stocked)) => (
                             site(""),
                             stocked.spawner.named(content),
@@ -4261,7 +3791,7 @@ pub fn check_islands(content: &Content, spawn: Place) -> Vec<(IslandSite, Conten
                         None => continue,
                     }
                 }
-                AreaModule::Object(object)
+                LaidModule::Object(object)
                     if several
                         && entrances
                             .iter()

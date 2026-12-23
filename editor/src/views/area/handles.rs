@@ -8,8 +8,6 @@ use engine::core::math::{Offset, Pos};
 use engine::core::units::Meters;
 use engine::systems::area::AreaModule;
 use engine::systems::build::Lattice;
-use engine::systems::liquid::LiquidLaid;
-use engine::systems::population::Lives;
 use ui::egui::{self, Color32, Pos2, Stroke as EStroke};
 
 use super::select::selected_nodes;
@@ -36,18 +34,18 @@ pub enum Handle {
 const REACH: f32 = 8.0;
 
 /// The points of `module` that are handled, and whether they close into a patch: none for a
-/// module that has neither a line nor an outline.
+/// module that has neither a line nor one outline.
 fn points_of(module: &AreaModule) -> Option<(Vec<Pos<Meters>>, bool)> {
     Some(match module {
         AreaModule::Wall(run) => (run.points.clone(), false),
         AreaModule::Way(way) => (way.points.clone(), false),
         AreaModule::Climb(climb) => (vec![climb.foot, climb.top], false),
-        AreaModule::Liquid(LiquidLaid::Path { points, .. }) => (points.clone(), false),
-        AreaModule::Liquid(LiquidLaid::Dry { outline }) => (outline.clone(), true),
         AreaModule::Floor(floor) => (floor.outline.clone(), true),
-        AreaModule::Region(region) => (region.border.clone(), true),
-        AreaModule::Strewn(strewn) => (strewn.outline.clone(), true),
-        AreaModule::Population(Lives::Patch { outline, .. }) => (outline.clone(), true),
+        AreaModule::Life(life) if !life.outline.is_empty() => (life.outline.clone(), true),
+        AreaModule::Place(place) => match place.outlines.as_slice() {
+            [only] => (only.clone(), true),
+            _ => return None,
+        },
         _ => return None,
     })
 }
@@ -62,12 +60,9 @@ fn set_points(module: &mut AreaModule, points: Vec<Pos<Meters>>) {
                 (climb.foot, climb.top) = (foot, top);
             }
         }
-        AreaModule::Liquid(LiquidLaid::Path { points: held, .. })
-        | AreaModule::Liquid(LiquidLaid::Dry { outline: held }) => *held = points,
         AreaModule::Floor(floor) => floor.outline = points,
-        AreaModule::Region(region) => region.border = points,
-        AreaModule::Strewn(strewn) => strewn.outline = points,
-        AreaModule::Population(Lives::Patch { outline, .. }) => *outline = points,
+        AreaModule::Life(life) => life.outline = points,
+        AreaModule::Place(place) => place.outlines = vec![points],
         _ => {}
     }
 }

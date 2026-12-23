@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use bevy_app::App;
 use bevy_ecs::prelude::*;
@@ -8,7 +9,8 @@ use schemars::{JsonSchema, Schema, SchemaGenerator};
 use serde::{Deserialize, Serialize};
 
 use crate::core::content::SchemaMark;
-use crate::core::content::{Content, ContentProblem, Loading};
+use crate::core::content::{Content, ContentProblem, Loading, RowCheck, serial};
+use crate::core::geometry::inside_outline;
 use crate::core::math::{Offset, Pos, Rect, Size};
 use crate::core::par;
 use crate::core::script::condition::CompiledCondition;
@@ -23,7 +25,7 @@ use crate::core::units::{Degrees, Meters};
 use crate::systems::WorldArea;
 use crate::systems::actor::Name as ActorName;
 use crate::systems::area::AreaDef;
-use crate::systems::area::AreaModule;
+use crate::systems::area::LaidModule;
 use crate::systems::area::Place;
 use crate::systems::area::PropId;
 use crate::systems::area::prop::PropPlacement;
@@ -83,6 +85,17 @@ impl ObjectDef {
         })
     }
 
+    pub(super) fn check(&self, pointer: &str, cx: &mut RowCheck) {
+        if let (ObjectShape::Outlines(_), Some(_)) = (&self.shape, &self.look) {
+            cx.error(
+                format!("{pointer}/shape"),
+                "a look over outlines",
+                "a prop and no one spot for it",
+                "a point or a rect for what stands as a prop",
+            );
+        }
+    }
+
     pub fn display_name(&self, index: u32) -> String {
         self.name
             .clone()
@@ -91,10 +104,12 @@ impl ObjectDef {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ObjectShape {
     Point(Pos<Meters>),
     Rect(Rect<Meters>),
+    /// Everywhere within any of its rings of points, as a place's scripts run.
+    Outlines(Arc<[Vec<Pos<Meters>>]>),
 }
 
 #[derive(JsonSchema, Serialize, Deserialize)]
@@ -104,6 +119,14 @@ enum ShapeRow {
     Point { x: f64, y: f64 },
     #[schemars(transform = SchemaMark::Rect.with(true))]
     Rect { x: f64, y: f64, w: f64, h: f64 },
+    Outlines {
+        #[schemars(with = "Vec<Vec<serial::PosRow>>")]
+        #[serde(
+            serialize_with = "serial::parts",
+            deserialize_with = "serial::parts_from"
+        )]
+        outlines: Vec<Vec<Pos<Meters>>>,
+    },
 }
 
 /// The wire form: externally tagged, so a binary format needs no self-description to read it.
@@ -111,20 +134,26 @@ enum ShapeRow {
 enum ShapeWire {
     Point(f64, f64),
     Rect(f64, f64, f64, f64),
+    Outlines(Vec<Vec<(f64, f64)>>),
 }
 
 impl Serialize for ObjectShape {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         if serializer.is_human_readable() {
-            return ShapeRow::from(*self).serialize(serializer);
+            return ShapeRow::from(self.clone()).serialize(serializer);
         }
-        match *self {
+        match self {
             ObjectShape::Point(point) => ShapeWire::Point(point.x, point.y),
             ObjectShape::Rect(rect) => ShapeWire::Rect(
                 rect.origin.x,
                 rect.origin.y,
                 rect.size.width,
                 rect.size.height,
+            ),
+            ObjectShape::Outlines(outlines) => ShapeWire::Outlines(
+                (outlines.iter())
+                    .map(|outline| outline.iter().map(|at| (at.x, at.y)).collect())
+                    .collect(),
             ),
         }
         .serialize(serializer)
@@ -141,6 +170,11 @@ impl<'de> Deserialize<'de> for ObjectShape {
             ShapeWire::Rect(x, y, w, h) => {
                 ObjectShape::Rect(Rect::new(Pos::new(x, y), Size::new(w, h)))
             }
+            ShapeWire::Outlines(outlines) => ObjectShape::Outlines(
+                (outlines.into_iter())
+                    .map(|outline| outline.into_iter().map(|(x, y)| Pos::new(x, y)).collect())
+                    .collect(),
+            ),
         })
     }
 }
@@ -166,6 +200,7 @@ impl From<ShapeRow> for ObjectShape {
             ShapeRow::Rect { x, y, w, h } => {
                 ObjectShape::Rect(Rect::new(Pos::new(x, y), Size::new(w, h)))
             }
+            ShapeRow::Outlines { outlines } => ObjectShape::Outlines(outlines.into()),
         }
     }
 }
@@ -183,6 +218,9 @@ impl From<ObjectShape> for ShapeRow {
                 w: rect.size.width,
                 h: rect.size.height,
             },
+            ObjectShape::Outlines(outlines) => ShapeRow::Outlines {
+                outlines: outlines.to_vec(),
+            },
         }
     }
 }
@@ -195,6 +233,9 @@ impl ObjectShape {
                 (at.x - point.x).abs() <= 0.5 && (at.y - point.y).abs() <= 0.5
             }
             ObjectShape::Rect(rect) => rect.contains(at),
+            ObjectShape::Outlines(outlines) => {
+                outlines.iter().any(|outline| inside_outline(outline, at))
+            }
         }
     }
 
@@ -202,6 +243,7 @@ impl ObjectShape {
         match self {
             ObjectShape::Point(point) => *point,
             ObjectShape::Rect(rect) => rect.origin,
+            ObjectShape::Outlines(_) => self.bounds().origin,
         }
     }
 
@@ -209,6 +251,7 @@ impl ObjectShape {
         match self {
             ObjectShape::Point(point) => *point,
             ObjectShape::Rect(rect) => rect.center(),
+            ObjectShape::Outlines(_) => self.bounds().center(),
         }
     }
 
@@ -218,6 +261,24 @@ impl ObjectShape {
                 Rect::new(*point - Offset::new(0.5, 0.5), Size::new(1.0, 1.0))
             }
             ObjectShape::Rect(rect) => *rect,
+            ObjectShape::Outlines(outlines) => {
+                Rect::from_points(outlines.iter().flatten().copied())
+            }
+        }
+    }
+
+    /// The shape with each point of it where `lands` says it lands.
+    pub(super) fn landed(&self, lands: impl Fn(Pos<Meters>) -> Pos<Meters>) -> ObjectShape {
+        match self {
+            ObjectShape::Point(at) => ObjectShape::Point(lands(*at)),
+            ObjectShape::Rect(rect) => {
+                ObjectShape::Rect(Rect::from_points([lands(rect.min()), lands(rect.max())]))
+            }
+            ObjectShape::Outlines(outlines) => ObjectShape::Outlines(
+                (outlines.iter())
+                    .map(|outline| outline.iter().map(|&at| lands(at)).collect())
+                    .collect(),
+            ),
         }
     }
 
@@ -261,7 +322,7 @@ pub struct PlacedObjects(HashMap<u32, Entity>);
 pub fn spawn_placed(world: &mut World, index: u32) {
     let zone = world.resource::<WorldArea>().0;
     let content = world.resource::<Content>().clone();
-    let AreaModule::Object(object) = &area::placed(&content, zone)[index as usize].module else {
+    let LaidModule::Object(object) = &area::placed(&content, zone)[index as usize].module else {
         return;
     };
     let standing = AreaObject {
@@ -269,7 +330,7 @@ pub fn spawn_placed(world: &mut World, index: u32) {
         name: object.name.clone(),
         title: object.title.clone(),
         nameplate: object.nameplate,
-        shape: object.shape,
+        shape: object.shape.clone(),
         look: object.look.map(|look| look.path(&content).to_owned()),
         yaw: object.yaw,
         warp: None,
@@ -306,12 +367,15 @@ pub fn stand(world: &mut World, object: AreaObject, row: OwnerRow) -> Entity {
         object.look.is_some() || object.title.is_some() || interactive.is_some() || warp.is_some();
     let title = object.title.clone();
     let mut entity = world.spawn((
-        Position::at(match object.shape {
-            ObjectShape::Point(point) => point,
-            ObjectShape::Rect(rect) => Pos::new(
-                rect.origin.x + rect.size.width / 2.0 - 0.5,
-                rect.origin.y + rect.size.height - 1.0,
-            ),
+        Position::at(match &object.shape {
+            ObjectShape::Point(point) => *point,
+            shape => {
+                let bounds = shape.bounds();
+                Pos::new(
+                    bounds.origin.x + bounds.size.width / 2.0 - 0.5,
+                    bounds.origin.y + bounds.size.height - 1.0,
+                )
+            }
         }),
         AreaTag { area: zone },
         AreaObject { warp, ..object },
@@ -366,7 +430,9 @@ pub fn inside(world: &World, actor: Entity, name: &str) -> bool {
 }
 
 pub fn shape_of(world: &World, object: Entity) -> Option<ObjectShape> {
-    world.get::<AreaObject>(object).map(|object| object.shape)
+    world
+        .get::<AreaObject>(object)
+        .map(|object| object.shape.clone())
 }
 
 /// Tells every object and every npc watching for it who stepped onto it, into it or out of it,
@@ -419,7 +485,7 @@ impl Planner for TrackUnderfoot {
             .map(|(entity, object, tag)| Placed {
                 entity,
                 name: object.name.clone(),
-                shape: object.shape,
+                shape: object.shape.clone(),
                 area: tag.area,
             })
             .collect();
@@ -691,7 +757,7 @@ pub fn check_watched(loading: &mut Loading) {
         let object = heard.event.object.as_str();
         let placed = content.ids::<AreaDef>().any(|area| {
             let modules = area::placed(&content, area);
-            area::npcs(&content, modules).any(|placed| placed == npc)
+            area::npcs(modules).any(|placed| placed == npc)
                 && area::objects(modules).any(|(_, placed)| placed.name.as_deref() == Some(object))
         });
         if !placed {

@@ -19,7 +19,7 @@ use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::area::{AreaDef, PlayedGround};
 use engine::systems::liquid::LiquidId;
 
-use super::brush::{GroundReads, PlayedOn, Stroke, StrokeKind, liquid_index, next_revision};
+use super::brush::{GroundReads, PlayedOn, Stroke, StrokeKind, next_revision};
 
 /// How many tiles of ground a flood reaches out from the one it starts on, each way.
 pub const FLOOD_REACH_TILES: u32 = 8;
@@ -213,8 +213,7 @@ impl Flood {
         let what = StrokeKind::Flood { liquid };
         let mut stroke =
             Stroke::begin(work, area, on, what).ok_or(FloodRefused::NoRoomForALiquid)?;
-        let index =
-            liquid_index(&mut stroke.liquids, liquid).ok_or(FloodRefused::NoRoomForALiquid)?;
+        let index = (stroke.liquids.number(liquid)).ok_or(FloodRefused::NoRoomForALiquid)?;
         let from = stroke.heights.sample_near(at);
         let tiles = stroke.heights.size().tiles();
         let start = tile_holding(tiles, from);

@@ -436,8 +436,8 @@ fn course() -> (Sim, Entity, Entity) {
         .ground("course", &heights)
         .liquid("course", &liquid)
         .edit("liquid", testkit::POND, |pond| {
-            pond["footing"] =
-                json!({ "type": "waded", "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
+            pond["wading"] =
+                json!({ "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
         })
         .script(
             "plate_stepped",

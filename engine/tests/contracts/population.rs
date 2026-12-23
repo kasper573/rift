@@ -31,17 +31,14 @@ const RESPAWN: f32 = 20.0;
 fn a_population_lives_on_its_terrains_as_thickly_as_it_says_on_the_ground_a_player_is_near_and_goes_with_it()
  {
     let corner = |x: f64, y: f64| json!({ "x": x, "y": y });
-    let mut sim = wilds(json!({
-        "type": "population",
-        "as": "patch",
-        "population": path("population", "wolves"),
-        "outline": [
-            corner(HOME.min_x(), HOME.min_y()),
-            corner(HOME.max_x(), HOME.min_y()),
-            corner(HOME.max_x(), HOME.max_y()),
-            corner(HOME.min_x(), HOME.max_y()),
-        ],
-    }));
+    let mut patch = wolves_on_moss();
+    patch["outline"] = json!([
+        corner(HOME.min_x(), HOME.min_y()),
+        corner(HOME.max_x(), HOME.min_y()),
+        corner(HOME.max_x(), HOME.max_y()),
+        corner(HOME.min_x(), HOME.max_y()),
+    ]);
+    let mut sim = wilds(patch);
     let hero = sim.join(1);
     settle(&mut sim, |wolves| wolves.is_empty());
     assert!(wolves(&mut sim.world).is_empty(), "none lives on turf");
@@ -96,16 +93,8 @@ fn a_population_lives_on_its_terrains_as_thickly_as_it_says_on_the_ground_a_play
 
 #[test]
 fn a_population_lives_only_on_terrains_its_area_paints() {
-    let report = wolves_on_moss(Game::new())
-        .area(
-            "wilds",
-            &Map::open(40, 40),
-            json!([{
-                "type": "population",
-                "as": "everywhere",
-                "population": path("population", "wolves"),
-            }]),
-        )
+    let report = wolves_and_moss(Game::new())
+        .area("wilds", &Map::open(40, 40), json!([wolves_on_moss()]))
         .hero("wilds", 1.0, 1.0)
         .try_load()
         .err()
@@ -118,38 +107,26 @@ fn a_population_lives_only_on_terrains_its_area_paints() {
     assert_eq!(rules, ["lives on terrains the area doesn't paint"]);
 }
 
-/// A lair keeps its count of a population within its ring, and a patch with a count keeps that
-/// many inside its outline; neither has a creature stand on safe ground.
+/// A life with a count keeps that many inside its outline, none of them on safe ground.
 #[test]
-fn a_lair_keeps_its_count_about_its_spot_and_a_counted_patch_inside_its_outline_off_safe_ground() {
-    const DEN: Pos<Meters> = Pos::new(8.0, 10.0);
-    const WITHIN: f64 = 4.0;
+fn a_counted_life_keeps_its_count_inside_its_outline_off_safe_ground() {
     let patch = [
         Pos::new(20.0, 2.0),
         Pos::new(38.0, 2.0),
         Pos::new(38.0, 18.0),
     ];
-    let wolves = path("population", "wolves");
     let game = Game::new()
         .npc("wolf", 20.0, json!([]))
-        .population(
-            "wolves",
-            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }] }),
-        )
         .area(
             "glade",
             &Map::open(40, 20),
             json!([
                 {
-                    "type": "population", "as": "lair", "population": wolves,
-                    "at": { "x": DEN.x, "y": DEN.y }, "count": 5, "within": WITHIN,
-                },
-                {
-                    "type": "population", "as": "patch", "population": wolves,
+                    "type": "life", "who": [{ "what": path("npc", "wolf") }],
                     "outline": patch.map(|corner| json!({ "x": corner.x, "y": corner.y })),
                     "count": 9,
                 },
-                { "type": "region", "safe": true, "border": testkit::box_border([28.0, 2.0, 10.0, 6.0]) },
+                { "type": "place", "safe": true, "outlines": [testkit::box_border([28.0, 2.0, 10.0, 6.0])] },
             ]),
         )
         .hero("glade", 1.0, 1.0);
@@ -161,21 +138,13 @@ fn a_lair_keeps_its_count_about_its_spot_and_a_counted_patch_inside_its_outline_
     let mut kept = sim
         .world
         .query_filtered::<&Position, (With<Spawned>, With<Npc>)>();
-    let (denned, roaming): (Vec<Pos<Meters>>, Vec<Pos<Meters>>) = kept
-        .iter(&sim.world)
-        .map(|position| position.pos)
-        .partition(|at| at.x < 15.0);
-    assert_eq!(denned.len(), 5, "the lair's count: {denned:?}");
-    assert!(
-        denned.iter().all(|at| at.distance_to(DEN) <= WITHIN),
-        "each within the lair's ring: {denned:?}"
-    );
-    assert_eq!(roaming.len(), 9, "the patch's count: {roaming:?}");
+    let roaming: Vec<Pos<Meters>> = kept.iter(&sim.world).map(|position| position.pos).collect();
+    assert_eq!(roaming.len(), 9, "the life's count: {roaming:?}");
     assert!(
         roaming
             .iter()
             .all(|&at| inside_outline(&patch, at) && !glade.safe(at)),
-        "each inside the patch, off safe ground: {roaming:?}"
+        "each inside the outline, off safe ground: {roaming:?}"
     );
 }
 
@@ -190,21 +159,18 @@ fn a_population_laid_by_its_thickness_turns_with_the_sky() {
         .npc("boar", 30.0, json!([]))
         .shader("damage_pop")
         .vfx("defeated")
-        .population(
-            "beasts",
-            json!({
-                "spawns": [
-                    { "type": "npc", "npc": path("npc", "boar"), "when": during("Day") },
-                    { "type": "npc", "npc": path("npc", "wolf"), "when": during("Night") },
-                ],
-                "per_square_km": 10_000.0,
-                "respawn": RESPAWN,
-            }),
-        )
         .area(
             "heath",
             &Map::open(64, 64),
-            json!([{ "type": "population", "as": "everywhere", "population": path("population", "beasts") }]),
+            json!([{
+                "type": "life",
+                "who": [
+                    { "what": path("npc", "boar"), "when": during("Day") },
+                    { "what": path("npc", "wolf"), "when": during("Night") },
+                ],
+                "per_square_km": 10_000.0,
+                "respawn": RESPAWN,
+            }]),
         )
         .hero("heath", 1.0, 1.0)
         .asset("icons/time.png", testkit::png(1, 1))
@@ -265,7 +231,7 @@ fn wilds(lives: Value) -> Sim {
     let paint = PaintMap::from_fn(size, |column, _| {
         u8::from(f64::from(column / SAMPLES_PER_METER) >= MOSS_FROM) * 2
     });
-    let game = wolves_on_moss(Game::new())
+    let game = wolves_and_moss(Game::new())
         .shader("damage_pop")
         .vfx("defeated")
         .area(
@@ -274,11 +240,7 @@ fn wilds(lives: Value) -> Sim {
             json!([lives]),
         )
         .edit("area", "wilds", |row| {
-            row["terrains"] = json!([
-                path("terrain", testkit::TURF),
-                path("terrain", testkit::ROCK),
-                path("terrain", "moss"),
-            ]);
+            row["terrains"] = json!({ "0": path("terrain", testkit::TURF), "1": path("terrain", testkit::ROCK), "2": path("terrain", "moss") });
         })
         .tiles("wilds", area::PAINT, &paint)
         .hero("wilds", 4.0, 50.0);
@@ -292,30 +254,27 @@ fn wilds(lives: Value) -> Sim {
     sim
 }
 
-/// Wolves that live a wolf to a chunk of moss: a terrain as walkable as turf, that only the
-/// areas that list it paint.
-fn wolves_on_moss(game: Game) -> Game {
-    game.npc("wolf", 20.0, json!([]))
-        .population(
-            "wolves",
-            json!({
-                "spawns": [{ "type": "npc", "npc": path("npc", "wolf") }],
-                "lives_on": { "terrains": [path("terrain", "moss")] },
-                "per_square_km": DENSITY,
-                "respawn": RESPAWN,
-            }),
-        )
-        .terrains()
-        .row(
-            "terrain",
-            "moss",
-            json!({
-                "name": "Moss",
-                "color": [70, 110, 60, 255],
-                "surface": path("surface", testkit::TURF),
-                "walk": "walkable",
-            }),
-        )
+/// Wolves that live a wolf to a chunk of moss, all over the area.
+fn wolves_on_moss() -> Value {
+    json!({
+        "type": "life",
+        "who": [{ "what": path("npc", "wolf") }],
+        "lives_on": [path("terrain", "moss")],
+        "per_square_km": DENSITY,
+        "respawn": RESPAWN,
+    })
+}
+
+/// The wolf, and the moss: a terrain as walkable as turf, that only the areas that list it paint.
+fn wolves_and_moss(game: Game) -> Game {
+    game.npc("wolf", 20.0, json!([])).terrains().row(
+        "terrain",
+        "moss",
+        json!({
+            "color": [70, 110, 60, 255],
+            "footstep": path("sfx", testkit::STEP),
+        }),
+    )
 }
 
 /// Every living wolf, asleep or awake, by where it stands.

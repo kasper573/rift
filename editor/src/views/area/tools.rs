@@ -8,7 +8,7 @@ use engine::core::jobs::Handoff;
 use engine::core::math::{Offset, Pos, Rect};
 use engine::core::units::{Degrees, MeterSize, Meters, Storey};
 use engine::systems::area::scene::ModuleNode;
-use engine::systems::area::{AreaModule, AreaModuleKind};
+use engine::systems::area::{AreaModule, AreaModuleKind, LaidModule};
 use engine::systems::liquid::LiquidId;
 use ui::egui;
 use ui::egui::{Color32, Stroke as EStroke, Ui, Vec2};
@@ -16,7 +16,7 @@ use ui::words;
 
 use super::brush::{HeldStroke, PlayedOn, SculptMode, StrokeKind};
 use super::camera::{self, OrbitCamera};
-use super::draw::{self, Drawn, DrawnChange, Gesture};
+use super::draw::{self, Drawn, DrawnChange, Gesture, Refused};
 use super::kinds::{Armed, Click, GroundBrush, Kind, Shelf};
 use super::liquid::Flood;
 use super::modules::{context_menu_at, show_menu};
@@ -47,6 +47,7 @@ pub fn input(
 ) {
     let response = frame.response;
     let modifiers = ui.input(|i| i.modifiers);
+    lay_strokes(editor, ui, view_key, frame);
     draw::wheel(editor, ui, view_key, frame);
     if navigate(editor, ui, view_key, frame) {
         return;
@@ -230,9 +231,8 @@ pub(super) fn brush_input(
     frame: &AreaFrame,
     kind: &Kind,
 ) {
-    let work = editor.work.clone();
     let response = frame.response;
-    let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
+    let nodes::SceneBundle::Area(_) = frame.doc.bundle() else {
         if response.clicked() || response.drag_started() {
             editor.warn("A blueprint has no ground to shape or paint; do it in an area");
         }
@@ -303,7 +303,18 @@ pub(super) fn brush_input(
             (None, Some(stroke)) => stroke.end(),
             (None, None) => {}
         }
+        ui.ctx().request_repaint();
     }
+}
+
+/// Goes on laying the strokes begun, in order: the first held once the bundle stands as the
+/// stroke before it left it, and each written as one step once it is whole.
+fn lay_strokes(editor: &mut Editor, ui: &Ui, view_key: &str, frame: &AreaFrame) {
+    let work = editor.work.clone();
+    let nodes::SceneBundle::Area(area) = frame.doc.bundle().clone() else {
+        return;
+    };
+    let view = editor.views.area.view_mut(view_key);
     if view.stroke.is_none()
         && !frame.behind
         && let Some(held) = view.held_strokes.pop_front()
@@ -314,7 +325,7 @@ pub(super) fn brush_input(
         let Some(stroke) = held.begin(&work, &area, Arc::new(on)) else {
             view.held_strokes.clear();
             editor.tell(format!(
-                "{} already names every terrain it can; paint with one it has",
+                "{} already names every terrain or liquid it can; lay one it has",
                 file_title(&frame.bundle)
             ));
             return;
@@ -332,6 +343,10 @@ pub(super) fn brush_input(
     } else if stroke.is_whole()
         && let Some(stroke) = view.stroke.take()
     {
+        if let Some(Refused(why)) = stroke.refused().cloned() {
+            editor.tell(why);
+            return;
+        }
         let armed = view.drawing.armed().cloned();
         super::brush::commit(editor, &frame.bundle, stroke);
         if let Some(armed) = armed {
@@ -487,10 +502,7 @@ pub fn overlay(editor: &mut Editor, painter: &egui::Painter, view_key: &str, fra
                     6.0,
                     4.0,
                 );
-                if matches!(
-                    kind,
-                    AreaModuleKind::Spawner | AreaModuleKind::Resident | AreaModuleKind::Object
-                ) {
+                if matches!(kind, AreaModuleKind::Life | AreaModuleKind::Object) {
                     frame.labels.chip(
                         canvas.rect(bounds).min + Vec2::new(0.0, -4.0),
                         shapes::label(&placed, frame.reader.as_ref()),
@@ -539,12 +551,20 @@ fn fog_overlay(editor: &Editor, painter: &egui::Painter, frame: &AreaFrame) {
     let [node] = selected.as_slice() else {
         return;
     };
-    let Some(AreaModule::Fog(bank)) = frame.module(node) else {
+    let area = frame.area();
+    let lying = frame
+        .picture
+        .placed
+        .iter()
+        .find_map(|placed| match &placed.module {
+            LaidModule::Fog(bank) if placed.origin == *node => Some(bank),
+            _ => None,
+        });
+    let Some(bank) = lying else {
         return;
     };
     let canvas = &frame.canvas;
-    let ink = super::overlays::module_color(AreaModuleKind::Fog);
-    let area = frame.area();
+    let ink = super::overlays::module_color(AreaModuleKind::Place);
     let floor = area
         .fogs
         .iter()
@@ -607,15 +627,15 @@ pub(super) fn ring_said(
         Kind::Terrain(terrain) => {
             let def = draw::loaded(&frame.content, &frame.reader, terrain)?;
             let [r, g, b, _] = <[u8; 4]>::from(def.color);
+            let name = kind.name(&frame.reader);
             (
                 Color32::from_rgb(r, g, b),
                 if take_away {
-                    format!("{} · drag takes hand paint off", def.name)
+                    format!("{name} · drag takes hand paint off")
                 } else {
                     format!(
-                        "{} · drag paints · {} click fills what encloses the pointer · {} takes \
+                        "{name} · drag paints · {} click fills what encloses the pointer · {} takes \
                          hand paint off · {}% fray",
-                        def.name,
                         EditorKey::ExtendSelection.name(),
                         EditorKey::ToggleSelection.name(),
                         (view.brush.falloff * 100.0).round()
@@ -985,9 +1005,9 @@ fn ground_held(frame: &AreaFrame, at: Pos<Meters>) -> Option<String> {
     let (content, ground) = (&frame.content, &frame.area().heights);
     frame.picture.placed.iter().find_map(|placed| {
         let work = match &placed.module {
-            AreaModule::Floor(floor) => floor.groundwork(content, ground),
-            AreaModule::Building(building) => building.groundwork(content, ground),
-            AreaModule::Way(way) => way.groundwork(content, &way.dry(|_| 0.0)),
+            LaidModule::Floor(floor) => floor.groundwork(content, ground),
+            LaidModule::Building(building) => building.groundwork(content, ground),
+            LaidModule::Way(way) => way.groundwork(content, &way.dry(|_| 0.0)),
             _ => return None,
         };
         work.iter()

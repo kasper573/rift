@@ -1,10 +1,9 @@
-//! What lives in an area. A population is a file: what it is made of and in what shares, what
-//! ground it lives on, how thickly, and how soon one that fell comes back. An area lays it as a
-//! lair, over a patch or over all its ground. Laid by a count, it is kept stocked as a spawner's
-//! is. Laid by its thickness, it lives across the land however far the land reaches: each chunk
-//! of ground the world comes to hold is lived on by as many as the thickness gives the share of
-//! the chunk it lives on, and they go with the ground they stand on once the world lets it go, so
-//! a land costs only what its characters are near.
+//! What lives in an area: what it is made of and in what shares, what ground it lives on, how
+//! thickly, and how soon one that fell comes back. Laid by a count, it is kept stocked as a life
+//! that comes in rounds is. Laid by its thickness, it lives across the land however far the land
+//! reaches: each chunk of ground the world comes to hold is lived on by as many as the thickness
+//! gives the share of the chunk it lives on, and they go with the ground they stand on once the
+//! world lets it go, so a land costs only what its characters are near.
 
 use std::collections::BTreeSet;
 
@@ -16,9 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::chunk::{CHUNK_SIDE, Chunk};
-use crate::core::content::{
-    Content, ContentFile, ContentId, NamedContent, RowCheck, SchemaMark, serial,
-};
+use crate::core::content::{Content, serial};
 use crate::core::geometry::inside_outline;
 use crate::core::math::{Pos, Rect, Rng, Size};
 use crate::core::time;
@@ -31,76 +28,43 @@ use crate::systems::resource::{self, ResourceAfloat, ResourceId};
 use crate::systems::spawner::{self, Watching};
 use crate::systems::{WorldArea, combat, held_ground, stat};
 
-pub type PopulationId = ContentId<PopulationDef>;
-
-/// How many corners the outline of a patch a population lives on may have.
-pub const MAX_PATCH_POINTS: usize = 64;
-/// How far from its spot a lair may reach.
-pub const WIDEST_LAIR: Meters = Meters(512.0);
-/// How many a lair or a counted patch keeps at the most.
+/// How many a life by a count keeps at the most.
 pub const MOST_COUNTED: u32 = 512;
 
-/// What lives somewhere: each of it one of `spawns`, drawn by weight among those out under the
+/// What lives somewhere: each of it one of `spawns`, drawn by its share among those out under the
 /// sky; on the ground `lives_on` says, or any it can stand on; `per_square_km` of it to a square
 /// kilometre of that ground wherever an area lays it by its thickness; and one that fell back
 /// after `respawn`.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct PopulationDef {
-    /// The population's name.
-    pub name: String,
-    /// What the population is made of.
-    #[schemars(transform = SchemaMark::Unordered.with(true))]
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Population {
     pub spawns: Vec<SpawnShare>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Blank.with("any ground it can stand on"))]
     pub lives_on: Option<LivesOn>,
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub per_square_km: PerSquareKm,
     /// How long the place of one that fell stays empty. Without one it is lived on again only
-    /// once its ground is come to anew, and a spawner's is never filled again.
-    #[schemars(transform = SchemaMark::Blank.with("on the next visit"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// once its ground is come to anew, and that of a round is never filled again.
     pub respawn: Option<Seconds>,
 }
 
 /// The ground a population lives on.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub enum LivesOn {
     /// Dry ground of these terrains, as an area's paint names them.
     Terrains(Vec<TerrainId>),
     /// Afloat on these liquids, as only resources lie.
     Liquids(Vec<LiquidId>),
+    /// Afloat on any liquid that isn't walked on as ground is.
+    Water,
 }
 
-/// One kind of what a population is made of, as likely as its weight among the others.
-#[derive(JsonSchema, Clone, Debug, Serialize, Deserialize, PartialEq)]
+/// One kind of what a population is made of, as likely as its share among the others.
+#[derive(Clone, Debug, Serialize, PartialEq)]
 pub struct SpawnShare {
-    #[serde(flatten)]
     pub what: Spawns,
-    /// How common it is compared with the others.
-    #[schemars(transform = SchemaMark::Count.with(true))]
-    #[schemars(extend("default" = serial::one()))]
-    #[serde(default = "serial::one", skip_serializing_if = "serial::is_one")]
-    pub weight: u32,
-    /// The sky it is out under, its weight counting for as much as the condition holds; always
+    pub share: u32,
+    /// The sky it is out under, its share counting for as much as the condition holds; always
     /// without one. What stands of it once it holds no longer leaves at once, but for what is in
     /// combat, which leaves once its fight is over.
-    #[schemars(transform = SchemaMark::Blank.with("under any sky"))]
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub when: Option<SkyCondition>,
-}
-
-impl SpawnShare {
-    pub fn of(what: Spawns) -> SpawnShare {
-        SpawnShare {
-            what,
-            weight: 1,
-            when: None,
-        }
-    }
 }
 
 #[derive(JsonSchema, Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
@@ -132,71 +96,12 @@ impl Spawns {
 pub struct ShareAt(pub u32);
 
 impl ShareAt {
-    pub fn of(self, population: &PopulationDef) -> &SpawnShare {
+    pub fn of(self, population: &Population) -> &SpawnShare {
         &population.spawns[self.0 as usize]
     }
 }
 
-impl NamedContent for PopulationDef {
-    fn shown_name(&self) -> &str {
-        &self.name
-    }
-}
-
-impl ContentFile for PopulationDef {
-    const TABLE: &'static str = "population";
-
-    fn check(&self, cx: &mut RowCheck) {
-        cx.text("/name", &self.name, 1, 60);
-        cx.at_least("/spawns", self.spawns.len(), 1, "things to spawn");
-        cx.at_least("/per_square_km", self.per_square_km.0, 0.0, "per km²");
-        let afloat = match &self.lives_on {
-            Some(LivesOn::Terrains(terrains)) => {
-                cx.at_least("/lives_on/terrains", terrains.len(), 1, "terrains");
-                false
-            }
-            Some(LivesOn::Liquids(liquids)) => {
-                cx.at_least("/lives_on/liquids", liquids.len(), 1, "liquids");
-                true
-            }
-            None => false,
-        };
-        for (index, share) in self.spawns.iter().enumerate() {
-            cx.at_least(format!("/spawns/{index}/weight"), share.weight, 1, "shares");
-            if afloat && matches!(share.what, Spawns::Npc { .. }) {
-                cx.error(
-                    format!("/spawns/{index}"),
-                    "walks on liquid",
-                    "an npc in a population that lives on liquid",
-                    "resources alone on liquid: an npc walks the ground",
-                );
-            }
-            if self.spawns[..index]
-                .iter()
-                .any(|other| other.what == share.what)
-            {
-                cx.error(
-                    format!("/spawns/{index}"),
-                    "listed twice",
-                    "the same thing on two lines",
-                    "each thing once, with its whole share",
-                );
-            }
-        }
-        match self.respawn {
-            Some(respawn) => cx.at_least("/respawn", respawn.0, 0.0, "seconds"),
-            None if self.follows_sky() => cx.error(
-                "/respawn",
-                "needs a respawn",
-                "a share that follows the sky, and no respawn",
-                "a respawn, over which it turns from one share to the next",
-            ),
-            None => {}
-        }
-    }
-}
-
-impl PopulationDef {
+impl Population {
     pub fn npcs(&self) -> impl Iterator<Item = NpcId> + '_ {
         self.spawns.iter().filter_map(|share| match share.what {
             Spawns::Npc { npc } => Some(npc),
@@ -218,7 +123,7 @@ impl PopulationDef {
 
     /// Whether it lies afloat on liquid.
     pub fn afloat(&self) -> bool {
-        matches!(self.lives_on, Some(LivesOn::Liquids(_)))
+        matches!(self.lives_on, Some(LivesOn::Liquids(_) | LivesOn::Water))
     }
 
     /// Whether any of what it is made of comes and goes with the sky.
@@ -226,11 +131,13 @@ impl PopulationDef {
         self.spawns.iter().any(|share| share.when.is_some())
     }
 
-    /// Every condition of the sky a share of it follows, with where in the file it is written.
-    pub fn whens(&self) -> impl Iterator<Item = (String, &SkyCondition)> {
-        self.spawns.iter().enumerate().filter_map(|(index, share)| {
-            Some((format!("/spawns/{index}/when"), share.when.as_ref()?))
-        })
+    /// Every condition of the sky a share of it follows, with where the share is written under
+    /// `at`.
+    pub fn whens(&self, at: &str) -> Vec<(String, &SkyCondition)> {
+        let shares = self.spawns.iter().enumerate();
+        shares
+            .filter_map(|(index, share)| Some((format!("{at}/{index}/when"), share.when.as_ref()?)))
+            .collect()
     }
 
     /// The files it is made of, as a problem names them.
@@ -257,17 +164,18 @@ impl PopulationDef {
                 .map(|liquid| liquid.path(content))
                 .collect::<Vec<_>>()
                 .join(", "),
+            Some(LivesOn::Water) => "water".to_owned(),
             None => "ground it can stand on".to_owned(),
         }
     }
 
-    /// Which of its shares comes to live, each as likely as its weight times how much of it
+    /// Which of its shares comes to live, each as likely as its share times how much of it
     /// `holds`; none while nothing of any holds.
     pub fn draw(&self, rng: &mut Rng, holds: impl Fn(&SpawnShare) -> f32) -> Option<ShareAt> {
         let odds: Vec<f32> = self
             .spawns
             .iter()
-            .map(|share| share.weight as f32 * holds(share))
+            .map(|share| share.share as f32 * holds(share))
             .collect();
         let total: f32 = odds.iter().sum();
         if total <= 0.0 {
@@ -308,6 +216,7 @@ impl PopulationDef {
             Some(LivesOn::Liquids(liquids)) => area
                 .lying_at(at)
                 .is_some_and(|lying| liquids.contains(&lying.liquid)),
+            Some(LivesOn::Water) => area.waded_at(at),
         }
     }
 
@@ -319,162 +228,44 @@ impl PopulationDef {
 }
 
 /// A population living in an area.
-#[derive(JsonSchema, Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "as", rename_all = "snake_case", deny_unknown_fields)]
-pub enum Lives {
-    /// A lair: `count` of the population kept within `within` of a spot.
-    Lair {
-        population: PopulationId,
-        #[schemars(with = "serial::PosRow")]
-        #[serde(serialize_with = "serial::pos", deserialize_with = "serial::pos_from")]
-        at: Pos<Meters>,
-        #[schemars(transform = SchemaMark::Count.with(true))]
-        count: u32,
-        within: Meters,
-    },
-    /// A patch: as many as the population's thickness gives the ground it lives on inside the
-    /// outline, or `count` of them kept there.
-    Patch {
-        population: PopulationId,
-        #[schemars(with = "Vec<serial::PosRow>")]
-        #[serde(
-            serialize_with = "serial::points",
-            deserialize_with = "serial::points_from"
-        )]
-        outline: Vec<Pos<Meters>>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        #[schemars(transform = SchemaMark::Count.with(true))]
-        count: Option<u32>,
-    },
-    /// All the area's ground, wherever what the population lives on lies, by its thickness.
-    Everywhere { population: PopulationId },
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct Lives {
+    pub population: Population,
+    pub within: LivesIn,
+    /// How many it keeps, when it lives by a count and not by its population's thickness.
+    pub count: Option<u32>,
 }
 
-impl Lives {
-    pub fn population(&self) -> PopulationId {
+/// Where in an area something lives.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub enum LivesIn {
+    Spot(#[serde(serialize_with = "serial::pos")] Pos<Meters>),
+    Outline(#[serde(serialize_with = "serial::points")] Vec<Pos<Meters>>),
+    /// All of a box, however it is housed.
+    Box(#[serde(serialize_with = "serial::rect")] Rect<Meters>),
+    Everywhere,
+}
+
+impl LivesIn {
+    /// The box round it: none for all of an area's ground.
+    pub fn bounds(&self) -> Option<Rect<Meters>> {
         match self {
-            Lives::Lair { population, .. }
-            | Lives::Patch { population, .. }
-            | Lives::Everywhere { population } => *population,
+            LivesIn::Spot(at) => Some(Rect::new(*at, Size::zero())),
+            LivesIn::Outline(outline) => Some(Rect::from_points(outline.iter().copied())),
+            LivesIn::Box(bounds) => Some(*bounds),
+            LivesIn::Everywhere => None,
         }
     }
 
-    /// How many it keeps, when it lives by a count and not by its population's thickness.
-    pub fn count(&self) -> Option<u32> {
-        match self {
-            Lives::Lair { count, .. } => Some(*count),
-            Lives::Patch { count, .. } => *count,
-            Lives::Everywhere { .. } => None,
-        }
-    }
-
-    /// Where on the ground it stands: a lair's spot, the middle of a patch; none for one over
-    /// all the area's ground.
-    pub fn anchor(&self) -> Option<Pos<Meters>> {
-        match self {
-            Lives::Lair { at, .. } => Some(*at),
-            Lives::Patch { outline, .. } => {
-                Some(Rect::from_points(outline.iter().copied()).center())
-            }
-            Lives::Everywhere { .. } => None,
-        }
-    }
-
-    /// The points that place it on the ground.
-    pub fn points_mut(&mut self) -> &mut [Pos<Meters>] {
-        match self {
-            Lives::Lair { at, .. } => std::slice::from_mut(at),
-            Lives::Patch { outline, .. } => outline,
-            Lives::Everywhere { .. } => &mut [],
-        }
-    }
-
-    /// The ground it lives on in an area whose ground spans `area`.
+    /// The ground it is in an area whose ground spans `area`.
     pub fn ground(&self, area: Rect<Meters>) -> LivedGround {
-        match self {
-            Lives::Lair { at, within, .. } => LivedGround {
-                bounds: Rect::from_points([*at]).inflate(within.0, within.0),
-                shape: LivedShape::Round {
-                    at: *at,
-                    within: *within,
-                },
+        LivedGround {
+            bounds: self.bounds().unwrap_or(area),
+            shape: match self {
+                LivesIn::Spot(at) => LivedShape::Spot(*at),
+                LivesIn::Outline(outline) => LivedShape::Outline(outline.clone()),
+                LivesIn::Box(_) | LivesIn::Everywhere => LivedShape::All,
             },
-            Lives::Patch { outline, .. } => LivedGround {
-                bounds: Rect::from_points(outline.iter().copied()),
-                shape: LivedShape::Outline(outline.clone()),
-            },
-            Lives::Everywhere { .. } => LivedGround::all(area),
-        }
-    }
-
-    /// Holds it to what only its population's file tells, in an area painted with `terrains`:
-    /// one laid by its thickness needs a thickness to live by, and one that lives on terrains
-    /// needs the area to paint one of them.
-    pub fn check_laid(
-        &self,
-        content: &Content,
-        terrains: &[TerrainId],
-        pointer: &str,
-        cx: &mut RowCheck,
-    ) {
-        let population = self.population().get(content);
-        if self.count().is_none() && population.per_square_km.0 <= 0.0 {
-            cx.error(
-                format!("{pointer}/population"),
-                "no thickness to live by",
-                format!("{} lives 0 to a km²", self.population().path(content)),
-                "a population with a thickness, or a count of it to keep here",
-            );
-        }
-        if let Some(LivesOn::Terrains(lived)) = &population.lives_on
-            && !lived.iter().any(|terrain| terrains.contains(terrain))
-        {
-            cx.error(
-                format!("{pointer}/population"),
-                "lives on terrains the area doesn't paint",
-                population.ground_named(content),
-                "a population that lives on one of the terrains the area's paint names",
-            );
-        }
-    }
-
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        match self {
-            Lives::Lair { count, within, .. } => {
-                cx.range(
-                    format!("{pointer}/count"),
-                    *count,
-                    1,
-                    MOST_COUNTED,
-                    "to live",
-                );
-                cx.range(
-                    format!("{pointer}/within"),
-                    within.0,
-                    0.5,
-                    WIDEST_LAIR.0,
-                    "m",
-                );
-            }
-            Lives::Patch { outline, count, .. } => {
-                cx.count(
-                    format!("{pointer}/outline"),
-                    outline.len(),
-                    3,
-                    MAX_PATCH_POINTS,
-                    "corners",
-                );
-                if let Some(count) = count {
-                    cx.range(
-                        format!("{pointer}/count"),
-                        *count,
-                        1,
-                        MOST_COUNTED,
-                        "to live",
-                    );
-                }
-            }
-            Lives::Everywhere { .. } => {}
         }
     }
 }
@@ -491,18 +282,15 @@ enum LivedShape {
     /// All of its bounds.
     All,
     Outline(Vec<Pos<Meters>>),
-    Round {
-        at: Pos<Meters>,
-        within: Meters,
-    },
+    Spot(Pos<Meters>),
 }
 
 impl LivedGround {
-    /// All the ground of `bounds`.
-    pub fn all(bounds: Rect<Meters>) -> LivedGround {
-        LivedGround {
-            bounds,
-            shape: LivedShape::All,
+    /// The one spot it is, where it is no more.
+    pub fn spot(&self) -> Option<Pos<Meters>> {
+        match self.shape {
+            LivedShape::Spot(at) => Some(at),
+            _ => None,
         }
     }
 
@@ -510,11 +298,11 @@ impl LivedGround {
         match &self.shape {
             LivedShape::All => self.bounds.contains(at),
             LivedShape::Outline(outline) => self.bounds.contains(at) && inside_outline(outline, at),
-            LivedShape::Round { at: middle, within } => middle.distance_to(at) <= within.0,
+            LivedShape::Spot(spot) => *spot == at,
         }
     }
 
-    /// The spot it was laid at: a lair's own, or the middle of its corners.
+    /// The spot it was laid at, or the middle of its corners.
     pub fn middle(&self) -> Pos<Meters> {
         match &self.shape {
             LivedShape::All => self.bounds.center(),
@@ -526,7 +314,7 @@ impl LivedGround {
                     });
                 Pos::origin() + sum / outline.len().max(1) as f64
             }
-            LivedShape::Round { at, .. } => *at,
+            LivedShape::Spot(at) => *at,
         }
     }
 
@@ -539,7 +327,7 @@ impl LivedGround {
         };
         match &self.shape {
             LivedShape::All => None,
-            LivedShape::Round { at, .. } => housed(*at),
+            LivedShape::Spot(at) => housed(*at),
             LivedShape::Outline(outline) => {
                 let home = housed(*outline.first()?)?;
                 outline
@@ -564,7 +352,7 @@ impl LivedGround {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ThickPopulation {
     pub module: u32,
-    pub population: PopulationId,
+    pub population: Population,
     pub ground: LivedGround,
 }
 
@@ -645,7 +433,7 @@ pub fn ground_of(content: &Content, area_id: AreaId, chunk: Chunk) -> LivedOnChu
                     &looked[looked.len() - 1].2
                 }
             };
-            let population = laid.population.get(content);
+            let population = &laid.population;
             let lived = looks
                 .iter()
                 .filter(|look| population.lives_at(area, &laid.ground, look.at, look.terrain))
@@ -689,7 +477,7 @@ pub fn hold(world: &mut World, chunk: Chunk, ground: LivedOnChunk) {
         let Some(laid) = area.thick_population(offered.lives) else {
             continue;
         };
-        let population = laid.population.get(&content);
+        let population = &laid.population;
         let count = world.resource_scope(|_, mut rng: Mut<Rng>| {
             count_on(population, offered.ground, offered.share, &mut rng)
         });
@@ -810,7 +598,7 @@ const SETTLED_A_TICK: usize = 8;
 
 /// How many of `population` are drawn to live on `ground`, of which it lives on `share`: the
 /// whole ones, and one more as likely as what is left over.
-fn count_on(population: &PopulationDef, ground: Rect<Meters>, share: f32, rng: &mut Rng) -> u32 {
+fn count_on(population: &Population, ground: Rect<Meters>, share: f32, rng: &mut Rng) -> u32 {
     let square_km = ground.width() * ground.height() / 1_000_000.0;
     let expected = f64::from(population.per_square_km.0) * square_km * f64::from(share);
     let whole = expected.floor();
@@ -834,7 +622,7 @@ fn turn(world: &mut World) {
             let Some(laid) = area.thick_population(kept.lives) else {
                 continue;
             };
-            let population = laid.population.get(&content);
+            let population = &laid.population;
             let Some(respawn) = population.respawn else {
                 continue;
             };
@@ -914,7 +702,7 @@ fn settle_in(world: &mut World, characters: &mut Watching, most: usize) {
         let Some(laid) = area.thick_population(lived.lives) else {
             continue;
         };
-        let is_due = match (lived.state, laid.population.get(&content).respawn) {
+        let is_due = match (lived.state, laid.population.respawn) {
             (Dwelling::Vacant, _) => true,
             (Dwelling::Fell { since }, Some(respawn)) => now - since >= respawn,
             _ => false,
@@ -940,7 +728,7 @@ fn settle_in(world: &mut World, characters: &mut Watching, most: usize) {
             .resource_mut::<Inhabitants>()
             .empty
             .remove(&(chunk, place));
-        live(world, &content, area, chunk, place, &watching);
+        live(world, area, chunk, place, &watching);
     }
 }
 
@@ -1007,14 +795,7 @@ impl Inhabitants {
 /// Has one of its population live in the place `place` of `chunk`, somewhere on what it lives
 /// on there; it stays empty where nothing of that can be stood on, and idle while nothing of
 /// the population is out under the sky. What lives there roams the chunks around its own.
-fn live(
-    world: &mut World,
-    content: &Content,
-    area: &Area,
-    chunk: Chunk,
-    place: u32,
-    watching: &[Pos<Meters>],
-) {
+fn live(world: &mut World, area: &Area, chunk: Chunk, place: u32, watching: &[Pos<Meters>]) {
     let area_id = world.resource::<WorldArea>().0;
     let Some(lived) = world.resource::<Inhabitants>().chunks.get(&chunk) else {
         return;
@@ -1024,7 +805,7 @@ fn live(
     let Some(laid) = area.thick_population(lives) else {
         return;
     };
-    let population = laid.population.get(content);
+    let population = &laid.population;
     let drawn = world.resource_scope(|world, mut rng: Mut<Rng>| {
         population.draw(&mut rng, |share| out(world, share))
     });

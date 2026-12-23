@@ -36,10 +36,9 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
             f64::from(rng.rand_float()) * 800.0,
         );
         scene.push(json!({
-            "type": "strewn",
-            "strew": { "props": [path("prop", "rock"), path("prop", "pine")], "per_square_meter": 0.01 },
-            "outline": testkit::box_border([x, y, 200.0, 200.0]),
-            "seed": u64::from(rng.rand_range(0..u32::MAX)),
+            "type": "place",
+"outlines": [testkit::box_border([x, y, 200.0, 200.0])],
+"scatter": { "props": [path("prop", "rock"), path("prop", "pine")], "per_square_meter": 0.01, "seed": u64::from(rng.rand_range(0..u32::MAX)) },
         }));
     }
     let content = Game::new()
@@ -52,14 +51,14 @@ fn a_node_of_the_tree_holds_only_props_its_children_hold_and_no_more_than_its_co
             json!(scene),
         )
         .edit("terrain", testkit::TURF, |turf| {
-            turf["groves"] = json!({ "across": 48.0, "open": 0.25, "rim": 0.25, "seed": 2 });
+            turf["clumps"] = json!({ "across": 48.0, "open": 0.25, "rim": 0.25, "seed": 2 });
             turf["stands"] = json!([{
                 "props": [{ "prop": path("prop", "pine") }, { "prop": path("prop", "rock") }],
                 "per_square_meter": 0.05,
-                "scale": { "min": 0.6, "max": 1.4 },
+                "size": [0.6, 1.4],
                 "seed": 11,
                 "apart": 0.8,
-                "grows": "thick",
+                "among": "clumps",
                 "patches": { "across": 64.0, "dominance": 100.0 },
             }]);
         })

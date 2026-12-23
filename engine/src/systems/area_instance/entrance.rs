@@ -120,7 +120,7 @@ pub(crate) fn enter(
     };
     let content = world.resource::<Content>().clone();
     let area = entry.to.area;
-    let Some(rules) = area.get(&content).instance.clone() else {
+    let Some(rules) = area.get(&content).private.clone() else {
         refuse(world, entry.flow);
         return;
     };
@@ -151,7 +151,7 @@ pub(crate) fn enter(
     let asked = Asked {
         title: area.get(&content).name.clone(),
         text: None,
-        slots: rules.entry.needs.len() as u32,
+        slots: rules.price.len() as u32,
         camera,
         on_leave: REFUSED,
     };
@@ -344,7 +344,7 @@ fn admits(
     let content = world.resource::<Content>();
     let messages = &messages::of(content).instance;
     let area = session.entry.to.area;
-    let Some(rules) = &area.get(content).instance else {
+    let Some(rules) = &area.get(content).private else {
         return Err(messages.busy().into());
     };
     let now = world.resource::<WallClock>().now;
@@ -360,7 +360,7 @@ fn admits(
         return Err(messages.busy().into());
     }
     let named = Mention::area(area).span(content);
-    if !rules.entry.takes(offer) {
+    if !rules.takes(offer) {
         return Err(messages.wrong_items(named));
     }
     let covered = Inventory::of(world, player)
@@ -447,9 +447,9 @@ fn state(world: &World, view: &EntranceView) -> Inserted {
     let takes = view
         .area
         .get(content)
-        .instance
+        .private
         .as_ref()
-        .is_some_and(|rules| rules.entry.takes(&offer));
+        .is_some_and(|rules| rules.takes(&offer));
     match (offer.is_empty(), takes) {
         (true, _) => Inserted::Nothing,
         (false, true) => Inserted::Right,
@@ -461,22 +461,22 @@ fn state(world: &World, view: &EntranceView) -> Inserted {
 /// the player waits.
 fn says(content: &Content, area: AreaId, state: &Inserted) -> LineText {
     let messages = messages::of(content);
-    let Some(rules) = &area.get(content).instance else {
+    let Some(rules) = &area.get(content).private else {
         return LineText::default();
     };
-    let entry = &rules.entry;
+    let words = &rules.says;
     match state {
         Inserted::Waiting { left } => messages
             .instance
             .cooldown(messages.time.exact(*left))
             .into(),
-        Inserted::Nothing => entry.empty.text().into(),
+        Inserted::Nothing => words.empty.text().into(),
         Inserted::Wrong(offer) => {
             let items = offer.iter().map(|stack| stack.named()).collect();
             let listed = Line::from(messages.interface.listed(items));
-            entry.wrong.line(vec![("items", Rich::from(listed))])
+            words.wrong.line(vec![("items", Rich::from(listed))])
         }
-        Inserted::Right => entry.right.text().into(),
+        Inserted::Right => words.right.text().into(),
     }
 }
 
@@ -542,9 +542,9 @@ fn show(ui: &mut Ui, world: &mut World) {
                     let slots = view
                         .area
                         .get(&content)
-                        .instance
+                        .private
                         .as_ref()
-                        .map_or(1, |rules| rules.entry.needs.len() as u32);
+                        .map_or(1, |rules| rules.price.len() as u32);
                     tray::slots(ui, world, slots);
                     ui.add_space(8.0);
                     party_lines(ui, world, messages, &view);

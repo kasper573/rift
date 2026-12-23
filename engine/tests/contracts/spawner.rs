@@ -18,7 +18,7 @@ const CORPSES_LINGER: f32 = 5.0;
 
 #[test]
 fn a_freed_entry_is_filled_again_after_the_spawners_wait_by_a_fresh_draw_from_its_mix() {
-    let mut sim = wilds(json!({ "respawn": WAIT }));
+    let mut sim = wilds(Some(WAIT));
     let first = standing(&mut sim);
     assert_eq!(first.len(), COUNT);
     assert_eq!(
@@ -64,7 +64,7 @@ fn a_freed_entry_is_filled_again_after_the_spawners_wait_by_a_fresh_draw_from_it
         assert!(within.contains(at), "{at:?} is outside the spawner's rect");
     }
 
-    let mut once = wilds(json!({}));
+    let mut once = wilds(None);
     let only = standing(&mut once);
     stat::apply_damage(&mut once.world, only[0], 10_000.0);
     once.run(CORPSES_LINGER + 60.0);
@@ -83,15 +83,16 @@ fn a_spawner_turns_with_the_sky_from_one_share_to_the_next_over_its_wait_but_for
     let mut sim = field(
         LONG,
         json!({
-            "type": "spawner",
-            "populations": [{ "population": path("population", "pack"), "max_spawned_at_once": COUNT }],
-        }),
-        json!({
-            "spawns": [
-                { "type": "npc", "npc": path("npc", "boar"), "when": during("Day") },
-                { "type": "npc", "npc": path("npc", "wolf"), "when": during("Night") },
-            ],
+            "type": "life",
             "respawn": WAIT,
+            "waves": { "rounds": [{
+                "who": [
+                    { "what": path("npc", "boar"), "when": during("Day") },
+                    { "what": path("npc", "wolf"), "when": during("Night") },
+                ],
+                "count": "endless",
+                "at_once": COUNT,
+            }] },
         }),
         NOON,
     );
@@ -172,33 +173,22 @@ fn hold(sim: &mut Sim, hour: f32) {
         .insert_resource(DayClock(Some(TimeCourse::Held(HourOfDay(hour)))));
 }
 
-/// A field whose one spawner keeps one endless population of wolves and boars, three wolves to a
-/// boar, with `more` of the population's fields.
-fn wilds(more: Value) -> Sim {
-    let mut population = json!({
-        "spawns": [
-            { "type": "npc", "npc": path("npc", "wolf"), "weight": 3 },
-            { "type": "npc", "npc": path("npc", "boar") },
-        ],
-    });
-    population
-        .as_object_mut()
-        .expect("the population")
-        .extend(more.as_object().expect("fields").clone());
+/// A field where so many wolves and boars live, three wolves to a boar, each back after `respawn`.
+fn wilds(respawn: Option<f32>) -> Sim {
     let pack = json!({
-        "type": "spawner",
-        "populations": [{ "population": path("population", "pack"), "max_spawned_at_once": COUNT }],
-        "within": { "x": 2.0, "y": 2.0, "w": 36.0, "h": 26.0 },
+        "type": "life",
+        "who": [{ "what": path("npc", "wolf"), "share": 3 }, { "what": path("npc", "boar") }],
+        "count": COUNT,
+        "outline": testkit::box_border([2.0, 2.0, 36.0, 26.0]),
+        "respawn": respawn,
     });
-    field(40, pack, population, NOON)
+    field(40, pack, NOON)
 }
 
-/// A field `width` metres wide where `pack` keeps the wolves and boars of `population`, its day
-/// held at `hour`.
-fn field(width: usize, pack: Value, population: Value, hour: f32) -> Sim {
+/// A field `width` metres wide where `pack` of the wolves and boars lives, its day held at `hour`.
+fn field(width: usize, pack: Value, hour: f32) -> Sim {
     let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
     let game = beasts(Game::new().area("wilds", &Map::open(width, 30), json!([pack])))
-        .population("pack", population)
         .hero("wilds", 1.0, 1.0)
         .asset("icons/time.png", testkit::png(1, 1))
         .edit_settings(|settings| {
@@ -213,13 +203,9 @@ fn field(width: usize, pack: Value, population: Value, hour: f32) -> Sim {
 
 /// Wolves, boars and hawks, and what their falls show.
 fn beasts(game: Game) -> Game {
-    let alone = |npc: &str| json!({ "spawns": [{ "type": "npc", "npc": path("npc", npc) }] });
     game.npc("wolf", 20.0, json!([]))
         .npc("boar", 30.0, json!([]))
         .npc("hawk", 5.0, json!([]))
-        .population("wolf", alone("wolf"))
-        .population("boar", alone("boar"))
-        .population("hawk", alone("hawk"))
         .shader("damage_pop")
         .vfx("defeated")
 }
@@ -275,10 +261,6 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
     let time = |name: &str, from: f32| json!({ "name": name, "from": from, "eases": 0.0, "color": [0, 0, 0], "icon": "icons/time.png" });
     let content = Game::new()
         .npc("hawk", 5.0, json!([]))
-        .population(
-            "hawks",
-            json!({ "spawns": [{ "type": "npc", "npc": path("npc", "hawk") }], "respawn": RESPAWN }),
-        )
         .npc(
             "keeper",
             40.0,
@@ -289,11 +271,13 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
             &Map::open(600, 12),
             json!([
                 {
-                    "type": "spawner",
-                    "populations": [{ "population": path("population", "hawks"), "max_spawned_at_once": 1 }],
-                    "within": { "x": 540.0, "y": 2.0, "w": 20.0, "h": 8.0 },
+                    "type": "life",
+                    "who": [{ "what": path("npc", "hawk") }],
+                    "count": 1,
+                    "outline": testkit::box_border([540.0, 2.0, 20.0, 8.0]),
+                    "respawn": RESPAWN,
                 },
-                { "type": "resident", "npc": path("npc", "keeper"), "at": { "x": HOME.x, "y": HOME.y } },
+                { "type": "life", "who": [{ "what": path("npc", "keeper") }], "at": { "x": HOME.x, "y": HOME.y } },
             ]),
         )
         .hero("field", 4.0, 6.0)
@@ -352,31 +336,26 @@ fn what_a_spawner_and_a_home_stand_goes_with_their_ground_and_is_back_when_a_pla
 }
 
 #[test]
-fn a_spawners_populations_take_their_turns_one_after_another_and_its_area_hears_of_each() {
+fn a_lifes_rounds_come_one_after_another_and_its_area_hears_of_each() {
     const DELAY: f32 = 8.0;
-    let wave = |npc: &str, size: u32| json!({ "population": path("population", npc), "size": size, "max_spawned_at_once": size });
+    let round =
+        |npc: &str, count: u32| json!({ "who": [{ "what": path("npc", npc) }], "count": count });
     let game = |more: Value| {
-        let mut waves = json!({
-            "type": "spawner",
-            "name": "waves",
-            "delay_between": DELAY,
-            "populations": [wave("wolf", 2), wave("boar", 1)],
-        });
+        let mut waves = json!({ "pause": DELAY, "rounds": [round("wolf", 2), round("boar", 1)] });
         waves
             .as_object_mut()
-            .expect("the spawner")
+            .expect("the rounds")
             .extend(more.as_object().expect("fields").clone());
         beasts(Game::new().area(
             "vault",
             &Map::open(20, 20),
             json!([
                 { "type": "script", "script": "vault_waves.script.json" },
-                waves,
+                { "type": "life", "name": "waves", "waves": waves },
                 {
-                    "type": "spawner",
+                    "type": "life",
                     "name": "reward",
-                    "dormant": true,
-                    "populations": [wave("hawk", 1)],
+                    "waves": { "waits": true, "rounds": [round("hawk", 1)] },
                 },
             ]),
         ))
@@ -384,8 +363,8 @@ fn a_spawners_populations_take_their_turns_one_after_another_and_its_area_hears_
             "vault_waves",
             "area",
             json!({
-                "done": { "type": "on", "event": "spawner_exhausted", "spawner": "waves", "next": "reward" },
-                "reward": { "type": "wake_spawner", "spawner": "reward" },
+                "done": { "type": "on", "event": "rounds_over", "life": "waves", "next": "reward" },
+                "reward": { "type": "wake_life", "life": "reward" },
             }),
         )
         .hero("vault", 1.0, 1.0)
@@ -397,49 +376,45 @@ fn a_spawners_populations_take_their_turns_one_after_another_and_its_area_hears_
         sim.run(0.5);
     };
 
-    let mut sim = served(game(json!({ "dormant": true })), "vault", NOON);
+    let mut sim = served(game(json!({ "waits": true })), "vault", NOON);
     sim.run(2.0);
-    assert_eq!(named(&mut sim), [""; 0], "a dormant spawner spawns nothing");
+    assert_eq!(named(&mut sim), [""; 0], "a life that waits brings nothing");
     spawner::wake(&mut sim.world, "waves");
     sim.run(0.5);
     assert_eq!(
         named(&mut sim),
         ["wolf", "wolf"],
-        "woken, its first population takes its turn"
+        "woken, its first round comes"
     );
     fell(&mut sim);
     sim.run(DELAY - 1.0);
     assert_eq!(
         named(&mut sim),
         [""; 0],
-        "the next waits out the delay between them"
+        "the next waits out the pause between them"
     );
     sim.run(1.5);
-    assert_eq!(
-        named(&mut sim),
-        ["boar"],
-        "then the next population takes its turn"
-    );
+    assert_eq!(named(&mut sim), ["boar"], "then the next round comes");
     fell(&mut sim);
     sim.run(0.5);
     assert_eq!(
         named(&mut sim),
         ["hawk"],
-        "the area's script heard the spawner exhausted and woke the next one"
+        "the area's script heard the rounds were over and woke the next life"
     );
     sim.run(DELAY * 3.0);
     assert_eq!(
         named(&mut sim),
         ["hawk"],
-        "a spawner that does not repopulate is spent"
+        "a life whose rounds don't come again is spent"
     );
 
-    let mut sim = served(game(json!({ "repopulate": true })), "vault", NOON);
+    let mut sim = served(game(json!({ "again": true })), "vault", NOON);
     sim.run(0.5);
     assert_eq!(
         named(&mut sim),
         ["wolf", "wolf"],
-        "a spawner awake from the start begins at once"
+        "a life that doesn't wait begins at once"
     );
     fell(&mut sim);
     sim.run(DELAY + 0.5);
@@ -448,11 +423,70 @@ fn a_spawners_populations_take_their_turns_one_after_another_and_its_area_hears_
     assert_eq!(
         named(&mut sim),
         ["wolf", "wolf"],
-        "a spawner that repopulates goes round its populations again"
+        "a life whose rounds come again goes round them again"
     );
 }
 
-/// The kind of every living npc a spawner keeps, in order.
+/// A round is cleared once however its last fall: two felled in one tick, as two players do it
+/// who strike together, clear it once, so what its area gives for a round is given once.
+#[test]
+fn a_round_whose_last_two_fall_in_one_tick_is_cleared_once() {
+    let round =
+        |npc: &str, count: u32| json!({ "who": [{ "what": path("npc", npc) }], "count": count });
+    let rewarded = json!({ "waits": true, "again": true, "rounds": [round("hawk", 1)] });
+    let game = beasts(Game::new().area(
+        "vault",
+        &Map::open(20, 20),
+        json!([
+            { "type": "script", "script": "vault_rounds.script.json" },
+            {
+                "type": "life",
+                "name": "waves",
+                "outline": testkit::box_border([2.0, 2.0, 16.0, 16.0]),
+                "waves": { "pause": 60.0, "rounds": [round("wolf", 2), round("boar", 1)] },
+            },
+            { "type": "life", "name": "reward", "waves": rewarded },
+        ]),
+    ))
+    .prop("chest", json!({ "type": "none" }))
+    .row(
+        "spawnable",
+        "chest",
+        json!({ "title": "Chest", "look": path("prop", "chest") }),
+    )
+    .script(
+        "vault_rounds",
+        "area",
+        json!({
+            "cleared": { "type": "on", "event": "round_cleared", "life": "waves", "next": "give" },
+            "give": {
+                "type": "spawn_object",
+                "spawnable": path("spawnable", "chest"),
+                "at": { "type": "event", "event": "at" },
+            },
+        }),
+    )
+    .hero("vault", 1.0, 1.0);
+    let mut sim = served(game, "vault", NOON);
+    sim.run(0.5);
+    let wolves = standing(&mut sim);
+    assert_eq!(wolves.len(), 2);
+    let chests = |sim: &mut Sim| {
+        let mut stood = sim.world.query::<&area::AreaObject>();
+        stood
+            .iter(&sim.world)
+            .filter(|object| object.title.as_deref() == Some("Chest"))
+            .count()
+    };
+    assert_eq!(chests(&mut sim), 0);
+    for wolf in wolves {
+        stat::apply_damage(&mut sim.world, wolf, 10_000.0);
+    }
+    sim.run(5.0);
+    assert_eq!(chests(&mut sim), 1, "the round's reward is given once");
+}
+
+/// The kind of every living npc a life keeps, in order.
 fn named(sim: &mut Sim) -> Vec<&'static str> {
     let npcs = standing(sim);
     let mut names: Vec<&'static str> = npcs

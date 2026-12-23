@@ -36,7 +36,7 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERe
         .map(|_| {
             snapshot
                 .area()
-                .climate
+                .weather
                 .spells
                 .iter()
                 .map(|spell| spell.name.clone())
@@ -61,9 +61,9 @@ pub(super) fn show(editor: &mut Editor, ui: &mut Ui, view_key: &str, canvas: ERe
                 let held = view
                     .shown_spell
                     .and_then(|spell| spells.get(spell))
-                    .map_or("as the climate rolls", String::as_str);
+                    .map_or("as it turns", String::as_str);
                 menu::button(ui, format!("Weather · {held}"), |ui| {
-                    if menu::entry(ui, "As the climate rolls").clicked() {
+                    if menu::entry(ui, "As it turns").clicked() {
                         view.shown_spell = None;
                     }
                     for (index, spell) in spells.iter().enumerate() {

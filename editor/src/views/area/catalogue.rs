@@ -6,12 +6,12 @@ use std::sync::Arc;
 
 use engine::core::content::{ContentFile, FolderReader, parent_of, table_of};
 use engine::core::script::ScriptDef;
-use engine::systems::area::prop::{PropDef, StrewDef};
-use engine::systems::area::{BlueprintDef, ClimateDef, LightingDef, SoundscapeDef, TerrainDef};
+use engine::systems::area::prop::PropDef;
+use engine::systems::area::{BlueprintDef, TerrainDef, WeatherDef};
 use engine::systems::build::{BuildingStyleDef, ClimbDef, FloorDef, RoofDef, WallDef};
 use engine::systems::liquid::LiquidDef;
 use engine::systems::npc::NpcDef;
-use engine::systems::population::PopulationDef;
+use engine::systems::resource::ResourceDef;
 use engine::systems::way::WayDef;
 use serde::{Deserialize, Serialize};
 use strum::VariantArray;
@@ -387,7 +387,6 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
     let loaded = |table: &str| -> bool {
         match table {
             PropDef::TABLE => content.by_path::<PropDef>(path).is_some(),
-            StrewDef::TABLE => content.by_path::<StrewDef>(path).is_some(),
             BlueprintDef::TABLE => content.by_path::<BlueprintDef>(path).is_some(),
             TerrainDef::TABLE => content.by_path::<TerrainDef>(path).is_some(),
             LiquidDef::TABLE => content.by_path::<LiquidDef>(path).is_some(),
@@ -397,11 +396,9 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
             RoofDef::TABLE => content.by_path::<RoofDef>(path).is_some(),
             BuildingStyleDef::TABLE => content.by_path::<BuildingStyleDef>(path).is_some(),
             ClimbDef::TABLE => content.by_path::<ClimbDef>(path).is_some(),
-            PopulationDef::TABLE => content.by_path::<PopulationDef>(path).is_some(),
+            ResourceDef::TABLE => content.by_path::<ResourceDef>(path).is_some(),
             NpcDef::TABLE => content.by_path::<NpcDef>(path).is_some(),
-            ClimateDef::TABLE => content.by_path::<ClimateDef>(path).is_some(),
-            LightingDef::TABLE => content.by_path::<LightingDef>(path).is_some(),
-            SoundscapeDef::TABLE => content.by_path::<SoundscapeDef>(path).is_some(),
+            WeatherDef::TABLE => content.by_path::<WeatherDef>(path).is_some(),
             ScriptDef::TABLE => content.by_path::<ScriptDef>(path).is_some(),
             _ => false,
         }
@@ -413,7 +410,6 @@ fn loads(snapshot: &AreaSnapshot, path: &str) -> bool {
 fn paths_of<'r>(reader: &'r FolderReader, table: &str) -> &'r [String] {
     match table {
         PropDef::TABLE => reader.paths_of::<PropDef>(),
-        StrewDef::TABLE => reader.paths_of::<StrewDef>(),
         BlueprintDef::TABLE => reader.paths_of::<BlueprintDef>(),
         TerrainDef::TABLE => reader.paths_of::<TerrainDef>(),
         LiquidDef::TABLE => reader.paths_of::<LiquidDef>(),
@@ -423,11 +419,9 @@ fn paths_of<'r>(reader: &'r FolderReader, table: &str) -> &'r [String] {
         RoofDef::TABLE => reader.paths_of::<RoofDef>(),
         BuildingStyleDef::TABLE => reader.paths_of::<BuildingStyleDef>(),
         ClimbDef::TABLE => reader.paths_of::<ClimbDef>(),
-        PopulationDef::TABLE => reader.paths_of::<PopulationDef>(),
+        ResourceDef::TABLE => reader.paths_of::<ResourceDef>(),
         NpcDef::TABLE => reader.paths_of::<NpcDef>(),
-        ClimateDef::TABLE => reader.paths_of::<ClimateDef>(),
-        LightingDef::TABLE => reader.paths_of::<LightingDef>(),
-        SoundscapeDef::TABLE => reader.paths_of::<SoundscapeDef>(),
+        WeatherDef::TABLE => reader.paths_of::<WeatherDef>(),
         ScriptDef::TABLE => reader.paths_of::<ScriptDef>(),
         _ => &[],
     }

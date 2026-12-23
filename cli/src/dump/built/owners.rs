@@ -18,7 +18,7 @@ use engine::core::text::TextFx;
 use engine::core::units::Seconds;
 use engine::systems::GameSettings;
 use engine::systems::area::spawnable::SpawnableDef;
-use engine::systems::area::{self, AreaDef, AreaId, AreaModule, ObjectShape};
+use engine::systems::area::{self, AreaDef, AreaId, LaidModule, ObjectShape};
 use engine::systems::combat;
 use engine::systems::command::TerminalCommandDef;
 use engine::systems::crafting::RecipeBookDef;
@@ -40,7 +40,7 @@ use engine::systems::status::{self, StatusEffectDef};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::exact::{Corners, Exact, Point};
+use super::exact::{Corners, Exact, Point, points};
 use super::{Kinded, file_in, hash, sort_written};
 use crate::dump::canonical;
 
@@ -147,6 +147,7 @@ struct ObjectOwner {
 enum ObjectPlace {
     Point(Point),
     Over(Corners),
+    Within(Vec<Vec<Point>>),
 }
 
 #[derive(Serialize)]
@@ -420,7 +421,7 @@ impl<'c> Book<'c> {
         let own: Vec<&ScriptModule> = placed
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Script(script) => Some(script),
+                LaidModule::Script(script) => Some(script),
                 _ => None,
             })
             .collect();
@@ -436,9 +437,12 @@ impl<'c> Book<'c> {
                 owners.objects.push(ObjectOwner {
                     name: object.name.clone(),
                     title: object.title.clone(),
-                    at: match object.shape {
-                        ObjectShape::Point(at) => ObjectPlace::Point(at.into()),
-                        ObjectShape::Rect(rect) => ObjectPlace::Over(rect.into()),
+                    at: match &object.shape {
+                        ObjectShape::Point(at) => ObjectPlace::Point((*at).into()),
+                        ObjectShape::Rect(rect) => ObjectPlace::Over((*rect).into()),
+                        ObjectShape::Outlines(outlines) => {
+                            ObjectPlace::Within(outlines.iter().map(points).collect())
+                        }
                     },
                     scripts,
                 });

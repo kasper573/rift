@@ -318,8 +318,8 @@ fn a_wanderer_keeps_within_its_leash_of_home_however_far_the_ground_goes() {
         .enumerate()
         .map(|(index, home)| {
             json!({
-                "type": "resident",
-                "npc": path("npc", &format!("wanderer_{index}")),
+                "type": "life",
+                "who": [{ "what": path("npc", &format!("wanderer_{index}")) }],
                 "at": { "x": home.x, "y": home.y },
             })
         })
@@ -631,8 +631,8 @@ fn field(wanderers: bool) -> Sim {
         .filter(|_| wanderers)
         .map(|(index, (x, y))| {
             json!({
-                "type": "resident",
-                "npc": path("npc", &format!("wanderer_{index}")),
+                "type": "life",
+                "who": [{ "what": path("npc", &format!("wanderer_{index}")) }],
                 "at": { "x": x, "y": y },
             })
         })

@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 use engine::core::content::Content;
 use engine::core::math::{Pos, Size};
 use engine::core::units::{Bytes, Meters, Millis, Seconds, WindowPx};
-use engine::systems::area::{self, AreaModule};
+use engine::systems::area::{self, LaidModule};
 use engine::systems::{GameSettings, TICK_HZ};
 
 use crate::loadtest::Pool;
@@ -1070,8 +1070,8 @@ fn npcs_per_area(content: &Content) -> usize {
     let area = content.built::<GameSettings>().start.area;
     area::modules(content, area)
         .map(|module| match module {
-            AreaModule::Spawner(spawner) => spawner.most_at_once() as usize,
-            AreaModule::Resident(_) => 1,
+            LaidModule::Spawner(spawner) => spawner.most_at_once() as usize,
+            LaidModule::Resident(_) => 1,
             _ => 0,
         })
         .sum()

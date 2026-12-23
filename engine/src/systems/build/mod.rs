@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use std::collections::BTreeSet;
 
+use crate::core::audio::playback::SfxId;
 use crate::core::content::{
     Content, ContentFile, ContentId, ContentProblem, ContentRegistry, LoadStep, Loading,
     NamedContent, RowCheck, SchemaMark, serial,
@@ -16,7 +17,7 @@ use crate::core::units::{Degrees, Meters, Storey};
 use crate::systems::actor::skeleton::{Declared, MoveName};
 use crate::systems::area::prop::PropId;
 use crate::systems::area::prop_material::PropMaterialId;
-use crate::systems::area::terrain::{SurfaceId, TerrainId};
+use crate::systems::area::terrain::TerrainId;
 
 pub mod building;
 mod canopy;
@@ -394,7 +395,7 @@ pub enum FloorLook {
         /// How thick the slab is.
         thick: Meters,
         /// What a step on it sounds like.
-        surface: SurfaceId,
+        footstep: SfxId,
         /// The posts it stands on.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         posts: Option<FloorPosts>,

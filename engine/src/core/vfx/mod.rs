@@ -19,7 +19,7 @@ pub use layer::{
 pub use play::LayerTime;
 pub use shader::{
     BodyShape, CompiledVfxShader, CompiledVfxShaders, ParamKind, ShaderError, ShaderParam,
-    SiteKind, VfxShaderDef, VfxShaderId, prelude_names, shader_file,
+    ShaderUse, SiteKind, VfxShaderDef, VfxShaderId, prelude_names, shader_file,
 };
 pub use stage::{ShaderPass, Stage, StageKind, StageSpec, Stages};
 

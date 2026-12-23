@@ -48,7 +48,7 @@ impl NodeHead {
                 locked: folder.locked,
             },
             SceneNode::Module(module) => NodeHead {
-                label: module.label.clone(),
+                label: node.label().map(str::to_owned),
                 hidden: module.hidden,
                 locked: module.locked,
             },
@@ -66,7 +66,7 @@ impl NodeHead {
                 folder.locked = self.locked;
             }
             SceneNode::Module(module) => {
-                module.label = self.label;
+                module.set_label(self.label);
                 module.hidden = self.hidden;
                 module.locked = self.locked;
             }

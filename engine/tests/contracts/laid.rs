@@ -4,7 +4,7 @@ use engine::core::ground::{GroundSize, Heightfield, LiquidSurface};
 use engine::core::math::Pos;
 use engine::core::units::Meters;
 use engine::systems::area::automatic::AutomaticPiece;
-use engine::systems::area::{self, Area, AreaDef, AreaModule};
+use engine::systems::area::{self, Area, AreaDef, LaidModule};
 use serde_json::{Value, json};
 use testkit::{Game, HEIGHTS, Map, POND, TURF, box_glb, path};
 
@@ -258,7 +258,7 @@ fn a_wall_stands_along_its_line_and_stops_whom_its_kind_says() {
         .prop_sources
         .iter()
         .enumerate()
-        .filter(|(_, source)| matches!(source, AreaModule::Prop(placed) if placed.prop.path(&content) == piece))
+        .filter(|(_, source)| matches!(source, LaidModule::Prop(placed) if placed.prop.path(&content) == piece))
         .map(|(source, _)| source as u32)
         .collect();
     assert_eq!(
@@ -620,8 +620,7 @@ fn river(game: Game) -> Game {
 /// `game` with `liquid` lying on its yard, waded no deeper than a metre.
 fn flooded(game: Game, liquid: &LiquidSurface) -> Game {
     game.liquid("yard", liquid).edit("liquid", POND, |pond| {
-        pond["footing"] =
-            json!({ "type": "waded", "slowest": 1.0, "deepest": 0.5, "too_deep": 1.0 });
+        pond["wading"] = json!({ "slowest": 1.0, "deepest": 0.5, "too_deep": 1.0 });
     })
 }
 
@@ -642,18 +641,11 @@ fn yard(scene: Value) -> Game {
         .terrains()
         .sfx("creak")
         .row(
-            "surface",
-            "boards",
-            json!({ "name": "Boards", "footstep": path("sfx", "creak") }),
-        )
-        .row(
             "terrain",
             "setts",
             json!({
-                "name": "Setts",
                 "color": [120, 120, 120, 255],
-                "surface": path("surface", TURF),
-                "walk": "walkable",
+                "footstep": path("sfx", testkit::STEP),
             }),
         )
         .shader_on("stone", engine::systems::area::stages::PROP)
@@ -715,7 +707,7 @@ fn yard(scene: Value) -> Game {
                 "name": "Boards",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "surface": path("surface", "boards"),
+                    "footstep": path("sfx", "creak"),
                     "ground": path("terrain", "setts"),
                 },
             }),
@@ -727,7 +719,7 @@ fn yard(scene: Value) -> Game {
                 "name": "Pier",
                 "look": {
                     "type": "slab", "material": stone, "tile": 2.0, "thick": 0.2,
-                    "surface": path("surface", "boards"),
+                    "footstep": path("sfx", "creak"),
                     "posts": { "material": stone, "tile": 2.0, "thick": 0.3, "every": 3.0 },
                 },
             }),

@@ -665,8 +665,8 @@ fn someone_flying_past_comes_near_only_an_npc_watching_for_fliers_and_landing_ne
         .fold(game(), watching)
         .edit_scene("area", "village", |scene| {
             *scene = json!([
-                { "type": "resident", "npc": path("npc", "lookout"), "at": { "x": 6.0, "y": 10.0 } },
-                { "type": "resident", "npc": path("npc", "fisher"), "at": { "x": 6.0, "y": 8.0 } },
+                { "type": "life", "who": [{ "what": path("npc", "lookout") }], "at": { "x": 6.0, "y": 10.0 } },
+                { "type": "life", "who": [{ "what": path("npc", "fisher") }], "at": { "x": 6.0, "y": 8.0 } },
             ]);
         });
     let mut server = server_of(game);
@@ -841,7 +841,7 @@ fn game() -> Game {
         .area("village", &Map::of(&rows), json!([]))
         .area("forest", &Map::open(12, 12), json!([]))
         .edit("area", "forest", |forest| {
-            forest["bars_mounts"] = json!(["flying"])
+            forest["mounts"] = json!(["riding", "floating"])
         })
         .hero("village", 9.0, 6.0)
         .sword()
@@ -1010,8 +1010,7 @@ fn game() -> Game {
     });
     game.liquid("village", &liquid)
         .edit("liquid", testkit::POND, |pond| {
-            pond["footing"] =
-                json!({ "type": "waded", "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
+            pond["wading"] = json!({ "deepest": 0.5, "slowest": 0.5, "too_deep": 0.6 });
         })
 }
 

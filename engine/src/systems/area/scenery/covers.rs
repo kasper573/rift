@@ -11,7 +11,7 @@ use super::expand::StrewnCover;
 use crate::core::content::Content;
 use crate::core::content::media::GltfInfos;
 use crate::core::geometry::{PlacedShape, Shape};
-use crate::core::ground::GroveField;
+use crate::core::ground::ClumpField;
 use crate::core::math::Pos;
 use crate::core::render::RenderOrigin;
 use crate::core::render::world::cover::{self, CoverMaterial, StrewnPiece};
@@ -20,10 +20,9 @@ use crate::core::render::world::gpu::grass::{BladeShape, GrassPiece};
 use crate::core::units::{MeterSize, Meters, Radians, Seconds};
 use crate::core::vfx::board::ShaderBoardImage;
 use crate::core::vfx::render::{self as vfx_render, Run, SiteFrame};
-use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::systems::area::Area;
 use crate::systems::area::prop::PropId;
-use crate::systems::area::terrain::PieceShape;
+use crate::systems::area::terrain::{Blade, PieceShape};
 
 /// The covers of an area's terrains as its scenery stands them: each terrain's that has one.
 pub(super) struct Covers {
@@ -48,7 +47,7 @@ struct CoverLayer {
 pub(super) struct CopyPiece {
     pub cover: StrewnCover,
     pub spread: cover::Spread,
-    pub grown: Option<GroveField>,
+    pub grown: Option<ClumpField>,
     pub prop: PropId,
     pub extent: Meters,
     pub material: Handle<CoverMaterial>,
@@ -119,10 +118,6 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
         },
     };
     let models = content.built::<GltfInfos>();
-    let prop_bounds = |prop: PropId| {
-        let bounds = models.0.get(&prop.get(content).model.path())?.bounds;
-        Some((bounds.max.x - bounds.min.x, bounds.max.z - bounds.min.z))
-    };
     let measures = |prop: PropId| {
         let bounds = models.0.get(&prop.get(content).model.path())?.bounds;
         Some((
@@ -133,10 +128,10 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
     let mut layers = Vec::new();
     for (slot, terrain) in area.terrains.iter().enumerate() {
         let ground = terrain.get(content);
-        let Some(cover_def) = &ground.cover else {
+        let Some(litter) = &ground.litter else {
             continue;
         };
-        let Some(shader) = vfx_render::compiled_shader(world, cover_def.shader) else {
+        let Some(shader) = vfx_render::compiled_shader(world, litter.drawn_by.shader) else {
             continue;
         };
         let frame = SiteFrame::of_area(
@@ -148,9 +143,7 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
             progress: 0.0,
             time: Seconds(0.0),
         };
-        let params = ParamsUniform::pack(cover_def.shader.get(content), |name| {
-            cover_def.params.get(name).copied().map(ShaderValue::from)
-        });
+        let params = litter.drawn_by.uniform(content);
         let material = |world: &mut World, strewn: Option<&StrewnPiece>| {
             let weather = world.resource::<ShaderBoardImage>().image.clone();
             world
@@ -167,40 +160,40 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
         let ground_color = ground.color.color().to_linear();
         let mut copies = Vec::new();
         let mut grass = Vec::new();
-        for (index, piece) in cover_def.pieces.iter().enumerate() {
+        for (index, piece) in litter.pieces().iter().enumerate() {
             let spread = cover::Spread {
                 piece: index as u32,
-                per_square_meter: piece.per_square_meter(piece.shape.base_area(prop_bounds)),
+                per_square_meter: piece.per_square_meter,
                 size: (piece.size.min, piece.size.max),
                 color: (
-                    piece.color.from.color().to_linear(),
-                    piece.color.to.color().to_linear(),
+                    piece.tint.from.color().to_linear(),
+                    piece.tint.to.color().to_linear(),
                 ),
             };
-            match &piece.shape {
-                PieceShape::Prop { prop } => {
-                    let Some((extent, height)) = measures(*prop) else {
+            match piece.shape {
+                PieceShape::Prop(prop) => {
+                    let Some((extent, height)) = measures(prop) else {
                         continue;
                     };
                     let strewn = StrewnPiece { spread, height };
                     copies.push(CopyPiece {
                         cover: StrewnCover {
                             slot,
-                            seed: cover_def.seed,
+                            seed: litter.seed,
                         },
                         spread,
-                        grown: piece.grows.grown_by(ground.groves, piece.drifts),
-                        prop: *prop,
+                        grown: piece.among.grown_by(ground.clumps, piece.clumps),
+                        prop,
                         extent,
                         material: material(world, Some(&strewn)),
                     });
                 }
-                PieceShape::Blade { width, height } => {
+                PieceShape::Blade(Blade { width, height }) => {
                     if let Ok(terrain) = u8::try_from(slot) {
                         grass.push(GrassPiece {
                             terrain,
                             piece: spread.piece,
-                            seed: cover_def.seed,
+                            seed: litter.seed,
                             per_square_meter: spread.per_square_meter,
                             size: spread.size,
                             color: spread.color,
@@ -216,7 +209,7 @@ fn cover_layers(world: &mut World, content: &Content, area: &Area) -> Vec<CoverL
         }
         layers.push(CoverLayer {
             slot,
-            sheet: cover_def.sheet,
+            sheet: litter.sheet,
             ground_color,
             copies,
             grass,

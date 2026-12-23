@@ -125,14 +125,14 @@ fn viewed(world: &World) -> Option<AreaId> {
 /// The weather over `area` where the camera's subject stands, or at its middle before the camera
 /// has one, the area's prevailing wind, which carries its clouds, and how cloud covers the ground
 /// round the camera's eye, as far as the clouds' shadows are laid: the server's, but over the
-/// character select scene, which no server keeps, its climate's first.
+/// character select scene, which no server keeps, its first spell's.
 fn weather(
     world: &mut World,
     area: AreaId,
     shown: &super::Area,
 ) -> (super::Weather, super::Wind, CloudCover) {
     if character_select::is_select(world.resource::<Content>(), area) {
-        let first = shown.climate.first();
+        let first = shown.weather.first();
         return (first, first.wind, first.cloud_cover());
     }
     let origin = *world.resource::<RenderOrigin>();
@@ -172,9 +172,9 @@ fn show_area(world: &mut World) {
         bounds: area.size.bounds(),
     });
     world.insert_resource(ShownLiquids::of(&content, &area));
-    world.insert_resource(scenery::grade(&area.lighting));
+    world.insert_resource(scenery::grade(&area.light));
     let (weather, _, cover) = weather(world, area_id, &area);
-    world.insert_resource(scenery::shown_weather(&area.climate, &weather, 0.0));
+    world.insert_resource(scenery::shown_weather(&area.weather, &weather, 0.0));
     let stood = timeline::time("area: scenery spawned", || {
         scenery::spawn(world, &content, &area, RenderLayers::default())
     });
@@ -309,7 +309,7 @@ fn follow_daylight(world: &mut World) {
     sky::answer(world);
     come_indoors(world, &area);
     let flash = light_area(world, area_id, &area, (&weather, &cover), prevailing);
-    let shown = scenery::shown_weather(&area.climate, &weather, flash);
+    let shown = scenery::shown_weather(&area.weather, &weather, flash);
     match world.get_resource_mut::<ShownWeather>() {
         Some(mut was) => {
             was.set_if_neq(shown);
@@ -327,8 +327,7 @@ fn come_indoors(world: &mut World, area: &super::Area) {
         .resource::<ShownStoreys>()
         .inside
         .and_then(|inside| area.building(inside.building))
-        .and_then(|building| building.style.get(content).indoors.lighting)
-        .map(|lighting| lighting.get(content));
+        .and_then(|building| building.style.get(content).indoors.light);
     let fades = world.resource::<Look>().clearing.fades;
     let step = world.resource::<Time>().delta_secs() / fades.0.max(f32::EPSILON);
     let light = world
@@ -336,7 +335,7 @@ fn come_indoors(world: &mut World, area: &super::Area) {
         .copied()
         .unwrap_or_default()
         .nearer(inside, step);
-    let (_, grade) = light.over(&area.lighting);
+    let (_, grade) = light.over(&area.light);
     world.insert_resource(light);
     world.insert_resource(scenery::tint(grade));
 }
@@ -397,8 +396,8 @@ fn light_area(
 /// day moves it every frame, and a card lit by it is drawn anew whenever it is told.
 fn light_cards(world: &mut World, area: &super::Area, daylight: Daylight) {
     let look = *world.resource::<Look>();
-    let light = area.lighting.sun.map(|noon| {
-        let air = SkyAir::new(area.lighting.sky, area.lighting.scattering(0.0), &look.sky);
+    let light = area.light.sun.map(|noon| {
+        let air = SkyAir::new(area.light.over(), area.light.scattering(0.0), &look.sky);
         let landed = SkyLights::at(
             daylight,
             noon.elevation,

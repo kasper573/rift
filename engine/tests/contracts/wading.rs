@@ -1,7 +1,7 @@
 use engine::core::ground::{GroundSize, LiquidSurface};
 use engine::core::math::Rng;
 use engine::core::units::Meters;
-use engine::systems::area::{self, AreaDef, AreaModule, PropPlacement};
+use engine::systems::area::{self, AreaDef, LaidModule, PropPlacement};
 use serde_json::json;
 use testkit::{Game, HEIGHTS, Map, path};
 
@@ -81,7 +81,7 @@ fn only_plants_that_wade_grow_in_liquid_in_clumps_that_thin_as_it_deepens() {
     let scatters: Vec<_> = area::placed(&content, id)
         .iter()
         .filter_map(|placed| match &placed.module {
-            AreaModule::Strewn(scatter) => Some(scatter),
+            LaidModule::Strewn(scatter) => Some(scatter),
             _ => None,
         })
         .collect();

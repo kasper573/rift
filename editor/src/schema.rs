@@ -2,12 +2,12 @@ use std::any::TypeId;
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{LazyLock, Mutex, PoisonError};
 
-use engine::core::content::SchemaMark;
 use engine::core::content::fixture::FixtureLock;
 use engine::core::content::load::TableShape;
+use engine::core::content::{self, SchemaMark};
 use engine::core::content::{AssetKind, AudioRef};
 use engine::core::content::{
-    Content, ContentFile, ContentScope, FileShape, Fixture, fields_file, locate, with_content,
+    Content, ContentFile, ContentScope, FileShape, fields_file, locate, with_content,
 };
 use engine::core::math::Pos;
 use engine::core::script::Expr;
@@ -19,8 +19,9 @@ use engine::core::script::VariableType;
 use engine::core::script::{Assignment, Target, ValueType};
 use engine::core::work::{Work, WorkKind, WorkStep};
 use engine::systems::actor::query::Subject;
+use engine::systems::area::Place;
+use engine::systems::area::character_select;
 use engine::systems::area::{self, AreaDef, AreaModule};
-use engine::systems::area::{AreaFixture, Place};
 use engine::systems::registry;
 use schemars::JsonSchema;
 use serde_json::{Map, Value, json};
@@ -714,6 +715,11 @@ pub fn fits(root: &Value, schema: &Value, value: &Value) -> bool {
             .iter()
             .any(|alternative| fits(root, alternative, value));
     }
+    if let (Some(table), Some(path)) = (SchemaMark::Table.text_on(schema), value.as_str())
+        && content::table_of(path).is_some_and(|of| of != table)
+    {
+        return false;
+    }
     let types = type_names(schema);
     if types.is_empty() {
         return true;
@@ -901,13 +907,13 @@ impl<'a> Nearby<'a> {
     /// place to be.
     fn place(&self) -> Option<Value> {
         let content = self.loaded?;
-        let select = AreaFixture::CharacterSelect.path();
+        let select = character_select::area(content).map(|area| area.path(content));
         let area = self
             .from
-            .filter(|from| **from != select)
+            .filter(|&from| Some(from) != select)
             .and_then(|from| content.by_path::<AreaDef>(from))
             .or_else(|| {
-                let nearest = self.content_besides(AreaDef::TABLE, &[&select])?;
+                let nearest = self.content_besides(AreaDef::TABLE, select.as_slice())?;
                 content.by_path::<AreaDef>(&nearest)
             })?;
         let corner = Pos::new(0.0, 0.0);

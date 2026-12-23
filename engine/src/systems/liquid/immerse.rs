@@ -63,7 +63,7 @@ impl Planner for Immerse {
                 let at = at.pos;
                 let liquid = lying.liquid.get(content);
                 let carries: Vec<(StatusEffectId, Seconds)> = liquid
-                    .carries
+                    .gives
                     .iter()
                     .filter(|immersion| lying.depth > immersion.deeper_than)
                     .map(|immersion| (immersion.status, immersion.lasts))

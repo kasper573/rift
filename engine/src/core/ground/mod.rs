@@ -19,12 +19,12 @@ use crate::core::units::{CellPos, GROUND_ORIGIN, GridSize, Meters};
 
 mod blocks;
 mod cache;
+mod clumps;
 mod drawn;
 mod fall;
 mod frozen;
 mod grid;
 mod groundwork;
-mod groves;
 mod laid;
 mod painted;
 mod ray;
@@ -37,7 +37,8 @@ mod worked;
 
 pub use blocks::{BLOCK_AGES as GROUND_BLOCK_AGES, BLOCKS as GROUND_BLOCKS};
 pub use cache::{DRAWN as GROUND_TILES_DRAWN, SAID as GROUND_TILES};
-pub use drawn::{BODY_REACH, BodyHeld, DrawnBody, DrawnLiquid, DrawnLiquids, Hollow, HollowSpill};
+pub use clumps::{ClumpField, Clumps, RankedNoise};
+pub use drawn::{BODY_REACH, DrawnBody, DrawnLiquid, DrawnLiquids, Hollow, HollowSpill};
 pub use fall::{LiquidFalls, fall_margin};
 pub use frozen::{FreezingLiquids, WalkedLiquids, frozen_over};
 pub use grid::{
@@ -46,7 +47,6 @@ pub use grid::{
 pub use groundwork::{
     BedPoint, Channel, GROUNDWORK_REACH, Groundwork, Groundworks, LaysGroundwork,
 };
-pub use groves::{GroveField, Groves, RankedNoise};
 pub use laid::{Air, LaidGround, MadeTerrainRule, MadeTerrains};
 pub use painted::{LaidPaint, PaintedOver, painted_over};
 pub use shore::shore_distances;
@@ -349,21 +349,13 @@ fn plain_number(text: &str) -> Option<u32> {
 /// (none at 0: flat land stays flat), and never past the lowest or the highest.
 ///
 /// By default it holds ground level alone, as a ground not read yet does.
-#[derive(JsonSchema, Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-#[schemars(transform = crate::core::content::laid_as_value)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Relief {
     /// The lowest the ground, or any liquid on it, may lie.
     pub lowest: Meters,
     /// The highest the ground, or any liquid on it, may lie.
     pub highest: Meters,
-    /// How much rougher steep land grows as it is seen closer, in thousandths.
-    #[schemars(extend("default" = 0))]
-    #[serde(default, skip_serializing_if = "is_smooth")]
     pub detail: u16,
-    /// How bumpy even flat land is, in thousandths.
-    #[schemars(extend("default" = 0))]
-    #[serde(default, skip_serializing_if = "is_smooth")]
     pub roughness: u16,
 }
 
@@ -371,49 +363,6 @@ impl Relief {
     /// The most rugged ground: past it, made heights would rise beyond the heights they lie
     /// between, or bumps stand steeper than they are wide.
     pub const MOST: u16 = 1000;
-
-    /// Refuses a relief that doesn't hold ground level, holds no height but it, or is more
-    /// rugged than the most.
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        if self.lowest.0 > 0.0 {
-            cx.error(
-                format!("{pointer}/lowest"),
-                "above ground level",
-                self.lowest.0,
-                "meters at or below 0",
-            );
-        }
-        if self.highest.0 < 0.0 {
-            cx.error(
-                format!("{pointer}/highest"),
-                "below ground level",
-                self.highest.0,
-                "meters at or above 0",
-            );
-        }
-        if self.highest.0 <= self.lowest.0 {
-            cx.error(
-                pointer,
-                "empty range",
-                format!("{} to {} m", self.lowest.0, self.highest.0),
-                "a lowest height below the highest",
-            );
-        }
-        cx.range(
-            format!("{pointer}/detail"),
-            self.detail,
-            0,
-            Relief::MOST,
-            "thousandths",
-        );
-        cx.range(
-            format!("{pointer}/roughness"),
-            self.roughness,
-            0,
-            Relief::MOST,
-            "thousandths",
-        );
-    }
 
     /// `height` held within the lowest and the highest.
     pub fn clamp(&self, height: Meters) -> Meters {
@@ -423,10 +372,6 @@ impl Relief {
                 .clamp(self.lowest.0, self.highest.0.max(self.lowest.0)),
         )
     }
-}
-
-fn is_smooth(thousandths: &u16) -> bool {
-    *thousandths == 0
 }
 
 /// Which of the indices a paint map can hold a stretch of one names, a bit each.

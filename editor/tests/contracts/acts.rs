@@ -43,8 +43,8 @@ fn camp() -> Game {
             let at = json!({ "x": 2.0, "y": 2.0 });
             let spot = json!({ "type": "point", "x": 4.0, "y": 4.0 });
             scene.as_array_mut().expect("a scene").extend([
-                json!({ "type": "resident", "npc": path("npc", "orc"), "at": at }),
-                json!({ "type": "resident", "npc": path("npc", "wilds/wolf"), "at": at }),
+                json!({ "type": "life", "who": [{ "what": path("npc", "orc") }], "at": at }),
+                json!({ "type": "life", "who": [{ "what": path("npc", "wilds/wolf") }], "at": at }),
                 json!({ "type": "prop", "prop": path("prop", "plank"), "at": { "x": 6.0, "y": 6.0 } }),
                 json!({ "type": "object", "name": "sign", "shape": spot, "look": path("prop", "plank") }),
             ]);
@@ -326,7 +326,7 @@ fn deleting_leaves_a_file_changed_on_disk_since_it_was_read_alone() {
     let mut nodes = scene(&mut editor);
     nodes.as_array_mut().expect("a scene").insert(
         0,
-        json!({ "type": "resident", "npc": path("npc", "ghost"), "at": { "x": 1.0, "y": 1.0 } }),
+        json!({ "type": "life", "who": [{ "what": path("npc", "ghost") }], "at": { "x": 1.0, "y": 1.0 } }),
     );
     let changed = serde_json::to_vec_pretty(&nodes).expect("written");
     std::fs::write(root.join(&file), &changed).expect("changed by hand");

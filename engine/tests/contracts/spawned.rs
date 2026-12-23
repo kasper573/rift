@@ -183,22 +183,22 @@ fn moor() -> Sim {
             &Map::open(MOOR, MOOR),
             json!([{ "type": "prop", "prop": path("prop", "roof"), "at": { "x": ROOF.x, "y": ROOF.y } }]),
         )
-        .climate("moor", json!({
+        .weather("moor", json!({
                 "turns": 10.0,
                 "spells": [
                     {
                         "name": "drizzle",
-                        "weather": { "clouds": 1.0, "water": 1.0, "rain": 0.2 },
-                        "lasts": { "shortest": 60.0, "longest": 60.0 },
+                        "clouds": 1.0, "water": 1.0, "rain": 0.2,
+                        "lasts": [60.0, 60.0],
                     },
                     {
                         "name": "storm",
-                        "weather": { "clouds": 1.0, "water": 1.0, "rain": 1.0 },
-                        "lasts": { "shortest": 60.0, "longest": 60.0 },
+                        "clouds": 1.0, "water": 1.0, "rain": 1.0,
+                        "lasts": [60.0, 60.0],
                     },
                 ],
                 "rain": {
-                    "shader": path("vfx_shader", "falling"),
+                    "drawn_by": { "shader": path("vfx_shader", "falling") },
                     "shells": [4.0],
                     "slant": 0.0,
                     "wets": 10.0,

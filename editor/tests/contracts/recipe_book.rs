@@ -219,7 +219,7 @@ fn game() -> Game {
         .area(
             support::AREA,
             &Map::open(8, 8),
-            json!([{ "type": "resident", "npc": path("npc", "smith"), "at": { "x": 4.0, "y": 4.0 } }]),
+            json!([{ "type": "life", "who": [{ "what": path("npc", "smith") }], "at": { "x": 4.0, "y": 4.0 } }]),
         )
         .mark("anvil")
         .row("work", "forge", json!({ "move": "forge" }))

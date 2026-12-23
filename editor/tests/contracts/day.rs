@@ -1,9 +1,8 @@
 use editor::app::Editor;
 use editor::project::ContentEdit;
 use engine::systems::area::sky;
-use engine::systems::area::{TimeOfDay, TimeOfDayName};
+use engine::systems::area::{AreaModule, TimeOfDay, TimeOfDayName};
 use engine::systems::npc::NpcDef;
-use engine::systems::population::PopulationDef;
 use serde_json::json;
 use testkit::{Game, Map, path};
 
@@ -59,10 +58,12 @@ fn named(editor: &Editor) -> [String; 2] {
         .time
         .0
         .clone();
-    let wolves = project
-        .read::<PopulationDef>(&path("population", "wolves"))
-        .expect("the wolves read");
-    let when = wolves.spawns[0]
+    let scene = support::scene(editor, &support::area());
+    let wolves = editor::views::area::nodes::modules(&scene);
+    let AreaModule::Life(wolves) = wolves[0].module() else {
+        panic!("the wolves live in the area");
+    };
+    let when = wolves.who[0]
         .when
         .as_ref()
         .expect("the wolves follow the sky");
@@ -77,20 +78,17 @@ fn game_with_a_day() -> Game {
             support::AREA,
             &Map::open(30, 30),
             json!([{
-                "type": "spawner",
-                "populations": [{ "population": path("population", "wolves"), "max_spawned_at_once": 2 }],
-            }]),
-        )
-        .population(
-            "wolves",
-            json!({
-                "spawns": [{
-                    "type": "npc",
-                    "npc": path("npc", "wolf"),
-                    "when": { "type": "during", "time": "Night" },
-                }],
+                "type": "life",
+                "who": [{ "what": path("npc", "wolf"), "when": { "type": "during", "time": "Night" } }],
+                "outline": [
+                    { "x": 5.0, "y": 5.0 },
+                    { "x": 15.0, "y": 5.0 },
+                    { "x": 15.0, "y": 15.0 },
+                    { "x": 5.0, "y": 15.0 }
+                ],
+                "count": 2,
                 "respawn": 30.0,
-            }),
+            }]),
         )
         .hero(support::AREA, 1.0, 1.0)
         .asset("icons/time.png", testkit::png(1, 1))

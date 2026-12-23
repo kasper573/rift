@@ -61,10 +61,10 @@ use crate::core::vfx::shader::CompiledVfxShaders;
 use crate::core::vfx::uniform::{ParamsUniform, ShaderValue};
 use crate::core::work::{Work, WorkKind, WorkStep};
 use crate::systems::area::carve::CutModel;
-use crate::systems::area::prop::{PropDef, PropId, StrewMix};
+use crate::systems::area::prop::{PropDef, PropId, Scatter};
 use crate::systems::area::prop_material::{PropMaterialDef, PropMaterialId};
 use crate::systems::area::sky::{SkyCondition, SkyOver};
-use crate::systems::area::{Area, AreaModule, PropPlacement};
+use crate::systems::area::{Area, LaidModule, PropPlacement};
 use crate::systems::build;
 use crate::systems::build::building::{BuiltKey, BuiltPiece, BuiltShape};
 
@@ -1515,7 +1515,7 @@ fn canopy_spots(
     area.prop_sources
         .iter()
         .filter_map(|module| match module {
-            AreaModule::Prop(placed) => {
+            LaidModule::Prop(placed) => {
                 let size = sizes.get(&placed.prop)?;
                 let hiding = hides(placed.prop)?;
                 let scale = f64::from(placed.scale);
@@ -1535,10 +1535,10 @@ fn canopy_spots(
                     per_square_meter: strewn,
                 })
             }
-            AreaModule::Strewn(strewn) => {
-                let mix = &strewn.mix;
+            LaidModule::Strewn(strewn) => {
+                let mix = &strewn.scatter;
                 let hiding = strewn_hiding(mix, &hides)?;
-                let (min, max) = (mix.scale.min, mix.scale.max);
+                let (min, max) = (mix.size.min, mix.size.max);
                 let mean_square = (min * min + min * max + max * max) / 3.0;
                 let thick = mix.per_square_meter * strewn.fills();
                 Some(CanopySpot {
@@ -1572,7 +1572,7 @@ fn stand_looks(
         let Some(hiding) = props_hiding(kinds, &hides) else {
             continue;
         };
-        let (min, max) = (stand.scale.min, stand.scale.max);
+        let (min, max) = (stand.size.min, stand.size.max);
         let mean_square = (min * min + min * max + max * max) / 3.0;
         let Some(looks) = by_slot.get_mut(grown.slot) else {
             continue;
@@ -1584,7 +1584,7 @@ fn stand_looks(
             lit: hiding.lit,
             extent: Meters(f64::from(hiding.extent * (min + max) / 2.0)),
             per_square_meter: grown.grown_per_square_meter() as f32,
-            thick: grown.groves().cloned(),
+            thick: grown.clumps().cloned(),
         });
     }
     by_slot
@@ -1620,7 +1620,7 @@ impl Hiding {
 }
 
 /// What `mix`'s props hide from above, one of them on average, as a patch strews them alike.
-fn strewn_hiding(mix: &StrewMix, hides: &impl Fn(PropId) -> Option<Hiding>) -> Option<Hiding> {
+fn strewn_hiding(mix: &Scatter, hides: &impl Fn(PropId) -> Option<Hiding>) -> Option<Hiding> {
     props_hiding(mix.props.iter().map(|&prop| (prop, 1.0)), hides)
 }
 
@@ -2290,7 +2290,7 @@ impl Doors {
             .door_leaves
             .iter()
             .filter_map(|(&source, leaf)| {
-                let AreaModule::Prop(placed) = area.prop_sources.get(source as usize)? else {
+                let LaidModule::Prop(placed) = area.prop_sources.get(source as usize)? else {
                     return None;
                 };
                 let opening = placed.prop.get(content).opening.as_ref()?;

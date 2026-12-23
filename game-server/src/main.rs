@@ -184,7 +184,7 @@ fn main() {
         dealt: content
             .ids::<AreaDef>()
             .filter(|area| {
-                area.get(&content).instance.is_none()
+                area.get(&content).private.is_none()
                     && !character_select::is_select(&content, *area)
             })
             .collect(),

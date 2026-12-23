@@ -1,3 +1,7 @@
 {
-  "walk": "walkable"
+  "litter": {
+    "drawn_by": {
+      "shader": "starter/grass.vfx_shader"
+    }
+  }
 }

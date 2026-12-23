@@ -8,7 +8,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use crate::core::chunk::{CHUNK_SIDE, Chunk, InChunk};
-use crate::core::content::{Content, RowCheck, SchemaMark, serial};
+use crate::core::content::{Content, SchemaMark};
 use crate::core::content::{ContentProblem, Loading};
 use crate::core::geometry::corners;
 use crate::core::math::{Offset, Pos, Rect, Rng, Size};
@@ -25,83 +25,60 @@ use crate::systems::area::sky;
 use crate::systems::area::sky::SkyCondition;
 use crate::systems::area::warp::Landing;
 use crate::systems::area::{
-    self, Area, AreaId, AreaModule, AreaWalk, Resident, TimeOfDayName, Wild,
+    self, Area, AreaId, AreaWalk, LaidModule, Resident, TimeOfDayName, Wild,
 };
 use crate::systems::movement::{self, Position, Spots};
 use crate::systems::npc::{self, AbsenceSpanAt, Npc, NpcId, Pack, Roams, absence};
 use crate::systems::player::{ArrivalHold, PlayedBy};
 use crate::systems::population::{
-    self, LivedGround, PopulationDef, PopulationId, ShareAt, SpawnShare, Spawns,
+    self, LivedGround, LivesIn, Population, ShareAt, SpawnShare, Spawns,
 };
 use crate::systems::resource::{self, ResourceAfloat, ResourceId};
 use crate::systems::visibility::Viewers;
 use crate::systems::{WorldArea, combat, dialogue, held_ground, stat, visibility};
 
-/// Keeps what it spawns standing within a rect of the area, from one of its waves at a time: an
+/// Keeps what it spawns standing on some of an area's ground, from one of its waves at a time: an
 /// endless one for as long as it is there, a finite one until all it spawned has fallen. They
-/// stand only where players are near: of a rect wider than that, as many as the part players are
+/// stand only where players are near: of ground wider than that, as many as the part players are
 /// near is of the whole, at least one.
-#[derive(JsonSchema, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Spawner {
     /// The name the area's scripts hear it by, in its events and to wake it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     /// What it spawns, one wave at a time, each numbered from 1 in this order.
     pub populations: Vec<SpawnerWave>,
     /// In which order its populations take their turns.
-    #[schemars(extend("default" = Schedule::default()))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub schedule: Schedule,
     /// Whether a population that is exhausted may take a turn again. Without it, the spawner is
     /// exhausted once none is left.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "serial::is_false")]
     pub repopulate: bool,
     /// How long after one population is exhausted the next one begins.
-    #[schemars(extend("default" = 0.0))]
-    #[serde(default, skip_serializing_if = "serial::is_default")]
     pub delay_between: Seconds,
     /// Whether it spawns nothing until a script wakes it by its name.
-    #[schemars(extend("default" = false))]
-    #[serde(default, skip_serializing_if = "serial::is_false")]
     pub dormant: bool,
-    /// Where it spawns: the whole area without one.
-    #[schemars(transform = SchemaMark::Blank.with("the whole area"))]
-    #[schemars(with = "Option<serial::RectRow>")]
-    #[serde(
-        default,
-        serialize_with = "serial::opt_rect",
-        deserialize_with = "serial::opt_rect_from",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub within: Option<Rect<Meters>>,
+    pub within: LivesIn,
 }
 
-/// Wakes the dormant spawners of this world named `spawner`: the first population of each takes
-/// its turn at once.
+/// Wakes the lives of this world named `life` that wait: the first round of each begins at once.
 #[derive(JsonSchema, Clone, Serialize, Deserialize)]
-#[schemars(transform = SchemaMark::System.with("spawner"))]
+#[schemars(transform = SchemaMark::System.with("life"))]
 #[serde(deny_unknown_fields)]
-pub struct WakeSpawner {
-    pub spawner: String,
+pub struct WakeLife {
+    pub life: String,
     #[serde(default, skip_serializing_if = "Arrow::is_none")]
     pub next: Arrow,
 }
 
-impl EffectDef for WakeSpawner {
+impl EffectDef for WakeLife {
     fn needs_subject(&self) -> bool {
         false
     }
     crate::outputs!(NEXT => next);
     fn compile<'c>(&'c self, _cx: &mut Compiler<'c>) -> Result<EffectCall, ScriptFault> {
-        if self.spawner.trim().is_empty() {
-            return Err(ScriptFault::new(
-                "no spawner",
-                "the name of a spawner to wake",
-            ));
+        if self.life.trim().is_empty() {
+            return Err(ScriptFault::new("no life", "the name of a life to wake"));
         }
-        let name = self.spawner.clone();
+        let name = self.life.clone();
         Ok(Box::new(move |world, _, _| {
             wake(world, &name);
             EffectStep::Done
@@ -111,16 +88,12 @@ impl EffectDef for WakeSpawner {
 
 /// One wave of a spawner: the population it spawns of, how many stand at once, and how many in
 /// all.
-#[derive(JsonSchema, Clone, Copy, Debug, Serialize, Deserialize, PartialEq)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct SpawnerWave {
-    pub population: PopulationId,
+    pub population: Population,
     /// How many it spawns in all, after which it is exhausted once every one of them has fallen.
     /// Endless without one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schemars(transform = SchemaMark::Count.with(true))]
     pub size: Option<u32>,
-    #[schemars(transform = SchemaMark::Count.with(true))]
     pub max_spawned_at_once: u32,
 }
 
@@ -128,15 +101,15 @@ pub struct SpawnerWave {
 #[derive(JsonSchema, Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Schedule {
-    /// In the order the spawner lists them, from the first.
+    /// In the order they are listed, from the first.
     #[default]
-    Ordered,
+    Listed,
     /// One drawn at random each turn.
     Random,
 }
 
 /// What an area keeps stocked by a count on some of its ground: a spawner of its scene, or a
-/// population laid as a lair or a counted patch, kept as a spawner of that one endless wave is.
+/// population laid by a count, kept as a spawner of that one endless wave is.
 #[derive(Clone, PartialEq)]
 pub struct Stocked {
     pub spawner: Spawner,
@@ -146,31 +119,28 @@ pub struct Stocked {
 impl Stocked {
     /// What `module` keeps stocked in an area whose ground spans `area`: none for a module that
     /// keeps nothing by a count.
-    pub fn of(module: &AreaModule, area: Rect<Meters>) -> Option<Stocked> {
+    pub fn of(module: &LaidModule, area: Rect<Meters>) -> Option<Stocked> {
         match module {
-            AreaModule::Spawner(spawner) => Some(Stocked {
+            LaidModule::Spawner(spawner) => Some(Stocked {
                 spawner: spawner.clone(),
-                ground: LivedGround::all(spawner.within.unwrap_or(area)),
+                ground: spawner.within.ground(area),
             }),
-            AreaModule::Population(lives) => {
-                let ground = lives.ground(area);
-                Some(Stocked {
-                    spawner: Spawner {
-                        name: None,
-                        populations: vec![SpawnerWave {
-                            population: lives.population(),
-                            size: None,
-                            max_spawned_at_once: lives.count()?,
-                        }],
-                        schedule: Schedule::Ordered,
-                        repopulate: false,
-                        delay_between: Seconds(0.0),
-                        dormant: false,
-                        within: Some(ground.bounds),
-                    },
-                    ground,
-                })
-            }
+            LaidModule::Population(lives) => Some(Stocked {
+                spawner: Spawner {
+                    name: None,
+                    populations: vec![SpawnerWave {
+                        population: lives.population.clone(),
+                        size: None,
+                        max_spawned_at_once: lives.count?,
+                    }],
+                    schedule: Schedule::Listed,
+                    repopulate: false,
+                    delay_between: Seconds(0.0),
+                    dormant: false,
+                    within: lives.within.clone(),
+                },
+                ground: lives.within.ground(area),
+            }),
             _ => None,
         }
     }
@@ -178,24 +148,21 @@ impl Stocked {
 
 impl Spawner {
     /// The population of each of its waves.
-    pub fn waves<'a>(&'a self, content: &'a Content) -> impl Iterator<Item = &'a PopulationDef> {
-        self.populations
-            .iter()
-            .map(|wave| wave.population.get(content))
+    pub fn waves(&self) -> impl Iterator<Item = &Population> {
+        self.populations.iter().map(|wave| &wave.population)
     }
 
     /// Every share of every wave.
-    pub fn shares<'a>(&'a self, content: &'a Content) -> impl Iterator<Item = &'a SpawnShare> {
-        self.waves(content)
-            .flat_map(|population| &population.spawns)
+    pub fn shares(&self) -> impl Iterator<Item = &SpawnShare> {
+        self.waves().flat_map(|population| &population.spawns)
     }
 
-    pub fn npcs<'a>(&'a self, content: &'a Content) -> impl Iterator<Item = NpcId> + 'a {
-        self.waves(content).flat_map(PopulationDef::npcs)
+    pub fn npcs(&self) -> impl Iterator<Item = NpcId> + '_ {
+        self.waves().flat_map(Population::npcs)
     }
 
-    pub fn resources<'a>(&'a self, content: &'a Content) -> impl Iterator<Item = ResourceId> + 'a {
-        self.waves(content).flat_map(PopulationDef::resources)
+    pub fn resources(&self) -> impl Iterator<Item = ResourceId> + '_ {
+        self.waves().flat_map(Population::resources)
     }
 
     /// The most entries any of its waves keeps standing at once.
@@ -208,95 +175,24 @@ impl Spawner {
     }
 
     /// Whether what it spawns keeps out of the safe regions, as wild npcs do.
-    pub fn keeps_wild(&self, content: &Content) -> bool {
-        self.npcs(content).next().is_some()
+    pub fn keeps_wild(&self) -> bool {
+        self.npcs().next().is_some()
     }
 
     /// Whether what it spawns lies afloat on liquid.
-    pub fn afloat(&self, content: &Content) -> bool {
-        self.waves(content).any(PopulationDef::afloat)
+    pub fn afloat(&self) -> bool {
+        self.waves().any(Population::afloat)
     }
 
     /// The files it spawns, as a problem names them.
     pub fn named(&self, content: &Content) -> String {
         let mut paths: Vec<&str> = Vec::new();
-        for path in self.shares(content).map(|share| share.what.path(content)) {
+        for path in self.shares().map(|share| share.what.path(content)) {
             if !paths.contains(&path) {
                 paths.push(path);
             }
         }
         paths.join(", ")
-    }
-
-    pub fn check(&self, pointer: &str, cx: &mut RowCheck) {
-        cx.at_least(
-            format!("{pointer}/populations"),
-            self.populations.len(),
-            1,
-            "populations",
-        );
-        cx.at_least(
-            format!("{pointer}/delay_between"),
-            self.delay_between.0,
-            0.0,
-            "seconds",
-        );
-        match &self.name {
-            Some(name) => cx.text(format!("{pointer}/name"), name, 1, 40),
-            None if self.dormant => cx.error(
-                format!("{pointer}/name"),
-                "dormant without a name",
-                "a dormant spawner no script can wake",
-                "a name the area's scripts wake it by",
-            ),
-            None => {}
-        }
-        for (index, wave) in self.populations.iter().enumerate() {
-            let at = format!("{pointer}/populations/{index}");
-            cx.at_least(
-                format!("{at}/max_spawned_at_once"),
-                wave.max_spawned_at_once,
-                1,
-                "entries",
-            );
-            if let Some(size) = wave.size {
-                cx.at_least(
-                    format!("{at}/size"),
-                    size,
-                    wave.max_spawned_at_once,
-                    "spawned in all, as many as stand at once",
-                );
-            }
-        }
-    }
-
-    /// Holds its waves to what only their populations' files tell: a wave that spawns more in
-    /// all than stand at once needs a respawn to fill a freed entry, and its waves lie all on
-    /// the ground or all on liquid.
-    pub fn check_waves(&self, content: &Content, pointer: &str, cx: &mut RowCheck) {
-        for (index, wave) in self.populations.iter().enumerate() {
-            let population = wave.population.get(content);
-            let spawns_more = wave
-                .size
-                .is_some_and(|size| size > wave.max_spawned_at_once);
-            if spawns_more && population.respawn.is_none() {
-                cx.error(
-                    format!("{pointer}/populations/{index}/size"),
-                    "never spawns its size",
-                    "more in all than stand at once, and a population with no respawn",
-                    "a population with a respawn, after which a freed entry is filled again",
-                );
-            }
-        }
-        let afloat = self.waves(content).filter(|wave| wave.afloat()).count();
-        if afloat != 0 && afloat != self.populations.len() {
-            cx.error(
-                format!("{pointer}/populations"),
-                "waves on liquid and on the ground",
-                "populations that live on liquid beside ones that live on the ground",
-                "waves that all lie on liquid or all on the ground",
-            );
-        }
     }
 }
 
@@ -437,7 +333,7 @@ impl Course {
         let count = spawner.populations.len();
         let open = |population: &usize| spawner.repopulate || !self.exhausted[*population];
         match spawner.schedule {
-            Schedule::Ordered => {
+            Schedule::Listed => {
                 let from = self.last.map_or(0, |last| last + 1);
                 (0..count).map(|step| (from + step) % count).find(open)
             }
@@ -547,7 +443,7 @@ impl SpawnerEntries {
                 if finite || spawner.dormant {
                     self.moving.insert(at);
                 }
-                spawner.shares(content).collect()
+                spawner.shares().collect()
             }
             Keeper::Home(_) => Vec::new(),
         };
@@ -610,13 +506,8 @@ impl SpawnerEntries {
     }
 
     /// The population of the wave at its turn in the spawner kept at `at`.
-    fn active_population<'c>(
-        &self,
-        content: &'c Content,
-        at: SpawnerAt,
-        spawner: &Spawner,
-    ) -> Option<&'c PopulationDef> {
-        Some(self.active(at, spawner)?.population.get(content))
+    fn active_population<'s>(&self, at: SpawnerAt, spawner: &'s Spawner) -> Option<&'s Population> {
+        Some(&self.active(at, spawner)?.population)
     }
 
     /// Gives the spawner kept at `at` entries for `count` to stand at once, all of them empty
@@ -791,7 +682,7 @@ pub fn owes_on(world: &World, chunk: Chunk) -> bool {
         let at = SpawnerAt(index);
         let respawn = match Keeper::of(content, area_id, at) {
             Some(Keeper::Stocked(Stocked { spawner, .. })) => {
-                match spawners.active_population(content, at, spawner) {
+                match spawners.active_population(at, spawner) {
                     Some(population) => population.respawn,
                     None => return false,
                 }
@@ -828,7 +719,7 @@ pub fn wake(world: &mut World, name: &str) {
         .filter(|(at, kept)| {
             let named = matches!(
                 &placed[at.0 as usize].module,
-                AreaModule::Spawner(spawner) if spawner.name.as_deref() == Some(name)
+                LaidModule::Spawner(spawner) if spawner.name.as_deref() == Some(name)
             );
             named
                 && kept
@@ -947,10 +838,10 @@ fn advance(world: &mut World) {
             continue;
         };
         world.resource_mut::<SpawnerEntries>().resize(at, 0, now);
-        tell::<PopulationExhausted>(world, spawner, population);
+        tell::<RoundCleared>(world, spawner, population);
         if next.is_none() {
             world.resource_mut::<SpawnerEntries>().moving.remove(&at);
-            tell::<SpawnerExhausted>(world, spawner, population);
+            tell::<RoundsOver>(world, spawner, population);
         }
     }
     for (at, population) in due {
@@ -1013,12 +904,12 @@ fn activate(
     course.spawned = 0;
     course.turn += 1;
     spawners.resize(at, count, now);
-    tell::<PopulationActivated>(world, spawner, population);
+    tell::<RoundStarted>(world, spawner, population);
 }
 
 /// Raises a spawner's event for the area's scripts that answer it under the spawner's name, with
 /// the population it concerns numbered from 1 and the middle of where it spawns.
-fn tell<E: SpawnerEvent>(world: &mut World, spawner: &Spawner, population: usize) {
+fn tell<E: RoundEvent>(world: &mut World, spawner: &Spawner, population: usize) {
     let Some(name) = spawner.name.clone() else {
         return;
     };
@@ -1027,6 +918,7 @@ fn tell<E: SpawnerEvent>(world: &mut World, spawner: &Spawner, population: usize
         Value::Point(
             spawner
                 .within
+                .bounds()
                 .map(|bounds| StoreyPos::ground(bounds.center())),
         ),
     ];
@@ -1042,7 +934,7 @@ fn tell<E: SpawnerEvent>(world: &mut World, spawner: &Spawner, population: usize
             move |event: &ScriptEvent| {
                 event
                     .downcast_ref::<E>()
-                    .is_some_and(|event| event.spawner() == name)
+                    .is_some_and(|event| event.life() == name)
             },
         );
     }
@@ -1069,7 +961,7 @@ fn retire(world: &mut World, sessions: &mut dialogue::Sessions) -> bool {
         let Some(Stocked { spawner, .. }) = area.stocked(at.0) else {
             continue;
         };
-        let Some(population) = spawners.active_population(&content, at, spawner) else {
+        let Some(population) = spawners.active_population(at, spawner) else {
             continue;
         };
         let Some(respawn) = population.respawn else {
@@ -1157,7 +1049,7 @@ fn refill(world: &mut World, characters: &mut Watching, turned: bool, most: usiz
         };
         let (respawn, eases_in) = match kept_by {
             Keeper::Stocked(Stocked { spawner, .. }) => {
-                match spawners.active_population(&content, at, spawner) {
+                match spawners.active_population(at, spawner) {
                     Some(population) => (population.respawn, true),
                     None => continue,
                 }
@@ -1247,7 +1139,7 @@ fn spawn_entry(
             let Some(wave) = spawners.active(at, &stocked.spawner) else {
                 return;
             };
-            let population = wave.population.get(content);
+            let population = &wave.population;
             let spawned = spawners.kept[&at]
                 .course
                 .as_ref()
@@ -1330,7 +1222,7 @@ fn holding(world: &World, share: &SpawnShare) -> f32 {
 fn holds_any(world: &World, spawners: &SpawnerEntries, at: SpawnerAt, kept_by: Keeper) -> bool {
     match kept_by {
         Keeper::Stocked(Stocked { spawner, .. }) => spawners
-            .active_population(world.resource::<Content>(), at, spawner)
+            .active_population(at, spawner)
             .is_some_and(|population| {
                 population
                     .spawns
@@ -1345,7 +1237,7 @@ fn holds_any(world: &World, spawners: &SpawnerEntries, at: SpawnerAt, kept_by: K
 fn keeps_hours(content: &Content, kept_by: Keeper) -> bool {
     let absent = |npc: NpcId| npc.get(content).absence().is_some();
     match kept_by {
-        Keeper::Stocked(Stocked { spawner, .. }) => spawner.npcs(content).any(absent),
+        Keeper::Stocked(Stocked { spawner, .. }) => spawner.npcs().any(absent),
         Keeper::Home(resident) => absent(resident.npc),
     }
 }
@@ -1365,7 +1257,7 @@ impl<'a> Keeper<'a> {
             return Some(Keeper::Stocked(stocked));
         }
         match &area::placed(content, area).get(at.0 as usize)?.module {
-            AreaModule::Resident(resident) => Some(Keeper::Home(resident)),
+            LaidModule::Resident(resident) => Some(Keeper::Home(resident)),
             _ => None,
         }
     }
@@ -1406,7 +1298,7 @@ fn keep_residents(
 ) -> bool {
     let mut settled = true;
     for &at in homes {
-        let AreaModule::Resident(resident) = &placed[at.0 as usize].module else {
+        let LaidModule::Resident(resident) = &placed[at.0 as usize].module else {
             continue;
         };
         let away = absence::away(world, resident.npc);
@@ -1473,7 +1365,7 @@ fn spawn_drawn(
     world: &mut World,
     area: &Area,
     area_id: AreaId,
-    (at, stocked, population): (SpawnerAt, &Stocked, &PopulationDef),
+    (at, stocked, population): (SpawnerAt, &Stocked, &Population),
     what: Spawns,
     pack: Pack,
     watching: &[Pos<Meters>],
@@ -1489,6 +1381,9 @@ fn spawn_drawn(
                 watching,
                 suits,
                 &|world, rng, fits| {
+                    if let Some(spot) = stocked.ground.spot() {
+                        return (ground.walkable(spot) && fits(spot)).then_some(spot);
+                    }
                     let held = &world.resource::<SpawnerEntries>().kept[&at].held;
                     draw_on(rng, ground, bounds, &held.chunks, fits)
                 },
@@ -1498,7 +1393,7 @@ fn spawn_drawn(
         Spawns::Npc { npc } => {
             let at = point(world, &area.walk_for(true, false), &|_, at| lives(at))?;
             let entity = npc::spawn(world, npc, at, area_id, Some(pack));
-            match stocked.spawner.within {
+            match stocked.spawner.within.bounds() {
                 Some(bounds) => world.entity_mut(entity).insert((Wild, Roams(bounds))),
                 None => world.entity_mut(entity).insert(Wild),
             };
@@ -1645,21 +1540,21 @@ fn turn_of(spawners: &SpawnerEntries, at: SpawnerAt) -> u32 {
         .map_or(0, |course| course.turn)
 }
 
-/// What a spawner's event hands its script: the population it concerns, numbered from 1 in the
-/// order the spawner lists them, and the middle of where the spawner spawns.
-const SPAWNER_FIELDS: &[(&str, ValueType)] =
-    &[("population", ValueType::Integer), ("at", ValueType::Point)];
+/// What a round's event hands its script: the round it concerns, numbered from 1 in the order its
+/// life lists them, and the middle of where the life lives.
+const ROUND_FIELDS: &[(&str, ValueType)] =
+    &[("round", ValueType::Integer), ("at", ValueType::Point)];
 
-trait SpawnerEvent: EventDef {
-    fn spawner(&self) -> &str;
+trait RoundEvent: EventDef {
+    fn life(&self) -> &str;
 }
 
-macro_rules! spawner_events {
+macro_rules! round_events {
     ($($(#[$doc:meta])* $name:ident),* $(,)?) => {$(
         $(#[$doc])*
         #[derive(JsonSchema, Serialize, Deserialize, Clone, Debug)]
         pub struct $name {
-            pub spawner: String,
+            pub life: String,
         }
 
         impl EventDef for $name {
@@ -1672,51 +1567,50 @@ macro_rules! spawner_events {
             }
 
             fn fields(&self) -> &'static [(&'static str, ValueType)] {
-                SPAWNER_FIELDS
+                ROUND_FIELDS
             }
         }
 
-        impl SpawnerEvent for $name {
-            fn spawner(&self) -> &str {
-                &self.spawner
+        impl RoundEvent for $name {
+            fn life(&self) -> &str {
+                &self.life
             }
         }
     )*};
 }
 
-spawner_events! {
-    /// One of the populations of the area's spawner named `spawner` began its turn.
-    PopulationActivated,
-    /// One of the populations of the area's spawner named `spawner` spawned all it spawns, and all
-    /// of that has fallen.
-    PopulationExhausted,
-    /// The area's spawner named `spawner` has no population left to take a turn.
-    SpawnerExhausted,
+round_events! {
+    /// One of the rounds of the area's life named `life` began.
+    RoundStarted,
+    /// All that one of the rounds of the area's life named `life` brings has fallen.
+    RoundCleared,
+    /// The area's life named `life` has no round left to come.
+    RoundsOver,
 }
 
 pub fn scripting(vocabulary: &mut Vocabulary) {
     vocabulary
-        .effect::<WakeSpawner>("wake_spawner")
-        .event::<PopulationActivated>("population_activated")
-        .event::<PopulationExhausted>("population_exhausted")
-        .event::<SpawnerExhausted>("spawner_exhausted");
+        .effect::<WakeLife>("wake_life")
+        .event::<RoundStarted>("round_started")
+        .event::<RoundCleared>("round_cleared")
+        .event::<RoundsOver>("rounds_over");
 }
 
-/// Every spawner an area's script hears must be one the area places.
+/// Every life whose rounds an area's script hears must be one the area places.
 pub fn check_heard(loading: &mut Loading) {
     let content = loading.content();
     let scripts = content.built::<Scripts>();
-    check_heard_of::<PopulationActivated>(loading, &content, scripts);
-    check_heard_of::<PopulationExhausted>(loading, &content, scripts);
-    check_heard_of::<SpawnerExhausted>(loading, &content, scripts);
+    check_heard_of::<RoundStarted>(loading, &content, scripts);
+    check_heard_of::<RoundCleared>(loading, &content, scripts);
+    check_heard_of::<RoundsOver>(loading, &content, scripts);
 }
 
-fn check_heard_of<E: SpawnerEvent>(loading: &mut Loading, content: &Content, scripts: &Scripts) {
+fn check_heard_of<E: RoundEvent>(loading: &mut Loading, content: &Content, scripts: &Scripts) {
     for heard in scripts.hearing::<E>() {
         let area: AreaId = heard.row.id();
-        let name = heard.event.spawner();
+        let name = heard.event.life();
         let placed = area::placed(content, area).iter().any(|placed| {
-            matches!(&placed.module, AreaModule::Spawner(spawner)
+            matches!(&placed.module, LaidModule::Spawner(spawner)
                 if spawner.name.as_deref() == Some(name))
         });
         if !placed {
@@ -1725,9 +1619,9 @@ fn check_heard_of<E: SpawnerEvent>(loading: &mut Loading, content: &Content, scr
                 &site.file,
                 &site.pointer,
                 ContentProblem::new(
-                    "spawner not here",
+                    "life not here",
                     format!("{} hears {name}", heard.label),
-                    "a spawner of that name in the area",
+                    "a life of that name in the area, that comes in rounds",
                 ),
             );
         }

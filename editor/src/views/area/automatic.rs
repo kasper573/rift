@@ -7,9 +7,8 @@ use engine::core::math::Rect;
 use engine::core::units::MeterSize;
 use engine::core::units::Meters;
 use engine::systems::area::automatic::{AutomaticPiece, LaidAutomatic, Skip};
-use engine::systems::area::prop::StrewOf;
 use engine::systems::area::scenery::expand::SceneryChunk;
-use engine::systems::area::{AreaModule, Strewn};
+use engine::systems::area::{AreaModule, LaidModule};
 use engine::systems::build::{Alongside, Climb, WallRun};
 use engine::systems::way::Way;
 use ui::egui::{self, Color32, Pos2, RichText, Stroke, Ui};
@@ -314,22 +313,17 @@ fn said(frame: &AreaSnapshot, worked: &Worked) -> String {
         WorkedBy::Module(module) => {
             let placed = frame.picture.placed.get(module);
             placed.and_then(|placed| match &placed.module {
-                AreaModule::Way(way) => Some(format!("from {}", way.way.get(content).name)),
-                AreaModule::Floor(floor) => Some(format!("from {}", floor.floor.get(content).name)),
-                AreaModule::Wall(run) => Some(format!("from {}", run.wall.get(content).name)),
-                AreaModule::Strewn(strewn) => match (placed.dressing, module.checked_sub(1)) {
+                LaidModule::Way(way) => Some(format!("from {}", way.way.get(content).name)),
+                LaidModule::Floor(floor) => Some(format!("from {}", floor.floor.get(content).name)),
+                LaidModule::Wall(run) => Some(format!("from {}", run.wall.get(content).name)),
+                LaidModule::Strewn(_) => match (placed.dressing, module.checked_sub(1)) {
                     (Some(_), Some(before)) => match &frame.picture.placed[before].module {
-                        AreaModule::Building(building) => {
+                        LaidModule::Building(building) => {
                             Some(format!("dressing of {}", building.style.get(content).name))
                         }
                         _ => None,
                     },
-                    _ => match &strewn.strew {
-                        StrewOf::File(strew) => {
-                            Some(format!("strewn by {}", strew.get(content).name))
-                        }
-                        StrewOf::Mix(_) => Some("strewn".to_owned()),
-                    },
+                    _ => Some("scattered".to_owned()),
                 },
                 _ => None,
             })
@@ -369,12 +363,15 @@ fn skipped(frame: &AreaSnapshot, worked: &Worked) -> Option<DrawnChange> {
         piece: laid.piece,
     };
     if let WorkedBy::Ground(_) = by {
-        return Some(DrawnChange::LeaveOut(skip));
+        return Some(DrawnChange::LeaveOut(skip.at));
     }
     through_blueprint(frame, worked).is_none().then_some(())?;
     let (_, node) = source(frame, worked)?;
     let mut module = frame.module(&node)?.clone();
-    module.skips_mut()?.push(skip);
+    match &mut module {
+        AreaModule::Place(place) => place.left_out.push(skip.at),
+        module => module.skips_mut()?.push(skip),
+    }
     Some(DrawnChange::Set(node, module))
 }
 
@@ -392,7 +389,7 @@ fn detached(frame: &AreaSnapshot, worked: &Worked) -> Option<Vec<DrawnChange>> {
         AutomaticPiece::Prop | AutomaticPiece::Stand => AreaModule::Prop(laid.prop.clone()?),
         AutomaticPiece::Wall => {
             let (module, _) = source(frame, worked)?;
-            let AreaModule::Floor(floor) = &frame.picture.placed[module].module else {
+            let LaidModule::Floor(floor) = &frame.picture.placed[module].module else {
                 return None;
             };
             let edge = floor.floor.get(content).edge.as_ref()?;
@@ -410,7 +407,7 @@ fn detached(frame: &AreaSnapshot, worked: &Worked) -> Option<Vec<DrawnChange>> {
         }
         AutomaticPiece::Steps => {
             let (module, _) = source(frame, worked)?;
-            let AreaModule::Way(Way { way, .. }) = &frame.picture.placed[module].module else {
+            let LaidModule::Way(Way { way, .. }) = &frame.picture.placed[module].module else {
                 return None;
             };
             let (foot, top) = (*laid.line.first()?, *laid.line.last()?);
@@ -427,8 +424,8 @@ fn detached(frame: &AreaSnapshot, worked: &Worked) -> Option<Vec<DrawnChange>> {
     Some(vec![skipped(frame, worked)?, DrawnChange::Add(module)])
 }
 
-/// The file that worked `worked` out, to open: the kind of the module, the strew a patch or a
-/// dressing strews, or the terrain that grows it.
+/// The file that worked `worked` out, to open: the kind of the module, or the terrain that grows
+/// it.
 fn file_of(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
     let content = &frame.content;
     let path = match worked.by {
@@ -436,13 +433,9 @@ fn file_of(frame: &AreaSnapshot, worked: &Worked) -> Option<String> {
         WorkedBy::Module(module) => {
             let placed = frame.picture.placed.get(module)?;
             match &placed.module {
-                AreaModule::Way(way) => way.way.path(content),
-                AreaModule::Floor(floor) => floor.floor.path(content),
-                AreaModule::Wall(run) => run.wall.path(content),
-                AreaModule::Strewn(Strewn {
-                    strew: StrewOf::File(strew),
-                    ..
-                }) => strew.path(content),
+                LaidModule::Way(way) => way.way.path(content),
+                LaidModule::Floor(floor) => floor.floor.path(content),
+                LaidModule::Wall(run) => run.wall.path(content),
                 _ => return None,
             }
         }

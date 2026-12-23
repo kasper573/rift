@@ -77,7 +77,7 @@ impl SceneNode {
     pub fn label(&self) -> Option<&str> {
         match self {
             SceneNode::Folder(folder) => Some(&folder.label),
-            SceneNode::Module(node) => node.label.as_deref(),
+            SceneNode::Module(node) => node.label.as_deref().or_else(|| node.module.name()),
         }
     }
 
@@ -104,6 +104,14 @@ impl ModuleNode {
             locked: false,
             module,
             holes: Holes::default(),
+        }
+    }
+
+    /// Calls the node `label`: in its own fields where they hold its name.
+    pub fn set_label(&mut self, label: Option<String>) {
+        match self.module.name_mut() {
+            Some(name) => *name = label,
+            None => self.label = label,
         }
     }
 }
@@ -378,6 +386,16 @@ fn read_node(
                 return;
             }
             match blueprint::read_module(json, variables) {
+                Ok((module, _)) if file.label.is_some() && module.names_itself() => {
+                    read.problems.push((
+                        format!("{pointer}/label"),
+                        ContentProblem::new(
+                            "a label beside a name",
+                            "a label",
+                            "a life and a place are called by their name",
+                        ),
+                    ));
+                }
                 Ok((module, holes)) => read.nodes.push(SceneNode::module(ModuleNode {
                     label: file.label.as_ref().map(|label| label.0.clone()),
                     hidden: file.hidden,
@@ -480,7 +498,11 @@ fn check_labels(nodes: &[SceneNode], prefix: &str, parts: &mut Parts) {
     let mut seen: Vec<&str> = Vec::new();
     for (index, node) in nodes.iter().enumerate() {
         let pointer = format!("{prefix}/{index}");
-        if let Some(label) = node.label() {
+        let label = match node {
+            SceneNode::Folder(folder) => Some(folder.label.as_str()),
+            SceneNode::Module(node) => node.label.as_deref(),
+        };
+        if let Some(label) = label {
             if seen.iter().any(|known| known.eq_ignore_ascii_case(label)) {
                 parts.json_error(
                     SCENE_FILE,

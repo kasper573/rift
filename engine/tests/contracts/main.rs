@@ -55,6 +55,7 @@ mod memory;
 mod mounts;
 mod notification;
 mod parties;
+mod place;
 mod population;
 mod poses;
 mod presence;

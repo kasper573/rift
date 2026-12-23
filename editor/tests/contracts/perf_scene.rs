@@ -58,11 +58,6 @@ fn costs(per_folder: usize) -> Costs {
         )
         .npc("wren", 10.0, json!([]))
         .file("audio/wind.wav", testkit::wav())
-        .row(
-            "soundscape",
-            "wind",
-            json!({ "name": "Wind", "channels": [{ "channel": 1, "file": "audio/wind.wav" }] }),
-        )
         .engine_rows()
         .whole();
     let mut editor = support::open(game, &scratch);
@@ -115,7 +110,7 @@ fn costs(per_folder: usize) -> Costs {
     }
 }
 
-/// The top-level folders of every scene, each holding objects and soundscapes among its props, and
+/// The top-level folders of every scene, each holding objects and sounding places among its props, and
 /// the first a resident; the well, an object, follows them.
 const FOLDERS: usize = 20;
 /// How many modules each folder of the small scene and of the large one holds: the large one
@@ -141,7 +136,7 @@ fn scene(per_folder: usize) -> Value {
     let between = |index: usize| place(index, 0.5);
     let module = |index: usize| match index % 50 {
         _ if index == 0 => {
-            json!({ "type": "resident", "npc": path("npc", "wren"), "at": between(index) })
+            json!({ "type": "life", "who": [{ "what": path("npc", "wren") }], "at": between(index) })
         }
         1 => json!({
             "type": "object",
@@ -156,10 +151,9 @@ fn scene(per_folder: usize) -> Value {
                 })
             };
             json!({
-                "type": "region",
-                "soundscape": path("soundscape", "wind"),
-                "reach": 2.0,
-                "border": [corner(0.0, 0.0), corner(4.0, 0.0), corner(4.0, 4.0), corner(0.0, 4.0)],
+                "type": "place",
+                "outlines": [[corner(0.0, 0.0), corner(4.0, 0.0), corner(4.0, 4.0), corner(0.0, 4.0)]],
+                "sounds": [{ "sound": "audio/wind.wav", "reach": 2.0, "layer": "music" }],
             })
         }
         _ => json!({ "type": "prop", "prop": path("prop", "plank"), "at": at(index) }),
@@ -167,7 +161,12 @@ fn scene(per_folder: usize) -> Value {
     let labelled = |index: usize| {
         let mut node = module(index);
         if index.is_multiple_of(4) {
-            node["label"] = json!(format!("plank {index}"));
+            let called = if node["type"] == "place" || node["type"] == "life" {
+                "name"
+            } else {
+                "label"
+            };
+            node[called] = json!(format!("plank {index}"));
         }
         node
     };

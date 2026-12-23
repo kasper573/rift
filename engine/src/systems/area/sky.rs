@@ -48,6 +48,11 @@ impl SkyCondition {
         self.answering(content).map(|_| ())
     }
 
+    /// Whether it asks about whoever looks, which no two of them need answer alike.
+    pub fn asks_about_a_player(&self) -> bool {
+        unshared_read(&self.condition).is_some()
+    }
+
     /// How much of what follows the condition is there in `world`, 0 to 1, asked afresh: what a
     /// tool asks of a condition no content holds yet.
     pub fn share_in(&self, world: &World) -> f32 {

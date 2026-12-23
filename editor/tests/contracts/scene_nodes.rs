@@ -7,7 +7,7 @@ use editor::views::area::{AreaAction, AreaSnapshot, nodes, placement, run_action
 use engine::core::content::{Content, ContentFile};
 use engine::core::math::{Pos, Rect, Size};
 use engine::core::script::VariableType;
-use engine::core::units::{MeterSize, Meters, Storey};
+use engine::core::units::{MeterSize, Storey};
 use engine::systems::area::blueprint::{self, BlueprintDef, Placement};
 use engine::systems::area::scene::{ModuleNode, SceneNode};
 use engine::systems::area::{self, AreaDef, AreaModule, AreaModuleKind};
@@ -35,8 +35,8 @@ fn every_kind_of_scene_module_has_a_shape_to_add_it_from() {
     }
 }
 
-/// A kind drawn on the stage lands in the area as the game takes it: a strew along a stroke too,
-/// however a hand wavers along it and however long it runs.
+/// A kind drawn on the stage lands in the area as the game takes it: a creature where the spot is
+/// clicked, and a pack of it within the outline drawn.
 #[test]
 fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
     let scratch = tempfile::tempdir().expect("a scratch folder");
@@ -45,41 +45,25 @@ fn a_kind_drawn_on_the_stage_lands_in_the_area_as_the_game_takes_it() {
         .hero(support::AREA, 1.0, 1.0)
         .engine_rows()
         .whole()
-        .prop("tuft", json!({ "type": "none" }))
-        .row(
-            "strew",
-            "tufts",
-            json!({
-                "name": "Tufts",
-                "mix": { "props": [path("prop", "tuft")], "per_square_meter": 0.5 },
-            }),
-        );
+        .npc("wolf", 20.0, json!([]));
     let mut editor = support::open(game, &scratch);
     let spot = vec![Pos::new(2.0, 2.0)];
     let boxed = vec![Pos::new(2.0, 2.0), Pos::new(5.0, 4.0)];
     let inner = vec![Pos::new(3.0, 2.5), Pos::new(4.0, 3.5)];
-    let wavering = vec![
-        Pos::new(6.5, 8.0),
-        Pos::new(7.7, 9.7),
-        Pos::new(7.8, 6.3),
-        Pos::new(9.0, 9.7),
-        Pos::new(9.5, 8.0),
+    let den = vec![
+        Pos::new(10.0, 10.0),
+        Pos::new(16.0, 10.0),
+        Pos::new(13.0, 16.0),
     ];
-    let long_wavering: Vec<Pos<Meters>> = (0..56)
-        .map(|step| {
-            let side = if step % 4 < 2 { 3.0 } else { -3.0 };
-            Pos::new(4.0 + f64::from(step), 32.0 + side)
-        })
-        .collect();
-    let tufts = Armed::File(path("strew", "tufts"));
+    let wolf = Armed::File(path("npc", "wolf"));
     let drawn = [
         (Armed::Plain(PlainKind::Object), DrawShape::Spot, &spot),
         (Armed::Plain(PlainKind::Light), DrawShape::Spot, &spot),
         (Armed::Plain(PlainKind::Fog), DrawShape::Patch, &boxed),
-        (Armed::Plain(PlainKind::Region), DrawShape::Patch, &boxed),
-        (Armed::Plain(PlainKind::Region), DrawShape::Patch, &inner),
-        (tufts.clone(), DrawShape::Line, &wavering),
-        (tufts, DrawShape::Line, &long_wavering),
+        (Armed::Plain(PlainKind::Place), DrawShape::Patch, &boxed),
+        (Armed::Plain(PlainKind::Place), DrawShape::Patch, &inner),
+        (wolf.clone(), DrawShape::Spot, &spot),
+        (wolf, DrawShape::Patch, &den),
     ];
 
     for (armed, shape, points) in drawn {

@@ -9,7 +9,7 @@ use bevy::color::{LinearRgba, Srgba};
 use bevy::math::Vec3;
 use rstar::{AABB, RTree, RTreeObject};
 
-use crate::core::ground::GroveField;
+use crate::core::ground::ClumpField;
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::units::Meters;
 
@@ -58,7 +58,7 @@ pub struct StandLook {
     pub lit: f32,
     pub extent: Meters,
     pub per_square_meter: f32,
-    pub thick: Option<GroveField>,
+    pub thick: Option<ClumpField>,
 }
 
 /// Every spot of the canopy over an area's ground, filed by where it lies, and the looks of the

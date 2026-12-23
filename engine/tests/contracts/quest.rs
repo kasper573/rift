@@ -711,7 +711,7 @@ fn harbour() -> Sim {
 }
 
 fn resident(npc: &str, x: f32, y: f32) -> Value {
-    json!({ "type": "resident", "npc": path("npc", npc), "at": { "x": x, "y": y } })
+    json!({ "type": "life", "who": [{ "what": path("npc", npc) }], "at": { "x": x, "y": y } })
 }
 
 fn talker<const N: usize>(choices: Value, topics: [Value; N]) -> Value {

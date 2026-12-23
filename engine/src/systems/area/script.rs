@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::query;
 use super::recheck::AreasRechecked;
 use super::scene::scene_file;
-use super::{AreaDef, AreaId, AreaModule, AreaObject};
+use super::{AreaDef, AreaId, AreaObject, LaidModule};
 use crate::core::content::{Content, ContentProblem, Loading, SchemaMark};
 use crate::core::math::{Pos, Rect, Size};
 use crate::core::script::{
@@ -406,7 +406,7 @@ fn bind(loading: &mut Loading, content: &Content, bind: &mut Bind) {
         let own = placed
             .iter()
             .filter_map(|placed| match &placed.module {
-                AreaModule::Script(script) => Some((
+                LaidModule::Script(script) => Some((
                     ScriptSite {
                         file: scene.clone(),
                         pointer: placed.origin.clone(),
